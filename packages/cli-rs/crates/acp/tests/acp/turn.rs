@@ -366,3 +366,132 @@ async fn steers_a_running_session_and_leaves_an_idle_one_alone() {
     assert_eq!(prompts.len(), 1);
     assert_matches(&prompts[0], &json!({ "text": "redirect", "delivery": "steer", "resume": false }));
 }
+
+#[tokio::test]
+async fn streams_successive_wakes_after_end_turn_without_a_tracked_child_or_shell() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                turn(&call.session_id, &call.id, vec![text_delta(&call.session_id, &call.id, &call.text, 0)])
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    assert_eq!(acp.prompt(&acp.session_id, "launch").await.unwrap()["stopReason"], "end_turn");
+
+    // A pushed MCP event and a media completion both deliver new inbox items without another ACP prompt.
+    let mut wakes =
+        turn(&acp.session_id, "msg_event", vec![text_delta(&acp.session_id, "msg_event_reply", "event reply", 0)]);
+    wakes.extend(turn(
+        &acp.session_id,
+        "msg_media",
+        vec![text_delta(&acp.session_id, "msg_media_reply", "media reply", 0)],
+    ));
+    acp.server.send(&wakes);
+    acp.wait_for_update("media reply", |item| item["update"]["content"]["text"] == "media reply").await;
+
+    assert_eq!(acp.prompt(&acp.session_id, "next").await.unwrap()["stopReason"], "end_turn");
+    let chunks: Vec<Value> = acp
+        .turn_updates()
+        .into_iter()
+        .map(|item| item["update"].clone())
+        .filter(|update| update["sessionUpdate"] == "agent_message_chunk")
+        .collect();
+    assert_matches(
+        &json!(chunks),
+        &json!([
+            { "content": { "text": "launch" } },
+            { "content": { "text": "event reply" } },
+            { "content": { "text": "media reply" } },
+            { "content": { "text": "next" } },
+        ]),
+    );
+}
+
+#[tokio::test]
+async fn streams_a_wake_that_starts_during_admission_of_the_next_prompt() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let s = call.session_id.as_str();
+                if call.text == "launch" {
+                    return turn(s, &call.id, vec![]);
+                }
+                let mut out = vec![delivered(s, "msg_wake"), text_delta(s, "msg_background", "background", 0)];
+                out.extend(turn(s, &call.id, vec![text_delta(s, "msg_next", "next", 0)]));
+                out
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "launch").await.unwrap();
+    assert_eq!(acp.prompt(&acp.session_id, "next").await.unwrap()["stopReason"], "end_turn");
+    let updates: Vec<Value> = acp.turn_updates().into_iter().map(|item| item["update"].clone()).collect();
+    assert_matches(
+        &json!(updates),
+        &json!([
+            { "messageId": "msg_background", "content": { "text": "background" } },
+            { "messageId": "msg_next", "content": { "text": "next" } },
+        ]),
+    );
+}
+
+#[tokio::test]
+async fn a_slash_command_leaves_an_active_wake_streaming() {
+    let acp = start_session(WireOptions::default(), json!({})).await;
+    acp.prompt(&acp.session_id, "launch").await.unwrap();
+    acp.server.send(&[delivered(&acp.session_id, "msg_wake"), text_delta(&acp.session_id, "msg_reply", "before", 0)]);
+    acp.wait_for_update("before chunk", |item| item["update"]["sessionUpdate"] == "agent_message_chunk").await;
+    assert_eq!(acp.prompt(&acp.session_id, "/review").await.unwrap()["stopReason"], "end_turn");
+    acp.server.send(&[text_delta(&acp.session_id, "msg_reply", "after", 0), succeeded(&acp.session_id)]);
+    acp.prompt(&acp.session_id, "next").await.unwrap();
+    let updates: Vec<Value> = acp.turn_updates().into_iter().map(|item| item["update"].clone()).collect();
+    assert_matches(
+        &json!(updates),
+        &json!([
+            { "messageId": "msg_reply", "content": { "text": "before" } },
+            { "messageId": "msg_reply", "content": { "text": "after" } },
+        ]),
+    );
+}
+
+#[tokio::test]
+async fn streams_the_rest_of_an_active_wake_until_the_new_prompt_is_delivered() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let s = call.session_id.as_str();
+                if call.text == "launch" {
+                    return turn(s, &call.id, vec![]);
+                }
+                let mut out = vec![
+                    text_delta(s, "msg_wake_reply", "after", 0),
+                    step_ended(s, "msg_wake_reply", "length", tokens(0)),
+                ];
+                out.extend(turn(s, &call.id, vec![text_delta(s, "msg_next", "next", 0)]));
+                out
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "launch").await.unwrap();
+    acp.server
+        .send(&[delivered(&acp.session_id, "msg_wake"), text_delta(&acp.session_id, "msg_wake_reply", "before", 0)]);
+    acp.wait_for_update("before chunk", |item| item["update"]["sessionUpdate"] == "agent_message_chunk").await;
+    assert_eq!(acp.prompt(&acp.session_id, "next").await.unwrap(), json!({ "stopReason": "end_turn", "_meta": {} }));
+    let updates: Vec<Value> = acp.turn_updates().into_iter().map(|item| item["update"].clone()).collect();
+    assert_matches(
+        &json!(updates),
+        &json!([
+            { "messageId": "msg_wake_reply", "content": { "text": "before" } },
+            { "messageId": "msg_wake_reply", "content": { "text": "after" } },
+            { "messageId": "msg_next", "content": { "text": "next" } },
+        ]),
+    );
+}

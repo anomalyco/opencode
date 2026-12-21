@@ -5,8 +5,9 @@ use opencode_acp::paths::resolve_from;
 use serde_json::{Value, json};
 
 use crate::wire::{
-    Reply, Wire, WireOptions, assert_matches, delivered, ephemeral_event, events, file_diff, interrupted, lock,
-    permission_asked, start_session, start_wire, succeeded, tool_called, tool_started, turn,
+    Reply, Wire, WireOptions, assert_matches, child_created, delivered, durable_event, ephemeral_event, events,
+    file_diff, interrupted, lock, make_session, permission_asked, start_session, start_wire, succeeded, text_delta,
+    tool_called, tool_started, tool_succeeded, turn,
 };
 
 fn allow_once() -> Reply {
@@ -424,4 +425,487 @@ async fn leaves_a_scripts_changes_alone_some_have_no_diff_and_a_file_can_change_
     let cwd = dir.path().to_string_lossy();
     opencode_acp::permission::add_completed_diffs(&mut update, Some(&source), &cwd).await;
     assert_eq!(json!(update), before);
+}
+
+fn until_withdrawn() -> Reply {
+    Reply::UntilCancelled(json!({ "outcome": { "outcome": "cancelled" } }))
+}
+
+fn cancel_count(acp: &Wire) -> usize {
+    lock(&acp.received)
+        .iter()
+        .filter(|msg| msg.get("method").and_then(Value::as_str) == Some("$/cancel_request"))
+        .count()
+}
+
+fn resolve_permission_once(acp: &Wire, index: usize) {
+    let id = lock(&acp.received)
+        .iter()
+        .filter(|msg| msg.get("method").and_then(Value::as_str) == Some("session/request_permission"))
+        .nth(index)
+        .and_then(|msg| msg.get("id").cloned())
+        .expect("permission request id");
+    acp.send(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "outcome": { "outcome": "selected", "optionId": "once" } },
+    }));
+}
+
+#[tokio::test]
+async fn withdraws_a_childs_permission_settled_elsewhere_after_a_sibling_wakes_the_parent() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                turn(
+                    &call.session_id,
+                    &call.id,
+                    vec![
+                        child_created("ses_first", &call.session_id, "First"),
+                        child_created("ses_second", &call.session_id, "Second"),
+                    ],
+                )
+            })),
+            permission: Some(Arc::new(|_| until_withdrawn())),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "launch").await.unwrap();
+    acp.server.send(&[permission_asked("ses_first", "perm_first", json!({}))]);
+    acp.until("child permission", || (lock(&acp.permissions).len() == 1).then_some(())).await;
+    let mut seq = vec![succeeded("ses_second")];
+    seq.extend(turn(&acp.session_id, "msg_second", vec![]));
+    seq.push(ephemeral_event(
+        "permission.replied",
+        json!({ "sessionID": "ses_first", "requestID": "perm_first", "reply": "once" }),
+    ));
+    seq.push(succeeded("ses_first"));
+    seq.extend(turn(&acp.session_id, "msg_first", vec![text_delta(&acp.session_id, "msg_reply", "first finished", 0)]));
+    acp.server.send(&seq);
+    acp.wait_for_update("first finished", |item| item["update"]["messageId"] == "msg_reply").await;
+    acp.until("cancelled", || (cancel_count(&acp) == 1).then_some(())).await;
+    assert!(acp.server.state().replies.is_empty());
+}
+
+#[tokio::test]
+async fn keeps_a_wakes_outstanding_child_permissions_across_a_new_prompt() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                if call.text == "launch" {
+                    turn(&call.session_id, &call.id, vec![])
+                } else {
+                    turn(&call.session_id, &call.id, vec![text_delta(&call.session_id, "msg_next", "next", 0)])
+                }
+            })),
+            permission: Some(Arc::new(|req| {
+                if req["toolCall"]["toolCallId"] == "ses_first:perm_first" { Reply::Pending } else { allow_once() }
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "launch").await.unwrap();
+    acp.server.send(&turn(
+        &acp.session_id,
+        "msg_wake",
+        vec![
+            child_created("ses_first", &acp.session_id, "First"),
+            child_created("ses_second", &acp.session_id, "Second"),
+            permission_asked("ses_first", "perm_first", json!({})),
+            permission_asked("ses_second", "perm_second", json!({})),
+        ],
+    ));
+    acp.until("first child permission", || (lock(&acp.permissions).len() == 1).then_some(())).await;
+    assert_eq!(acp.prompt(&acp.session_id, "next").await.unwrap()["stopReason"], "end_turn");
+    assert_eq!(cancel_count(&acp), 0);
+    assert!(acp.server.state().replies.is_empty());
+    resolve_permission_once(&acp, 0);
+    acp.until("both answered", || (acp.server.state().replies.len() == 2).then_some(())).await;
+    assert_eq!(decisions(&acp), vec![json!(["perm_first", "once"]), json!(["perm_second", "once"])]);
+}
+
+#[tokio::test]
+async fn keeps_a_wakes_pending_permission_until_answered_elsewhere_during_prompt_admission() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                if call.text == "launch" {
+                    turn(&call.session_id, &call.id, vec![])
+                } else {
+                    vec![text_delta(&call.session_id, "msg_wake_reply", "waiting", 0)]
+                }
+            })),
+            permission: Some(Arc::new(|_| until_withdrawn())),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "launch").await.unwrap();
+    acp.server
+        .send(&[delivered(&acp.session_id, "msg_wake"), permission_asked(&acp.session_id, "perm_wake", json!({}))]);
+    acp.until("wake permission", || (lock(&acp.permissions).len() == 1).then_some(())).await;
+    let prompt = tokio::spawn(acp.begin_prompt("next"));
+    acp.wait_for_update("waiting", |item| item["update"]["sessionUpdate"] == "agent_message_chunk").await;
+    assert_eq!(cancel_count(&acp), 0);
+    let next_id = acp.server.state().prompts()[1]["id"].as_str().unwrap().to_owned();
+    let mut seq = vec![ephemeral_event(
+        "permission.replied",
+        json!({ "sessionID": acp.session_id, "requestID": "perm_wake", "reply": "once" }),
+    )];
+    seq.extend(turn(&acp.session_id, &next_id, vec![]));
+    acp.server.send(&seq);
+    assert_eq!(prompt.await.unwrap().unwrap()["stopReason"], "end_turn");
+    acp.until("cancelled", || (cancel_count(&acp) == 1).then_some(())).await;
+    assert!(acp.server.state().replies.is_empty());
+}
+
+#[tokio::test]
+async fn a_childs_permission_during_a_later_prompt_does_not_hold_up_end_turn_or_its_wake() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let extra = if call.text == "launch" {
+                    child_created("ses_child", &call.session_id, "First")
+                } else {
+                    permission_asked("ses_child", "perm_child", json!({}))
+                };
+                turn(&call.session_id, &call.id, vec![extra])
+            })),
+            permission: Some(Arc::new(|_| until_withdrawn())),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "launch").await.unwrap();
+    let next = tokio::spawn(acp.begin_prompt("next"));
+    acp.until("child permission", || (lock(&acp.permissions).len() == 1).then_some(())).await;
+    assert_eq!(next.await.unwrap().unwrap()["stopReason"], "end_turn");
+    let mut seq = vec![
+        ephemeral_event(
+            "permission.replied",
+            json!({ "sessionID": "ses_child", "requestID": "perm_child", "reply": "once" }),
+        ),
+        succeeded("ses_child"),
+    ];
+    seq.extend(turn(&acp.session_id, "msg_notice", vec![text_delta(&acp.session_id, "msg_reply", "finished", 0)]));
+    acp.server.send(&seq);
+    acp.wait_for_update("finished", |item| item["update"]["sessionUpdate"] == "agent_message_chunk").await;
+    acp.until("cancelled", || (cancel_count(&acp) == 1).then_some(())).await;
+    assert!(decisions(&acp).is_empty());
+}
+
+#[tokio::test]
+async fn settles_a_queued_prompt_permission_answered_elsewhere_while_a_child_waits() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let s = call.session_id.as_str();
+                if call.text == "launch" {
+                    return turn(s, &call.id, vec![child_created("ses_child", s, "First")]);
+                }
+                let mut out = turn(s, &call.id, vec![permission_asked(s, "perm_parent", json!({}))]);
+                out.push(ephemeral_event(
+                    "permission.replied",
+                    json!({ "sessionID": s, "requestID": "perm_parent", "reply": "once" }),
+                ));
+                out
+            })),
+            permission: Some(Arc::new(|req| {
+                if req["toolCall"]["toolCallId"] == "ses_child:perm_child" { Reply::Pending } else { allow_once() }
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "launch").await.unwrap();
+    acp.server.send(&[permission_asked("ses_child", "perm_child", json!({}))]);
+    acp.until("child permission", || (lock(&acp.permissions).len() == 1).then_some(())).await;
+    assert_eq!(acp.prompt(&acp.session_id, "next").await.unwrap()["stopReason"], "end_turn");
+    resolve_permission_once(&acp, 0);
+    acp.server.send(&[permission_asked("ses_child", "perm_later", json!({}))]);
+    acp.until("later answered", || {
+        acp.server.state().replies.iter().any(|reply| reply["requestID"] == "perm_later").then_some(())
+    })
+    .await;
+    assert_eq!(decisions(&acp), vec![json!(["perm_child", "once"]), json!(["perm_later", "once"])]);
+}
+
+#[tokio::test]
+async fn cancelling_the_next_prompt_leaves_older_child_permissions_and_forms_open() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let s = call.session_id.as_str();
+                if call.text == "launch" {
+                    turn(s, &call.id, vec![child_created("ses_child", s, "First")])
+                } else {
+                    vec![delivered(s, &call.id), text_delta(s, "msg_next", "next", 0)]
+                }
+            })),
+            on_interrupt: Some(Arc::new(|s: String| Box::pin(async move { vec![interrupted(&s)] }))),
+            permission: Some(Arc::new(|_| Reply::Pending)),
+            elicitation: Some(Arc::new(|_| Reply::Result(json!({ "action": "accept", "content": { "q0": "Bun" } })))),
+            ..WireOptions::default()
+        },
+        json!({ "elicitation": { "form": {} } }),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "launch").await.unwrap();
+    acp.server.send(&[
+        permission_asked(
+            "ses_child",
+            "perm_child",
+            json!({ "source": { "type": "tool", "messageID": "msg_child", "id": "call_child" } }),
+        ),
+        question("ses_child", "frm_child"),
+    ]);
+    acp.until("child permission", || (lock(&acp.permissions).len() == 1).then_some(())).await;
+    let next = tokio::spawn(acp.begin_prompt("next"));
+    acp.wait_for_update("next chunk", |item| item["update"]["sessionUpdate"] == "agent_message_chunk").await;
+    acp.notify("session/cancel", json!({ "sessionId": acp.session_id }));
+    assert_eq!(next.await.unwrap().unwrap()["stopReason"], "cancelled");
+    assert_eq!(cancel_count(&acp), 0);
+    resolve_permission_once(&acp, 0);
+    acp.until("form replied", || (acp.server.state().replied_forms.len() == 1).then_some(())).await;
+    assert_eq!(decisions(&acp), vec![json!(["perm_child", "once"])]);
+    assert!(acp.server.state().cancelled_forms.is_empty());
+}
+
+#[tokio::test]
+async fn keeps_a_background_job_permission_across_a_later_prompt() {
+    for (when, reason) in [("before", "cancelled"), ("during", "cancelled"), ("during", "end_turn")] {
+        let acp = start_session(
+            WireOptions {
+                on_prompt: Some(events(|call| {
+                    let s = call.session_id.as_str();
+                    if call.text == "launch" {
+                        turn(
+                            s,
+                            &call.id,
+                            vec![
+                                tool_started(s, "call_image", "generate_image"),
+                                tool_called(s, "call_image", json!({ "path": "art.png" })),
+                                tool_succeeded(s, "call_image", json!({ "jobID": "img_1" }), "started"),
+                            ],
+                        )
+                    } else {
+                        vec![delivered(s, &call.id), text_delta(s, "msg_next", "next", 0)]
+                    }
+                })),
+                on_interrupt: Some(Arc::new(|s: String| Box::pin(async move { vec![interrupted(&s)] }))),
+                permission: Some(Arc::new(|_| Reply::Pending)),
+                ..WireOptions::default()
+            },
+            json!({}),
+        )
+        .await;
+        acp.prompt(&acp.session_id, "launch").await.unwrap();
+        let ask = |acp: &Wire| {
+            acp.server.send(&[permission_asked(
+                &acp.session_id,
+                "perm_overwrite",
+                json!({
+                    "action": "edit",
+                    "resources": ["art.png"],
+                    "source": { "type": "tool", "messageID": "msg_tools", "id": "call_image" },
+                }),
+            )]);
+        };
+        if when == "before" {
+            ask(&acp);
+            acp.until("overwrite ask", || (lock(&acp.permissions).len() == 1).then_some(())).await;
+        }
+        let next = tokio::spawn(acp.begin_prompt("next"));
+        acp.wait_for_update("next chunk", |item| item["update"]["sessionUpdate"] == "agent_message_chunk").await;
+        if when == "during" {
+            ask(&acp);
+            acp.until("overwrite ask", || (lock(&acp.permissions).len() == 1).then_some(())).await;
+        }
+        if reason == "cancelled" {
+            acp.notify("session/cancel", json!({ "sessionId": acp.session_id }));
+        } else {
+            acp.server.send(&[succeeded(&acp.session_id)]);
+        }
+        assert_eq!(next.await.unwrap().unwrap()["stopReason"], reason, "{when}/{reason}");
+        assert!(decisions(&acp).is_empty(), "{when}/{reason}");
+        assert_eq!(cancel_count(&acp), 0, "{when}/{reason}");
+        resolve_permission_once(&acp, 0);
+        acp.until("overwrite reply", || (acp.server.state().replies.len() == 1).then_some(())).await;
+        assert_eq!(decisions(&acp), vec![json!(["perm_overwrite", "once"])], "{when}/{reason}");
+    }
+}
+
+#[tokio::test]
+async fn a_script_moving_to_the_background_keeps_its_permission_open_without_delaying_end_turn() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let s = call.session_id.as_str();
+                vec![
+                    delivered(s, &call.id),
+                    tool_started(s, "call_script", "execute"),
+                    tool_called(s, "call_script", json!({ "code": "return await tools.read({ path: 'file' })" })),
+                    permission_asked(
+                        s,
+                        "perm_read",
+                        json!({ "action": "read", "source": { "type": "tool", "messageID": "msg_tools", "id": "call_script" } }),
+                    ),
+                ]
+            })),
+            permission: Some(Arc::new(|_| Reply::Pending)),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    let prompt = tokio::spawn(acp.begin_prompt("launch"));
+    acp.until("script permission", || (lock(&acp.permissions).len() == 1).then_some(())).await;
+    acp.server.send(&[
+        tool_succeeded(&acp.session_id, "call_script", json!({ "jobID": "cm_1" }), "backgrounded"),
+        succeeded(&acp.session_id),
+    ]);
+    assert_eq!(prompt.await.unwrap().unwrap()["stopReason"], "end_turn");
+    resolve_permission_once(&acp, 0);
+    acp.until("script reply", || (acp.server.state().replies.len() == 1).then_some(())).await;
+    assert_eq!(decisions(&acp), vec![json!(["perm_read", "once"])]);
+}
+
+#[tokio::test]
+async fn withdraws_an_interrupted_wakes_tool_permission_before_the_next_prompt_asks() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let s = call.session_id.as_str();
+                if call.text == "launch" {
+                    turn(s, &call.id, vec![])
+                } else {
+                    turn(s, &call.id, vec![permission_asked(s, "perm_next", json!({}))])
+                }
+            })),
+            permission: Some(Arc::new(|req| {
+                if req["toolCall"]["toolCallId"] == "call_wake" { until_withdrawn() } else { allow_once() }
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "launch").await.unwrap();
+    acp.server.send(&[
+        delivered(&acp.session_id, "msg_wake"),
+        tool_started(&acp.session_id, "call_wake", "shell"),
+        tool_called(&acp.session_id, "call_queued", json!({ "command": "pwd" })),
+        permission_asked(
+            &acp.session_id,
+            "perm_wake",
+            json!({ "source": { "type": "tool", "messageID": "msg_wake", "id": "call_wake" } }),
+        ),
+        permission_asked(
+            &acp.session_id,
+            "perm_queued",
+            json!({ "source": { "type": "tool", "messageID": "msg_wake", "id": "call_queued" } }),
+        ),
+    ]);
+    acp.until("wake permission", || (lock(&acp.permissions).len() == 1).then_some(())).await;
+    acp.server.send(&[interrupted(&acp.session_id)]);
+    assert_eq!(acp.prompt(&acp.session_id, "next").await.unwrap()["stopReason"], "end_turn");
+    assert_eq!(cancel_count(&acp), 1);
+    assert_eq!(decisions(&acp), vec![json!(["perm_next", "once"])]);
+}
+
+#[tokio::test]
+async fn lets_a_directly_prompted_child_handle_its_own_permissions_and_forms_until_closed() {
+    let child = "ses_child";
+    let started = durable_event("session.execution.started", json!({ "sessionID": child }));
+    let started_hook = started.clone();
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(move |call| {
+                if call.session_id == child {
+                    turn(
+                        child,
+                        &call.id,
+                        vec![
+                            started_hook.clone(),
+                            permission_asked(child, "perm_child", json!({})),
+                            question(child, "frm_child"),
+                            child_created("ses_nested", child, "Nested"),
+                            tool_started("ses_nested", "call_read", "read"),
+                            tool_called("ses_nested", "call_read", json!({ "path": "notes.md" })),
+                            permission_asked(
+                                "ses_nested",
+                                "perm_nested",
+                                json!({ "source": { "type": "tool", "messageID": "msg_tools", "id": "call_read" } }),
+                            ),
+                            question("ses_nested", "frm_nested"),
+                            succeeded("ses_nested"),
+                        ],
+                    )
+                } else {
+                    turn(
+                        &call.session_id,
+                        &call.id,
+                        vec![child_created(child, &call.session_id, "Child"), succeeded(child)],
+                    )
+                }
+            })),
+            permission: Some(Arc::new(|_| allow_once())),
+            elicitation: Some(Arc::new(|_| Reply::Result(json!({ "action": "accept", "content": { "q0": "Bun" } })))),
+            ..WireOptions::default()
+        },
+        json!({ "elicitation": { "form": {} } }),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "launch").await.unwrap();
+    let mut child_session = make_session(child, "/workspace");
+    child_session["parentID"] = json!(acp.session_id);
+    acp.server.state().sessions.insert(child.to_owned(), child_session);
+    acp.request("session/resume", json!({ "sessionId": child, "cwd": "/workspace", "mcpServers": [] })).await.unwrap();
+    acp.prompt(child, "ask").await.unwrap();
+    let mut wake = vec![started.clone()];
+    wake.extend(turn(child, "msg_wake", vec![permission_asked(child, "perm_wake", json!({}))]));
+    acp.server.send(&wake);
+    acp.until("wake reply", || acp.server.state().replies.iter().any(|r| r["requestID"] == "perm_wake").then_some(()))
+        .await;
+
+    // Both listeners also see new descendants without a listener of their own after the prompt ends.
+    acp.server.send(&[child_created("ses_late", child, "Late"), permission_asked("ses_late", "perm_late", json!({}))]);
+    acp.until("late reply", || acp.server.state().replies.iter().any(|r| r["requestID"] == "perm_late").then_some(()))
+        .await;
+    acp.request("session/close", json!({ "sessionId": child })).await.unwrap();
+    acp.server.send(&[started, permission_asked(child, "perm_parent", json!({}))]);
+    acp.until("parent reply", || {
+        acp.server.state().replies.iter().any(|r| r["requestID"] == "perm_parent").then_some(())
+    })
+    .await;
+    assert_matches(
+        &json!(*lock(&acp.permissions)),
+        &json!([
+            { "sessionId": child },
+            { "sessionId": child, "toolCall": { "toolCallId": "ses_nested:call_read" } },
+            { "sessionId": child },
+            { "sessionId": child, "toolCall": { "toolCallId": "ses_late:perm_late" } },
+            { "sessionId": acp.session_id },
+        ]),
+    );
+    assert_eq!(
+        decisions(&acp),
+        vec![
+            json!(["perm_child", "once"]),
+            json!(["perm_nested", "once"]),
+            json!(["perm_wake", "once"]),
+            json!(["perm_late", "once"]),
+            json!(["perm_parent", "once"]),
+        ]
+    );
+    assert_matches(&json!(*lock(&acp.elicitations)), &json!([{ "sessionId": child }, { "sessionId": child }]));
+    let form_ids: Vec<Value> = acp.server.state().replied_forms.iter().map(|r| r["formID"].clone()).collect();
+    assert_eq!(form_ids, vec![json!("frm_child"), json!("frm_nested")]);
 }

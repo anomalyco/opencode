@@ -1,8 +1,8 @@
 //! Each prompt runs in its own task so it can settle and respond after cancellation. A background follower tracks
 //! unfinished children and the parent turns their reports start. The next prompt inherits those children.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use opencode_api::events::CONNECTED;
 use opencode_api::generated::{
     PromptInputFileAttachment, SessionCommandInput, SessionCompactInput, SessionGetInput, SessionID,
     SessionInboxDelivery, SessionInterruptInput, SessionListInput, SessionMessageID, SessionPromptInput,
-    SessionSyntheticInput, SessionsCursor,
+    SessionSyntheticInput, SessionsCursor, V2Event,
 };
 use opencode_util::lock;
 use serde_json::{Value, json};
@@ -36,15 +36,91 @@ use crate::translate::{self, Output, StartKind, Terminal, TurnContext, TurnState
 /// Core acknowledges an interrupt before its cleanup settles, and its shell tool waits 3 s before SIGKILL.
 pub const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-type Event = Result<translate::Event, opencode_api::error::Error>;
+/// Bounded dedup history for ask events shared across concurrent listener streams.
+const SEEN_LIMIT: usize = 4096;
+
 type Job = BoxFuture<'static, ()>;
 
+struct Ask {
+    session_id: String,
+    tool: Option<String>,
+    prompt_id: Option<String>,
+    settled: oneshot::Sender<()>,
+}
+
+enum Item {
+    Event(Box<Result<translate::Event, opencode_api::error::Error>>),
+    Prompt,
+    Replied,
+    Closed,
+}
+
+enum Signal {
+    Event(Box<translate::Event>),
+    Prompt,
+    Replied,
+}
+
+struct Listener {
+    depths: HashMap<String, u64>,
+    scope: CancellationToken,
+    /// The attached session's scope while parked in background; cancelled synchronously on detach or shutdown.
+    parked: Option<CancellationToken>,
+}
+
+impl Listener {
+    fn alive(&self) -> bool {
+        !self.scope.is_cancelled() && self.parked.as_ref().is_none_or(|scope| !scope.is_cancelled())
+    }
+}
+
+#[derive(Default)]
+struct Seen {
+    set: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl Seen {
+    fn insert(&mut self, key: &str) -> bool {
+        if key.is_empty() {
+            return true;
+        }
+        if !self.set.insert(key.to_owned()) {
+            return false;
+        }
+        self.order.push_back(key.to_owned());
+        if self.order.len() > SEEN_LIMIT
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.set.remove(&oldest);
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+struct Routing {
+    listeners: HashMap<u64, Listener>,
+    seen: Seen,
+}
+
 struct Subscription {
+    id: u64,
     /// Closing it ends the event stream and the ask worker.
     scope: CancellationToken,
-    events: tokio::sync::Mutex<mpsc::UnboundedReceiver<Event>>,
-    asks: mpsc::UnboundedSender<Job>,
-    settled: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    sender: mpsc::UnboundedSender<Item>,
+    events: tokio::sync::Mutex<mpsc::UnboundedReceiver<Item>>,
+    /// Set once the stream yields an error or EOF so subsequent reads fail immediately while `sender` remains alive.
+    closed: AtomicBool,
+    ask_queue: mpsc::UnboundedSender<Job>,
+    asks: Mutex<HashMap<String, Ask>>,
+    routing: Arc<Mutex<Routing>>,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        lock(&self.routing).listeners.remove(&self.id);
+    }
 }
 
 #[derive(Clone)]
@@ -52,16 +128,27 @@ struct Turn {
     ctx: Arc<TurnContext>,
     state: Arc<Mutex<TurnState>>,
     subscription: Arc<Subscription>,
-    /// Cancelled when the turn winds down; queued asks then answer with their fallback.
+    /// Cancelled when the turn winds down; foreground prompt asks then answer with their fallback.
     cancelled: CancellationToken,
 }
 
-/// The state a session's next turn inherits its children from, and the follower that still folds into it.
+#[derive(Clone)]
+struct Prompt {
+    turn: Turn,
+    /// Before delivery and after the terminal event the subscription belongs to the background.
+    background: Arc<Mutex<Option<Turn>>>,
+}
+
+struct Active {
+    turn: Turn,
+    ended: CancellationToken,
+}
+
+/// The state a session's next turn inherits from, and the active follower that still reads its subscription.
 struct Background {
     attached: Weak<Attached>,
     state: Arc<Mutex<TurnState>>,
-    /// The follower's stop token, and the token cancelled once it has ended.
-    follower: Option<(CancellationToken, CancellationToken)>,
+    active: Option<Active>,
 }
 
 /// How `execute` ended.
@@ -85,6 +172,7 @@ pub struct Turns {
     capabilities: Arc<Mutex<Capabilities>>,
     turns: Mutex<HashMap<String, Handle>>,
     backgrounds: Mutex<HashMap<String, Background>>,
+    routing: Arc<Mutex<Routing>>,
     serial: AtomicU64,
     drain_timeout: Duration,
     scope: CancellationToken,
@@ -147,6 +235,7 @@ impl Turns {
             capabilities,
             turns: Mutex::default(),
             backgrounds: Mutex::default(),
+            routing: Arc::default(),
             serial: AtomicU64::new(0),
             drain_timeout,
             scope,
@@ -224,6 +313,30 @@ impl Turns {
         }
     }
 
+    /// Stops any parked background listener synchronously once its session detaches.
+    pub fn detach(&self, session_id: &str) {
+        if let Some(background) = lock(&self.backgrounds).remove(session_id)
+            && let Some(active) = background.active
+        {
+            self.close_subscription(&active.turn.subscription);
+        }
+    }
+
+    fn close_subscription(&self, subscription: &Subscription) {
+        subscription.scope.cancel();
+        lock(&self.routing).listeners.remove(&subscription.id);
+    }
+
+    async fn interrupt(&self, session_id: &str) {
+        if let Err(error) = self
+            .client
+            .session_interrupt(&SessionInterruptInput { session_id: SessionID(session_id.to_owned()), resume: None })
+            .await
+        {
+            log::warn!(cause = error.to_string().as_str(); "ACP server interrupt failed");
+        }
+    }
+
     async fn run(
         self: &Arc<Self>,
         session_id: &str,
@@ -234,8 +347,29 @@ impl Turns {
         let attached = self.sessions.require(session_id)?;
         self.sessions.restore_mcp(&attached).await?;
         let prepared = prompt::prepare(&self.catalogs.get(&attached.cwd).await?, content).await?;
+        let has_active = lock(&self.backgrounds)
+            .get(&attached.id)
+            .is_some_and(|bg| Weak::ptr_eq(&bg.attached, &Arc::downgrade(&attached)) && bg.active.is_some());
+        // Commands don't have a matching inbox delivery. Leave the existing consumer running.
+        if prepared.command.is_some() && has_active {
+            let exit = if cancel.is_cancelled() {
+                Exit::Interrupted
+            } else {
+                tokio::select! {
+                    result = self.submit(&attached, &prepared) => match result {
+                        Ok(()) => Exit::Done(Terminal::Succeeded),
+                        Err(failure) => Exit::Failed(failure),
+                    },
+                    () = cancel.cancelled() => {
+                        self.interrupt(&attached.id).await;
+                        Exit::Interrupted
+                    }
+                }
+            };
+            return self.settle(&attached, &TurnState::default(), exit, cancel).await;
+        }
         let capabilities = *lock(&self.capabilities);
-        let turn = self
+        let prompt = self
             .open(
                 &attached,
                 TurnContext {
@@ -250,48 +384,85 @@ impl Turns {
         let exit = if cancel.is_cancelled() {
             Exit::Interrupted
         } else {
-            self.execute(&attached, &prepared, &turn, cancel).await
+            self.execute(&attached, &prepared, &prompt, cancel).await
         };
-        self.handoff(&attached, &turn, &exit, responded);
-        let current = lock(&turn.state).clone();
+        self.handoff(&attached, &prompt, &exit, responded);
+        let current = lock(&prompt.turn.state).clone();
         self.settle(&attached, &current, exit, cancel).await
     }
 
     // Parented to the agent scope; the session scope may already be closed.
-    async fn open(self: &Arc<Self>, attached: &Arc<Attached>, ctx: TurnContext) -> Turn {
+    async fn open(self: &Arc<Self>, attached: &Arc<Attached>, ctx: TurnContext) -> Prompt {
         let mut state = TurnState::default();
         let previous = lock(&self.backgrounds).remove(&attached.id);
         if let Some(previous) = previous.filter(|previous| Weak::ptr_eq(&previous.attached, &Arc::downgrade(attached)))
         {
-            // Inherit only once the follower has ended, so an event it is folding is not lost (TS: `Fiber.interrupt`).
-            if let Some((stop, ended)) = previous.follower {
-                stop.cancel();
-                ended.cancelled().await;
+            // Let the background consumer finish its current update and drain to the marker.
+            // The subscription, its queued events and its ask worker stay alive across prompts.
+            if let Some(active) = previous.active {
+                let _ = active.turn.subscription.sender.send(Item::Prompt);
+                active.ended.cancelled().await;
+                if !active.turn.subscription.scope.is_cancelled() {
+                    if let Some(listener) = lock(&self.routing).listeners.get_mut(&active.turn.subscription.id) {
+                        listener.parked = None;
+                    }
+                    return Prompt {
+                        turn: Turn {
+                            ctx: Arc::new(ctx),
+                            state: Arc::new(Mutex::new(state)),
+                            subscription: active.turn.subscription.clone(),
+                            cancelled: CancellationToken::new(),
+                        },
+                        background: Arc::new(Mutex::new(Some(active.turn))),
+                    };
+                }
             }
-            let inherited = lock(&previous.state);
-            state.children = inherited.children.clone();
-            state.open_children = inherited.open_children.clone();
-            state.shells = inherited.shells.clone();
+            state = inherit(&lock(&previous.state));
         }
         let scope = self.scope.child_token();
-        let (event_sender, events) = mpsc::unbounded_channel();
+        let id = self.serial.fetch_add(1, Ordering::Relaxed);
+        let mut depths = HashMap::from([(attached.id.clone(), 0u64)]);
+        for child in state.children.values() {
+            depths.insert(child.id.clone(), child.depth);
+        }
+        lock(&self.routing).listeners.insert(id, Listener { depths, scope: scope.clone(), parked: None });
+        let (sender, events) = mpsc::unbounded_channel();
+        let event_sender = sender.clone();
         let client = self.client.clone();
         let stream_scope = scope.clone();
+        let routing = self.routing.clone();
         tokio::spawn(async move {
-            let mut stream = subscribe(&client);
+            let mut stream = subscribe::<translate::Event>(&client);
             loop {
                 let event = tokio::select! {
                     event = stream.next() => event,
                     () = stream_scope.cancelled() => return,
                 };
-                let Some(event) = event else { return };
+                let Some(event) = event else {
+                    let _ = event_sender.send(Item::Closed);
+                    return;
+                };
+                // Index each newly created child across every active listener before any consumer can handle a
+                // descendant ask, even if the closer listener is still sending tool updates.
+                if let Ok(incoming) = &event
+                    && let V2Event::SessionCreated(created) = &incoming.event
+                    && let Some(parent_id) =
+                        created.data.parent_id.as_ref().map(SessionID::as_str).filter(|id| !id.is_empty())
+                {
+                    let mut routing = lock(&routing);
+                    for listener in routing.listeners.values_mut() {
+                        if let Some(&depth) = listener.depths.get(parent_id) {
+                            listener.depths.entry(created.data.session_id.0.clone()).or_insert(depth + 1);
+                        }
+                    }
+                }
                 let failed = event.is_err();
-                if event_sender.send(event).is_err() || failed {
+                if event_sender.send(Item::Event(Box::new(event))).is_err() || failed {
                     return;
                 }
             }
         });
-        let (asks, mut jobs) = mpsc::unbounded_channel::<Job>();
+        let (ask_queue, mut jobs) = mpsc::unbounded_channel::<Job>();
         let worker_scope = scope.clone();
         tokio::spawn(async move {
             loop {
@@ -306,16 +477,23 @@ impl Turns {
                 }
             }
         });
-        Turn {
-            ctx: Arc::new(ctx),
-            state: Arc::new(Mutex::new(state)),
-            subscription: Arc::new(Subscription {
-                scope,
-                events: tokio::sync::Mutex::new(events),
-                asks,
-                settled: Mutex::default(),
-            }),
-            cancelled: CancellationToken::new(),
+        Prompt {
+            turn: Turn {
+                ctx: Arc::new(ctx),
+                state: Arc::new(Mutex::new(state)),
+                subscription: Arc::new(Subscription {
+                    id,
+                    scope,
+                    sender,
+                    events: tokio::sync::Mutex::new(events),
+                    closed: AtomicBool::new(false),
+                    ask_queue,
+                    asks: Mutex::default(),
+                    routing: self.routing.clone(),
+                }),
+                cancelled: CancellationToken::new(),
+            },
+            background: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -323,27 +501,29 @@ impl Turns {
         self: &Arc<Self>,
         attached: &Attached,
         prepared: &Prepared,
-        turn: &Turn,
+        prompt: &Prompt,
         cancel: &CancellationToken,
     ) -> Exit {
         // The feed opens with `server.connected`, so every event the submission causes comes after it.
-        let first = tokio::select! {
-            event = take(&turn.subscription) => event,
-            () = cancel.cancelled() => return Exit::Interrupted,
-        };
-        match first {
-            Err(failure) => return Exit::Failed(failure),
-            Ok(event) if event.event.tag() != CONNECTED => {
-                return Exit::Failed(Failure::Defect {
-                    name: Some("Error".to_owned()),
-                    detail: format!("expected server.connected, got {}", event.event.tag()),
-                });
+        if lock(&prompt.background).is_none() {
+            let first = tokio::select! {
+                event = take(&prompt.turn.subscription) => event,
+                () = cancel.cancelled() => return Exit::Interrupted,
+            };
+            match first {
+                Err(failure) => return Exit::Failed(failure),
+                Ok(Signal::Event(event)) if event.event.tag() == CONNECTED => {}
+                Ok(_) => {
+                    return Exit::Failed(Failure::Defect {
+                        name: Some("Error".to_owned()),
+                        detail: "expected server.connected".to_owned(),
+                    });
+                }
             }
-            Ok(_) => {}
         }
         let (result_sender, mut result) = watch::channel::<Option<Result<Terminal, Failure>>>(None);
         let this = self.clone();
-        let consumer = turn.clone();
+        let consumer = prompt.clone();
         let events = tokio::spawn(async move {
             let terminal = this.consume(&consumer).await;
             result_sender.send_replace(Some(terminal));
@@ -364,7 +544,7 @@ impl Turns {
                 Err(failure) => Exit::Failed(failure),
             },
             () = cancel.cancelled() => {
-                self.wind_down(turn, &mut result, &abort).await;
+                self.wind_down(&prompt.turn, &mut result, &abort).await;
                 Exit::Interrupted
             }
         }
@@ -469,16 +649,7 @@ impl Turns {
         events: &tokio::task::AbortHandle,
     ) {
         turn.cancelled.cancel();
-        if let Err(error) = self
-            .client
-            .session_interrupt(&SessionInterruptInput {
-                session_id: SessionID(turn.ctx.session_id.clone()),
-                resume: None,
-            })
-            .await
-        {
-            log::warn!(cause = error.to_string().as_str(); "ACP server interrupt failed");
-        }
+        self.interrupt(&turn.ctx.session_id).await;
         if !lock(&turn.state).started {
             return;
         }
@@ -488,67 +659,74 @@ impl Turns {
         events.abort();
         let abandoned = translate::abandon(&mut lock(&turn.state), &turn.ctx);
         for output in abandoned.outputs {
-            let _ = self.interpret(turn, output).await;
+            let _ = self.interpret(turn, output, "").await;
         }
     }
 
     fn handoff(
         self: &Arc<Self>,
         attached: &Arc<Attached>,
-        turn: &Turn,
+        prompt: &Prompt,
         exit: &Exit,
         mut responded: watch::Receiver<bool>,
     ) {
-        let close = turn.subscription.scope.clone();
-        if matches!(exit, Exit::Failed(_)) {
-            close.cancel();
+        let existing = lock(&prompt.background).take();
+        if existing.is_none() && matches!(exit, Exit::Failed(_)) {
+            self.close_subscription(&prompt.turn.subscription);
             return;
         }
-        let state = lock(&turn.state).clone();
-        let mut backgrounds = lock(&self.backgrounds);
-        if !translate::pending(&state) {
+        let state = lock(&prompt.turn.state).clone();
+        // A cancelled prompt may already have scheduled work that will wake this session.
+        if existing.is_none()
+            && matches!(exit, Exit::Failed(_) | Exit::Interrupted)
+            && !state.started
+            && !translate::pending(&state)
+        {
             if !state.children.is_empty() {
-                let background =
-                    Background { attached: Arc::downgrade(attached), state: turn.state.clone(), follower: None };
-                backgrounds.insert(attached.id.clone(), background);
+                lock(&self.backgrounds).insert(
+                    attached.id.clone(),
+                    Background { attached: Arc::downgrade(attached), state: prompt.turn.state.clone(), active: None },
+                );
             }
-            close.cancel();
+            self.close_subscription(&prompt.turn.subscription);
             return;
         }
-        // Children and background shells outlive a cancelled turn, so their asks and the turns they wake still
-        // reach the client.
-        let next = Arc::new(Mutex::new(TurnState { started: false, ..state }));
-        let (stop, ended) = (CancellationToken::new(), CancellationToken::new());
-        let follower = Some((stop.clone(), ended.clone()));
-        let background = Background { attached: Arc::downgrade(attached), state: next.clone(), follower };
-        backgrounds.insert(attached.id.clone(), background);
-        drop(backgrounds);
-        let background = Turn {
-            ctx: Arc::new(TurnContext { start: None, ..(*turn.ctx).clone() }),
-            state: next,
-            subscription: turn.subscription.clone(),
-            cancelled: CancellationToken::new(),
+        let next = existing.unwrap_or_else(|| background_turn(&prompt.turn));
+        let Some(session_scope) = self.sessions.scope(attached) else {
+            self.close_subscription(&next.subscription);
+            return;
+        };
+        if let Some(listener) = lock(&self.routing).listeners.get_mut(&next.subscription.id) {
+            listener.parked = Some(session_scope.clone());
+        }
+        let ended = CancellationToken::new();
+        lock(&self.backgrounds).insert(
+            attached.id.clone(),
+            Background {
+                attached: Arc::downgrade(attached),
+                state: next.state.clone(),
+                active: Some(Active { turn: next.clone(), ended: ended.clone() }),
+            },
+        );
+        // MCP events and job completions can wake an idle session repeatedly without a known child or shell.
+        // Returning normally transfers the subscription to open(); errors and session teardown close it.
+        let cleanup = Cleanup {
+            turns: self.clone(),
+            session_id: attached.id.clone(),
+            subscription: next.subscription.clone(),
+            transferred: false,
+            ended,
         };
         let this = self.clone();
-        let guard = close.clone().drop_guard();
-        // Dropped with the work, however it ends: stopped, its session closed, or never forked.
-        let ended = ended.drop_guard();
         let work = async move {
-            let _guard = guard;
-            let _ended = ended;
-            let follow = async {
-                // The prompt's response goes first.
-                let _ = responded.wait_for(|done| *done).await;
-                let _ = this.follow_background(&background).await;
-            };
-            tokio::select! {
-                () = follow => {}
-                () = stop.cancelled() => {}
+            let mut cleanup = cleanup;
+            // The prompt's response goes first.
+            let _ = responded.wait_for(|done| *done).await;
+            if this.follow_background(&next, &session_scope).await.is_ok() {
+                cleanup.transferred = true;
             }
         };
-        if self.sessions.fork(attached, work).is_err() {
-            close.cancel();
-        }
+        let _ = self.sessions.fork(attached, work);
     }
 
     async fn settle(
@@ -600,43 +778,137 @@ impl Turns {
         )
     }
 
-    /// Folds the next event and interprets its outputs. Returns the terminal and whether background work can still
-    /// wake the session.
-    async fn advance(self: &Arc<Self>, turn: &Turn) -> Result<(Option<Terminal>, bool), Failure> {
-        let event = take(&turn.subscription).await?;
-        let (folded, pending) = {
+    fn claim_ask(&self, subscription: &Subscription, child: Option<&child::Session>, key: &str) -> bool {
+        let mut routing = lock(&self.routing);
+        if !routing.listeners.get(&subscription.id).is_some_and(Listener::alive) {
+            return false;
+        }
+        // The closest listener projects the tool call. A direct listener has depth zero.
+        if let Some(child) = child
+            && routing.listeners.iter().any(|(&id, listener)| {
+                id != subscription.id
+                    && listener.alive()
+                    && listener.depths.get(&child.id).is_some_and(|&depth| depth < child.depth)
+            })
+        {
+            return false;
+        }
+        routing.seen.insert(key)
+    }
+
+    async fn advance(self: &Arc<Self>, turn: &Turn, event: &translate::Event) -> Result<Option<Terminal>, Failure> {
+        // A script can move to the background while one of its permissions is still pending.
+        if let V2Event::SessionToolSuccess(success) = &event.event
+            && success.data.metadata.as_ref().and_then(|meta| meta.get("jobID")).and_then(Value::as_str).is_some()
+        {
+            for ask in lock(&turn.subscription.asks).values_mut() {
+                if ask.session_id == success.data.session_id.as_str()
+                    && ask.tool.as_deref() == Some(success.data.id.as_str())
+                {
+                    ask.tool = None;
+                    ask.prompt_id = None;
+                }
+            }
+        }
+        // Permission.assert silently removes interrupted tool requests. Other sessions can still be running.
+        if let V2Event::SessionExecutionInterrupted(interrupted) = &event.event {
+            let ids: Vec<String> = lock(&turn.subscription.asks)
+                .iter()
+                .filter(|(_, ask)| ask.tool.is_some() && ask.session_id == interrupted.data.session_id.as_str())
+                .map(|(id, _)| id.clone())
+                .collect();
+            if !ids.is_empty() {
+                let mut state = lock(&turn.state);
+                for id in ids {
+                    withdraw(&turn.subscription, &id);
+                    state.asks.remove(&id);
+                }
+            }
+        }
+        let folded = {
             let mut state = lock(&turn.state);
-            let folded = translate::fold(&mut state, &event, &turn.ctx);
-            (folded, translate::pending(&state))
+            translate::fold(&mut state, event, &turn.ctx)
         };
+        let event_id = ask_event_id(&event.event);
         for output in folded.outputs {
-            self.interpret(turn, output).await?;
+            self.interpret(turn, output, event_id).await?;
         }
-        Ok((folded.terminal, pending))
+        Ok(folded.terminal)
     }
 
-    async fn consume(self: &Arc<Self>, turn: &Turn) -> Result<Terminal, Failure> {
+    async fn consume(self: &Arc<Self>, prompt: &Prompt) -> Result<Terminal, Failure> {
+        let start_id = prompt.turn.ctx.start.as_ref().map(|start| start.id.as_str());
         loop {
-            let (terminal, _) = self.advance(turn).await?;
-            if let Some(terminal) = terminal {
-                asks_settled(&turn.subscription).await;
-                return Ok(terminal);
+            let Signal::Event(event) = take(&prompt.turn.subscription).await? else { continue };
+            // An idle session can wake even after we submit a prompt, up to its matching delivery.
+            let background = lock(&prompt.background).clone();
+            if let Some(bg) = background {
+                let delivered = matches!(
+                    &event.event,
+                    V2Event::SessionInboxDelivered(delivered)
+                        if delivered.data.session_id.as_str() == prompt.turn.ctx.session_id
+                            && Some(delivered.data.inbox_id.as_str()) == start_id
+                );
+                if !delivered {
+                    self.advance(&bg, &event).await?;
+                    continue;
+                }
+                *lock(&prompt.turn.state) = inherit(&lock(&bg.state));
+                *lock(&prompt.background) = None;
+            }
+            let Some(terminal) = self.advance(&prompt.turn, &event).await? else { continue };
+            // Keep reading settlements even when a foreground reply is queued behind a child's dialog.
+            let bg = background_turn(&prompt.turn);
+            *lock(&prompt.background) = Some(bg.clone());
+            while start_id.is_some_and(|id| {
+                lock(&prompt.turn.subscription.asks).values().any(|ask| ask.prompt_id.as_deref() == Some(id))
+            }) {
+                if let Signal::Event(next) = take(&prompt.turn.subscription).await? {
+                    self.advance(&bg, &next).await?;
+                }
+            }
+            return Ok(terminal);
+        }
+    }
+
+    /// Keep consuming replies that settle outstanding child asks, even when the parent goes idle.
+    async fn follow_background(
+        self: &Arc<Self>,
+        turn: &Turn,
+        session_scope: &CancellationToken,
+    ) -> Result<(), Failure> {
+        loop {
+            let signal = tokio::select! {
+                biased;
+                () = session_scope.cancelled() => return Err(Failure::ServerUnavailable),
+                signal = take(&turn.subscription) => signal?,
+            };
+            match signal {
+                Signal::Prompt => return Ok(()),
+                Signal::Replied => {}
+                Signal::Event(event) => {
+                    self.advance(turn, &event).await?;
+                }
             }
         }
     }
 
-    /// Until a parent turn ends with no child open and no background shell left to wake it.
-    async fn follow_background(self: &Arc<Self>, turn: &Turn) -> Result<(), Failure> {
-        loop {
-            let (terminal, pending) = self.advance(turn).await?;
-            if terminal.is_some() && !pending {
-                asks_settled(&turn.subscription).await;
-                return Ok(());
+    async fn interpret(self: &Arc<Self>, turn: &Turn, output: Output<'_>, event_id: &str) -> Result<(), Failure> {
+        match &output {
+            Output::PermissionAsk { ask, child, .. } => {
+                let key = if event_id.is_empty() { ask.id.as_str() } else { event_id };
+                if !self.claim_ask(&turn.subscription, child.as_deref(), key) {
+                    return Ok(());
+                }
             }
+            Output::FormAsk { form, child } => {
+                let key = if event_id.is_empty() { form.id.as_str() } else { event_id };
+                if !self.claim_ask(&turn.subscription, child.as_deref(), key) {
+                    return Ok(());
+                }
+            }
+            _ => {}
         }
-    }
-
-    async fn interpret(self: &Arc<Self>, turn: &Turn, output: Output<'_>) -> Result<(), Failure> {
         match output {
             Output::SessionUpdate { mut update, diff } => {
                 permission::add_completed_diffs(&mut update, diff.as_ref(), &turn.ctx.cwd).await;
@@ -653,6 +925,9 @@ impl Turns {
             }
             Output::PermissionAsk { ask, tool, child } => {
                 let id = ask.id.0.clone();
+                let session_id = ask.session_id.0.clone();
+                let has_source = ask.source.is_some();
+                let tool_id = tool.is_some().then(|| ask.source.as_ref().map(|source| source.id.clone())).flatten();
                 let input = Arc::new(permission::Input {
                     client: self.client.clone(),
                     connection: self.connection.clone(),
@@ -666,6 +941,9 @@ impl Turns {
                 queue_ask(
                     turn,
                     id,
+                    session_id,
+                    has_source,
+                    tool_id,
                     Box::pin(async move { permission::ask(&asking).await }),
                     "reject".to_owned(),
                     move |decision| Box::pin(async move { permission::respond(&input, &decision).await }),
@@ -673,6 +951,8 @@ impl Turns {
                 Ok(())
             }
             Output::FormAsk { form, child } => {
+                let id = form.id.0.clone();
+                let session_id = form.session_id.clone();
                 // The form becomes a JSON Schema, which elicitation builds from its JSON.
                 let form = serde_json::to_value(&form).unwrap_or_default();
                 let capabilities = *lock(&self.capabilities);
@@ -680,7 +960,6 @@ impl Turns {
                     elicitation::cancel_unshown(&self.client, &form).await;
                     return Ok(());
                 };
-                let id = form.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
                 let tool_call_sent = child.as_deref().is_none_or(|child| translate::project_child(&turn.ctx, child));
                 let input = Arc::new(elicitation::Input {
                     client: self.client.clone(),
@@ -695,6 +974,9 @@ impl Turns {
                 queue_ask(
                     turn,
                     id,
+                    session_id,
+                    false,
+                    None,
                     Box::pin(async move { elicitation::ask(&asking).await }),
                     elicitation::Outcome::Cancel,
                     move |outcome| Box::pin(async move { elicitation::respond(&input, outcome).await }),
@@ -702,9 +984,7 @@ impl Turns {
                 Ok(())
             }
             Output::AskSettled { id } => {
-                if let Some(settled) = lock(&turn.subscription.settled).remove(id) {
-                    let _ = settled.send(());
-                }
+                withdraw(&turn.subscription, id);
                 Ok(())
             }
         }
@@ -719,6 +999,81 @@ impl Drop for AbortOnDrop {
     }
 }
 
+struct Cleanup {
+    turns: Arc<Turns>,
+    session_id: String,
+    subscription: Arc<Subscription>,
+    transferred: bool,
+    ended: CancellationToken,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if !self.transferred {
+            self.turns.close_subscription(&self.subscription);
+            let mut backgrounds = lock(&self.turns.backgrounds);
+            if backgrounds
+                .get(&self.session_id)
+                .and_then(|bg| bg.active.as_ref())
+                .is_some_and(|active| active.turn.subscription.id == self.subscription.id)
+            {
+                backgrounds.remove(&self.session_id);
+            }
+        }
+        self.ended.cancel();
+    }
+}
+
+struct FinishAsk {
+    subscription: Arc<Subscription>,
+    id: String,
+}
+
+impl Drop for FinishAsk {
+    fn drop(&mut self) {
+        if let Some(ask) = lock(&self.subscription.asks).remove(&self.id)
+            && ask.prompt_id.is_some()
+        {
+            let _ = self.subscription.sender.send(Item::Replied);
+        }
+    }
+}
+
+fn inherit(state: &TurnState) -> TurnState {
+    TurnState {
+        children: state.children.clone(),
+        open_children: state.open_children.clone(),
+        shells: state.shells.clone(),
+        asks: state.asks.clone(),
+        tools: state.tools.clone(),
+        ..TurnState::default()
+    }
+}
+
+fn background_turn(turn: &Turn) -> Turn {
+    let state = TurnState { started: false, ..lock(&turn.state).clone() };
+    Turn {
+        ctx: Arc::new(TurnContext { start: None, ..(*turn.ctx).clone() }),
+        state: Arc::new(Mutex::new(state)),
+        subscription: turn.subscription.clone(),
+        cancelled: CancellationToken::new(),
+    }
+}
+
+fn ask_event_id(event: &V2Event) -> &str {
+    match event {
+        V2Event::PermissionAsked(asked) => asked.id.as_str(),
+        V2Event::FormCreated(created) => created.id.as_str(),
+        _ => "",
+    }
+}
+
+fn withdraw(subscription: &Subscription, id: &str) {
+    if let Some(ask) = lock(&subscription.asks).remove(id) {
+        let _ = ask.settled.send(());
+    }
+}
+
 async fn join(result: &mut watch::Receiver<Option<Result<Terminal, Failure>>>) -> Result<Terminal, Failure> {
     match result.wait_for(Option::is_some).await {
         Ok(value) => value.clone().unwrap_or(Err(Failure::ServerUnavailable)),
@@ -726,44 +1081,60 @@ async fn join(result: &mut watch::Receiver<Option<Result<Terminal, Failure>>>) -
     }
 }
 
-async fn take(subscription: &Subscription) -> Result<translate::Event, Failure> {
+async fn take(subscription: &Subscription) -> Result<Signal, Failure> {
+    if subscription.closed.load(Ordering::Acquire) {
+        return Err(Failure::ServerUnavailable);
+    }
     match subscription.events.lock().await.recv().await {
-        Some(Ok(event)) => Ok(event),
-        Some(Err(error)) => Err(classify(&error)),
-        None => Err(Failure::ServerUnavailable),
+        Some(Item::Event(event)) => match *event {
+            Ok(event) => Ok(Signal::Event(Box::new(event))),
+            Err(error) => {
+                subscription.closed.store(true, Ordering::Release);
+                Err(classify(&error))
+            }
+        },
+
+        Some(Item::Prompt) => Ok(Signal::Prompt),
+        Some(Item::Replied) => Ok(Signal::Replied),
+        Some(Item::Closed) | None => {
+            subscription.closed.store(true, Ordering::Release);
+            Err(Failure::ServerUnavailable)
+        }
     }
 }
 
-async fn asks_settled(subscription: &Subscription) {
-    let (sender, receiver) = oneshot::channel();
-    if subscription
-        .asks
-        .send(Box::pin(async move {
-            let _ = sender.send(());
-        }))
-        .is_err()
-    {
-        return;
-    }
-    let _ = receiver.await;
-}
-
+#[allow(clippy::too_many_arguments, reason = "matches TS queueAsk parameters without introducing a one-off wrapper")]
 fn queue_ask<A: Send + 'static>(
     turn: &Turn,
     id: String,
+    session_id: String,
+    has_source: bool,
+    tool: Option<String>,
     ask: BoxFuture<'static, Result<A, Failure>>,
     fallback: A,
     respond: impl FnOnce(A) -> BoxFuture<'static, Result<(), Failure>> + Send + 'static,
 ) {
     let (settled_sender, settled) = oneshot::channel();
-    lock(&turn.subscription.settled).insert(id, settled_sender);
+    // A completed call can still ask from its background job, even during another prompt.
+    let root = session_id == turn.ctx.session_id && (!has_source || tool.is_some());
+    let prompt_id = root.then(|| turn.ctx.start.as_ref().map(|start| start.id.clone())).flatten();
+    let subscription = turn.subscription.clone();
+    lock(&subscription.asks).insert(id.clone(), Ask { session_id, tool, prompt_id, settled: settled_sender });
     let cancelled = turn.cancelled.clone();
     let job = async move {
-        // Checked in order, so an earlier cancel never starts the ask.
+        let finish = FinishAsk { subscription, id };
+        let cancel_ask = async {
+            cancelled.cancelled().await;
+            if lock(&finish.subscription.asks).get(&finish.id).is_some_and(|ask| ask.prompt_id.is_some()) {
+                return;
+            }
+            std::future::pending::<()>().await;
+        };
+        // Checked in order, so a settlement or an earlier cancel never starts the ask.
         let outcome = tokio::select! {
             biased;
-            () = cancelled.cancelled() => Some(fallback),
             _ = settled => None,
+            () = cancel_ask => Some(fallback),
             asked = ask => match asked {
                 Ok(outcome) => Some(outcome),
                 Err(failure) => {
@@ -781,5 +1152,5 @@ fn queue_ask<A: Send + 'static>(
             log::warn!(cause = failure.tag(); "ACP ask reply failed");
         }
     };
-    let _ = turn.subscription.asks.send(Box::pin(job));
+    let _ = turn.subscription.ask_queue.send(Box::pin(job));
 }

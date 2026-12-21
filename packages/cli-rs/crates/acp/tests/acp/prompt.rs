@@ -850,6 +850,25 @@ async fn reports_full_file_diffs_for_a_completed_edit_and_patch() {
 }
 
 #[tokio::test]
+async fn streams_a_later_wake_after_cancelling_a_prompt_without_a_tracked_child_or_shell() {
+    let acp = start_session(held(), json!({})).await;
+    let prompt = tokio::spawn(acp.begin_prompt("hold"));
+    admitted(&acp).await;
+    acp.notify("session/cancel", json!({ "sessionId": acp.session_id }));
+    assert_matches(&prompt.await.unwrap().unwrap(), &json!({ "stopReason": "cancelled" }));
+
+    acp.server.send(&turn(
+        &acp.session_id,
+        "msg_notice",
+        vec![text_delta(&acp.session_id, "msg_wake", "after cancel", 0)],
+    ));
+    acp.wait_for_update("wake after cancel", |update| {
+        update["update"]["sessionUpdate"] == "agent_message_chunk"
+            && update["update"]["content"]["text"] == "after cancel"
+    })
+    .await;
+}
+#[tokio::test]
 async fn cancel_request_on_the_prompt_cancels_the_turn_like_session_cancel() {
     let acp = start_session(held(), json!({})).await;
     let cancel = CancellationToken::new();
