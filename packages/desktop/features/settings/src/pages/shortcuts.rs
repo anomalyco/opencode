@@ -9,15 +9,29 @@ mod leader;
 mod machine;
 mod render;
 mod row;
+#[cfg(target_arch = "wasm32")]
+pub mod split_bridge;
 
 use opencode_i18n::t;
 use opencode_ui::keymap::{Bind, overrides, types_plain_text_in_field, valid_prompt_first_stroke};
+#[cfg(target_arch = "wasm32")]
+use opencode_ui::palette::Pal;
+#[cfg(target_arch = "wasm32")]
+use rune::El;
 use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, KeySequence, TextEdit, Tx};
 
 pub use self::conflicts::{ConflictCheck, ConflictTarget};
 pub use self::machine::{Capture, Effect, Event, State};
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::render::view;
 pub(crate) use self::cache::cached_entries as cached_shortcut_entries;
+
+/// Settings › Shortcuts page (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
+    split_bridge::view(s, p)
+}
+
 use self::cache::{default_bindings_for, entries};
 use self::conflicts::{has_leader_modifier, is_default_spec};
 use self::machine::capture_button_key;
@@ -34,7 +48,7 @@ fn dispatch(s: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
     let effects = s.settings_pages_mut().shortcuts.capture.step(event);
     for effect in effects {
         match effect {
-            Effect::Bind { id, spec } => bind(s, &id, &spec),
+            Effect::Bind { id, spec } => bind_impl(s, &id, &spec),
             Effect::Replace { id, spec, conflicts } => {
                 let mut updates: Vec<(&str, &str)> = Vec::with_capacity(conflicts.len() + 1);
                 for target in &conflicts {
@@ -43,8 +57,8 @@ fn dispatch(s: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
                 updates.push((id.as_str(), spec.as_str()));
                 apply_keybind_updates(s, &updates);
             }
-            Effect::ResetOne(id) => reset_one(s, &id),
-            Effect::Reset => reset(s),
+            Effect::ResetOne(id) => reset_one_impl(s, &id),
+            Effect::Reset => reset_impl(s),
             Effect::ConflictToast { keys, titles } => s.toast_say(
                 t!("settings.shortcuts.conflict.title").into(),
                 t!(
@@ -157,6 +171,17 @@ fn apply_keybind_updates(s: &mut dyn SettingsHost, updates: &[(&str, &str)]) {
 
 /// Saves `spec` as command `id`'s keys, removing any legacy id or redundant default entry.
 pub fn bind(s: &mut dyn SettingsHost, id: &str, spec: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::bind(s, id, spec);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        bind_impl(s, id, spec);
+    }
+}
+
+fn bind_impl(s: &mut dyn SettingsHost, id: &str, spec: &str) {
     if id == LEADER_KEY_ID {
         let next = (!spec.is_empty() && !spec.eq_ignore_ascii_case("none")).then(|| spec.to_owned());
         change_settings(s, |x| x.terminal_leader_key = next);
@@ -167,6 +192,17 @@ pub fn bind(s: &mut dyn SettingsHost, id: &str, spec: &str) {
 
 /// Restores command `id` (and any legacy id it was saved under) to its default shortcut.
 pub fn reset_one(s: &mut dyn SettingsHost, id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::reset_one(s, id);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        reset_one_impl(s, id);
+    }
+}
+
+fn reset_one_impl(s: &mut dyn SettingsHost, id: &str) {
     if id == LEADER_KEY_ID {
         change_settings(s, |x| x.terminal_leader_key = None);
         return;
@@ -183,6 +219,17 @@ pub fn reset_one(s: &mut dyn SettingsHost, id: &str) {
 }
 
 pub fn reset(s: &mut dyn SettingsHost) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::reset(s);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        reset_impl(s);
+    }
+}
+
+fn reset_impl(s: &mut dyn SettingsHost) {
     s.settings_pages_mut().shortcuts.capture = Capture::Idle;
     change_settings(s, |x| {
         x.keybinds.clear();
@@ -256,7 +303,14 @@ pub(crate) fn cancel_on_input_focus(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let capture = &s.settings_pages().shortcuts.capture;
     if capture.is_capturing() || capture.is_conflicting() {
         tx.instant();
-        dispatch(s, Event::Cancelled, tx);
+        #[cfg(target_arch = "wasm32")]
+        {
+            s.settings_pages_mut().shortcuts.capture = Capture::Idle;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            dispatch(s, Event::Cancelled, tx);
+        }
     }
 }
 
@@ -279,6 +333,17 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.settings_pages().page != super::Page::Shortcuts {
         return false;
     }
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::key(s, ev, tx)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        key_impl(s, ev, tx)
+    }
+}
+
+fn key_impl(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let editing = s.settings_pages().shortcuts.filter.focused
         || s.settings_pages().find.query.focused
         || tx.text_focused();
