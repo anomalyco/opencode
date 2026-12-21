@@ -1,7 +1,7 @@
 //! The grid's painted overlays: finished-command marks in the margin, the phase-locked cursor,
 //! hovered link underlines, and the input method's composition.
 
-use rune::{El, Shape, Span, TextStyle, el, rich};
+use rune::{El, LineCap, Shape, Span, TextStyle, el, rich};
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::with_u64_key;
 use terminal::{CursorShape, TerminalSnapshot};
@@ -64,39 +64,64 @@ pub(super) fn render_cursor(
     let x = f32::from(snap.cursor.col) * cell_w;
     let y = f32::from(snap.cursor.row.saturating_sub(row_offset)) * cell_h;
     let cur_w = if snap.cursor.wide_tail { cell_w * 2.0 } else { cell_w };
-    let hollow = !focused || snap.cursor.shape == CursorShape::HollowBlock;
-    let (cy, cw, ch) = match (hollow, snap.cursor.shape) {
-        (false, CursorShape::Bar) => (y, 2.0, cell_h),
-        (false, CursorShape::Underline) => (y + (cell_h - 2.0).max(0.0), cur_w, cell_h.min(2.0)),
-        _ => (y, cur_w, cell_h),
+    let has_w = cur_w.is_finite() && cur_w > 0.0;
+    let has_h = cell_h.is_finite() && cell_h > 0.0;
+    let shape = if !focused || snap.cursor.shape == CursorShape::HollowBlock {
+        if !focused || lit {
+            Shape::with_capacity(1).with_fixed_arity().stroke_with(
+                vec![
+                    [0.5, 0.5],
+                    [cur_w - 0.5, 0.5],
+                    [cur_w - 0.5, cell_h - 0.5],
+                    [0.5, cell_h - 0.5],
+                ],
+                true,
+                1.0,
+                LineCap::Butt,
+                p.text.alpha(0.75),
+            )
+        } else {
+            // Direct-ribbon stroke expansion emits 12 triangles (4 quads + 4 bevel joins) on
+            // non-degenerate cells; pad the off-phase to keep `12 <-> 12` instance arity.
+            let slots = if has_w && has_h && cur_w > 2.0 && cell_h > 2.0 { 12 } else { 1 };
+            let mut hidden = Shape::with_capacity(slots);
+            for _ in 0..slots {
+                hidden = hidden.hidden();
+            }
+            hidden
+        }
+    } else if lit {
+        let color = snap.cursor_color.to_rune();
+        let base = Shape::with_capacity(1).with_fixed_arity();
+        match snap.cursor.shape {
+            CursorShape::Bar if has_h => {
+                base.segment([1.0, 0.0], [1.0, cell_h], 2.0, LineCap::Butt, color)
+            }
+            CursorShape::Underline if has_w && has_h => {
+                let uy = (cell_h - 2.0).max(0.0);
+                let uh = cell_h.min(2.0);
+                let mid_y = uy + uh * 0.5;
+                base.segment([0.0, mid_y], [cur_w, mid_y], uh, LineCap::Butt, color)
+            }
+            CursorShape::Block if has_w && has_h => {
+                let mid_x = cur_w * 0.5;
+                base.segment([mid_x, 0.0], [mid_x, cell_h], cur_w, LineCap::Butt, color.alpha(0.42))
+            }
+            _ => base.hidden(),
+        }
+    } else {
+        Shape::with_capacity(1).hidden()
     };
-    let has_area = cw.is_finite() && ch.is_finite() && cw > 0.0 && ch > 0.0;
-    let cursor = el()
-        .key("terminal-cursor")
+
+    el().key("terminal-cursor")
         // The caret a reader follows is the screen's text selection; this draws it.
         .a11y_hidden()
-        .absolute(x, cy)
-        .size(cw, ch)
+        .absolute(x, y)
+        .size(cur_w, cell_h)
         .instant_changes()
         .transition(rune::Transition::none())
-        .inert();
-    if has_area && hollow && (!focused || lit) {
-        return cursor.border(1.0, p.text.alpha(0.75));
-    }
-    if has_area && !hollow && lit {
-        let color = snap.cursor_color.to_rune();
-        let fill = if snap.cursor.shape == CursorShape::Block {
-            color.alpha(0.42)
-        } else {
-            color
-        };
-        if fill.a > 0.0005 {
-            return cursor.fill(fill);
-        }
-    }
-    // Rune culls box fills and borders at `alpha <= 0.0005` (or zero area); keep a constant
-    // 1-instance `Kind::Rect` slot across blink toggles with `Shape::hidden`.
-    cursor.shape(Shape::with_capacity(1).hidden())
+        .inert()
+        .shape(shape)
 }
 
 /// The composition over the cells from the cursor on, on the terminal's background so the cells

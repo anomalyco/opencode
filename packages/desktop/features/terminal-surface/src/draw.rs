@@ -14,8 +14,8 @@ pub fn draw_special_underline(
     let y = (h - 2.0).max(1.0);
     match kind {
         UnderlineKind::Double => shape
-            .rect([x, y - 2.5, w, 1.0], color)
-            .rect([x, y - 0.5, w, 1.0], color),
+            .segment([x, y - 2.0], [x + w, y - 2.0], 1.0, LineCap::Butt, color)
+            .segment([x, y], [x + w, y], 1.0, LineCap::Butt, color),
         UnderlineKind::Curly => {
             let steps = ((w / 3.0).ceil() as usize).max(2);
             let mut pts = Vec::with_capacity(steps + 1);
@@ -29,15 +29,13 @@ pub fn draw_special_underline(
         UnderlineKind::Dotted => {
             let mut cx = x;
             while cx + 1.5 <= x + w {
-                shape = shape.rect([cx, y - 0.6, 1.5, 1.2], color);
+                shape = shape.segment([cx, y], [cx + 1.5, y], 1.2, LineCap::Butt, color);
                 cx += 3.5;
             }
             shape
         }
         UnderlineKind::Dashed => {
-            let x0 = x + 0.5;
-            let x1 = (x + w - 1.0).max(x + 1.0);
-            shape.rect([x0, y - 0.6, x1 - x0, 1.2], color)
+            shape.segment([x + 0.5, y], [(x + w - 1.0).max(x + 1.0), y], 1.2, LineCap::Butt, color)
         }
         UnderlineKind::None | UnderlineKind::Single => shape,
     }
