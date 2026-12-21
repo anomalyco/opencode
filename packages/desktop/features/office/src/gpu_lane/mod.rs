@@ -54,6 +54,11 @@ static LAST_OBSERVED_LUID: AtomicU64 = AtomicU64::new(0);
 /// Active CPU Office consumers requiring byte-backed `BitmapPixels::Rgba` frames.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 static CPU_OFFICE_CONSUMERS: AtomicU32 = AtomicU32::new(0);
+/// Latched on `CPU_OFFICE_CONSUMERS` `1 -> 0` so a delayed `FallbackBytes` reply calling
+/// `mirror_state()` cannot clear `NEEDS_DEVICE_BIND` and suppress macOS `MACOS_ANY` (`(0, 0)`)
+/// renegotiation before the next GPU `sync_host_device`.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+static PENDING_CPU_RELEASE_REBIND: AtomicBool = AtomicBool::new(false);
 /// Lock-free mirror of active negotiated `max_slots` and live un-released macOS `GpuFrameLease`s.
 #[cfg(target_os = "macos")]
 static ACTIVE_MAX_SLOTS: AtomicU32 = AtomicU32::new(0);
@@ -169,16 +174,14 @@ pub(crate) fn set_cpu_consumer(active: bool) -> bool {
         if CPU_OFFICE_CONSUMERS.fetch_add(1, Ordering::AcqRel) != 0 {
             return false;
         }
+        PENDING_CPU_RELEASE_REBIND.store(false, Ordering::Release);
         LAST_OBSERVED_LUID.store(0, Ordering::Release);
         dispatch(|_| GpuLaneEvent::DisableForCpuConsumer)
     } else {
         let prev = CPU_OFFICE_CONSUMERS.fetch_sub(1, Ordering::AcqRel);
         debug_assert!(prev > 0, "CPU Office consumer count underflow");
         if prev == 1 {
-            // `AdapterLuid::MACOS_ANY` packs to `0` (same as `None`), so mark a bind pending
-            // to ensure the next GPU `sync_host_device` renegotiates once instead of skipping on
-            // `LAST_OBSERVED_LUID == 0`.
-            NEEDS_DEVICE_BIND.store(true, Ordering::Release);
+            PENDING_CPU_RELEASE_REBIND.store(true, Ordering::Release);
         }
         false
     }
@@ -461,7 +464,12 @@ pub(crate) fn sync_host_device(device: rune::compose::DeviceKey, device_reset: b
     }
     let luid = host_adapter_luid();
     let packed = pack_luid(luid);
+    let rebind_after_cpu = CPU_OFFICE_CONSUMERS.load(Ordering::Acquire) == 0
+        && luid.is_some()
+        && PENDING_CPU_RELEASE_REBIND.load(Ordering::Acquire)
+        && PENDING_CPU_RELEASE_REBIND.swap(false, Ordering::AcqRel);
     if !device_reset
+        && !rebind_after_cpu
         && !NEEDS_DEVICE_BIND.load(Ordering::Acquire)
         && LAST_OBSERVED_LUID.load(Ordering::Acquire) == packed
     {
@@ -508,7 +516,10 @@ pub(crate) fn report_import_failed(epoch: u64, reason: String) -> bool {
 
 pub(crate) fn on_engine_stopped() -> bool {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    LAST_OBSERVED_LUID.store(0, Ordering::Release);
+    {
+        PENDING_CPU_RELEASE_REBIND.store(false, Ordering::Release);
+        LAST_OBSERVED_LUID.store(0, Ordering::Release);
+    }
     dispatch(|c| {
         #[cfg(target_os = "macos")]
         {
