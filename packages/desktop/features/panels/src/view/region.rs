@@ -345,7 +345,7 @@ fn side_region_inner(
     });
     #[cfg(target_arch = "wasm32")]
     if crate::split_bridge::tracks_reopen()
-        && (!prep.on_session || (!prep.col_open && !(crate::dock::bottom_has_candidate(host) && crate::state::bottom_open(host))))
+        && (!prep.on_session || (!prep.col_open && !crate::split_bridge::bottom_dock_visible(host)))
     {
         crate::split_bridge::arm_reopen();
     }

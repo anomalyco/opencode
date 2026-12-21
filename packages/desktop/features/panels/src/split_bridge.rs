@@ -119,6 +119,13 @@ pub fn wait_for_reopen() {
 #[inline] pub(crate) fn tracks_reopen() -> bool { REOPEN_GATE.get() == ReopenGate::WaitClose }
 #[inline] pub(crate) fn arm_reopen() { if REOPEN_GATE.get() == ReopenGate::WaitClose { REOPEN_GATE.set(ReopenGate::Armed); } }
 
+/// Exact bottom-dock visibility predicate matching `dock.rs:137-156` (including pending New tabs).
+pub fn bottom_dock_visible(host: &dyn PanelsHost) -> bool {
+    if host.active_session_id().is_none() || host.settings_open() || !crate::state::bottom_open(host) || !crate::dock::bottom_has_candidate(host) { return false; }
+    let Some(reg) = crate::state::resolve_side_region(host) else { return false };
+    !reg.pane_entries(SessionPane::Bottom).is_empty() || host.side().adding.iter().any(|n| n.session_id == reg.session_id && n.pane == SessionPane::Bottom)
+}
+
 #[inline] pub fn is_ready() -> bool { HOOKS.get().is_some() }
 #[inline] pub fn has_request() -> bool { LOAD_REQ.get() || RETRY_REQ.get() }
 #[inline] pub fn take_requests() -> (bool, bool) { (LOAD_REQ.replace(false), RETRY_REQ.replace(false)) }

@@ -22,10 +22,11 @@ pub(super) use lazy::setup_waker;
 mod lazy {
     use std::{cell::RefCell, sync::Arc};
     use opencode_feature_panels::split_bridge::{
-        LoadState, has_deferred_rendered, has_request, install_panel_chrome_hooks, is_ready,
-        register_host, set_load_state, take_deferred_rendered, take_requests, wait_for_reopen,
+        LoadState, bottom_dock_visible, has_deferred_rendered, has_request,
+        install_panel_chrome_hooks, is_ready, register_host, set_load_state,
+        take_deferred_rendered, take_requests, wait_for_reopen,
     };
-    use opencode_feature_panels::{SideMenu, bottom_open, dock::bottom_has_candidate, side_open};
+    use opencode_feature_panels::{SideMenu, side_open};
     use opencode_kernel::Slot;
     use rune::{Tracked, Tx, WakeKey, Waker, split::{DEFAULT_SPLIT_SLOT_OPTIONS, SplitSlot, slot_with}};
     use crate::{App, panels::SIDE};
@@ -111,7 +112,7 @@ mod lazy {
     fn is_stale(st: &PanelChromeSplit) -> bool { matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true) }
     fn has_panel_demand(s: &App) -> bool {
         s.active_session_id().is_some() && !s.settings_open() && s.kernel.slots.try_untracked(&SIDE)
-            .is_some_and(|side| side.pane_drag.active() || side_open(s) || (bottom_has_candidate(s) && bottom_open(s)))
+            .is_some_and(|side| side.pane_drag.active() || side_open(s) || bottom_dock_visible(s))
     }
     fn has_demand(s: &App) -> bool { has_panel_demand(s) || s.kernel.slots.try_untracked(&SIDE).is_some_and(|side| side.menu.is_open()) }
     fn dismiss_open_menu(s: &mut App) { if s.kernel.slots.try_untracked(&SIDE).is_some_and(|side| side.menu.is_open()) { s.kernel.slots.get_mut(&SIDE).menu = SideMenu::Closed; } }
