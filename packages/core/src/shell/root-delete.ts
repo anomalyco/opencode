@@ -4,14 +4,23 @@ export * as ShellRootDelete from "./root-delete.js"
 // split off an operand nobody wrote, as `cmd /c "rmdir /s /q \"$p\""` does in PowerShell: the string ends at `\"`,
 // and rmdir receives `\` (the drive root) before the intended path.
 const MAX_DEPTH = 3
+const ROOT_RE = /^(?:[\\/]{2}[?.][\\/])?(?:[A-Za-z]:)?[\\/]+(?:\.|\*(?:\.\*)?)?$/
+const CMD_PREFIX = new Set(["call", "do", "else"])
+const CMD_ATTACHED_RE = /^(rd|rmdir|del|erase)(\/[a-z?].*)$/i
+const CMD_FLAGS_RE = /^(?:\/[a-z?])+$/i
+const PS_PATH_PARAM_RE =
+  /^-(?:l(?:i(?:t(?:e(?:r(?:a(?:l(?:p(?:a(?:t(?:h)?)?)?)?)?)?)?)?)?)?|lp|p(?:a(?:t(?:h)?)?)?|psp(?:a(?:t(?:h)?)?)?):/i
 
 /**
- * The operand that makes `words` recursively delete a whole drive (`\`, `/`, `C:\`, also with `*`), looking through
- * commands run by cmd /c, ssh, PowerShell -Command and `-c` shells. Undefined when there is none.
+ * The operand that makes `words` recursively delete a whole drive (`\`, `/`, `C:\`, also with `*`, `.` or `\\?\`),
+ * looking through commands run by cmd /c, ssh, PowerShell -Command and `-c` shells. Undefined when there is none.
  */
 export function find(words: readonly string[], depth = 0): string | undefined {
-  const name = program(words[0] ?? "")
-  const args = words.slice(1)
+  const unwrapped = unwrapCmd(words)
+  const head = (unwrapped[0] ?? "").replace(/^@+/, "")
+  const attached = CMD_ATTACHED_RE.exec(head)
+  const name = attached ? attached[1].toLowerCase() : program(head)
+  const args = attached ? [attached[2], ...unwrapped.slice(1)] : unwrapped.slice(1)
   const inner = nested(name, args)
   if (inner !== undefined)
     return depth < MAX_DEPTH
@@ -19,18 +28,34 @@ export function find(words: readonly string[], depth = 0): string | undefined {
           .map((command) => find(command, depth + 1))
           .find((operand) => operand !== undefined)
       : undefined
-  return operands(name, args)?.find((operand) => /^(?:[A-Za-z]:)?[\\/]+\*?$/.test(operand))
+  return operands(name, args)?.find((operand) => ROOT_RE.test(operand))
 }
 
 function program(word: string) {
   return (word.split(/[\\/]/).pop() ?? "").toLowerCase().replace(/\.exe$/, "")
 }
 
+// Drops leading cmd.exe prefixes (`@`, `call`, `else`, `do`, and `if [/i] [not] <condition>`) before the real command.
+function unwrapCmd(words: readonly string[]): readonly string[] {
+  const head = (words[0] ?? "").replace(/^@+/, "").toLowerCase()
+  if (CMD_PREFIX.has(head)) return unwrapCmd(words.slice(1))
+  if (head !== "if") return words
+  const afterFlag = /^\/i$/i.test(words[1] ?? "") ? 2 : 1
+  const cond = /^not$/i.test(words[afterFlag] ?? "") ? afterFlag + 1 : afterFlag
+  const keyword = (words[cond] ?? "").toLowerCase()
+  if (keyword === "exist" || keyword === "errorlevel" || keyword === "defined") return unwrapCmd(words.slice(cond + 2))
+  if ((words[cond] ?? "").includes("==")) return unwrapCmd(words.slice(cond + 1))
+  if (/^(?:equ|neq|lss|leq|gtr|geq)$/i.test(words[cond + 1] ?? "")) return unwrapCmd(words.slice(cond + 3))
+  return words
+}
+
 // The command line a wrapper runs, joined the way the wrapper joins it.
 function nested(name: string, args: readonly string[]) {
   if (name === "cmd") {
-    const index = args.findIndex((arg) => /^\/[ck]$/i.test(arg))
-    return index < 0 ? undefined : args.slice(index + 1).join(" ")
+    const index = args.findIndex((arg) => /^\/[ck]/i.test(arg))
+    if (index < 0) return undefined
+    const inline = args[index].slice(2)
+    return [inline, ...args.slice(index + 1)].filter(Boolean).join(" ")
   }
   if (name === "powershell" || name === "pwsh") {
     const index = args.findIndex((arg) => /^-(?:c|command)$/i.test(arg))
@@ -54,15 +79,18 @@ function nested(name: string, args: readonly string[]) {
 function operands(name: string, args: readonly string[]) {
   const recurse = (arg: string) => /^-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?::\$true)?$/i.test(arg)
   const cmdFlag = (arg: string) => /^\/[a-z?]/i.test(arg)
-  if (name === "rd" || name === "rmdir" || name === "del" || name === "erase")
-    return args.some((arg) => /^\/s$/i.test(arg) || recurse(arg))
-      ? args.filter((arg) => !cmdFlag(arg) && !arg.startsWith("-"))
+  const expanded = args.map((arg) => arg.replace(PS_PATH_PARAM_RE, ""))
+  if (name === "rd" || name === "rmdir" || name === "del" || name === "erase") {
+    const parts = expanded.flatMap((arg) => (CMD_FLAGS_RE.test(arg) ? arg.split(/(?=\/)/) : [arg]))
+    return parts.some((arg) => /^\/s$/i.test(arg) || recurse(arg))
+      ? parts.filter((arg) => !cmdFlag(arg) && !arg.startsWith("-"))
       : undefined
+  }
   if (name === "rm")
-    return args.some((arg) => arg === "--recursive" || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(arg) || recurse(arg))
-      ? positional(args)
+    return expanded.some((arg) => arg === "--recursive" || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(arg) || recurse(arg))
+      ? positional(expanded)
       : undefined
-  if (name === "remove-item" || name === "ri") return args.some(recurse) ? positional(args) : undefined
+  if (name === "remove-item" || name === "ri") return expanded.some(recurse) ? positional(expanded) : undefined
   // Mirroring or purging into a drive deletes everything on it that the source lacks.
   if (name === "robocopy")
     return args.some((arg) => /^\/(?:mir|purge)$/i.test(arg))
@@ -78,7 +106,7 @@ function positional(args: readonly string[]) {
     : [...args.slice(0, end).filter((arg) => !arg.startsWith("-")), ...args.slice(end + 1)]
 }
 
-// Splits a joined command line into the words of each command, at unquoted `&`, `|`, `;` and newlines.
+// Splits a joined command line into the words of each command, at unquoted `&`, `|`, `;`, parens and newlines.
 function commands(line: string) {
   const result: string[][] = [[]]
   let word: string | undefined
@@ -102,7 +130,7 @@ function commands(line: string) {
       end()
       continue
     }
-    if (/[&|;\n]/.test(char)) {
+    if (/[&|;()\n]/.test(char)) {
       end()
       if (result[result.length - 1].length > 0) result.push([])
       continue
