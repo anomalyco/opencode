@@ -1,7 +1,8 @@
 //! Desktop host adapter for `opencode-feature-tips` (`features/tips`).
 
-// `deny` instead of `forbid`: `disclosure_split`, `table_split`, and `media_split` expand
-// `#[rune::split]` with `#[allow(unsafe_code)]` under `all(target_arch = "wasm32", rune_wasm_split)`.
+// `deny` instead of `forbid`: `disclosure_split`, `media_split`, `table_split`, and
+// `tool_details_split` expand `#[rune::split]` with `#[allow(unsafe_code)]` under
+// `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -10,6 +11,8 @@ mod disclosure_split;
 mod media_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod table_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod tool_details_split;
 
 pub use opencode_feature_tips::*;
 
@@ -102,6 +105,8 @@ impl Feature<App> for TipsFeature {
             builder.add_setup("disclosure_motion.waker", disclosure_split::setup_waker);
             builder.add_close("disclosure_motion.close", disclosure_split::on_close);
             builder.add_setup("popup_menus.waker", crate::popup::split::setup_waker);
+            builder.add_setup("tool_details.waker", tool_details_split::setup_waker);
+            builder.add_close("tool_details.close", tool_details_split::on_close);
         }
         // Known: reads `reconnect::down` via `is_connected()`.
         builder

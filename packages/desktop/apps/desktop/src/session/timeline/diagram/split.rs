@@ -1,12 +1,12 @@
 //! Lazy WebAssembly code-splitting boundary (`#[rune::split("media_lightbox")]`) shared by
-//! `overlay.diagram`, `overlay.attachments.viewer`, `overlay.tool_details`, inline `video`
-//! controls, and `session_chips::preview` hover cards.
+//! `overlay.diagram`, `overlay.attachments.viewer`, inline `video` controls, and
+//! `session_chips::preview` hover cards.
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
 //! unsplit `-Dev` web builds bypass this module completely and re-export `session_view::diagram`
 //! directly. While closed, every surface stays at its `O(1)` fast path with zero eager slot
 //! allocation; the first use downloads `media_lightbox`, installs the `Copy` function-pointer
-//! hooks for `images::viewer`, `tools::details`, `video`, and `session_chips::preview`, switches
+//! hooks for `images::viewer`, `video`, and `session_chips::preview`, switches
 //! `overlay.diagram` to `lightbox::view`, and touches the shared reactive tracker so mounted
 //! overlays, video placeholders, and hovered chip previews update on the next frame.
 
@@ -96,7 +96,6 @@ mod loader {
 
 fn install_hooks_impl() {
     session_view::images::viewer::install_split_hooks::<App>();
-    DetailsSplitBridge::install_for::<App>();
     DetailsSplitBridge::install_video_for::<App>();
     session_view::session_chips::preview::install_split_hooks::<App>();
 }
@@ -127,7 +126,6 @@ fn ready_tracked(s: &App) -> Option<MediaLightboxModule> {
 fn any_overlay_open(s: &App) -> bool {
     Tracked::untracked(&s.timeline_fx.diagram).is_open()
         || Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some()
-        || session_view::tools::details_open(s)
 }
 
 #[inline]
@@ -416,9 +414,6 @@ fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
         if Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some() {
             let _polled = session_view::images::poll(s, now, tx);
             Tracked::touch(&s.composer_ext.attach.store);
-        }
-        if session_view::tools::details_open(s) {
-            Tracked::touch(&s.timeline_fx.expanded);
         }
         tx.cancel_wake(MEDIA_LIGHTBOX_WAKE_KEY);
         tx.instant();
