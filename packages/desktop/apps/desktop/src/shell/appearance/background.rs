@@ -27,6 +27,9 @@ pub use super::adapter::{
 };
 use super::host::AppearanceHost;
 
+/// The hint's element key; focus on it moves to the composer once the work moves.
+const HINT_KEY: &str = "background-hint";
+
 /// The hint's accessible label: "Press ⌃B to move running work to the background".
 pub fn hint_label() -> String {
     opencode_i18n::t!("session.background.moveInline", keybind = Bind::Background.label())
@@ -246,11 +249,13 @@ pub(super) fn steer_reverted_host(host: &mut dyn AppearanceHost, session: &str, 
     host.background_mut().awaiting.remove(&(session.to_owned(), id.to_owned()));
 }
 
-/// ⌃B and the hint: moves the open session's blocking work, reporting a failure.
+/// ⌃B and the hint: moves the open session's blocking work, reporting a failure. The hint goes
+/// inert as it fades, so when it held focus the composer takes it rather than nothing.
 pub(super) fn move_to_background_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     let Some(id) = host.active_session_route().map(str::to_owned) else { return false };
     if !move_blocking(host, &id, false) { return false; }
     tx.instant();
+    if tx.focused() == Some(HINT_KEY) { host.focus_composer_dyn(tx); }
     true
 }
 
@@ -307,7 +312,7 @@ fn hint_shell(host: &dyn AppearanceHost, p: &Pal, session: &str, turn: &str) -> 
     let bg = host.background();
     if hint_mounted(host, session)? != turn { return None; }
     let el = row()
-        .key("background-hint")
+        .key(HINT_KEY)
         .role("button")
         .label(hint_label())
         .h(HINT_H)

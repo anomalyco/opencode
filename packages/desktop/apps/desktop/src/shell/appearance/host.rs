@@ -154,6 +154,8 @@ pub(crate) trait AppearanceHost {
     fn session_revert(&self, session: &str) -> Option<&str>;
     fn dispatch_background_fixture(&mut self, session: &str, parts: &[String]);
     fn dispatch_background_live(&mut self, session: String, quiet: bool) -> bool;
+    /// Puts keyboard focus in the composer, as `input.focus` does; false when none shows.
+    fn focus_composer_dyn(&mut self, tx: &mut Tx) -> bool;
 }
 
 /// Bridges a one-shot settings mutation across the object-safe

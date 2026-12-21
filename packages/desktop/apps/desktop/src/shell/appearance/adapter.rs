@@ -397,6 +397,10 @@ impl AppearanceHost for App {
     fn dispatch_background_live(&mut self, session: String, quiet: bool) -> bool {
         App::write(self, Write::Background { session, quiet })
     }
+
+    fn focus_composer_dyn(&mut self, tx: &mut Tx) -> bool {
+        App::focus_composer(self, tx)
+    }
 }
 
 impl App {
