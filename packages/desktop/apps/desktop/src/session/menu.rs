@@ -35,7 +35,7 @@ use session_view::palette::Pal;
 use crate::App;
 use crate::keymap::Bind;
 
-pub use split::facades::{copy, generate_title, preferences, rename_dialog, unread, view};
+pub use split::facades::{copy, export, generate_title, preferences, rename_dialog, unread, view};
 
 /// Ensures manual unread marks and per-session preferences are hydrated from the boot packet or
 /// full storage without constructing `<App as SessionMenuHost>`.
@@ -522,6 +522,26 @@ impl Feature<App> for SessionMenuFeature {
             )
             .describe(opencode_i18n::key!("command.session.export.description"))
             .slash("export")
+            .section("session")
+            .when(|s| s.open_root_session().is_some_and(|id| !s.exporting(crate::servers::runtime::active(s), &id))),
+        );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "session.exportMarkdown",
+                opencode_i18n::key!("rune.command.session.exportMarkdown"),
+                crate::commands::order::EXPORT_MARKDOWN,
+                |s, tx| {
+                    let Some(id) = s.open_root_session() else { return };
+                    split::export_session_as(
+                        s,
+                        &crate::servers::runtime::current(),
+                        &id,
+                        split::ExportFormat::Markdown,
+                        Some(tx),
+                    );
+                },
+            )
+            .describe(opencode_i18n::key!("rune.command.session.exportMarkdown.description"))
             .section("session")
             .when(|s| s.open_root_session().is_some_and(|id| !s.exporting(crate::servers::runtime::active(s), &id))),
         );

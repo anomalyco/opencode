@@ -22,7 +22,7 @@ export const pick = (headers: Headers | undefined, names: readonly string[]) =>
   Object.fromEntries(names.flatMap((name) => (headers?.has(name) ? [[name, headers.get(name)]] : [])))
 
 /** What a chat request with this model sends once the session's `http.request` hooks have run, captured unsent. */
-export const chatHeaders = Effect.fn(function* (providerID: Provider.ID, modelID: string) {
+export const chatRequest = Effect.fn(function* (providerID: Provider.ID, modelID: string) {
   const models = yield* Model.Service
   const info = yield* models.get(providerID, Model.ID.make(modelID))
   if (!info) return yield* Effect.die(`no model ${providerID}/${modelID}`)
@@ -36,8 +36,11 @@ export const chatHeaders = Effect.fn(function* (providerID: Provider.ID, modelID
     kind: "primary",
     request: new Request(request.url, { method: "POST", headers: request.headers, body: "{}" }),
   })
-  return event.request.headers
+  return event.request
 }, Effect.provide(ModelResolver.layer))
+
+export const chatHeaders = (providerID: Provider.ID, modelID: string) =>
+  chatRequest(providerID, modelID).pipe(Effect.map((request) => request.headers))
 
 const sent = Effect.fnUntraced(function* (model: LanguageModel) {
   const requests: Array<HttpClientRequest.HttpClientRequest> = []

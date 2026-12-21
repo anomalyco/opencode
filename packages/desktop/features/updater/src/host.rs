@@ -517,6 +517,7 @@ pub fn poll(s: &mut dyn UpdaterHost, tx: &mut Tx) -> Polled {
     }
     if quit {
         set_handoff_consent(HandoffConsent::Idle);
+        crate::quit_timing::begin();
         HANDOFF_QUIT.store(true, Ordering::Release);
         #[cfg(target_os = "macos")]
         rune::fast_exit_hide_after_last(true);

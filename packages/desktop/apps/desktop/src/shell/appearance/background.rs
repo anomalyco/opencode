@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
 use rune::{El, KeyEvent, Tx, row, text};
@@ -53,11 +54,19 @@ pub struct Background {
     /// The hint's opacity: 1 while [`Hint::Shown`]. Its own track eases it, as the call that
     /// shows or hides it lands in a commit no input caused, which mounts and unmounts at once.
     opacity: rune::Live<f32>,
+    /// Currently armed keyed wake `(target_ms, due_clock)` (`NaN` when armed via relative fallback).
+    armed_wake: Cell<Option<(i64, f64)>>,
 }
 
 impl Default for Background {
     fn default() -> Self {
-        Self { awaiting: HashSet::default(), fixture_moves: Vec::new(), hint: Hint::default(), opacity: rune::Live::new(0.0) }
+        Self {
+            awaiting: HashSet::default(),
+            fixture_moves: Vec::new(),
+            hint: Hint::default(),
+            opacity: rune::Live::new(0.0),
+            armed_wake: Cell::new(None),
+        }
     }
 }
 
@@ -108,7 +117,6 @@ struct Blocking<'a> {
 #[derive(Default)]
 struct HintEffects {
     changed: bool,
-    wake_ms: Option<i64>,
     /// Snap when ownership changes; the next turn never inherits a partial fade.
     opacity: Option<(f32, bool)>,
 }
@@ -121,14 +129,14 @@ fn step(state: &Hint, active: Option<&str>, latest: Option<Blocking<'_>>, now: i
         (Hint::Hidden, None) => return (None, HintEffects::default()),
         (Hint::Shown(call), _) if leaving => Hint::Fading { call: call.clone(), until: now + FADE_OUT_MS },
         (Hint::Fading { until, .. }, _) if leaving && now < *until => {
-            return (None, HintEffects { wake_ms: Some(until - now), ..HintEffects::default() });
+            return (None, HintEffects::default());
         }
         (_, None) => Hint::Hidden,
         (_, Some(_)) if same_session.is_some() && !leaving && !matches!(state, Hint::Fading { .. }) =>
         {
             let Hint::Waiting { call, until } = state else { return (None, HintEffects::default()) };
             if now < *until {
-                return (None, HintEffects { wake_ms: Some(until - now), ..HintEffects::default() });
+                return (None, HintEffects::default());
             }
             Hint::Shown(call.clone())
         }
@@ -138,16 +146,39 @@ fn step(state: &Hint, active: Option<&str>, latest: Option<Blocking<'_>>, now: i
             if now < until { Hint::Waiting { call, until } } else { Hint::Shown(call) }
         }
     };
-    let wake_ms = next.deadline().map(|at| at - now);
     fn owner(c: &Call) -> (&str, &str) { (&c.session, &c.turn) }
     let snap = next.call().map(owner) != state.call().map(owner);
     let opacity = (snap || next.opacity() != state.opacity()).then_some((next.opacity(), snap));
     let changed = next != *state;
-    (changed.then_some(next), HintEffects { changed, wake_ms, opacity })
+    (changed.then_some(next), HintEffects { changed, opacity })
 }
 
 pub(super) fn has_due_timer_host(host: &dyn AppearanceHost, now_ms: i64) -> bool {
     host.background_untracked().hint.deadline().is_some_and(|at| at <= now_ms)
+}
+
+fn sync_hint_wake(armed: &Cell<Option<(i64, f64)>>, now_ms: i64, target_ms: Option<i64>, tx: &mut Tx) {
+    if let Some(until) = target_ms {
+        let wait_ms = until.saturating_sub(now_ms).max(0) as u64;
+        let clock = tx.clock();
+        let due_clock = clock + (wait_ms as f64 / 1000.0);
+        if clock.is_finite() && due_clock.is_finite() {
+            if armed.get().is_some_and(|(armed_target, armed_clock)| {
+                armed_target == until && armed_clock > clock && until > now_ms
+            }) {
+                return;
+            }
+            armed.set(Some((until, due_clock)));
+            tx.wake_at_key(HINT_WAKE, due_clock);
+        } else {
+            armed.set(Some((until, f64::NAN)));
+            tx.wake_after_key(HINT_WAKE, std::time::Duration::from_millis(wait_ms));
+        }
+        return;
+    }
+    if armed.take().is_some() {
+        tx.cancel_wake(HINT_WAKE);
+    }
 }
 
 /// After the frame's events: moves the hint's machine on for the open session. True when the
@@ -155,13 +186,11 @@ pub(super) fn has_due_timer_host(host: &dyn AppearanceHost, now_ms: i64) -> bool
 pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     let active = host.active_session_route();
     let latest = active.and_then(|id| last_blocking(host, id));
-    let previous = &host.background_untracked().hint;
-    let (next, fx) = step(previous, active, latest, host.now_ms());
-    if let Some(ms) = fx.wake_ms {
-        tx.wake_after_key(HINT_WAKE, std::time::Duration::from_millis(ms.max(0) as u64));
-    } else if previous.deadline().is_some() {
-        tx.cancel_wake(HINT_WAKE);
-    }
+    let now_ms = host.now_ms();
+    let bg = host.background_untracked();
+    let (next, fx) = step(&bg.hint, active, latest, now_ms);
+    let target_ms = next.as_ref().unwrap_or(&bg.hint).deadline();
+    sync_hint_wake(&bg.armed_wake, now_ms, target_ms, tx);
     if let Some((to, other)) = fx.opacity {
         let opacity = &host.background().opacity;
         let _ = if other || host.reduced_motion() { opacity.snap(to) } else { opacity.set(to) };

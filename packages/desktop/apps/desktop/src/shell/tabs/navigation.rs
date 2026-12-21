@@ -526,6 +526,14 @@ impl Feature<App> for NavigationFeature {
                 "theme_icons.waker",
                 crate::plugin_host::runtime::engine::theme_icons::setup_waker,
             );
+            builder.add_setup(
+                "pinned_tabs.waker",
+                crate::shell::view::sidebar::pinned_area::setup_waker,
+            );
+            builder.add_close(
+                "pinned_tabs.close",
+                crate::shell::view::sidebar::pinned_area::on_close,
+            );
         }
         builder.schedule(crate::tick::stage::INGEST_HYDRATE, "tabs.navigation", |s, now, tx| {
             flush(s, tx) | crate::session::meta::open::poll_pending_side_effects(s, now, tx)

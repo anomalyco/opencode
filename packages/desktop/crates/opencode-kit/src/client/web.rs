@@ -557,6 +557,29 @@ fn lookup_or_start_info_probe(server: &Server, timeout: Duration, policy: ProbeP
     InfoLookup::Wait(done, outcome)
 }
 
+/// Like [`probe_info_cached`], also returning `true` only when the answer came from a completed
+/// network fetch rather than the 750 ms cache.
+pub async fn probe_info_fresh(
+    server: &Server,
+    timeout: Duration,
+    policy: ProbePolicy,
+    caller_abort: Option<&web_sys::AbortController>,
+) -> (ProbeResult, Option<u32>, bool) {
+    if caller_abort.is_some_and(|a| a.signal().aborted()) {
+        return (ProbeResult::Unreachable, None, false);
+    }
+    match lookup_or_start_info_probe(server, timeout, policy) {
+        InfoLookup::Hit(result, pid) => (result, pid, false),
+        InfoLookup::Wait(done, outcome) => {
+            if wait_probe_promise(done, timeout, caller_abort).await {
+                outcome.borrow().clone().map_or((ProbeResult::Unreachable, None, false), |(r, p)| (r, p, true))
+            } else {
+                (ProbeResult::Unreachable, None, false)
+            }
+        }
+    }
+}
+
 /// Single-flight + 750 ms cached `GET /api/info` probe shared by `lifecycle.rs` resume probes and
 /// `servers::health` polls (`packages/app/src/runtime/server/health.ts:32-36,161-178`), so
 /// concurrent or millisecond-apart callers coalesce onto a single network request.
@@ -566,19 +589,8 @@ pub async fn probe_info_cached(
     policy: ProbePolicy,
     caller_abort: Option<&web_sys::AbortController>,
 ) -> (ProbeResult, Option<u32>) {
-    if caller_abort.is_some_and(|a| a.signal().aborted()) {
-        return (ProbeResult::Unreachable, None);
-    }
-    match lookup_or_start_info_probe(server, timeout, policy) {
-        InfoLookup::Hit(result, pid) => (result, pid),
-        InfoLookup::Wait(done, outcome) => {
-            if wait_probe_promise(done, timeout, caller_abort).await {
-                outcome.borrow().clone().unwrap_or((ProbeResult::Unreachable, None))
-            } else {
-                (ProbeResult::Unreachable, None)
-            }
-        }
-    }
+    let (result, pid, _) = probe_info_fresh(server, timeout, policy, caller_abort).await;
+    (result, pid)
 }
 
 pub(super) async fn probe_info_ok(server: &Server, timeout: Duration, policy: ProbePolicy, abort: &web_sys::AbortController) -> bool {

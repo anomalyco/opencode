@@ -238,7 +238,7 @@ pub(super) fn detail_of<S: TimelineHost>(
     inner::detail_of(s, t, range, detail, script_diffs, flatten_cm)
 }
 
-fn detail_part_hash(p: &Part) -> u64 {
+pub(crate) fn detail_part_hash(p: &Part) -> u64 {
     let mut h = DefaultHasher::new();
     match p {
         Part::Tool(t) => {
@@ -256,7 +256,7 @@ fn detail_part_hash(p: &Part) -> u64 {
     h.finish()
 }
 
-pub(super) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut impl Hasher) {
+pub(crate) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut impl Hasher) {
     use opencode_kit::model::{Finished, ModelRef, NoticeKind};
     let hash_model = |m: &ModelRef, h: &mut _| {
         let ModelRef { id, provider, variant } = m;
@@ -446,7 +446,7 @@ pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, session: &str, steps: &[St
 }
 
 pub(super) type LookStamp = (usize, u64, bool, bool, bool, u16, &'static str, [bool; 5], u64, [u64; 2]);
-pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 2], bool);
+pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 2], [bool; 2]);
 pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 4], crate::detail::Detail, [bool; 7], u16, u64);
 pub(super) type SubagentRowStamp = (Option<String>, bool, u64, Option<(u8, Option<i64>, bool)>);
 pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, u64, u64);

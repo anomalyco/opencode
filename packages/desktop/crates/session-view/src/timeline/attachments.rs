@@ -57,7 +57,20 @@ mod ops {
 }
 
 #[inline]
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
+    crate::composer::attachments::split_bridge::timeline_view(s, p, id)
+}
+
+#[inline]
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
+    view_inner(s, p, id)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline(never)]
+pub(crate) fn view_impl<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
     view_inner(s, p, id)
 }
 

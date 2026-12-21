@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_SMALL};
-use rune::{El, TextStyle, col, el, spacer, text};
+use rune::{El, ImePurpose, TextStyle, col, el, spacer, text};
 use terminal::{ScrollbarSnapshot, TerminalSnapshot};
 
 use super::metrics::{cell_metrics_at, cell_tracking, terminal_font_style};
@@ -327,6 +327,7 @@ pub(super) fn finish_canvas_layer(
                     .size(cfg.cell_w, cfg.cell_h)
                     .a11y_hidden()
                     .ime_cursor()
+                    .ime_purpose(ImePurpose::Terminal)
                     .ime_option_as_alt(host.terminal_option_meta()),
             )
             .children(

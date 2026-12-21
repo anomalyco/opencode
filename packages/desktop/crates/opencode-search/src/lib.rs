@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+use icu_normalizer::DecomposingNormalizerBorrowed;
+
 mod arena;
 pub mod case_fold;
 pub mod file_rank;
@@ -30,6 +32,15 @@ pub(crate) const MAX_PACKED_BYTES: usize = if (isize::MAX as u64) < (u32::MAX as
 pub(crate) fn checked_packed_end(current: usize, add: usize) -> Option<u32> {
     let next = current.checked_add(add)?;
     (next <= MAX_PACKED_BYTES).then_some(next as u32)
+}
+
+// Shared static table behind a non-inlined boundary so `fold` and `fuzzysort` reference one
+// NFD trie instead of const-promoting duplicate `compiled_data` copies across split modules.
+static NFD: DecomposingNormalizerBorrowed<'static> = DecomposingNormalizerBorrowed::new_nfd();
+
+#[inline(never)]
+pub(crate) fn nfd() -> &'static DecomposingNormalizerBorrowed<'static> {
+    &NFD
 }
 
 pub use arena::{SUBSTRING, SearchArena};

@@ -13,6 +13,24 @@ use rune_psychoscript::{Data, JsError, JsResult};
 use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
+/// Static property keys for `EditorSelection` (zero dynamic key interning).
+pub mod editor_selection {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_START: Key = Key::new("start");
+    pub const KEY_STOP: Key = Key::new("stop");
+}
+
+impl EncodeVal for spec::EditorSelection {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_start = self.start.encode_val(ctx);
+        let v_stop = self.stop.encode_val(ctx);
+        record(ctx, 2, |out| {
+            out.key_val(editor_selection::KEY_START, v_start);
+            out.key_val(editor_selection::KEY_STOP, v_stop);
+        })
+    }
+}
+
 /// Static property keys for `EmbedState` (zero dynamic key interning).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod embed_state {
@@ -425,21 +443,5 @@ impl EncodeVal for spec::QrCode {
             out.key_val(qr_code::KEY_MODULES, v_modules);
             out.key_val(qr_code::KEY_ICON, v_icon);
         })
-    }
-}
-
-/// Static property keys for `ReadResult` (zero dynamic key interning).
-pub mod read_result {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_TEXT: Key = Key::new("text");
-    pub const KEY_ERROR: Key = Key::new("error");
-}
-
-impl EncodeData for spec::ReadResult {
-    fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        if let Some(v) = self.text { out.insert(read_result::KEY_TEXT.as_str().to_owned(), v.encode_data()); }
-        if let Some(v) = self.error { out.insert(read_result::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
-        Data::Map(out)
     }
 }
