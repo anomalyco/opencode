@@ -632,6 +632,88 @@ test("ctrl+c clears a text field before cancelling its form", async () => {
   }
 })
 
+test("hiding a form keeps it pending until it is shown and answered", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [
+    {
+      key: "target",
+      type: "string",
+      options: [
+        { value: "staging", label: "Staging" },
+        { value: "production", label: "Production" },
+      ],
+    },
+  ])
+  const hidden = (frame: string) => frame.includes("ctrl+f show") && !frame.includes("Staging")
+  const shown = (frame: string) => frame.includes("ctrl+f hide") && frame.includes("Staging")
+  try {
+    prompt.app.mockInput.pressArrow("down")
+    prompt.app.mockInput.pressKey("f", { ctrl: true })
+    await prompt.app.waitForFrame(hidden)
+    const lines = prompt.app.captureCharFrame().split("\n").filter((line) => line.trim())
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain("Authorization required")
+
+    // Answer keys do nothing while hidden, and neither dismiss key cancels.
+    prompt.app.mockInput.pressKey("1")
+    prompt.app.mockInput.pressEscape()
+    await prompt.app.waitForFrame(shown)
+    prompt.app.mockInput.pressKey("f", { ctrl: true })
+    await prompt.app.waitForFrame(hidden)
+    prompt.app.mockInput.pressKey("c", { ctrl: true })
+    await prompt.app.waitForFrame(shown)
+    expect(prompt.cancellations).toEqual([])
+    expect(prompt.replies).toEqual([])
+
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitFor(() => prompt.replies.length === 1)
+    expect(prompt.replies).toEqual([{ answer: { target: "production" } }])
+    expect(prompt.cancellations).toEqual([])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test("hiding a form from its text field keeps the typed answer", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 44, [{ key: "notes", type: "string" }])
+  try {
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor !== null)
+    await prompt.app.mockInput.typeText("draft answer")
+    prompt.app.mockInput.pressKey("f", { ctrl: true })
+    await prompt.app.waitForFrame((frame) => frame.includes("ctrl+f show") && !frame.includes("draft answer"))
+    expect(prompt.app.renderer.currentFocusedEditor).toBeNull()
+
+    await prompt.app.mockInput.typeText("lost")
+    await prompt.app.mockInput.pasteBracketedText("lost")
+    prompt.app.mockInput.pressKey("f", { ctrl: true })
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText === "draft answer")
+    await prompt.app.mockInput.typeText("!")
+    expect(prompt.app.renderer.currentFocusedEditor?.plainText).toBe("draft answer!")
+    expect(prompt.replies).toEqual([])
+    expect(prompt.cancellations).toEqual([])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test("clicking hides the form and shows it again", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path)
+  try {
+    const row = prompt.app.captureCharFrame().split("\n").findIndex((line) => line.includes("ctrl+f hide"))
+    const column = prompt.app.captureCharFrame().split("\n")[row]!.indexOf("ctrl+f hide")
+    await prompt.app.mockMouse.click(column, row)
+    await prompt.app.waitForFrame((frame) => frame.includes("ctrl+f show"))
+
+    await prompt.app.mockMouse.click(4, 0)
+    await prompt.app.waitForFrame((frame) => frame.includes("ctrl+f hide"))
+    expect(prompt.cancellations).toEqual([])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
 test("pasting on a choice without custom answers does not open an editor", async () => {
   await using tmp = await tmpdir()
   const prompt = await mountForm(tmp.path, 80, [

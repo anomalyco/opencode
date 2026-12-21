@@ -233,6 +233,7 @@ pub const KEYBIND_NAMES: &[&str] = &[
     "prompt.autocomplete.select",
     "prompt.autocomplete.complete",
     "permission.prompt.fullscreen",
+    "form.minimize",
     "plugins.toggle",
     "dialog.mcp.toggle",
     "dialog.plugins.error",

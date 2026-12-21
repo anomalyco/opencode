@@ -382,6 +382,8 @@
     {"command":"prompt.autocomplete.complete","keys":["\t"],"commands":["prompt.autocomplete.complete"]},
     {"command":"permission.prompt.fullscreen","keys":["\u001b[102;5u"],"commands":["permission.prompt.fullscreen"]},
     {"command":"permission.prompt.fullscreen","keys":["\u0006"],"commands":["permission.prompt.fullscreen"]},
+    {"command":"form.minimize","keys":["\u001b[102;5u"],"commands":["form.minimize"]},
+    {"command":"form.minimize","keys":["\u0006"],"commands":["form.minimize"]},
     {"command":"plugins.toggle","keys":["\u001b[13u"],"commands":["plugins.toggle"]},
     {"command":"plugins.toggle","keys":["\r"],"commands":["plugins.toggle"]},
     {"command":"dialog.mcp.toggle","keys":[" "],"commands":["dialog.mcp.toggle"]},
