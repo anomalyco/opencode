@@ -1468,6 +1468,12 @@ The complete license, source credits, and verbatim component notices ship in `ap
   distributed as widely as possible.
   ```
 
+The browser client (`apps/web`) also ships the **si_LK Hunspell Dictionary** (from **LibreOffice/dictionaries**, `https://github.com/LibreOffice/dictionaries`) in `apps/web/spell/si-LK.aff` and `apps/web/spell/si-LK.dic`.
+
+The complete license and source credits ship in `apps/web/spell/si-LK.LICENSE.txt` (and `spell/si-LK.LICENSE.txt` in browser distributions):
+
+- **Sinhala dictionary:** `Copyright (C) <2010> Laknath Semage` (GNU General Public License, version 3 or later)
+
 ---
 
 ## 5. Native & Vendored Engines
