@@ -514,7 +514,7 @@ fn min_heading_level_blocks(blocks: &[rune_kit::markdown::Block]) -> u8 {
 }
 
 fn offset_for_min_level(min_level: u8) -> u8 {
-    if min_level == u8::MAX { 0 } else { 3u8.saturating_sub(min_level) }
+    if min_level == u8::MAX { 0 } else { 4u8.saturating_sub(min_level) }
 }
 
 fn min_heading_level_cached(src: &str) -> u8 {
@@ -601,9 +601,9 @@ fn compute_settled_heading(settled: &str) -> SettledHeading {
     }
 }
 
-/// Returns the `Markdown::heading_level_offset` (`0..=2`) that maps the shallowest heading
-/// emitted by `rune_kit::markdown` (backed by `rune_markdown`) in `src` to `h3` (under the
-/// session `h1` and turn `h2`), avoiding `h2 -> h4` skips when a reply starts at `##`.
+/// Returns the `Markdown::heading_level_offset` (`0..=3`) that maps the shallowest heading
+/// emitted by `rune_kit::markdown` (backed by `rune_markdown`) in `src` to `h4` (under the
+/// session `h1`, turn `h2`, and reply `h3`), avoiding `h3 -> h5` skips on `##` replies.
 /// Scans in a single zero-allocation pass and falls back to `rune_kit::markdown` (shared parse
 /// cache for settled replies, uncached while streaming) only on ambiguous block constructs.
 pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
@@ -651,7 +651,7 @@ pub(crate) fn reply_heading_offset_split_keyed(
         }
     };
     if settled_min <= 1 {
-        return 2;
+        return 3;
     }
     offset_for_min_level(settled_min.min(min_heading_level_uncached(tail)))
 }
