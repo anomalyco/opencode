@@ -33,6 +33,8 @@ use super::host::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::later::adopt_later_id;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use super::later::split;
 #[cfg(target_arch = "wasm32")]
 use super::page_later;
 
@@ -265,6 +267,23 @@ fn step_one_later(host: &mut dyn PluginBootHost, tx: &mut Tx) -> StepOutcome {
 /// loads are never stalled behind back-to-back JS VM boots.
 #[cfg(target_arch = "wasm32")]
 pub fn start_one_later(host: &mut dyn PluginBootHost, tx: &mut Tx, token: u64) {
+    #[cfg(rune_wasm_split)]
+    if let Some(h) = split::hooks() {
+        (h.start_one_later)(host, tx, token);
+    } else {
+        if host.query(HostQuery::EngineFailed) || host.boot(ReadMode::Untracked).later().is_empty() {
+            let _effect = host.step_page_later(page_later::PageLaterEvent::Drained);
+        } else {
+            split::enqueue(split::Pending::StartOneLater(token));
+        }
+        if !host.query(HostQuery::Headless) { tx.live_only(); }
+    }
+    #[cfg(not(rune_wasm_split))]
+    start_one_later_impl(host, tx, token);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn start_one_later_impl(host: &mut dyn PluginBootHost, tx: &mut Tx, token: u64) {
     if host.query(HostQuery::EngineFailed) {
         let _ = host.step_page_later(page_later::PageLaterEvent::Drained);
         if !host.query(HostQuery::Headless) {
@@ -668,6 +687,18 @@ pub fn precompile_scanned_folders(
 
 /// Applies the completed initial post-first-frame folder scan on the window thread.
 pub fn finish_read_folders(host: &mut dyn PluginBootHost, found: Vec<Found>, tx: &mut Tx) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(h) = split::hooks() {
+        (h.finish_read_folders)(host, found, tx);
+    } else {
+        if !host.query(HostQuery::Headless) { tx.live_only(); }
+        split::enqueue(split::Pending::FinishReadFolders(found));
+    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    finish_read_folders_impl(host, found, tx);
+}
+
+pub(super) fn finish_read_folders_impl(host: &mut dyn PluginBootHost, found: Vec<Found>, tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let entries = found.into_iter().map(|f| (f, None)).collect();

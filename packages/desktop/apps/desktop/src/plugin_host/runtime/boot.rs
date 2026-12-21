@@ -7,7 +7,9 @@
 //! `PLUGIN_ROOT_WATCHER` slot ownership, deferred window-thread delivery callbacks, and every
 //! external `plugin_host::runtime::boot::*` path and signature unchanged.
 
-#![forbid(unsafe_code)]
+// `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
+// `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
 
 mod adapter;
 
@@ -29,21 +31,33 @@ pub(crate) use opencode_plugin_runtime::boot::Boot;
 use super::engine::ErasedCompiled;
 use crate::App;
 
-/// Compatibility shim preserving `boot::watch::estimated_bytes` for `shell/perf/breakdown`.
+/// Compatibility shim preserving `boot::watch::estimated_bytes` for `shell/perf/breakdown`
+/// (also attributing queued split-load requests on split `wasm32` while unloaded).
 #[cfg(feature = "perf-monitor")]
 pub(crate) mod watch {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     pub(crate) use super::adapter::watch_estimated_bytes as estimated_bytes;
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) fn estimated_bytes(app: &super::App) -> usize {
+        super::adapter::watch_estimated_bytes(app).saturating_add(super::later::split_pending_estimated_bytes())
+    }
 }
 
 /// Starts a single built-in plugin synchronously on `app` when not yet running (used by
 /// standalone storybook stages, which construct a fresh `App` without booting every plugin).
 pub fn boot_builtin(app: &mut App, id: &str) {
     core::boot_builtin(app, id);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    lazy::ensure_waker(app);
 }
 
 /// Discovers and starts the plugins once the window's waker exists (`--no-plugins` skips it).
 pub fn setup(app: &mut App, waker: Waker) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let split_waker = waker.clone();
     core::setup(app, waker);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    lazy::setup_waker(app, split_waker);
 }
 
 /// Puts queued built-ins with a matching record to sleep after the first frame (or on first key).
@@ -141,4 +155,55 @@ pub(super) fn adopt_one(
     precompiled: Option<ErasedCompiled>,
 ) {
     core::adopt_one(app, found, record, precompiled);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod lazy {
+    use std::cell::Cell;
+    use opencode_kernel::Slot;
+    use rune::{Tracked, Tx, WakeKey, Waker};
+    use super::later;
+    use crate::App;
+    use crate::surfaces::split::hook_driver::{HookFuture, HookMode, HookSplitDriver, HookSplitLocal, HookSplitSpec};
+    use crate::surfaces::split::wake_app;
+
+    /// Unique even ASCII `WakeKey` (`b"plg_boot"`, LSB `0`, disjoint from all other split wake keys).
+    const PLUGIN_BOOT_SPLIT_WAKE_KEY: WakeKey = WakeKey::new(0x706c_675f_626f_6f74);
+    static PLUGIN_BOOT_SPLIT: Slot<HookSplitDriver> = Slot::new_untracked_mut();
+    thread_local! {
+        static LOCAL: HookSplitLocal = const { HookSplitLocal::new() };
+        static HOST_REGISTERED: Cell<bool> = const { Cell::new(false) };
+    }
+    static SPEC: HookSplitSpec = HookSplitSpec {
+        slot: &PLUGIN_BOOT_SPLIT,
+        local: &LOCAL,
+        wake_key: PLUGIN_BOOT_SPLIT_WAKE_KEY,
+        load: load_boxed,
+        poll_fn: poll,
+        register_host: || { HOST_REGISTERED.with(|cell| cell.set(true)); later::register_split_wake(|| SPEC.wake()); },
+        has_request: later::has_split_request,
+        take_requests: || (later::take_split_request(), false),
+        set_loading: || {},
+        set_failed: |_| later::mark_split_failed(),
+        on_close_discard: None,
+        mode: HookMode::SilentSettle,
+    };
+
+    fn install_hooks(s: &mut App, tx: &mut Tx) {
+        if later::install_split_hooks(s, tx) { tx.instant(); wake_app(s); }
+    }
+    mod loader {
+        use super::install_hooks;
+        use crate::surfaces::split::hook_driver::HookModule;
+        #[rune::split("plugin_boot")]
+        pub(super) async fn load_plugin_boot_module() -> HookModule { HookModule(install_hooks) }
+    }
+    fn load_boxed() -> HookFuture { Box::pin(loader::load_plugin_boot_module()) }
+    fn poll(s: &mut App, tx: &mut Tx) -> bool { SPEC.poll(s, tx) }
+    pub(super) fn setup_waker(s: &mut App, waker: Waker) { SPEC.setup_waker(s, waker); }
+    pub(super) fn ensure_waker(s: &mut App) {
+        if later::is_split_settled() || !later::has_split_request() || HOST_REGISTERED.with(Cell::get) { return; }
+        let waker = Tracked::untracked(&s.waker).clone();
+        if let Some(waker) = waker { SPEC.setup_waker(s, waker); }
+    }
 }

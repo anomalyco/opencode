@@ -26,6 +26,8 @@ use super::host::{
     AdoptedPlugin, BoolAction, BootAction, ErasedCompiled, FoundQuery, HostQuery, PluginBootHost,
     ReadMode, StringListQuery, TextQuery,
 };
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use super::later::split;
 use super::later::{adopt_later_id, adopt_later_kinds};
 #[cfg(target_arch = "wasm32")]
 use super::page_later;
@@ -34,6 +36,17 @@ use super::watch_core::refresh_watcher;
 /// Starts a single built-in plugin synchronously on `host` when not yet running (used by
 /// standalone storybook stages, which construct a fresh window without booting every plugin).
 pub fn boot_builtin(host: &mut dyn PluginBootHost, id: &str) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(h) = split::hooks() {
+        (h.boot_builtin)(host, id);
+    } else if !host.plugin_entry(id, ReadMode::Tracked).is_some_and(|e| e.running) {
+        split::enqueue(split::Pending::BootBuiltin(id.to_owned()));
+    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    boot_builtin_impl(host, id);
+}
+
+pub(super) fn boot_builtin_impl(host: &mut dyn PluginBootHost, id: &str) {
     host.run(BootAction::SyncWakerFromWindow);
     if host.plugin_entry(id, ReadMode::Tracked).is_some_and(|e| e.running) {
         return;
@@ -167,6 +180,17 @@ pub(super) fn ensure_records_known(host: &mut dyn PluginBootHost) -> bool {
 /// Starts the plugins waiting for their values: one read for all of them on the storage thread,
 /// then within a bounded per-turn slice ([`super::deferred`]).
 fn start_later(host: &mut dyn PluginBootHost) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(h) = split::hooks() {
+        (h.start_later)(host);
+    } else {
+        split::enqueue(split::Pending::StartLater);
+    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    start_later_impl(host);
+}
+
+pub(super) fn start_later_impl(host: &mut dyn PluginBootHost) {
     // Hydrate non-bundled plugins unconditionally (`plugin.schema.json:116`); for bundled plugins,
     // skip store-less/lazy namespaces unless a restored session holds an open `terminal:*` tab.
     let has_terminal_tab = host.query(HostQuery::HasTerminalTab);
@@ -269,6 +293,17 @@ fn enqueue_start_later_slices(host: &mut dyn PluginBootHost) {
 
 /// Continuation invoked on the window thread once [`start_later`]'s batch store hydration finishes.
 pub fn finish_start_later(host: &mut dyn PluginBootHost, tx: &mut Tx) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(h) = split::hooks() {
+        (h.finish_start_later)(host, tx);
+    } else {
+        split::enqueue(split::Pending::FinishStartLater);
+    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    finish_start_later_impl(host, tx);
+}
+
+pub(super) fn finish_start_later_impl(host: &mut dyn PluginBootHost, tx: &mut Tx) {
     // Stage B is in: what the record couldn't say about overrides and trust, it does now.
     refresh_records(host);
     settle_later(host);
@@ -374,6 +409,21 @@ pub fn doze_owed(host: &mut dyn PluginBootHost) {
 /// one, so the first key isn't held behind all of them, and its plugin folders are read now, off
 /// the window's thread. True when some start (the window redraws for them).
 pub fn first_frame(host: &mut dyn PluginBootHost) -> bool {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(h) = split::hooks() {
+            (h.first_frame)(host)
+        } else {
+            doze_owed(host);
+            split::enqueue(split::Pending::FirstFrame);
+            false
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { first_frame_impl(host) }
+}
+
+pub(super) fn first_frame_impl(host: &mut dyn PluginBootHost) -> bool {
     doze_owed(host);
     // What the routed session's screen draws that slept through the first frame (a composer
     // pill, `first_screen`) starts from the next turn, one per turn.
@@ -385,7 +435,7 @@ pub fn first_frame(host: &mut dyn PluginBootHost) -> bool {
     for effect in effects {
         match effect {
             BootEffect::Doze => {}
-            BootEffect::StartLater => start_later(host),
+            BootEffect::StartLater => start_later_impl(host),
             BootEffect::ReadFolders => spawn_read_folders(host),
         }
     }
@@ -689,6 +739,17 @@ fn adopt_shadowed_builtin(host: &mut dyn PluginBootHost, id: &str) {
 
 /// Every plugin is in: save-to-reload watches their folders, and `--plugin-index` lists them.
 pub(super) fn folders_read(host: &mut dyn PluginBootHost) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(h) = split::hooks() {
+        (h.folders_read)(host);
+    } else {
+        split::enqueue(split::Pending::FoldersRead);
+    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    folders_read_impl(host);
+}
+
+pub(super) fn folders_read_impl(host: &mut dyn PluginBootHost) {
     refresh_watcher(host);
     if host.query(HostQuery::PluginIndex) {
         host.run(BootAction::PrintContribIndex);
