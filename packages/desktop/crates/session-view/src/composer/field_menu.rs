@@ -4,13 +4,10 @@
 //! every platform (native macOS/Windows menus, Linux in-window fallback, and web).
 
 use opencode_i18n::t;
-use rune::{FieldMenuContext, PopupEntry, PopupItem, PopupMenu, Shortcut, Tx};
-
-use super::ComposerHost;
+use rune::{El, PopupEntry, PopupItem, PopupMenu, Shortcut, TextEdit, Tx};
 
 const UNDO_ID: &str = "composer-undo";
 const REDO_ID: &str = "composer-redo";
-#[cfg(not(target_arch = "wasm32"))]
 const PASTE_ID: &str = "composer-paste";
 const PASTE_PLAIN_ID: &str = "composer-paste-plain";
 
@@ -33,17 +30,63 @@ fn paste_plain_shortcut() -> Option<Shortcut> {
     opencode_ui::keymap::Bind::PastePlain.shortcut().or_else(|| shortcut("mod+shift+v"))
 }
 
-/// Customizes Rune's built-in field menu for the session composer while preserving spelling
-/// suggestions, Rune's Cut/Copy/Paste selection-aware enablement, and Spellcheck entries.
-#[inline]
-pub(super) fn build<S: ComposerHost>(s: &mut S, _ctx: &FieldMenuContext, base: PopupMenu) -> PopupMenu {
-    let edit = s.composer_edit();
+/// Bind the shared editing menu to `field` in window type `S`. `editor`
+/// returns the originating draft, or `None` if the field has been reused.
+/// `changed` publishes an edit to that draft. `native_paste` optionally
+/// overrides Rune's field-local paste for hosts with extra clipboard formats.
+pub fn with_field_menu<S: 'static>(
+    field: El,
+    editor: impl Fn(&mut S) -> Option<&mut TextEdit> + Clone + 'static,
+    changed: impl Fn(&mut S, &mut Tx) + Clone + 'static,
+    native_paste: Option<fn(&mut S, &mut Tx)>,
+) -> El {
+    let source = editor.clone();
+    field.field_menu(
+        move |s: &mut S, _, base| {
+            let Some(edit) = source(s) else { return PopupMenu::new() };
+            build(edit, base, native_paste.is_some() && !cfg!(target_arch = "wasm32"))
+        },
+        move |s: &mut S, id, _, tx| {
+            match id {
+                UNDO_ID | REDO_ID => {
+                    let Some(edit) = editor(s) else { return };
+                    if id == UNDO_ID { edit.undo(); } else { edit.redo(); }
+                    edit.mark_edited();
+                    // Let suggestion changes override the height animation.
+                    tx.animated();
+                    let cause = if id == UNDO_ID { rune::InputCause::Undo } else { rune::InputCause::Redo };
+                    tx.with_input_cause(cause, |tx| changed(s, tx));
+                }
+                PASTE_ID => {
+                    if let Some(paste) = native_paste { paste(s, tx); }
+                }
+                PASTE_PLAIN_ID => {
+                    let editor = editor.clone();
+                    let changed = changed.clone();
+                    tx.read_clipboard(move |s: &mut S, content, tx| {
+                        if content.text().is_empty() { return; }
+                        let Some(edit) = editor(s) else { return };
+                        edit.paste(content.text());
+                        edit.mark_edited();
+                        tx.animated();
+                        changed(s, tx);
+                    });
+                }
+                _ => {}
+            }
+        },
+    )
+}
+
+/// Extend Rune's `base` menu with history for `edit` and shortcut labels.
+/// `custom_paste` routes the ordinary Paste item to the host instead of Rune.
+fn build(edit: &TextEdit, base: PopupMenu, custom_paste: bool) -> PopupMenu {
     let (undo_len, redo_len) = edit.history_len();
-    build_menu(base, undo_len > 0 || edit.preedit().is_some(), redo_len > 0, !edit.text.is_empty())
+    build_menu(base, undo_len > 0 || edit.preedit().is_some(), redo_len > 0, !edit.text.is_empty(), custom_paste)
 }
 
 #[inline(never)]
-fn build_menu(base: PopupMenu, can_undo: bool, can_redo: bool, has_text: bool) -> PopupMenu {
+fn build_menu(base: PopupMenu, can_undo: bool, can_redo: bool, has_text: bool, custom_paste: bool) -> PopupMenu {
     let has_select_all = base.find("select-all").is_some();
 
     let mut out = PopupMenu::new();
@@ -65,10 +108,11 @@ fn build_menu(base: PopupMenu, can_undo: bool, can_redo: bool, has_text: bool) -
             }
             PopupEntry::Item(item) if item.id() == "paste" => {
                 let can_paste = item.is_enabled();
-                #[cfg(not(target_arch = "wasm32"))]
-                let paste_item = PopupItem::new(PASTE_ID, t!("desktop.menu.paste")).enabled(can_paste);
-                #[cfg(target_arch = "wasm32")]
-                let paste_item = item.clone();
+                let paste_item = if custom_paste {
+                    PopupItem::new(PASTE_ID, t!("desktop.menu.paste")).enabled(can_paste)
+                } else {
+                    item.clone()
+                };
                 out = out
                     .item(with_shortcut(paste_item, shortcut("mod+v")))
                     .item(with_shortcut(
@@ -101,44 +145,4 @@ fn build_menu(base: PopupMenu, can_undo: bool, can_redo: bool, has_text: bool) -
         out = out.selected(id);
     }
     out
-}
-
-/// Runs custom composer field-menu items; Rune handles Cut, Copy, Paste, Select All, and
-/// Spellcheck natively before delegating here.
-pub(super) fn pick<S: ComposerHost>(s: &mut S, id: &str, _ctx: &FieldMenuContext, tx: &mut Tx) {
-    match id {
-        UNDO_ID => {
-            let e = s.composer_edit_mut();
-            e.undo();
-            e.mark_edited();
-            // A menu pick is the only way in, so without this the growth lands as an
-            // unprompted snap. A suggestion menu opening or closing still overrides with
-            // tx.instant(), the same order PASTE_PLAIN_ID relies on.
-            tx.animated();
-            tx.with_input_cause(rune::InputCause::Undo, |tx| s.composer_on_change(tx));
-        }
-        REDO_ID => {
-            let e = s.composer_edit_mut();
-            e.redo();
-            e.mark_edited();
-            tx.animated();
-            tx.with_input_cause(rune::InputCause::Redo, |tx| s.composer_on_change(tx));
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        PASTE_ID => {
-            s.composer_request_paste(tx);
-        }
-        PASTE_PLAIN_ID => {
-            tx.read_clipboard(|s: &mut S, content, tx| {
-                if !content.text().is_empty() {
-                    let e = s.composer_edit_mut();
-                    e.paste(content.text());
-                    e.mark_edited();
-                    tx.animated();
-                    s.composer_on_change(tx);
-                }
-            });
-        }
-        _ => {}
-    }
 }

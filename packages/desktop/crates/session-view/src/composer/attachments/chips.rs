@@ -1,5 +1,7 @@
 //! Composer attachment chip strip, cards, progress ring, and file type labels.
 
+use opencode_kit::model::Attachment;
+use opencode_kit::prompt::PathAttachment;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Live, ScrollPos, SurfaceFit, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -12,6 +14,87 @@ use crate::user_parts::{CARD_SUBTITLE, CARD_TITLE};
 
 /// Image and loading footprint (OpenCode 26f2522e60, `packages/app/src/composer/editor/editor.tsx`).
 const THUMB: (f32, f32) = (78.0, 52.0);
+
+pub(in crate::composer) const STRIP_H: f32 = 8.0 + THUMB.1 + 4.0;
+
+/// Inline media can still be waiting for its bytes after a restart.
+pub enum InlineChip<'a> {
+    Loaded(&'a Attachment),
+    Saved(&'a str),
+}
+
+/// Actions that change the draft owning an embedded attachment strip.
+pub enum ChipAction { Mention, Remove }
+
+/// Apply an action to an attachment in a secondary editor. Arguments are
+/// the window, editor scope, action, attachment key and input transaction.
+pub type ChipEdit<S> = fn(&mut S, &str, ChipAction, &str, &mut Tx);
+
+/// A secondary editor supplies its own files and selection.
+pub struct EmbeddedChips<'a, S> {
+    pub scope: &'a str,
+    pub files: Vec<InlineChip<'a>>,
+    pub paths: &'a [PathAttachment],
+    pub uploading: Vec<(String, String, u32)>,
+    pub active: Option<String>,
+    pub fades: &'a ChipFades,
+    pub edit: Option<ChipEdit<S>>,
+}
+
+/// Independent horizontal scroll indicators for one mounted composer.
+#[derive(Clone)]
+pub struct ChipFades(Live<f32>, Live<f32>);
+
+impl Default for ChipFades {
+    /// Both edges start unobscured until the strip measures its overflow.
+    fn default() -> Self { Self(Live::new(0.0), Live::new(0.0)) }
+}
+
+/// Defer draft-specific callbacks to the window without specializing the layout.
+trait ChipEvents {
+    fn mention(&self, face: El, key: &str, pin: Option<std::sync::Arc<()>>) -> El;
+    fn remove(&self, p: &Pal, name: &str, width: f32, key: &str) -> El;
+}
+
+impl<S: 'static> ChipEvents for (&str, Option<ChipEdit<S>>) {
+    /// Bind `face` to the draft's attachment `key` and keep its thumbnail `pin` alive.
+    fn mention(&self, face: El, key: &str, pin: Option<std::sync::Arc<()>>) -> El {
+        let Some(edit) = self.1 else { return face };
+        let scope = self.0.to_owned();
+        let key = key.to_owned();
+        face.preserve_focus_on_press(true).on_press(move |s: &mut S, tx: &mut Tx| {
+            let _ = &pin;
+            edit(s, &scope, ChipAction::Mention, &key, tx);
+        })
+    }
+    /// Bind the remove control for attachment `key` with label `name`, card `width` and palette `p`.
+    fn remove(&self, p: &Pal, name: &str, width: f32, key: &str) -> El {
+        let Some(edit) = self.1 else { return el().inert() };
+        let scope = self.0.to_owned();
+        let key = key.to_owned();
+        remove_with_tx(p, name, width, move |s: &mut S, tx| edit(s, &scope, ChipAction::Remove, &key, tx))
+    }
+}
+
+/// Render `input` using the same attachment strip as host `s` in palette `p`.
+pub fn chips_for<S: ComposerHost>(s: &S, p: &Pal, input: EmbeddedChips<'_, S>) -> Option<El> {
+    let events = (input.scope, input.edit);
+    chips_inner(s, p, Some(StripInput {
+        scope: input.scope, files: input.files, paths: input.paths, uploading: input.uploading,
+        active: input.active, fades: input.fades, events: &events,
+    }))
+}
+
+/// The input borrows the draft and its event handler only during layout.
+struct StripInput<'a> {
+    scope: &'a str,
+    files: Vec<InlineChip<'a>>,
+    paths: &'a [PathAttachment],
+    uploading: Vec<(String, String, u32)>,
+    active: Option<String>,
+    fades: &'a ChipFades,
+    events: &'a dyn ChipEvents,
+}
 
 mod ops {
     use std::sync::Arc;
@@ -83,27 +166,41 @@ mod ops {
 /// cards, and in-progress uploads, each with a round hover remove button.
 #[inline]
 pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
-    chips_inner(s, p)
+    chips_inner(s, p, None)
 }
 
 #[inline(never)]
-fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
-    let quotes = s.quote_chips(p);
-    let secrets = s.secret_chips(p);
-    let files = s.attachments();
-    let paths = s.path_attachments();
-    let uploading = s.uploading();
+fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal, input: Option<StripInput<'_>>) -> Option<El> {
+    let (quotes, secrets, files, paths, uploading, active_att, fades, target) = match input {
+        Some(input) => (
+            Vec::new(), Vec::new(), input.files, input.paths, input.uploading, input.active,
+            input.fades.clone(), Some((input.scope, input.events)),
+        ),
+        None => (
+            s.quote_chips(p), s.secret_chips(p), s.attachments().iter().map(InlineChip::Loaded).collect(),
+            s.path_attachments(), s.uploading(), s.active_attachment(), PRIMARY_FADES.with(Clone::clone), None,
+        ),
+    };
     if quotes.is_empty() && secrets.is_empty() && files.is_empty() && paths.is_empty() && uploading.is_empty() {
-        FADE_LEFT.with(|o| o.set(0.0));
-        FADE_RIGHT.with(|o| o.set(0.0));
+        fades.0.set(0.0);
+        fades.1.set(0.0);
         return None;
     }
-    let active_att = s.active_attachment();
     let alt_held = s.alt_held();
     let att_epoch = s.attachment_epoch();
-    let queue_card = |card: El, file: &str| match s.queue_card_key(file) {
+    let queue_card = |card: El, file: &str| match target.is_none().then(|| s.queue_card_key(file)).flatten() {
         Some(key) => card.matched(key),
         None => card,
+    };
+    let mention = |face: El, key: &str, pin| match target {
+        Some((_, events)) if alt_held => events.mention(face, key, pin),
+        Some(_) => face,
+        None => s.with_alt_mention(face, alt_held, key, pin),
+    };
+    let remove = |name: &str, width: f32, key: &str, id: String, path: bool| match target {
+        Some((_, events)) => events.remove(p, name, width, key),
+        None if path => s.remove_btn(p, name, width, ops::RemoveKind::Path(id)),
+        None => s.remove_btn(p, name, width, ops::RemoveKind::Attachment(id)),
     };
     let chip_fade = opencode_ui::popover::motion::slide(s.knobs());
     let focus_ring = rune::Shadow { spread: 2.0, color: p.v2.border_focus, ..rune::Shadow::default() };
@@ -117,42 +214,50 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
         .gap(8.0)
         .child_exit(Transition::none())
         .children(quotes);
-    for f in files {
-        let id = identity(f);
-        let att_key = opencode_kit::prompt::inline_attachment_key(f);
+    for (index, file) in files.into_iter().enumerate() {
+        let (name, loaded) = match file {
+            InlineChip::Loaded(f) => (f.name.as_str(), Some(f)),
+            InlineChip::Saved(name) => (name, None),
+        };
+        let (id, att_key) = match (target, loaded) {
+            (None, Some(f)) => (identity(f), opencode_kit::prompt::inline_attachment_key(f)),
+            (Some((scope, _)), _) => (format!("{scope}:{index}"), format!("slot:{index}")),
+            (None, None) => continue,
+        };
         let active = active_att.as_deref() == Some(att_key.as_str());
         let store = s.media_store();
-        let (w, body) = match store.image_sized(f, 160.0) {
-            Some(img) if !img.is_ready() => (THUMB.0, thumb_flight(att_epoch, &id)),
-            Some(img) if img.error().is_none() => {
+        let (w, body) = match (loaded, loaded.and_then(|f| store.image_sized(f, 160.0))) {
+            (_, Some(img)) if !img.is_ready() => (THUMB.0, thumb_flight(att_epoch, &id)),
+            (Some(f), Some(img)) if img.error().is_none() => {
                 let mut thumb = el().key("attachment-thumb").label(f.name.clone()).size(THUMB.0, THUMB.1).radius(6.0).fill(p.layer2).pixels_fit(img.pixels(), SurfaceFit::Fill);
                 if !active {
                     thumb = thumb.child(el().key("thumb-ring").absolute(0.0, 0.0).size(THUMB.0, THUMB.1).radius(6.0).box_shadow(Pal::ring_in(p.border)).inert().a11y_hidden());
                 }
                 let inner = if alt_held {
-                    s.with_alt_mention(thumb, true, &att_key, store.retain_pin(f))
+                    mention(thumb, &att_key, store.retain_pin(f))
                 } else {
                     let held = el().key("held").size(THUMB.0, THUMB.1);
                     s.open_image(thumb, held, Strip::new(format!("composer:{id}"), std::sync::Arc::from([f.clone()]), 0), img)
                 };
                 (THUMB.0, thumb_flight(att_epoch, &id).child(inner))
             }
-            None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => (THUMB.0, thumb_flight(att_epoch, &id)),
+            (Some(f), None) if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => (THUMB.0, thumb_flight(att_epoch, &id)),
             _ => {
-                let face = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
-                let face = if f.is_image() { face } else { queue_card(face, &att_key) };
-                (160.0, s.with_alt_mention(face, alt_held, &att_key, None))
+                let face = card(p, name, type_label(name)).help(name.to_owned()).help_above();
+                let face = if loaded.is_some_and(Attachment::is_image) { face } else { queue_card(face, &att_key) };
+                (160.0, mention(face, &att_key, None))
             }
         };
-        let remove = s.remove_btn(p, &f.name, w, ops::RemoveKind::Attachment(id.clone()));
-        r = r.child(attachment_chip(format!("chip-{id}"), active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove));
+        let chip = format!("chip-{id}");
+        let button = remove(name, w, &att_key, id, false);
+        r = r.child(attachment_chip(chip, active, active_att.is_some() && !active, chip_fade, focus_ring, body, button));
     }
     for f in paths {
         let att_key = opencode_kit::prompt::path_attachment_key(&f.path);
         let active = active_att.as_deref() == Some(att_key.as_str());
-        let remove = s.remove_btn(p, &f.name, 160.0, ops::RemoveKind::Path(f.path.clone()));
+        let remove = remove(&f.name, 160.0, &att_key, f.path.clone(), true);
         // Official wraps composer file cards in `<Tooltip value={file.path} placement="top">` (`editor.tsx:848`).
-        let body = s.with_alt_mention(queue_card(path_card(p, f), &att_key).help(f.path.clone()).help_above(), alt_held, &att_key, None);
+        let body = mention(queue_card(path_card(p, f), &att_key).help(f.path.clone()).help_above(), &att_key, None);
         r = r.child(attachment_chip(format!("path-{}", f.path), active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove));
     }
     // An upload's card and its cancel (`editor.tsx:880-899`).
@@ -169,24 +274,23 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
     r = r.children(secrets);
     // One row that scrolls sideways with no bar (`editor.tsx:758-910`), and a 24 pt bg-base
     // fade on each side that shows while chips hide under it (`attachments.css`).
-    let fade = |key: &str, side: &'static std::thread::LocalKey<Live<f32>>, angle: f32| {
+    let fade = |key: &str, side: &Live<f32>, angle: f32| {
         let (left, right) = if angle > 0.0 { (Some(0.0), None) } else { (None, Some(0.0)) };
-        side.with(|o| {
-            el().key(key.to_owned())
-                .pin(left, Some(0.0), right, Some(0.0))
-                .w(24.0)
-                .linear_gradient(angle, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
-                .live_opacity(o)
-                .inert()
-        })
+        el().key(key.to_owned())
+            .pin(left, Some(0.0), right, Some(0.0))
+            .w(24.0)
+            .linear_gradient(angle, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
+            .live_opacity(side)
+            .inert()
     };
+    let scroll = fades.clone();
     let strip = el()
         .key("attachments-scroll")
         .w_full()
         .scroll_x()
-        .on_scroll_offset(|at: ScrollPos| {
-            FADE_LEFT.with(|o| o.set(if at.offset[0] > 0.1 { 1.0 } else { 0.0 }));
-            FADE_RIGHT.with(|o| o.set(if at.max[0] > 0.0 && at.offset[0] < at.max[0] - 1.0 { 1.0 } else { 0.0 }));
+        .on_scroll_offset(move |at: ScrollPos| {
+            scroll.0.set(if at.offset[0] > 0.1 { 1.0 } else { 0.0 });
+            scroll.1.set(if at.max[0] > 0.0 && at.offset[0] < at.max[0] - 1.0 { 1.0 } else { 0.0 });
         })
         .child(r);
     // Let the slot open before the first card becomes legible. The slot's
@@ -206,15 +310,13 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
             .clip_corners([10.0, 10.0, 0.0, 0.0])
             // Only the outer strip fades in. The individual chips mount whole.
             .child(strip.instant_entrances())
-            .child(fade("attachments-fade-left", &FADE_LEFT, std::f32::consts::FRAC_PI_2).instant_entrances())
-            .child(fade("attachments-fade-right", &FADE_RIGHT, -std::f32::consts::FRAC_PI_2).instant_entrances()),
+            .child(fade("attachments-fade-left", &fades.0, std::f32::consts::FRAC_PI_2).instant_entrances())
+            .child(fade("attachments-fade-right", &fades.1, -std::f32::consts::FRAC_PI_2).instant_entrances()),
     )
 }
 
 thread_local! {
-    /// Whether chips hide under the strip's left and right edges: one composer shows at a time.
-    static FADE_LEFT: Live<f32> = Live::new(0.0);
-    static FADE_RIGHT: Live<f32> = Live::new(0.0);
+    static PRIMARY_FADES: ChipFades = ChipFades::default();
 }
 
 /// The round button on a chip's corner that shows on hover, for a chip `w` wide.
@@ -224,6 +326,12 @@ pub fn remove_button<S: 'static>(
     w: f32,
     on: impl Fn(&mut S) + 'static,
 ) -> El {
+    remove_with_tx(p, name, w, move |s, _| on(s))
+}
+
+/// Give `on` the transaction for editing the owning field when removing a
+/// chip of width `w` labelled `name`, styled with palette `p`.
+fn remove_with_tx<S: 'static>(p: &Pal, name: &str, w: f32, on: impl Fn(&mut S, &mut Tx) + 'static) -> El {
     let base = opencode_i18n::t!("ui.promptInput.removeAttachment");
     let trimmed = name.trim();
     let btn = el().key("remove").role("button");
@@ -242,7 +350,7 @@ pub fn remove_button<S: 'static>(
         .group_opacity(if crate::style::hover_none() { 1.0 } else { 0.0 }, 1.0)
         .on_press(move |s: &mut S, tx: &mut Tx| {
             tx.follow_edge();
-            on(s);
+            on(s, tx);
         })
         .child(icon(&ic::XMARK_SMALL, 12.0).color(p.icon_contrast))
 }

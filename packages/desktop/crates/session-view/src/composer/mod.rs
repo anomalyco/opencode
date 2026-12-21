@@ -5,10 +5,11 @@
 pub mod attachments;
 mod field_menu;
 mod view;
+pub use field_menu::with_field_menu;
 pub use opencode_runtime::composer_mode as mode;
 pub use opencode_ui::prompt_history as history;
 pub use opencode_ui::widgets::{submit_button, submit_ink, submit_surface};
-pub use view::{composer, composer_in, composer_with_region, request_dock};
+pub use view::{Embedded, Submit, composer, composer_in, composer_with_region, embedded, request_dock};
 
 use opencode_kit::client::PathAttachment;
 use opencode_kit::model::Attachment;
@@ -29,6 +30,16 @@ pub const COMPOSER_MAX_H: f32 = 180.0;
 pub const PROMPT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
 /// Shell mode's editor (`editor.tsx:322`): the prompt's 13/20 at 440 in the mono face, -0.04 tracking.
 pub const SHELL_PROMPT: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0).tracking(-0.04);
+
+/// Show the command and context hints in each chat's language. `follow_up`
+/// indicates that this editor's conversation is working or has queued input.
+pub fn prompt_placeholder(follow_up: bool) -> String {
+    if follow_up {
+        opencode_i18n::t!("ui.promptInput.placeholder.followUp", slash = "/", at = "@")
+    } else {
+        opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
+    }
+}
 
 // The recording knows whether its preview ever painted. Only the previous frame knows
 // whether it is still visible. Defer the flight alone, never the edit or the send.
@@ -373,13 +384,17 @@ pub use opencode_ui::style::COMPOSER_RADIUS as RADIUS;
 /// Renders the shared composer in its bottom dock (`12pt` side and bottom inset, matching
 /// `jump-lane` so the timeline runs right down to its top edge).
 pub fn dock<S: ComposerHost>(s: &S, p: &Pal) -> El {
+    dock_frame().child(composer(s, p))
+}
+
+/// Center the width-limited editor and its status rows within their own pane.
+pub fn dock_frame() -> El {
     col()
         .key("dock")
         .w_full()
         .center()
         .px(DOCK_SIDE)
         .pb(DOCK_SIDE)
-        .child(composer(s, p))
 }
 
 pub use opencode_ui::style::composer_fill;
@@ -531,9 +546,7 @@ pub trait ComposerHost: TimelineHost {
     fn composer_active_popup(&self) -> Option<&'static str> {
         None
     }
-    fn composer_placeholder(&self) -> String {
-        opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
-    }
+    fn composer_placeholder(&self) -> String { prompt_placeholder(false) }
     /// Optional inline plugin ghost text `(text, kind)` (`"suggestion" | "hint" | "status"`),
     /// hidden while IME composing and rendered without shifting composer layout height.
     fn composer_ghost_text(&self) -> Option<(&str, &str)> { None }

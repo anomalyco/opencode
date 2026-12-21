@@ -1,4 +1,6 @@
 mod build;
+mod embedded;
+pub use embedded::{Embedded, Submit, embedded};
 
 use std::borrow::Cow;
 
@@ -487,7 +489,6 @@ fn finish_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, prep: PromptPadPrep<'_>) -
         s.composer_path_attachments(),
     ))
     .on_pill_secondary(S::composer_on_pill_secondary)
-    .field_menu(field_menu::build::<S>, field_menu::pick::<S>)
     .on_input_change(S::composer_on_change)
     .on_input_selection(S::composer_on_selection)
     .on_input_key(S::composer_on_key)
@@ -497,6 +498,9 @@ fn finish_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, prep: PromptPadPrep<'_>) -
             s.composer_send(tx);
         }
     });
+    let prompt = field_menu::with_field_menu(
+        prompt, |s: &mut S| Some(s.composer_edit_mut()), S::composer_on_change, Some(S::composer_request_paste),
+    );
     prompt_pad_frame(p, prompt, prep.fade, prep.ghost, prep.empty)
 }
 
@@ -612,5 +616,5 @@ fn composer_build<S: ComposerHost>(
         Some(f) => f(s, p, scope, shell),
         None => col(),
     };
-    build::composer_build_inner(s, p, scope, multiline_fade, &mut pad_fn, &mut submit_fn)
+    build::composer_build_inner(s, p, scope, multiline_fade, None, &mut pad_fn, &mut submit_fn)
 }

@@ -35,7 +35,7 @@ pub(super) trait ComposerOps: 'static {
     fn composer_flight_destination(&self) -> bool;
     fn composer_face_bare(&self) -> bool;
     fn composer_border_underlay(&self) -> bool;
-    fn build_editor_scroll(&self, p: &Pal, viewport: El, pad: El) -> El;
+    fn build_editor_scroll(&self, p: &Pal, scope: Option<&str>, viewport: El, pad: El) -> El;
     fn composer_face_transition(&self) -> Transition;
     fn composer_toolbar_trailing(&self, p: &Pal, scope: &str) -> Vec<El>;
     fn composer_toolbar_items(&self, p: &Pal, scope: &str, busy: bool) -> Vec<El>;
@@ -74,8 +74,9 @@ impl<S: ComposerHost> ComposerOps for S {
     fn composer_flight_destination(&self) -> bool { <S as ComposerHost>::composer_flight_destination(self) }
     fn composer_face_bare(&self) -> bool { <S as ComposerHost>::composer_face_bare(self) }
     fn composer_border_underlay(&self) -> bool { <S as ComposerHost>::composer_border_underlay(self) }
-    fn build_editor_scroll(&self, p: &Pal, viewport: El, pad: El) -> El {
-        crate::scroller::scroller("editor-scroll")
+    fn build_editor_scroll(&self, p: &Pal, scope: Option<&str>, viewport: El, pad: El) -> El {
+        let key = scope.map_or(std::borrow::Cow::Borrowed("editor-scroll"), |id| format!("editor-scroll-{id}").into());
+        crate::scroller::scroller(key)
             .bar(crate::scroller::Bar::Styled(crate::scroller::native_bar(p)))
             .build::<S>(p, viewport, pad)
     }
@@ -206,30 +207,40 @@ pub(super) fn prompt_pad_version(
     h.finish()
 }
 
+/// Values that must come from the secondary draft, independently of the session.
+pub(super) struct Secondary<'a> {
+    pub edit: &'a TextEdit,
+    pub height: f32,
+    pub chips: Option<El>,
+    pub toolbar: Vec<El>,
+}
+
 #[inline(never)]
 pub(super) fn composer_build_inner(
     s: &dyn ComposerOps,
     p: &Pal,
     scope: &str,
     multiline_fade: Option<&Cell<bool>>,
+    secondary: Option<Secondary<'_>>,
     make_pad: PadBuilder<'_>,
     make_submit: SubmitBuilder<'_>,
 ) -> El {
-    let docked = s.composer_docked_actions() && scope.is_empty();
-    let shell = s.composer_shell_mode();
+    let primary = secondary.is_none();
+    let docked = primary && scope.is_empty() && s.composer_docked_actions();
+    let shell = primary && s.composer_shell_mode();
     let prompt_font = if shell {
         SHELL_PROMPT
     } else {
         crate::style::bubble_font(p.dark)
     };
     let min_editor_h = editor_min_h(prompt_font);
-    let busy = s.composer_busy();
-    let face = s.composer_face(p);
+    let busy = primary && s.composer_busy();
+    let face = primary.then(|| s.composer_face(p)).flatten();
     let flight = (scope.is_empty() && opencode_i18n::direction() != opencode_i18n::Direction::Rtl)
         .then(|| s.composer_flight_key())
         .flatten();
     let flight_dest = s.composer_flight_destination();
-    let held = s.composer_held_height();
+    let held = primary.then(|| s.composer_held_height()).flatten();
     let box_el = composer_box_shell(
         p,
         ComposerBoxSpec {
@@ -247,13 +258,22 @@ pub(super) fn composer_build_inner(
     match face {
         Some(face) => box_el.children(face),
         None => {
-            let multiline = prompt_multiline(s.composer_edit(), scope, min_editor_h);
+            let edit = secondary.as_ref().map_or_else(|| s.composer_edit(), |input| input.edit);
+            let multiline = prompt_multiline(edit, scope, min_editor_h);
             if let Some(cell) = multiline_fade {
                 cell.set(multiline);
             }
             let fade = held.is_some() || multiline;
             let pad = make_pad(p, scope);
-            let scrolled = s.build_editor_scroll(p, prompt_viewport_face(fade, held.is_some()), pad);
+            let mut viewport = prompt_viewport_face(fade, held.is_some());
+            if let Some(input) = &secondary {
+                // Keep Send reachable even in a short split with an attachment strip.
+                let cards = if input.chips.is_some() { attachments::STRIP_H } else { 0.0 };
+                let room = input.height - 44.0 - cards - min_editor_h;
+                let lines = (room.max(0.0) / prompt_font.line_px()).floor();
+                viewport = viewport.max_h((min_editor_h + lines * prompt_font.line_px()).min(super::COMPOSER_MAX_H));
+            }
+            let scrolled = s.build_editor_scroll(p, (!primary).then_some(scope), viewport, pad);
             let face_tr = s.composer_face_transition();
             let editor = editor_frame(
                 face_tr,
@@ -263,6 +283,11 @@ pub(super) fn composer_build_inner(
                 min_editor_h,
                 scrolled,
             );
+            if let Some(input) = secondary {
+                let submit = make_submit(p, scope, false);
+                let bar = toolbar_frame(face_tr, None, input.toolbar, Vec::new(), Some(submit));
+                return finish_composer_box(box_el, None, input.chips, None, editor, Some(bar));
+            }
             let toolbar = if !docked || !shell {
                 // `trailing` hands its resolved model/agent meta to `items` through a one-shot
                 // thread-local, so it must run first within this build.
