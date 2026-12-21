@@ -23,7 +23,8 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { GithubCopilotPlugin } from "@opencode/core/plugin/provider/github-copilot"
-import { OpenAIPersistentRemindersPlugin, OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
+import { PersistentPlugin } from "@opencode/core/plugin/persistent"
+import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -41,7 +42,7 @@ const addPlugin = Effect.fn(function* () {
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, "test")
   yield* OpenAIPlugin.effect(host)
-  yield* OpenAIPersistentRemindersPlugin.effect(host)
+  yield* PersistentPlugin.effect(host)
 })
 
 // A catalog whose OpenAI entry carries the given subscription model lists; `lists.current` can be swapped before a refresh.

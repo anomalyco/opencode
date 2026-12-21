@@ -116,9 +116,11 @@ const vertexChat: Protocol = (model, support) => {
   return templateToggle(modelID(model).toLowerCase().includes("deepseek") ? "thinking" : "enable_thinking")
 }
 
-const responsesEffort = (effort: string): Overlay => ({
+const responsesEffort = (effort: string) => ({
   settings: { reasoningEffort: effort, reasoningSummary: "auto", include: ENCRYPTED_REASONING },
 })
+
+export const persistent = () => ({ id: Model.VariantID.make("persistent"), ...responsesEffort("disabled") })
 
 const openaiResponses: Protocol = (_, support) => {
   if (support.type !== "effort") return []
