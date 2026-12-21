@@ -1,6 +1,6 @@
 //! Safe function-pointer hook table, load-state tracking, and unloaded placeholders for the
 //! `#[rune::split("console_logs")]` WebAssembly chunk (`tools/log.rs`, `tools/console/slot.rs`,
-//! `tools/console/open_card.rs`'s expanded/large console cards and `HIGHLIGHT_CACHE`,
+//! `tools/console/open_card.rs`'s expanded console cards, large-output excerpts, and `HIGHLIGHT_CACHE`,
 //! and `tools/console/shell_notice.rs`'s `event_open` check and `shell_console` view; the small
 //! `FINISHED_INDEX` lookup stays eager so `resolve_output`, `finished_stamp`, and `shell_event`
 //! status tags remain exact and `O(1)` before load or after failure).
@@ -11,6 +11,7 @@
 //! `tools::plain::linked`, or `timeline::shell_event_row_shape`.
 
 use std::any::{Any, TypeId};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -71,7 +72,7 @@ struct OpenCardHooks {
     host: TypeId,
     highlight_cache_bytes: fn() -> usize,
     rest_trim: fn(bool),
-    large_output: fn(&dyn Any, &Pal, Ctx<'_>, &Call<'_>, Display, usize) -> El,
+    large_output_excerpt: fn(&Pal, &rune_knobs::Knobs, &str, bool) -> Option<El>,
     job_output: fn(&dyn Any, &Pal, Ctx<'_>, &Call<'_>, Display) -> El,
     console: fn(&dyn Any, &Pal, OpenConsoleArgs<'_>) -> El,
     script_console: OpenCardScriptFn,
@@ -143,18 +144,6 @@ fn wrap_copy<S: TimelineHost>(f: impl Fn(&mut S) -> Option<String> + 'static) ->
         let s = host.downcast_mut::<S>()?;
         f(s)
     })
-}
-
-fn large_output_hook<S: TimelineHost>(
-    h: &dyn Any,
-    p: &Pal,
-    cx: Ctx<'_>,
-    c: &Call<'_>,
-    d: Display,
-    out_len: usize,
-) -> El {
-    h.downcast_ref::<S>()
-        .map_or_else(col, |s| open_card::large_output_shell(s, p, cx, c, d, out_len))
 }
 
 fn job_output_hook<S: TimelineHost>(
@@ -263,7 +252,7 @@ impl DetailsSplitBridge {
             host: TypeId::of::<S>(),
             highlight_cache_bytes: open_card::highlight_cache_bytes,
             rest_trim: open_card::rest_trim,
-            large_output: large_output_hook::<S>,
+            large_output_excerpt: open_card::large_output_excerpt,
             job_output: job_output_hook::<S>,
             console: console_hook::<S>,
             script_console: script_console_hook::<S>,
@@ -437,20 +426,25 @@ pub(in crate::tools) fn open_card_rest_trim(full_rest: bool) {
     }
 }
 
-pub(in crate::tools) fn open_card_large_output<S: TimelineHost>(
-    s: &S,
+pub(in crate::tools) fn open_card_large_output_excerpt<'a>(
     p: &Pal,
-    cx: Ctx<'_>,
-    c: &Call<'_>,
+    knobs: &rune_knobs::Knobs,
+    session: &str,
+    id: &str,
     d: Display,
-    out_len: usize,
-) -> El {
-    if let Some(h) = OPEN_CARD_HOOKS.get()
-        && h.host == TypeId::of::<S>()
-    {
-        return (h.large_output)(s, p, cx, c, d, out_len);
+    out: impl FnOnce() -> Cow<'a, str>,
+) -> Option<El> {
+    if let Some(h) = OPEN_CARD_HOOKS.get() {
+        return (h.large_output_excerpt)(p, knobs, &out(), d.shutting);
     }
-    unloaded_shell_body(p, None, None, None, d.open().then(|| hash_key(b'l', cx.session, c.id)))
+    let body = col().key("excerpt").w_full().pt(4.0).child(unloaded_shell_body(
+        p,
+        None,
+        None,
+        None,
+        d.open().then(|| hash_key(b'l', session, id)),
+    ));
+    Some(crate::disclosure::body_slot(crate::disclosure::reveal(knobs, body), d.shutting))
 }
 
 pub(in crate::tools) fn open_card_job_output<S: TimelineHost>(
