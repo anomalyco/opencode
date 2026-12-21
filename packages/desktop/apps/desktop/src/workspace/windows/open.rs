@@ -787,6 +787,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
         spec.options.min_size = Some((420.0, 360.0));
     }
     spec = super::placement::apply_frame(spec, frame, wayland);
+    if life == super::life::Life::Torn { spec = super::tear::configure_preview(spec); }
     #[cfg(target_os = "linux")]
     if wayland {
         spec = spec.on_window_geometry(App::on_window_geometry);

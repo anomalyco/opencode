@@ -710,11 +710,23 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
     wake_if_landing(s, tx);
 }
 
-/// Horizontal tear-out threshold out of a vertical strip (`tab_strip.rs:105`: 48 pt).
-const TEAR_DX: f32 = 48.0;
+/// Horizontal detach/reattach distances outside the sidebar (matching `TabStrip`'s 48 / 24 pt
+/// `TearOutSpec` deadband so pointer tremor does not toggle the torn preview window).
+const TEAR_DETACH_DX: f32 = 48.0;
+const TEAR_REATTACH_DX: f32 = 24.0;
 
-fn torn_out(s: &App) -> bool {
+pub(crate) fn torn_out(s: &App) -> bool {
     s.kernel.slots.untracked(&LIVE).tearing.get()
+}
+
+fn tear_distance(s: &App, d: &Drag) -> f32 {
+    let [sx, _, sw, sh] = s.kernel.slots.untracked(&LIVE).scroll_rect.get();
+    if sw > 0.0 && sh > 0.0 {
+        let px = d.window_point()[0];
+        (sx - px).max(px - (sx + sw)).max(0.0)
+    } else {
+        d.dx.abs()
+    }
 }
 
 /// Clears a stale horizontal tear-out (putting a torn-out preview window back).
@@ -728,10 +740,12 @@ pub(super) fn cancel_tab_tear(s: &mut App) {
 /// A tab dragged sideways out of the list tears out into its own window, as the vertical strip's.
 fn handle_tab_tear(s: &mut App, uid: &str, tab_index: usize, d: &Drag, tx: &mut Tx) -> bool {
     if !s.can_tear() {
+        cancel_tab_tear(s);
         return false;
     }
     let was_tearing = torn_out(s);
-    let now_tearing = d.dx.abs() >= TEAR_DX;
+    let dist = tear_distance(s, d);
+    let now_tearing = if was_tearing { dist > TEAR_REATTACH_DX } else { dist >= TEAR_DETACH_DX };
     match d.phase {
         Phase::Down if was_tearing => {
             cancel_tab_tear(s);
