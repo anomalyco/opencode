@@ -292,8 +292,8 @@ pub struct Links {
     catch_up: HashMap<ServerId, CatchUp>,
     /// Subagents whose pages were asked for again after a reconnect, by server.
     refreshing: HashMap<ServerId, HashSet<String>>,
-    /// Cached `(health_ver, runtime_ver, checkout_ver, launch_ver, links_ver)` for `probed()`.
-    probe_stamp: Cell<Option<(u64, u64, u64, u64, u64)>>,
+    /// Cached `(health_ver, healthy_probe_ver, runtime_ver, checkout_ver, launch_ver, links_ver)` for `probed()`.
+    probe_stamp: Cell<Option<(u64, u64, u64, u64, u64, u64)>>,
 }
 
 impl Links {
@@ -609,11 +609,12 @@ enum Probe {
 fn probed(s: &mut App, tx: &mut Tx) -> bool {
     use crate::view::server_unavailable::{self as unavailable, Cover};
     let health_ver = crate::servers::health::version();
+    let healthy_ver = crate::servers::health::healthy_probe_version();
     let runtime_ver = crate::servers::runtime::version();
     let checkout_ver = s.checkout.version();
     let launch_ver = rune::Tracked::version(&s.launch);
     let links_ver = rune::Tracked::version(&s.services.server_links);
-    let stamp = (health_ver, runtime_ver, checkout_ver, launch_ver, links_ver);
+    let stamp = (health_ver, healthy_ver, runtime_ver, checkout_ver, launch_ver, links_ver);
     if rune::Tracked::untracked(&s.services.server_links).probe_stamp.get() == Some(stamp) {
         return false;
     }
@@ -650,6 +651,7 @@ fn probed(s: &mut App, tx: &mut Tx) -> bool {
     }
     let after = (
         crate::servers::health::version(),
+        crate::servers::health::healthy_probe_version(),
         crate::servers::runtime::version(),
         s.checkout.version(),
         rune::Tracked::version(&s.launch),
