@@ -12,25 +12,48 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Weak;
 
 use opencode_feature_subagents::marks::{messages_failed, transcript_failed};
+use opencode_kit::client::is_job_endpoint_unsupported;
 use opencode_kit::model::{JobKind, Message, SessionInfo, is_job_event, parse_job_updated};
 use opencode_kit::servers::ServerKey;
-use rune::Tracked;
+use opencode_kit::wire_error::WireError;
+use opencode_search::query::percent_encode;
+use rune::{Tracked, Tx};
 use serde_json::Value;
 
 use super::SubagentsModule;
-use super::lazy::SyncOp;
+use super::lazy::{SyncOp, finish_probe};
+use crate::jobs::Apply;
 use crate::surfaces::split::{MAX_PENDING_ACTIONS, push_bounded};
 use crate::{App, Source};
 
 const MAX_PENDING_SERVERS: usize = 16;
 const MAX_FAILED_MARKS: usize = 256;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct SyncOutcome {
     pub(super) wants_load: bool,
     pub(super) distinct_activity: bool,
     pub(super) pill_changed: bool,
+    pub(super) probe: Option<ProbeRequest>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShellProbe { InFlight { epoch: u64 }, Done }
+
+#[derive(Default)]
+enum JobProbe { #[default] Idle, LoadingAll { epoch: u64 }, LoadingTree { epoch: u64, session: String }, Unsupported }
+
+enum ProbeTarget { AllJobs, JobTree(String), ShellDir(String) }
+
+pub(super) struct ProbeRequest {
+    server: ServerKey,
+    token: Weak<()>,
+    base: Option<String>,
+    epoch: u64,
+    target: ProbeTarget,
+}
+
+pub(super) enum ProbeReply { Empty, Found, Jobs(Value), Unsupported, Failed }
 
 pub(super) struct SyncInput {
     server: ServerKey,
@@ -61,6 +84,7 @@ pub(super) struct ServerSync {
     token: Weak<()>,
     base: Option<String>,
     list_all_jobs: bool,
+    seeded_jobs: Option<Value>,
     list_job_sessions: Vec<String>,
     list_shell_dirs: Vec<String>,
     events: VecDeque<BufferedEvent>,
@@ -68,15 +92,23 @@ pub(super) struct ServerSync {
     active_jobs: Vec<(String, String)>,
     active_subagents: Vec<(String, String, String)>,
     marks: BTreeMap<String, bool>,
+    jobs_synced: bool,
+    job_probe: JobProbe,
+    shell_probes: Vec<(String, ShellProbe)>,
 }
 
 impl ServerSync {
     fn new(server: ServerKey, token: Weak<()>, base: Option<String>) -> Self {
         Self {
-            server, token, base, list_all_jobs: false, list_job_sessions: Vec::new(),
+            server, token, base, list_all_jobs: false, seeded_jobs: None, list_job_sessions: Vec::new(),
             list_shell_dirs: Vec::new(), events: VecDeque::new(), active_shells: Vec::new(),
             active_jobs: Vec::new(), active_subagents: Vec::new(), marks: BTreeMap::new(),
+            jobs_synced: false, job_probe: JobProbe::Idle, shell_probes: Vec::new(),
         }
+    }
+
+    fn make_probe(&self, epoch: u64, target: ProbeTarget) -> ProbeRequest {
+        ProbeRequest { server: self.server.clone(), token: self.token.clone(), base: self.base.clone(), epoch, target }
     }
 
     fn matches_identity(&self, token: &Weak<()>, base: Option<&str>) -> bool {
@@ -84,25 +116,40 @@ impl ServerSync {
     }
 
     fn has_replayable(&self) -> bool {
-        self.list_all_jobs || !self.list_job_sessions.is_empty() || !self.list_shell_dirs.is_empty()
-            || !self.events.is_empty() || !self.marks.is_empty()
+        self.list_all_jobs || self.seeded_jobs.is_some() || !self.list_job_sessions.is_empty()
+            || !self.list_shell_dirs.is_empty() || !self.events.is_empty() || !self.marks.is_empty()
+    }
+
+    fn has_probes(&self) -> bool {
+        self.jobs_synced || !matches!(self.job_probe, JobProbe::Idle) || !self.shell_probes.is_empty()
+    }
+
+    fn has_on_load_work(&self) -> bool {
+        self.has_replayable()
+            || matches!(self.job_probe, JobProbe::LoadingAll { .. } | JobProbe::LoadingTree { .. })
+            || self.shell_probes.iter().any(|(_, st)| matches!(*st, ShellProbe::InFlight { .. }))
     }
 
     fn has_active(&self) -> bool { !self.active_shells.is_empty() || !self.active_jobs.is_empty() || !self.active_subagents.is_empty() }
-    fn is_empty(&self) -> bool { !self.has_replayable() && !self.has_active() }
+    fn is_empty(&self) -> bool { !self.has_replayable() && !self.has_active() && !self.has_probes() }
 
     fn clear_replayable(&mut self) {
         self.list_all_jobs = false;
+        self.seeded_jobs = None;
         self.list_job_sessions.clear();
         self.list_shell_dirs.clear();
         self.events.clear();
         self.marks.clear();
+        self.jobs_synced = false;
+        self.job_probe = JobProbe::Idle;
+        self.shell_probes.clear();
     }
 }
 
 #[derive(Default)]
 pub(super) struct PendingSync {
     pub(super) servers: Vec<ServerSync>,
+    next_probe_epoch: u64,
 }
 
 impl PendingSync {
@@ -387,15 +434,84 @@ fn note_job_active(e: &mut ServerSync, data: &Value, out: &mut SyncOutcome) {
     }
 }
 
+fn has_running_jobs(v: &Value) -> bool {
+    v["data"].as_array().or_else(|| v.as_array()).is_some_and(|arr| {
+        arr.iter().any(|item| item["id"].as_str().is_some_and(|id| !id.is_empty()) && item["status"].as_str() == Some("running"))
+    })
+}
+
+fn has_running_shells(v: &Value) -> bool {
+    v["data"].as_array().is_some_and(|arr| arr.iter().any(|item| item["status"] == "running" && item["id"].is_string()))
+}
+
+fn probe_path(target: &ProbeTarget) -> String {
+    match target {
+        ProbeTarget::AllJobs => "/api/experimental/job?status=running".to_owned(),
+        ProbeTarget::JobTree(id) => format!("/api/experimental/job?sessionID={}&status=running&descendants=true", percent_encode(id)),
+        ProbeTarget::ShellDir(dir) => format!("/api/shell?location%5Bdirectory%5D={}", percent_encode(dir)),
+    }
+}
+
+fn classify_probe(target: &ProbeTarget, res: Result<Value, WireError>) -> ProbeReply {
+    match (target, res) {
+        (ProbeTarget::AllJobs, Ok(v)) => if has_running_jobs(&v) { ProbeReply::Jobs(v) } else { ProbeReply::Empty },
+        (ProbeTarget::JobTree(_), Ok(v)) => if has_running_jobs(&v) { ProbeReply::Found } else { ProbeReply::Empty },
+        (ProbeTarget::ShellDir(_), Ok(v)) => if has_running_shells(&v) { ProbeReply::Found } else { ProbeReply::Empty },
+        (ProbeTarget::AllJobs | ProbeTarget::JobTree(_), Err(e)) if is_job_endpoint_unsupported(&e) => ProbeReply::Unsupported,
+        (_, Err(_)) => ProbeReply::Failed,
+    }
+}
+
+#[inline(never)]
+pub(super) fn spawn_probe(s: &App, req: ProbeRequest) {
+    let path = probe_path(&req.target);
+    s.job_async(move |srv| async move {
+        let reply = classify_probe(&req.target, srv.get(&path).await);
+        Box::new(move |app: &mut App, _tx: &mut Tx| finish_probe(app, req, reply)) as Apply
+    });
+}
+
+pub(super) fn matches_probe(s: &App, req: &ProbeRequest) -> bool {
+    *s.checkout.active_untracked() == req.server
+        && req.token.strong_count() > 0
+        && Weak::ptr_eq(&s.server_jobs_token(), &req.token)
+        && current_base(s) == req.base.as_deref()
+}
+
+fn queue_job_session(e: &mut ServerSync, id: String) -> bool {
+    if e.list_job_sessions.contains(&id) { return false; }
+    if e.list_job_sessions.len() >= MAX_PENDING_ACTIONS {
+        e.list_job_sessions.clear();
+        e.list_all_jobs = true;
+        e.seeded_jobs = None;
+    } else {
+        e.list_job_sessions.push(id);
+    }
+    true
+}
+
+fn start_shell_probe(e: &mut ServerSync, dir: &str, epoch: u64) -> Option<ProbeRequest> {
+    if e.list_shell_dirs.iter().any(|d| d == dir) || e.shell_probes.iter().any(|(d, _)| d == dir) { return None; }
+    if e.shell_probes.len() >= MAX_PENDING_ACTIONS {
+        let victim = e.shell_probes.iter().position(|(_, st)| *st == ShellProbe::Done).unwrap_or(0);
+        e.shell_probes.remove(victim);
+    }
+    e.shell_probes.push((dir.to_owned(), ShellProbe::InFlight { epoch }));
+    Some(e.make_probe(epoch, ProbeTarget::ShellDir(dir.to_owned())))
+}
+
 fn note_evicted(e: &mut ServerSync, evicted: Option<BufferedEvent>) {
     match evicted {
-        Some(BufferedEvent::Job { .. }) => { e.list_all_jobs = true; e.list_job_sessions.clear(); }
+        Some(BufferedEvent::Job { .. }) => {
+            e.list_all_jobs = true; e.seeded_jobs = None; e.list_job_sessions.clear();
+            e.jobs_synced = false; e.job_probe = JobProbe::Idle;
+        }
         Some(BufferedEvent::Shell { dir: Some(dir), .. }) => { let _added = push_unique_capped(&mut e.list_shell_dirs, &dir); }
         Some(BufferedEvent::Shell { dir: None, .. }) | None => {}
     }
 }
 
-pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, input: SyncInput, op: SyncOp<'_>) -> SyncOutcome {
+pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, defer_lists: bool, input: SyncInput, op: SyncOp<'_>) -> SyncOutcome {
     let mut out = SyncOutcome::default();
     match op {
         SyncOp::ForgetShells => {
@@ -403,9 +519,10 @@ pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, input: SyncInpu
                 out.pill_changed = !e.active_shells.is_empty();
                 e.active_shells.clear();
                 e.list_shell_dirs.clear();
+                e.shell_probes.clear();
                 e.events.retain(|ev| !matches!(ev, BufferedEvent::Shell { .. }));
             }
-            let _dropped = pending.prune_dead();
+            out.pill_changed |= pending.prune_dead();
             return out;
         }
         SyncOp::ResetJobs => {
@@ -414,10 +531,13 @@ pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, input: SyncInpu
                 e.active_jobs.clear();
                 e.active_subagents.clear();
                 e.list_all_jobs = false;
+                e.seeded_jobs = None;
                 e.list_job_sessions.clear();
+                e.jobs_synced = false;
+                e.job_probe = JobProbe::Idle;
                 e.events.retain(|ev| !matches!(ev, BufferedEvent::Job { .. }));
             }
-            let _dropped = pending.prune_dead();
+            out.pill_changed |= pending.prune_dead();
             return out;
         }
         _ => {}
@@ -443,23 +563,41 @@ pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, input: SyncInpu
         out.distinct_activity = false;
         return out;
     }
+    let probe_epoch = pending.next_probe_epoch.wrapping_add(1);
     let (e, dropped) = pending.entry_mut(input.server, input.token, input.base);
     out.pill_changed |= dropped;
+    let jobs_blocked = e.list_all_jobs || matches!(e.job_probe, JobProbe::LoadingAll { .. } | JobProbe::Unsupported);
     match op {
         SyncOp::ListAllJobs if input.is_live => {
-            if !e.list_all_jobs { e.list_all_jobs = true; e.list_job_sessions.clear(); out.distinct_activity = true; }
-            out.wants_load = true;
+            if !jobs_blocked && e.seeded_jobs.is_none() && !e.jobs_synced {
+                if defer_lists {
+                    e.job_probe = JobProbe::LoadingAll { epoch: probe_epoch };
+                    out.probe = Some(e.make_probe(probe_epoch, ProbeTarget::AllJobs));
+                } else {
+                    e.list_all_jobs = true; e.list_job_sessions.clear(); e.job_probe = JobProbe::Idle;
+                    out.distinct_activity = true;
+                }
+            }
+            out.wants_load = !defer_lists;
         }
-        SyncOp::ListJob(id) if input.is_live && !e.list_all_jobs && !e.list_job_sessions.iter().any(|x| x == id) => {
-            if e.list_job_sessions.len() >= MAX_PENDING_ACTIONS { e.list_job_sessions.clear(); e.list_all_jobs = true; }
-            else { e.list_job_sessions.push(id.to_owned()); }
-            out.distinct_activity = true;
-            out.wants_load = true;
+        SyncOp::ListJob(id) if input.is_live => {
+            if !jobs_blocked {
+                if defer_lists {
+                    if !matches!(&e.job_probe, JobProbe::LoadingTree { session, .. } if session == id) {
+                        e.job_probe = JobProbe::LoadingTree { epoch: probe_epoch, session: id.to_owned() };
+                        out.probe = Some(e.make_probe(probe_epoch, ProbeTarget::JobTree(id.to_owned())));
+                    }
+                } else {
+                    if matches!(e.job_probe, JobProbe::LoadingTree { .. }) { e.job_probe = JobProbe::Idle; }
+                    out.distinct_activity = queue_job_session(e, id.to_owned());
+                }
+            }
+            out.wants_load = !defer_lists;
         }
-        SyncOp::ListJob(_) => { out.wants_load = input.is_live; }
         SyncOp::ListShell(dir) if input.is_live => {
-            out.distinct_activity = push_unique_capped(&mut e.list_shell_dirs, dir);
-            out.wants_load = true;
+            if defer_lists { out.probe = start_shell_probe(e, dir, probe_epoch); }
+            else if !e.shell_probes.iter().any(|(d, _)| d == dir) { out.distinct_activity = push_unique_capped(&mut e.list_shell_dirs, dir); }
+            out.wants_load = !defer_lists;
         }
         SyncOp::ShellEvent(ty, data) => {
             note_shell_active(e, ty, data, &mut out);
@@ -468,13 +606,64 @@ pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, input: SyncInpu
             out.wants_load = true;
         }
         SyncOp::JobEvent(ty, data) => {
+            if matches!(e.job_probe, JobProbe::Unsupported) { e.job_probe = JobProbe::Idle; }
             note_job_active(e, data, &mut out);
             let evicted = push_bounded(&mut e.events, BufferedEvent::Job { ty: ty.to_owned(), data: data.clone() });
             note_evicted(e, evicted);
             out.wants_load = true;
         }
-        SyncOp::ListAllJobs | SyncOp::ListShell(_) | SyncOp::ForgetShells | SyncOp::ResetJobs => {}
+        SyncOp::ListAllJobs | SyncOp::ListJob(_) | SyncOp::ListShell(_) | SyncOp::ForgetShells | SyncOp::ResetJobs => {}
     }
+    if out.probe.is_some() { pending.next_probe_epoch = probe_epoch; }
+    out.pill_changed |= pending.prune_dead();
+    out
+}
+
+pub(super) fn apply_probe(pending: &mut PendingSync, stale: bool, req: ProbeRequest, reply: ProbeReply) -> SyncOutcome {
+    let mut out = SyncOutcome::default();
+    if stale || req.token.strong_count() == 0 { out.pill_changed = pending.prune_dead(); return out; }
+    let Some(e) = pending.find_mut(&req.server, &req.token, req.base.as_deref()) else { return out };
+    match req.target {
+        ProbeTarget::AllJobs => {
+            if !matches!(e.job_probe, JobProbe::LoadingAll { epoch } if epoch == req.epoch) { return out; }
+            match reply {
+                ProbeReply::Empty => { e.job_probe = JobProbe::Idle; e.jobs_synced = true; }
+                ProbeReply::Jobs(v) => {
+                    e.job_probe = JobProbe::Idle;
+                    if !e.list_all_jobs { e.seeded_jobs = Some(v); e.list_job_sessions.clear(); out.distinct_activity = true; }
+                    out.wants_load = true;
+                }
+                ProbeReply::Unsupported => { e.job_probe = JobProbe::Unsupported; e.jobs_synced = false; }
+                ProbeReply::Failed | ProbeReply::Found => { e.job_probe = JobProbe::Idle; }
+            }
+        }
+        ProbeTarget::JobTree(sid) => {
+            if !matches!(e.job_probe, JobProbe::LoadingTree { epoch, .. } if epoch == req.epoch) { return out; }
+            match reply {
+                ProbeReply::Empty | ProbeReply::Failed => { e.job_probe = JobProbe::Idle; }
+                ProbeReply::Found | ProbeReply::Jobs(_) => {
+                    e.job_probe = JobProbe::Idle;
+                    if !e.list_all_jobs { out.distinct_activity = queue_job_session(e, sid); }
+                    out.wants_load = true;
+                }
+                ProbeReply::Unsupported => { e.job_probe = JobProbe::Unsupported; e.jobs_synced = false; }
+            }
+        }
+        ProbeTarget::ShellDir(dir) => {
+            let Some(pos) = e.shell_probes.iter().position(|(d, st)| d == &dir && *st == ShellProbe::InFlight { epoch: req.epoch }) else {
+                return out;
+            };
+            match reply {
+                ProbeReply::Empty | ProbeReply::Failed | ProbeReply::Unsupported => { e.shell_probes[pos].1 = ShellProbe::Done; }
+                ProbeReply::Found | ProbeReply::Jobs(_) => {
+                    e.shell_probes.swap_remove(pos);
+                    out.distinct_activity = push_unique_capped(&mut e.list_shell_dirs, &dir);
+                    out.wants_load = true;
+                }
+            }
+        }
+    }
+    out.pill_changed |= pending.prune_dead();
     out
 }
 
@@ -510,11 +699,45 @@ fn scan_resident_child_marks(s: &mut App, m: SubagentsModule) -> bool {
     changed
 }
 
+pub(super) fn seed_jobs_all(s: &mut App, value: &Value) {
+    use opencode_feature_subagents::SubagentsHost;
+    use opencode_kit::model::{JobListScope, JobTrackerEffect, JobTrackerEvent, parse_jobs};
+    if !s.live() { return; }
+    let scope = super::super::server_scope_of(s).to_owned();
+    let tracker = s.kernel.slots.get_mut(&super::super::SHELLS).jobs.entry(scope).or_default();
+    if !tracker.can_list(&JobListScope::All) { return; }
+    let before = tracker.working_version();
+    let effects = tracker.step(JobTrackerEvent::Opened { scope: JobListScope::All });
+    if let Some(JobTrackerEffect::List { attempt, .. }) = effects.into_iter().next() {
+        let _done = tracker.step(JobTrackerEvent::Listed { attempt, jobs: parse_jobs(value), in_tree_ids: Vec::new() });
+    }
+    if tracker.working_version() != before { SubagentsHost::working_jobs_changed(s); }
+}
+
 fn replay_entry(s: &mut App, m: SubagentsModule, entry: ServerSync) -> bool {
     let mut replayed = false;
-    if entry.list_all_jobs { (m.jobs_list_all)(s); replayed = true; }
+    if entry.list_all_jobs || matches!(entry.job_probe, JobProbe::LoadingAll { .. }) {
+        (m.jobs_list_all)(s);
+        replayed = true;
+    } else if let Some(jobs) = &entry.seeded_jobs {
+        (m.jobs_seed_all)(s, jobs);
+        replayed = true;
+    }
     for sid in &entry.list_job_sessions { (m.jobs_list)(s, sid); replayed = true; }
+    if !entry.list_all_jobs
+        && let JobProbe::LoadingTree { session, .. } = &entry.job_probe
+        && !entry.list_job_sessions.contains(session)
+    {
+        (m.jobs_list)(s, session);
+        replayed = true;
+    }
     for dir in &entry.list_shell_dirs { (m.shells_list)(s, dir); replayed = true; }
+    for (dir, st) in &entry.shell_probes {
+        if matches!(*st, ShellProbe::InFlight { .. }) && !entry.list_shell_dirs.contains(dir) {
+            (m.shells_list)(s, dir);
+            replayed = true;
+        }
+    }
     for ev in entry.events {
         match ev {
             BufferedEvent::Shell { ty, data, .. } => replayed |= (m.shells_event)(s, &ty, &data),
@@ -537,7 +760,7 @@ pub(super) fn replay_all(s: &mut App, m: SubagentsModule, became_ready: bool, mu
     let mut replayed = false;
     for key in keys {
         let entry = entries.iter().position(|e| e.server == key).map(|i| entries.swap_remove(i));
-        let has_live = entry.as_ref().is_some_and(|e| e.token.strong_count() > 0 && e.has_replayable());
+        let has_live = entry.as_ref().is_some_and(|e| e.token.strong_count() > 0 && e.has_on_load_work());
         if has_live {
             let Some(entry) = entry else { continue };
             let did = crate::servers::runtime::with_server(s, &key, |s| {
