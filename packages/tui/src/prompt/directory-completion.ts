@@ -50,10 +50,19 @@ export function slashArgumentAutocomplete(
   }
 }
 
+function isHomeRelative(value: string) {
+  return value.startsWith("~/") || value.startsWith("~" + path.sep)
+}
+
+export function resolveDirectory(value: string, directory: string, home: string) {
+  const expanded = value === "~" ? home : isHomeRelative(value) ? path.join(home, value.slice(2)) : value
+  return path.resolve(directory, expanded)
+}
+
 export function directoryAutocompleteSearch(query: string, directory: string, home: string) {
   if (query === "~") return { directory: home, prefix: "~/", query: "" }
-  if (query.startsWith("~/")) return directorySearch(query.slice(2), home, "~/")
-  if (/^(?:\.\.\/)*\.\.$/.test(query))
+  if (isHomeRelative(query)) return directorySearch(query.slice(2), home, query.slice(0, 2))
+  if (/^(?:\.\.\/)*\.\.$/.test(query.replaceAll(path.sep, "/")))
     return { directory: path.resolve(directory, query), prefix: query + "/", query: "" }
   if (query.startsWith("/")) return directorySearch(query.slice(1), path.parse(directory).root, "/")
   return directorySearch(query, directory, "")

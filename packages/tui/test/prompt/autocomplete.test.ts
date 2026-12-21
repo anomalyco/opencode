@@ -10,6 +10,7 @@ import {
   directoryAutocompleteResultValue,
   directoryAutocompleteSearch,
   directoryRecentValue,
+  resolveDirectory,
   slashArgumentAutocomplete,
 } from "../../src/prompt/directory-completion"
 
@@ -133,6 +134,7 @@ describe("slashArgumentAutocomplete", () => {
 
 describe("directoryAutocompleteSearch", () => {
   test("searches from home after a home prefix", () => {
+    expect(resolveDirectory("~/projects/", "/project", "/home/user")).toBe(path.resolve("/home/user/projects"))
     expect(directoryAutocompleteSearch("~", "/project", "/home/user")).toEqual({
       directory: "/home/user",
       prefix: "~/",
@@ -189,19 +191,42 @@ describe("directoryAutocompleteSearch", () => {
   })
 
   test.skipIf(process.platform === "win32")("keeps backslashes as literal characters on POSIX", () => {
-    expect(directoryAutocompleteSearch("C:\\code", "/project", "/home/user")).toEqual({
-      directory: "/project",
-      prefix: "",
-      query: "C:\\code",
-    })
-    expect(directoryAutocompleteSearch("src\\lib", "/project", "/home/user")).toEqual({
-      directory: "/project",
-      prefix: "",
-      query: "src\\lib",
-    })
+    for (const query of ["C:\\code", "src\\lib", "~\\Desktop", "..\\.."]) {
+      expect(directoryAutocompleteSearch(query, "/project", "/home/user")).toEqual({
+        directory: "/project",
+        prefix: "",
+        query,
+      })
+      expect(resolveDirectory(query, "/project", "/home/user")).toBe(`/project/${query}`)
+    }
+  })
+
+  test.skipIf(process.platform !== "win32")("offers repeated parents as exact Windows destinations", () => {
+    const search = directoryAutocompleteSearch("..\\..", "C:\\work\\app\\src", "C:\\Users\\user")
+    expect(search).toEqual({ directory: "C:\\work", prefix: "..\\../", query: "" })
+    expect(directoryAutocompleteExactValue("..\\..", search)).toBe("..\\..")
+  })
+
+  test.skipIf(process.platform !== "win32")("searches and submits Windows home paths on the home drive", () => {
+    const directory = "C:\\work\\app"
+    const home = "D:\\Users\\user"
+    const search = directoryAutocompleteSearch("~\\Desktop", directory, home)
+    expect(search).toEqual({ directory: home, prefix: "~\\", query: "Desktop" })
+    const value = directoryAutocompleteResultValue("Desktop/", search)
+    expect(resolveDirectory(value, directory, home)).toBe("D:\\Users\\user\\Desktop")
+    const exact = "~\\Desktop\\"
+    const nested = directoryAutocompleteSearch(exact, directory, home)
+    expect(directoryAutocompleteExactValue(exact, nested)).toBe(exact)
+    expect(resolveDirectory(exact, directory, home)).toBe(nested.directory)
+    expect(nested.directory).toBe("D:\\Users\\user\\Desktop")
   })
 
   test.skipIf(process.platform !== "win32")("splits Windows paths on either separator", () => {
+    expect(directoryAutocompleteSearch("\\code", "D:\\project", "C:\\Users\\user")).toEqual({
+      directory: "D:\\",
+      prefix: "\\",
+      query: "code",
+    })
     expect(directoryAutocompleteSearch("C:\\code", "D:\\project", "C:\\Users\\user")).toEqual({
       directory: "C:\\",
       prefix: "C:\\",
