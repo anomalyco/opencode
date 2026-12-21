@@ -22,6 +22,7 @@ pub mod places;
 pub mod preview;
 pub mod state;
 pub mod undo;
+mod wake;
 
 use std::collections::HashMap;
 use std::sync::Arc;
