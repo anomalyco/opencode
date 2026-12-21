@@ -9,7 +9,7 @@
 
 use std::{cell::RefCell, mem::discriminant, sync::Arc};
 use opencode_kernel::Slot;
-use opencode_ui::popup::{self, Menu, split::LoadState};
+use opencode_ui::popup::{self, split::LoadState};
 use rune::split::{SplitSlot, slot};
 use rune::{FieldMenuRequest, PopupAnchor, PopupMenuRequest, Tracked, Tx, WakeKey, Waker};
 use session_view::images::menu::MenuAt;
@@ -28,7 +28,6 @@ pub(super) struct PopupMenusModule {
     install_ui_hooks: fn() -> bool,
     on_rune_popup_menu: fn(&mut App, PopupMenuRequest, &mut Tx),
     on_rune_field_menu: fn(&mut App, FieldMenuRequest, &mut Tx),
-    context_menu: fn(&App, &MenuAt) -> Option<Menu>,
     show_context: fn(&mut App, MenuAt, PopupAnchor, bool, bool, &mut Tx),
 }
 
@@ -37,7 +36,6 @@ fn build_module() -> PopupMenusModule {
         install_ui_hooks: popup::split::install_hooks::<App>,
         on_rune_popup_menu: super::on_rune_popup_menu_impl,
         on_rune_field_menu: super::on_rune_field_menu_impl,
-        context_menu: super::context::menu_impl,
         show_context: super::context::show_with,
     }
 }
@@ -49,7 +47,7 @@ mod loader {
 }
 
 enum PendingKind { Popup(PopupMenuRequest), Field(FieldMenuRequest), Context(MenuAt, PopupAnchor, bool) }
-struct PendingOpen { kind: PendingKind, origin: ActionOrigin, settings_open: bool }
+struct PendingOpen { kind: PendingKind, origin: ActionOrigin, settings_open: bool, popup_ver: u64 }
 struct PopupMenusSplit {
     slot: SplitSlot<PopupMenusModule>,
     phase: LoadPhase,
@@ -87,19 +85,27 @@ fn resolve_pending(kind: PendingKind, tx: &mut Tx) {
     }
 }
 fn dismiss_and_drain(s: &mut App, tx: &mut Tx) {
-    if let Some(old) = slot_mut(s).and_then(|st| st.pending.take()) { resolve_pending(old.kind, tx); }
+    if let Some(old) = slot_mut(s).and_then(|st| st.pending.take()) {
+        resolve_pending(old.kind, tx);
+        popup::split::clear_host_request(false);
+    }
     if Tracked::untracked(&s.popup).is_open() { super::dismiss(s, tx); }
+}
+fn prune_superseded_pending(s: &mut App, tx: &mut Tx) {
+    let (ver, open) = (Tracked::version(&s.popup), Tracked::untracked(&s.popup).is_open());
+    let taken = slot_mut(s).and_then(|st| st.pending.take_if(|p| p.popup_ver != ver));
+    if let Some(old) = taken { resolve_pending(old.kind, tx); popup::split::clear_host_request(open); }
 }
 fn queue_pending(s: &mut App, kind: PendingKind, tx: &mut Tx) {
     if slot_ref(s).is_some_and(|st| matches!(st.phase, LoadPhase::Failed { stale: true })) {
         resolve_pending(kind, tx); toast_load_failure(s, SURFACE_NAME, true); return;
     }
     ensure_waker(s);
-    let next_tag = discriminant(&kind);
-    let item = PendingOpen { kind, origin: ActionOrigin::capture(s), settings_open: s.settings_open() };
-    if let Some(old) = slot_init(s).pending.replace(item) && discriminant(&old.kind) != next_tag { resolve_pending(old.kind, tx); }
     if Tracked::untracked(&s.popup).is_open() { super::dismiss(s, tx); }
-    popup::split::request_load_or_retry();
+    let next_tag = discriminant(&kind);
+    let item = PendingOpen { kind, origin: ActionOrigin::capture(s), settings_open: s.settings_open(), popup_ver: Tracked::version(&s.popup) };
+    if let Some(old) = slot_init(s).pending.replace(item) && discriminant(&old.kind) != next_tag { resolve_pending(old.kind, tx); }
+    popup::split::request_host_load_or_retry();
 }
 
 pub(super) fn on_rune_popup_menu(s: &mut App, req: PopupMenuRequest, tx: &mut Tx) {
@@ -108,16 +114,19 @@ pub(super) fn on_rune_popup_menu(s: &mut App, req: PopupMenuRequest, tx: &mut Tx
 pub(super) fn on_rune_field_menu(s: &mut App, req: FieldMenuRequest, tx: &mut Tx) {
     match ready_module(s) { Some(m) => (m.on_rune_field_menu)(s, req, tx), None => queue_pending(s, PendingKind::Field(req), tx) }
 }
-pub(super) fn context_menu(s: &App, at: &MenuAt) -> Option<Menu> { ready_module(s).and_then(|m| (m.context_menu)(s, at)) }
 pub(super) fn show_context(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, from_refresh: bool, tx: &mut Tx) {
     if let Some(m) = ready_module(s) { (m.show_context)(s, at, anchor, drawn, from_refresh, tx); }
     else if !from_refresh { queue_pending(s, PendingKind::Context(at, anchor, drawn), tx); }
 }
 pub(super) fn clear_pending_fallback(s: &mut App, is_popup: bool) {
-    if let Some(st) = slot_mut(s) && st.pending.as_ref().is_some_and(|p| matches!((&p.kind, is_popup), (PendingKind::Popup(_), true) | (PendingKind::Field(_), false))) { st.pending = None; }
+    let open = Tracked::untracked(&s.popup).is_open();
+    let taken = slot_mut(s).and_then(|st| st.pending.take_if(|p| matches!((&p.kind, is_popup), (PendingKind::Popup(_), true) | (PendingKind::Field(_), false))));
+    if taken.is_some() { popup::split::clear_host_request(open); }
 }
 pub(super) fn cancel_pending_fallback(s: &mut App, tx: &mut Tx) {
-    if let Some(st) = slot_mut(s) && st.pending.as_ref().is_some_and(|p| !matches!(p.kind, PendingKind::Context(..))) && let Some(old) = st.pending.take() { resolve_pending(old.kind, tx); }
+    let open = Tracked::untracked(&s.popup).is_open();
+    let taken = slot_mut(s).and_then(|st| st.pending.take_if(|p| !matches!(p.kind, PendingKind::Context(..))));
+    if let Some(old) = taken { resolve_pending(old.kind, tx); popup::split::clear_host_request(open); }
 }
 
 /// Wires the coalesced `App::deliverer()` waker before Frame 0 without allocating the split slot.
@@ -186,8 +195,8 @@ fn step_slot(s: &mut App, load_req: bool, retry_req: bool, tx: &mut Tx) -> (bool
     slot_failed_stale(&st.slot).map_or((changed, Outcome::Pending), |stale| record_failure(st, stale, changed))
 }
 
-fn replay_pending(s: &mut App, m: PopupMenusModule, it: PendingOpen, tx: &mut Tx) {
-    let ok = !Tracked::untracked(&s.popup).is_open()
+fn replay_pending(s: &mut App, m: PopupMenusModule, it: PendingOpen, popup_ver: u64, tx: &mut Tx) {
+    let ok = it.popup_ver == popup_ver && !Tracked::untracked(&s.popup).is_open()
         && if it.settings_open { it.origin.matches_server(s) && s.settings_open() } else { it.origin.matches_foreground(s) };
     if !ok { resolve_pending(it.kind, tx); return; }
     match it.kind {
@@ -199,7 +208,10 @@ fn replay_pending(s: &mut App, m: PopupMenusModule, it: PendingOpen, tx: &mut Tx
 }
 
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let (load_req, retry_req) = popup::split::take_requests();
+    prune_superseded_pending(s, tx);
+    let (raw_load, raw_retry, ui_req) = popup::split::take_requests();
+    let demand = ui_req || Tracked::untracked(&s.popup).is_open() || slot_ref(s).is_some_and(|st| st.pending.is_some());
+    let (load_req, retry_req) = (raw_load && demand, raw_retry && demand);
     if retry_req && slot_ref(s).is_some_and(|st| matches!(st.phase, LoadPhase::Failed { stale: true })) {
         dismiss_and_drain(s, tx); toast_load_failure(s, SURFACE_NAME, true); wake_app(s); return true;
     }
@@ -212,9 +224,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         drive || (!wait && st.slot.is_loading()) || (wait && is_due(st.slot.next_wake_at(), now)) || (failed.is_some() && failed != rec) || st.slot.value().is_some()
     });
     if !needs {
-        if let Some(st) = slot_ref(s) {
-            sync_wake(s, tx, (st.phase != LoadPhase::Initialized && st.slot.is_waiting_retry()).then(|| st.slot.next_wake_at()).flatten(), now);
-        }
+        if let Some(st) = slot_ref(s) { sync_wake(s, tx, (st.phase != LoadPhase::Initialized && st.slot.is_waiting_retry()).then(|| st.slot.next_wake_at()).flatten(), now); }
         return false;
     }
     ensure_waker(s);
@@ -222,12 +232,14 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let done = tx.clock();
     match outcome {
         Outcome::Ready(m) => {
+            let popup_ver = Tracked::version(&s.popup);
             let deferred = (m.install_ui_hooks)();
             popup::split::set_load_state(LoadState::Ready);
             HOST_WAKE.with(|c| *c.borrow_mut() = None);
             let pending = slot_mut(s).and_then(|st| st.pending.take());
+            if pending.is_some() { popup::split::clear_host_request(false); }
             if deferred { Tracked::touch(&s.popup); tx.invalidate_memos_by_prefix(""); tx.instant(); }
-            if let Some(it) = pending { replay_pending(s, m, it, tx); }
+            if let Some(it) = pending { replay_pending(s, m, it, popup_ver, tx); }
             sync_wake(s, tx, None, done); wake_app(s); true
         }
         Outcome::Failed { stale, show_toast } => {

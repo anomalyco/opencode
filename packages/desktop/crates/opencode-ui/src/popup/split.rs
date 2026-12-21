@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 use rune::{El, Tracked, el};
 
 use super::menu::Menu;
-use super::{PopupHost, submenu, view};
+use super::{PopupHost, submenu};
 use crate::palette::Pal;
 
 /// Load phase mirrored from `apps/desktop`'s `popup_menus` split loader.
@@ -45,6 +45,8 @@ thread_local! {
     static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
     static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
+    static UI_REQ: Cell<bool> = const { Cell::new(false) };
+    static HOST_PENDING: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -62,12 +64,37 @@ fn subscribe_ready() {
 }
 
 fn view_hook<S: PopupHost + 'static>(host: &dyn Any, p: &Pal) -> Vec<El> {
-    host.downcast_ref::<S>().map_or_else(Vec::new, |s| view::view_impl(s, p))
+    host.downcast_ref::<S>().map_or_else(Vec::new, |s| super::view::view_impl(s, p))
 }
 
-fn request_load() {
-    if LOAD_STATE.get() == LoadState::Idle && !LOAD_REQ.replace(true) {
+fn request_load(ui: bool) -> bool {
+    if LOAD_STATE.get() != LoadState::Idle {
+        return false;
+    }
+    if ui {
+        UI_REQ.set(true);
+    }
+    if !LOAD_REQ.replace(true) {
         notify_wake();
+        return true;
+    }
+    false
+}
+
+fn request_load_or_retry() -> bool {
+    match LOAD_STATE.get() {
+        LoadState::Idle => request_load(false),
+        LoadState::Failed { stale } => {
+            if !RETRY_REQ.replace(true) {
+                if !stale {
+                    LOAD_REQ.set(true);
+                }
+                notify_wake();
+                return true;
+            }
+            false
+        }
+        LoadState::Loading | LoadState::Ready => false,
     }
 }
 
@@ -84,30 +111,29 @@ pub fn set_load_state(next: LoadState) {
     }
 }
 
-/// Returns `true` when a load or retry request is queued for the host split loader.
+/// Returns `true` when a load, retry, or UI-surface request is queued for the host split loader.
 pub fn has_request() -> bool {
-    LOAD_REQ.get() || RETRY_REQ.get()
+    LOAD_REQ.get() || RETRY_REQ.get() || UI_REQ.get()
 }
 
-/// Drains and returns `(load_requested, retry_requested)`.
-pub fn take_requests() -> (bool, bool) {
-    (LOAD_REQ.replace(false), RETRY_REQ.replace(false))
+/// Drains and returns `(load_requested, retry_requested, ui_surface_requested)`.
+pub fn take_requests() -> (bool, bool, bool) {
+    (LOAD_REQ.replace(false), RETRY_REQ.replace(false), UI_REQ.replace(false))
 }
 
-/// Requests an initial chunk load or a fresh retry after failure without mutating tracked cells
-/// inside a view pass.
-pub fn request_load_or_retry() {
-    match LOAD_STATE.get() {
-        LoadState::Idle => request_load(),
-        LoadState::Failed { stale } => {
-            if !RETRY_REQ.replace(true) {
-                if !stale {
-                    LOAD_REQ.set(true);
-                }
-                notify_wake();
-            }
-        }
-        LoadState::Loading | LoadState::Ready => {}
+/// Requests an initial chunk load or retry for a queued host fallback/context menu.
+pub fn request_host_load_or_retry() {
+    HOST_PENDING.set(true);
+    let _woke = request_load_or_retry();
+}
+
+/// Clears the host-pending marker and drops queued load/retry flags unless `keep_load` or a
+/// UI-surface request (`surface` / `submenu_step`) still needs the chunk.
+pub fn clear_host_request(keep_load: bool) {
+    HOST_PENDING.set(false);
+    if !keep_load && !UI_REQ.get() {
+        LOAD_REQ.set(false);
+        RETRY_REQ.set(false);
     }
 }
 
@@ -115,7 +141,7 @@ pub fn request_load_or_retry() {
 pub fn install_hooks<S: PopupHost + 'static>() -> bool {
     let _installed = HOOKS.get_or_init(|| PopupHooks {
         view: view_hook::<S>,
-        surface: view::surface_impl::<S>,
+        surface: super::view::surface_impl::<S>,
         submenu_step: submenu::step_impl,
     });
     DEFERRED_RENDERED.replace(false)
@@ -127,7 +153,9 @@ pub(super) fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
     }
     DEFERRED_RENDERED.set(true);
     subscribe_ready();
-    request_load_or_retry();
+    if !request_load_or_retry() && HOST_PENDING.replace(false) {
+        notify_wake();
+    }
     Vec::new()
 }
 
@@ -137,7 +165,7 @@ pub(super) fn surface(p: &Pal, menu: &Menu, active: Option<usize>) -> El {
     }
     DEFERRED_RENDERED.set(true);
     subscribe_ready();
-    request_load();
+    let _woke = request_load(true);
     el()
 }
 
@@ -151,7 +179,9 @@ pub(super) fn submenu_step(state: &mut submenu::State, event: submenu::Event) ->
         submenu::Event::TriggerLeft { .. }
         | submenu::Event::Crossed { .. }
         | submenu::Event::RowLeft { .. }
-        | submenu::Event::Moved { .. } => request_load(),
+        | submenu::Event::Moved { .. } => {
+            let _woke = request_load(true);
+        }
     }
     submenu::Effect::None
 }

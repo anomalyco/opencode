@@ -215,17 +215,6 @@ fn copyable_message_text(s: &App, at: &MenuAt) -> Option<String> {
 
 /// The menu for a right-click on `at`, `None` when nothing there has items.
 pub fn menu(s: &App, at: &MenuAt) -> Option<Menu> {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    {
-        menu_impl(s, at)
-    }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    {
-        super::split::context_menu(s, at)
-    }
-}
-
-pub(super) fn menu_impl(s: &App, at: &MenuAt) -> Option<Menu> {
     let mut menu = Menu::new(opencode_i18n::t!("ui.message.moreActions")).min_width(160.0);
     let mut any = false;
     let selected = at.message.as_deref().and_then(|m| crate::quote::selected_in(s, m));
@@ -362,7 +351,7 @@ pub(super) fn show_with(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: boo
         clear_pending_image_menu();
         None
     };
-    let Some(menu) = menu_impl(s, &at) else {
+    let Some(menu) = menu(s, &at) else {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         clear_pending_image_menu();
         return;
