@@ -62,8 +62,7 @@ export default definePty({
   setup: async (root) => {
     await Bun.write(
       `${root}/home/.config/opencode/cli.json`,
-      // TS hides `!` shell turns while `tools` is `hide`, the default (`M07-mini-shell-tools.md`).
-      JSON.stringify({ animations: false, mini: { splash: "hide", tools: "show" } }),
+      JSON.stringify({ animations: false, mini: { splash: "hide" } }),
     )
   },
   steps: [

@@ -12,13 +12,9 @@ The streamed summary of an aborted compaction, which the list does not show, is 
 events that arrived while the list was read apply after it: a tool call's `session.tool.input.started` among them
 resets the call the list shows running to streaming, so its `session.tool.called` prints the call's start again.
 
-With tools hidden, a `session.text.ended` after any list (the first, a reconnect's, or a resize's) that printed its
-part buffers the whole text, and the step's end prints it again below the listed text.
-
 **Rust.** `Transcript::replayed` restores a shell's start or end only when the list did not print it, and records
 it. A listed skill message counts as shown, a listed compaction error is recorded in `errors`, and an assistant or
 reasoning row of a listed message whose part the list does not hold is dropped. An input start leaves a call that is
-further along as it is. With tools hidden, an end buffers only the text after what a list showed. After a resize, the
-screen shows what a new client shows for the same list.
+further along as it is. After a resize, the screen shows what a new client shows for the same list.
 
 **Reason.** Defects the TS client shares are fixed in Rust and recorded as deviations, with no upstream proposal.

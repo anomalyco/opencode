@@ -405,7 +405,8 @@ impl Active {
                     return Ok(None);
                 }
                 let spacer = std::mem::take(&mut self.pending_spacer_rows);
-                let trailing = done && target == height && trailing_newline;
+                // A row followed by another ends its line; only the last row waits for the caller's line ending.
+                let trailing = target < height || trailing_newline;
                 let snapshot = self.surface.commit_rows(self.committed_rows, target, None, trailing)?;
                 self.committed_rows = target;
                 self.rendered = true;
@@ -689,7 +690,10 @@ impl Writer {
     }
 
     fn create_entry(&self, commit: &Commit, body: &Body) -> Result<Active> {
-        let surface = self.scrollback.surface(entry_flags(commit).start_on_new_line)?;
+        let rows = separator_rows(self.rendered.as_ref(), commit, body);
+        let pending_spacer_rows = if rows > 0 { rows } else { u32::from(self.rendered.is_none() && self.wrote) };
+        // A pending spacer goes out first and starts a new line, so the surface's first row gets the full width.
+        let surface = self.scrollback.surface(entry_flags(commit).start_on_new_line || pending_spacer_rows > 0)?;
         let widget = match body {
             Body::Text(_) => {
                 let (fg, attributes) = entry_look(commit, &self.theme);
@@ -703,7 +707,6 @@ impl Writer {
                 Stream::Markdown(markdown)
             }
         };
-        let rows = separator_rows(self.rendered.as_ref(), commit, body);
         Ok(Active {
             commit: commit.clone(),
             kind: std::mem::discriminant(body),
@@ -712,7 +715,7 @@ impl Writer {
             content: String::new(),
             committed_rows: 0,
             committed_blocks: 0,
-            pending_spacer_rows: if rows > 0 { rows } else { u32::from(self.rendered.is_none() && self.wrote) },
+            pending_spacer_rows,
             rendered: false,
         })
     }
@@ -960,6 +963,34 @@ mod tests {
                 assert_eq!(terminal(snapshots), expected, "{reply:?} split at {name}");
             }
         }
+    }
+
+    /// Streamed text rows followed by another row end their line, so the next commit does not join onto them (#73916).
+    #[test]
+    fn streamed_text_keeps_each_row_on_its_own_line() {
+        let app = opentui::testing::TestApp::new(40, 10);
+        let scrollback = Scrollback::new(app.app()).unwrap();
+        let surface = scrollback.surface(false).unwrap();
+        let widget = Text::new(scrollback.app(), "").wrap(WrapMode::Word);
+        surface.root().add(&widget);
+        let body = Body::Text(String::new());
+        let mut active = Active {
+            commit: Commit::new(EntryKind::Tool, Source::Tool, Phase::Progress, "").part_id("shell:sh_1"),
+            kind: std::mem::discriminant(&body),
+            surface,
+            widget: Stream::Text(widget),
+            content: "hi\nthere".into(),
+            committed_rows: 0,
+            committed_blocks: 0,
+            pending_spacer_rows: 0,
+            rendered: false,
+        };
+        let first = active.commit(false, false).unwrap().and_then(|(_, snapshot)| snapshot).unwrap();
+        assert!(first.trailing_newline, "intermediate text row must end its line");
+        let last = active.commit(true, false).unwrap().and_then(|(_, snapshot)| snapshot).unwrap();
+        assert!(!last.trailing_newline);
+        assert_eq!(first.buffer.capture().unwrap().text().trim_end(), "hi");
+        assert!(last.buffer.capture().unwrap().text().starts_with("there"));
     }
 
     /// Core draws a thematic break in the `conceal` scope's color, else the Markdown's own color: the entry's.
