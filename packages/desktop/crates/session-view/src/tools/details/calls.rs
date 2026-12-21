@@ -1,6 +1,9 @@
 //! The script's Code Mode calls (`metadata.toolCalls`): the one the header names (the only call,
 //! or the one that failed), and the folded `Calls` list, each call opening on its input.
 
+use std::fmt::Write;
+use std::rc::Rc;
+
 use opencode_ui::virtual_key::format_index_key;
 use rune::{El, Tx, col, el, icon, row, text};
 use serde_json::Value;
@@ -81,7 +84,7 @@ pub(super) fn named(calls: &[NamedCall]) -> Option<&NamedCall> {
     }
 }
 
-pub(super) fn natural_h(calls: &[NamedCall], is_open: &dyn Fn(usize) -> bool) -> f32 {
+pub(super) fn natural_h(calls: &[NamedCall], is_open: &mut dyn FnMut(usize) -> bool) -> f32 {
     let open_rows: usize = calls
         .iter()
         .enumerate()
@@ -94,17 +97,24 @@ pub(super) fn natural_h(calls: &[NamedCall], is_open: &dyn Fn(usize) -> bool) ->
 pub(super) fn list<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, key_prefix: &str, calls: &[NamedCall], max_h: f32) -> El {
     let mut rows = col().key("rows").w_full().py(PAD_Y);
     let mut key_buf = [0u8; 32];
+    let prefix_len = key_prefix.len();
+    let mut open_key = String::with_capacity(prefix_len.saturating_add(20));
+    open_key.push_str(key_prefix);
+    let shared_prefix = Rc::<str>::from(key_prefix);
     for (n, c) in calls.iter().enumerate() {
         let (open, line) = if c.input.is_empty() {
             (false, call_face(p, n, c, false))
         } else {
-            let key = format!("{key_prefix}{n}");
-            let open = s.expanded().contains(&key);
+            open_key.truncate(prefix_len);
+            write!(&mut open_key, "{n}").ok();
+            let open = s.expanded().contains(&open_key);
+            let prefix = Rc::clone(&shared_prefix);
             let line = call_face(p, n, c, open).on_press(move |s: &mut S, tx: &mut Tx| {
                 tx.instant();
+                let key = format!("{prefix}{n}");
                 let expanded = s.expanded_mut();
                 if !expanded.remove(&key) {
-                    expanded.insert(key.clone());
+                    expanded.insert(key);
                 }
             });
             (open, line)
