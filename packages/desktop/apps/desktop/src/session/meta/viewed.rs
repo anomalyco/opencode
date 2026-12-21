@@ -207,10 +207,35 @@ pub(crate) fn parked_readiness(
     }
 }
 
-fn sync_retry_wake(s: &mut App, now: i64, earliest: Option<i64>, tighten_only: bool, tx: &mut Tx) {
+fn readiness_due(reports: &ReportStore, server: &ServerKey, now: i64) -> Option<i64> {
+    match reports.readiness(server, now, same_peer_key) {
+        RetryReadiness::Idle => None,
+        RetryReadiness::ReadyNow => Some(now),
+        RetryReadiness::DueAt(due) => Some(due),
+    }
+}
+
+/// Earliest pending retry deadline across the checked-out server (`active_due`) and every parked
+/// server in this window, treating `ReadyNow` as immediate (`now`) so a parked server with a
+/// future `DueAt` is never stranded when another parked server is `ReadyNow`.
+fn earliest_window_due(s: &App, active_due: Option<i64>, now: i64) -> Option<i64> {
+    if PENDING_RETRY_COUNT.get() == 0 {
+        return None;
+    }
+    REPORTS.with_borrow(|reports| {
+        let mut earliest = active_due;
+        for key in s.checkout.keys_untracked_ref().skip(1) {
+            if let Some(due) = readiness_due(reports, key, now) {
+                earliest = Some(earliest.map_or(due, |cur| cur.min(due)));
+            }
+        }
+        earliest
+    })
+}
+
+fn sync_retry_wake(s: &mut App, now: i64, earliest: Option<i64>, tx: &mut Tx) {
     let Some(due) = earliest else {
-        if !tighten_only
-            && let Some(armed_wake) = s.kernel.slots.try_untracked(&RETRY_WAKE)
+        if let Some(armed_wake) = s.kernel.slots.try_untracked(&RETRY_WAKE)
             && armed_wake.replace(RetryWake::Idle) != RetryWake::Idle
         {
             tx.cancel_wake(VIEWED_RETRY_WAKE_KEY);
@@ -218,13 +243,7 @@ fn sync_retry_wake(s: &mut App, now: i64, earliest: Option<i64>, tighten_only: b
         return;
     };
     let armed_wake = s.kernel.slots.get_or_default_untracked(&RETRY_WAKE);
-    let keep = match armed_wake.get() {
-        RetryWake::Armed(prev) if prev > now => {
-            if tighten_only { prev <= due } else { prev == due }
-        }
-        _ => false,
-    };
-    if keep {
+    if due > now && armed_wake.get() == RetryWake::Armed(due) {
         return;
     }
     armed_wake.set(RetryWake::Armed(due));
@@ -232,9 +251,10 @@ fn sync_retry_wake(s: &mut App, now: i64, earliest: Option<i64>, tighten_only: b
     tx.wake_after_key(VIEWED_RETRY_WAKE_KEY, Duration::from_millis(delay_ms));
 }
 
-fn poll_retries_inner(s: &mut App, tx: &mut Tx, active_server: bool) {
+/// Each frame on a checked-out server: sends the reports whose retry is due.
+pub fn poll_retries(s: &mut App, tx: &mut Tx) {
     if PENDING_RETRY_COUNT.get() == 0 {
-        sync_retry_wake(s, 0, None, false, tx);
+        sync_retry_wake(s, 0, None, tx);
         return;
     }
     let now = *s.now_ms;
@@ -246,32 +266,22 @@ fn poll_retries_inner(s: &mut App, tx: &mut Tx, active_server: bool) {
         dispatch(s, &root, Event::Due { now });
     }
     if PENDING_RETRY_COUNT.get() == 0 {
-        sync_retry_wake(s, now, None, false, tx);
+        sync_retry_wake(s, now, None, tx);
         return;
     }
-    let next_due = if dispatched {
-        REPORTS.with_borrow(|reports| {
-            match reports.readiness(crate::servers::runtime::active(s), now, same_peer_key) {
-                RetryReadiness::Idle => None,
-                RetryReadiness::ReadyNow => Some(now),
-                RetryReadiness::DueAt(due) => Some(due),
-            }
-        })
+    let active_due = if dispatched {
+        REPORTS.with_borrow(|reports| readiness_due(reports, crate::servers::runtime::active(s), now))
     } else {
         earliest
     };
-    sync_retry_wake(s, now, next_due, !active_server, tx);
-}
-
-/// Each frame on a checked-out server: sends the reports whose retry is due.
-pub fn poll_retries(s: &mut App, tx: &mut Tx) {
-    poll_retries_inner(s, tx, false);
+    let window_due = earliest_window_due(s, active_due, now);
+    sync_retry_wake(s, now, window_due, tx);
 }
 
 /// Each frame in the window: marks the routed session viewed while the window is focused, and
 /// clears its manual unread mark once it's first seen (`MarkSessionViewed`).
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    poll_retries_inner(s, tx, true);
+    poll_retries(s, tx);
     let current = crate::servers::runtime::current();
     // The browser build gets no window focus events; its page is the window.
     // Settings covers the routed session, so leave it unread until Settings closes.
