@@ -3,7 +3,7 @@ export * as AgentMailboxTool from "./agent-mailbox.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
-import { Effect, Result, Schema } from "effect"
+import { DateTime, Effect, Result, Schema } from "effect"
 import { AgentMailbox } from "../../agent-mailbox.js"
 import { Flag } from "../../flag.js"
 import { Session } from "../../session.js"
@@ -55,20 +55,35 @@ export const Plugin = {
     const mailboxes = yield* AgentMailbox.Service
 
     // A mailbox belongs to one parent session: its root session first, then its direct children in creation order.
-    const members = (scopeID: SessionSchema.ID) =>
+    // The roster is capped, but the caller is always listed so a child beyond the cap keeps access to the tool.
+    const members = (scopeID: SessionSchema.ID, caller?: SessionSchema.Info) =>
       Effect.gen(function* () {
         const root = yield* sessions.get(scopeID).pipe(Effect.orElseSucceed(() => undefined))
         const children = yield* sessions.list({ parentID: scopeID, order: "asc", limit: AgentMailbox.limits.participants }).pipe(
           Effect.map((result) => result.data),
           Effect.orElseSucceed((): ReadonlyArray<SessionSchema.Info> => []),
         )
-        const all = root === undefined ? children : [root, ...children]
+        const ordered = [...children].sort(
+          (left, right) =>
+            DateTime.toEpochMillis(left.time.created) - DateTime.toEpochMillis(right.time.created) ||
+            left.id.localeCompare(right.id),
+        )
         const seen = new Set<SessionSchema.ID>()
-        return all.filter((session) => {
-          if (seen.has(session.id) || seen.size >= AgentMailbox.limits.participants) return false
+        const roster: SessionSchema.Info[] = []
+        for (const session of root === undefined ? ordered : [root, ...ordered]) {
+          if (seen.has(session.id) || roster.length >= AgentMailbox.limits.participants) continue
           seen.add(session.id)
-          return true
-        })
+          roster.push(session)
+        }
+        if (caller !== undefined && !seen.has(caller.id)) {
+          if (roster.length >= AgentMailbox.limits.participants) {
+            const dropped = roster.pop()
+            if (dropped !== undefined) seen.delete(dropped.id)
+          }
+          seen.add(caller.id)
+          roster.push(caller)
+        }
+        return roster
       })
 
     yield* ctx.tool
@@ -97,7 +112,7 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `${AgentMailbox.toolName} is only available to subagents working under a parent session.`,
                 })
-              const roster = yield* members(scopeID)
+              const roster = yield* members(scopeID, caller)
               const ids = roster.map((member) => member.id)
               if (!ids.includes(caller.id))
                 return yield* new ToolFailure({
@@ -106,12 +121,26 @@ export const Plugin = {
               const mailbox = mailboxes.mailbox(scopeID)
 
               if (input.action === "send") {
+                const to = (input.to ?? "").trim()
+                let participants = ids
+                if (
+                  to !== "" &&
+                  to !== AgentMailbox.broadcast &&
+                  to.length <= AgentMailbox.limits.participantID &&
+                  !ids.includes(to as SessionSchema.ID)
+                ) {
+                  // Direct children that fall outside the capped roster are still valid recipients.
+                  const recipient = yield* sessions
+                    .get(to as SessionSchema.ID)
+                    .pipe(Effect.orElseSucceed(() => undefined))
+                  if (recipient?.parentID === scopeID) participants = [...ids, recipient.id]
+                }
                 const sent = mailbox.send({
                   from: caller.id,
-                  to: input.to ?? "",
+                  to,
                   body: input.body ?? "",
                   ...(input.kind === undefined ? {} : { kind: input.kind }),
-                  participants: ids,
+                  participants,
                 })
                 if (Result.isFailure(sent))
                   return yield* new ToolFailure({ message: `${AgentMailbox.toolName}: ${sent.failure}` })
@@ -184,12 +213,14 @@ export const Plugin = {
         if (mailbox === undefined) return
         const messages = mailbox.drain(session.id)
         if (messages.length === 0) return
+        const lines = [
+          `[agent mailbox] You have ${messages.length} unread message(s):`,
+          AgentMailbox.formatMessages(messages),
+        ]
+        // Only subagents have the agent_message tool; the top-level parent cannot reply with it.
+        if (session.parentID !== undefined) lines.push(`Reply with the ${AgentMailbox.toolName} tool if a response is needed.`)
         event.messages.push({
-          text: [
-            `[agent mailbox] You have ${messages.length} unread message(s):`,
-            AgentMailbox.formatMessages(messages),
-            `Reply with the ${AgentMailbox.toolName} tool if a response is needed.`,
-          ].join("\n"),
+          text: lines.join("\n"),
           description: `Agent mailbox (${messages.length} unread)`,
           metadata: { source: "agent_mailbox", messageIDs: messages.map((message) => message.id) },
         })

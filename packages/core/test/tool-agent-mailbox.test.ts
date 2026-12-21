@@ -158,10 +158,11 @@ describe("agent mailbox tool", () => {
       expect((yield* inbox(first.id)).messages).toHaveLength(1)
       expect((yield* inbox(second.id)).messages).toHaveLength(1)
       expect((yield* inbox(sender.id)).messages).toEqual([])
-      // The parent has no mailbox tool, so its broadcast mail arrives before its next step.
+      // The parent has no mailbox tool, so its broadcast mail arrives before its next step without a reply hint.
       const delivered = yield* step(parent.id)
       expect(delivered.messages).toHaveLength(1)
       expect(delivered.messages[0]?.text).toContain("all hands")
+      expect(delivered.messages[0]?.text).not.toContain(`Reply with the ${AgentMailbox.toolName} tool`)
     }),
   )
 
@@ -246,6 +247,7 @@ describe("agent mailbox tool", () => {
         metadata: { source: "agent_mailbox", messageIDs: [1] },
       })
       expect(delivered.messages[0]?.text).toContain(`#1 [question] ${sender.id} -> ${recipient.id}: ping`)
+      expect(delivered.messages[0]?.text).toContain(`Reply with the ${AgentMailbox.toolName} tool`)
       expect((yield* step(recipient.id)).messages).toEqual([])
       expect((yield* call(recipient.id, { action: "inbox" })).output).toEqual({ action: "inbox", messages: [] })
 
@@ -258,10 +260,40 @@ describe("agent mailbox tool", () => {
 
       // A broadcast reaches the parent's next step and other siblings, never the sender.
       yield* call(sender.id, { action: "send", to: AgentMailbox.broadcast, body: "broadcast" })
-      expect((yield* step(parent.id)).messages).toHaveLength(1)
+      const parentDelivery = yield* step(parent.id)
+      expect(parentDelivery.messages).toHaveLength(1)
+      expect(parentDelivery.messages[0]?.text).not.toContain(`Reply with the ${AgentMailbox.toolName} tool`)
       expect((yield* step(parent.id)).messages).toEqual([])
       expect((yield* step(sender.id)).messages).toEqual([])
       expect((yield* step(recipient.id)).messages).toHaveLength(1)
+    }),
+  )
+
+  it.effect("keeps the caller listed and lets it message siblings beyond the participant cap", () =>
+    Effect.gen(function* () {
+      const { root, child, call, step } = yield* setup
+      const parent = yield* root()
+      const children = []
+      for (let index = 0; index <= AgentMailbox.limits.participants; index++) {
+        children.push(yield* child(parent.id, `Worker ${index}`))
+      }
+      const newest = children.at(-1)!
+      const listed = yield* call(newest.id, { action: "participants" })
+      expect(listed.status).toBe("completed")
+      const participants = listed.output.participants as ReadonlyArray<Record<string, unknown>>
+      expect(participants).toHaveLength(AgentMailbox.limits.participants)
+      expect(participants[0]).toMatchObject({ sessionID: parent.id, role: "parent" })
+      expect(participants.find((participant) => participant.sessionID === newest.id)).toMatchObject({ role: "self" })
+
+      const listedIDs = new Set(participants.map((participant) => String(participant.sessionID)))
+      const outside = children.find((candidate) => candidate.id !== newest.id && !listedIDs.has(candidate.id))
+      expect(outside).toBeDefined()
+      const sent = yield* call(newest.id, { action: "send", to: outside!.id, body: "beyond the cap" })
+      expect(sent.status).toBe("completed")
+      expect(text(sent)).toContain(`sent #1 to ${outside!.id}`)
+      const delivered = yield* step(outside!.id)
+      expect(delivered.messages).toHaveLength(1)
+      expect(delivered.messages[0]?.text).toContain("beyond the cap")
     }),
   )
 })
