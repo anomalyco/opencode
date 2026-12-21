@@ -98,7 +98,12 @@ pub fn dismiss_row(host: &App, session: &str, tx: Option<&mut Tx>) { split::dism
 pub fn flush_descents(host: &mut App, tx: &mut Tx) -> bool { split::flush_descents(host, tx) }
 pub fn first_steerable(host: &App, session: &str) -> Option<machine::Row> { split::first_steerable(host, session) }
 pub fn launch_row_steer(host: &App, session: &str, from: &str, id: &str, target: &str, tx: &mut Tx) { split::launch_row_steer(host, session, from, id, target, tx); }
-pub fn prompt_delivered(host: &mut App, sid: &str, id: &str) -> Option<InboxItem> { split::prompt_delivered(host, sid, id) }
+pub fn prompt_delivered(host: &mut App, sid: &str, id: &str) -> Option<InboxItem> {
+    let item = split::prompt_delivered(host, sid, id);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    rewrite_split::prune_first_for_session(host, sid);
+    item
+}
 pub fn prompt_delivered_landed(host: &mut App, sid: &str, id: &str, had_inbox: bool) { split::prompt_delivered_landed(host, sid, id, had_inbox); }
 pub(super) fn park_edit(host: &mut App, session: &str) { split::park_edit(host, session); }
 pub(super) fn resume_edit(host: &mut App, session: &str) { split::resume_edit(host, session); }
@@ -539,10 +544,23 @@ impl App {
         }
     }
 
-    pub fn apply_inbox(&mut self, ty: &str, data: &serde_json::Value, sid: &str) -> bool { split::apply_inbox(self, ty, data, sid) }
+    pub fn apply_inbox(&mut self, ty: &str, data: &serde_json::Value, sid: &str) -> bool {
+        let changed = split::apply_inbox(self, ty, data, sid);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        rewrite_split::on_inbox_event(self, sid, ty, data);
+        changed
+    }
     pub fn inbox_landed(&mut self, ty: &str, data: &serde_json::Value, sid: &str) -> bool { split::inbox_landed(self, ty, data, sid) }
-    pub fn inbox_listed(&mut self, sid: &str, rows: &[serde_json::Value], since: u64) { split::inbox_listed(self, sid, rows, since); }
-    pub fn settle_inbox(&mut self, session: &str, fetched: &[String]) { split::settle_inbox(self, session, fetched); }
+    pub fn inbox_listed(&mut self, sid: &str, rows: &[serde_json::Value], since: u64) {
+        split::inbox_listed(self, sid, rows, since);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        rewrite_split::prune_first_for_session(self, sid);
+    }
+    pub fn settle_inbox(&mut self, session: &str, fetched: &[String]) {
+        split::settle_inbox(self, session, fetched);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        rewrite_split::prune_first_for_session(self, session);
+    }
 
     pub fn queue_editing(&self) -> Option<&str> {
         let Route::Session { id, .. } = &*self.route else { return None };

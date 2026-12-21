@@ -13,46 +13,45 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-
+use opencode_kit::model::Delivery;
 use rune::machine::Attempt;
-
-use super::QueueHost;
-use super::edit::ConfirmedEdit;
-use super::machine::{Effect, Operation, Queue};
-use super::restore::Removed;
-use super::run::{QueueJob, QueueReply};
+use super::{QueueHost, edit::ConfirmedEdit, machine::{Effect, Operation, Queue}, restore::Removed, run::{QueueJob, QueueReply}};
 
 const MAX_PENDING_FIRST: usize = 32;
+const MAX_PENDING_UNWITHDRAW: usize = 64;
 
 /// Load lifecycle mirrored from `opencode-desktop`'s `inbox_rewrite` split driver.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LoadState { #[default] Idle, Loading, Ready, Failed { stale: bool } }
 
 /// Deferred queue-first request preserved while `inbox_rewrite` downloads.
-pub struct PendingFirst { pub origin_id: u64, pub session: String, pub id: String, pub after: Vec<String>, pub force: bool }
+pub struct PendingFirst { pub origin_id: u64, pub session: String, pub id: String, pub after: Vec<String>, pub force: bool, pub was_queued: bool }
 
-/// Latest deferred interactive queue rewrite action while `inbox_rewrite` downloads.
+/// Accepted busy-session undo-removal entry kept in FIFO order independently of `PendingAction`
+/// because clicking Undo already consumed its toast offer (`composer_undo`).
+pub struct PendingUnwithdraw { pub origin_id: u64, pub session: String, pub removed: Removed }
+
+/// Latest replaceable interactive queue rewrite action while `inbox_rewrite` downloads.
 pub enum PendingAction {
     Edit { origin_id: u64, session: String, id: String },
     Reorder { origin_id: u64, session: String, revision: u64, expected_order: Vec<String>, ids: Vec<String> },
-    Unwithdraw { origin_id: u64, session: String, removed: Removed },
 }
 
 impl PendingAction {
     pub fn origin_id(&self) -> u64 {
-        match self { Self::Edit { origin_id, .. } | Self::Reorder { origin_id, .. } | Self::Unwithdraw { origin_id, .. } => *origin_id }
+        match self { Self::Edit { origin_id, .. } | Self::Reorder { origin_id, .. } => *origin_id }
     }
     pub fn session(&self) -> &str {
-        match self { Self::Edit { session, .. } | Self::Reorder { session, .. } | Self::Unwithdraw { session, .. } => session.as_str() }
+        match self { Self::Edit { session, .. } | Self::Reorder { session, .. } => session.as_str() }
     }
 }
 
 /// Buffered pending work drained once `inbox_rewrite` finishes loading.
-pub struct PendingQueue { pub first: Vec<PendingFirst>, pub action: Option<PendingAction> }
+pub struct PendingQueue { pub first: Vec<PendingFirst>, pub unwithdraw: Vec<PendingUnwithdraw>, pub action: Option<PendingAction> }
 
 impl PendingQueue {
-    const fn new() -> Self { Self { first: Vec::new(), action: None } }
-    pub fn is_empty(&self) -> bool { self.first.is_empty() && self.action.is_none() }
+    const fn new() -> Self { Self { first: Vec::new(), unwithdraw: Vec::new(), action: None } }
+    pub fn is_empty(&self) -> bool { self.first.is_empty() && self.unwithdraw.is_empty() && self.action.is_none() }
 }
 
 type CaptureOriginFn = fn(&mut dyn Any, &str, bool) -> u64;
@@ -88,22 +87,21 @@ fn is_stale() -> bool { matches!(LOAD_STATE.get(), LoadState::Failed { stale: tr
 fn drop_origin(origin_id: u64) { if origin_id != 0 && let Some(f) = HOST_DROP.get() { f(origin_id); } }
 fn toast_reverted(host: &mut dyn QueueHost) { host.toast_say(opencode_i18n::t!("session.queue.reverted").into(), String::new()); }
 
-fn capture_origin(host: &mut dyn QueueHost, session: &str, foreground: bool) -> u64 {
-    let (Some(capture), Some(any)) = (HOST_CAPTURE.get(), host.host_any_mut()) else { return 0 };
-    capture(any, session, foreground)
+fn restore_to_composer(host: &mut dyn QueueHost, session: &str, removed: Removed, title: &str, desc: &str) {
+    let _rest = super::edit::apply_draft_effect(host, session, Effect::Merge { text: removed.text, files: removed.files, paths: Vec::new() });
+    host.toast_say(title.into(), desc.into());
 }
 
-fn matches_server(host: &mut dyn QueueHost, origin_id: u64) -> bool {
-    let (Some(check), Some(any)) = (HOST_MATCHES.get(), host.host_any_mut()) else { return true };
-    check(any, origin_id)
+fn capture_origin(host: &mut dyn QueueHost, session: &str, fg: bool) -> u64 {
+    let (Some(f), Some(any)) = (HOST_CAPTURE.get(), host.host_any_mut()) else { return 0 }; f(any, session, fg)
+}
+fn matches_server(host: &mut dyn QueueHost, id: u64) -> bool {
+    let (Some(f), Some(any)) = (HOST_MATCHES.get(), host.host_any_mut()) else { return true }; f(any, id)
 }
 
 /// Registers host callbacks used to wake the split loader and track opaque origin tokens.
 pub fn register_host(wake: fn(), capture: CaptureOriginFn, matches: MatchesServerFn, drop_fn: DropOriginFn) {
-    HOST_WAKE.set(Some(wake));
-    HOST_CAPTURE.set(Some(capture));
-    HOST_MATCHES.set(Some(matches));
-    HOST_DROP.set(Some(drop_fn));
+    HOST_WAKE.set(Some(wake)); HOST_CAPTURE.set(Some(capture)); HOST_MATCHES.set(Some(matches)); HOST_DROP.set(Some(drop_fn));
 }
 
 /// Updates the mirrored loader phase, preserving terminal `Ready` and stale-build states.
@@ -122,6 +120,8 @@ pub fn has_request() -> bool { LOAD_REQ.get() || RETRY_REQ.get() }
 #[inline]
 pub fn has_pending() -> bool { PENDING.with(|cell| !cell.borrow().is_empty()) }
 #[inline]
+pub fn has_pending_first() -> bool { PENDING.with(|cell| !cell.borrow().first.is_empty()) }
+#[inline]
 pub fn take_driver_reset() -> bool { NEEDS_DRIVER_RESET.replace(false) }
 
 #[inline]
@@ -129,14 +129,14 @@ pub fn needs_poll() -> bool {
     has_pending() || has_request() || NEEDS_DRIVER_RESET.get() || matches!(LOAD_STATE.get(), LoadState::Loading | LoadState::Failed { stale: false })
 }
 
-pub fn take_requests() -> (bool, bool) {
-    let load = LOAD_REQ.replace(false);
-    let retry = RETRY_REQ.replace(false);
-    (load, retry)
-}
+pub fn take_requests() -> (bool, bool) { let load = LOAD_REQ.replace(false); let retry = RETRY_REQ.replace(false); (load, retry) }
 
-pub fn take_pending() -> PendingQueue {
-    PENDING.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), PendingQueue::new()))
+pub fn take_pending() -> PendingQueue { PENDING.with(|c| std::mem::replace(&mut *c.borrow_mut(), PendingQueue::new())) }
+
+/// Drains matching buffered `unwithdraw` entries in FIFO order without dropping their origin
+/// tokens so the host can restore them into each session's composer or parked draft.
+pub fn take_unwithdraws_if(mut take: impl FnMut(&PendingUnwithdraw) -> bool) -> Vec<PendingUnwithdraw> {
+    PENDING.with(|c| c.borrow_mut().unwithdraw.extract_if(.., |u| take(u)).collect())
 }
 
 fn clear_requests_if_idle() {
@@ -152,6 +152,7 @@ fn clear_requests_if_idle() {
 
 fn drop_matching_pending(
     mut keep_first: impl FnMut(&PendingFirst) -> bool,
+    mut keep_unwithdraw: impl FnMut(&PendingUnwithdraw) -> bool,
     mut keep_action: impl FnMut(&PendingAction) -> bool,
     wake_on_reset: bool,
 ) -> bool {
@@ -159,6 +160,7 @@ fn drop_matching_pending(
         let mut q = cell.borrow_mut();
         let mut ids = Vec::new();
         q.first.retain(|f| if keep_first(f) { true } else { ids.push(f.origin_id); false });
+        q.unwithdraw.retain(|u| if keep_unwithdraw(u) { true } else { ids.push(u.origin_id); false });
         if q.action.as_ref().is_some_and(|a| !keep_action(a)) && let Some(prev) = q.action.take() { ids.push(prev.origin_id()); }
         (ids, q.is_empty())
     });
@@ -173,13 +175,13 @@ fn drop_matching_pending(
 
 /// Filters buffered entries, dropping evicted origins after releasing `PENDING` and arming a driver
 /// reset when no pending work remains.
-pub fn retain_pending(keep_first: impl FnMut(&PendingFirst) -> bool, keep_action: impl FnMut(&PendingAction) -> bool) -> bool {
-    drop_matching_pending(keep_first, keep_action, false)
+pub fn retain_pending(kf: impl FnMut(&PendingFirst) -> bool, ku: impl FnMut(&PendingUnwithdraw) -> bool, ka: impl FnMut(&PendingAction) -> bool) -> bool {
+    drop_matching_pending(kf, ku, ka, false)
 }
 
 /// Drops all buffered entries and resets non-terminal loader state (preserving `Ready` and stale).
 pub fn cancel_all_pending() {
-    let _changed = drop_matching_pending(|_| false, |_| false, false);
+    let _changed = drop_matching_pending(|_| false, |_| false, |_| false, false);
     clear_requests_if_idle();
 }
 
@@ -190,10 +192,7 @@ pub fn reset_on_close() { cancel_all_pending(); }
 #[inline(never)]
 pub fn install() {
     if HOOKS.get().is_none() { HOOKS.set(Some(cold::build())); }
-    LOAD_REQ.set(false);
-    RETRY_REQ.set(false);
-    NEEDS_DRIVER_RESET.set(false);
-    set_state(LoadState::Ready);
+    LOAD_REQ.set(false); RETRY_REQ.set(false); NEEDS_DRIVER_RESET.set(false); set_state(LoadState::Ready);
 }
 
 fn request_load_or_retry() {
@@ -236,7 +235,7 @@ pub(super) fn cancel_for_session(host: &mut dyn QueueHost, session: &str, item_i
     let drop_act = act_oid.filter(|&oid| matches_server(host, oid));
     let drop_first: Vec<u64> = first_oids.into_iter().filter(|&oid| matches_server(host, oid)).collect();
     if drop_act.is_none() && drop_first.is_empty() { return; }
-    let _changed = drop_matching_pending(|f| !drop_first.contains(&f.origin_id), |a| drop_act != Some(a.origin_id()), true);
+    let _changed = drop_matching_pending(|f| !drop_first.contains(&f.origin_id), |_| true, |a| drop_act != Some(a.origin_id()), true);
 }
 
 pub(super) fn cancel_pending_edit(host: &mut dyn QueueHost, session: &str) -> bool {
@@ -245,7 +244,7 @@ pub(super) fn cancel_pending_edit(host: &mut dyn QueueHost, session: &str) -> bo
         _ => None,
     });
     let Some(oid) = candidate.filter(|&id| matches_server(host, id)) else { return false };
-    drop_matching_pending(|_| true, |a| !matches!(a, PendingAction::Edit { origin_id, .. } if *origin_id == oid), true)
+    drop_matching_pending(|_| true, |_| true, |a| !matches!(a, PendingAction::Edit { origin_id, .. } if *origin_id == oid), true)
 }
 
 pub(super) fn has_pending_edit(session: &str, id: &str) -> bool {
@@ -291,6 +290,9 @@ pub(super) fn reorder_queued(host: &mut dyn QueueHost, session: &str, ids: Vec<S
 pub(super) fn first_queued(host: &mut dyn QueueHost, session: &str, id: &str, after: Vec<String>, force: bool) {
     if let Some(hooks) = HOOKS.get() { (hooks.first_queued)(host, session, id, after, force); return; }
     if host.has_staged_revert(session) { toast_reverted(host); return; }
+    let existing = host.inboxes().get(session).and_then(|ib| ib.items.iter().find(|i| i.id == id));
+    if existing.is_some_and(|i| i.delivery != Delivery::Queue) { return; }
+    let was_queued = existing.is_some();
     if !force {
         let current = super::edit::rows(host, session);
         let Some(pos) = current.iter().position(|r| r.id == id) else { return };
@@ -299,20 +301,17 @@ pub(super) fn first_queued(host: &mut dyn QueueHost, session: &str, id: &str, af
     }
     if is_stale() { return; }
     let origin_id = capture_origin(host, session, false);
-    push_pending_first(PendingFirst { origin_id, session: session.to_owned(), id: id.to_owned(), after, force });
+    push_pending_first(PendingFirst { origin_id, session: session.to_owned(), id: id.to_owned(), after, force, was_queued });
     request_load_or_retry();
 }
 
 pub(super) fn unwithdraw(host: &mut dyn QueueHost, session: &str, removed: Removed) {
     if let Some(hooks) = HOOKS.get() { (hooks.unwithdraw)(host, session, removed); return; }
-    if !host.queue_can_wait(session) {
-        let _rest = super::edit::apply_draft_effect(host, session, Effect::Merge { text: removed.text, files: removed.files, paths: Vec::new() });
-        host.toast_say(opencode_i18n::t!("rune.queue.restoredToComposer").into(), String::new());
-        return;
-    }
-    if is_stale() { return; }
+    if !host.queue_can_wait(session) { return restore_to_composer(host, session, removed, opencode_i18n::t!("rune.queue.restoredToComposer"), ""); }
+    if !host.is_fixture() && !host.can_write() { return restore_to_composer(host, session, removed, opencode_i18n::t!("rune.queue.restoreFailed"), opencode_i18n::t!("rune.send.disconnected")); }
+    if is_stale() || PENDING.with(|c| c.borrow().unwithdraw.len() >= MAX_PENDING_UNWITHDRAW) { return restore_to_composer(host, session, removed, opencode_i18n::t!("rune.queue.restoreFailed"), ""); }
     let origin_id = capture_origin(host, session, false);
-    set_pending_action(PendingAction::Unwithdraw { origin_id, session: session.to_owned(), removed });
+    PENDING.with(|c| c.borrow_mut().unwithdraw.push(PendingUnwithdraw { origin_id, session: session.to_owned(), removed }));
     request_load_or_retry();
 }
 
@@ -326,19 +325,16 @@ pub(super) fn apply_reply(host: &mut dyn QueueHost, reply: QueueReply) {
     if let Some(hooks) = HOOKS.get() { (hooks.apply_reply)(host, reply); }
 }
 
-/// Cold submodule bindings reachable exclusively through [`install`].
 mod cold {
     use super::RewriteHooks;
     use super::super::edit::{confirm_edit_impl, edit_queued_impl};
     use super::super::restore::unwithdraw_impl;
     use super::super::run::{apply_rewrite_reply_impl, run_rewrite_impl};
     use super::super::{first_queued_impl, reorder_queued_impl};
-
     pub(super) fn build() -> RewriteHooks {
         RewriteHooks {
-            edit_queued: edit_queued_impl, confirm_edit: confirm_edit_impl,
-            reorder_queued: reorder_queued_impl, first_queued: first_queued_impl,
-            unwithdraw: unwithdraw_impl, run_rewrite: run_rewrite_impl, apply_reply: apply_rewrite_reply_impl,
+            edit_queued: edit_queued_impl, confirm_edit: confirm_edit_impl, reorder_queued: reorder_queued_impl,
+            first_queued: first_queued_impl, unwithdraw: unwithdraw_impl, run_rewrite: run_rewrite_impl, apply_reply: apply_rewrite_reply_impl,
         }
     }
 }

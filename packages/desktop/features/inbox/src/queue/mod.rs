@@ -348,7 +348,7 @@ pub fn steer_queued(host: &mut dyn QueueHost, session: &str, id: &str) {
 /// Moves a pending steer back to the queue (its menu's Move to queue).
 pub fn queue_pending(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut Tx) {
     #[cfg(target_arch = "wasm32")]
-    rewrite_bridge::cancel_for_session(host, session, None);
+    rewrite_bridge::cancel_for_session(host, session, Some(id));
     queue_op(host, session, Operation::Requeue { id: id.to_owned() });
     if !host.queue_flights(session) {
         tx.instant();
