@@ -14,24 +14,24 @@
 
 use std::{any::Any, cell::RefCell, sync::Arc, time::Duration};
 use opencode_kernel::Slot;
+use opencode_kit::model::{Message, NoticeKind};
 use rune::{Tracked, Tx, WakeKey, Waker, split::{DEFAULT_SPLIT_SLOT_OPTIONS, SplitSlot, slot_with}};
 use session_view::TimelineHost;
 use session_view::line_reveal::split_bridge::{
     has_request, is_ready, is_settled, mark_failed_stale, register_host, release_request, request_load, take_request,
 };
-use crate::{App, Source};
+use crate::{App, send_failed::State};
 use crate::surfaces::split::{WakeGate, arm_deadline, build_poll_waker, slot_failed_stale, wake_app};
 
 /// Unique even ASCII `WakeKey` (`b"ln_revl0"`, LSB `0`, disjoint from all other split wake keys).
 const LINE_REVEAL_SPLIT_WAKE_KEY: WakeKey = WakeKey::new(0x6c6e_5f72_6576_6c30);
-const MAX_RETRY_ATTEMPTS: u8 = 8; const RETRY_BASE_SECS: f64 = 60.0; const RETRY_MAX_SECS: f64 = 300.0;
+const MAX_RETRY_ATTEMPTS: u8 = 8; const RETRY_BASE_SECS: f64 = 60.0; const RETRY_MAX_SECS: f64 = 300.0; const UNSYNCED_TAIL_SCAN: usize = 32;
 
 /// Per-window split slot (`0` new `App` fields; allocated lazily on first live streaming demand).
 static LINE_REVEAL_SPLIT: Slot<LineRevealSplit> = Slot::new_untracked_mut();
 thread_local! { static HOST_WAKE: RefCell<Option<Waker>> = const { RefCell::new(None) }; }
 #[derive(Clone, Copy)]
 pub(super) struct LineRevealModule { install_hooks: fn() }
-
 mod loader {
     use session_view::line_reveal::split_bridge::install_hooks;
     use super::LineRevealModule;
@@ -65,7 +65,6 @@ fn schedule_retry(attempt: u8, now: f64) -> Phase {
     let delay = (RETRY_BASE_SECS * f64::from(1u32 << u32::from(attempt.min(3)))).min(RETRY_MAX_SECS);
     finite_after(now, delay).map_or(Phase::Exhausted { cooldown_until: None }, |after| Phase::Scheduled { after, attempt: attempt.saturating_add(1) })
 }
-
 impl Phase {
     fn step(&mut self, event: PhaseEvent) {
         *self = match (*self, event) {
@@ -104,28 +103,35 @@ fn wake_from_session_view() { if let Some(wake) = HOST_WAKE.with(|c| c.borrow().
 fn new_poll_waker(s: &App) -> Waker { let built = build_poll_waker(s, poll); HOST_WAKE.with(|c| *c.borrow_mut() = Some(Arc::clone(&built))); built }
 fn attach_waker(st: &mut LineRevealSplit, schedule: Waker) { st.wake_gate.disarm(); st.schedule_poll = Some(Arc::clone(&schedule)); st.slot.set_waker(schedule); }
 
-/// Strict `O(1)` untracked streaming-demand predicate (no pending-permission scan, ancestry walk,
-/// or `Transcript::messages` scan). `append_proof_bytes` inspects at most `MAX_TRACKED_SLOTS = 8`
-/// slots (`0` immediately on `TextAppendTracker::Empty`) to catch deltas before active-sync lands.
+/// Expected-`O(1)` untracked streaming-demand check (`stops`, `running`, `queue.starts`, plus a
+/// bounded `<= 32` reverse tail scan while `active_sync` is unsynced). Avoids `pending` scans,
+/// ancestry walks, and retained append-proof checks; catches restored open-assistant snapshots.
 fn is_session_live_fast(s: &App, sid: &str) -> bool {
     let stops = Tracked::untracked(&s.stops);
     if !stops.is_empty() && stops.has(sid) { return false; }
     let (running, starts) = (Tracked::untracked(&s.running), Tracked::untracked(&s.queue.starts));
     if (!running.is_empty() && running.contains(sid)) || (!starts.is_empty() && starts.has(sid)) { return true; }
-    if matches!(Tracked::untracked(&s.source), Source::Live { .. }) && stops.active_sync.synced() { return false; }
+    if stops.active_sync.synced() { return false; }
     let transcripts = Tracked::untracked(&s.transcripts);
-    !transcripts.is_empty() && transcripts.get(sid).is_some_and(|t| t.append_proof_bytes() > 0)
+    let Some(t) = (!transcripts.is_empty()).then(|| transcripts.get(sid)).flatten() else { return false };
+    let unsent = Tracked::untracked(&s.unsent);
+    for m in t.messages.iter().rev().take(UNSYNCED_TAIL_SCAN) {
+        match m {
+            Message::Notice(n) if !matches!(n.kind, NoticeKind::Idle(_)) => continue,
+            Message::User { id, .. } if matches!(unsent.state(id), Some(State::Waiting | State::Unconfirmed | State::Failed)) => continue,
+            Message::Assistant(a) => return a.completed.is_none() && !a.has_error(),
+            _ => return false,
+        }
+    }
+    false
 }
 fn host_is_live(h: &dyn Any, sid: &str) -> bool { h.downcast_ref::<App>().is_some_and(|s| is_session_live_fast(s, sid)) }
 fn has_live_active(s: &App) -> bool {
-    TimelineHost::is_timeline_visible(s) && TimelineHost::active_session_id(s)
-        .is_some_and(|sid| !TimelineHost::ends(s).is_far_untracked(sid) && is_session_live_fast(s, sid))
+    TimelineHost::is_timeline_visible(s) && TimelineHost::active_session_id(s).is_some_and(|sid| !TimelineHost::ends(s).is_far_untracked(sid) && is_session_live_fast(s, sid))
 }
 fn has_live_watched(s: &App, tx: &Tx) -> bool { tx.window_visible() && has_live_active(s) }
 fn next_wake(st: &LineRevealSplit) -> Option<f64> {
-    if (st.slot.is_loading() && !st.slot.is_waiting_retry()) || (matches!(st.phase, Phase::InFlight { .. }) && st.slot.is_waiting_retry()) {
-        return st.slot.next_wake_at();
-    }
+    if (st.slot.is_loading() && !st.slot.is_waiting_retry()) || (matches!(st.phase, Phase::InFlight { .. }) && st.slot.is_waiting_retry()) { return st.slot.next_wake_at(); }
     match st.phase {
         Phase::Scheduled { after, .. } | Phase::Exhausted { cooldown_until: Some(after) } => Some(after),
         Phase::Idle | Phase::InFlight { .. } | Phase::Paused { .. } | Phase::Exhausted { cooldown_until: None } | Phase::Initialized | Phase::Terminal => None,
@@ -141,9 +147,7 @@ fn settle(s: &mut App, tx: &mut Tx, ready: bool) {
 }
 fn sync_wake(s: &App, tx: &mut Tx, due: Option<f64>, now: f64) {
     let valid = due.filter(|d| d.is_finite());
-    if let Some(st) = slot_ref(s) {
-        match st.schedule_poll.as_ref() { Some(sched) => arm_deadline(&st.wake_gate, sched, valid, now), None => st.wake_gate.disarm() }
-    }
+    if let Some(st) = slot_ref(s) { match st.schedule_poll.as_ref() { Some(sched) => arm_deadline(&st.wake_gate, sched, valid, now), None => st.wake_gate.disarm() } }
     match valid { Some(d) => tx.wake_at_key(LINE_REVEAL_SPLIT_WAKE_KEY, d), None => tx.cancel_wake(LINE_REVEAL_SPLIT_WAKE_KEY) }
 }
 fn ensure_waker(s: &mut App) {
@@ -155,7 +159,6 @@ fn ensure_waker(s: &mut App) {
     let schedule = existing.unwrap_or_else(|| new_poll_waker(s));
     attach_waker(slot_init(s), schedule);
 }
-
 /// Wires the `App::deliverer()` waker before Frame 0 with no per-frame poll system.
 pub(super) fn setup_waker(s: &mut App, waker: Waker) {
     if is_settled() || slot_ref(s).is_some_and(|st| st.phase.is_settled()) { return; }
@@ -174,10 +177,7 @@ pub(super) fn setup_waker(s: &mut App, waker: Waker) {
 fn classify_slot(st: &mut LineRevealSplit, load_req: bool, demand: bool, now: f64) -> DemandAction {
     match st.phase {
         Phase::Idle if load_req => if demand { DemandAction::Initial } else { DemandAction::Release },
-        Phase::Exhausted { cooldown_until: Some(after) } if now_due(after, now) => {
-            st.phase.step(PhaseEvent::CooldownElapsed); st.wake_gate.disarm();
-            if load_req && demand { DemandAction::Retry } else { DemandAction::Release }
-        }
+        Phase::Exhausted { cooldown_until: Some(after) } if now_due(after, now) => { st.phase.step(PhaseEvent::CooldownElapsed); st.wake_gate.disarm(); if load_req && demand { DemandAction::Retry } else { DemandAction::Release } }
         Phase::Paused { .. } if load_req => if demand { DemandAction::Retry } else { DemandAction::Release },
         Phase::Scheduled { after, .. } if !demand && now_due(after, now) => { st.phase.step(PhaseEvent::DemandDropped); st.wake_gate.disarm(); DemandAction::Release }
         _ => DemandAction::None,
@@ -218,8 +218,7 @@ fn on_ready(s: &mut App, module: LineRevealModule, tx: &mut Tx) {
     if !has_live_watched(s, tx) { return; }
     let outcome = session_view::line_reveal::poll_outcome(s, tx.clock(), tx);
     if outcome.tail_stepped && let Some(sid) = TimelineHost::active_session_id(s).map(str::to_owned) {
-        s.tail_moves(&sid);
-        if TimelineHost::smooth_timeline(s) && !matches!(s.kernel.slots.untracked(&crate::events::TAIL_CHANGE), crate::events::TailChange::Page) { tx.animated(); }
+        s.tail_moves(&sid); if TimelineHost::smooth_timeline(s) && !matches!(s.kernel.slots.untracked(&crate::events::TAIL_CHANGE), crate::events::TailChange::Page) { tx.animated(); }
     }
     Tracked::touch(&s.timeline_fx.line_hold); crate::tick::record_line_reveal_poll_stamp(s, tx);
     tx.invalidate_memos_by_prefix(""); tx.wake_after(Duration::ZERO); wake_app(s);
