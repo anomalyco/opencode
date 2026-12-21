@@ -15,7 +15,7 @@ use rune::{Tx, WakeKey};
 use serde_json::Value;
 use session_view::activity::tiles::SubagentTimer;
 
-const AGENT_ROWS_WAKE_KEY: WakeKey = WakeKey::new(0x6167_656e_7472_6f77);
+const AGENT_ROWS_WAKE_KEY: WakeKey = WakeKey::new(0x6167_656e_7472_7730);
 
 pub use session_view::subagent_card::{Run, State};
 
