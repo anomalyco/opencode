@@ -427,6 +427,24 @@ describe("Provider and Model", () => {
     }),
   )
 
+  it.effect("rejects malformed env names even when an identity hides the login method", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const integrationID = Integration.ID.make("gateway")
+      const exit = yield* integrations
+        .transform((editor) => {
+          editor.identity(integrationID)
+          editor.method.update({
+            integrationID,
+            // @ts-expect-error a JavaScript plugin can pass a string instead of an array
+            method: { type: "env", names: "CATALOG_TEST_API_KEY" },
+          })
+        })
+        .pipe(Effect.scoped, Effect.exit)
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(TypeError)
+    }),
+  )
+
   it.effect("validates live status on inactive connections during provider reads", () =>
     withEnv({ CATALOG_FIRST: "first", CATALOG_SECOND: "second" }, () =>
       Effect.gen(function* () {

@@ -454,15 +454,13 @@ const layer = Layer.effect(
             experimental: { identity: group.identity.name },
           }
         })
-        connections.push(...items.reverse())
+        for (let i = items.length - 1; i >= 0; i--) connections.push(items[i])
       }
       for (let i = saved.length - 1; i >= 0; i--) connections.push(credential(saved[i]))
       if (!entry) return connections
       for (const method of entry.methods) {
         if (method.type !== "env") continue
-        for (const name of method.names) {
-          if (process.env[name]) connections.push({ type: "env", name })
-        }
+        for (const name of method.names.filter((name) => process.env[name])) connections.push({ type: "env", name })
       }
       return connections
     }
