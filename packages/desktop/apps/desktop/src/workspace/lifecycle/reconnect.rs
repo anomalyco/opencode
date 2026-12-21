@@ -321,7 +321,8 @@ fn server_of(s: &App) -> Option<ServerId> {
 pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::Event, tx: &mut Tx) -> bool {
     use opencode_kit::servers::link::Effect;
     let mut state = s.services.server_links.state(server);
-    let was_streaming = state == Link::Online && s.services.server_links.stream_open.contains(server);
+    let (before, was_online) = (std::mem::discriminant(&state), state == Link::Online);
+    let was_streaming = was_online && s.services.server_links.stream_open.contains(server);
     let was_signed_out = matches!(state, Link::SignedOut);
     let opened = matches!(event, Event::StreamUp);
     let stream_down = matches!(event, Event::StreamDown { .. });
@@ -340,10 +341,12 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
     {
         s.services.server_links.stream_open.remove(server);
     }
-    let streaming_now = state == Link::Online && s.services.server_links.stream_open.contains(server);
-    if state == Link::Online {
+    let online_now = state == Link::Online;
+    let streaming_now = online_now && s.services.server_links.stream_open.contains(server);
+    if online_now {
         s.services.server_links.states.remove(server);
     } else {
+        if std::mem::discriminant(&state) != before && s.services.server_links.heard.get(server) == Some(&Probe::Answering) { s.services.server_links.heard.remove(server); }
         s.services.server_links.states.insert(server.to_owned(), state);
     }
     // `health::streaming` is strictly true iff a real `/api/event` SSE stream is open AND `Link`
@@ -360,10 +363,7 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
     let mut changed = false;
     for effect in effects {
         match effect {
-            Effect::Repaint => {
-                tx.instant();
-                changed = true;
-            }
+            Effect::Repaint => { tx.instant(); changed = true; }
             Effect::WakeAt(at) => tx.wake_after(Duration::from_secs_f64((at - *s.clock).max(0.0))),
             Effect::Reconnect => {
                 opencode_kit::client::Server::wake_reconnects();
@@ -371,6 +371,7 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
             }
         }
     }
+    if !was_online && online_now && crate::servers::runtime::active(s).as_str() == server { s.pump_outbox(); }
     changed
 }
 
@@ -524,13 +525,13 @@ pub fn back(s: &mut App) {
     step_link(s, &server, Event::StreamUp, &mut Tx::default());
 }
 
-/// The server answered something: a suspect, slow, or call-intercepted link is fine. True when
-/// the header changed.
+/// The server answered something: a connecting, reopening, suspect, slow, or call-intercepted link
+/// is fine. True when the header changed.
 pub fn heard(s: &mut App) -> bool {
     let Some(server) = server_of(s) else { return false };
     if !matches!(
         s.services.server_links.state(&server),
-        Link::Suspect { .. } | Link::Slow { .. } | Link::Intercepted { .. }
+        Link::Connecting | Link::Reopening { .. } | Link::Suspect { .. } | Link::Slow { .. } | Link::Intercepted { .. }
     ) {
         return false;
     }

@@ -645,15 +645,43 @@ pub(crate) fn outbox_action(s: &mut App, id: &str, action: &str) {
     }
 }
 
+const RETRY_COOLDOWN_SECS: f64 = 5.0;
+thread_local! { static LAST_RETRY_AT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) }; }
+
+enum LoadRetry { Skip, Wait(f64), Now }
+
+fn inbox_load_retry(s: &App) -> LoadRetry {
+    if crate::reconnect::down(s) { return LoadRetry::Skip; }
+    let Some(st) = s.kernel.slots.try_untracked(&INBOX_SPLIT) else { return LoadRetry::Skip };
+    if !matches!(st.phase, LoadPhase::Failed { stale: false }) || st.slot.is_waiting_retry() { return LoadRetry::Skip; }
+    let now = *s.clock;
+    if !now.is_finite() { return LoadRetry::Skip; }
+    if let Some(prev) = LAST_RETRY_AT.with(std::cell::Cell::get) && prev.is_finite() && now >= prev && now - prev < RETRY_COOLDOWN_SECS {
+        return LoadRetry::Wait(RETRY_COOLDOWN_SECS - (now - prev));
+    }
+    LAST_RETRY_AT.with(|c| c.set(Some(now)));
+    LoadRetry::Now
+}
+
 pub(crate) fn tick_outbox(s: &mut App, tx: &mut Tx) -> bool {
     let unsent = Tracked::untracked(&s.unsent);
     if unsent.session_ids().next().is_none() { return false; }
-    if unsent.waiting_for_link() || unsent.slow_writes(*s.clock) { request_load(s, false, false, Some(tx)); }
+    if unsent.waiting_for_link() || unsent.slow_writes(*s.clock) {
+        let retry = match inbox_load_retry(s) {
+            LoadRetry::Now => true,
+            LoadRetry::Wait(delay) => { tx.wake_after(std::time::Duration::from_secs_f64(delay)); false }
+            LoadRetry::Skip => false,
+        };
+        request_load(s, retry, false, Some(tx));
+    }
     false
 }
 
 pub(crate) fn pump_outbox(s: &mut App) -> bool {
-    if Tracked::untracked(&s.unsent).waiting_for_link() { request_load(s, false, false, None); }
+    if Tracked::untracked(&s.unsent).waiting_for_link() {
+        let retry = matches!(inbox_load_retry(s), LoadRetry::Now);
+        request_load(s, retry, false, None);
+    }
     false
 }
 

@@ -490,7 +490,7 @@ pub(crate) mod lazy {
             match st.phase {
                 LoadPhase::Idle => { st.phase = LoadPhase::Requested { retry: false }; changed = true; }
                 LoadPhase::Failed { stale: false } if allow_retry => {
-                    st.lazy.failure_toast_shown = false;
+                    if explicit { st.lazy.failure_toast_shown = false; }
                     st.lazy.wake_gate.disarm();
                     st.phase = LoadPhase::Requested { retry: true };
                     changed = true;

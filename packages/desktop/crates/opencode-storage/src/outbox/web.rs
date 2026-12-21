@@ -123,6 +123,12 @@ fn outbox_from(text: &str) -> Option<OutboxRow> {
     })
 }
 
+fn is_claimed_state(state: &str) -> bool {
+    state.eq_ignore_ascii_case("sending")
+        || state.eq_ignore_ascii_case("unconfirmed")
+        || state.eq_ignore_ascii_case("accepted")
+}
+
 fn key(server: &str, id: &str) -> JsValue {
     JsValue::from_str(&format!("{server}\n{id}"))
 }
@@ -218,7 +224,7 @@ pub(crate) fn handle_put(web: &Rc<RefCell<Web>>, put: OutboxPut, done: Option<Do
         web.borrow_mut().touched.insert(id.clone(), now);
     }
     let row_key = key(&put.row.server, &put.row.id);
-    let is_claim = put.row.state == "sending";
+    let is_claim = put.row.state.eq_ignore_ascii_case("sending");
     let claim_server = is_claim.then(|| put.row.server.clone());
     if is_claim {
         let Ok(check_req) = rows.get(&row_key) else {
@@ -235,9 +241,7 @@ pub(crate) fn handle_put(web: &Rc<RefCell<Web>>, put: OutboxPut, done: Option<Do
                     .as_string()
                     .as_deref()
                     .and_then(outbox_from)
-                    .is_some_and(|r| {
-                        matches!(r.state.as_str(), "sending" | "unconfirmed" | "accepted")
-                    });
+                    .is_some_and(|r| is_claimed_state(&r.state));
                 if already_claimed {
                     err_ok
                         .set_if_empty(("outbox row already claimed by another tab".into(), false));
@@ -281,7 +285,7 @@ pub(crate) fn handle(web: &Rc<RefCell<Web>>, op: OutboxOp, done: Option<Done>) {
                 return fail_done(done, "IndexedDB outbox read failed");
             };
             let track = TxErrTrack::new();
-            let is_claim = update.state == "sending";
+            let is_claim = update.state.eq_ignore_ascii_case("sending");
             let claim_server = is_claim.then(|| server.clone());
             let (u, k, t, err_ok, err_read) = (
                 update.clone(),
@@ -294,9 +298,7 @@ pub(crate) fn handle(web: &Rc<RefCell<Web>>, op: OutboxOp, done: Option<Done>) {
                 &req,
                 move |v| match v.as_string().as_deref().and_then(outbox_from) {
                     Some(mut row) => {
-                        if is_claim
-                            && matches!(row.state.as_str(), "sending" | "unconfirmed" | "accepted")
-                        {
+                        if is_claim && is_claimed_state(&row.state) {
                             err_ok.set_if_empty((
                                 "outbox row already claimed by another tab".into(),
                                 false,

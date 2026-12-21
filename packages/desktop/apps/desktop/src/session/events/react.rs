@@ -365,7 +365,7 @@ impl App {
             changed |= done.inbox | landed;
             crate::background::admitted(self, ty, data, sid);
         }
-        if done.transcript && matches!(ty, "session.user.message" | "session.prompted") && !sid.is_empty() {
+        if matches!(ty, "session.user.message" | "session.prompted") && !sid.is_empty() {
             crate::queue::prompt_delivered_landed(self, sid, data["messageID"].as_str().unwrap_or(""), done.inbox);
         }
         if ty.starts_with("shell.") {
