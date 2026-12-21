@@ -4,6 +4,7 @@ import path from "path"
 import type { KeymapCommand } from "@opencode/plugin/tui/context"
 import {
   directoryAutocomplete,
+  directoryAutocompleteCompleteValue,
   directoryAutocompleteExactValue,
   directoryAutocompleteMatches,
   directoryAutocompleteResultValue,
@@ -73,6 +74,30 @@ describe("directoryAutocomplete", () => {
       { location, path: path.resolve("/project/sibling") },
       { location, path: "/project/sibling" },
     ])
+  })
+
+  test.skipIf(process.platform !== "win32")("lists directories for backslash paths", async () => {
+    const location = { directory: "C:\\project" }
+    const calls: unknown[] = []
+    const file = {
+      list: async (input: unknown) => {
+        calls.push(input)
+        return {
+          location: {
+            directory: "C:\\",
+            project: { id: "proj_test", directory: "C:\\project", canonical: "C:\\project" },
+          },
+          data: [
+            { path: "code\\", type: "directory" },
+            { path: "code\\README.md", type: "file" },
+          ],
+        }
+      },
+    } as Parameters<typeof directoryAutocomplete>[0]
+    expect(await directoryAutocomplete(file, location, "C:\\co", "C:\\Users\\user")).toEqual([
+      { value: "C:\\code/", absolute: "C:\\code" },
+    ])
+    expect(calls).toEqual([{ location, path: "C:\\" }])
   })
 })
 
@@ -162,6 +187,42 @@ describe("directoryAutocompleteSearch", () => {
       query: "pro",
     })
   })
+
+  test.skipIf(process.platform === "win32")("keeps backslashes as literal characters on POSIX", () => {
+    expect(directoryAutocompleteSearch("C:\\code", "/project", "/home/user")).toEqual({
+      directory: "/project",
+      prefix: "",
+      query: "C:\\code",
+    })
+    expect(directoryAutocompleteSearch("src\\lib", "/project", "/home/user")).toEqual({
+      directory: "/project",
+      prefix: "",
+      query: "src\\lib",
+    })
+  })
+
+  test.skipIf(process.platform !== "win32")("splits Windows paths on either separator", () => {
+    expect(directoryAutocompleteSearch("C:\\code", "D:\\project", "C:\\Users\\user")).toEqual({
+      directory: "C:\\",
+      prefix: "C:\\",
+      query: "code",
+    })
+    expect(directoryAutocompleteSearch("C:/code", "D:\\project", "C:\\Users\\user")).toEqual({
+      directory: "C:\\",
+      prefix: "C:/",
+      query: "code",
+    })
+    expect(directoryAutocompleteSearch("src\\lib", "C:\\project", "C:\\Users\\user")).toEqual({
+      directory: "C:\\project\\src",
+      prefix: "src\\",
+      query: "lib",
+    })
+    expect(directoryAutocompleteSearch("C:\\project\\src\\", "D:\\project", "C:\\Users\\user")).toEqual({
+      directory: "C:\\project\\src",
+      prefix: "C:\\project\\src\\",
+      query: "",
+    })
+  })
 })
 
 describe("directoryAutocompleteResultValue", () => {
@@ -172,6 +233,28 @@ describe("directoryAutocompleteResultValue", () => {
     expect(
       directoryAutocompleteResultValue("src/", directoryAutocompleteSearch("../", "/project/pkg", "/home/user")),
     ).toBe("../src/")
+  })
+})
+
+describe("directoryAutocompleteCompleteValue", () => {
+  test("keeps a single trailing slash on completed directories", () => {
+    expect(directoryAutocompleteCompleteValue("Desktop")).toBe("Desktop/")
+    expect(directoryAutocompleteCompleteValue("Desktop/")).toBe("Desktop/")
+    expect(directoryAutocompleteCompleteValue("C:/code/")).toBe("C:/code/")
+  })
+
+  test.skipIf(process.platform === "win32")("keeps POSIX literal backslashes when completing", () => {
+    expect(directoryAutocompleteCompleteValue("src\\")).toBe("src\\/")
+  })
+
+  test.skipIf(process.platform !== "win32")("treats either trailing separator as complete on Windows", () => {
+    expect(directoryAutocompleteCompleteValue("C:\\code")).toBe("C:\\code/")
+    expect(directoryAutocompleteCompleteValue("C:\\code\\")).toBe("C:\\code\\")
+    expect(directoryAutocompleteCompleteValue("C:\\code/")).toBe("C:\\code/")
+    const search = directoryAutocompleteSearch("C:\\code", "D:\\project", "C:\\Users\\user")
+    const value = directoryAutocompleteResultValue("code/", search)
+    expect(value).toBe("C:\\code/")
+    expect(directoryAutocompleteCompleteValue(value)).toBe("C:\\code/")
   })
 })
 

@@ -60,7 +60,8 @@ export function directoryAutocompleteSearch(query: string, directory: string, ho
 }
 
 function directorySearch(query: string, root: string, prefix: string) {
-  const separator = query.lastIndexOf("/")
+  // Windows accepts both separators; POSIX treats backslash as a literal filename character.
+  const separator = Math.max(query.lastIndexOf("/"), query.lastIndexOf(path.sep))
   if (separator === -1) return { directory: root, prefix, query }
   const parent = query.slice(0, separator + 1)
   return {
@@ -75,6 +76,10 @@ export function directoryAutocompleteResultValue(
   search: ReturnType<typeof directoryAutocompleteSearch>,
 ) {
   return search.prefix + directory.replace(/^[\\/]+/, "")
+}
+
+export function directoryAutocompleteCompleteValue(value: string) {
+  return value.endsWith("/") || value.endsWith(path.sep) ? value : `${value}/`
 }
 
 export function directoryAutocompleteExactValue(value: string, search: ReturnType<typeof directoryAutocompleteSearch>) {
