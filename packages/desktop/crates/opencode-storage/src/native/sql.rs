@@ -42,22 +42,33 @@ pub fn decode_text(conn: &Connection, stored: String) -> String {
     value.to_string()
 }
 
+/// Cap speculative output pre-reservation before per-chunk UTF-8 validation so repeated references
+/// to large invalid blobs cannot trigger huge allocations; valid larger documents grow normally.
+const MAX_DECODE_PREALLOC: usize = 16 * 1024 * 1024;
+
 fn decode_to_string(conn: &Connection, value: &serde_json::Value, stored_len: usize) -> Option<String> {
-    let mut extra = 0usize;
-    estimate_chunk_bytes(conn, value, &mut extra);
-    let mut out = Vec::with_capacity(stored_len.saturating_add(extra));
+    let mut cap = stored_len.min(MAX_DECODE_PREALLOC);
+    estimate_chunk_bytes(conn, value, &mut cap);
+    let mut out = Vec::new();
+    out.try_reserve_exact(cap).ok();
     write_decoded_json(conn, value, &mut out).ok()?;
     String::from_utf8(out).ok()
 }
 
 fn estimate_chunk_bytes(conn: &Connection, value: &serde_json::Value, total: &mut usize) {
+    if *total >= MAX_DECODE_PREALLOC {
+        return;
+    }
     if let Some(ids) = crate::chunk::text_chunk_array(value) {
         if let Ok(mut stmt) = conn.prepare_cached("SELECT length(data) FROM blob WHERE id = ?1") {
             for id in ids.iter().filter_map(serde_json::Value::as_str) {
                 if let Ok(Some(len)) = stmt.query_row([id], |r| r.get::<_, i64>(0)).optional()
                     && let Ok(n) = usize::try_from(len)
                 {
-                    *total = total.saturating_add(n);
+                    *total = total.saturating_add(n).min(MAX_DECODE_PREALLOC);
+                    if *total >= MAX_DECODE_PREALLOC {
+                        return;
+                    }
                 }
             }
         }
@@ -67,11 +78,17 @@ fn estimate_chunk_bytes(conn: &Connection, value: &serde_json::Value, total: &mu
         serde_json::Value::Array(items) => {
             for item in items {
                 estimate_chunk_bytes(conn, item, total);
+                if *total >= MAX_DECODE_PREALLOC {
+                    return;
+                }
             }
         }
         serde_json::Value::Object(map) => {
             for v in map.values() {
                 estimate_chunk_bytes(conn, v, total);
+                if *total >= MAX_DECODE_PREALLOC {
+                    return;
+                }
             }
         }
         _ => {}
