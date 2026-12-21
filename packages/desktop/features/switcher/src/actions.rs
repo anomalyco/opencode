@@ -36,7 +36,9 @@ pub fn open_command_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
 /// ⌘P, `file.open`: the same palette ⌘K opens over a session (`use-session-commands.tsx`).
 pub fn open_file_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
     tx.instant();
-    if let Some(sid) = host.active_session_id().map(str::to_owned) {
+    if !host.unified_search()
+        && let Some(sid) = host.active_session_id().map(str::to_owned)
+    {
         host.ensure_workspace_files(&sid);
     }
     open_with_tx(host, SwitcherMode::All, tx);

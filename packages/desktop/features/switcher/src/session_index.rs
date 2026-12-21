@@ -89,7 +89,9 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
             .collect();
     }
     let fulltext = crate::fulltext_rows_cached(host, q);
-    let titles = sw.mode == SwitcherMode::All;
+    // Unified `All` shares `Sessions`' fuzzy title matcher instead of strict substring-only
+    // `CommandTitles`, so multi-word queries with gaps or punctuation still match titles.
+    let titles = sw.mode == SwitcherMode::All && !host.unified_search();
     let scope = match (filter, listed) {
         (Some(f), _) => {
             let archived = match listed {

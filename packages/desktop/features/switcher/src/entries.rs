@@ -385,9 +385,9 @@ pub fn merged_roots_for<'a>(host: &'a dyn SwitcherHost, extra: &'a [SessionInfo]
 }
 
 /// The session whose folder the palette searches for files: Desktop lists files only where
-/// the palette opens over a session (`DialogCommandPalette`), not on Home.
+/// the palette opens over a session (`DialogCommandPalette`), not on Home or in unified search.
 pub(crate) fn files_session(host: &dyn SwitcherHost) -> Option<&str> {
-    if host.switcher().mode == SwitcherMode::All && !crate::scope::picking(host) { host.active_session_id() } else { None }
+    if !host.unified_search() && host.switcher().mode == SwitcherMode::All && !crate::scope::picking(host) { host.active_session_id() } else { None }
 }
 
 fn cached_matches_with_stamp(host: &dyn SwitcherHost, q: &str, stamp: Option<MatchesStamp>) -> Arc<[Entry]> {
