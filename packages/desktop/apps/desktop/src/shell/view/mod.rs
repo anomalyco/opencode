@@ -283,7 +283,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         .on_any_press(|s: &mut App, _, at, tx| {
             crate::tabs::navigation::cancel(s);
             let changed = crate::panels::on_window_press(s, [at.window_x, at.window_y])
-                | crate::key_sequence::disarm_leader(s, tx);
+                | crate::key_sequence::disarm_leader(s, tx)
+                | crate::background::cancel_row_handoff(s, tx);
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
             s.preview_pointer_pressed(tx);
             if !changed { tx.live_only(); }
