@@ -249,33 +249,19 @@ impl SendFailedHost for App {
         self.composer_ext.attach.files.clear();
         self.composer_ext.attach.paths.clear();
         let _ = self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
-        crate::session::composer::secrets::clear_attached(self);
     }
 
     fn add_composer_file(&mut self, file: Attachment) { self.composer_ext.attach.add(file); }
     fn add_composer_path(&mut self, path: PathAttachment) { self.composer_ext.attach.add_path(path); }
     fn push_composer_quote(&mut self, quote: PromptComment) { self.kernel.slots.get_mut(&crate::quote::QUOTE).push(quote); }
-    fn composer_secrets(&self) -> Vec<opencode_kit::model::AttachedSecret> { crate::session::composer::secrets::capture(self) }
-
-    fn restore_composer_secrets(&mut self, session: Option<&str>, secrets: Vec<opencode_kit::model::AttachedSecret>) {
-        let key = match session {
-            Some(sid) => crate::session::composer::secrets::session_scope_key(crate::servers::runtime::active(self), sid),
-            None => crate::session::composer::secrets::scope_key(self),
-        };
-        crate::session::composer::secrets::restore_for(self, key, secrets);
-    }
-
     fn retain_echoes_without(&mut self, id: &str) { self.composer_ext.attach.echoes.retain(|e| e.1 != id); }
     fn remove_prompt_history(&mut self, entry: &Entry) { self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(entry, false); }
 
-    fn restore_inactive_draft(&mut self, session: &str, entry: Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) -> bool {
-        let key = crate::session::composer::secrets::session_scope_key(crate::servers::runtime::active(self), session);
-        if !self.capture_draft(session).is_empty() || crate::session::composer::secrets::has_attached_for(self, &key) {
-            return false;
+    fn restore_inactive_draft(&mut self, session: &str, entry: Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) {
+        if self.capture_draft(session).is_empty() {
+            let caret = entry.text.len();
+            self.apply_draft(session, crate::rewind::SavedDraft { entry, caret, files, dehydrated: Vec::new(), paths, context: Vec::new(), quotes });
         }
-        let caret = entry.text.len();
-        self.apply_draft(session, crate::rewind::SavedDraft { entry, caret, files, dehydrated: Vec::new(), paths, context: Vec::new(), quotes });
-        true
     }
 
     fn picked_choice(&self) -> (Option<String>, Option<ModelRef>) { crate::pickers::PickerHost::picked_choice(self) }
@@ -573,9 +559,6 @@ pub(crate) mod fallback {
             q.quotes()
         });
         hash_draft_parts(&mut h, &entry.text, &entry.pills, &attach.files, &attach.paths, &attach.context, &live_quotes);
-        let secrets = crate::session::composer::secrets::capture(s);
-        secrets.len().hash(&mut h);
-        for sec in &secrets { (sec.name.as_str(), sec.scope, sec.project_id.as_deref()).hash(&mut h); }
         if let Some(menu) = s.kernel.slots.try_untracked(&crate::add_menu::ADD_MENU) { menu.shell().hash(&mut h); }
         if let Route::Session { id, .. } = Tracked::untracked(&s.route)
             && let Some(ops) = s.kernel.slots.try_untracked(&QUEUE_OPS)
@@ -610,7 +593,6 @@ pub(crate) mod fallback {
             && s.composer_ext.attach.context.is_empty()
             && !s.has_any_draft_blobs()
             && !s.kernel.slots.get(&crate::quote::QUOTE).any()
-            && crate::session::composer::secrets::capture(s).is_empty()
     }
 
     pub(crate) fn restore_draft_lite(s: &mut App, sent: Sent) { restore_draft_with_context(s, sent, Vec::new()); }
@@ -626,10 +608,6 @@ pub(crate) mod fallback {
         s.composer_ext.attach.context.extend(context);
         if let Some(prompt) = sent.prompt {
             for quote in prompt.comments { s.kernel.slots.get_mut(&crate::quote::QUOTE).push(quote); }
-            if !prompt.secrets.is_empty() {
-                let key = crate::session::composer::secrets::scope_key(s);
-                crate::session::composer::secrets::restore_for(s, key, prompt.secrets);
-            }
         }
     }
 

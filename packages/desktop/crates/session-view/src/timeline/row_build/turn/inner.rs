@@ -112,7 +112,6 @@ pub(super) trait TurnRowOps: 'static {
     fn code_blocks_version(&self) -> u64;
     fn store_plain(&self, c: &TurnCall<'_>, a: StorePlain, action_id: Option<&str>);
     fn build_question(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El;
-    fn build_secret(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El;
     fn reasoning_scan(&self, c: &TurnCall<'_>, a: &ReasoningScanArgs<'_>) -> (TextScan, ThoughtStreamMeta);
     fn diagram_open_id(&self) -> Option<u64>;
     fn build_thought(&self, c: &TurnCall<'_>, p: &Pal, steps: &[Step<'_>], meta: &[ThoughtStreamMeta], a: ThoughtBuildArgs) -> El;
@@ -190,14 +189,6 @@ pub(super) fn memo_turn_row(
             memo_subagent_row(s, p, c, turn_cx, *at, (block, turn_live))
         }
         TurnRowKind::Question { loc: at } => memo_question_row(s, p, c, turn_cx, live, *at),
-        TurnRowKind::Secret { loc: at } => {
-            if let (_, Some(Step::Tool { id, status, payload, .. })) =
-                hash::step_at(c.t, start, *at, c.ctx.script_diffs)
-            {
-                return Some(s.build_secret(c, p, id, status, payload));
-            }
-            None
-        }
         TurnRowKind::Thought { thinking, group } => {
             memo_thought_row(s, p, c, turn_cx, (live, *thinking), group)
         }

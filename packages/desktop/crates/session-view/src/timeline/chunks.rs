@@ -76,9 +76,7 @@ fn relocate_rows(
                     TurnRowKind::Events { group } | TurnRowKind::Thought { group, .. } => {
                         shift_group(group)
                     }
-                    TurnRowKind::Subagent { loc }
-                    | TurnRowKind::Question { loc }
-                    | TurnRowKind::Secret { loc } => {
+                    TurnRowKind::Subagent { loc } | TurnRowKind::Question { loc } => {
                         loc.entry += by;
                     }
                     TurnRowKind::Calls {
@@ -276,7 +274,7 @@ fn block_is_settled_prefix(
         Block::Subagent { step, at, .. } => {
             entry_is_completed(steps, at.entry as usize) && !step_is_active(step)
         }
-        Block::Question { status, at, .. } | Block::Secret { status, at, .. } => {
+        Block::Question { status, at, .. } => {
             entry_is_completed(steps, at.entry as usize)
                 && !matches!(
                     status,
@@ -409,7 +407,6 @@ pub(super) fn phase_rows(
                 },
                 Block::Subagent { at, .. } => TurnRowKind::Subagent { loc: *at },
                 Block::Question { at, .. } => TurnRowKind::Question { loc: *at },
-                Block::Secret { at, .. } => TurnRowKind::Secret { loc: *at },
                 Block::Thought {
                     at, live: thinking, ..
                 } => TurnRowKind::Thought {
@@ -493,11 +490,6 @@ pub(super) fn phase_rows(
             }
             Block::Question { id, .. } => out.push(RowSpec {
                 key: format!("q-{id}"),
-                content,
-                streaming: false,
-            }),
-            Block::Secret { id, .. } => out.push(RowSpec {
-                key: format!("sec-{id}"),
                 content,
                 streaming: false,
             }),

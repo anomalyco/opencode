@@ -532,10 +532,6 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
         Write::Form { form, .. } | Write::CancelForm { form, .. } => Some(form.clone()),
         _ => None,
     };
-    let secret_form = match &w {
-        Write::SaveSecretForm { form, name, .. } => Some((form.clone(), name.clone())),
-        _ => None,
-    };
     let session_write = match &w {
         Write::Rename { session, title } => Some(serde_json::json!({ "kind": "rename", "sessionID": session, "title": title })),
         Write::Delete(session) => Some(serde_json::json!({ "kind": "delete", "sessionID": session })),
@@ -548,10 +544,6 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
         Write::Permission { session, request, decision } => server.reply_permission(&session, &request, &decision).await,
         Write::Form { session, form, answer, directory } => server.reply_form_in(&session, &form, answer, directory.as_deref()).await,
         Write::CancelForm { session, form, directory } => server.cancel_form_in(&session, &form, directory.as_deref()).await,
-        Write::SaveSecretForm { name, value, scope, project_id, session, form, directory } => match server.set_secret(&name, &value, scope, project_id.as_deref()).await {
-            Ok(_) => server.reply_form_in(&session, &form, serde_json::json!({ "status": "saved", "scope": scope.as_str() }), directory.as_deref()).await,
-            Err(e) => Err(e),
-        },
         Write::Interrupt(session) => server.stop(&session).await.map(|interrupted| {
             if let (Some(interrupted), Some(ticket)) = (interrupted, &ticket) {
                 inbox_tx.send(Incoming::InterruptAcknowledged { session, attempt: ticket.attempt, interrupted }).ok();
@@ -678,9 +670,6 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
     let finish = |msg: Incoming| if inbox_tx.send(msg).is_err() { ControlFlow::Break(()) } else { wake(); ControlFlow::Continue(()) };
     if let Some(ticket) = ticket {
         return finish(Incoming::Settled { ticket, result: result.map(|()| forked) });
-    }
-    if let Some((form, name)) = secret_form {
-        return finish(Incoming::SecretFormSettled { form, name, error: result.err() });
     }
     if result.is_ok() {
         if let Some(id) = &request_id { inbox_tx.send(Incoming::RequestReplied(id.clone())).ok(); }

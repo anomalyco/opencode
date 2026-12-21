@@ -479,21 +479,6 @@ pub(super) fn turn_tail_extra_version<'a>(app: &'a App, session: &str) -> Option
 }
 
 #[inline]
-pub(super) fn secret_form_pending(
-    app: &App,
-    call_id: &str,
-    name: &str,
-) -> Option<session_view::dock::secret::PendingSecretForm> {
-    let _paused = rune::tracked::Paused::new();
-    app.pending_secret_form(call_id, name)
-}
-
-#[inline]
-pub(super) fn secret_draft<'a>(app: &'a App, form_id: &str) -> Option<&'a session_view::dock::secret::Draft> {
-    app.kernel.slots.untracked(&crate::question::QUESTION).secret.get(form_id)
-}
-
-#[inline]
 pub(super) fn code_links(
     app: &App,
     session: &str,

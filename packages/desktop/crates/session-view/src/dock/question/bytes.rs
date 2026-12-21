@@ -3,7 +3,7 @@
 use rune::TextEdit;
 
 use super::{ArrivalGuard, Dock, State};
-use crate::dock::{permission, secret};
+use crate::dock::permission;
 
 #[inline]
 fn hash_table_bytes<K, V>(cap: usize) -> usize {
@@ -31,7 +31,6 @@ impl Dock {
                 &self.permission,
                 permission::QueueState::Showing { request_id, .. } if request_id == form
             )
-            || self.secret.drafts.contains_key(form)
             || self.picks.keys().any(has_key)
             || self.typed.keys().any(has_key)
             || self.custom.iter().any(has_key)
@@ -42,15 +41,12 @@ impl Dock {
             || self.rendered.borrow().as_ref().is_some_and(|r| r.bound.id == form)
     }
 
-    /// Approximate heap bytes owned by the active question/permission/secret dock answers and
+    /// Approximate heap bytes owned by the active question/permission dock answers and
     /// synchronization guards.
     pub fn estimated_bytes(&self) -> usize {
         let mut total = hash_table_bytes::<String, Vec<String>>(self.picks.capacity())
             .saturating_add(hash_table_bytes::<String, TextEdit>(self.typed.capacity()))
-            .saturating_add(hash_table_bytes::<String, ()>(self.custom.capacity()))
-            .saturating_add(hash_table_bytes::<String, secret::Draft>(
-                self.secret.drafts.capacity(),
-            ));
+            .saturating_add(hash_table_bytes::<String, ()>(self.custom.capacity()));
         if let State::Active(active) = &self.state {
             total = total.saturating_add(active.form.capacity());
         }
@@ -94,12 +90,6 @@ impl Dock {
                     total = total.saturating_add(form.capacity());
                 }
             }
-        }
-        for (k, draft) in &self.secret.drafts {
-            total = total
-                .saturating_add(k.capacity())
-                .saturating_add(draft.edit.text.capacity())
-                .saturating_add(draft.error.as_ref().map_or(0, String::capacity));
         }
         total
     }

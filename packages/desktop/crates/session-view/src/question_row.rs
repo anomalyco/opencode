@@ -14,6 +14,15 @@ use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{UI, UI_MED, arrow, readable};
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub use split_bridge::{
+    QuestionRowLoadState, has_deferred, has_request, install_split_hooks, register_host,
+    set_load_state, take_deferred, take_requests,
+};
+
 /// Each question's text, and its answer once the call has them (`None` before).
 pub fn answers(input: &Value, metadata: &Value) -> (Vec<String>, Option<Vec<String>>) {
     let questions: Vec<String> = input["questions"].as_array().into_iter().flatten().filter_map(|q| q["question"].as_str().map(str::to_owned)).collect();
@@ -83,7 +92,7 @@ fn is_open_inner(s: &dyn ops::QuestionOps, id: &str, status: &ToolStatus, payloa
 #[inline]
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) fn is_open<S: TimelineHost>(s: &S, id: &str, status: &ToolStatus, payload: &ToolPayload) -> bool {
-    crate::dock::secret::split_bridge::question_is_open(s, id, status, payload)
+    split_bridge::question_is_open(s, id, status, payload)
 }
 
 /// Whether the question row renders an expanded body below its 28 pt header line.
@@ -118,7 +127,7 @@ fn view_inner(s: &dyn ops::QuestionOps, p: &Pal, session: &str, id: &str, status
 #[inline]
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
-    crate::dock::secret::split_bridge::question_view(s, p, session, id, status, payload)
+    split_bridge::question_view(s, p, session, id, status, payload)
 }
 
 #[inline]

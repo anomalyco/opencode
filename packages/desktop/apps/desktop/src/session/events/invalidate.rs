@@ -23,7 +23,6 @@ impl App {
                 | "reference.updated"
                 | "agent.updated"
                 | "shell-select.updated"
-                | "env_secret.updated"
                 | "mcp.status.changed"
         ) {
             return false;
@@ -103,10 +102,6 @@ impl App {
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, None);
             crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::ConfigUpdated(loc));
             crate::automations::source::invalidate_commands(self, &server, None, true);
-        }
-        if ty == "env_secret.updated" {
-            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::SecretsUpdated);
-            changed = true;
         }
         if ty == "mcp.status.changed" {
             // Re-read the MCP lists already loaded for the event's location, plus the server's

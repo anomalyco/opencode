@@ -49,8 +49,7 @@ pub enum Pending {
         directory: Option<String>,
         title: String,
         fields: Vec<Field>,
-        secret: Option<SecretRequestMeta>,
-        /// `metadata.kind` (`"question"`, `"mcp-elicitation"`, `"websearch.provider"`, `"env-secret"`, ...).
+        /// `metadata.kind` (`"question"`, `"mcp-elicitation"`, `"websearch.provider"`, ...).
         kind: Option<String>,
     },
 }
@@ -166,24 +165,6 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
                 .flatten(),
         })
         .collect();
-    let secret = parse_secret_request_meta(&v["metadata"]);
     let kind = v["metadata"]["kind"].as_str().filter(|k| !k.is_empty()).map(str::to_owned);
-    Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, secret, kind })
-}
-
-fn parse_secret_request_meta(meta: &Value) -> Option<SecretRequestMeta> {
-    if meta.get("kind").and_then(Value::as_str) != Some("env-secret") {
-        return None;
-    }
-    let name = meta.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?.to_owned();
-    let reason = meta.get("reason").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let project_id = meta.get("projectID").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let default_scope = match meta.get("defaultScope").and_then(Value::as_str) {
-        Some("global") => EnvSecretScope::Global,
-        Some("project") => EnvSecretScope::Project,
-        _ if project_id.is_some() => EnvSecretScope::Project,
-        _ => EnvSecretScope::Global,
-    };
-    let call_id = meta.get("tool").and_then(|t| t.get("id")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    Some(SecretRequestMeta { name, reason, project_id, default_scope, call_id })
+    Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, kind })
 }

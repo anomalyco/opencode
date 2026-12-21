@@ -229,7 +229,6 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
             Page::Providers => "connect api key credentials",
             Page::Models => "model picker visibility",
             Page::Roles => "subagents agents general explore title model",
-            Page::Secrets => "env environment api key secret token",
             _ => "",
         };
         let id = format!("{}::{label}", page.id());

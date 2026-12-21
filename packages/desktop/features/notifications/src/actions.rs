@@ -66,7 +66,6 @@ pub(crate) fn ask_from_pending(pending: &Pending) -> Ask {
             };
             Ask::Permission { request: id.clone(), what: clip(&what) }
         }
-        Pending::Form { id, secret: Some(_), .. } => Ask::Form { request: id.clone() },
         Pending::Form { id, title, fields, .. } => {
             let [f] = fields.as_slice() else {
                 return Ask::Form { request: id.clone() };

@@ -396,58 +396,12 @@ seq_visitor!('de, WireCommentSeq, WireCommentSeq(None), |seq| {
     Ok(WireCommentSeq(Some(out)))
 });
 
-struct WireOptSecret(Option<crate::model::AttachedSecret>);
-
-map_visitor!('de, WireOptSecret, WireOptSecret(None), |map| {
-    let mut name: Option<std::borrow::Cow<'de, str>> = None;
-    let mut scope: Option<crate::model::EnvSecretScope> = None;
-    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-        match &*k {
-            "name" => name = map.next_value::<Atom<'de>>()?.into_cow(),
-            "scope" => {
-                scope = map
-                    .next_value::<Atom<'de>>()?
-                    .as_str()
-                    .and_then(crate::model::EnvSecretScope::parse);
-            }
-            _ => {
-                map.next_value::<IgnoredAny>()?;
-            }
-        }
-    }
-    let secret = name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .zip(scope)
-        .map(|(n, scope)| crate::model::AttachedSecret {
-            name: n.to_owned(),
-            scope,
-            project_id: None,
-        });
-    Ok(WireOptSecret(secret))
-});
-
-#[derive(Default)]
-struct WireSecretSeq(Vec<crate::model::AttachedSecret>);
-
-seq_visitor!('de, WireSecretSeq, WireSecretSeq(Vec::new()), |seq| {
-    let mut out = Vec::new();
-    while let Some(WireOptSecret(item)) = seq.next_element()? {
-        if let Some(s) = item {
-            out.push(s);
-        }
-    }
-    Ok(WireSecretSeq(out))
-});
-
 /// Streaming zero-DOM decoder for user message `"metadata"` (`displayText`, `comments`,
-/// `secrets`, `attachments`).
+/// `attachments`).
 #[derive(Default)]
 pub(super) struct WireUserMetadata<'de> {
     pub(super) display_text: Option<String>,
     pub(super) comments: Option<Vec<crate::quote::PromptComment>>,
-    pub(super) secrets: Vec<crate::model::AttachedSecret>,
     pub(super) attachments: Option<Vec<WireMetaAttachment<'de>>>,
 }
 
@@ -457,7 +411,6 @@ map_visitor!('de, WireUserMetadata<'de>, WireUserMetadata::default(), |map| {
         match &*k {
             "displayText" => out.display_text = map.next_value::<Atom<'de>>()?.into_string(),
             "comments" => out.comments = map.next_value::<WireCommentSeq>()?.0,
-            "secrets" => out.secrets = map.next_value::<WireSecretSeq>()?.0,
             "attachments" => out.attachments = map.next_value::<WireMetaAttachmentSeq<'de>>()?.0,
             _ => {
                 map.next_value::<IgnoredAny>()?;

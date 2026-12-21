@@ -8,7 +8,7 @@ use rune::{El, SelectionChange, TextHighlight, Tx};
 use rune_knobs::Knobs;
 
 use crate::{
-    ChangedFile, ScriptFileFallback, activity, copied, detail, diagram, disclosure, dock, images, jump, line_reveal, media, palette, run_state, scroller, session_chips, style, subagent_card, timeline, tools, turn_diff, working,
+    ChangedFile, ScriptFileFallback, activity, copied, detail, diagram, disclosure, images, jump, line_reveal, media, palette, run_state, scroller, session_chips, style, subagent_card, timeline, tools, turn_diff, working,
 };
 
 /// Host state and callbacks required by interactive timeline parts and overlays.
@@ -643,26 +643,6 @@ pub trait TimelineHost: Sized + 'static {
     fn content_width(&self) -> f32 {
         style::CONTENT_W
     }
-    /// Pending primary-session `env-secret` form matching `call_id` or `name` (`request_secret`).
-    fn secret_form_pending(&self, _call_id: &str, _name: &str) -> Option<dock::secret::PendingSecretForm> {
-        None
-    }
-    /// Ephemeral masked-input draft for pending `env-secret` form `form_id`.
-    fn secret_draft(&self, _form_id: &str) -> Option<&dock::secret::Draft> {
-        None
-    }
-    /// Mutable ephemeral draft for pending `env-secret` form `form_id`, initializing with `default_scope`.
-    fn secret_draft_mut(
-        &mut self,
-        _form_id: &str,
-        _default_scope: opencode_kit::model::EnvSecretScope,
-    ) -> Option<&mut dock::secret::Draft> {
-        None
-    }
-    /// Saves a write-only environment secret and replies to its `env-secret` form.
-    fn secret_save(&mut self, _req: dock::secret::SaveRequest, _tx: &mut Tx) {}
-    /// Dismisses/cancels a pending `env-secret` form.
-    fn secret_dismiss(&mut self, _form_id: &str, _tx: &mut Tx) {}
     /// Records one per-window timeline cache (`projection`, `stamp_cache`, `group_hash`) lookup.
     fn record_cache_lookup(&self, _hit: bool) {}
 }

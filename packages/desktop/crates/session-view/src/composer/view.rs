@@ -374,7 +374,6 @@ fn toolbar_frame(
 #[inline(never)]
 fn finish_composer_box(
     box_el: El,
-    secret: Option<El>,
     chips: Option<El>,
     preview: Option<El>,
     editor: El,
@@ -391,7 +390,6 @@ fn finish_composer_box(
     box_el
         .preserve_focus_on_press(true)
         .press_on_down()
-        .children(secret)
         // Keep a zero-height slot even when empty. Its clip opens on the same
         // layout spring that moves the editor below ComposerAttachments
         // (packages/app/src/composer/editor/editor.tsx), including on reversal.
