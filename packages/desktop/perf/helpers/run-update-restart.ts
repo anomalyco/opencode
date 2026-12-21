@@ -156,6 +156,7 @@ async function main(): Promise<void> {
   const dllBytes = dllSrc ? statSync(dllSrc).size : 0
   const appId = `opencode.perf.update.${process.pid}`
   const spawnedPids = new Set<number>()
+  const recordedPids = new Set<number>()
   const exitedPids = new Set<number>()
   let dummyProc: ReturnType<typeof Bun.spawn> | null = null
   let helperProc: ReturnType<typeof Bun.spawn> | null = null
@@ -189,6 +190,7 @@ async function main(): Promise<void> {
         relaunchArgs,
         timeoutMs,
         spawnedPids,
+        recordedPids,
         exitedPids,
       })
       return
@@ -342,7 +344,7 @@ async function main(): Promise<void> {
 
     if (applyLog) {
       const parsedPid = parseApplyLog(applyLog).childPid
-      if (parsedPid) spawnedPids.add(parsedPid)
+      if (parsedPid) addPositivePid(recordedPids, parsedPid)
     }
 
     if (helperExit !== 0) {
@@ -363,7 +365,7 @@ async function main(): Promise<void> {
     const finalApplyTiming = existsSync(applyTimingPath) ? readFileSync(applyTimingPath, "utf8") : applyTimingJson
     if (finalApplyLog) {
       const parsedPid = parseApplyLog(finalApplyLog).childPid
-      if (parsedPid) spawnedPids.add(parsedPid)
+      if (parsedPid) addPositivePid(recordedPids, parsedPid)
     }
 
     const metrics = parseUpdateTiming({
@@ -376,7 +378,7 @@ async function main(): Promise<void> {
       dllBytes,
       platform: process.platform,
     })
-    if (metrics.childPid) spawnedPids.add(metrics.childPid)
+    if (metrics.childPid) addPositivePid(recordedPids, metrics.childPid)
 
     if (!hasFirstFrame || !hasInputReady || !metrics.hasLaunchMarks) {
       const missing = [
@@ -397,11 +399,16 @@ async function main(): Promise<void> {
     // discovered before tearing down tracked trees (`apply-timing.json` omits `child_pid` on
     // Windows and may flush asynchronously).
     try {
-      collectRecordedPids({ updates, home, tracePath, target: spawnedPids })
+      collectRecordedPids({ updates, home, tracePath, target: recordedPids })
     } catch {
       // Best-effort teardown; never mask `try` result.
     }
-    for (const pid of spawnedPids) {
+    // On Windows, reserve direct `taskkill` for live processes this runner spawned directly;
+    // log/trace-derived PIDs may already have exited and been reused, so pass them to
+    // `sweepWindowsRunProcesses` as exited parent-only seeds (checked against `CreationDate`,
+    // isolated `work` path, and `--app-id`).
+    const directKillPids = process.platform === "win32" ? spawnedPids : new Set([...spawnedPids, ...recordedPids])
+    for (const pid of directKillPids) {
       if (exitedPids.has(pid)) continue
       try {
         killPidTree(pid)
@@ -410,12 +417,17 @@ async function main(): Promise<void> {
       }
     }
     if (process.platform === "win32") {
+      const seedPids = new Set([...spawnedPids, ...recordedPids])
+      const exitedSeedPids = new Set(exitedPids)
+      for (const pid of recordedPids) {
+        if (!spawnedPids.has(pid)) exitedSeedPids.add(pid)
+      }
       try {
         sweepWindowsRunProcesses({
           work,
           appId,
-          seedPids: spawnedPids,
-          exitedSeedPids: exitedPids,
+          seedPids,
+          exitedSeedPids,
         })
       } catch {
         // Best-effort teardown; never mask `try` result.
@@ -441,6 +453,7 @@ async function runFullClick(args: {
   relaunchArgs: string[]
   timeoutMs: number
   spawnedPids: Set<number>
+  recordedPids: Set<number>
   exitedPids: Set<number>
 }): Promise<void> {
   const triggerScript = process.env.OPENCODE_UPDATE_CLICK_SCRIPT
@@ -524,7 +537,7 @@ async function runFullClick(args: {
   const applyTimingJson = applyTimingPath ? readFileSync(applyTimingPath, "utf8") : null
   if (applyLog) {
     const pid = parseApplyLog(applyLog).childPid
-    if (pid) args.spawnedPids.add(pid)
+    if (pid) addPositivePid(args.recordedPids, pid)
   }
 
   const metrics = parseUpdateTiming({
@@ -537,7 +550,7 @@ async function runFullClick(args: {
     dllBytes: args.dllBytes,
     platform: process.platform,
   })
-  if (metrics.childPid) args.spawnedPids.add(metrics.childPid)
+  if (metrics.childPid) addPositivePid(args.recordedPids, metrics.childPid)
 
   if (!hasFirstFrame || !hasInputReady || !metrics.hasLaunchMarks) {
     const missing = [
@@ -591,7 +604,7 @@ async function reapSpawnedProc(
 }
 
 /** Collects helper and replacement PIDs written under the isolated benchmark scratch directory. */
-export function collectRecordedPids(args: {
+function collectRecordedPids(args: {
   updates: string
   home: string
   tracePath: string
@@ -673,6 +686,4 @@ export function collectRecordedPids(args: {
   }
 }
 
-if (import.meta.main) {
-  await main()
-}
+await main()
