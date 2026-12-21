@@ -2,10 +2,12 @@
 //!
 //! `Log`, `Sent`, `State`, and `Phase` remain eagerly accessible on `App::unsent` for direct
 //! `O(1)` status checks. Every outbox, receipt-check, footer, and `<App as SendFailedHost>` vtable
-//! dispatch is routed through `#[rune::split("inbox")]` in `crate::queue::split`.
+//! dispatch is routed through `#[rune::split("send_failed")]` in [`driver`].
 
 #![deny(unsafe_code)]
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod driver;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod ledger;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -267,6 +269,19 @@ impl SendFailedHost for App {
     fn picked_choice(&self) -> (Option<String>, Option<ModelRef>) { crate::pickers::PickerHost::picked_choice(self) }
 
     fn on_send_result(&mut self, id: &str, result: SendResult) {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        driver::on_send_result(self, id, result);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        self.on_send_result_impl(id, result);
+    }
+
+    fn is_session_busy(&self, session: &str) -> bool { self.busy(session) }
+    fn is_queue_busy(&self, session: &str) -> bool { crate::queue::QueueHost::queue_ops(self).get(session).is_some_and(crate::queue::machine::Queue::busy) }
+    fn on_admitted_first(&mut self, session: &str, id: &str, after: Vec<String>, force: bool) { self.first_queued(session, id, after, force); }
+}
+
+impl App {
+    fn on_send_result_impl(&mut self, id: &str, result: SendResult) {
         let active_server = self.checkout.active_untracked().clone();
         let in_flight = self.kernel.slots.try_untracked(&crate::quote::QUOTE).and_then(|q| {
             let (_, prompt) = q.comment.send()?;
@@ -347,12 +362,6 @@ impl SendFailedHost for App {
         }
     }
 
-    fn is_session_busy(&self, session: &str) -> bool { self.busy(session) }
-    fn is_queue_busy(&self, session: &str) -> bool { crate::queue::QueueHost::queue_ops(self).get(session).is_some_and(crate::queue::machine::Queue::busy) }
-    fn on_admitted_first(&mut self, session: &str, id: &str, after: Vec<String>, force: bool) { self.first_queued(session, id, after, force); }
-}
-
-impl App {
     #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub(crate) fn step_send(&mut self, id: &str, event: machine::Event) -> bool {
         opencode_feature_inbox::send_failed::step_send(self, id, event)
@@ -688,7 +697,7 @@ pub(crate) mod fallback {
             .box_shadow(Pal::ring_in(p.border)).transition(Transition::none()).pt(6.0).pb(18.0).child(inner)
     }
 
-    pub(crate) fn footer_el(p: &Pal, id: &str, phase: LoadPhase, sending_ok: bool, on_retry: fn(&mut App, &mut Tx), on_reload: fn(&mut App, &mut Tx)) -> Option<El> {
+    pub(crate) fn footer_el(p: &Pal, id: &str, phase: LoadPhase, loading_label: Option<&'static str>, on_retry: fn(&mut App, &mut Tx), on_reload: fn(&mut App, &mut Tx)) -> Option<El> {
         match phase {
             LoadPhase::Failed { stale } => {
                 let (status, key, label, handler) = if stale {
@@ -699,11 +708,11 @@ pub(crate) mod fallback {
                 Some(with_prefixed_key("send-status-", id, |k| row().key(k)).h(20.0).gap(8.0).center_y()
                     .child(text(status).font(UI_SMALL).color(p.faint)).child(action_button(p, key, label, handler)))
             }
-            LoadPhase::Requested { .. } if sending_ok => Some(
+            LoadPhase::Idle | LoadPhase::Requested { .. } => loading_label.map(|label|
                 with_prefixed_key("send-status-", id, |k| row().key(k)).h(20.0).gap(8.0).center_y()
-                    .child(text(t!("rune.sendFailed.sending")).font(UI_SMALL).color(p.faint)),
+                    .child(text(label).font(UI_SMALL).color(p.faint)),
             ),
-            _ => None,
+            LoadPhase::Initialized => None,
         }
     }
 

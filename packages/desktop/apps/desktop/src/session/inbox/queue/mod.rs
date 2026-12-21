@@ -565,6 +565,13 @@ impl Feature<App> for InboxFeature {
             rune::split::set_stale_build_waker(w.clone());
             split::set_waker(s, w);
         });
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        builder.add_setup("send_failed.eager", |_, _| crate::send_failed::driver::install_eager());
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            builder.add_setup("send_failed.waker", crate::send_failed::driver::setup_waker);
+            builder.add_close("send_failed.close", crate::send_failed::driver::on_close);
+        }
         // Precaution: shares `App::toast` with `app.output_errors`.
         // `inbox.sends` is already in `FAST_EXIT_KNOWN_UNFLAGGED` and drives the split loader on
         // the active server before draining outbox mail (wakeups also route through `deliverer()`).

@@ -27,10 +27,13 @@ use opencode_ui::prompt_history::Entry;
 use rune::{El, Key, KeyEvent, Tracked, Tx};
 
 use crate::jobs::Apply;
+use opencode_feature_inbox::send_failed::split_bridge;
+
+use super::driver;
 use crate::queue::split::lazy::{
     ItemOp, PendingAction, PendingDraft, PendingFirst, PendingItem, PendingOutboxAction,
     PendingReorder, PendingReplayStart, PendingSend, PendingSendFailed, PendingSendId,
-    PendingUnwithdraw, RETRY_COOLDOWN_SECS, RetryState, SendOp, is_stale, push_non_send,
+    PendingUnwithdraw, SendOp, is_stale, push_non_send,
     reload_or_toast, request_load, retry_load,
     record_failed_unjournaled, record_restored_context, take_failed_unjournaled,
     take_pending_send, take_pending_send_entry, take_stale_journaled,
@@ -85,7 +88,7 @@ fn recover_unjournaled_failure(app: &mut App, origin: ServerOrigin, sent: Sent, 
     let _ = take_stale_journaled(app, &origin.server, &id);
     let mut saved_entry = None;
     let mut saved_ctx = None;
-    let unloaded = ready_module(app).is_none();
+    let unloaded = !driver::is_ready();
     with_server_or_active(app, &origin.server, |s| {
         if !origin.matches_checkout(s) { return; }
         if s.unsent.get(&id).is_some_and(|e| e.phase == Phase::Accepted || matches!(e.phase, Phase::Sending { .. })) { return; }
@@ -194,8 +197,8 @@ pub(crate) fn with_server_or_active(s: &mut App, key: &ServerKey, f: impl FnOnce
 pub(crate) fn delete_and_fence_cancelled(s: &mut App, server: &ServerKey, base: String, sid: &str, id: &str) {
     if id.is_empty() { return; }
     delete_outbox_row(base, id.to_owned());
-    if let Some(m) = ready_module(s) {
-        with_server_or_active(s, server, |s| { let _ = (m.drop_cancelled)(s, sid, id); });
+    if driver::is_ready() {
+        with_server_or_active(s, server, |s| { let _dropped = driver::drop_cancelled(s, sid, id); });
         return;
     }
     let need_load = {
@@ -205,7 +208,7 @@ pub(crate) fn delete_and_fence_cancelled(s: &mut App, server: &ServerKey, base: 
         }
         st.lazy.cancelled_outbox.len() >= 256
     };
-    if need_load { request_load(s, false, false, None); }
+    if need_load { driver::request_load(s, false, None); }
 }
 
 fn record_cancelled(s: &mut App, sid: &str, id: &str) {
@@ -263,11 +266,11 @@ pub(crate) fn open_outbox(s: &mut App) {
         base.and_then(|base| {
             if st.lazy.probed_outbox.iter().any(|(k, b)| same_peer_key(k, &key) && b == &base) { None } else {
                 st.lazy.probed_outbox.push((key, base.clone()));
-                Some((base, Arc::clone(&st.lazy.probe_hit), st.lazy.schedule_poll.clone()))
+                Some((base, Arc::clone(&st.lazy.probe_hit)))
             }
         })
     };
-    if let Some((base, hit, schedule)) = probe {
+    if let Some((base, hit)) = probe {
         let adopt = if base == ServerKey::SIDECAR || base.starts_with("sidecar:") || base.contains("://") { SendFailedHost::outbox_sidecar_adopt(s).0 } else { Vec::new() };
         let settle = base.strip_prefix("sidecar:").filter(|_| !adopt.is_empty()).map(str::to_owned);
         let deliver = Mutex::new(s.deliverer());
@@ -280,9 +283,9 @@ pub(crate) fn open_outbox(s: &mut App) {
                 return;
             }
             hit.store(true, Ordering::Release);
-            if let Some(sched) = schedule { sched(); } else {
+            if !driver::request_from_probe() {
                 let job: Apply = Box::new(|app: &mut App, tx: &mut Tx| {
-                    if ready_module(app).is_none() { request_load(app, false, false, Some(tx)); }
+                    if !driver::is_ready() { driver::request_load(app, false, Some(tx)); }
                 });
                 match deliver.lock() { Ok(send) => send(job), Err(poisoned) => (poisoned.into_inner())(job) }
             }
@@ -292,7 +295,7 @@ pub(crate) fn open_outbox(s: &mut App) {
 
 pub(crate) fn enqueue_start(s: &mut App, sent: Sent, write: &Write) -> bool {
     if write_to_operation(write, false).is_none() { return false; }
-    if is_stale(s) { toast_load_failure(s, "Outbox", true); return false; }
+    if driver::is_stale() { toast_load_failure(s, "Outbox", true); return false; }
     if matches!(Tracked::untracked(&s.route), Route::Draft(_)) && sent.draft == Entry::of(Tracked::untracked(&s.composer)) {
         s.sync_history();
         let req = PendingReplayStart { origin: ActionOrigin::capture(s), guard: None };
@@ -300,7 +303,7 @@ pub(crate) fn enqueue_start(s: &mut App, sent: Sent, write: &Write) -> bool {
         st.lazy.pending.retain(|a| !matches!(a, PendingAction::ReplayStart(_)));
         push_non_send(&mut st.lazy.pending, PendingAction::ReplayStart(Box::new(req)));
     }
-    request_load(s, true, true, None);
+    driver::request_load(s, true, None);
     false
 }
 
@@ -311,7 +314,7 @@ pub(crate) fn enqueue_prompt(s: &mut App, sent: Sent, write: Write) -> bool {
 
 fn queue_send(s: &mut App, sent: Sent, write: Write, admitted: bool, first: bool) -> bool {
     let Some(operation) = write_to_operation(&write, admitted && first) else { return false };
-    if is_stale(s) { toast_load_failure(s, "Outbox", true); return false; }
+    if driver::is_stale() { toast_load_failure(s, "Outbox", true); return false; }
     if s.kernel.slots.try_untracked(&INBOX_SPLIT).is_some_and(|st| st.lazy.pending.len() >= MAX_PENDING_ACTIONS) {
         toast_load_failure(s, "Outbox", false);
         return false;
@@ -350,7 +353,7 @@ fn queue_send(s: &mut App, sent: Sent, write: Write, admitted: bool, first: bool
         };
         let (handle, _) = start_persist(s, &origin, placeholder.clone(), Vec::new(), PersistSpec { base, seq, op: operation.clone(), clear_documents });
         if handle.persist_failed.load(Ordering::Acquire) {
-            request_load(s, true, true, None);
+            driver::request_load(s, true, None);
             crate::status_toast::fail(s, t!("prompt.toast.promptSendFailed.title").to_owned(), t!("rune.sendFailed.reason.couldNotSave").to_owned());
             return false;
         }
@@ -370,7 +373,7 @@ fn queue_send(s: &mut App, sent: Sent, write: Write, admitted: bool, first: bool
         st.lazy.last_sent_id = Some((server_key, session_key, id));
         st.lazy.pending.push_back(PendingAction::Send(Box::new(entry)));
     }
-    request_load(s, true, true, None);
+    driver::request_load(s, true, None);
     true
 }
 
@@ -471,7 +474,8 @@ pub(crate) fn inbox_listed(s: &mut App, sid: &str, rows: &[serde_json::Value], s
     crate::windows::peer::touch(s);
     let _ = judge_sends_by_inbox(s, sid, &ids);
     let has_queued = Tracked::untracked(&s.inboxes).get(sid).is_some_and(|ib| ib.queued().next().is_some());
-    if has_queued || Tracked::untracked(&s.unsent).session_ids().next().is_some() { request_load(s, false, false, None); }
+    if has_queued { request_load(s, false, false, None); }
+    if Tracked::untracked(&s.unsent).session_ids().next().is_some() { driver::request_load(s, false, None); }
     crate::rewind::inbox_changed(s, sid);
 }
 
@@ -562,10 +566,10 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub(crate) fn send_failed(s: &mut App, id: &str, err: &WireError) -> bool {
     let Some(sent) = s.unsent.get(id) else { return false };
     if sent.phase == Phase::Accepted { return true; }
-    if is_stale(s) { toast_load_failure(s, "Outbox", true); return true; }
+    if driver::is_stale() { toast_load_failure(s, "Outbox", true); return true; }
     let entry = PendingSendFailed { origin: ServerOrigin::capture(s), id: id.to_owned(), error: err.clone() };
     push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::SendFailed(Box::new(entry)));
-    request_load(s, true, true, None);
+    driver::request_load(s, true, None);
     true
 }
 
@@ -583,10 +587,10 @@ pub(crate) fn send_id_op(s: &mut App, id: &str, op: SendOp) -> bool {
         return true;
     }
     let _ = take_failed_unjournaled(s, &server, id);
-    if s.unsent.get(id).is_none() || is_stale(s) { return false; }
+    if s.unsent.get(id).is_none() || driver::is_stale() { return false; }
     let entry = PendingSendId { origin: ServerOrigin::capture(s), id: id.to_owned(), op };
     push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::SendId(Box::new(entry)));
-    request_load(s, false, false, None);
+    driver::request_load(s, false, None);
     true
 }
 
@@ -634,29 +638,15 @@ pub(crate) fn outbox_action(s: &mut App, id: &str, action: &str) {
         }
     }
     if action == "outbox-retry" {
-        if is_stale(s) { if !reload_browser_page() { toast_load_failure(s, "Outbox", true); } return; }
-        request_load(s, true, true, None);
+        if driver::is_stale() { if !reload_browser_page() { toast_load_failure(s, "Outbox", true); } return; }
+        driver::request_load(s, true, None);
         return;
     }
-    if is_stale(s) { toast_load_failure(s, "Outbox", true); return; }
+    if driver::is_stale() { toast_load_failure(s, "Outbox", true); return; }
     if s.unsent.durable(id).is_some() {
         let entry = PendingOutboxAction { origin: ServerOrigin::capture(s), id: id.to_owned(), action: action.to_owned() };
         push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::OutboxAction(Box::new(entry)));
-        request_load(s, true, true, None);
-    }
-}
-
-enum LoadRetry { Skip, Wait(f64), Now }
-
-fn inbox_load_retry(s: &App) -> LoadRetry {
-    if crate::reconnect::down(s) { return LoadRetry::Skip; }
-    let Some(st) = s.kernel.slots.try_untracked(&INBOX_SPLIT) else { return LoadRetry::Skip };
-    if !matches!(st.phase, LoadPhase::Failed { stale: false }) || st.slot.is_waiting_retry() { return LoadRetry::Skip; }
-    let now = *s.clock;
-    if !now.is_finite() { return LoadRetry::Skip; }
-    match st.lazy.retry {
-        RetryState::Cooldown { until } if until.is_finite() && until > now && until - now <= RETRY_COOLDOWN_SECS => LoadRetry::Wait(until - now),
-        RetryState::Idle | RetryState::Cooldown { .. } => LoadRetry::Now,
+        driver::request_load(s, true, None);
     }
 }
 
@@ -665,30 +655,30 @@ fn has_probe_hit(s: &App) -> bool { s.kernel.slots.try_untracked(&INBOX_SPLIT).i
 pub(crate) fn tick_outbox(s: &mut App, tx: &mut Tx) -> bool {
     let unsent = Tracked::untracked(&s.unsent);
     if (unsent.session_ids().next().is_some() && (unsent.waiting_for_link() || unsent.slow_writes(*s.clock))) || has_probe_hit(s) {
-        let retry = match inbox_load_retry(s) {
-            LoadRetry::Now => true,
-            LoadRetry::Wait(delay) => { tx.wake_after(std::time::Duration::from_secs_f64(delay)); false }
-            LoadRetry::Skip => false,
+        let retry = match driver::load_retry(s) {
+            driver::LoadRetry::Now => true,
+            driver::LoadRetry::Wait(delay) => { tx.wake_after(std::time::Duration::from_secs_f64(delay)); false }
+            driver::LoadRetry::Skip => false,
         };
-        request_load(s, retry, false, Some(tx));
+        driver::request_load(s, retry, Some(tx));
     }
     false
 }
 
 pub(crate) fn pump_outbox(s: &mut App) -> bool {
     if Tracked::untracked(&s.unsent).waiting_for_link() || has_probe_hit(s) {
-        let retry = matches!(inbox_load_retry(s), LoadRetry::Now);
-        request_load(s, retry, false, None);
+        let retry = matches!(driver::load_retry(s), driver::LoadRetry::Now);
+        driver::request_load(s, retry, None);
     }
     false
 }
 
 pub(crate) fn check_sends(s: &mut App) {
-    if Tracked::untracked(&s.unsent).waiting_for_link() { request_load(s, false, false, None); }
+    if Tracked::untracked(&s.unsent).waiting_for_link() { driver::request_load(s, false, None); }
 }
 
 pub(crate) fn show_outbox(s: &mut App) {
-    if Tracked::untracked(&s.unsent).session_ids().next().is_some() { request_load(s, false, false, None); }
+    if Tracked::untracked(&s.unsent).session_ids().next().is_some() { driver::request_load(s, false, None); }
 }
 
 pub(crate) fn rows(s: &App, sid: &str) -> Vec<machine::Row> {
@@ -715,20 +705,16 @@ pub(crate) fn panel(s: &App, p: &Pal, sid: &str) -> El {
 }
 
 pub(crate) fn footer_version(s: &App, id: &str) -> u64 {
-    if s.unsent.get(id).is_none() { return 0; }
-    let tag = s.kernel.slots.try_get(&INBOX_SPLIT).map_or(0u64, |st| match st.phase {
-        LoadPhase::Idle => 0, LoadPhase::Requested { .. } => 1, LoadPhase::Initialized => 2,
-        LoadPhase::Failed { stale: false } => 3, LoadPhase::Failed { stale: true } => 4,
-    });
-    tag | 8
+    let Some(sent) = s.unsent.get(id) else { return 0 };
+    if !split_bridge::needs_footer(sent) { return 0; }
+    driver::footer_version_tag() | ((sent.state() as u64) << 4) | 8
 }
 
 pub(crate) fn footer(s: &App, p: &Pal, id: &str) -> Option<El> {
     let sent = s.unsent.get(id)?;
-    if matches!(sent.phase, Phase::Accepted | Phase::Preparing) { return None; }
-    let phase = s.kernel.slots.try_get(&INBOX_SPLIT).map_or(LoadPhase::Idle, |st| st.phase);
-    let sending_ok = sent.journaled && !sent.inbox && !sent.creates();
-    footer_el(p, id, phase, sending_ok, retry_load, reload_or_toast)
+    if !split_bridge::needs_footer(sent) { return None; }
+    let phase = driver::load_phase_and_request(s);
+    footer_el(p, id, phase, split_bridge::loading_label(sent), driver::retry_load, driver::reload_or_toast)
 }
 
 pub(crate) fn newest_send(s: &App, before: Option<&str>) -> Option<String> {

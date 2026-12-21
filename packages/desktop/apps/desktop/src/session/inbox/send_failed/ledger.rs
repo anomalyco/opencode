@@ -13,7 +13,8 @@ use opencode_kit::servers::ServerKey;
 use opencode_runtime::ContextFile;
 use rune::Tracked;
 
-use crate::queue::split::{INBOX_SPLIT, ready_module};
+use super::driver;
+use crate::queue::split::INBOX_SPLIT;
 use crate::queue::split::lazy::PendingAction;
 use crate::send_failed::split::{delete_and_fence_cancelled, with_server_or_active};
 use crate::servers::runtime::same_peer_key;
@@ -286,7 +287,7 @@ pub(crate) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String
     };
     if touched { s.kernel.slots.touch(&INBOX_SPLIT); }
     for (base, session, id) in to_delete { delete_and_fence_cancelled(s, server, base, &session, &id); }
-    if let Some(m) = ready_module(s) {
-        with_server_or_active(s, server, |s| { for sid in ids { let _ = (m.drop_session)(s, sid); } });
+    if driver::is_ready() {
+        with_server_or_active(s, server, |s| { for sid in ids { let _dropped = driver::drop_session(s, sid); } });
     }
 }
