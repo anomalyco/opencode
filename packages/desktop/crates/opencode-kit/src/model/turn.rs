@@ -4,9 +4,9 @@
 
 mod agent_calls;
 
-pub use self::agent_calls::subagent_call_child;
+pub use self::agent_calls::{CallWindowLoc, subagent_call_child};
 pub(super) use self::agent_calls::is_agent_tool_name;
-use self::agent_calls::{AgentCalls, CallWindowLoc};
+use self::agent_calls::AgentCalls;
 
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -752,5 +752,5 @@ impl super::Transcript {
     /// `O(log I)` index of the last `NoticeKind::Idle` strictly before `c`.
     #[inline] pub fn prev_idle_before(&self, c: usize) -> Option<usize> { self.index.with_synced(&self.messages, self.structural_rev, |i| i.prev_idle_before(c)) }
     /// Indexed `(ordinal, call_loc, next_loc)` for `call` among `task`/`subagent` calls naming `child` in hot `self.messages`.
-    #[inline] pub fn subagent_call_window(&self, call: &str, child: &str) -> Option<(usize, (usize, usize), Option<(usize, usize)>)> { self.index.with_synced(&self.messages, self.structural_rev, |i| i.subagent_call_window(&self.messages, call, child)) }
+    #[inline] pub fn subagent_call_window(&self, call: &str, child: &str) -> Option<CallWindowLoc> { self.index.with_synced(&self.messages, self.structural_rev, |i| i.subagent_call_window(&self.messages, call, child)) }
 }

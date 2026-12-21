@@ -12,7 +12,29 @@ use super::super::{Message, Part, ToolPart, ToolStatus};
 const MAX_AGENT_CALL_INDEX_BYTES: usize = 256 * 1024;
 
 pub(super) type CallLoc = (usize, usize);
-pub(super) type CallWindowLoc = (usize, CallLoc, Option<CallLoc>);
+/// Indexed `(ordinal, call_loc, next_loc)` for a `task`/`subagent` call naming a child session.
+pub type CallWindowLoc = (usize, (usize, usize), Option<(usize, usize)>);
+
+#[inline]
+fn hash_table_bytes<K, V>(cap: usize) -> usize {
+    if cap == 0 {
+        return 0;
+    }
+    let raw = (cap.saturating_mul(8).saturating_add(6) / 7).max(4);
+    raw.checked_next_power_of_two()
+        .unwrap_or(usize::MAX)
+        .saturating_mul(size_of::<(K, V)>().saturating_add(1))
+        .saturating_add(16)
+}
+
+#[inline]
+fn owned_bytes(map_cap: usize, key_bytes: usize, vec_bytes: usize, pending_cap: usize) -> usize {
+    size_of::<AgentCallIndex>()
+        .saturating_add(hash_table_bytes::<Box<str>, Vec<CallLoc>>(map_cap))
+        .saturating_add(key_bytes)
+        .saturating_add(vec_bytes)
+        .saturating_add(pending_cap.saturating_mul(size_of::<(CallLoc, Option<NonZeroU64>)>()))
+}
 
 /// Whether `name` is one of the subagent-launching tool names (`task` or `subagent`).
 #[inline]
@@ -150,7 +172,7 @@ impl AgentCalls {
 
     pub(super) fn heap_bytes(&self) -> usize {
         match self {
-            Self::Ready(idx) => size_of::<AgentCallIndex>().saturating_add(idx.bytes),
+            Self::Ready(idx) => idx.bytes,
             Self::Unbuilt | Self::OverBudget => 0,
         }
     }
@@ -159,9 +181,8 @@ impl AgentCalls {
         let mut by_child: HashMap<Box<str>, Vec<CallLoc>> = HashMap::new();
         let mut last_asst = None;
         let mut pending: Vec<(CallLoc, Option<NonZeroU64>)> = Vec::new();
-        let (mut has_empty_id, mut key_bytes, mut vec_bytes, mut bytes) = (false, 0usize, 0usize, 0usize);
-        let entry_sz = size_of::<Box<str>>() + size_of::<Vec<CallLoc>>() + 1;
-        let pending_sz = size_of::<(CallLoc, Option<NonZeroU64>)>();
+        let (mut has_empty_id, mut key_bytes, mut vec_bytes) = (false, 0usize, 0usize);
+        let mut bytes = size_of::<AgentCallIndex>();
         for (mi, m) in messages.iter().enumerate() {
             let Message::Assistant(a) = m else { continue };
             last_asst = Some((mi, a.parts.len()));
@@ -172,31 +193,44 @@ impl AgentCalls {
                 }
                 has_empty_id |= t.id.is_empty();
                 if t.status == ToolStatus::Pending {
+                    let next_pcap = pending.capacity().max(pending.len().saturating_add(1));
+                    if owned_bytes(by_child.capacity(), key_bytes, vec_bytes, next_pcap) > MAX_AGENT_CALL_INDEX_BYTES {
+                        return Self::OverBudget;
+                    }
                     pending.push(((mi, pi), a.part_gen(pi)));
                 }
                 if let Some(child) = subagent_call_child(t) {
+                    let map_cap = by_child.capacity();
                     if let Some(list) = by_child.get_mut(child) {
                         let before = list.capacity();
+                        let next_lcap = before.max(list.len().saturating_add(1));
+                        let next_vecs = vec_bytes.saturating_add(
+                            next_lcap.saturating_sub(before).saturating_mul(size_of::<CallLoc>()),
+                        );
+                        if owned_bytes(map_cap, key_bytes, next_vecs, pending.capacity()) > MAX_AGENT_CALL_INDEX_BYTES {
+                            return Self::OverBudget;
+                        }
                         list.push((mi, pi));
                         vec_bytes = vec_bytes.saturating_add(
                             list.capacity().saturating_sub(before).saturating_mul(size_of::<CallLoc>()),
                         );
                     } else {
+                        let next_cap = map_cap.max(by_child.len().saturating_add(1));
+                        let next_keys = key_bytes.saturating_add(child.len());
+                        let next_vecs = vec_bytes.saturating_add(size_of::<CallLoc>());
+                        if owned_bytes(next_cap, next_keys, next_vecs, pending.capacity()) > MAX_AGENT_CALL_INDEX_BYTES {
+                            return Self::OverBudget;
+                        }
                         let list = vec![(mi, pi)];
-                        key_bytes = key_bytes.saturating_add(child.len());
+                        key_bytes = next_keys;
                         vec_bytes = vec_bytes.saturating_add(
                             list.capacity().saturating_mul(size_of::<CallLoc>()),
                         );
                         by_child.insert(Box::from(child), list);
                     }
                 }
-                bytes = by_child
-                    .capacity()
-                    .saturating_mul(entry_sz)
-                    .saturating_add(key_bytes)
-                    .saturating_add(vec_bytes)
-                    .saturating_add(pending.capacity().saturating_mul(pending_sz));
-                if size_of::<AgentCallIndex>().saturating_add(bytes) > MAX_AGENT_CALL_INDEX_BYTES {
+                bytes = owned_bytes(by_child.capacity(), key_bytes, vec_bytes, pending.capacity());
+                if bytes > MAX_AGENT_CALL_INDEX_BYTES {
                     return Self::OverBudget;
                 }
             }
