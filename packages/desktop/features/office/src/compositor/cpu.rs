@@ -23,6 +23,11 @@ impl OfficeCompositor {
     pub fn prepare_cpu<S: 'static>(&mut self, f: &CpuFrame<'_, S>) -> bool {
         self.cpu_targets.clear();
         let slots = collect_slots(&f.rt.instances);
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            let settled_cpu = f.rt.render_tier().is_some_and(rune::RenderTier::is_cpu);
+            self.set_cpu_consumer_active(!slots.is_empty() || settled_cpu);
+        }
         if slots.is_empty() {
             return false;
         }
@@ -47,7 +52,10 @@ impl OfficeCompositor {
             let rgba = match &bmp.pixels {
                 BitmapPixels::Rgba(rgba) => rgba,
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
-                BitmapPixels::GpuPending(_) | BitmapPixels::GpuImported { .. } => continue,
+                BitmapPixels::GpuPending(_) | BitmapPixels::GpuImported { .. } => {
+                    registry::request_rgba_for_mark(mark, want);
+                    continue;
+                }
             };
             let Some(expected) = (bmp.pixel_width as usize)
                 .checked_mul(bmp.pixel_height as usize)

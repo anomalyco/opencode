@@ -182,15 +182,42 @@ impl rune::Compositor<App> for AppCompositor {
         true
     }
 
+    #[cfg(feature = "office")]
     fn supports_cpu(&self) -> bool {
-        // Non-Office effects (`El::shader`, blurs, masks, `NativeSurface`) report their own
-        // `NeedsGpu` variants independently, and `egg::gpu` only activates after a GPU `render`
-        // call (`egg::gpu::on_gpu()`).
-        cfg!(feature = "office")
+        // Stay on Rune's default CPU-first path whenever `egg` is active or no Office document
+        // is open so non-Office frames retain the `hard_needs_gpu_cause()` rescan and `cause_idx`
+        // in `rune-host`'s `paint_cpu_buffer` (which the `cpu_comp` branch skips in pinned Rune).
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.had_egg {
+            self.office.release_cpu_consumer();
+            return false;
+        }
+        if crate::office::registry::has_open() {
+            return true;
+        }
+        self.office.release_cpu_consumer();
+        false
     }
 
     #[cfg(feature = "office")]
     fn render_cpu(&mut self, f: &mut CpuFrame<'_, App>) {
+        // `Compositor::render_cpu` cannot return `NeedsGpu::Effect` directly; if an `egg` slot
+        // is ever present on a CPU frame (for example after falling back from GPU), yield back to
+        // Rune's default path on the next frame so it can escalate instead of dropping the slot.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use crate::egg::EggHost as _;
+            if f.rt.state.egg().live.is_some()
+                && f.effect_slots().any(|slot| crate::egg::gpu::is_mark(slot.mark))
+            {
+                self.had_egg = true;
+                self.office.release_cpu_consumer();
+                self.clear_office_marks();
+                f.draw_ui().ok();
+                f.request_redraw();
+                return;
+            }
+        }
         if !self.office.prepare_cpu(f) {
             self.clear_office_marks();
             f.draw_ui().ok();
