@@ -17,7 +17,7 @@ use crate::view::sidebar::row_motion::{self, GLIDE};
 use crate::view::sidebar::section_head::{self, FADE, fade};
 use crate::view::UI_MED;
 
-mod design;
+pub(crate) mod design;
 mod items;
 mod nesting;
 mod pinned;
