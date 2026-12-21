@@ -286,13 +286,13 @@ impl SlashHost for App {
             })
         }).collect();
         // Plugin commands, hidden ones too (`/btw`), as Desktop's `slashCommands` lists them.
-        own.extend(crate::plugin_host::commands::slash_commands_with_chords(self).into_iter().map(|(c, default_chord)| BuiltinSlashCommand {
+        own.extend(crate::plugin_host::slash_commands(self).into_iter().map(|c| BuiltinSlashCommand {
             id: c.id,
             name: c.name.into(),
             title: c.title.into(),
             description: c.description.into(),
             // A plugin's keys show too, as Desktop's `/terminal` shows Ctrl+` (`editor.tsx:1400-1402`).
-            keys: plugin_slash_strokes(self, c.id, default_chord),
+            keys: plugin_slash_strokes(self, c.id, c.default_chord),
             args: c.args,
             complete: None,
         }));

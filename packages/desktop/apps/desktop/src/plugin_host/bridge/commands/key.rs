@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use opencode_plugin_runtime::js::JsFn;
-use rune::{Chord, KeyEvent, Keybind, Tx};
+use rune::{KeyEvent, Keybind, Tx};
 
 use super::{SlashCommand, flag, panels, run};
 use crate::App;
@@ -41,22 +41,22 @@ fn with_cached_bind<R>(bind: &str, f: impl FnOnce(Option<&Keybind>) -> R) -> R {
 
 /// Parses a default `CommandSpec::bind` string via the bounded [`PARSED_BINDS`] cache.
 pub(super) fn parse_cached_bind(bind: &str) -> Option<Keybind> {
-    with_cached_bind(bind, Option::cloned)
+    with_cached_bind(bind, |kb| kb.cloned())
 }
 
 /// Resolves each listed plugin slash command's lowest-`(order, index)` default first chord in one
 /// pass over `app.plugins.listed()` using [`PARSED_BINDS`], matching `keymap::default_non_table_chord`.
-pub(super) fn resolve_listed_chords(app: &App, out: &mut [(SlashCommand, Option<Chord>)]) {
+pub(super) fn resolve_listed_chords(app: &App, out: &mut [SlashCommand]) {
     let mut best: Vec<Option<i64>> = vec![None; out.len()];
     for (_, p) in app.plugins.listed() {
         let contribs = p.half.contribs.borrow();
         for c in &contribs.commands {
-            for (prev, (cmd, chord)) in best.iter_mut().zip(out.iter_mut()) {
+            for (prev, cmd) in best.iter_mut().zip(out.iter_mut()) {
                 if c.key != cmd.id { continue; }
                 let order = c.spec.order.unwrap_or(i64::MAX);
                 if prev.is_none_or(|o| order < o) {
                     *prev = Some(order);
-                    *chord = c.spec.bind.as_deref().and_then(|b| with_cached_bind(b, |kb| kb.and_then(|k| k.chords().first().copied())));
+                    cmd.default_chord = c.spec.bind.as_deref().and_then(|b| with_cached_bind(b, |kb| kb.and_then(|k| k.chords().first().copied())));
                 }
             }
         }
