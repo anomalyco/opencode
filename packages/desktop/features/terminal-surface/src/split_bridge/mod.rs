@@ -636,12 +636,22 @@ pub(crate) fn rename_field<H: TerminalSurfaceHost + 'static>(
     rename::field(s, p, id)
 }
 
+/// Drops any single-slot buffered overlay action superseded by an immediate tab menu or inline
+/// rename (matching the previous latest-wins `PendingAction` overwrite semantics).
+fn clear_superseded_pending() {
+    if !is_ready() && PENDING.with(|cell| cell.borrow_mut().take().is_some()) {
+        touch_ready();
+        wake_or_request_reset();
+    }
+}
+
 pub(crate) fn rename_menu(
     host: &mut dyn TerminalSurfaceHost,
     id: &str,
     press: PointerPress,
     tx: &mut Tx,
 ) {
+    clear_superseded_pending();
     rename::menu(host, id, press, tx);
 }
 
@@ -651,6 +661,7 @@ pub(crate) fn rename_start(
     source: rename::Source,
     tx: &mut Tx,
 ) {
+    clear_superseded_pending();
     rename::start(host, id, source, tx);
 }
 
