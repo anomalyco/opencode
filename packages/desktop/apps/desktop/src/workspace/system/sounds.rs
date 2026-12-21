@@ -5,40 +5,36 @@
 //! a preview when picked. The clips ship as 44.1 kHz mono WAV (`assets/sounds`, converted from
 //! Desktop's MP3s). Only a window with a person at it plays (`App::persists`). In a browser the
 //! clips aren't in the module: the page plays them from `sounds/` beside it (`scripts/web.ps1`).
-//! A packaged macOS app plays them from its bundle (`bundle`).
+//! A packaged macOS app plays them from its bundle (`bundle`). Other native builds embed
+//! losslessly compressed clips from `opencode-platform` and inflate each clip once on first play.
 
 use std::collections::HashSet;
 
 use crate::App;
 
 #[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
-macro_rules! clips {
-    ($($id:literal),+ $(,)?) => {
-        &[$(($id, include_bytes!(concat!("../../../assets/sounds/", $id, ".wav")))),+]
-    };
+mod packed;
+
+#[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
+fn clip_wav(id: &str) -> Option<&'static [u8]> {
+    let idx = opencode_platform::packed_sounds::NAMES.split('\0').position(|clip| clip == id)?;
+    packed::wav(idx)
 }
 
 #[cfg(any(target_arch = "wasm32", bundle_assets))]
-macro_rules! clips {
-    ($($id:literal),+ $(,)?) => {
-        &[$(($id, &[])),+]
-    };
+fn clip_wav(id: &str) -> Option<&'static [u8]> {
+    if opencode_platform::packed_sounds::NAMES.split('\0').any(|clip| clip == id) {
+        return Some(&[]);
+    }
+    None
 }
-
-static CLIPS: &[(&str, &[u8])] = clips![
-    "alert-01", "alert-02", "alert-03", "alert-04", "alert-05", "alert-06", "alert-07", "alert-08", "alert-09", "alert-10",
-    "bip-bop-01", "bip-bop-02", "bip-bop-03", "bip-bop-04", "bip-bop-05", "bip-bop-06", "bip-bop-07", "bip-bop-08", "bip-bop-09", "bip-bop-10",
-    "staplebops-01", "staplebops-02", "staplebops-03", "staplebops-04", "staplebops-05", "staplebops-06", "staplebops-07",
-    "nope-01", "nope-02", "nope-03", "nope-04", "nope-05", "nope-06", "nope-07", "nope-08", "nope-09", "nope-10", "nope-11", "nope-12",
-    "yup-01", "yup-02", "yup-03", "yup-04", "yup-05", "yup-06",
-];
 
 /// Plays sound `id` now, stopping any sound still playing. Unknown ids play nothing.
 pub fn play(id: &str) {
     if crate::headless() {
         return;
     }
-    if let Some((_, wav)) = CLIPS.iter().find(|(c, _)| *c == id) {
+    if let Some(wav) = clip_wav(id) {
         platform::play(id, wav);
     }
 }
