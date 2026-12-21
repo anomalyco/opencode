@@ -3039,6 +3039,12 @@ there"));
         assert_eq!(message_less_error.body(), Some(message_less_frame));
         assert!(message_less_error.is_retryable());
 
+        let overflow_frame = r#"{"error":{"code":400003,"type":"context_length_exceeded"}}"#;
+        let overflow_error = stream_error(overflow_frame);
+        assert!(overflow_error.is_context_overflow());
+        assert!(!overflow_error.is_retryable());
+        assert_eq!(overflow_error.body(), Some(overflow_frame));
+
         let normal_frame =
             r#"{"error":{"code":429,"message":"Slow down","details":{"opaque":true}}}"#;
         let normal_error = stream_error(normal_frame);

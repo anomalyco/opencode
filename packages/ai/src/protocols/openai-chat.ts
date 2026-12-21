@@ -1228,10 +1228,11 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     const error = event.error
     if (error != null) {
       const body = ProviderShared.encodeJson(event)
+      const code = typeof error === "string" ? undefined : error.code
       return yield* new AIError({
         reason: classifyProviderFailure({
           message: typeof error === "string" ? error : (error.message ?? "OpenAI Chat stream error"),
-          status: typeof error !== "string" && typeof error.code === "number" ? error.code : undefined,
+          status: typeof code === "number" && Number.isInteger(code) && code >= 0 && code <= 65535 ? code : undefined,
           rawBody: body,
         }),
       })
