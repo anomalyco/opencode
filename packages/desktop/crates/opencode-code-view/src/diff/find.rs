@@ -59,6 +59,8 @@ pub struct DiffFind {
     /// Flat per-line hits ordered by `hit_idx` within each line.
     line_hits: Vec<DiffHit>,
     rev: u64,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) deferred_refind: bool,
 }
 
 impl DiffFind {
@@ -67,7 +69,22 @@ impl DiffFind {
         self.slab = None;
     }
 
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(super) fn query_str(&self) -> &str {
+        self.state.query()
+    }
+
     pub(crate) fn estimated_bytes(&self) -> usize {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::find_estimated_bytes(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.estimated_bytes_impl()
+    }
+
+    pub(super) fn estimated_bytes_impl(&self) -> usize {
         let slab_bytes = self.slab.as_ref().map_or(0, |(_, lines, slab)| {
             lines
                 .capacity()
@@ -120,7 +137,15 @@ impl DiffDocState {
 
     pub fn carry_find_from(&mut self, prev: &Self) {
         if !prev.find_open() {
-            if self.find_open() { self.set_find_open(false); } else { self.find.slab = None; }
+            if self.find_open() {
+                self.set_find_open(false);
+            } else {
+                self.find.slab = None;
+                #[cfg(target_arch = "wasm32")]
+                {
+                    self.find.deferred_refind = false;
+                }
+            }
             return;
         }
         if !self.find_open() { self.find.state.step(DocFindEvent::Open); }
@@ -136,6 +161,10 @@ impl DiffDocState {
         } else if !open {
             self.find.slab = None;
         }
+        #[cfg(target_arch = "wasm32")]
+        if !open {
+            self.find.deferred_refind = false;
+        }
         self.find.input.focused = open;
     }
 
@@ -146,6 +175,20 @@ impl DiffDocState {
     }
 
     pub fn step_find(&mut self, forward: bool, tx: &mut Tx) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::split_bridge::find_step(self, forward, tx);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.step_find_impl(forward, tx);
+    }
+
+    pub(super) fn step_find_impl(&mut self, forward: bool, tx: &mut Tx) {
+        #[cfg(target_arch = "wasm32")]
+        if self.find.deferred_refind {
+            self.refind_impl();
+        }
         let prev = self.find.state.active();
         if !self.find.state.step(DocFindEvent::Step { forward, count: self.find.hits.len() }) { return; }
         let next = self.find.state.active();
@@ -159,6 +202,15 @@ impl DiffDocState {
     }
 
     pub(crate) fn find_marks(&self, f: usize, at: LineRef) -> Vec<(Range<usize>, Mark)> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::find_marks(self, f, at);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.find_marks_impl(f, at)
+    }
+
+    pub(super) fn find_marks_impl(&self, f: usize, at: LineRef) -> Vec<(Range<usize>, Mark)> {
         if self.find.line_keys.is_empty() {
             return Vec::new();
         }
@@ -196,6 +248,20 @@ impl DiffDocState {
     }
 
     pub(super) fn refind(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::split_bridge::find_refind(self);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.refind_impl();
+    }
+
+    pub(super) fn refind_impl(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.find.deferred_refind = false;
+        }
         self.find.hits.clear();
         let query = self.find.state.query().to_owned();
         if !self.find_open() || query.is_empty() {
