@@ -129,15 +129,13 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
     crate::settings::note_panel_width(if narrow { settings_sz.0 - 8.0 } else { 0.0 }, s.layout.narrow.sm());
     let pages = s.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES);
     let active_page = &pages.page;
-    // Only General (Updates fallback, including Secrets when env_secrets is disabled) and About
+    // Only General (Updates fallback) and About
     // (display version / GitHub contributors) read updater revision or contributor counts; gating
     // here keeps background updater ticks from invalidating heavy native pages like Models or Shortcuts.
-    let secrets_falls_back_to_general = *active_page == crate::settings::pages::Page::Secrets
-        && crate::session::meta::flags::server_flag_state(s, &pages.server.key, "env_secrets") == Some(false);
-    let updater_rev = (matches!(
+    let updater_rev = matches!(
         active_page,
         crate::settings::pages::Page::General | crate::settings::pages::Page::About
-    ) || secrets_falls_back_to_general)
+    )
         // Settings › Updates also says how far a check someone waits on is.
         .then(|| (crate::updater::revision_untracked(s), crate::updater::progress_revision_untracked(s)));
     let about_others = matches!(active_page, crate::settings::pages::Page::About)

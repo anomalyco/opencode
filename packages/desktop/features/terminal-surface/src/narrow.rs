@@ -69,11 +69,22 @@ impl<H: TerminalSurfaceHost + 'static> NarrowTerminalOps for H {
     }
 
     fn touch_bar(&self, p: &Pal, wk: &str, id: &str) -> El {
-        touch_keys::bar::<H>(self, p, wk, id)
+        touch_keys::bar_impl::<H>(self, p, wk, id)
     }
 }
 
 pub fn view<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, sid: &str) -> El {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::narrow_view(s, p, sid)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        view_impl(s, p, sid)
+    }
+}
+
+pub(crate) fn view_impl<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, sid: &str) -> El {
     view_inner(s, p, sid, s)
 }
 

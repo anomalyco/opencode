@@ -3,7 +3,7 @@
 use std::hash::{DefaultHasher, Hasher};
 
 use super::text_scan::{
-    FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH,
+    FLAG_BARE_CR, FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH,
     FLAG_MERMAID, FLAG_PIPE, FLAG_SES, FLAG_SES_RAW, FLAG_TABLE, FLAG_TICK, FLAG_UI, FLAG_VIDEO,
     TextScan,
 };
@@ -27,7 +27,12 @@ const PUBLIC_MONO_MASK: u16 = FLAG_UI
 
 const _: () = {
     assert!(PUBLIC_MONO_MASK & FLAG_TABLE == 0);
+    assert!(PUBLIC_MONO_MASK & FLAG_BARE_CR == 0);
+    assert!(FLAG_TABLE & FLAG_BARE_CR == 0);
 };
+
+const SETTLED_MERMAID: u8 = 1 << 0;
+const SETTLED_BARE_CR: u8 = 1 << 1;
 
 const TABLE_LINE_PIPE: u8 = 1 << 0;
 const TABLE_LINE_DASH: u8 = 1 << 1;
@@ -53,6 +58,7 @@ fn finalize_flags(
     has_display_dollar: bool,
     has_math_fence: bool,
     has_table: bool,
+    has_bare_cr: bool,
 ) -> u16 {
     let mut flags = mono & PUBLIC_MONO_MASK;
     if mono & MONO_INLINE_MATH != 0
@@ -70,7 +76,33 @@ fn finalize_flags(
     if has_table {
         flags |= FLAG_TABLE;
     }
+    if has_bare_cr {
+        flags |= FLAG_BARE_CR;
+    }
     flags
+}
+
+/// Latches `SETTLED_BARE_CR` once any `\r` is followed by a byte other than `\n`.
+/// Starts one byte before `prev_len` so a chunk split between `\r` and `\n` resolves without
+/// false positives on CRLF (`\r\n`) or a trailing `\r` at EOF.
+#[inline]
+fn advance_bare_cr(bytes: &[u8], prev_len: usize, settled_flags: &mut u8) {
+    if *settled_flags & SETTLED_BARE_CR != 0 || bytes.len() < 2 {
+        return;
+    }
+    let mut i = prev_len.saturating_sub(1);
+    let last = bytes.len() - 1;
+    while i < last {
+        let Some(rel) = memchr::memchr(b'\r', &bytes[i..last]) else {
+            return;
+        };
+        let pos = i + rel;
+        if bytes[pos + 1] != b'\n' {
+            *settled_flags |= SETTLED_BARE_CR;
+            return;
+        }
+        i = pos + 2;
+    }
 }
 
 #[inline]
@@ -579,12 +611,14 @@ fn advance_table_state(delta: &[u8], state: &mut u8) {
 
 pub(super) fn compute_full_parts(
     body: &str,
-) -> (TextScan, DefaultHasher, u16, bool, LineState, u8, usize) {
+) -> (TextScan, DefaultHasher, u16, u8, LineState, u8, usize) {
     let mut mono_flags = scan_mono_bytes(body.as_bytes());
     let mut settled_mermaid = false;
     let mut line_state = LineState::Prefix;
     let (last_nl, trailing_mermaid) =
         scan_fence_lines(body, 0, 0, &mut mono_flags, &mut settled_mermaid);
+    let mut settled_flags = if settled_mermaid { SETTLED_MERMAID } else { 0 };
+    advance_bare_cr(body.as_bytes(), 0, &mut settled_flags);
     let mut table_state = 0u8;
     if mono_flags & FLAG_PIPE != 0 {
         advance_table_state(body.as_bytes(), &mut table_state);
@@ -602,10 +636,11 @@ pub(super) fn compute_full_parts(
             trailing_dollar,
             trailing_math_fence,
             table_state & TABLE_FOUND != 0 && last_nl > 0,
+            settled_flags & SETTLED_BARE_CR != 0,
         ),
         hash: finish_str_hash(&hasher),
     };
-    (scan, hasher, mono_flags, settled_mermaid, line_state, table_state, last_nl)
+    (scan, hasher, mono_flags, settled_flags, line_state, table_state, last_nl)
 }
 
 #[inline]
@@ -620,7 +655,7 @@ pub(super) fn advance_incremental(
     prev_len: usize,
     hasher: &mut DefaultHasher,
     mono_flags: &mut u16,
-    settled_mermaid: &mut bool,
+    settled_flags: &mut u8,
     line_state: &mut LineState,
     table_state: &mut u8,
     last_nl: &mut usize,
@@ -631,19 +666,25 @@ pub(super) fn advance_incremental(
         let win_start = prev_len.saturating_sub(MAX_OVERLAP);
         *mono_flags |= scan_mono_bytes(&body.as_bytes()[win_start..]);
         advance_table_state(delta.as_bytes(), table_state);
+        advance_bare_cr(body.as_bytes(), prev_len, settled_flags);
     }
+    let mut settled_mermaid = *settled_flags & SETTLED_MERMAID != 0;
     let (new_last_nl, trailing_mermaid) =
-        scan_fence_lines(body, *last_nl, prev_len, mono_flags, settled_mermaid);
+        scan_fence_lines(body, *last_nl, prev_len, mono_flags, &mut settled_mermaid);
+    if settled_mermaid {
+        *settled_flags |= SETTLED_MERMAID;
+    }
     *last_nl = new_last_nl;
     let (trailing_dollar, trailing_math_fence) =
         advance_display_line(delta, new_last_nl > 0, mono_flags, line_state);
     TextScan {
         flags: finalize_flags(
             *mono_flags,
-            *settled_mermaid || trailing_mermaid,
+            settled_mermaid || trailing_mermaid,
             trailing_dollar,
             trailing_math_fence,
             *table_state & TABLE_FOUND != 0 && new_last_nl > 0,
+            *settled_flags & SETTLED_BARE_CR != 0,
         ),
         hash: finish_str_hash(hasher),
     }

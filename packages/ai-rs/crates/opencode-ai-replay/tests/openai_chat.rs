@@ -436,6 +436,65 @@ fn system_updates_capability_emits_standalone_system_message() {
     );
 }
 
+fn devstral() -> opencode_ai::Model {
+    openai_compatible::OpenAiCompatible::with_id("llama", "http://127.0.0.1:8080/v1")
+        .api_key("test")
+        .model("devstral-small-2")
+}
+
+#[test]
+fn bridges_a_system_update_sent_as_a_user_message_after_a_tool_result() {
+    let prepared =
+        Client::default()
+            .compile_request(&Request::messages(
+                devstral(),
+                vec![
+                    Message::user("Edit AGENTS.md."),
+                    Message::assistant_parts(vec![AssistantContentPart::ToolCall(
+                        ToolCallPart::new("call_edit", "edit", json!({})),
+                    )]),
+                    Message::tool_results(vec![ToolResultPart::new(
+                        "call_edit",
+                        "edit",
+                        ToolResultValue::text("ok"),
+                    )]),
+                    Message::system("Instructions updated."),
+                ],
+            ))
+            .unwrap();
+    let roles: Vec<_> = prepared.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "assistant", "user"]);
+    assert_eq!(
+        prepared.body["messages"][3],
+        json!({ "role": "assistant", "content": "Done." })
+    );
+}
+
+#[test]
+fn merges_consecutive_user_messages_when_the_template_needs_alternating_roles() {
+    let prepared = Client::default()
+        .compile_request(&Request::messages(
+            devstral(),
+            vec![
+                Message::user("Before."),
+                Message::assistant_parts(vec![AssistantContentPart::Reasoning(
+                    opencode_ai::ReasoningPart::new("hidden"),
+                )]),
+                Message::user("Retry."),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(
+        prepared.body["messages"],
+        json!([{ "role": "user", "content": "Before.\nRetry." }])
+    );
+}
+
 #[test]
 fn labels_named_hoisted_tool_media_and_skips_unnamed_empty_and_pdf_attachments() {
     let client = Client::default();

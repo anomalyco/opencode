@@ -40,6 +40,11 @@ impl fmt::Display for DownloadError {
 /// `sessionExportFilename`: the title (or slug, or id) lowercased, runs of anything but
 /// letters, digits, `_` and `-` as one `-`, trimmed of `-`, plus `.json`.
 pub fn export_filename(info: &Value, id: &str) -> String {
+    export_filename_with_ext(info, id, "json")
+}
+
+/// [`export_filename`] with `ext` as its extension instead of `json`.
+pub fn export_filename_with_ext(info: &Value, id: &str, ext: &str) -> String {
     let name = ["title", "slug"]
         .iter()
         .filter_map(|k| info[*k].as_str())
@@ -67,7 +72,7 @@ pub fn export_filename(info: &Value, id: &str) -> String {
         }
     }
     let clean = clean.trim_matches('-');
-    [if clean.is_empty() { id } else { clean }, ".json"].concat()
+    [if clean.is_empty() { id } else { clean }, ".", ext].concat()
 }
 
 static DOWNLOADS: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
@@ -439,6 +444,12 @@ pub fn save_download(name: &str, json: &str) -> Result<String, String> {
     save_download_bytes(name, json.as_bytes())
 }
 
+/// Writes `text` as `name` in the Downloads folder; the MIME type applies on `wasm32`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_download_text(name: &str, text: &str, _mime: &str) -> Result<String, String> {
+    save_download_bytes(name, text.as_bytes())
+}
+
 /// Streams an already-opened, confinement-verified regular `input` file (up to `limit` bytes) into
 /// the Downloads folder as `name` without reopening by pathname, buffering in memory, or
 /// overwriting existing copies.
@@ -750,4 +761,10 @@ pub fn save_download_bytes(name: &str, bytes: &[u8]) -> Result<String, String> {
 #[cfg(target_arch = "wasm32")]
 pub fn save_download(name: &str, json: &str) -> Result<String, String> {
     save_download_with_mime(name, json.as_bytes(), "application/json")
+}
+
+/// [`save_download_text`] in a browser: downloads `text` with `mime`.
+#[cfg(target_arch = "wasm32")]
+pub fn save_download_text(name: &str, text: &str, mime: &str) -> Result<String, String> {
+    save_download_with_mime(name, text.as_bytes(), mime)
 }

@@ -67,6 +67,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
         .on_press(|s: &mut H, tx: &mut Tx| close(s, tx))
         .build(&kit(p))
         .key("chatgpt-welcome-confirm")
+        .autofocus()
         .w_full()
         .mt(32.0);
     let words = t!("provider.connect.chatgptWelcome.usage");

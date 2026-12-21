@@ -303,9 +303,7 @@ impl CpuPopupState {
         if show {
             self.shown = true;
             self.popup = None;
-            self.last_blit = None;
-            self.composited = false;
-            return None;
+            return self.clear_composited_popup();
         }
         self.shown = false;
         self.rect = None;
@@ -383,8 +381,9 @@ impl CpuPopupState {
         if !self.shown {
             return CpuPopupPaint::Ignore;
         }
+        let size_changed = self.popup.as_ref().is_none_or(|p| p.width != width || p.height != height);
         self.popup = Some(BgraFrame { width, height, bgra: bgra.to_vec() });
-        if let Some((frame, dirty)) = self.composite(scale, popup_dirty, true) {
+        if let Some((frame, dirty)) = self.composite(scale, if size_changed { None } else { popup_dirty }, true) {
             CpuPopupPaint::Frame(frame, dirty)
         } else if self.view.is_none() {
             CpuPopupPaint::NeedsView
@@ -654,21 +653,26 @@ pub(crate) fn on_d3d_popup_paint(
 }
 
 #[cfg(target_os = "linux")]
-#[allow(clippy::too_many_arguments)]
-fn try_push_linux_dmabuf(
-    tab_id: u64,
-    browser: Option<&mut Browser>,
+struct DmabufSlice<'a> {
     frame_id: u64,
     width: u32,
     height: u32,
-    bgra: &[u8],
+    bgra: &'a [u8],
+}
+
+#[cfg(target_os = "linux")]
+fn try_push_linux_dmabuf(
+    tab_id: u64,
+    browser: Option<&mut Browser>,
+    frame: DmabufSlice<'_>,
+    dirty: &DirtySet,
     sink: DmabufSink,
     out_tx: &Output,
 ) -> bool {
     let Some((ring, failures)) = sink else {
         return false;
     };
-    let Some(effects) = ring.lock().unwrap().paint_cpu(width, height, bgra, frame_id) else {
+    let Some(effects) = ring.lock().unwrap().paint_cpu(frame.width, frame.height, frame.bgra, dirty, frame.frame_id) else {
         return false;
     };
     let host = browser.and_then(|b| b.host());
@@ -690,7 +694,9 @@ fn emit_cpu_owned(
     out_tx: &Output,
 ) {
     #[cfg(target_os = "linux")]
-    if try_push_linux_dmabuf(tab_id, browser, frame_id, frame.width, frame.height, &frame.bgra, sink, out_tx) {
+    if try_push_linux_dmabuf(
+        tab_id, browser, DmabufSlice { frame_id, width: frame.width, height: frame.height, bgra: &frame.bgra }, &dirty, sink, out_tx,
+    ) {
         return;
     }
     #[cfg(not(target_os = "linux"))]
@@ -743,7 +749,7 @@ pub(crate) fn on_cpu_paint(
             return;
         }
         #[cfg(target_os = "linux")]
-        if try_push_linux_dmabuf(tab_id, browser, frame_id, width, height, slice, sink, out_tx) {
+        if try_push_linux_dmabuf(tab_id, browser, DmabufSlice { frame_id, width, height, bgra: slice }, &view_dirty, sink, out_tx) {
             return;
         }
         #[cfg(not(target_os = "linux"))]

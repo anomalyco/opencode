@@ -71,21 +71,13 @@ impl Pickers {
     /// `provider-group.tsx`), grouped by provider in Desktop's order with Console workspace
     /// providers kept together and free models split into a section of their own, last.
     fn manage_sections(&self) -> Vec<ManageSection<'_>> {
-        let query = self
-            .manage
-            .as_ref()
-            .map_or("", |m| m.search.text.as_str())
-            .trim()
-            .to_owned();
+        let query = search::Query::new(self.manage.as_ref().map_or("", |m| m.search.text.as_str()));
         let mut models: Vec<&Model> = self
             .catalog
             .models
             .iter()
             .filter(|m| !m.is_speed())
-            .filter(|m| {
-                query.is_empty()
-                    || search::score(&query, &[m.group.as_ref(), m.name.as_ref(), m.id()]).is_some()
-            })
+            .filter(|m| query.score(&[m.group.as_ref(), m.name.as_ref(), m.id()]).is_some())
             .collect();
         models.sort_by(|a, b| {
             host::cmp_provider_rank(a, b).then_with(|| super::order::newest_first(a, b))

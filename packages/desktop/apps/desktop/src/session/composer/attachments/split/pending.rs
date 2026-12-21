@@ -463,7 +463,7 @@ pub(super) fn catalog_state_for(s: &App, name: Option<&str>) -> CatalogState {
 
 fn finish_builtin_slash(s: &mut App, trimmed: &str, typed: bool, tx: &mut Tx) {
     let has_args = trimmed.contains(char::is_whitespace);
-    let is_local = matches!(trimmed.split_whitespace().next(), Some("/cd" | "/secret"));
+    let is_local = matches!(trimmed.split_whitespace().next(), Some("/cd"));
     if has_args && !is_local && s.composer.text.is_empty() {
         if session_view::TimelineHost::smooth_timeline(s)
             && !session_view::TimelineHost::reduced_motion(s)

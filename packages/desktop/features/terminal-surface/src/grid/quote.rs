@@ -3,8 +3,16 @@
 //! anchor; `quote-machine.ts` `anchorOf`, `selectQuoteSourcePlace` and `quotePosition` place it
 //! from the selection's first and last cells, inside the terminal's bounds).
 
-use rune::{El, el};
-use terminal::TerminalSnapshot;
+use opencode_ui::keymap::modifier_label;
+use opencode_ui::palette::{Elevate, Pal};
+use opencode_ui::style::{OUTLINE_QUOTE, composer_fill};
+use rune::{Anim, El, Spring, TextStyle, Transition, Tx, el, icon, row, text};
+use terminal::{SelectionOp, TerminalSnapshot};
+
+use crate::{TerminalSurfaceHost, ops};
+
+const INSTANT: Anim = Anim::INSTANT;
+const QUOTE_BUTTON: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 
 /// The mark the editor measures from: the top left of the first quoted row.
 pub const ORIGIN_KEY: &str = "terminal-quote-origin";
@@ -51,7 +59,7 @@ impl crate::TerminalTab {
 }
 
 /// The selection's place in `snap`.
-pub(super) fn place(snap: &TerminalSnapshot, cell_w: f32, cell_h: f32) -> Option<(QuoteSource, QuotePlace)> {
+fn place(snap: &TerminalSnapshot, cell_w: f32, cell_h: f32) -> Option<(QuoteSource, QuotePlace)> {
     let rows: Vec<(usize, u16, u16)> = snap.screen_rows.iter().enumerate()
         .filter_map(|(r, row)| {
             let mut selected = row.bg_spans.iter().filter(|s| s.selected);
@@ -76,9 +84,83 @@ pub(super) fn place(snap: &TerminalSnapshot, cell_w: f32, cell_h: f32) -> Option
 /// rows, and the editor then stands at the composer (`selectQuoteSourcePlace`,
 /// `quote-machine.ts:258-281`). Scrolling moves the rows by whole rows, and the mark with them.
 pub(super) fn origin(snap: &TerminalSnapshot, source: QuoteSource, cell_h: f32, row_offset: u16) -> Option<El> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::quote_origin(snap, source, cell_h, row_offset)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        origin_impl(snap, source, cell_h, row_offset)
+    }
+}
+
+pub(crate) fn origin_impl(snap: &TerminalSnapshot, source: QuoteSource, cell_h: f32, row_offset: u16) -> Option<El> {
     if source.written != snap.written || source.grid != (snap.cols, snap.rows) {
         return None;
     }
     let row = i64::from(source.row) + source.offset as i64 - snap.scrollbar.offset as i64 - i64::from(row_offset);
     Some(el().key(ORIGIN_KEY).absolute(0.0, row as f32 * cell_h).size(1.0, 1.0).inert())
+}
+
+fn handle_quote_press(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, cell: (f32, f32), tx: &mut Tx) {
+    // The button's click opens the quote's comment editor; with Alt held it skips the comment,
+    // as its tooltip says (`quote.tsx`: `skipComment: event.altKey`).
+    let comment = !tx.mods().alt;
+    let (text, place) = {
+        let Some(t) = ops::terminal_tab_mut(host, ws_key, tab_id) else { return };
+        let Some(text) = t.session.selected_text() else { return };
+        // The editor opens beside the rows the quote came from (`quote.tsx`'s anchor): read
+        // where they are before the selection goes.
+        let place = comment.then(|| place(&t.session.snapshot(), cell.0, cell.1)).flatten();
+        t.quote_source.set(place.as_ref().map(|(source, _)| *source));
+        t.session.select(SelectionOp::Clear);
+        (text, place.map(|(_, place)| place))
+    };
+    // A selection whose rows can't be read still opens its editor, at the composer.
+    let place = comment.then(|| place.unwrap_or_else(|| QuotePlace { bounds: super::VIEWPORT_KEY, origin: ORIGIN_KEY, boxes: Vec::new(), single: true }));
+    host.quote_terminal_selection(&text, place, tx);
+}
+
+/// Floating Quote button matching Desktop's `TerminalQuote` toolbar.
+pub(crate) fn render_bar_impl<H: TerminalSurfaceHost + 'static>(p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> El {
+    let (wk, tid) = (ws_key.to_owned(), tab_id.to_owned());
+    let button = quote_button_shell(p)
+        .on_press(move |app: &mut H, tx: &mut Tx| handle_quote_press(app, &wk, &tid, cell, tx));
+    quote_toolbar_shell(p, button)
+}
+
+fn quote_button_shell(p: &Pal) -> El {
+    row()
+        .key("quote-add")
+        .role("button")
+        .label_static(opencode_i18n::t!("session.quote.add"))
+        .help(opencode_i18n::t!("session.quote.addWithoutComment"))
+        .help_keys([modifier_label(rune::ChordMod::Alt)])
+        .h(24.0)
+        .px(9.0)
+        .gap(6.0)
+        .center_y()
+        .radius(4.0)
+        .hover(p.hover)
+        .press(p.pressed)
+        .child(icon(&OUTLINE_QUOTE, 16.0).color(p.text))
+        .child(text(opencode_i18n::t!("session.quote.add")).font(QUOTE_BUTTON).color(p.text))
+}
+
+fn quote_toolbar_shell(p: &Pal, button: El) -> El {
+    row()
+        .key("quote-toolbar")
+        .role("toolbar")
+        .label_static(opencode_i18n::t!("session.quote.actions"))
+        .padding(2.0)
+        .gap(2.0)
+        .center_y()
+        .radius(8.0)
+        .fill(composer_fill(p))
+        .elevate(p.raised)
+        .transition(Transition::none())
+        .motion(Spring::NONE)
+        .opacity_motion(INSTANT)
+        .keeps_text_selection()
+        .child(button)
 }

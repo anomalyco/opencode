@@ -189,7 +189,8 @@ fn clear_cached_answers(last: &mut Vec<CachedAnswer>) {
 /// does not accumulate stale entries across every project clicked.
 fn same_surface(a: &Scope, b: &Scope) -> bool {
     match (a, b) {
-        (Scope::Home { .. }, Scope::Home { .. }) | (Scope::Project { .. }, Scope::Project { .. }) => true,
+        (Scope::Home { .. }, Scope::Home { .. }) => true,
+        (Scope::Project { archived: a, .. }, Scope::Project { archived: b, .. }) => a == b,
         _ => a == b,
     }
 }

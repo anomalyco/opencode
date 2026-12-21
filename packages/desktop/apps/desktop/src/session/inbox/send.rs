@@ -280,9 +280,9 @@ impl App {
         self.suggest(crate::suggestions::machine::Event::Close, tx);
         let trimmed = wire.text.trim();
         let has_slash_args = trimmed.contains(char::is_whitespace);
-        let is_local_slash = matches!(trimmed.split_whitespace().next(), Some("/cd" | "/secret"));
+        let is_cd = matches!(trimmed.split_whitespace().next(), Some("/cd"));
         if self.run_slash_with_mode(&wire.text, mode, tx) {
-            if has_slash_args && !is_local_slash && self.composer.text.is_empty() {
+            if has_slash_args && !is_cd && self.composer.text.is_empty() {
                 if session_view::TimelineHost::smooth_timeline(self)
                     && !session_view::TimelineHost::reduced_motion(self)
                 {
@@ -346,8 +346,6 @@ impl App {
                 .unwrap_or_default();
         }
         let quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
-        let secret_scope = crate::session::composer::secrets::scope_key(self);
-        let attached_secrets = if command.is_none() { crate::session::composer::secrets::capture_for(self, &secret_scope) } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.
         // Comments touching removed diff lines omit the file attachment on all targets (the
         // prompt text carries the path and side, and the working-tree file lacks removed lines
@@ -403,7 +401,6 @@ impl App {
             comments: quotes,
             agent,
             model,
-            secrets: attached_secrets.clone(),
         };
         // The person's prompt goes out from this window, so its session's browser is this
         // window's (`packages/gui-plugins/src/browser/model.ts` `ready`).
@@ -432,7 +429,6 @@ impl App {
             }
             self.echo_mentions(&local);
             opencode_kit::mention::set_user_path_attachments(&local, prompt.attachments.clone());
-            opencode_kit::model::set_user_secrets(&local, attached_secrets);
             let queue_card = if queue && wire.display.trim().is_empty() && prompt.comments.is_empty() {
                 self.composer_ext.attach.files.iter().find(|f| !f.is_image())
                     .map(|f| (opencode_kit::prompt::inline_attachment_key(f), f.name.clone(), false))
@@ -447,11 +443,10 @@ impl App {
             // Check the actual request before admission moves it into the inbox.
             let typed = matches!(origin, PromptOrigin::Editor) && from == "prompt" && self.session_executing(&id)
                 && prompt.files.is_empty() && prompt.attachments.is_empty()
-                && prompt.comments.is_empty() && prompt.secrets.is_empty()
+                && prompt.comments.is_empty()
                 && prompt.agents.is_empty() && prompt.skills.is_empty() && wire.display == text;
             let admitted = self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
             if admitted {
-                crate::session::composer::secrets::clear_attached_for(self, &secret_scope);
                 if clear_draft {
                     self.cancel_pending_draft_blobs(&id);
                 }
@@ -595,8 +590,6 @@ impl App {
         self.stops.forget(&id);
         opencode_kit::model::set_user_files(&local, std::mem::take(&mut self.composer_ext.attach.files));
         opencode_kit::mention::set_user_path_attachments(&local, refs);
-        opencode_kit::model::set_user_secrets(&local, attached_secrets);
-        crate::session::composer::secrets::clear_attached_for(self, &secret_scope);
         self.echo_wire_mentions(&local, wire.marks);
         opencode_kit::model::set_user_comments(&local, quotes);
         self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
@@ -661,8 +654,6 @@ impl App {
         let files = std::mem::take(&mut self.composer_ext.attach.files);
         let paths = std::mem::take(&mut self.composer_ext.attach.paths);
         let context = std::mem::take(&mut self.composer_ext.attach.context);
-        let comment_secret_scope = crate::session::composer::secrets::scope_key(self);
-        let saved_secrets = crate::session::composer::secrets::take_attached_for(self, &comment_secret_scope);
         let mode = if alternate { SubmitMode::Alternate } else { SubmitMode::Default };
         self.send_prompt(mode, PromptOrigin::Comment(launch_from), tx);
         if let Some((server, sid, list)) = saved_lc
@@ -685,8 +676,6 @@ impl App {
         self.composer_ext.attach.files = files;
         self.composer_ext.attach.paths = paths;
         self.composer_ext.attach.context = context;
-        // Follow the post-send scope so draft promotion keeps secrets with the composer.
-        crate::session::composer::secrets::restore(self, saved_secrets);
         went.then(|| self.newest_send(before.as_deref()))
     }
 

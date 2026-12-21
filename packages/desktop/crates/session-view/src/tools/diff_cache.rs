@@ -31,7 +31,7 @@ use super::diff::DiffEntry;
 pub(super) use chunks::DiffLineHighlights;
 use chunks::{PreparedChunk, PreparedHunk};
 use key::{BUILTIN_HIGHLIGHTER_ID, DiffKey};
-pub(super) use key::{GapSpan, Item, file_gaps, static_virtual_row_key};
+pub(super) use key::{GapSpan, Item, file_gaps, with_virtual_row_key};
 use plans::CachedPlans;
 
 /// Active cache limits: up to 32 diff cards or 4 MiB of prepared items and token slices.

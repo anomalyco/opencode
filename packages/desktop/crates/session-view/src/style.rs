@@ -459,7 +459,7 @@ fn configure_markdown_offset<S: TimelineHost>(
 }
 
 /// Pre-scanned content hints from `timeline::row_height::TextScan` used to skip redundant
-/// table, session-link, image, and favicon wiring on replies without those constructs.
+/// table, session-link, image, favicon, and diagram wiring on replies without those constructs.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct MarkdownHints {
     pub(crate) has_pipe: bool,
@@ -467,6 +467,7 @@ pub(crate) struct MarkdownHints {
     pub(crate) has_link: bool,
     pub(crate) has_ses_raw: bool,
     pub(crate) has_fence: bool,
+    pub(crate) has_mermaid: bool,
 }
 
 /// Like [`markdown_styled`], with explicit code-block wrapping preference and per-block overrides.

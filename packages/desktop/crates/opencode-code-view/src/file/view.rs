@@ -30,8 +30,8 @@ type Get<S> = Rc<dyn Fn(&S) -> &CodeDocState>;
 type GetMut<S> = Rc<dyn Fn(&mut S) -> &mut CodeDocState>;
 
 pub struct CodeViewer<S> {
-    key: String,
-    get: Get<S>,
+    pub(super) key: String,
+    pub(super) get: Get<S>,
     get_mut: GetMut<S>,
     notes: Option<Rc<dyn LineNotes<S>>>,
     trace: Option<TraceHooks>,
@@ -82,6 +82,15 @@ impl<S: 'static> CodeViewer<S> {
 
     #[inline]
     pub fn build(self, s: &S, p: &Pal) -> El {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::build_viewer(self, s, p);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.build_impl(s, p)
+    }
+
+    pub(super) fn build_impl(self, s: &S, p: &Pal) -> El {
         let st = (self.get)(s);
         let hooks = CodeBuildHooks {
             s,

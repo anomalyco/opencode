@@ -270,7 +270,6 @@ mod ops {
         fn events(&self, p: &Pal, session: &str, key: &str, steps: &[Step<'_>]) -> El;
         fn subagent(&self, p: &Pal, session: &str, step: &Step<'_>, stagger: usize) -> El;
         fn question(&self, p: &Pal, a: ToolBlockArgs<'_>) -> El;
-        fn secret(&self, p: &Pal, a: ToolBlockArgs<'_>) -> El;
         fn thought_row(&self, p: &Pal, steps: &[Step<'_>], live: bool, thinking: bool, fade: f32, pt: f32) -> El;
         fn calls_row(&self, p: &Pal, a: CallsRowArgs<'_, '_>) -> El;
         fn file_runs(&self, p: &Pal, cx: Ctx<'_>, steps: &[Step<'_>], output_after: &OutputAfter<'_>) -> El;
@@ -294,7 +293,6 @@ mod ops {
         fn events(&self, p: &Pal, session: &str, key: &str, steps: &[Step<'_>]) -> El { events(self, p, session, key, steps) }
         fn subagent(&self, p: &Pal, session: &str, step: &Step<'_>, stagger: usize) -> El { subagent(self, p, session, step, stagger) }
         fn question(&self, p: &Pal, a: ToolBlockArgs<'_>) -> El { crate::question_row::view(self, p, a.session, a.id, a.status, a.payload) }
-        fn secret(&self, p: &Pal, a: ToolBlockArgs<'_>) -> El { crate::tools::secret::view(self, p, a.session, a.id, a.status, a.payload) }
         fn thought_row(&self, p: &Pal, steps: &[Step<'_>], live: bool, thinking: bool, fade: f32, pt: f32) -> El {
             thought_row(self, p, steps, live, thinking, fade, pt)
         }
@@ -338,9 +336,6 @@ fn block_row_inner(s: &dyn ops::BlocksOps, p: &Pal, a: BlockRowArgs<'_, '_>) -> 
         Some(super::Block::Subagent { step, .. }) => s.subagent(p, session, step, block),
         Some(super::Block::Question { id, status, payload, .. }) => {
             s.question(p, ToolBlockArgs { session, id, status, payload })
-        }
-        Some(super::Block::Secret { id, status, payload, .. }) => {
-            s.secret(p, ToolBlockArgs { session, id, status, payload })
         }
         Some(super::Block::Thought { steps, live: thinking, .. }) => {
             return s.thought_row(p, steps, live, *thinking, fade, pt);

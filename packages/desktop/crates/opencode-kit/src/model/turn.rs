@@ -2,6 +2,12 @@
 //! (`packages/util/src/session-turn.ts`), the TUI's and Desktop's reply footers read them,
 //! plus the incremental `O(1)` / `O(log T)` sidecar index maintained by [`super::Transcript`].
 
+mod agent_calls;
+
+pub use self::agent_calls::{CallWindowLoc, subagent_call_child};
+pub(super) use self::agent_calls::is_agent_tool_name;
+use self::agent_calls::AgentCalls;
+
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -262,11 +268,13 @@ pub(super) struct TranscriptIndex {
     prev_turn_text_msg: Option<usize>,
     cached_visible_len: Option<(Box<str>, usize)>,
     cached_revert_copy: Option<(Box<str>, bool, Option<usize>)>,
+    agent_calls: AgentCalls,
 }
 
 impl TranscriptIndex {
     #[inline] fn last_text_msg(&self) -> Option<usize> { self.last_text_part.map(|(mi, _)| mi) }
-    #[inline] pub(super) fn invalidate(&mut self) { self.stamp.synced = false; }
+    #[inline] pub(super) fn invalidate(&mut self) { self.stamp.synced = false; self.agent_calls.clear(); }
+    #[inline] pub(super) fn clear_agent_calls(&mut self) { self.agent_calls.clear(); }
     #[inline] pub(super) fn is_synced(&self, messages: &[Message], structural_rev: u64) -> bool { self.stamp.matches(messages, structural_rev, self.last_text_msg()) }
     #[inline] pub(super) fn ensure_synced(&mut self, messages: &[Message], structural_rev: u64) { if !self.is_synced(messages, structural_rev) { self.rebuild(messages, structural_rev); } }
 
@@ -282,7 +290,7 @@ impl TranscriptIndex {
             .saturating_mul(size_of::<usize>());
         let memos = self.cached_visible_len.as_ref().map_or(0, |(b, _)| b.len())
             .saturating_add(self.cached_revert_copy.as_ref().map_or(0, |(b, _, _)| b.len()));
-        id_map.saturating_add(shell_map).saturating_add(vecs).saturating_add(memos)
+        id_map.saturating_add(shell_map).saturating_add(vecs).saturating_add(memos).saturating_add(self.agent_calls.heap_bytes())
     }
 
     fn record_shell(&mut self, sid: &str, idx: usize) {
@@ -320,6 +328,7 @@ impl TranscriptIndex {
         self.last_text_part = None;
         self.prev_turn_text_msg = None;
         self.clear_revert_memos();
+        self.agent_calls.clear();
         if !messages.is_empty() && self.id_to_idx.capacity() < messages.len() {
             self.id_to_idx.reserve(messages.len() - self.id_to_idx.len());
         }
@@ -420,6 +429,7 @@ impl TranscriptIndex {
                     if !a.has_error() { self.open_step_count += 1; }
                 }
                 if let Some(pi) = assistant_last_text(a) { self.last_text_part = Some((i, pi)); }
+                self.agent_calls.on_push_assistant(i, a.parts.is_empty());
             }
             _ => {}
         }
@@ -467,6 +477,7 @@ impl TranscriptIndex {
         else { remove_sorted(&mut self.incomplete_steps, at); }
         self.recompute_open_count(messages);
         self.update_text_caches(at, message_last_text(new), messages, boundary_changed);
+        if matches!(old, Message::Assistant(_)) || matches!(new, Message::Assistant(_)) { self.agent_calls.clear(); }
         self.clear_revert_memos();
         self.stamp = IndexStamp::capture(messages, structural_rev, self.last_text_msg());
     }
@@ -501,6 +512,7 @@ impl TranscriptIndex {
             self.last_text_part = Some((at, pi));
         }
         self.recompute_prev_turn_text(messages);
+        self.agent_calls.clear();
         self.clear_revert_memos();
         self.stamp = IndexStamp::capture(messages, structural_rev, self.last_text_msg());
     }
@@ -537,6 +549,7 @@ impl TranscriptIndex {
         self.recompute_open_count(messages);
         if self.last_text_part.is_some_and(|(m, _)| m >= at) { self.last_text_part = scan_last_text_part(messages, at); }
         self.recompute_prev_turn_text(messages);
+        self.agent_calls.clear();
         self.clear_revert_memos();
         self.shrink_excess();
         self.stamp = IndexStamp::capture(messages, structural_rev, self.last_text_msg());
@@ -544,6 +557,7 @@ impl TranscriptIndex {
 
     /// Incremental update after cold-packing drained `..count` from `messages`.
     pub(super) fn on_drain_prefix(&mut self, was_synced: bool, count: usize, messages: &[Message], structural_rev: u64) {
+        self.agent_calls.clear();
         if !was_synced { self.stamp.synced = false; return; }
         if self.has_duplicate_ids { self.rebuild(messages, structural_rev); return; }
         self.id_to_idx.retain(|_, v| if *v >= count { *v -= count; true } else { false });
@@ -609,6 +623,7 @@ impl TranscriptIndex {
             Some(b) if b >= added => self.prev_turn_text_msg.map(|m| m + added).or_else(|| scan_last_text_msg(messages, added)),
             Some(b) => scan_last_text_msg(messages, b),
         };
+        self.agent_calls.clear();
         self.clear_revert_memos();
         self.stamp = IndexStamp::capture(messages, structural_rev, self.last_text_msg());
     }
@@ -619,10 +634,12 @@ impl TranscriptIndex {
             self.stamp = IndexStamp::capture(messages, structural_rev, self.last_text_msg());
         } else {
             self.stamp.synced = false;
+            self.agent_calls.clear();
         }
     }
 
     #[inline] pub(super) fn hot_index_of(&self, id: &str) -> Option<usize> { self.id_to_idx.get(id).copied() }
+    #[inline] pub(super) fn subagent_call_window(&mut self, messages: &[Message], call: &str, child: &str) -> Option<CallWindowLoc> { self.agent_calls.lookup(messages, call, child) }
     #[inline] pub(super) fn has_user_shell_before(&self, shell_id: &str, shown: usize) -> bool {
         !self.user_shells.is_empty() && self.user_shells.get(shell_id).is_some_and(|&(first, _)| first < shown)
     }
@@ -734,4 +751,6 @@ impl super::Transcript {
     #[inline] pub fn next_turn_boundary_from(&self, mi: usize) -> Option<usize> { self.index.with_synced(&self.messages, self.structural_rev, |i| i.next_turn_boundary_from(mi)) }
     /// `O(log I)` index of the last `NoticeKind::Idle` strictly before `c`.
     #[inline] pub fn prev_idle_before(&self, c: usize) -> Option<usize> { self.index.with_synced(&self.messages, self.structural_rev, |i| i.prev_idle_before(c)) }
+    /// Indexed `(ordinal, call_loc, next_loc)` for `call` among `task`/`subagent` calls naming `child` in hot `self.messages`.
+    #[inline] pub fn subagent_call_window(&self, call: &str, child: &str) -> Option<CallWindowLoc> { self.index.with_synced(&self.messages, self.structural_rev, |i| i.subagent_call_window(&self.messages, call, child)) }
 }

@@ -2,14 +2,36 @@ use std::cell::Cell;
 
 use browser_pane::PickedElement;
 use opencode_ui::compact_comment::{
-    self, Config, Field, FieldEffect, FieldEvent, FieldKey, Mention, dispatch_path_search,
-    insert_mention, key_of, mod_only,
+    self, Config, Field, FieldEffect, FieldEvent, FieldKey, Mention, PathSearch, insert_mention,
+    key_of, mod_only, request_path_search,
 };
-use rune::{KeyEvent, Mods, TextEdit, Tx};
+use rune::{KeyEvent, Mods, TextEdit, Tx, WakeKey};
 
 use super::super::comment_describe;
 use super::super::host::{BrowserSurfaceHost, browser_panel_key};
-use super::Overlay;
+use super::{BrowserOverlay, Overlay};
+
+/// Unique even ASCII `WakeKey` (`b"brc_mnt0"`, LSB `0`) for browser-comment `@` mention timeout wakes.
+const BROWSER_COMMENT_MENTION_WAKE_KEY: WakeKey = WakeKey::new(0x6272_635f_6d6e_7430);
+
+fn disarm_mention_wake(ov: &BrowserOverlay, tx: &mut Tx) {
+    if ov.mention_wake.take().is_some() {
+        tx.cancel_wake(BROWSER_COMMENT_MENTION_WAKE_KEY);
+    }
+}
+
+fn arm_mention_wake(ov: &BrowserOverlay, due: f64, tx: &mut Tx) {
+    let clock = tx.clock();
+    if !clock.is_finite() || !due.is_finite() {
+        disarm_mention_wake(ov, tx);
+        return;
+    }
+    if ov.mention_wake.get().is_some_and(|prev| prev > clock && prev.to_bits() == due.to_bits()) {
+        return;
+    }
+    ov.mention_wake.set(Some(due));
+    tx.wake_at_key(BROWSER_COMMENT_MENTION_WAKE_KEY, due);
+}
 
 pub fn browser_overlay_active(app: &dyn BrowserSurfaceHost, tab_id: u64) -> bool {
     app.browser().overlay.active_for(tab_id)
@@ -73,6 +95,11 @@ pub fn open_browser_page_note(app: &mut dyn BrowserSurfaceHost, tab_id: u64) {
     };
 }
 
+/// Closes the active browser comment or note overlay without a transaction.
+///
+/// Callers outside this module omit `Tx`, so any armed `BROWSER_COMMENT_MENTION_WAKE_KEY` is
+/// cancelled on the next [`poll`] or replaced by the next `wake_at_key`, or drains once as a no-op
+/// on [`Overlay::Idle`].
 pub fn close_browser_overlay(app: &mut dyn BrowserSurfaceHost) {
     let b = app.browser_mut();
     if let Overlay::Commenting { tab_id, .. } = b.overlay.state {
@@ -80,6 +107,11 @@ pub fn close_browser_overlay(app: &mut dyn BrowserSurfaceHost) {
     }
     b.overlay.describe.clear();
     b.overlay.state = Overlay::Idle;
+}
+
+pub(super) fn close_browser_overlay_tx(app: &mut dyn BrowserSurfaceHost, tx: &mut Tx) {
+    close_browser_overlay(app);
+    disarm_mention_wake(&app.browser_untracked().overlay, tx);
 }
 
 /// Reveals the browser tab named by a composer `NoteComment` chip (`renderer.tsx:359`).
@@ -133,8 +165,10 @@ pub fn poll(app: &mut dyn BrowserSurfaceHost, tx: &mut Tx) -> bool {
             step_field(app, FieldEvent::Failed { attempt }, tx);
             changed = true;
         } else {
-            tx.wake_at(due);
+            arm_mention_wake(&app.browser_untracked().overlay, due, tx);
         }
+    } else {
+        disarm_mention_wake(&app.browser_untracked().overlay, tx);
     }
     changed
 }
@@ -175,24 +209,31 @@ pub(super) fn step_field(app: &mut dyn BrowserSurfaceHost, event: FieldEvent, tx
     let (effects, handled) = {
         let ov = &mut app.browser_mut().overlay;
         let f = match &mut ov.state {
-            Overlay::Idle => return false,
+            Overlay::Idle => {
+                disarm_mention_wake(ov, tx);
+                return false;
+            }
             Overlay::Commenting { field, .. } | Overlay::Noting { field, .. } => field,
         };
-        compact_comment::field_step(&mut ov.seq, f, event)
+        let res = compact_comment::field_step(&mut ov.seq, f, event);
+        if !matches!(f.mention, Mention::Loading { .. }) {
+            disarm_mention_wake(ov, tx);
+        }
+        res
     };
     for effect in effects {
         match effect {
             FieldEffect::Search { attempt, query, due } => {
-                let ps = app.prepare_comment_path_search(&query);
-                if let Some(items) = dispatch_path_search(
-                    ps,
-                    &mut app.browser_mut().overlay.mention_fetch,
-                    attempt,
-                    query,
-                    due,
-                    tx,
-                ) {
-                    step_field(app, FieldEvent::Loaded { attempt, items }, tx);
+                match app.prepare_comment_path_search(&query) {
+                    PathSearch::Immediate(items) => {
+                        disarm_mention_wake(&app.browser_untracked().overlay, tx);
+                        step_field(app, FieldEvent::Loaded { attempt, items }, tx);
+                    }
+                    PathSearch::Live { server, directory } => {
+                        let ov = &mut app.browser_mut().overlay;
+                        request_path_search(&mut ov.mention_fetch, server, directory, attempt, query);
+                        arm_mention_wake(ov, due, tx);
+                    }
                 }
             }
             FieldEffect::Insert { path, token } => {
@@ -201,14 +242,16 @@ pub(super) fn step_field(app: &mut dyn BrowserSurfaceHost, event: FieldEvent, tx
                 }
             }
             FieldEffect::Submit { alternate } => submit_overlay(app, alternate, tx),
-            FieldEffect::Cancel => close_browser_overlay(app),
+            FieldEffect::Cancel => close_browser_overlay_tx(app, tx),
         }
     }
     handled
 }
 
 fn submit_overlay(app: &mut dyn BrowserSurfaceHost, send: bool, tx: &mut Tx) {
-    let prev = std::mem::take(&mut app.browser_mut().overlay.state);
+    let ov = &mut app.browser_mut().overlay;
+    let prev = std::mem::take(&mut ov.state);
+    disarm_mention_wake(ov, tx);
     let (note, from) = match prev {
         Overlay::Idle => return,
         Overlay::Commenting { tab_id, url, element, draft, .. } => {
@@ -257,8 +300,8 @@ pub(super) fn on_action_press(app: &mut dyn BrowserSurfaceHost, tx: &mut Tx) {
     step_field(app, FieldEvent::Clicked { modified: mod_only(tx.mods()), config: cfg }, tx);
 }
 
-pub(super) fn on_backdrop_press(app: &mut dyn BrowserSurfaceHost) {
+pub(super) fn on_backdrop_press(app: &mut dyn BrowserSurfaceHost, tx: &mut Tx) {
     if app.browser().overlay.draft().is_none_or(|d| d.text.trim().is_empty()) {
-        close_browser_overlay(app);
+        close_browser_overlay_tx(app, tx);
     }
 }

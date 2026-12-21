@@ -23,6 +23,10 @@ use rune::split::{SplitSlot, slot};
 use rune::{Cx, El, Tx, Waker};
 use session_view::palette::Pal;
 
+#[cfg(target_arch = "wasm32")]
+#[path = "edit_split.rs"]
+mod edit_split;
+
 use super::adapter::AUTOMATIONS;
 use crate::App;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -75,6 +79,8 @@ pub(crate) struct AutomationsSplit {
     explicit_request: bool,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     failure_toast_shown: bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    waker: Option<Waker>,
     #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
     phase: LoadPhase,
 }
@@ -89,6 +95,8 @@ impl Default for AutomationsSplit {
             explicit_request: false,
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             failure_toast_shown: false,
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            waker: None,
             phase: LoadPhase::Idle,
         }
     }
@@ -96,6 +104,10 @@ impl Default for AutomationsSplit {
 
 impl AutomationsSplit {
     pub(crate) fn set_waker(&mut self, waker: Waker) {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            self.waker = Some(waker.clone());
+        }
         self.slot.set_waker(waker);
     }
 
@@ -193,6 +205,8 @@ fn eager_module() -> AutomationsModule {
 /// Synchronously initializes `AUTOMATIONS` state on native desktop and unsplit `-Dev` builds.
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) fn init_eager(s: &mut App) {
+    #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+    edit_split::install_eager();
     (eager_module().init_state)(s);
     s.kernel
         .slots
@@ -466,6 +480,15 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         } => {
             if became_ready {
                 (module.init_state)(s);
+                if let Some(waker) = s
+                    .kernel
+                    .slots
+                    .try_get_mut_untracked(&AUTOMATIONS_SPLIT)
+                    .and_then(|st| st.waker.take())
+                    .or_else(|| rune::Tracked::untracked(&s.waker).clone())
+                {
+                    edit_split::setup_waker(s, waker);
+                }
             }
             let selected = if let Some(sel) = pending_select
                 && on_route
@@ -491,6 +514,7 @@ pub(crate) fn poll_system(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     {
         let mut changed = poll(s, tx);
         if let Some(m) = ready_module(s) {
+            changed |= edit_split::poll_if_requested(s, tx);
             changed |= (m.poll_source)(s, now, tx);
         }
         changed
@@ -551,6 +575,8 @@ pub(crate) fn dismiss_delete_overlay(s: &mut App, tx: &mut Tx) {
 }
 
 pub(crate) fn dismiss_edit_overlay(s: &mut App, tx: &mut Tx) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    edit_split::on_close(s, Some(tx));
     if let Some(m) = ready_module(s) {
         (m.close_edit)(s, tx);
     }
@@ -570,6 +596,9 @@ pub(crate) fn toggle(s: &mut App, tx: &mut Tx) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
         (m.toggle)(s, tx);
+        if *rune::Tracked::untracked(&s.route) != Route::Automations {
+            edit_split::on_close(s, Some(tx));
+        }
     } else {
         s.close_settings();
         if *rune::Tracked::untracked(&s.route) == Route::Automations {
@@ -616,6 +645,7 @@ pub(crate) fn forget_server(s: &mut App, server: &ServerKey, permanent: bool) {
     (eager_module().forget_server)(s, server, permanent);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
+        edit_split::cancel_for_server(s, server);
         (m.forget_server)(s, server, permanent);
     } else if let Some(st) = s.kernel.slots.try_get_mut_untracked(&AUTOMATIONS_SPLIT)
         && st

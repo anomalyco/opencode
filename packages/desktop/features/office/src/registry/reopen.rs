@@ -69,8 +69,8 @@ pub(super) fn apply_reopened(
     if opened.wants_cjk {
         crate::cjk::want();
     }
-    open.pages = opened.pages;
-    open.sheets = opened.sheets;
+    open.pages = std::sync::Arc::from(opened.pages);
+    open.sheets = std::sync::Arc::from(opened.sheets);
     #[cfg(target_os = "macos")]
     if open.bitmaps.values().any(|s| {
         s.bitmap.as_ref().is_some_and(|b| {

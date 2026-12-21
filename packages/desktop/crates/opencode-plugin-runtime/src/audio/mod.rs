@@ -92,6 +92,45 @@ pub struct Audio {
     level_updates: Vec<CaptureLevel>,
 }
 
+impl Audio {
+    /// Only the plugin that started the clip can inspect or control its timeline.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn owned_player(&self, owner: &str) -> Option<&rune::Player> {
+        match &self.playback {
+            PlaybackState::Playing { plugin, clip: ActiveClip::Player { player, .. }, .. }
+            | PlaybackState::Paused { plugin, clip: ActiveClip::Player { player, .. }, .. }
+                if plugin == owner => Some(player),
+            _ => None,
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn owned_player(&self, _owner: &str) -> Option<&rune::Player> {
+        None
+    }
+
+    pub fn position(&self, plugin: &str) -> Option<opencode_plugin_spec::AudioPosition> {
+        let player = self.owned_player(plugin)?;
+        Some(opencode_plugin_spec::AudioPosition {
+            time: player.time(),
+            duration: player.duration().unwrap_or_default(),
+            rate: f64::from(player.rate()),
+        })
+    }
+
+    pub fn seek(&self, plugin: &str, seconds: f64) {
+        if seconds.is_finite() && let Some(player) = self.owned_player(plugin) {
+            player.seek(seconds);
+        }
+    }
+
+    pub fn set_rate(&self, plugin: &str, rate: f32) {
+        if let Some(player) = self.owned_player(plugin) {
+            player.set_rate(rate);
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn push_signal<T>(queue: &Mutex<Vec<T>>, flag: &AtomicBool, item: T) {
     let mut g = queue.lock().unwrap_or_else(|e| e.into_inner());

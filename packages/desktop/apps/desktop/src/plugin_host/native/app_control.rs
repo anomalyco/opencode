@@ -289,7 +289,7 @@ fn validate_patch_sections(patch: &Map<String, Value>) -> Result<(), String> {
     }
     if let Some(last_used) = patch.get("workspaces").and_then(|w| w.get("lastUsed")) {
         let Some(entries) = last_used.as_object() else {
-            return Err("workspaces.lastUsed: expected an object mapping local project keys to \"default\" or \"workspace\".".to_owned());
+            return Err("workspaces.lastUsed: expected an object mapping local project keys to \"default\", \"workspace\" or a worktree path.".to_owned());
         };
         for key in entries.keys() {
             if !is_local_project_key(key) {

@@ -18,11 +18,11 @@ use crate::{App, Route};
 
 /// Whether `session`'s window-wide composer or parked draft slot belongs to the currently
 /// checked-out server, so same-ID sessions on another server cannot read or overwrite it.
-pub(crate) fn owns_session_draft(app: &App, session: &str) -> bool {
+pub(crate) fn owns_session_draft(app: &App, session: &str) -> bool { owns_session_draft_for(app, app.checkout.active_untracked(), session) }
+pub(super) fn owns_session_draft_for(app: &App, active: &ServerKey, session: &str) -> bool {
     if session.starts_with("draft_") {
         return true;
     }
-    let active = app.checkout.active_untracked();
     let Some(r) = app.kernel.slots.try_untracked(&crate::restore::RESTORE) else {
         return false;
     };
@@ -600,18 +600,21 @@ pub(super) fn set_parked_draft(app: &mut App, session: &str, draft: machine::Dra
     }
 }
 
-pub(super) fn merge_parked_draft(
-    app: &mut App,
-    session: &str,
-    text: String,
-    files: Vec<Attachment>,
-    paths: Vec<PathAttachment>,
-) {
+pub(super) fn merge_parked_draft(app: &mut App, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>) {
     let server = app.checkout.active_untracked().clone();
-    if !owns_session_draft(app, session) {
-        let incoming = ParkedDraft::from_draft(merge_input_draft(text, files, paths));
-        if parked_has_content(&incoming) {
-            app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(server, session, incoming);
+    merge_parked_draft_for(app, server, session, text, files, paths);
+}
+pub(super) fn merge_parked_draft_for(app: &mut App, server: ServerKey, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>) {
+    if !owns_session_draft_for(app, &server, session) {
+        let draft = merge_input_draft(text, files, paths);
+        if draft_has_content(&draft) {
+            let owns_restore = !session.starts_with("draft_")
+                && app.kernel.slots.try_untracked(&crate::restore::RESTORE)
+                    .is_some_and(|r| r.draft_owner(session).is_some_and(|o| same_peer_key(o, &server)));
+            if owns_restore && let Some(key) = crate::restore::draft_key(&Route::session(server.clone(), session)) {
+                merge_full_draft_into_restore(app, &server, key, ParkedDraft::from_draft(draft.clone()));
+            }
+            app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(server, session, ParkedDraft::from_draft(draft));
         }
         return;
     }
