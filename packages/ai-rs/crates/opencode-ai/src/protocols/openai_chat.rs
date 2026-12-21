@@ -2094,6 +2094,8 @@ pub struct ParserState {
     reasoning_phase: BlockPhase,
     tools: BTreeMap<usize, ToolSlot>,
     finished_tool_events: Vec<StreamEvent>,
+    // None reserves a synthetic slot until the provider sends that index.
+    tool_index_aliases: BTreeMap<usize, Option<usize>>,
     next_tool_index: usize,
     latest_tool_index: Option<usize>,
     usage: Option<Usage>,
@@ -2121,6 +2123,7 @@ impl ParserState {
             reasoning_phase: BlockPhase::Idle,
             tools: BTreeMap::new(),
             finished_tool_events: Vec::new(),
+            tool_index_aliases: BTreeMap::new(),
             next_tool_index: 0,
             latest_tool_index: None,
             usage: None,
@@ -2132,6 +2135,15 @@ impl ParserState {
     #[cfg(feature = "venice")]
     pub fn latest_tool_index(&self) -> Option<usize> {
         self.latest_tool_index
+    }
+
+    #[cfg(feature = "venice")]
+    pub fn provider_tool_index(&self, index: usize) -> usize {
+        self.tool_index_aliases
+            .get(&index)
+            .copied()
+            .flatten()
+            .unwrap_or(index)
     }
 
     pub fn tool_id_at(&self, index: usize) -> Option<&str> {
@@ -2424,22 +2436,53 @@ impl ParserState {
         events: &mut VecDeque<StreamEvent>,
     ) -> Result<()> {
         let tc_id = tc.id.as_deref().filter(|s| !s.is_empty());
-        let matched = self.find_tool_index_by_id(tc_id);
-        let fallback = if batch_len > 1 {
-            position
-        } else {
-            self.latest_tool_index.unwrap_or(position)
-        };
-        let fallback_id = self.tool_id_at(fallback);
-        let index = tc.index.or(matched).unwrap_or_else(|| {
-            if let (Some(id), Some(existing)) = (tc_id, fallback_id)
-                && existing != id
+        let index = if let Some(provided) = tc.index {
+            let slot = self.tool_index_aliases.get(&provided).copied();
+            let index = slot.flatten().unwrap_or(provided);
+            // A changed id alone can be a continuation. Require a named start after a complete object.
+            let reused = if let (Some(ToolSlot::Active(previous)), Some(id), Some(function)) =
+                (self.tools.get(&index), tc_id, tc.function.as_ref())
             {
+                let args = function.arguments.as_deref().unwrap_or("").trim_start();
+                !id.trim().is_empty()
+                    && id != previous.id
+                    && function
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| !name.trim().is_empty())
+                    && !self.custom_calls.contains(&index)
+                    && (args.is_empty() || args.starts_with('{'))
+                    && matches!(
+                        serde_json::from_str::<Value>(&previous.arguments),
+                        Ok(Value::Object(_))
+                    )
+            } else {
+                false
+            };
+            if slot == Some(None) || reused {
+                self.tool_index_aliases
+                    .insert(provided, Some(self.next_tool_index));
+                self.tool_index_aliases.insert(self.next_tool_index, None);
                 self.next_tool_index
             } else {
-                fallback
+                index
             }
-        });
+        } else {
+            let fallback = if batch_len > 1 {
+                position
+            } else {
+                self.latest_tool_index.unwrap_or(position)
+            };
+            self.find_tool_index_by_id(tc_id).unwrap_or_else(|| {
+                if let (Some(id), Some(existing)) = (tc_id, self.tool_id_at(fallback))
+                    && existing != id
+                {
+                    self.next_tool_index
+                } else {
+                    fallback
+                }
+            })
+        };
 
         self.latest_tool_index = Some(index);
         self.next_tool_index = self.next_tool_index.max(index + 1);
@@ -2878,6 +2921,70 @@ fn map_usage(obj: Map<String, Value>, metadata_key: &str, copilot_nano_aiu: Opti
 mod tests {
     use super::*;
     use crate::provider::Provider;
+
+    fn streamed_calls(chunks: Vec<Value>) -> Vec<(String, Value)> {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        for calls in chunks {
+            let chunk = json!({"choices":[{"delta":{"tool_calls":calls}}]});
+            state.step_str_into(&chunk.to_string(), &mut out).unwrap();
+        }
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        out.into_iter()
+            .filter_map(|event| match event {
+                StreamEvent::ToolCall(call) => Some((call.id, call.input)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reused_index_does_not_capture_a_later_provider_index() {
+        let calls = streamed_calls(vec![
+            json!([
+                {"index":0,"id":"a","function":{"name":"weather","arguments":"{}"}},
+                {"index":0,"id":"b","function":{"name":"weather","arguments":r#"{"city":""#}},
+                {"index":1,"id":"c","function":{"name":"weather","arguments":""}}
+            ]),
+            json!([
+                {"index":1,"function":{"arguments":"{}"}},
+                {"index":0,"function":{"arguments":r#"London"}"#}}
+            ]),
+        ]);
+        assert_eq!(
+            calls,
+            vec![
+                ("a".into(), json!({})),
+                ("b".into(), json!({"city":"London"})),
+                ("c".into(), json!({})),
+            ]
+        );
+    }
+
+    #[test]
+    fn explicit_indexes_survive_changed_blank_and_repeated_ids() {
+        let calls = streamed_calls(vec![
+            json!([
+                {"index":0,"id":"a","function":{"name":"weather","arguments":r#"{"ci"#}},
+                {"index":1,"id":"a","function":{"name":"weather","arguments":"{}"}}
+            ]),
+            json!([{"index":0,"id":"changed","function":{"arguments":r#"ty":""#}}]),
+            json!([{"index":0,"id":"","function":{"arguments":r#"Paris"}"#}}]),
+        ]);
+        assert_eq!(
+            calls,
+            vec![
+                ("a".into(), json!({"city":"Paris"})),
+                ("a".into(), json!({}))
+            ]
+        );
+    }
 
     fn test_state() -> ParserState {
         let model = Provider::builder("openai")
