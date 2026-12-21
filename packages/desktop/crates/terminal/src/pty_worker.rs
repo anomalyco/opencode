@@ -59,8 +59,11 @@ pub(crate) fn apply_worker_cmd(
             return true;
         }
         WorkerCmd::Key(key) => {
-            screen.note_user_input(Instant::now());
-            out_bytes.extend_from_slice(&screen.core.encode_key(&key));
+            let encoded = screen.core.encode_key(&key);
+            if !encoded.is_empty() {
+                screen.note_user_input(Instant::now());
+                out_bytes.extend_from_slice(&encoded);
+            }
             return true;
         }
         WorkerCmd::Mouse(mouse) => {

@@ -13,7 +13,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU32;
 
@@ -244,6 +244,8 @@ pub(crate) struct TabRetained {
     pub(crate) vis_rows: Cell<u16>,
     /// Last top-row offset applied when windowing a snapshot taller than `vis_rows`.
     pub(crate) row_offset: Cell<u16>,
+    /// Owned keys currently held while Kitty `report_event_types` is active (zero-heap inline).
+    pub(crate) held_keys: RefCell<crate::input::HeldKeys>,
 }
 
 impl TabRetained {
@@ -269,6 +271,16 @@ impl TabRetained {
             .is_some_and(OuterShellStamp::has_quote_corner)
     }
 
+    #[inline]
+    pub(crate) fn held_keys_empty(&self) -> bool {
+        self.held_keys.borrow().is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn clear_held_keys(&self) {
+        self.held_keys.borrow_mut().clear();
+    }
+
     /// Resets cached generation and structural snapshots after a PTY session reattaches.
     pub(crate) fn reset_for_reattach(&self) {
         self.last_gen.set(u64::MAX);
@@ -280,6 +292,7 @@ impl TabRetained {
         self.last_mouse_cell.set(None);
         self.vis_rows.set(0);
         self.row_offset.set(0);
+        self.clear_held_keys();
     }
 
     /// Records the structural state committed by an outer full rebuild of `tab`.
