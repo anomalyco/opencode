@@ -1,12 +1,13 @@
 //! Attach local paths and run remote file transfers for the composer.
 
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::{PathAttachment, Server, UploadError};
-use rune::Tx;
+use rune::{Tx, WakeKey};
 use rune::machine::{Attempt, Effects};
 use session_view::composer::attachments::audio;
 
@@ -17,6 +18,65 @@ use super::{
 
 /// How often a moving body's progress reaches the window.
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+/// Unique even ASCII `WakeKey` (`b"attc_xfr"`, LSB `0`) for active upload stall-timeout wakes.
+const ATTACH_TRANSFER_WAKE_KEY: WakeKey = WakeKey::new(0x6174_7463_5f78_6672);
+/// Cap on tracked per-window upload wakes so closed windows cannot retain entries unboundedly.
+const MAX_ARMED_WINDOWS: usize = 64;
+
+struct ArmedWakes {
+    entries: Vec<(usize, f64)>,
+    evicted: bool,
+}
+
+thread_local! {
+    static HAS_ARMED: Cell<bool> = const { Cell::new(false) };
+    static ARMED_WAKES: RefCell<ArmedWakes> = const { RefCell::new(ArmedWakes { entries: Vec::new(), evicted: false }) };
+}
+
+fn sync_wake(runner_id: usize, due: Option<f64>, tx: &mut Tx) {
+    let clock = tx.clock();
+    if clock.is_finite()
+        && let Some(at) = due.filter(|d| d.is_finite())
+    {
+        let already = ARMED_WAKES.with_borrow_mut(|armed| {
+            if let Some((_, prev)) = armed.entries.iter_mut().find(|(id, _)| *id == runner_id) {
+                if *prev > clock && prev.to_bits() == at.to_bits() {
+                    return true;
+                }
+                *prev = at;
+                return false;
+            }
+            if armed.entries.len() >= MAX_ARMED_WINDOWS {
+                armed.entries.remove(0);
+                armed.evicted = true;
+            }
+            armed.entries.push((runner_id, at));
+            HAS_ARMED.set(true);
+            false
+        });
+        if !already {
+            tx.wake_at_key(ATTACH_TRANSFER_WAKE_KEY, at);
+        }
+        return;
+    }
+    if !HAS_ARMED.get() {
+        return;
+    }
+    let should_cancel = ARMED_WAKES.with_borrow_mut(|armed| {
+        if let Some(pos) = armed.entries.iter().position(|(id, _)| *id == runner_id) {
+            armed.entries.swap_remove(pos);
+            if armed.entries.is_empty() && !armed.evicted {
+                HAS_ARMED.set(false);
+            }
+            true
+        } else {
+            armed.evicted
+        }
+    });
+    if should_cancel {
+        tx.cancel_wake(ATTACH_TRANSFER_WAKE_KEY);
+    }
+}
 
 fn push_path_attachment(host: &mut dyn AttachmentsHost, attachment: PathAttachment) {
     if !host.attach_mut().add_path(attachment) {
@@ -388,16 +448,17 @@ fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: St
 /// or stalled since lands nowhere.
 pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
     let now = tx.clock();
-    let (events, stall_due) = {
+    let (runner_id, events, next_stall) = {
         let a = host.attach_ref();
         let mut events = Vec::new();
         while let Ok(copied) = a.runner.uploads_rx.try_recv() {
             events.push(copied);
         }
-        let stall_due = a.uploads.next_stall().is_some_and(|due| now + 1e-9 >= due);
-        (events, stall_due)
+        (std::ptr::from_ref(a.runner).addr(), events, a.uploads.next_stall())
     };
+    let stall_due = next_stall.is_some_and(|due| now + 1e-9 >= due);
     if events.is_empty() && !stall_due {
+        sync_wake(runner_id, next_stall, tx);
         return false;
     }
     let mut changed = false;
@@ -521,6 +582,7 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
         changed |= !effects.is_empty();
         upload_effects(host, effects, None, tx);
     }
+    sync_wake(runner_id, host.attach_ref().uploads.next_stall(), tx);
     changed
 }
 
@@ -551,8 +613,7 @@ fn upload_effects(
     let mut aborted_same_draft: Vec<(Attempt, bool)> = Vec::new();
     for effect in effects {
         match effect {
-            uploads::Effect::Run(_) => {}
-            uploads::Effect::WakeAt(due) => tx.wake_at(due),
+            uploads::Effect::Run(_) | uploads::Effect::WakeAt(_) => {}
             uploads::Effect::Abort(attempt) => {
                 let run = host.attach_mut().runner.runs.remove(&attempt);
                 if let Some(run) = run {
