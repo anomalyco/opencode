@@ -8,8 +8,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub use opencode_feature_updater::{
     BuildInfo, DiagnosticSnapshot, Polled, StateView, Updater, UpdaterConfig, UpdaterHost,
-    arm_relaunch_on_quit, diagnostic_snapshot, finish_quit, handoff_quit, installs_on_quit, poll,
-    poll_owed, read_store_diagnostic_with, shared_enabled, supports_install_on_quit,
+    arm_relaunch_on_quit, diagnostic_snapshot, finish_quit, flush_quit_timing, handoff_quit,
+    installs_on_quit, mark_quit_timing, mark_quit_timing_once, poll, poll_owed,
+    read_store_diagnostic_with, shared_enabled, supports_install_on_quit,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -581,11 +582,8 @@ pub mod apply {
         super::init();
         #[cfg(windows)]
         {
-            // The helper is the new version's own executable (a hard link to it): what it reads of
-            // itself while it waits for the old version to exit is in memory when it starts the new one.
-            if std::env::args().nth(1).as_deref() == Some("--apply-update") {
-                rune::handoff::warm_image_pages();
-            }
+            // Leave standby image warming to `rune-update`'s supervisor; premature unchunked
+            // `PrefetchVirtualMemory` here stalls helper entry / exit wait by ~150-207 ms on Windows.
             opencode_feature_updater::apply::run_if_asked_with(crate::dirs::data, crate::launch::product);
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
