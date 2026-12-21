@@ -121,25 +121,34 @@ fn routed_workspace<'a>(host: &'a dyn TerminalSurfaceHost, wk: &str) -> Option<&
     host.terminal_untracked().workspaces.get(wk)
 }
 
-pub(super) fn tab_is_active_routed(host: &dyn TerminalSurfaceHost, wk: &str, tid: &str) -> bool {
+pub(super) fn tab_is_active_routed(
+    host: &dyn TerminalSurfaceHost,
+    wk: &str,
+    tid: &str,
+    narrow_layout: bool,
+) -> bool {
     let Some(ws) = routed_workspace(host, wk) else {
         return false;
     };
     if effective_active_tab(ws) != Some(tid) || !ws.tabs.iter().any(|t| t.id == tid) {
         return false;
     }
-    host.side_tab_visible(&panel_key(tid)) || host.narrow_terminal_active()
+    if narrow_layout {
+        return host.narrow_terminal_active();
+    }
+    host.side_tab_visible(&panel_key(tid))
 }
 
 /// Validates a deferred pointer action (`Menu` or `FollowLink`) that may target a visible sibling
 /// tab in a split/bottom pane without making it `ws.active`: requires `ws.active` unchanged, the
-/// target tab still present, and the tab still visible in its pane (keeping the stricter active-tab
-/// check in narrow mode, where only one terminal tab is shown at a time).
+/// target tab still present, and the tab still visible in its pane. In narrow layout, stored desktop
+/// pane openness (`side_tab_visible`) is never consulted so actions cannot replay over conversation.
 pub(super) fn tab_is_visible_routed(
     host: &dyn TerminalSurfaceHost,
     wk: &str,
     tid: &str,
     origin_active: Option<&str>,
+    narrow_layout: bool,
 ) -> bool {
     let Some(ws) = routed_workspace(host, wk) else {
         return false;
@@ -148,18 +157,24 @@ pub(super) fn tab_is_visible_routed(
     if active != origin_active || !ws.tabs.iter().any(|t| t.id == tid) {
         return false;
     }
-    if host.narrow_terminal_active() {
-        return active == Some(tid);
+    if narrow_layout {
+        return host.narrow_terminal_active() && active == Some(tid);
     }
     host.side_tab_visible(&panel_key(tid))
 }
 
+/// Validates a deferred wide tab-strip action (`TabMenu` or `RenameStart`); rejected in narrow
+/// layout because `narrow::view` renders its own strip without `side_ops::tab_label`.
 pub(super) fn tab_label_matches_origin(
     host: &dyn TerminalSurfaceHost,
     wk: &str,
     id: &str,
     origin_active: Option<&str>,
+    narrow_layout: bool,
 ) -> bool {
+    if narrow_layout {
+        return false;
+    }
     let Some(ws) = routed_workspace(host, wk) else {
         return false;
     };

@@ -164,7 +164,9 @@ mod imp {
     fn install_hooks(s: &mut App, tx: &mut Tx) {
         split_bridge::install_for::<App>();
         if s.kernel.slots.try_get_mut(&TERMINAL).is_some() {
-            split_bridge::replay_pending(s, tx);
+            let narrow_layout =
+                Tracked::untracked(&s.layout).narrow.is_narrow() && s.fixture_run.stage.is_none();
+            split_bridge::replay_pending(s, narrow_layout, tx);
         } else {
             let _had = split_bridge::clear_ephemeral();
         }

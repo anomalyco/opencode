@@ -388,7 +388,7 @@ pub fn install_for<H: TerminalSurfaceHost + 'static>() {
 }
 
 /// Replays the buffered overlay action if its originating tab and snapshot are still current.
-pub fn replay_pending(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
+pub fn replay_pending(host: &mut dyn TerminalSurfaceHost, narrow_layout: bool, tx: &mut Tx) {
     let pending = PENDING.with(|cell| cell.borrow_mut().take());
     WANTS_NARROW.set(false);
     WANTS_QUOTE.set(false);
@@ -398,26 +398,26 @@ pub fn replay_pending(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
         return;
     };
     match action {
-        PendingAction::Find { wk, tid } if tab_is_active_routed(host, &wk, &tid) => {
+        PendingAction::Find { wk, tid } if tab_is_active_routed(host, &wk, &tid, narrow_layout) => {
             (hooks.find_open)(host, &wk, &tid);
         }
         PendingAction::Menu { wk, tid, origin_active, press }
-            if tab_is_visible_routed(host, &wk, &tid, origin_active.as_deref()) =>
+            if tab_is_visible_routed(host, &wk, &tid, origin_active.as_deref(), narrow_layout) =>
         {
             (hooks.menu_open)(host, &wk, &tid, press, tx);
         }
         PendingAction::TabMenu { wk, id, origin_active, press }
-            if tab_label_matches_origin(host, &wk, &id, origin_active.as_deref()) =>
+            if tab_label_matches_origin(host, &wk, &id, origin_active.as_deref(), narrow_layout) =>
         {
             (hooks.rename_menu)(host, &id, press, tx);
         }
         PendingAction::RenameStart { wk, id, origin_active, source }
-            if tab_label_matches_origin(host, &wk, &id, origin_active.as_deref()) =>
+            if tab_label_matches_origin(host, &wk, &id, origin_active.as_deref(), narrow_layout) =>
         {
             (hooks.rename_start)(host, &id, source, tx);
         }
         PendingAction::FollowLink { wk, tid, origin_active, pos, flags, snap }
-            if tab_is_visible_routed(host, &wk, &tid, origin_active.as_deref())
+            if tab_is_visible_routed(host, &wk, &tid, origin_active.as_deref(), narrow_layout)
                 && capture_link_token(host, &wk, &tid, pos.1) == Some(snap) =>
         {
             (hooks.links_follow)(host, &wk, &tid, pos, flags, tx);
