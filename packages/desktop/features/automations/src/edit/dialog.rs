@@ -112,7 +112,7 @@ fn view_inner(s: &dyn AutomationsHost, p: &Pal, ops: &dyn EditDialogOps) -> Vec<
     let Edit::Open(form) = &st.edit else {
         return Vec::new();
     };
-    let (f, k, now) = (&st.edit_fields, &kit(p), s.now_ms());
+    let (f, k, now) = (&st.edit_fields, &kit(p), s.now_minute_ms());
     let saving = matches!(form.phase, Phase::Saving(_));
     let title = t!("rune.automations.edit.title");
     // The calendar popovers, drawn over the dialog.
