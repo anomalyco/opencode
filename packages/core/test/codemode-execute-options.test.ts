@@ -19,6 +19,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
+import { codeModeServices } from "./fixture/codemode"
 import { testEffect } from "./lib/effect"
 import { executeTool, noToolCalls } from "./lib/tool"
 
@@ -105,16 +106,34 @@ describe("execute timeout and background", () => {
     }),
   )
 
-  it.effect("adds timeout and background with full_codemode", () =>
+  it.effect("adds timeout, limits, and background with full_codemode", () =>
     Effect.sync(() => {
-      expect(Object.keys(tool(true).input.fields)).toEqual(["code", "timeout", "background"])
-      expect(Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 3000, background: true })).toEqual({
+      expect(Object.keys(tool(true).input.fields)).toEqual([
+        "code",
+        "timeout",
+        "maxRuntime",
+        "maxToolCalls",
+        "background",
+      ])
+      expect(
+        Schema.decodeUnknownSync(CodeModeTool.FullInput)({
+          code: "1",
+          timeout: 3000,
+          maxRuntime: 6000,
+          maxToolCalls: 2000,
+          background: true,
+        }),
+      ).toEqual({
         code: "1",
         timeout: 3000,
+        maxRuntime: 6000,
+        maxToolCalls: 2000,
         background: true,
       })
-      expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 0 })).toThrow()
-      expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 1.5 })).toThrow()
+      for (const field of ["timeout", "maxRuntime", "maxToolCalls"] as const) {
+        expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", [field]: 0 })).toThrow()
+        expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", [field]: 1.5 })).toThrow()
+      }
       expect(tool(true).description).toContain("Don't poll, sleep, or run it again.")
     }),
   )
@@ -269,6 +288,35 @@ describe("execute timeout and background", () => {
       expect(bgError).toEqual(foregroundError)
       expect(yield* h.jobs.pendingBackground).toEqual([])
       expect(h.notices).toEqual([])
+    }),
+  )
+
+  it.live("a runaway background script stops at its runtime limit and notifies its owner", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const tools = yield* Tool.Service
+      const result = yield* executeTool(
+        tools,
+        {
+          sessionID: Session.ID.make("ses_bg_limit"),
+          agent: Agent.ID.make("build"),
+          messageID: SessionMessage.ID.create(),
+          call: {
+            type: "tool-call",
+            id: "call-execute",
+            name: "execute",
+            input: { code: "while (true) {}", background: true, maxRuntime: 100 },
+          },
+        },
+        { mode: { full: true, agents: false }, services: codeModeServices(process.cwd()) },
+      ).pipe(Effect.provideService(CodeModeJob.Current, h.run))
+      const jobID = String(result.metadata?.jobID)
+      expect((yield* h.jobs.get(jobID))?.status).toBe("running")
+      yield* Deferred.await(h.notified)
+      expect(h.notices).toHaveLength(1)
+      expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "error" })
+      expect(h.notices[0]?.text).toContain("timed out after 100ms")
+      expect((yield* h.jobs.get(jobID))?.status).toBe("error")
     }),
   )
 

@@ -253,8 +253,8 @@ const description = (full: boolean, repl: boolean, wait: boolean) =>
     ...(full
       ? [
           wait
-            ? "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. Until it finishes, do other work, or call the top-level `wait` tool when you have nothing else to do to block and get its result. Don't poll, sleep, or run it again."
-            : "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.",
+            ? "After its timeout (2 minutes by default), a script moves to the background and keeps going; `background: true` starts it there. Until then, do other work, or call `wait` to block. Don't poll, sleep, or run it again. Limits: 10 minutes (includes tool waits) and 1000 tool calls; raise with `maxRuntime` or `maxToolCalls`."
+            : "After its timeout (2 minutes by default), a script moves to the background and keeps going; `background: true` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again. Limits: 10 minutes (includes tool waits) and 1000 tool calls; raise with `maxRuntime` or `maxToolCalls`.",
           // Only described with full Code Mode, where scripts can call write, edit and shell.
           "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
           "// @input: readme <<'END'",
@@ -266,17 +266,37 @@ const description = (full: boolean, repl: boolean, wait: boolean) =>
       : []),
   ].join("\n")
 
+const DEFAULT_RUNTIME_MS = 10 * 60_000
+const DEFAULT_MAX_TOOL_CALLS = 1000
+
+// Execution limits are per call, so a longer script can raise a limit without changing the defaults for every run.
+const executionLimits = (maxRuntime?: number, maxToolCalls?: number): CodeMode.ExecutionLimits => ({
+  timeoutMs: maxRuntime ?? DEFAULT_RUNTIME_MS,
+  maxToolCalls: maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS,
+})
+
 // Mirrors the shell tool's `timeout` and `background`; only with `full_codemode`, where every script runs as a job.
 export const FullInput = Schema.Struct({
   ...CodeMode.Input.fields,
   timeout: Schema.optionalKey(PositiveInt).annotate({
-    description: `Optional time in milliseconds to wait for the script before moving it to the background (default ${2 * 60 * 1_000}). The script keeps running in the background after that; it is never stopped. With \`background: true\` the call returns immediately instead.`,
+    description: `Optional time in milliseconds to wait for the script before moving it to the background (default ${2 * 60 * 1_000}). The script keeps running in the background after that, up to its runtime limit. With \`background: true\` the call returns immediately instead.`,
+  }),
+  maxRuntime: Schema.optionalKey(PositiveInt).annotate({
+    description: `Optional maximum runtime in milliseconds while the script is running, including time waiting on tool calls, before it is stopped (default ${DEFAULT_RUNTIME_MS}). Raise it for long shell, agent, or MCP calls.`,
+  }),
+  maxToolCalls: Schema.optionalKey(PositiveInt).annotate({
+    description: `Optional maximum number of tool calls the script may make before it is stopped (default ${DEFAULT_MAX_TOOL_CALLS}). Raise it for larger scripts.`,
   }),
   background: Schema.optionalKey(Schema.Boolean).annotate({
     description:
       "Start the script in the background and return its job ID at once, for work you don't need to wait on.",
   }),
 })
+
+type ExecuteInput = CodeMode.Input & {
+  readonly maxRuntime?: number
+  readonly maxToolCalls?: number
+}
 
 type RunServices = Run | CodeModeExecution.Service | Permission.Service | CodeModeAgents.Service
 
@@ -985,6 +1005,7 @@ export const create = (options: {
       // Register the resumed run before the snapshot goes, so a restart between the two still finds one of them. It
       // takes the saved entry's place, which is spent along with its snapshot.
       const selected = runExtensions(options.mode)
+      const resumedRuntime = runtime(options.inventory, options.mode.full ? executionLimits() : {})
       const bytes = saved.value.saved.bytes
       const launched = yield* launch(
         runID,
@@ -995,14 +1016,14 @@ export const create = (options: {
               sessionID: context.sessionID,
               messageID: context.messageID,
               runID,
-              runtime: runtime(options.inventory),
+              runtime: resumedRuntime,
               extensions: selected,
               modeKey: CodeModeRepl.modeKey(options.mode.agents),
               location,
               subagent: options.mode.subagent,
               state: bytes,
             })
-          : runtime(options.inventory).resume(bytes, { extensions: selected }),
+          : resumedRuntime.resume(bytes, { extensions: selected }),
         saved.value.state,
       )
       // The snapshot is spent once resumed; a later suspend saves a new one.
@@ -1024,14 +1045,19 @@ export const create = (options: {
         })
 
   // Start runs the program in this process; wait settles it, or resumes it from its snapshot in a fresh process.
-  const phases: DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData> = durableExecute({
-    start: ({ code }: CodeMode.Input, context) =>
+  const phases: DurableExecute<ExecuteInput, typeof ExecuteOutput, RunData> = durableExecute({
+    start: (input: ExecuteInput, context) =>
       Effect.gen(function* () {
+        const { code } = input
         if (options.mode.full && options.handoff?.active() === true)
           return yield* new ToolError({ message: ServerHandoff.REFUSED })
         // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by its ID. Another
         // blocking job (a subagent, say) still gets a fresh run ID.
         const runID = (yield* CodeModeJobRun.RunID) ?? `cmr_${Identifier.ascending()}`
+        const selected = runtime(
+          options.inventory,
+          options.mode.full ? executionLimits(input.maxRuntime, input.maxToolCalls) : {},
+        )
         if (options.mode.full && options.mode.repl === true && options.repl !== undefined) {
           const blocks = CodeModeInputBlocks.parse(code)
           if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
@@ -1043,7 +1069,7 @@ export const create = (options: {
               sessionID: context.sessionID,
               messageID: context.messageID,
               runID,
-              runtime: runtime(options.inventory),
+              runtime: selected,
               extensions: runExtensions(options.mode),
               modeKey: CodeModeRepl.modeKey(options.mode.agents),
               location,
@@ -1060,7 +1086,7 @@ export const create = (options: {
         yield* launch(
           runID,
           context,
-          runtime(options.inventory).program(program.script, bindings(context.sessionID, program.inputs), {
+          selected.program(program.script, bindings(context.sessionID, program.inputs), {
             extensions: runExtensions(options.mode),
             runId: runID,
           }),
@@ -1079,10 +1105,10 @@ export const create = (options: {
     output: ExecuteOutput,
     // Typed by what wait settles, which the phases' generic result type widens.
     execute: Object.assign(
-      (input: CodeMode.Input, context: ToolContext) => phases(input, context) as Effect.Effect<Settled, Error>,
+      (input: ExecuteInput, context: ToolContext) => phases(input, context) as Effect.Effect<Settled, Error>,
       phases,
-    ) as ((input: CodeMode.Input, context: ToolContext) => Effect.Effect<Settled, Error>) &
-      DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData>,
+    ) as ((input: ExecuteInput, context: ToolContext) => Effect.Effect<Settled, Error>) &
+      DurableExecute<ExecuteInput, typeof ExecuteOutput, RunData>,
   } satisfies Info
   return Object.assign(created, {
     /**
@@ -1248,8 +1274,9 @@ function renderCatalog(root: CatalogNode): ReadonlyArray<CodeModeCatalog.Tool | 
 }
 
 // Inventories are immutable snapshots, so tool definitions, schemas, and the search index are built
-// once per inventory and shared by its catalog and every execution.
-const runtimes = new WeakMap<Inventory, CodeMode.Runtime<RunServices>>()
+// once per inventory and limits, and shared by its catalog and every execution with the same limits.
+const runtimes = new WeakMap<Inventory, Map<string, CodeMode.Runtime<RunServices>>>()
+const RUNTIME_CACHE_LIMIT = 8
 
 function unlisted(inventory: Inventory): ((path: string) => CodeMode.Unlisted<Run> | undefined) | undefined {
   const registry = inventory.registry
@@ -1272,16 +1299,31 @@ function unlisted(inventory: Inventory): ((path: string) => CodeMode.Unlisted<Ru
   }
 }
 
-function runtime(inventory: Inventory) {
-  const cached = runtimes.get(inventory)
-  if (cached) return cached
+function runtime(inventory: Inventory, limits: CodeMode.ExecutionLimits = {}) {
+  let cache = runtimes.get(inventory)
+  if (cache === undefined) {
+    cache = new Map()
+    runtimes.set(inventory, cache)
+  }
+  const key = `${limits.timeoutMs ?? ""}:${limits.maxToolCalls ?? ""}:${limits.maxOutputBytes ?? ""}`
+  const cached = cache.get(key)
+  if (cached !== undefined) {
+    cache.delete(key)
+    cache.set(key, cached)
+    return cached
+  }
   const created = CodeMode.make({
     tools: inventoryTools(inventory),
     unlisted: unlisted(inventory),
     extensions,
     hooks: runHooks,
+    limits,
   })
-  runtimes.set(inventory, created)
+  if (cache.size >= RUNTIME_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, created)
   return created
 }
 
