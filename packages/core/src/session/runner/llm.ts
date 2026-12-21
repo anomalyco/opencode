@@ -9,6 +9,7 @@ import { CodeModeAgents } from "../../codemode/agents.js"
 import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
+import { FreeUsage } from "../../free-usage.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
 import { Environments } from "../../environments.js"
 import { SessionCwd } from "../cwd.js"
@@ -633,6 +634,7 @@ export const node = makeLocationNode({
     ServerHandoff.node,
     CodeModeRepl.node,
     ToolOutput.node,
+    FreeUsage.node,
     Database.node,
   ],
 })

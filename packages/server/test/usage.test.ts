@@ -67,12 +67,16 @@ it.live("returns the usage limits of the OpenCode Console workspace a location i
   }),
 )
 
-it.live("returns null for a location that isn't signed in to OpenCode Console", () =>
+it.live("returns local free-tier usage for a location that isn't signed in to OpenCode Console", () =>
   Effect.gen(function* () {
-    const result = yield* request(() => Effect.succeed(undefined))
+    const limits: UsageLimits.Info = {
+      budgets: [],
+      free: { used: 4, resetsAt: 1793491200000 },
+    }
+    const result = yield* request(() => Effect.succeed(limits))
 
     expect(result.status).toBe(200)
-    expect(result.body).toMatchObject({ data: null })
+    expect(result.body).toMatchObject({ data: limits })
   }),
 )
 

@@ -307,3 +307,58 @@ test("/usage lists the Go allowance above the Console limits once the workspace 
   expect(off).not.toContain("5-hour")
   expect(off).toContain("No limits apply to your models")
 })
+
+
+test("/usage shows locally counted free-tier messages when signed out of OpenCode Console", async () => {
+  const session = {
+    id: "ses_free_usage",
+    projectID: "proj_test",
+    location: { directory },
+    title: "Free usage",
+    agent: "build",
+    model: { providerID: "opencode", id: "free-model" },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 1, updated: 1 },
+  }
+  const resetsAt = Date.parse("2026-11-01T00:00:00Z")
+  await using state = await tmpdir()
+  await using setup = await createAppFixture({
+    width: 110,
+    height: 30,
+    state: state.path,
+    args: { sessionID: session.id },
+    config: { animations: false, tabs: { mode: "off" }, experimental: { "new-designs": true } },
+    fetch: (url) => {
+      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+      if (url.pathname === `/api/session/${session.id}/message`)
+        return json({
+          data: [{ id: "msg_user", type: "user", text: "Refactor the parser", time: { created: 1 } }],
+          cursor: {},
+        })
+      if ([`/api/session/${session.id}/inbox`, `/api/session/${session.id}/permission`].includes(url.pathname))
+        return json({ data: [] })
+      if (url.pathname === "/api/agent")
+        return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
+      if (url.pathname === "/api/provider")
+        return json({ location, data: [{ id: "opencode", integrationID: "opencode", name: "OpenCode" }] })
+      if (url.pathname === "/api/model")
+        return json({ location, data: [{ ...model("free-model", "Free Model", 0) }] })
+      if (url.pathname === "/api/experimental/usage/limits")
+        return json({ location, data: { budgets: [], free: { used: 7, resetsAt } } })
+      return undefined
+    },
+  })
+
+  await setup.ready
+  await setup.waitForFrame((frame) => frame.includes("Refactor the parser"))
+  await setup.mockInput.typeText("/usage")
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes("Free messages today"))
+  const frame = setup.captureCharFrame()
+  expect(frame).toContain("Not signed in to OpenCode Console")
+  expect(frame).toContain("Free tier")
+  expect(frame).toContain("Free messages today")
+  expect(frame).toContain("7 used")
+})

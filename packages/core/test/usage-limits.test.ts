@@ -1,5 +1,6 @@
 import { expect } from "bun:test"
 import { Credential } from "@opencode/core/credential"
+import { FreeUsage } from "@opencode/core/free-usage"
 import { Integration } from "@opencode/core/integration"
 import { ProviderRefresh } from "@opencode/core/plugin/provider/refresh"
 import { UsageLimits } from "@opencode/core/usage-limits"
@@ -55,6 +56,8 @@ const goUsage = {
   usage: { rolling: meter("ok", 42), weekly: meter("ok", 18), monthly: meter("rate-limited", 100) },
 }
 
+const free = { used: 3, resetsAt: Date.parse("2026-10-24T00:00:00.000Z") }
+
 /** Usage limits for a location whose active OpenCode Console connection resolves to `credential`. */
 const withLimits = <A, E>(
   credential: Credential.Value | undefined,
@@ -73,7 +76,7 @@ const withLimits = <A, E>(
     Effect.provide(
       UsageLimits.layer.pipe(
         Layer.provide(
-          Layer.merge(
+          Layer.mergeAll(
             Layer.mock(Integration.Service, {
               revision: () => 0,
               get: unused,
@@ -97,6 +100,7 @@ const withLimits = <A, E>(
               oauth: { connect: unused, status: unused, complete: unused, cancel: unused },
               command: { connect: unused, status: unused, cancel: unused },
             }),
+            Layer.succeed(FreeUsage.Service, FreeUsage.Service.of({ today: () => Effect.succeed(free), record: unused })),
             Layer.merge(
               Layer.succeed(
                 HttpClient.HttpClient,
@@ -175,6 +179,7 @@ it.effect("reads the member's Go allowance and budgets from the Console they sig
           resetsAt: Date.parse("2026-11-01T00:00:00.000Z"),
         },
       ],
+      free,
     })
     // A Go allowance is what the provider config may still lack, so the read asks for a reload.
     expect(refreshes).toEqual(["opencode"])
@@ -243,15 +248,16 @@ it.effect("has no Go allowance or budgets to show where Console refuses them", (
         usageURL: "https://dev.opencode.ai/console/wrk_anomaly/activity/overview",
       },
       budgets: [],
+      free,
     })
     // Without Go there is no subscription for the cached config to have missed.
     expect(refreshes).toEqual([])
   }),
 )
 
-it.effect("has nothing to show for a location that isn't signed in to OpenCode Console", () =>
+it.effect("shows only the local free-tier usage for a location that isn't signed in to OpenCode Console", () =>
   Effect.gen(function* () {
-    expect(yield* read(undefined, () => Response.json([budget]))).toBeUndefined()
+    expect(yield* read(undefined, () => Response.json([budget]))).toEqual({ budgets: [], free })
   }),
 )
 

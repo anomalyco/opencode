@@ -19529,7 +19529,7 @@
             }
           }
         },
-        "description": "Return the OpenCode Go allowance and Console budgets of the OpenCode Console workspace the location is signed in to, or null when it isn't signed in.",
+        "description": "Return the OpenCode Go allowance and Console budgets of the OpenCode Console workspace the location is signed in to, or only the locally counted free-tier usage when it isn't signed in.",
         "summary": "Get usage limits"
       }
     },
@@ -32112,6 +32112,22 @@
         "required": ["providerID", "modelID", "name"],
         "additionalProperties": false
       },
+      "UsageLimits.Free": {
+        "type": "object",
+        "properties": {
+          "used": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "resetsAt": {
+            "type": "number",
+            "description": "Milliseconds since the Unix epoch"
+          }
+        },
+        "required": ["used", "resetsAt"],
+        "additionalProperties": false
+      },
       "UsageLimits.Go": {
         "type": "object",
         "properties": {
@@ -32155,9 +32171,12 @@
             "items": {
               "$ref": "#/components/schemas/UsageLimits.Budget"
             }
+          },
+          "free": {
+            "$ref": "#/components/schemas/UsageLimits.Free"
           }
         },
-        "required": ["workspace", "budgets"],
+        "required": ["budgets"],
         "additionalProperties": false
       },
       "UsageLimits.Meter": {

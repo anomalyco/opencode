@@ -54,12 +54,14 @@ export function useUsageLimits() {
     usage,
     /** The workspace's Go allowance, shown at the top of `/usage`. */
     go: () => info()?.go,
+    /** Locally counted free-tier messages for today. */
+    free: () => info()?.free,
     served: (providerID: string) => servedByConsole(providers().get(providerID)),
     /** Whether OpenCode Console serves the provider, Go included. */
     fromConsole: (providerID: string) => providers().get(providerID)?.integrationID === "opencode",
     /** A paid model OpenCode Console serves without any limit on it. */
     unlimited: (model: ModelInfo) =>
-      Boolean(info()) &&
+      Boolean(info()?.workspace) &&
       servedByConsole(providers().get(model.providerID)) &&
       !model.cost.every((cost) => cost.input === 0) &&
       usage(model) === undefined,
@@ -97,6 +99,19 @@ export function DialogUsage() {
     if (!value) return []
     return GO_WINDOWS.map(([window, title]) => ({ title, value: `go:${window}`, meter: value[window] }))
   })
+  const free = createMemo(() => {
+    const value = limits.free()
+    if (!value) return []
+    return [
+      {
+        title: "Free messages today",
+        value: "free",
+        category: "Free tier",
+        description: `resets ${formatReset(value.resetsAt)}`,
+        footer: `${value.used} used`,
+      },
+    ]
+  })
   // Spend shared between models would look counted twice on every row, so only the selected one shows it.
   const [active, setActive] = createSignal<string>()
   const selected = () => active() ?? go()[0]?.value ?? (rows()[0] ? key(rows()[0].model) : undefined)
@@ -109,7 +124,7 @@ export function DialogUsage() {
           <DialogSelect
             title="Usage"
             description={[
-              info().workspace.name ? `Workspace: ${info().workspace.name}` : undefined,
+              info().workspace?.name ? `Workspace: ${info().workspace?.name}` : "Not signed in to OpenCode Console",
               rows().length > 0
                 ? `${go().length > 0 ? "Console limits reset" : "Resets"} ${formatReset(resets())}`
                 : undefined,
@@ -129,12 +144,13 @@ export function DialogUsage() {
               ...rows().map((row) => ({
                 title: row.model.name,
                 value: key(row.model),
-                category: go().length > 0 ? "Console limits" : undefined,
+                category: go().length > 0 || free().length > 0 ? "Console limits" : undefined,
                 footer: selected() === key(row.model) ? `${formatDollars(row.usage.left)} left` : undefined,
                 footerColor:
                   row.level === "out" || row.level === "reached" ? theme.text.feedback.error.base : undefined,
                 onSelect: () => dialog.replace(() => <DialogUsageModel model={row.model} />),
               })),
+              ...free(),
             ]}
             onMove={(option) => setActive(option.value)}
             emptyView={
@@ -174,7 +190,7 @@ export function DialogUsageModel(props: { model: ModelInfo }) {
     const level = usageLevel(value, props.model)
     return level === "out" || level === "reached"
   }
-  const workspace = () => limits.info()?.workspace.name
+  const workspace = () => limits.info()?.workspace?.name
 
   return (
     <DialogLayout
@@ -317,7 +333,7 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
       }
     if (error.status === 402 && limits.served(value.model.providerID))
       return {
-        title: `${limits.info()?.workspace.name ?? "Your workspace"} is out of credits`,
+        title: `${limits.info()?.workspace?.name ?? "Your workspace"} is out of credits`,
         body: "Paid models are paused until an admin adds credits in OpenCode Console.",
       }
     return undefined

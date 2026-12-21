@@ -13871,11 +13871,21 @@ pub struct UsageLimitsBudget {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct UsageLimitsFree {
+    pub used: i64,
+    #[serde(rename = "resetsAt", serialize_with = "crate::ser::number")]
+    pub resets_at: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct UsageLimitsInfo {
-    pub workspace: UsageLimitsInfoWorkspace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<UsageLimitsInfoWorkspace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub go: Option<UsageLimitsGo>,
     pub budgets: Vec<UsageLimitsBudget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free: Option<UsageLimitsFree>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

@@ -4,7 +4,7 @@ import { Schema } from "effect"
 import { Model } from "./model.js"
 import { Money } from "./money.js"
 import { Provider } from "./provider.js"
-import { optional } from "./schema.js"
+import { NonNegativeInt, optional } from "./schema.js"
 
 const Percent = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 }))
 const Instant = Schema.Finite.annotate({ description: "Milliseconds since the Unix epoch" })
@@ -18,6 +18,13 @@ export const Meter = Schema.Struct({
   limited: Schema.Boolean,
   resetsAt: Instant,
 }).annotate({ identifier: "UsageLimits.Meter" })
+
+/** The free tier usage counted on this machine for the current UTC day. */
+export interface Free extends Schema.Schema.Type<typeof Free> {}
+export const Free = Schema.Struct({
+  used: NonNegativeInt,
+  resetsAt: Instant,
+}).annotate({ identifier: "UsageLimits.Free" })
 
 /** The OpenCode Go allowance of a workspace the member subscribes to Go in. */
 export interface Go extends Schema.Schema.Type<typeof Go> {}
@@ -70,7 +77,8 @@ export const Info = Schema.Struct({
     name: Schema.String.pipe(optional),
     /** The member's usage page in OpenCode Console. */
     usageURL: Schema.String,
-  }),
+  }).pipe(optional),
   go: Go.pipe(optional),
   budgets: Schema.Array(Budget),
+  free: Free.pipe(optional),
 }).annotate({ identifier: "UsageLimits.Info" })

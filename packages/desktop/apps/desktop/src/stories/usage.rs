@@ -2,7 +2,7 @@
 //! `usage` plugin (`plugins/usage/`) with Desktop's story data
 //! (`usage/dialog.standalone.stories.tsx`): an Acme workspace with OpenCode Go, an Anthropic
 //! budget and a shared pool; a per-model budget the model in use reached; the model budget or
-//! the workspace's reached; out of credits; no budgets; and signed out.
+//! the workspace's reached; out of credits; no budgets; signed out; and a free-tier-only read.
 //! `--playground Dialogs/Usage --variant <name> --whole-window --snap out.png`.
 
 use rune::{El, col};
@@ -21,6 +21,7 @@ const VARIANTS: &[(&str, usize)] = &[
     ("Out of credits", 4),
     ("No budgets", 5),
     ("Signed out", 6),
+    ("Free only", 7),
 ];
 
 const KEYS: &[Trigger] = &[replay(|s, _| setup(s))];
@@ -49,7 +50,11 @@ fn setup(s: &mut App) {
     let now = *s.now_ms;
     let meter = |percent: f64, hours: i64| json!({ "percent": percent, "limited": false, "resetsAt": now + hours * HOUR });
     let info = |budgets: Vec<Value>, go: bool| {
-        let mut obj = json!({ "workspace": { "name": "Acme", "usageURL": "https://opencode.ai/wrk_1/activity/overview" }, "budgets": budgets });
+        let mut obj = json!({
+            "workspace": { "name": "Acme", "usageURL": "https://opencode.ai/wrk_1/activity/overview" },
+            "budgets": budgets,
+            "free": { "used": 12, "resetsAt": resets_at }
+        });
         if go {
             obj["go"] = json!({ "rolling": meter(42.0, 3), "weekly": meter(18.0, 100), "monthly": meter(7.0, 500) });
         }
@@ -73,6 +78,12 @@ fn setup(s: &mut App) {
         4 => ready(vec![anthropic(80.0), pool(394.57)], false, false, true),
         5 => ready(Vec::new(), false, false, false),
         6 => json!({ "key": variant, "load": "signed-out", "credits": false }),
+        7 => json!({
+            "key": variant,
+            "load": "ready",
+            "info": { "budgets": [], "free": { "used": 7, "resetsAt": resets_at } },
+            "credits": false
+        }),
         _ => ready(vec![anthropic(123.14), pool(394.57)], true, false, false),
     };
 
