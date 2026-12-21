@@ -15,7 +15,7 @@ use rustc_hash::FxHashMap;
 use crate::plugin_host::{LiveVm, runtime::engine};
 
 mod key;
-pub use key::{key, panel_key, takes_chord};
+pub use key::{hidden_fingerprint, is_hidden_no_default, key, panel_key, takes_chord};
 
 mod menus;
 pub use menus::{

@@ -358,7 +358,7 @@ pub fn run_bound(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             continue;
         }
         let items = catalog.get_or_insert_with(|| s.commands_catalog());
-        if items.iter().any(|c| c.id == id.as_str() && c.hidden && !has_default_binding(c)) {
+        if items.iter().any(|c| c.id == id.as_str() && !c.has_keys && c.hidden && !has_default_binding(c)) {
             continue;
         }
         if !s.has_command(&id) {

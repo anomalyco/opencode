@@ -106,6 +106,24 @@ impl App {
         self.listing(false)
     }
 
+    /// Whether `id` names a hidden catalog command with no default keybind (so stale stored
+    /// overrides from older builds are ignored).
+    pub(crate) fn is_hidden_no_default_command(&self, id: &str) -> bool {
+        if Bind::by_id(id).is_some() {
+            return false;
+        }
+        if let Some(entry) = self.kernel.commands.get(id) {
+            return entry.hidden
+                && entry.bind_id.and_then(Bind::by_id).is_none()
+                && entry
+                    .keybind
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+                    .is_none_or(|_| entry.parsed_keybind().is_none_or(|kb| kb.chords().is_empty()));
+        }
+        crate::plugin_host::commands::is_hidden_no_default(self, id)
+    }
+
     fn listing(&self, offered: bool) -> Vec<Command> {
         let mut all: Vec<(i64, usize, Command)> = self
             .kernel
@@ -222,7 +240,10 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(handled) = crate::shortcuts::match_before_plugins(s, ev, tx) {
         return handled;
     }
-    if crate::keymap::overrides::commands().iter().any(|(_, kb)| kb.matches_tx(ev, tx)) {
+    if crate::keymap::overrides::commands()
+        .iter()
+        .any(|(id, kb)| kb.matches_tx(ev, tx) && !s.is_hidden_no_default_command(id))
+    {
         return false;
     }
     if let Some(entry) = s
