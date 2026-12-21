@@ -523,7 +523,25 @@ describe("OpenAIPlugin", () => {
         type: "system",
         text: 'The context under "openai.persistent-mode" no longer applies. Disregard it.',
       })
-      yield* select(astra("persistent"))
+      const providers = yield* Provider.Service
+      const gateway = Model.Ref.make({ ...astra("persistent"), providerID: Provider.ID.opencode })
+      yield* providers.transform((editor) => {
+        editor.add({
+          info: Provider.Info.make({
+            id: gateway.providerID,
+            name: "OpenCode",
+            activation: "auto",
+            package: "@opencode/ai/providers/openai/responses",
+          }),
+          models: [
+            Model.Info.make({
+              ...Model.Info.default(gateway.providerID, gateway.id),
+              variants: [{ id: Model.VariantID.make("persistent"), settings: { reasoningEffort: "disabled" } }],
+            }),
+          ],
+        })
+      })
+      yield* select(gateway)
       expect(yield* keys).toEqual(["openai.persistent-mode"])
       yield* select(Model.Ref.make({ providerID: Provider.ID.make("anthropic"), id: Model.ID.make("claude") }))
       expect(yield* keys).toEqual([])

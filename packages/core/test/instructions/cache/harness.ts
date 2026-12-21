@@ -744,6 +744,7 @@ export class App {
       }),
     )
     const promptModels = Layer.mock(Model.Service, {
+      transform: () => Effect.succeed({ dispose: Effect.void }),
       get: () => Effect.undefined,
       all: () => Effect.succeed([]),
       available: () => Effect.succeed([]),
