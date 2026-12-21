@@ -133,6 +133,10 @@ pub(crate) struct EngineSplit {
 
 impl Default for EngineSplit {
     fn default() -> Self {
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        opencode_plugin_runtime::icons::register_theme_icon_lookup(
+            opencode_plugin_runtime::icons::lookup_all_theme_icons,
+        );
         Self {
             slot: slot(load_psychoscript_engine),
             phase: EnginePhase::Idle,
@@ -235,6 +239,10 @@ pub(crate) struct PsychoscriptEngine {
 
 #[rune::split("psychoscript")]
 pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    opencode_plugin_runtime::icons::register_theme_icon_lookup(
+        opencode_plugin_runtime::icons::lookup_all_theme_icons,
+    );
     PsychoscriptEngine {
         start_loaded: start::start_loaded_impl,
         start_app_half: start::start_app_half_impl,
