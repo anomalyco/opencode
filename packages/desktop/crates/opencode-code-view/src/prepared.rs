@@ -273,16 +273,10 @@ impl Prepared {
             (Vec::new(), None)
         };
 
-        let find = find.and_then(|query| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                crate::file::split_bridge::prepare_find(&source, query)
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                Some(prepare_find_impl(&source, query))
-            }
-        });
+        #[cfg(target_arch = "wasm32")]
+        let find = find.and_then(|query| crate::file::split_bridge::prepare_find(&source, query));
+        #[cfg(not(target_arch = "wasm32"))]
+        let find = find.map(|query| prepare_find_impl(&source, query));
         crate::shrink_vec_slack(&mut chunks, 4);
 
         Self {

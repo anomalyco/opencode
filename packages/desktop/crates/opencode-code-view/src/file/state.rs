@@ -45,8 +45,8 @@ pub struct CodeDocState {
     pub(super) content: Content,
     wrap: bool,
     /// The text ends with a newline: the empty line after it shows numbered.
-    trailing: bool,
-    digits: u32,
+    pub(super) trailing: bool,
+    pub(super) digits: u32,
     /// Monotonic identity per logical line, preserved across unchanged prefixes and suffixes.
     pub(super) line_ids: LineIds,
     /// Band index range whose lines were 100% replaced on reload, formatted as `"cbn{lid}"`.
