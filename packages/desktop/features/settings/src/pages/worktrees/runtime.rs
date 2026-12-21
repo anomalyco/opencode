@@ -2,15 +2,18 @@
 
 use opencode_i18n::t;
 use opencode_kit::path;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 
 use super::COLLAPSE;
-use super::delete::{self, Effect, Event, Skip};
+use super::delete::{self, Effect, Event, Skip, Target};
 use super::inspect::messages;
 use super::list::sessions_in;
 use crate::WORKTREE_DELETE_OVERLAY_ID;
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
+
+/// Keyed wake for worktree inspect/delete/collapse timers (`0x0700_0D00_...`, even, disjoint).
+const WORKTREE_TIMER_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0D00_0000_0000);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Due {
@@ -39,26 +42,30 @@ pub fn dispatch(s: &mut dyn SettingsHost, event: Event) {
 /// Fires the machine's due timers; true when one fired.
 pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
     if !s.settings_pages().worktrees.delete.removed.is_empty() {
-        let keys: Vec<String> = s
-            .projects()
-            .iter()
-            .flat_map(|p| s.project_worktrees(&p.id, &p.directory))
-            .map(|d| path::trim(&d).to_owned())
-            .collect();
-        if s.settings_pages().worktrees.delete.removed.iter().any(|k| !keys.contains(k)) {
-            dispatch(s, Event::InventorySynced { keys });
+        let server = s.active_server_key();
+        if s.settings_pages().worktrees.delete.removed.iter().any(|(srv, _)| *srv == server) {
+            let keys: Vec<String> = s
+                .projects()
+                .iter()
+                .flat_map(|p| s.project_worktrees(&p.id, &p.directory))
+                .map(|d| path::trim(&d).to_owned())
+                .collect();
+            if s.settings_pages().worktrees.delete.removed.iter().any(|(srv, k)| *srv == server && !keys.contains(k)) {
+                dispatch(s, Event::InventorySynced { server, keys });
+            }
         }
     }
     let now = s.now_ms();
-    if s.settings_pages().worktrees.timers.is_empty() {
+    let Some(earliest) = s.settings_pages().worktrees.timers.iter().map(|(at, _)| *at).min() else {
+        return false;
+    };
+    if earliest > now {
+        tx.wake_after_key(WORKTREE_TIMER_WAKE_KEY, std::time::Duration::from_millis(earliest.saturating_sub(now).max(1) as u64));
         return false;
     }
     let st = &mut s.settings_pages_mut().worktrees;
     let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut st.timers).into_iter().partition(|(at, _)| *at <= now);
     st.timers = later;
-    if let Some(next) = st.timers.iter().map(|(at, _)| *at).min() {
-        tx.wake_after(std::time::Duration::from_millis((next - now).max(0) as u64));
-    }
     for (_, d) in &due {
         let event = match *d {
             Due::Inspect(attempt) => Event::InspectTimedOut { attempt },
@@ -70,6 +77,11 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
             }
         };
         dispatch(s, event);
+    }
+    if let Some(next) = s.settings_pages().worktrees.timers.iter().map(|(at, _)| *at).min() {
+        tx.wake_after_key(WORKTREE_TIMER_WAKE_KEY, std::time::Duration::from_millis(next.saturating_sub(now).max(0) as u64));
+    } else {
+        tx.cancel_wake(WORKTREE_TIMER_WAKE_KEY);
     }
     !due.is_empty()
 }
@@ -83,34 +95,49 @@ fn stop(s: &mut dyn SettingsHost, due: Due) {
     s.settings_pages_mut().worktrees.timers.retain(|(_, d)| *d != due);
 }
 
+fn is_linked(s: &dyn SettingsHost, target: &Target) -> bool {
+    if s.active_server_key() == target.server { !sessions_in(s, &target.directory).is_empty() } else { target.linked }
+}
+
 fn run(s: &mut dyn SettingsHost, effect: Effect) {
     match effect {
-        Effect::InspectRun { attempt, directory, project_worktree, active } => {
+        Effect::InspectRun { attempt, target, active } => {
             timer(s, delete::INSPECT_TIMEOUT_MS, Due::Inspect(attempt));
-            let linked = !sessions_in(s, &directory).is_empty();
-            s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::InspectWorktree {
-                attempt,
-                directory,
-                project_worktree,
-                active,
-                linked,
-            }));
+            let linked = is_linked(s, &target);
+            s.spawn_job(SettingsJob::ForServer {
+                server: target.server,
+                request: SettingsRequest::InspectWorktree {
+                    attempt,
+                    directory: target.directory,
+                    project_worktree: target.project_worktree,
+                    active,
+                    linked,
+                },
+            });
         }
         Effect::InspectStop { attempt } => stop(s, Due::Inspect(attempt)),
         Effect::DeleteRun { attempt, target, force, active } => {
             timer(s, delete::DELETE_TIMEOUT_MS, Due::Delete(attempt));
-            let linked = !sessions_in(s, &target.directory).is_empty();
-            s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::DeleteWorktree {
-                attempt,
-                target,
-                force,
-                active,
-                linked,
-            }));
+            let linked = is_linked(s, &target);
+            let server = target.server.clone();
+            s.spawn_job(SettingsJob::ForServer {
+                server,
+                request: SettingsRequest::DeleteWorktree {
+                    attempt,
+                    target,
+                    force,
+                    active,
+                    linked,
+                },
+            });
         }
         Effect::DeleteTimerStop { attempt } => stop(s, Due::Delete(attempt)),
         Effect::CollapseStart { attempt } => timer(s, delete::COLLAPSE_MS, Due::Collapse(attempt)),
-        Effect::Finalize { target } => s.list_worktrees(&target.project),
+        Effect::Finalize { target } => {
+            if s.active_server_key() == target.server {
+                s.list_worktrees(&target.project);
+            }
+        }
         Effect::ToastSkipped { reason } => {
             let why = match reason {
                 Skip::Blocked(i) if i.active => t!("settings.workspaces.delete.blocked.active").to_owned(),

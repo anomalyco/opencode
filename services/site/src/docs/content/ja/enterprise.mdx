@@ -153,7 +153,7 @@ OpenCode は認証情報を一度保存し、コマンドを再実行しませ�
 
 ### 動作
 
-- 設定は開発者がサインインしている間だけ適用されます。`opencode auth logout https://ai.company.example` を実行すると設定が削除され、再度サインインした後の最初の取得成功時に復元されます。
+- 設定は開発者がサインインしている間だけ適用されます。`opencode auth logout https://ai.company.example` を実行すると設定が削除され、再度サインインした後の最初の取得成功時に復元されます。対話型ターミナルがない場合は、`opencode auth list` で確認できるアカウントのラベルまたは認証情報 ID も指定してください。
 - OpenCode はログインするたびにリモート設定を取得し、その後も約 10 分ごとにマニフェストとリモート設定を再取得します。
 - 更新に失敗した場合、OpenCode が最後に特定した設定が引き続き有効になります。
 - マニフェストに到達できない場合、再起動後も OpenCode は最後に取得したマニフェストを使用します。
@@ -256,6 +256,8 @@ API キーを貼り付ける代わりに、会社の ID プロバイダーを使
 
 他の設定と同様に、システム設定ファイルまたは MDM（[配信](#deploy)を参照）で配信するか、マニフェストの `config`（[自社ドメインから設定を配信する](#serve-config-from-your-domain)を参照）で配信します。
 
+Azure と Vertex では ID は必要ありません（[Azure](/providers#azure) と [Vertex](/providers#vertex) を参照）。ただし、これらに ID を指定することもできます。
+
 ### サインイン
 
 - `/connect` では、その ID を使用する各プロバイダーに **Sign in with Acme SSO** だけが表示されます。その ID を使うリモート MCP サーバーにも、`/mcps` で同じサインインが表示されます。
@@ -299,6 +301,7 @@ API キーを貼り付ける代わりに、会社の ID プロバイダーを使
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -369,10 +372,10 @@ general_settings:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- サインイン後、OpenCode にはそのユーザーが所属するチームのモデルだけが表示されます。別のモデルへのリクエストは LiteLLM の `team_model_access_denied` で失敗します。
+- サインイン後、OpenCode にはそのユーザーのチームのモデルが表示されます。複数のチームに所属するユーザーの場合、LiteLLM が一覧表示するのは 1 つのチームのモデルだけですが、リクエストではどの所属チームのモデルも使えます。どの所属チームにもないモデルへのリクエストは LiteLLM の `team_model_access_denied` で失敗します。
 - LiteLLM は初回使用時にユーザーを作成し、そのユーザーとチームの支出を集計します。
 - サインインするすべてのグループにチームを用意してください。ユーザーのグループがどのチームにも一致しない場合、LiteLLM はすべてのモデルを一覧表示しますが、すべてのリクエストを拒否します。
 
@@ -557,12 +560,15 @@ ngrok や Cloudflare Tunnel など、他のトンネルサービスも同じ方�
 
 ## バージョン
 
-| アクション                                                                     | 必要なバージョン |
-| ------------------------------------------------------------------------------ | ---------------- |
-| `integration.connect`、`integration.use`、`mcp.use`、`skill.use`、`plugin.use` | 2.2.3            |
-| `websearch.use`                                                                | 2.2.6            |
-| 内蔵ブラウザーに対する `tool.use`                                              | 2.4.0            |
-| `experimental.tool.auto`、`experimental.permission.save`                       | 2.4.4            |
-| `experimental.server.pair`                                                     | Next release     |
+| 機能                                                                                                                         | 必要なバージョン |
+| ---------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| `integration.connect`、`integration.use`、`mcp.use`、`skill.use`、`plugin.use`                                               | 2.2.3            |
+| `websearch.use`                                                                                                              | 2.2.6            |
+| 内蔵ブラウザーに対する `tool.use`                                                                                            | 2.4.0            |
+| `experimental.tool.auto`、`experimental.permission.save`                                                                     | 2.4.4            |
+| `experimental.server.pair`                                                                                                   | 2.4.6            |
+| `identities` を使った[会社アカウントでのサインイン](#company-sign-in)                                                        | Next release     |
+| [LiteLLM](#litellm) と [Kong AI Gateway](#kong-ai-gateway)                                                                   | Next release     |
+| `experimental.portkey` と `experimental.bifrost` で有効にする [Portkey](/providers#portkey) と [Bifrost](/providers#bifrost) | Next release     |
 
-古いクライアントはこれらのステートメントを無視します。
+古いクライアントはこれらのステートメントと設定を無視します。

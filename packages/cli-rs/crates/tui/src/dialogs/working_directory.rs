@@ -67,7 +67,7 @@ fn options(tui: &Rc<Tui>, path: &str, folder: Option<&str>, moves: bool) -> Vec<
         ))];
     if let Some(folder) = folder {
         options.push(
-            SelectOption::new("Open folder", "location.open".to_owned())
+            SelectOption::new("Reveal folder", "location.open".to_owned())
                 .description("in system file manager")
                 .on_select(action(
                     |tui, folder| {

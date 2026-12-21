@@ -6,8 +6,9 @@ mod global_rows;
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
+use super::json;
 pub(super) use global_rows::collect_global_rows;
 
 pub(super) const VALID_GROUP_COLORS: &[&str] = &["blue", "green", "orange", "purple", "pink", "cyan", "gray"];
@@ -78,7 +79,7 @@ pub(super) fn clean_group_list(v: Option<&Value>, limit: usize) -> Vec<Value> {
     arr_slice(v)
         .iter()
         .take(limit)
-        .filter_map(|g| group_fields(g).map(|(id, name, color)| json!({ "id": id, "name": name, "color": color })))
+        .filter_map(|g| group_fields(g).map(|(id, name, color)| json::str_obj(&[("id", id), ("name", name), ("color", color)])))
         .collect()
 }
 
@@ -191,13 +192,13 @@ fn scrub_server_entry(entry: &Value) -> Option<Value> {
     }
     let base = entry.get("http").unwrap_or(entry);
     let parsed = parse_clean_http_url(base.as_str().or_else(|| base.get("url")?.as_str())?)?;
-    let mut http = json!({ "url": parsed.url });
+    let mut http = json::pair("url", Value::String(parsed.url));
     if parsed.same_origin
         && let Some(password) = base.get("password").and_then(nonempty_str).or(parsed.password.as_deref())
     {
         http["password"] = Value::from(password);
     }
-    let mut clean = json!({ "type": "http", "http": http });
+    let mut clean = json::obj(&mut [("type", Value::from("http")), ("http", http)]);
     for field in ["displayName", "label"] {
         if let Some(name) = entry.get(field).and_then(nonempty_str) {
             clean[field] = Value::from(name);
@@ -316,7 +317,7 @@ pub(super) fn scrub_server_json(raw: &str, cap: usize, notes: &mut Vec<String>) 
         let entries: Vec<Value> = v
             .as_array()?
             .iter()
-            .filter_map(|e| nonempty_str(e.get("worktree")?).map(|w| json!({ "worktree": w })))
+            .filter_map(|e| nonempty_str(e.get("worktree")?).map(|w| json::str_obj(&[("worktree", w)])))
             .collect();
         (!entries.is_empty()).then_some(Value::Array(entries))
     });

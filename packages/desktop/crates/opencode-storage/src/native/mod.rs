@@ -18,9 +18,23 @@ mod writer;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+static THREAD_TAG: OnceLock<fn(&'static str)> = OnceLock::new();
+
+/// Registers the host allocator thread-tagging hook (e.g. `procwatch::alloc::tag_thread`)
+/// applied when storage opener and writer threads start.
+pub fn configure_thread_tag(tag: fn(&'static str)) {
+    THREAD_TAG.set(tag).ok();
+}
+
+pub(crate) fn tag_thread(name: &'static str) {
+    if let Some(tag) = THREAD_TAG.get() {
+        tag(name);
+    }
+}
 
 const CLAIM_PENDING: u8 = 0;
 const CLAIM_RUNNING: u8 = 1;
@@ -323,6 +337,7 @@ impl Backend {
                 let urgent = self.urgent.clone();
                 // Below normal: a commit the UI thread asked for (`commit_soon`) never preempts it.
                 let spawned = std::thread::Builder::new().name(crate::WRITER_THREAD.into()).spawn(move || {
+                    tag_thread("desktop.storage");
                     boot::priority(-1);
                     parked.run(rx, queue, urgent)
                 });
@@ -383,6 +398,10 @@ impl Backend {
     }
 
     pub(crate) fn flush(&self, reason: FlushReason, deadline: Duration) -> FlushReport {
+        self.flush_with(reason, deadline, writer::HandoffWrite::Immediate)
+    }
+
+    fn flush_with(&self, reason: FlushReason, deadline: Duration, handoff: writer::HandoffWrite) -> FlushReport {
         let started = Instant::now();
         // Nothing was ever written (and the WAL holds nothing to checkpoint): nothing to land,
         // check or sync, and no thread is started for it.
@@ -402,7 +421,7 @@ impl Backend {
             return FlushReport { clean: false, micros: micros(started), ..FlushReport::default() };
         };
         let (reply, answer) = mpsc::sync_channel(1);
-        if tx.send(writer::Msg::Flush { reason, started, reply }).is_err() {
+        if tx.send(writer::Msg::Flush { reason, started, handoff, reply }).is_err() {
             return FlushReport { clean: false, micros: micros(started), ..FlushReport::default() };
         }
         self.urgent.fetch_add(1, Ordering::Release);
@@ -417,7 +436,9 @@ impl Backend {
     }
 
     pub(crate) fn close_with(&self, reason: FlushReason) -> FlushReport {
-        let report = self.flush(reason, Duration::from_secs(2));
+        // Defer `<db>-handoff` emission until `finish_stop` drops SQLite so the verified
+        // post-close packet is written atomically once instead of twice.
+        let report = self.flush_with(reason, Duration::from_secs(2), writer::HandoffWrite::DeferToClose);
         // Before the writer stops (its repage may move pages): the journal is clean only once
         // every draft it holds is checkpointed into the database (or the database was clean).
         journal::finish(!report.timed_out && crate::write_trouble().is_none() && (report.clean || report.checkpointed));

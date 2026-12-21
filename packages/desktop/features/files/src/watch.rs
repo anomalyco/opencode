@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::Server;
 use opencode_search::query::percent_encode;
 use serde_json::json;
@@ -50,8 +51,13 @@ pub struct WatchEntry {
 /// Active server file watches keyed by canonical `(server_base, folder, path)`.
 pub type Watches = HashMap<WatchKey, WatchEntry>;
 
-fn normalize_server_base(base: &str) -> &str {
+pub(crate) fn normalize_server_base(base: &str) -> &str {
     base.trim_end_matches('/')
+}
+
+pub(crate) fn matches_live_server(host: &dyn FilesHost, server_base: &str) -> bool {
+    host.live_server()
+        .is_some_and(|srv| normalize_server_base(&srv.base) == normalize_server_base(server_base))
 }
 
 fn canonical_watch_part(part: &str, windows: bool) -> String {
@@ -186,6 +192,11 @@ pub fn forget_session(host: &mut dyn FilesHost, sid: &str) {
     {
         let pane = host.files_mut();
         pane.forget_video_auth_session(sid);
+        pane.clear_deferred_search(sid);
+        if let Some(prev) = pane.find_fetches.remove(sid) {
+            prev.cancel();
+            shrink_if_empty(&mut pane.find_fetches);
+        }
         pane.prune_dead_shared_dirs();
         if pane.shown_watched.as_ref().is_some_and(|(shown, _)| shown == sid) {
             pane.shown_watched = None;
@@ -200,48 +211,48 @@ pub fn forget_session(host: &mut dyn FilesHost, sid: &str) {
 /// workspace tree immediately, and mark off-screen sessions on this server stale.
 pub fn connected(host: &mut dyn FilesHost) {
     if let Some(base) = host.live_server().map(|s| normalize_server_base(&s.base).to_owned()) {
-        let watches = &mut host.files_mut().watches;
-        watches.retain(|k, _| k.server != base);
-        shrink_if_empty(watches);
+        opencode_kit::servers::fs::invalidate_server(&base);
+        let shown = host.active_session_id().map(str::to_owned);
+        let shown_changed = {
+            let pane = host.files_mut();
+            pane.watches.retain(|k, _| k.server != base);
+            shrink_if_empty(&mut pane.watches);
+            pane.replies.clear_negative(Some(&base), None, shown.as_deref())
+                | pane.media.clear_negative(Some(&base), None, shown.as_deref())
+        };
+        notify_reply_links_cleared(host, shown_changed);
     }
-    if let Some(active_sid) = host.active_session_id().map(str::to_owned) {
-        let active_root = host.panel_root(&active_sid).to_owned();
+    let active_sid = host.checked_out_active_session_id().map(str::to_owned);
+    if let Some(active_sid) = active_sid.as_deref() {
+        let active_root = host.panel_root(active_sid).to_owned();
         let mut seen = BTreeSet::new();
         for (sid, path) in open_tabs(host) {
             if host.panel_root(&sid) == active_root && seen.insert(path.clone()) {
-                watch(host, &active_sid, &path);
+                watch(host, active_sid, &path);
             }
         }
     }
-    if host
-        .files()
-        .shown_watched
-        .as_ref()
-        .is_some_and(|(sid, path)| watchable_path(path) && !is_held(host, sid, path))
-    {
+    if host.files().shown_watched.as_ref().is_some_and(|(sid, path)| {
+        active_sid.as_deref() == Some(sid.as_str()) && watchable_path(path) && !is_held(host, sid, path)
+    }) {
         host.files_mut().shown_watched = None;
     }
-    let primary = host
-        .files_tree_shown_session()
-        .or_else(|| host.active_session_id().map(str::to_owned));
     let is_live = host.is_live();
-    let other_sessions: Vec<String> = host
-        .files()
-        .sessions
-        .keys()
-        .filter(|sid| {
-            primary.as_deref() != Some(sid.as_str())
-                && (!is_live || host.session_directory(sid).is_some())
-        })
-        .cloned()
-        .collect();
-    if let Some(sid) = primary {
-        let tracked = host.files().sessions.contains_key(&sid)
-            || host.files_tree_shown_session().as_deref() == Some(sid.as_str());
-        if tracked {
-            crate::ops::refresh_workspace_tree(host, &sid, true);
+    let (mut refresh, mut other_sessions) = (Vec::new(), Vec::new());
+    for sid in host.files().sessions.keys() {
+        if is_live && host.session_directory(sid).is_none() { continue; }
+        if active_sid.as_deref() == Some(sid.as_str()) || host.files_tree_shown_for(sid) {
+            refresh.push(sid.clone());
+        } else {
+            other_sessions.push(sid.clone());
         }
     }
+    let mut shown = Vec::new();
+    host.files_tree_shown_sessions(&mut shown);
+    for sid in shown {
+        if (!is_live || host.session_directory(&sid).is_some()) && !refresh.contains(&sid) { refresh.push(sid); }
+    }
+    for sid in refresh { crate::ops::refresh_workspace_tree(host, &sid, true); }
     if !other_sessions.is_empty() {
         let pane = host.files_mut();
         for sid in other_sessions {
@@ -265,14 +276,86 @@ pub fn on_event(host: &mut dyn FilesHost, ty: &str, data: &serde_json::Value, ev
     if !host.is_live() {
         return;
     }
+    let ev_dir = data["eventLocation"]["directory"].as_str();
+    if matches!(ty, "location.shutdown" | "session.moved") {
+        crate::path_index::on_location_event(host, ty, data, event_sid, ev_dir);
+        return;
+    }
+    let tool_mutates = ty == "session.tool.success" && tool_may_mutate_files(data);
+    if matches!(ty, "session.revert.committed" | "vcs.branch.updated")
+        && let Some(dir) = event_directory(host, event_sid, ev_dir)
+    {
+        let live_base = host.live_server().map(|s| normalize_server_base(&s.base).to_owned());
+        clear_negative_dir(host, live_base.as_deref(), &dir);
+    } else if tool_mutates && let Some(dir) = event_directory(host, event_sid, ev_dir) {
+        let live_base = host.live_server().map(|s| normalize_server_base(&s.base).to_owned());
+        let paths = collect_mutated_paths(data);
+        if paths.is_empty() {
+            clear_negative_dir(host, live_base.as_deref(), &dir);
+        } else {
+            let shown = host.active_session_id().map(str::to_owned);
+            let mut shown_changed = false;
+            let abs_dir = opencode_kit::path::is_absolute(&dir);
+            {
+                let pane = host.files_untracked();
+                for path in paths {
+                    let target = if abs_dir && !opencode_kit::path::is_absolute(path) {
+                        std::borrow::Cow::Owned(opencode_kit::path::absolute(&dir, path))
+                    } else {
+                        std::borrow::Cow::Borrowed(path)
+                    };
+                    if let Some(base) = live_base.as_deref() {
+                        opencode_kit::servers::fs::invalidate_file(base, &dir, target.as_ref());
+                    }
+                    shown_changed |= pane.replies.clear_negative_for_file(live_base.as_deref(), target.as_ref(), shown.as_deref())
+                        | pane.media.clear_negative_for_file(live_base.as_deref(), target.as_ref(), shown.as_deref());
+                }
+            }
+            notify_reply_links_cleared(host, shown_changed);
+        }
+    }
     let mutates = match ty {
         "session.step.ended" | "session.execution.succeeded" | "session.revert.committed" => true,
-        "session.tool.success" => tool_may_mutate_files(data),
+        "session.tool.success" => tool_mutates,
         _ => false,
     };
     if mutates {
-        notify_workspace_tree(host, event_sid, data["eventLocation"]["directory"].as_str());
+        notify_workspace_tree(host, event_sid, ev_dir);
     }
+}
+
+fn clear_negative_dir(host: &mut dyn FilesHost, base: Option<&str>, dir: &str) {
+    if let Some(base) = base {
+        opencode_kit::servers::fs::invalidate_dir(base, dir, "");
+    }
+    let shown = host.active_session_id().map(str::to_owned);
+    let shown_changed = {
+        let pane = host.files_untracked();
+        pane.replies.clear_negative(base, Some(dir), shown.as_deref())
+            | pane.media.clear_negative(base, Some(dir), shown.as_deref())
+    };
+    notify_reply_links_cleared(host, shown_changed);
+}
+
+fn collect_mutated_paths(data: &serde_json::Value) -> Vec<&str> {
+    fn push<'a>(out: &mut Vec<&'a str>, v: &'a serde_json::Value) {
+        if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    let mut out = Vec::new();
+    for v in [&data["metadata"]["filediff"]["file"], &data["input"]["filePath"], &data["input"]["path"]] {
+        push(&mut out, v);
+    }
+    if let Some(files) = data["metadata"]["files"].as_array() {
+        for item in files {
+            push(&mut out, item);
+            for k in ["file", "filePath", "movePath", "path"] {
+                push(&mut out, &item[k]);
+            }
+        }
+    }
+    out
 }
 
 /// Whether a completed `session.tool.success` event may have created, edited, moved, or
@@ -291,14 +374,29 @@ fn tool_may_mutate_files(data: &serde_json::Value) -> bool {
 /// event's tool name.
 const READ_ONLY_TOOLS: [&str; 10] = ["read", "glob", "grep", "list", "ls", "webfetch", "websearch", "todoread", "skill", "question"];
 
+fn shown_checked_out_tree(host: &dyn FilesHost, sid: &str) -> bool {
+    let Some(srv) = host.live_server().filter(|s| !s.base.trim_end_matches('/').is_empty()) else { return false };
+    let Some(dir) = host.session_directory(sid).filter(|d| !d.is_empty()) else { return false };
+    host.files().sessions.get(sid).is_some_and(|ws| ws.matches_live_dir(&srv.base, dir))
+        && host.files_tree_shown_for(sid)
+}
+
+fn refresh_or_mark_stale(host: &mut dyn FilesHost, sessions: Vec<String>) {
+    for sid in sessions {
+        if shown_checked_out_tree(host, &sid) {
+            crate::ops::refresh_workspace_tree(host, &sid, false);
+        } else if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
+            ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
+        }
+    }
+}
+
 fn same_directory(a: &str, b: &str) -> bool {
     opencode_kit::path::contains(a, b) && opencode_kit::path::contains(b, a)
 }
 
-/// Refreshes (if visible) or marks stale (if hidden) every ready workspace tree matching
-/// `event_sid` or `event_dir`.
-fn notify_workspace_tree(host: &mut dyn FilesHost, event_sid: &str, event_dir: Option<&str>) {
-    let target_dir = event_dir
+fn event_directory(host: &dyn FilesHost, event_sid: &str, event_dir: Option<&str>) -> Option<String> {
+    event_dir
         .filter(|d| !d.is_empty())
         .or_else(|| {
             (!event_sid.is_empty())
@@ -306,7 +404,13 @@ fn notify_workspace_tree(host: &mut dyn FilesHost, event_sid: &str, event_dir: O
                 .flatten()
                 .filter(|d| !d.is_empty())
         })
-        .map(str::to_owned);
+        .map(str::to_owned)
+}
+
+/// Refreshes (if visible) or marks stale (if hidden) every ready workspace tree matching
+/// `event_sid` or `event_dir`.
+fn notify_workspace_tree(host: &mut dyn FilesHost, event_sid: &str, event_dir: Option<&str>) {
+    let target_dir = event_directory(host, event_sid, event_dir);
     let matching: Vec<String> = host
         .files()
         .sessions
@@ -330,14 +434,7 @@ fn notify_workspace_tree(host: &mut dyn FilesHost, event_sid: &str, event_dir: O
     if matching.is_empty() {
         return;
     }
-    let shown_tree = host.files_tree_shown_session();
-    for sid in matching {
-        if shown_tree.as_deref() == Some(sid.as_str()) {
-            crate::ops::refresh_workspace_tree(host, &sid, false);
-        } else if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
-            ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
-        }
-    }
+    refresh_or_mark_stale(host, matching);
 }
 
 fn push_read(reads: &mut Vec<(String, String)>, sid: &str, path: &str) {
@@ -371,6 +468,16 @@ fn same_outside_path(event_doc: &str, tab_path: &str) -> bool {
     opencode_kit::path::same(event_doc, &norm)
 }
 
+fn notify_reply_links_cleared(host: &dyn FilesHost, shown_changed: bool) {
+    if !shown_changed {
+        return;
+    }
+    host.touch_files();
+    if let Some(wake) = host.waker() {
+        wake();
+    }
+}
+
 /// `filesystem.changed`: an open file changed on disk (Desktop's `invalidateFromWatcher`,
 /// `packages/app/src/workspaces/files/watcher.ts`), read again at once, keeping the view, for
 /// each session on the active server holding it: in the session on screen whether its tab shows
@@ -379,13 +486,36 @@ fn same_outside_path(event_doc: &str, tab_path: &str) -> bool {
 /// whatever the separators (Desktop compares them as they come, so on Windows a file in a folder
 /// never matches). Structural workspace changes refresh the workspace tree or mark it stale.
 pub fn changed(host: &mut dyn FilesHost, data: &serde_json::Value) {
+    let event = data["event"].as_str().unwrap_or("");
+    // `file-watch.ts` emits `"change"` whenever a watched file exists, including after it is
+    // recreated; only pure removal events cannot create a missing path.
+    let may_add = !matches!(event, "remove" | "delete" | "unlink");
+    let live_base = host.live_server().map(|s| normalize_server_base(&s.base).to_owned());
     let Some(file) = data["file"].as_str() else {
-        notify_workspace_tree(host, "", data["eventLocation"]["directory"].as_str());
+        let ev_dir = data["eventLocation"]["directory"].as_str();
+        if let Some(dir) = ev_dir.filter(|d| !d.is_empty()) {
+            if may_add { clear_negative_dir(host, live_base.as_deref(), dir); }
+            else if let Some(base) = live_base.as_deref() { opencode_kit::servers::fs::invalidate_find_dir(base, dir); }
+        }
+        notify_workspace_tree(host, "", ev_dir);
         return;
     };
+    if !file.is_empty() {
+        if let Some(base) = live_base.as_deref() {
+            let ev_dir = data["eventLocation"]["directory"].as_str().unwrap_or("");
+            let is_git = !ev_dir.is_empty() && super::data::relative_path(file, ev_dir).is_some_and(|r| r == ".git" || r.starts_with(".git/"));
+            if !is_git { if may_add { opencode_kit::servers::fs::invalidate_file(base, ev_dir, file); } else { opencode_kit::servers::fs::invalidate_find_file(base, ev_dir, file); } }
+        }
+        if may_add {
+            let shown = host.active_session_id().map(str::to_owned);
+            let pane = host.files_untracked();
+            let shown_changed = pane.replies.clear_negative_for_file(live_base.as_deref(), file, shown.as_deref())
+                | pane.media.clear_negative_for_file(live_base.as_deref(), file, shown.as_deref());
+            notify_reply_links_cleared(host, shown_changed);
+        }
+    }
     let mut reads = Vec::new();
     let mut refresh_sessions = Vec::new();
-    let event = data["event"].as_str().unwrap_or("");
     let file_drive = file.as_bytes().get(1) == Some(&b':');
     let file_doc = if browser_policy::is_unc_or_device_path_for(file, file_drive)
         || super::data::is_virtual(file)
@@ -435,14 +565,7 @@ pub fn changed(host: &mut dyn FilesHost, data: &serde_json::Value) {
     for (sid, path) in reads {
         reload(host, &sid, &path);
     }
-    let shown_tree = host.files_tree_shown_session();
-    for sid in refresh_sessions {
-        if shown_tree.as_deref() == Some(sid.as_str()) {
-            crate::ops::refresh_workspace_tree(host, &sid, false);
-        } else if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
-            ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
-        }
-    }
+    refresh_or_mark_stale(host, refresh_sessions);
 }
 
 /// `sid`'s `path` may have changed: read it again, keeping what shows meanwhile. A video's
@@ -497,7 +620,7 @@ pub fn reload(host: &mut dyn FilesHost, sid: &str, path: &str) {
             }
         }
     }
-    if host.active_session_id() != Some(sid) {
+    if host.checked_out_active_session_id() != Some(sid) {
         host.files_mut().reads.outdate(sid, path);
         return;
     }
@@ -520,6 +643,9 @@ pub fn reload(host: &mut dyn FilesHost, sid: &str, path: &str) {
 /// screen, read files that changed while it was off silently (the shown tab first), and refresh a
 /// stale visible workspace tree.
 pub fn shown(host: &mut dyn FilesHost, sid: &str) {
+    if host.checked_out_active_session_id() != Some(sid) {
+        return;
+    }
     let root = host.panel_root(sid).to_owned();
     let mut seen = BTreeSet::new();
     let need_watch: Vec<String> = host
@@ -536,7 +662,7 @@ pub fn shown(host: &mut dyn FilesHost, sid: &str) {
     for path in need_watch {
         watch(host, sid, &path);
     }
-    if host.files_tree_shown_session().as_deref() == Some(sid)
+    if host.files_tree_shown_for(sid)
         && host
             .files()
             .sessions
@@ -659,7 +785,7 @@ fn send(server: &Server, method: &'static str, directory: &str, path: &str) {
         "/api/experimental/fs/watch?location%5Bdirectory%5D={}",
         percent_encode(directory)
     );
-    drop(rune::task::spawn("file-watch", move || {
-        drop(server.write(method, &url, Some(json!({ "path": path }))));
+    drop(spawn_async("file-watch", async move {
+        drop(server.write(method, &url, Some(json!({ "path": path }))).await);
     }));
 }

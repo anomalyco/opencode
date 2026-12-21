@@ -37,7 +37,7 @@ mod native {
 
     use super::super::open::{Seed, open};
     use super::super::store::{self, Frame};
-    use super::super::{OPEN, Window};
+    use super::super::Window;
     use crate::App;
     use crate::tabs::Tab;
 
@@ -180,7 +180,7 @@ mod native {
         /// `poll`: a gesture that ended without a release (Escape, the window losing focus) takes
         /// its window back.
         pub(crate) fn poll_tear(&mut self) {
-            if matches!(self.window.tear, Tear::Out(_)) && !self.gestures.tab_drag.torn_out() && !crate::tabs::groups::torn_out(self) {
+            if matches!(self.window.tear, Tear::Out(_)) && !self.gestures.tab_drag.torn_out() {
                 self.tear_back();
             }
         }
@@ -269,6 +269,7 @@ mod native {
         /// A tab dropped onto this window from another: on the strip at `at` (window points), into
         /// the gap the strip opened for it, found from its own tabs, or where `at` falls when the strip
         /// never opened one (a drop with no window following the pointer); anywhere else, at the end.
+        #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
         pub(crate) fn receive_tab(&mut self, tab: Tab, draft: (Option<String>, Option<crate::restore::Parked>), at: Option<[f32; 2]>, tx: &mut Tx) {
             self.receive_tab_with_mode(tab, (draft.0, draft.1, ComposerMode::Normal), at, tx);
         }
@@ -294,6 +295,7 @@ mod native {
                 r.clear_draft_memory(&tab.id);
                 if let Some(text) = text {
                     r.set_draft_text(tab.id.clone(), text);
+                    if !tab.is_draft() { r.set_draft_owner(tab.id.clone(), tab.server.clone()); }
                 }
                 if let Some(parked) = parked {
                     r.parked.insert(tab.id.clone(), parked);
@@ -305,11 +307,12 @@ mod native {
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(tab.id.clone(), mode);
             let slot = self.gestures.tab_drag.incoming_slot();
             self.gestures.tab_drag.set_incoming(None);
-            if !self.tabs.iter().any(|t| t.uid() == tab.uid()) {
+            let uid = tab.uid_str();
+            if !self.tabs.iter().any(|t| t.uid_eq(uid)) {
                 let index = slot.or_else(|| at.map(|at| self.drop_index(at))).unwrap_or(self.tabs.len()).min(self.tabs.len());
                 self.tabs.insert(index, tab.clone());
             }
-            self.select_tab(&tab.uid(), tx);
+            self.select_tab(uid, tx);
             if already_shown {
                 let _ = self.show_draft();
                 if self.kernel.slots.get(&crate::add_menu::ADD_MENU).mode != mode {
@@ -335,27 +338,29 @@ mod native {
         /// words go with it.
         fn tab_moved_out(&mut self, key: &str, tx: &mut Tx) {
             let Some(i) = self.tab_at(key) else { return };
-            let shown = self.current_tab() == Some(self.tabs[i].uid());
+            let shown = self.current_tab().as_deref() == Some(self.tabs[i].uid_str());
             // Collect and close browser tabs owned by the moved-out session (and its non-tabbed
             // subagents) BEFORE `self.tabs.remove(i)` so `panel_root` resolves subagent strips cleanly
             // and without polluting `ClosedSideTab` (`⇧⌘T`) history.
+            let server = self.tabs[i].server.clone();
             let id = self.tabs[i].id.clone();
             let moved_sids: Vec<String> = self
                 .workspace_panes
                 .browser
                 .session_tabs
                 .keys()
-                .filter(|sid| {
-                    sid.as_str() == id.as_str()
-                        || (crate::launch::saved::page_tab::root_of(self, sid) == id.as_str()
-                            && !self.tabs.iter().any(|t| !t.is_draft() && t.id == **sid))
+                .filter(|(srv, sid)| {
+                    *srv == server
+                        && (sid.as_str() == id.as_str()
+                            || (crate::session_state::tab_root_of(self, &server, sid).as_ref() == id.as_str()
+                                && !self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == sid.as_str())))
                 })
-                .cloned()
+                .map(|(_, sid)| sid.clone())
                 .collect();
             for sid in moved_sids {
-                self.close_browser_tabs_for_session(&sid);
+                self.close_browser_tabs_for_session(&server, &sid);
             }
-            let id = self.tabs.remove(i).id;
+            let id = self.tabs.remove(i).into_id();
             self.leave_session_queue_edit(&id);
             self.kernel.slots.get_mut(&crate::restore::RESTORE).clear_draft_memory(&id);
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(id, session_view::composer::mode::Mode::Normal);
@@ -389,9 +394,7 @@ mod native {
     /// The front-most window, other than `skip`, under desktop point `point` (`at` set when the
     /// point is on its strip).
     fn target(point: (i32, i32), skip: &[&str]) -> Option<Target> {
-        let mut open: Vec<OpenWindow> = OPEN.with(|o| {
-            o.borrow().iter().filter(|w| w.life.saved() && !skip.contains(&w.id.as_str())).map(|w| (w.id.clone(), w.handle.clone(), w.app.clone(), w.strip, w.focused)).collect()
-        });
+        let mut open: Vec<OpenWindow> = super::super::saved_window_targets(skip);
         open.sort_by_key(|w| std::cmp::Reverse(w.4));
         open.into_iter().find_map(|(id, handle, app, strip, _)| {
             let p = handle.placement().filter(|p| !p.minimized)?;

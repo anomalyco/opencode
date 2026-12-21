@@ -98,16 +98,11 @@ impl<D: Document + 'static> LabelFind<D> {
     pub fn sync(&mut self, doc: &D, query: &str) -> bool {
         let replaced = !matches!(self, Self::Showing { doc: previous, .. } if previous.same(doc));
         if replaced {
-            let mut nav = DocFind::default();
-            nav.step(DocFindEvent::Open);
-            *self = Self::Showing { doc: doc.clone(), nav, hits: Rc::from([]) };
+            let (nav, hits) = open_nav();
+            *self = Self::Showing { doc: doc.clone(), nav, hits };
         }
         let Self::Showing { nav, hits, .. } = self else { return false };
-        if !nav.step(DocFindEvent::Query(query)) {
-            return replaced;
-        }
-        *hits = Rc::from(doc.scan(query));
-        true
+        sync_nav(nav, hits, query, replaced, &mut || doc.scan(query))
     }
 
     pub fn count(&self, doc: &D) -> (usize, usize) {
@@ -119,7 +114,7 @@ impl<D: Document + 'static> LabelFind<D> {
 
     pub fn step(&mut self, forward: bool) {
         if let Self::Showing { hits, nav, .. } = self {
-            nav.step(DocFindEvent::Step { forward, count: hits.len() });
+            step_nav(nav, hits, forward);
         }
     }
 
@@ -141,14 +136,45 @@ impl<D: Document + 'static> LabelFind<D> {
             if !known.same(doc) {
                 return Vec::new();
             }
-            let Some(id) = doc.index(key) else { return Vec::new() };
-            let first = hits.partition_point(|hit| hit.row < id);
-            hits[first..]
-                .iter()
-                .take_while(|hit| hit.row == id)
-                .enumerate()
-                .map(|(n, hit)| opencode_ui::style::text_mark(&pal, hit.bytes.clone(), first + n, first + n == *active))
-                .collect()
+            doc.index(key).map_or_else(Vec::new, |id| paint_row(&pal, hits, *active, id))
         }
     }
+}
+
+#[inline(never)]
+fn open_nav() -> (DocFind, Rc<[SlabMatch]>) {
+    let mut nav = DocFind::default();
+    nav.step(DocFindEvent::Open);
+    (nav, Rc::from([]))
+}
+
+#[inline(never)]
+fn sync_nav(
+    nav: &mut DocFind,
+    hits: &mut Rc<[SlabMatch]>,
+    query: &str,
+    replaced: bool,
+    scan: &mut dyn FnMut() -> Vec<SlabMatch>,
+) -> bool {
+    if !nav.step(DocFindEvent::Query(query)) {
+        return replaced;
+    }
+    *hits = Rc::from(scan());
+    true
+}
+
+#[inline(never)]
+fn step_nav(nav: &mut DocFind, hits: &[SlabMatch], forward: bool) {
+    nav.step(DocFindEvent::Step { forward, count: hits.len() });
+}
+
+#[inline(never)]
+fn paint_row(pal: &Pal, hits: &[SlabMatch], active: usize, id: usize) -> Vec<TextHighlight> {
+    let first = hits.partition_point(|hit| hit.row < id);
+    hits[first..]
+        .iter()
+        .take_while(|hit| hit.row == id)
+        .enumerate()
+        .map(|(n, hit)| opencode_ui::style::text_mark(pal, hit.bytes.clone(), first + n, first + n == active))
+        .collect()
 }

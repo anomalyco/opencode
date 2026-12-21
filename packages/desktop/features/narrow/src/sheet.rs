@@ -73,20 +73,23 @@ pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     }
     let n = s.narrow_state();
     let (tabs_presence, more_presence, pull) = (n.tabs_presence, n.more_presence, n.pull);
+    if matches!(tabs_presence, Presence::Gone) && matches!(more_presence, Presence::Gone) {
+        return Vec::new();
+    }
     let win_h = cx.layout_size("zoom").map_or(800.0 / s.zoom(), |[_, h]| h);
     let mut out = Vec::new();
     for (key, presence, content, dismiss_h, dismiss_dyn) in [
         (
             crate::tabs::SHEET,
             tabs_presence,
-            crate::tabs::drawer::<H> as fn(&H, &Pal) -> El,
+            crate::tabs::drawer_for_height::<H> as fn(&H, &Pal, f32) -> El,
             dismiss_tabs::<H> as fn(&mut H, &mut Tx),
             dismiss_tabs_dyn as fn(&mut dyn NarrowHost, &mut Tx),
         ),
         (
             crate::session::MORE_SHEET,
             more_presence,
-            crate::session::more::<H> as fn(&H, &Pal) -> El,
+            crate::session::more_for_height::<H> as fn(&H, &Pal, f32) -> El,
             dismiss_more::<H> as fn(&mut H, &mut Tx),
             dismiss_more_dyn as fn(&mut dyn NarrowHost, &mut Tx),
         ),
@@ -107,7 +110,7 @@ pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
                 drag_sheet(s, key, d, travel, dismiss_dyn, tx);
             });
         }
-        out.extend(opencode_ui::sheet::draggable_sheet(p, key, leaving, travel, win_h, content(s, p), dismiss_h, dy, handle));
+        out.extend(opencode_ui::sheet::draggable_sheet(p, key, leaving, travel, win_h, content(s, p, win_h), dismiss_h, dy, handle));
     }
     out
 }

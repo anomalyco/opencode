@@ -77,6 +77,14 @@ pub(super) enum Target {
 }
 
 static NEXT_BITMAP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Lock-free mirror of `!REGISTRY.docs.is_empty()` so compositors only opt into CPU rendering
+/// while at least one Office document is open.
+static OPEN_DOCS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Returns `true` while at least one Office document is currently registered.
+pub fn has_open() -> bool {
+    OPEN_DOCS.load(std::sync::atomic::Ordering::Acquire)
+}
 
 fn next_bitmap_seq() -> u64 {
     NEXT_BITMAP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -186,6 +194,9 @@ pub(super) struct PageSlot {
     pub(super) ticket: u64,
     pub(super) paint_epoch: u64,
     pub(super) failed: bool,
+    /// Sequence number of the last GPU-backed bitmap for which a CPU RGBA8 replacement was sent.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    pub(super) cpu_retry_seq: u64,
 }
 
 #[derive(Default)]
@@ -266,6 +277,7 @@ pub fn open(kind: Kind, bytes: Vec<u8>, size: usize, waker: Option<rune::Waker>,
                 done(OpenAnswer::placeholder(id, kind, size));
             }
         }
+        OPEN_DOCS.store(true, std::sync::atomic::Ordering::Release);
         id
     });
     Some(id)
@@ -300,6 +312,7 @@ pub fn close(id: u64) {
         #[cfg(not(target_os = "macos"))]
         r.docs.remove(&id);
         r.clear_marks(id);
+        OPEN_DOCS.store(!r.docs.is_empty(), std::sync::atomic::Ordering::Release);
     });
 }
 
@@ -441,6 +454,8 @@ pub fn need_size(mark: u32, want: [u32; 2]) {
             ticket: 0,
             paint_epoch,
             failed: false,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            cpu_retry_seq: 0,
         });
         slot.paint_epoch = paint_epoch;
         if slot.asked_size == Some(want) {

@@ -1,19 +1,24 @@
 ---
 title: "Websuche in der Console"
-description: "Gehostete Websuche für OpenCode über die Console."
+description: "Gehostete Websuche für OpenCode und deinen eigenen Code über die Console."
 ---
 
-Die Console stellt verbundenen OpenCode-Nutzern eine gehostete Websuche bereit. Ein Owner oder Admin aktiviert
-sie einmal für den gesamten Workspace. Mitglieder brauchen keinen eigenen Schlüssel bei einem Suchanbieter.
+Die Console stellt mit **OpenCode Web Search** eine gehostete Websuche für verbundene OpenCode-Nutzer und über
+[HTTP](#http-api) auch für deinen eigenen Code bereit. Mitglieder brauchen keinen eigenen Schlüssel bei einem
+Suchanbieter.
 
 Jede erfolgreiche Suche kostet **$0.01**. Der Betrag wird vom Workspace-Guthaben abgezogen und auf die
-Ausgabenlimits der Mitglieder angerechnet.
+Ausgabenlimits angerechnet.
 
 ## Aktivieren
 
+OpenCode Web Search ist standardmäßig aktiviert. Bei einem Workspace, der ein [Go](/console/go)-Abo hat oder einmal
+hatte, ist sie stattdessen anfangs deaktiviert.
+
+Owner und Admins des Workspace können sie jederzeit ein- oder ausschalten:
+
 1. Melde dich als Owner oder Admin des Workspace in der [Console](https://opencode.ai/console) an.
-2. Öffne **Integrations** und klicke bei **Hosted Web Search** auf **Set up**.
-3. Klicke auf **Enable**.
+2. Öffne **Settings › Workspace** und schalte **OpenCode Web Search** unter **General** ein oder aus.
 
 Jedes Mitglied verbindet OpenCode dann mit `/connect` mit dem Workspace.
 
@@ -34,18 +39,162 @@ interaktiven Seite in der Console.
 Find the latest Bun release and summarize the changes with source links.
 ```
 
-Der gehostete Anbieter durchsucht das öffentliche Web und gibt bis zu acht Ergebnisse zurück. OpenCode nutzt die Ergebnisse, um den Prompt zu beantworten und Quellen anzugeben.
+Der gehostete Anbieter durchsucht das öffentliche Web und gibt bis zu acht Ergebnisse zurück. OpenCode nutzt die
+Ergebnisse, um den Prompt zu beantworten und Quellen anzugeben.
 
 Siehe die [Anleitung zur Websuche](/websearch), um Berechtigungen zu konfigurieren oder das Tool zu deaktivieren.
 
+## HTTP API
+
+`POST https://opencode.ai/console/api/websearch` führt eine Suche aus deinem eigenen Code aus, mit demselben
+Anbieter, demselben Preis und denselben Limits wie in OpenCode.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"query": "latest Bun release notes"}'
+```
+
+Die API sucht nur. Es gibt keinen Endpunkt zum Abrufen einer Seite. Lade die `url` eines Ergebnisses also selbst
+herunter, wenn du mehr als die zurückgegebenen Passagen brauchst.
+
+### Authentifizierung
+
+Sende einen [persönlichen API-Schlüssel](/console/api#personal-api-keys) oder einen
+[Service-Konto-Schlüssel](/console/api#service-accounts) als Bearer-Token. Suchen werden dem Workspace berechnet, in
+dem der Schlüssel erstellt wurde, und auf das [Budget](/console/budgets) des Mitglieds oder Service-Kontos
+angerechnet, in dessen Namen er handelt.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Der Schlüssel braucht **Models › Request**. Schlüssel mit **Models only** oder **Full access** haben diese
+Berechtigung. Ein **Read only**-Schlüssel kann nicht suchen und erhält `403`. Ein **Custom**-Schlüssel braucht:
+
+```text
+Permissions: Custom
+Models:      Request
+```
+
+### Anfrage
+
+Sende einen JSON-Body mit der Suchanfrage.
+
+```json
+{ "query": "latest Bun release notes" }
+```
+
+| Feld         | Erforderlich | Wert                                                               |
+| ------------ | ------------ | ------------------------------------------------------------------ |
+| `query`      | Ja           | 1 bis 500 Zeichen, ohne Leerzeichen am Anfang oder Ende.           |
+| `providerID` | Nein         | `opencode`, der einzige Anbieter. Jeder andere Wert liefert `400`. |
+
+- Andere Felder, ein Body über 4 KB oder eine Suchanfrage, die gegen diese Regeln verstößt, liefern `400`.
+- Suchanfragen gehen an eine öffentliche Websuche. Lass Secrets und privaten Code also weg.
+
+### Antwort
+
+Eine erfolgreiche Suche liefert `200` mit bis zu acht Ergebnissen. Die Liste kann leer sein.
+
+```json
+{
+  "providerID": "opencode",
+  "results": [
+    {
+      "url": "https://bun.sh/blog/bun-v1.3",
+      "title": "Bun v1.3",
+      "content": "Bun v1.3 adds ...",
+      "time": { "published": 1760054400000 }
+    }
+  ]
+}
+```
+
+| Feld                       | Bedeutung                                                                                          |
+| -------------------------- | -------------------------------------------------------------------------------------------------- |
+| `providerID`               | Immer `opencode`.                                                                                  |
+| `results[].url`            | Die HTTPS-URL der Seite.                                                                           |
+| `results[].title`          | Der Seitentitel. Kann fehlen.                                                                      |
+| `results[].content`        | Passagen der Seite, die am besten zur Suchanfrage passen, bis zu 16.000 Zeichen. Kann fehlen.      |
+| `results[].time.published` | Veröffentlichungszeitpunkt der Seite in Millisekunden seit der Unix-Epoche. Fehlt, wenn unbekannt. |
+
+### Verfügbarkeit prüfen
+
+`GET https://opencode.ai/console/api/websearch/provider` listet den Anbieter auf, ohne eine Suche auszuführen oder
+etwas zu berechnen. Ist die Websuche für den Workspace deaktiviert, liefert der Endpunkt `404`. Auch ein
+**Read only**-Schlüssel kann ihn aufrufen.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch/provider" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+[{ "id": "opencode", "name": "OpenCode Web Search" }]
+```
+
+### Als Tool verwenden
+
+Um einem beliebigen Modell Websuche zu geben, definiere ein normales Function-Tool namens `web_search`, das eine
+`query` entgegennimmt. Ruft das Modell es auf, sende die Suchanfrage an diesen Endpunkt und gib die Ergebnisse als
+Tool-Ergebnis zurück.
+
+```json
+{
+  "name": "web_search",
+  "description": "Search the public web. Returns up to 8 results, each with a URL, title, and matching passages.",
+  "parameters": {
+    "type": "object",
+    "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 500 } },
+    "required": ["query"]
+  }
+}
+```
+
+```ts
+async function webSearch(query: string) {
+  const response = await fetch("https://opencode.ai/console/api/websearch", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.OPENCODE_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: query.trim() }),
+  })
+  if (!response.ok) return { error: `Web search failed with status ${response.status}` }
+  return (await response.json()).results
+}
+```
+
+### Limits
+
+- Jeder Workspace kann bis zu 5 Suchen pro Sekunde ausführen. Dieses Limit teilen sich alle seine Mitglieder und
+  Schlüssel.
+- Über dem Limit oder bei hoher Auslastung des Dienstes liefert eine Suche `429` mit einem `Retry-After`-Header in
+  Sekunden.
+- Die Console wiederholt eine Suche nie für dich. Jede Anfrage, die du wiederholst, ist eine neue Suche.
+
+### Fehler
+
+| Status | Bedeutung                                                                                                                                                                                                                                   |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | Der Body ist ungültig. Siehe [Anfrage](#request).                                                                                                                                                                                           |
+| `401`  | Keine Zugangsdaten oder ein abgelaufener oder widerrufener Schlüssel.                                                                                                                                                                       |
+| `402`  | Der Workspace kann die Suche nicht bezahlen. Möglicherweise fehlt Guthaben oder Kreditrahmen, ein Budget ist überschritten oder eine Rechnung ist überfällig. Die Antwort nennt den Grund nicht, prüfe daher die Abrechnung in der Console. |
+| `403`  | Dem Schlüssel fehlt **Models › Request**.                                                                                                                                                                                                   |
+| `404`  | Die Websuche ist für den Workspace deaktiviert, oder eine Workspace-Regel erlaubt sie für das Mitglied oder Service-Konto des Schlüssels nicht.                                                                                             |
+| `429`  | Anfragelimit überschritten. Versuche es nach der Anzahl Sekunden im `Retry-After`-Header erneut.                                                                                                                                            |
+| `451`  | Die Websuche ist in deiner Region nicht verfügbar.                                                                                                                                                                                          |
+| `503`  | Der Suchanbieter ist vorübergehend nicht verfügbar. Versuche es später erneut, bei vorhandenem `Retry-After`-Header nach den dort angegebenen Sekunden.                                                                                     |
+
 ## Abrechnung
 
-Die Console berechnet **$0.01**, sobald eine Suche gültige Ergebnisse liefert. Fehlgeschlagene oder wegen
-eines Anfragelimits abgewiesene Suchen sind kostenlos.
+Die Console berechnet **$0.01**, sobald eine Suche eine gültige Ergebnismenge liefert. Fehlgeschlagene oder wegen
+eines Anfragelimits abgewiesene Suchen sind kostenlos. Über HTTP wird nur eine `200`-Antwort berechnet, und jede
+Wiederholung, die du sendest, wird als neue Suche abgerechnet.
 
-Die Websuche erscheint getrennt von der Modellnutzung in **Activity › Usage**, **Activity › Overview**, der
-Mitgliederaktivität, Rechnungen und CSV-Exporten. Zutreffende Budget-Policies für alle Ausgaben schließen
-Websuche-Kosten ein.
+Öffne **Usage › My usage** (oder **Usage**, wenn nur dieser Eintrag erscheint), um die Kosten für die Websuche getrennt von der
+Modellnutzung zu sehen. Budgets für alle Ausgaben schließen die Websuche ein. Die
+[API für den Nutzungsexport](/console/api/usage-export) enthält nur die Modellnutzung.
 
 ## Datenschutz
 

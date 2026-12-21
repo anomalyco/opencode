@@ -101,6 +101,8 @@ pub mod meta_images;
 pub mod meta_messages;
 #[cfg(feature = "meta")]
 pub mod meta_responses;
+#[cfg(feature = "video")]
+pub mod meta_video;
 #[cfg(feature = "image")]
 pub mod minimax_images;
 #[cfg(feature = "video")]

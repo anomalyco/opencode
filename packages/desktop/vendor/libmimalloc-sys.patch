@@ -1,4 +1,4 @@
-# libmimalloc-sys 0.1.49 as published (mimalloc 3.3), plus two rune-desktop patches:
+# libmimalloc-sys 0.1.49 as published (mimalloc 3.3), plus three rune-desktop patches:
 # 1. Small (64 KiB) pages commit on demand in 16 KiB steps, as medium and large pages already do with
 #    `mi_option_page_commit_on_demand`. Measured in OpenCode: mimalloc's committed bytes at Home
 #    57.8 MB to 46.2 MB, after ten tabs closed back to Home 101.5 MB to 75.4 MB; launch and frame times unchanged.
@@ -6,6 +6,9 @@
 #    instead of process-wide `prctl(PR_SET_THP_DISABLE, 1)` (which inherits into child shells/agents; Android
 #    keeps upstream `prctl`). Prevents Fedora/Debian `THP=always` from promoting sparse 64 KiB slices in
 #    mimalloc's 1 GiB arena to 2 MiB huge pages (~46 MiB less anon RSS on Linux Home, ~43-53 MiB on sessions).
+# 3. `build.rs`: emit `cargo:rerun-if-changed` for `build.rs` and the selected `c_src/mimalloc/{version}`
+#    tree, plus `cargo:rerun-if-env-changed=DEP_ATOMIC` on Linux ARM, so Cargo tracks vendored C edits
+#    without scanning the unused version tree.
 diff --git a/c_src/mimalloc/v3/include/mimalloc/types.h b/vendor/libmimalloc-sys/c_src/mimalloc/v3/include/mimalloc/types.h
 index 31fdace9..dc0db9cc 100644
 --- a/c_src/mimalloc/v3/include/mimalloc/types.h
@@ -33,10 +36,23 @@ index a5686d55..eb59a0ce 100644
    page = mi_arenas_page_alloc_fresh(theap, slice_count, block_size, 1, commit);
    if (page == NULL) return NULL;
 diff --git a/build.rs b/vendor/libmimalloc-sys/build.rs
-index 0f3fcda9..7f9bfcb7 100644
+index 0f3fcda9..5c7ff23d 100644
 --- a/build.rs
 +++ b/vendor/libmimalloc-sys/build.rs
-@@ -96,6 +96,13 @@ fn main() {
+@@ -11,6 +11,12 @@ fn main() {
+         "v3"
+     };
+
++    // rune-desktop: scope file watches to this build script and the selected mimalloc version so
++    // Cargo tracks vendored C edits alongside `cc`'s `rerun-if-env-changed` directives without
++    // scanning the unused version tree.
++    println!("cargo:rerun-if-changed=build.rs");
++    println!("cargo:rerun-if-changed=c_src/mimalloc/{version}");
++
+     let cargo_manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
+     let include_root = Path::new(&cargo_manifest_dir)
+         .join("c_src")
+@@ -96,6 +102,13 @@ fn main() {
          }
      }
  
@@ -50,6 +66,14 @@ index 0f3fcda9..7f9bfcb7 100644
      if (target_os == "linux" || target_os == "android")
          && env::var_os("CARGO_FEATURE_NO_THP").is_some()
      {
+@@ -121,6 +134,7 @@ fn main() {
+         // Embrace the atomic capability library across various platforms.
+         // For instance, on certain platforms, llvm has relocated the atomic of the arm32 architecture to libclang_rt.builtins.a
+         // while some use libatomic.a, and others use libatomic_ops.a.
++        println!("cargo:rerun-if-env-changed=DEP_ATOMIC");
+         let atomic_name = env::var("DEP_ATOMIC").unwrap_or("atomic".to_owned());
+         println!("cargo:rustc-link-lib={}", atomic_name);
+     }
 diff --git a/c_src/mimalloc/v3/src/prim/unix/prim.c b/vendor/libmimalloc-sys/c_src/mimalloc/v3/src/prim/unix/prim.c
 index bec22c0b..af6b02a8 100644
 --- a/c_src/mimalloc/v3/src/prim/unix/prim.c

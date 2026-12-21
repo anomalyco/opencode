@@ -28,6 +28,8 @@ pub(super) struct SharedQueue {
     epoch: AtomicU64,
     stalled: AtomicBool,
     in_flight: Arc<AtomicUsize>,
+    #[cfg(not(target_arch = "wasm32"))]
+    flight_sig: AtomicU64,
 }
 
 /// Read-only mutex guard for `QueueState` (intentionally omits `DerefMut`).
@@ -67,11 +69,15 @@ impl SharedQueue {
             QueueState::Running(q) => (q.epoch, matches!(q.health, LaneHealth::Stalled { .. })),
             QueueState::Stopped => (0, false),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let flight_sig = compute_flight_sig(&state);
         Arc::new(Self {
             state: Mutex::new(state),
             epoch: AtomicU64::new(epoch),
             stalled: AtomicBool::new(stalled),
             in_flight: Arc::new(AtomicUsize::new(0)),
+            #[cfg(not(target_arch = "wasm32"))]
+            flight_sig: AtomicU64::new(flight_sig),
         })
     }
 
@@ -100,6 +106,7 @@ impl SharedQueue {
     }
 
     #[inline]
+    #[cfg(feature = "perf-monitor")]
     pub(super) fn try_lock(&self) -> Option<QueueReadGuard<'_>> {
         self.state.try_lock().ok().map(QueueReadGuard)
     }
@@ -115,8 +122,61 @@ impl SharedQueue {
         if self.stalled.load(Ordering::Relaxed) != stalled {
             self.stalled.store(stalled, Ordering::Release);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let flight_sig = compute_flight_sig(state);
+            if self.flight_sig.load(Ordering::Relaxed) != flight_sig {
+                self.flight_sig.store(flight_sig, Ordering::Release);
+            }
+        }
     }
 
     #[inline] pub(super) fn epoch(&self) -> u64 { self.epoch.load(Ordering::Acquire) }
     #[inline] pub(super) fn is_stalled(&self) -> bool { self.stalled.load(Ordering::Acquire) }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn flight_sig(&self) -> u64 { self.flight_sig.load(Ordering::Acquire) }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn compute_flight_sig(state: &QueueState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let QueueState::Running(q) = state else { return 0 };
+    if q.jobs.is_empty() && q.active.is_empty() && q.ready.deliveries.is_empty() {
+        return 0;
+    }
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    let mut mix = |id: &str| {
+        let mut h = rustc_hash::FxHasher::default();
+        id.hash(&mut h);
+        sum = sum.wrapping_add(h.finish().wrapping_add(0x9e37_79b9_7f4a_7c15));
+        count = count.wrapping_add(1);
+    };
+    for j in &q.jobs { mix(&j.key.id); }
+    for (_, k, _, _) in &q.active { mix(&k.id); }
+    for d in q.ready.deliveries.values() { mix(&d.entry.page.key.id); }
+    (sum.wrapping_mul(0xff51_afd7_ed55_8ccd) ^ count.rotate_left(17)) | 1
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl super::State {
+    /// Lock-free digest of queued, active, and awaiting-delivery page reads (`0` when empty).
+    #[inline]
+    pub(crate) fn in_flight_sig(&self) -> u64 {
+        self.pool.as_ref().map_or(0, |p| p.shared.flight_sig())
+    }
+
+    /// Visits every session ID currently queued, fetching, or awaiting delivery in the page pool.
+    pub(crate) fn visit_in_flight_ids(&self, mut visit: impl FnMut(&str)) {
+        let Some(pool) = &self.pool else { return };
+        if pool.shared.flight_sig() == 0 {
+            return;
+        }
+        pool.with_queue((), |q| {
+            for j in &q.jobs { visit(&j.key.id); }
+            for (_, k, _, _) in &q.active { visit(&k.id); }
+            for d in q.ready.deliveries.values() { visit(&d.entry.page.key.id); }
+        });
+    }
 }

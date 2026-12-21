@@ -15,7 +15,9 @@ fn fake(messages: Vec<Value>, permissions: Vec<Value>) -> Fake {
     Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
         ("GET", "/api/session/ses_t") => (200, json!({ "data": session("ses_t", "Tools") })),
-        ("GET", "/api/session/ses_child") => (200, json!({ "data": session("ses_child", "Child work") })),
+        ("GET", "/api/session/ses_child") => {
+            (200, json!({ "data": support::merge(session("ses_child", "Child work"), json!({ "parentID": "ses_t" })) }))
+        }
         ("GET", "/api/session/ses_t/message") => {
             (200, json!({ "data": messages.iter().rev().collect::<Vec<_>>(), "cursor": {} }))
         }
@@ -84,15 +86,15 @@ struct Tools {
 deref_harness!(Tools);
 
 fn open(width: u16, height: u16, messages: Vec<Value>, permissions: Vec<Value>) -> Tools {
+    open_with(width, height, messages, permissions, Session::default())
+}
+
+fn open_with(width: u16, height: u16, messages: Vec<Value>, permissions: Vec<Value>, session: Session) -> Tools {
     let fake = fake(messages, permissions);
     let seen = fake.log();
     let info = Info {
         animations: Some(false),
-        session: Some(Session {
-            grouping: Some(Grouping::None),
-            verbosity: Some(Verbosity::Medium),
-            ..Session::default()
-        }),
+        session: Some(Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::High), ..session }),
         ..Info::default()
     };
     let deps =
@@ -685,6 +687,18 @@ fn a_subagent_row_follows_its_child_status() {
     h.wait_for("   ⋯ General Subagent — Check the docs\n");
     h.tui.data.set_status(&child, opencode_store::SessionStatus::Idle);
     h.wait_for("   ✓ General Subagent — Check the docs\n");
+    let usage = support::event(
+        "ses_child",
+        "session.usage.updated",
+        1,
+        json!({
+            "sessionID": "ses_child",
+            "cost": 0.45,
+            "tokens": { "input": 100, "output": 20, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+        }),
+    );
+    h.tui.data.apply([usage]);
+    h.wait_for("   ✓ General Subagent — Check the docs · $0.45\n");
 }
 
 #[test]
@@ -746,6 +760,36 @@ fn execute_lists_its_calls_and_opens_the_dialog() {
     ] {
         assert!(screen.contains(text), "{text:?} missing:\n{screen}");
     }
+}
+
+/// A collapsed call whose URL doesn't fit keeps the host and the file in exactly 71 cells after the padding and icon,
+/// and a cell narrower cuts the URL after its host, refitting as the terminal resizes (`ExecuteCallSummaryRow`,
+/// inline-tool-wrap-snapshot.test.tsx and `fitExecuteCallSummary` at 70).
+#[test]
+fn a_collapsed_execute_call_keeps_its_url_host() {
+    let url = "https://raw.githubusercontent.com/opencode-ai/opencode/v1.0.0/code/lib/cli/src/generate.ts";
+    let calls = json!([{ "tool": "fetch", "status": "completed", "input": { "method": "GET", "url": url } }]);
+    let messages =
+        turn(vec![timed("c1", "execute", running(json!({ "code": "await fetch()" }), json!({ "toolCalls": calls })))]);
+    let h = open(80, 20, messages, Vec::new());
+    h.wait_for("   › fetch [method=GET, url=https://raw.githubusercontent.com/…/generate.ts]\n");
+    h.app.resize(79, 20);
+    h.wait_for("   › fetch [method=GET, url=https://raw.githubusercontent.com/opencode-ai…]\n");
+    h.click("fetch [method=GET");
+    h.wait_for("   › fetch\n");
+}
+
+/// `session.scrollbar` and its padding take two cells of the row (69 here), and the call refits when it goes.
+#[test]
+fn a_collapsed_execute_call_fits_beside_the_scrollbar() {
+    let url = "https://raw.githubusercontent.com/opencode-ai/opencode/v1.0.0/code/lib/cli/src/generate.ts";
+    let calls = json!([{ "tool": "fetch", "status": "completed", "input": { "method": "GET", "url": url } }]);
+    let messages =
+        turn(vec![timed("c1", "execute", running(json!({ "code": "await fetch()" }), json!({ "toolCalls": calls })))]);
+    let h = open_with(80, 20, messages, Vec::new(), Session { scrollbar: Some(true), ..Session::default() });
+    h.wait_for("   › fetch [method=GET, url=https://raw.githubusercontent.com/opencode-a…]\n");
+    h.dispatch("session.toggle.scrollbar");
+    h.wait_for("   › fetch [method=GET, url=https://raw.githubusercontent.com/…/generate.ts]\n");
 }
 
 /// A script's changes show below its execute block, one block per change in order, while it runs too; a change without

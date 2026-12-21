@@ -388,6 +388,15 @@ impl Footers {
         }
     }
 
+    /// What the request shown waits for (`view().type`): a permission's reply or a form's answers.
+    pub fn blocker(&self) -> Option<opentui::native::ProgramKind> {
+        match self.0.state.borrow().shown {
+            Some(Shown::Permission(_)) => Some(opentui::native::ProgramKind::Permission),
+            Some(Shown::Form(_)) => Some(opentui::native::ProgramKind::Question),
+            _ => None,
+        }
+    }
+
     /// A permission or form event of the session, or a form event of no session.
     pub fn event(&self, event: &V2Event) {
         let inner = &self.0;

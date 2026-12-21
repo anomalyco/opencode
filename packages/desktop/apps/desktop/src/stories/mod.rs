@@ -13,9 +13,9 @@ pub mod demo;
 pub mod demo_script;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 pub mod fixture_ids;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub mod open;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod order;
 pub mod scenes;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
@@ -24,7 +24,7 @@ pub mod shell;
 pub mod prototypes;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub mod timeline;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub mod usage;
 
 #[cfg(target_arch = "wasm32")]
@@ -43,9 +43,31 @@ pub mod demo {
     pub fn poll(_s: &mut App) {}
 }
 
-#[cfg(all(target_arch = "wasm32", not(feature = "web-preview")))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+pub(crate) fn sid(s: &crate::App) -> String {
+    match &*s.route {
+        crate::Route::Session { id, .. } => id.clone(),
+        _ => String::new(),
+    }
+}
+
+/// `items` with those named in `order` first, in that order; the rest keep their place after them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn ordered<T>(mut items: Vec<T>, order: &[&str], name: impl Fn(&T) -> &str) -> Vec<T> {
+    items.sort_by_key(|i| order.iter().position(|n| *n == name(i)).unwrap_or(usize::MAX));
+    items
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn has_scene_arg() -> bool {
+    std::env::args().any(|a| {
+        matches!(a.as_str(), "--scene" | "--list-scenes") || a.starts_with("--scene=")
+    })
+}
+
+#[cfg(not(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview"))))]
 mod disabled {
-    use rune::{El, Playground, col};
+    use rune::{El, col};
 
     use crate::{App, palette::Pal};
 
@@ -59,15 +81,28 @@ mod disabled {
 
     pub type SceneEntry = (&'static str, fn(&mut App));
 
-    pub fn playground() -> Playground<App> { Playground::<App>::new().enabled(false) }
-    pub fn scenes() -> &'static [SceneEntry] { &[] }
+    pub fn scenes() -> &'static [SceneEntry] {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !super::has_scene_arg() {
+                return &[];
+            }
+            static SCENES: std::sync::OnceLock<Box<[SceneEntry]>> = std::sync::OnceLock::new();
+            SCENES.get_or_init(|| super::scenes::all().into_boxed_slice())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            &[]
+        }
+    }
+
     pub fn page(_s: &App, _p: &Pal, _st: Stage) -> El { col() }
 }
 
-#[cfg(all(target_arch = "wasm32", not(feature = "web-preview")))]
-pub use disabled::{Stage, page, playground, scenes};
+#[cfg(not(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview"))))]
+pub use disabled::{Stage, page, scenes};
 
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+#[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
 mod enabled {
     use std::sync::OnceLock;
 
@@ -78,9 +113,10 @@ mod enabled {
 
     use super::fixture_ids::CHILD;
     use super::scenes::open_scene;
+    use super::sid;
     use crate::knobs::{CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING};
     use crate::palette::{Pal, pal};
-    use crate::{App, FIXTURE, Route, view};
+    use crate::{App, FIXTURE, view};
 
     /// What a story's scene draws, and whether it only plays (its composer never takes the keys).
     #[derive(Clone, Copy)]
@@ -127,7 +163,7 @@ mod enabled {
 
     impl Story {
         /// A story on the session stage.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
         pub(crate) const fn session(path: &'static str, keys: &'static [Trigger]) -> Story {
             Story { path, scene: |s| stage(s, native::session_view), knobs: &[], keys, variants: &[] }
         }
@@ -160,9 +196,9 @@ mod enabled {
             {
                 vec![COMPOSER_STORY]
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
             {
-                native::ordered(rune_register::collect(&native::STORY_LIST), super::order::ORDER, |st| st.path)
+                super::ordered(rune_register::collect(&native::STORY_LIST), super::order::ORDER, |st| st.path)
             }
         })
     }
@@ -173,27 +209,64 @@ mod enabled {
 
     // The playground.
 
-    /// Whether the storybook is enabled for this run (debug builds, headless tooling captures,
-    /// or the opt-in static browser playground `web-preview`).
-    fn playground_enabled() -> bool {
-        cfg!(debug_assertions) || crate::headless() || cfg!(all(target_arch = "wasm32", feature = "web-preview"))
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_playground_arg() -> bool {
+        std::env::args().any(|a| {
+            matches!(
+                a.as_str(),
+                "--playground" | "--plan" | "--list-stories" | "--stories" | "--story"
+            ) || a.starts_with("--playground=")
+                || a.starts_with("--plan=")
+                || a.starts_with("--list-stories=")
+                || a.starts_with("--story=")
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn has_playground_arg() -> bool {
+        false
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn hidden_by_env() -> bool {
+        std::env::var_os("RUNE_PLAYGROUND").is_some_and(|v| v == "0")
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn hidden_by_env() -> bool {
+        false
+    }
+
+    /// Whether the storybook is enabled for this run: the opt-in static browser playground
+    /// (`web-preview`), an explicit playground/story CLI flag (`--playground`, `--plan`,
+    /// `--list-stories`, `--stories`, `--story`), or a windowed debug build without
+    /// `RUNE_PLAYGROUND=0`. Normal release windowed launches and headless captures without
+    /// playground/story flags skip collecting `STORY_LIST` and boxing storybook closures before
+    /// window creation.
+    pub(crate) fn playground_enabled() -> bool {
+        if cfg!(all(target_arch = "wasm32", feature = "web-preview")) {
+            return true;
+        }
+        if has_playground_arg() {
+            return true;
+        }
+        if crate::headless() {
+            return false;
+        }
+        cfg!(debug_assertions) && !hidden_by_env()
     }
 
     /// Whether this launch needs the collected scene/story tables (`--scene`, `--list-scenes`,
-    /// `--playground`, `--plan`, or an enabled storybook). Normal windowed release launches skip
-    /// allocating `STORY_LIST`, `SCENE_LIST`, and boxed storybook closures at boot.
+    /// `--list-stories`, `--playground`, `--plan`, `--stories`, `--story`, or an enabled
+    /// storybook). Normal windowed release launches and non-scene headless runs skip allocating
+    /// `STORY_LIST`, `SCENE_LIST`, and boxed storybook closures at boot.
     pub(crate) fn scenes_needed() -> bool {
         if playground_enabled() {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            std::env::args().any(|a| {
-                matches!(a.as_str(), "--scene" | "--list-scenes" | "--playground" | "--plan")
-                    || a.starts_with("--scene=")
-                    || a.starts_with("--playground=")
-                    || a.starts_with("--plan=")
-            })
+            super::has_scene_arg()
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -300,7 +373,7 @@ mod enabled {
         *w.fixture_run.base_ms -= (*real.clock * 1000.0) as i64;
         *w.now_ms = *w.fixture_run.base_ms + (*real.clock * 1000.0) as i64;
         w.waker = real.waker.clone();
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
         native::serve_pictures(&w);
         if let Some(waker) = (*w.waker).clone() {
             w.composer_ext.attach.set_waker(waker.clone());
@@ -365,18 +438,11 @@ mod enabled {
 
     /// A component's frame on the stage: the panel's surface, as wide as the timeline's column.
     pub(crate) fn frame(p: &Pal, key: &str) -> El {
-        col().key(key).w_full().max_w(820.0).radius(10.0).fill(p.bg_base).box_shadow(Pal::ring_out(p.ring)).shadow(1.0, 2.0, p.shadow).clip_soft(0.0)
+        col().key(key).w_full().max_w(820.0).radius(10.0).fill(p.bg_base).shadow(1.0, 2.0, p.shadow).box_shadow(Pal::ring_out(p.ring)).clip_soft(0.0)
     }
 
     pub(crate) fn composer_view(s: &App, p: &Pal) -> El {
         frame(p, "story-composer").pt(16.0).child(view::story_composer(s, p))
-    }
-
-    pub(crate) fn sid(s: &App) -> String {
-        match &*s.route {
-            Route::Session { id, .. } => id.clone(),
-            _ => String::new(),
-        }
     }
 
     fn composer_open(s: &mut App, tx: &mut Play<App>) {
@@ -412,7 +478,7 @@ mod enabled {
         inbox.upsert(item("msg_story_queue", QUEUED_TEXT, Delivery::Queue));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub(super) mod native {
         use std::sync::{Arc, OnceLock};
 
@@ -422,8 +488,8 @@ mod enabled {
         use rune_register::{register, slice};
         use serde_json::{Value, json};
 
-        use super::super::fixture_ids::CHILD;
-        use super::{COMPOSER_STORY, QUEUED_TEXT, STEER_TEXT, Stage, Story, Trigger, frame, replay, sid, stage};
+        use super::super::{fixture_ids::CHILD, sid};
+        use super::{COMPOSER_STORY, QUEUED_TEXT, STEER_TEXT, Story, Trigger, frame, replay, stage};
         use crate::knobs::{ACTIONS_TAIL, CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING, IMAGE_FLIGHT, ROW_GROWTH, WORKING};
         use crate::palette::Pal;
         use crate::turns::{self, Block};
@@ -468,22 +534,15 @@ mod enabled {
         const LABELS: &[&str] = &["Working", "Thinking", "Running the tests", "Searching the codebase"];
         const REPLY_PICTURE: &str = "after.png";
 
-        /// `items` with those named in `order` first, in that order; the rest keep their place after them.
-        pub(crate) fn ordered<T>(mut items: Vec<T>, order: &[&str], name: impl Fn(&T) -> &str) -> Vec<T> {
-            items.sort_by_key(|i| order.iter().position(|n| *n == name(i)).unwrap_or(usize::MAX));
-            items
-        }
-
         /// [`stage`] for a story that only plays.
         pub(crate) fn watch(s: &mut App, view: fn(&App, &Pal) -> El) {
-            *s.fixture_run.stage = Some(Stage { view, watch: true });
+            *s.fixture_run.stage = Some(super::Stage { view, watch: true });
         }
 
         pub(crate) fn header_view(s: &App, p: &Pal) -> El {
             frame(p, "story-header").child(view::story_header(s, p))
         }
 
-        #[cfg(feature = "stories")]
         pub(crate) fn ticking_view(s: &App, p: &Pal) -> El {
             frame(p, "story-ticking").h_full().max_h(680.0).child(view::story_header(s, p)).child(view::story_session(s, p))
         }
@@ -497,7 +556,6 @@ mod enabled {
             frame(p, "story-opening").h_full().max_h(680.0).child(super::super::open::view(s, p))
         }
 
-        #[cfg(feature = "stories")]
         pub(crate) fn history_view(s: &App, p: &Pal) -> El {
             frame(p, "story-history").h_full().max_h(680.0).child(super::super::shell::history::view(s, p))
         }
@@ -640,8 +698,11 @@ mod enabled {
 
         pub(crate) fn serve_pictures(w: &App) {
             w.composer_ext.attach.store.markdown.set_fetch(
-                Arc::new(|_: &str, path: &str| if path == REPLY_PICTURE { Ok(reply_picture().to_vec()) } else { Err("not in the storybook".into()) }),
-                Arc::new(|_: &str| Err("offline".into())),
+                Arc::new(|_: &str, path: &str| {
+                    let res = if path == REPLY_PICTURE { Ok(reply_picture().to_vec()) } else { Err("not in the storybook".into()) };
+                    Box::pin(async move { res })
+                }),
+                Arc::new(|_: &str| Box::pin(async { Err("offline".into()) })),
             );
         }
 
@@ -658,14 +719,15 @@ mod enabled {
         }
 
         fn gradient((w, h): (u32, u32), a: [f32; 3], b: [f32; 3]) -> Vec<u8> {
-            let img = image::RgbaImage::from_fn(w, h, |x, y| {
-                let t = (x as f32 / w as f32 * 0.7 + y as f32 / h as f32 * 0.3).clamp(0.0, 1.0);
-                let c = |i: usize| ((a[i] + (b[i] - a[i]) * t) * 255.0) as u8;
-                image::Rgba([c(0), c(1), c(2), 255])
-            });
-            let mut out = std::io::Cursor::new(Vec::new());
-            img.write_to(&mut out, image::ImageFormat::Png).ok();
-            out.into_inner()
+            let mut rgba = Vec::with_capacity((w as usize).saturating_mul(h as usize).saturating_mul(4));
+            for y in 0..h {
+                for x in 0..w {
+                    let t = (x as f32 / w as f32 * 0.7 + y as f32 / h as f32 * 0.3).clamp(0.0, 1.0);
+                    let c = |i: usize| ((a[i] + (b[i] - a[i]) * t) * 255.0) as u8;
+                    rgba.extend_from_slice(&[c(0), c(1), c(2), 255]);
+                }
+            }
+            rune::ClipboardImage::from_rgba(w, h, &rgba).map(|img| img.png().to_vec()).unwrap_or_default()
         }
 
         fn images_open(s: &mut App, tx: &mut Play<App>) {
@@ -694,23 +756,25 @@ mod enabled {
     }
 }
 
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
-pub use enabled::{Stage, page, playground, scenes, stories};
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+#[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
+pub use enabled::{Stage, page, playground, scenes};
+#[cfg(all(feature = "knobs", any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview"))))]
+pub use enabled::stories;
+#[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
+pub(crate) use enabled::playground_enabled;
+#[cfg(all(feature = "knobs", any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview"))))]
 pub(crate) use enabled::scenes_needed;
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+#[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
 #[allow(unused_imports)]
-pub(crate) use enabled::{COMPOSER_STORY_PATH, composer_view, frame, long_paste, sid, stage};
-#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use enabled::{COMPOSER_STORY_PATH, composer_view, frame, long_paste, stage};
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub use enabled::{Story, Trigger, replay};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub use enabled::native::STORY_LIST;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 #[allow(unused_imports)]
 pub(crate) use enabled::native::{
-    ROW_KNOBS, add_picture_reply, deliver_queued, emit, header_view, last_tool_group_key,
-    opening_view, ordered, prompt, queue, scroll_key, serve_pictures, session_view, stream_open,
-    watch,
+    ROW_KNOBS, add_picture_reply, deliver_queued, emit, header_view, history_view,
+    last_tool_group_key, opening_view, prompt, queue, scroll_key, serve_pictures,
+    session_view, stream_open, ticking_view, watch,
 };
-#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-pub(crate) use enabled::native::{history_view, ticking_view};

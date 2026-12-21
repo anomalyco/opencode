@@ -12,7 +12,7 @@
 use opencode_kit::client::{Prompt, Write};
 use rune::machine::Effects;
 
-use super::send_reason::NO_RECEIPT;
+use super::send_reason::{self, NO_RECEIPT};
 
 /// How long a prompt sends before the UI says the server hasn't answered yet.
 pub const SLOW_SEND: f64 = 5.0;
@@ -276,9 +276,9 @@ pub fn step_fields(phase: &mut Phase, operation: &mut Operation, handoffs: &mut 
         }
         (Phase::Sending { then, handoff, .. }, Event::NotSaved { handoff: Some(h) }) if *handoff == h => {
             let then = then.take();
-            reject(phase, journaled, "Couldn't save message".into(), then)
+            reject(phase, journaled, send_reason::COULD_NOT_SAVE.into(), then)
         }
-        (Phase::Waiting { .. }, Event::NotSaved { handoff: None }) => reject(phase, journaled, "Couldn't save message".into(), None),
+        (Phase::Waiting { .. }, Event::NotSaved { handoff: None }) => reject(phase, journaled, send_reason::COULD_NOT_SAVE.into(), None),
         (Phase::Sending { then, .. }, Event::WriteFailed { why, verdict }) => {
             let then = then.take();
             failed(phase, journaled, why, verdict, then)
@@ -309,7 +309,7 @@ pub fn step_fields(phase: &mut Phase, operation: &mut Operation, handoffs: &mut 
             Effects::two(Effect::Save, Effect::Check)
         }
         (Phase::Waiting { .. } | Phase::Failed { .. }, Event::Parked) => {
-            *phase = Phase::Failed { why: "Ready to edit".into(), restored: false };
+            *phase = Phase::Failed { why: send_reason::READY_TO_EDIT.into(), restored: false };
             Effects::one(Effect::Save)
         }
         (Phase::Failed { restored, .. }, Event::Restored) if journaled => {
@@ -366,7 +366,7 @@ fn checked(phase: &mut Phase, operation: &mut Operation, journaled: bool, found:
         // A revert commit isn't idempotent: never replay that destructive step.
         Found::Missing if matches!(operation, Operation::Revert) => {
             *operation = Operation::Send;
-            reject(phase, journaled, "Check the rewind before resending".into(), then)
+            reject(phase, journaled, send_reason::CHECK_REWIND.into(), then)
         }
         Found::Missing => {
             // The session exists, so a create went through before its reply was lost.
@@ -377,7 +377,7 @@ fn checked(phase: &mut Phase, operation: &mut Operation, journaled: bool, found:
         }
         Found::NoSession if matches!(operation, Operation::Start(_)) => waiting(phase, then),
         Found::NoSession if journaled => {
-            let why = if operation.creates() { "Couldn't confirm the new worktree" } else { "Session not found" };
+            let why = if operation.creates() { send_reason::COULD_NOT_CONFIRM_WORKTREE } else { send_reason::SESSION_MISSING };
             reject(phase, journaled, why.into(), then)
         }
         Found::NoSession => {

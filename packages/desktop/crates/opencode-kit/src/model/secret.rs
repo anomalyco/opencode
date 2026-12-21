@@ -1,11 +1,18 @@
 //! Experimental write-only environment secret metadata and name helpers
 //! (`packages/schema/src/env-secret.ts`, `packages/app/src/secrets/name.ts`, `opencode#68325`).
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
+use rustc_hash::FxHashMap;
+use serde::de::MapAccess;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::json::lenient::{
+    DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientStr, StrictLenientString,
+    StrictLenientU64, strict_map,
+};
 
 /// Storage scope of an environment secret (`EnvSecret.Scope`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -122,6 +129,110 @@ pub fn parse_secret_summaries(v: &Value) -> Vec<EnvSecretSummary> {
     list.into_iter().flatten().filter_map(parse_secret_summary).collect()
 }
 
+impl EnvSecretSummary {
+    /// Streams `GET /api/experimental/secret` JSON bytes (`{ "data": [...] }` or `[...]`)
+    /// directly into [`EnvSecretSummary`] entries without building a `serde_json::Value` DOM.
+    pub fn parse_summaries_bytes(bytes: &[u8]) -> Result<Vec<Self>, String> {
+        crate::json::from_slice::<DataList<WireSecret>>(bytes)
+            .map(|r| r.0)
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Default)]
+struct WireSecretFields {
+    id: Option<String>,
+    name: Option<String>,
+    scope: Option<EnvSecretScope>,
+    project_id: Option<String>,
+    time_created: Option<u64>,
+    time_updated: Option<u64>,
+}
+
+impl WireSecretFields {
+    fn into_summary(self) -> Option<EnvSecretSummary> {
+        let id = self.id.as_deref().unwrap_or("").trim();
+        let name = self.name.as_deref().unwrap_or("").trim();
+        let scope = self.scope?;
+        if id.is_empty() || name.is_empty() {
+            return None;
+        }
+        let project_id = self
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let time_created = self.time_created.unwrap_or(0);
+        let time_updated = self.time_updated.unwrap_or(time_created);
+        Some(EnvSecretSummary {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            scope,
+            project_id,
+            time_created,
+            time_updated,
+        })
+    }
+}
+
+fn fill_secret_field<'de, A: MapAccess<'de>>(
+    key: &str,
+    map: &mut A,
+    out: &mut WireSecretFields,
+) -> Result<(), A::Error> {
+    match key {
+        "id" => out.id = map.next_value::<StrictLenientString>()?.0,
+        "name" => out.name = map.next_value::<StrictLenientString>()?.0,
+        "scope" => {
+            out.scope = map
+                .next_value::<StrictLenientStr<'de>>()?
+                .0
+                .as_deref()
+                .and_then(EnvSecretScope::parse);
+        }
+        "projectID" => out.project_id = map.next_value::<StrictLenientString>()?.0,
+        "timeCreated" => out.time_created = map.next_value::<StrictLenientU64>()?.0,
+        "timeUpdated" => out.time_updated = map.next_value::<StrictLenientU64>()?.0,
+        _ => {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(())
+}
+
+struct WireSecretObj(Option<WireSecretFields>);
+
+strict_map!('de, WireSecretObj, WireSecretObj(None), |map| {
+    let mut out = WireSecretFields::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        fill_secret_field(&k, &mut map, &mut out)?;
+    }
+    Ok(WireSecretObj(Some(out)))
+});
+
+struct WireSecret(Option<EnvSecretSummary>);
+
+impl SeqItem for WireSecret {
+    type Out = EnvSecretSummary;
+    fn into_out(self) -> Option<Self::Out> {
+        self.0
+    }
+}
+
+strict_map!('de, WireSecret, WireSecret(None), |map| {
+    let mut data: Option<WireSecretFields> = None;
+    let mut flat = WireSecretFields::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "data" {
+            data = map.next_value::<WireSecretObj>()?.0;
+        } else {
+            fill_secret_field(&k, &mut map, &mut flat)?;
+        }
+    }
+    Ok(WireSecret(data.unwrap_or(flat).into_summary()))
+});
+
 /// Parses `metadata.secrets` (`[{ name, scope }]`) from a user message or inbox payload.
 pub fn parse_attached_secrets(metadata: &Value) -> Vec<AttachedSecret> {
     metadata
@@ -144,19 +255,25 @@ pub fn parse_attached_secrets(metadata: &Value) -> Vec<AttachedSecret> {
         .collect()
 }
 
-static USER_SECRETS_STORE: OnceLock<Mutex<HashMap<String, Arc<[AttachedSecret]>>>> = OnceLock::new();
+static USER_SECRETS_STORE: OnceLock<RwLock<FxHashMap<String, Arc<[AttachedSecret]>>>> = OnceLock::new();
+static USER_SECRETS_COUNT: AtomicUsize = AtomicUsize::new(0);
+static EMPTY_SECRETS: OnceLock<Arc<[AttachedSecret]>> = OnceLock::new();
 
-fn user_secrets_store() -> &'static Mutex<HashMap<String, Arc<[AttachedSecret]>>> {
+fn user_secrets_store() -> &'static RwLock<FxHashMap<String, Arc<[AttachedSecret]>>> {
     USER_SECRETS_STORE.get_or_init(Default::default)
 }
 
+fn empty_secrets() -> Arc<[AttachedSecret]> {
+    Arc::clone(EMPTY_SECRETS.get_or_init(|| Arc::from([])))
+}
+
 pub(crate) fn has_entries() -> bool {
-    USER_SECRETS_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+    USER_SECRETS_COUNT.load(Ordering::Acquire) > 0
 }
 
 pub(crate) fn store_bytes() -> usize {
     let Some(lock) = USER_SECRETS_STORE.get() else { return 0 };
-    let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = lock.read().unwrap_or_else(PoisonError::into_inner);
     let mut total = map
         .capacity()
         .saturating_mul(size_of::<String>() + size_of::<Arc<[AttachedSecret]>>() + 1);
@@ -175,27 +292,38 @@ pub(crate) fn store_bytes() -> usize {
 
 /// Attached secrets recorded in `metadata.secrets` for user message `id`.
 pub fn user_secrets(id: &str) -> Arc<[AttachedSecret]> {
+    if USER_SECRETS_COUNT.load(Ordering::Acquire) == 0 {
+        return empty_secrets();
+    }
     user_secrets_store()
-        .lock()
+        .read()
         .unwrap_or_else(PoisonError::into_inner)
         .get(id)
         .cloned()
-        .unwrap_or_else(|| Arc::from([]))
+        .unwrap_or_else(empty_secrets)
 }
 
 /// Records attached secrets for user message `id` (removing any entry when empty).
 pub fn set_user_secrets(id: &str, secrets: Vec<AttachedSecret>) {
-    let mut store = user_secrets_store().lock().unwrap_or_else(PoisonError::into_inner);
+    if secrets.is_empty() && USER_SECRETS_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut store = user_secrets_store().write().unwrap_or_else(PoisonError::into_inner);
     if secrets.is_empty() {
         store.remove(id);
     } else {
         store.insert(id.to_owned(), Arc::from(secrets));
     }
+    USER_SECRETS_COUNT.store(store.len(), Ordering::Release);
 }
 
 pub(crate) fn retain_user_secrets(keep: &dyn Fn(&str) -> bool) {
-    let mut store = user_secrets_store().lock().unwrap_or_else(PoisonError::into_inner);
+    if USER_SECRETS_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut store = user_secrets_store().write().unwrap_or_else(PoisonError::into_inner);
     store.retain(|id, _| keep(id));
+    USER_SECRETS_COUNT.store(store.len(), Ordering::Release);
     if store.capacity() > store.len().saturating_mul(2).saturating_add(64) {
         store.shrink_to_fit();
     }

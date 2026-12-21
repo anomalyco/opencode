@@ -1,21 +1,57 @@
 //! Desktop host adapter for `opencode-feature-timeline-extras::todos`
 //! (`features/timeline-extras`) and kernel registration for `TimelineExtrasFeature`.
+//!
+//! `TODO_TICKS`, `Status`, `Todo`, `current`, and the empty-todos `O(1)` fast path stay eager in
+//! `app_bg.wasm`. Full todo plan caching, fill/strike animations, panel rendering, and
+//! `<App as TodosHost>` vtable construction sit behind `#[rune::split("session_overlays")]` in
+//! [`split`], shared with `view::tab_preview` and `tool_open`.
 
-pub use opencode_feature_timeline_extras::todos::*;
+// deny instead of forbid: split expands #[rune::split] with #[allow(unsafe_code)].
+#![deny(unsafe_code)]
 
-use opencode_kernel::{CommandEntry, CommandTitle, EscapeLayer, Feature, KernelBuilder, Slot};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod activity_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod codemode_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod diff_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod file_tools_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod md_images_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod notices_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod prompt_folds_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod secret_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod working_split;
+pub(crate) mod split;
+
+use opencode_feature_timeline_extras::todos::TodosHost;
+pub use opencode_feature_timeline_extras::todos::{Status, Ticks, Todo, current};
+use opencode_kernel::{CommandEntry, CommandTitle, EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::model::Transcript;
 use rune::{El, Tx};
 use rune_knobs::Knobs;
 use session_view::palette::Pal;
 
 use crate::keymap::Bind;
+use crate::pill_menu::PillMenu;
 use crate::{App, Route};
 
-pub(crate) static TODO_OPEN: Slot<bool> = Slot::new();
 pub(crate) static TODO_TICKS: Slot<Ticks> = Slot::new();
 
 impl TodosHost for App {
+    fn server_scope(&self) -> &str {
+        crate::agent_rows::active_server_scope(self)
+    }
+
+    fn active_route_matches_server(&self) -> bool {
+        crate::agent_rows::route_matches_active_server(self)
+    }
+
     fn is_session_running(&self, id: &str) -> bool {
         self.running.contains(id)
     }
@@ -49,11 +85,11 @@ impl TodosHost for App {
     }
 
     fn todo_open(&self) -> bool {
-        *self.kernel.slots.get(&TODO_OPEN)
+        crate::pill_menu::is_open(self, PillMenu::Todos)
     }
 
     fn set_todo_open(&mut self, open: bool) {
-        *self.kernel.slots.get_mut(&TODO_OPEN) = open;
+        crate::pill_menu::set(self, PillMenu::Todos, open);
     }
 
     fn todo_ticks(&self) -> &Ticks {
@@ -64,10 +100,6 @@ impl TodosHost for App {
         self.kernel.slots.get_mut(&TODO_TICKS)
     }
 
-    fn on_todo_toggled(&mut self, _open: bool) {
-        crate::subagents::shells::set_open(self, false);
-    }
-
     fn todo_chip(&self, p: &Pal, key: &str, label: String, open: bool) -> El {
         crate::subagents::chip(self, p, key, label, open)
     }
@@ -75,20 +107,34 @@ impl TodosHost for App {
 
 impl App {
     pub fn shown_todos(&self, id: &str) -> Vec<Todo> {
-        opencode_feature_timeline_extras::todos::shown_todos(self, id)
+        split::todos_shown(self, id)
     }
 }
 
+pub fn rest(s: &App, keep: &dyn Fn(&str) -> bool) {
+    split::todos_rest(s, keep);
+}
+
+#[cfg(feature = "perf-monitor")]
+pub fn plan_cache_bytes() -> usize {
+    split::todos_plan_cache_bytes()
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+pub fn session_todos(t: &Transcript, boundary: Option<&str>) -> Vec<Todo> {
+    split::todos_session_todos(t, boundary)
+}
+
 pub fn sync(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    opencode_feature_timeline_extras::todos::sync(s, now, tx)
+    split::todos_sync(s, now, tx)
 }
 
 pub fn pill(s: &App, p: &Pal, id: &str) -> Option<El> {
-    opencode_feature_timeline_extras::todos::pill::<App>(s, p, id)
+    split::todos_pill(s, p, id)
 }
 
 pub fn panel(s: &App, p: &Pal, id: &str) -> Option<El> {
-    opencode_feature_timeline_extras::todos::panel::<App>(s, p, id)
+    split::todos_panel(s, p, id)
 }
 
 /// Kernel feature registration for session timeline extras (`todos` and `agent_rows`).
@@ -125,43 +171,26 @@ impl Feature<App> for TimelineExtrasFeature {
             .when(|s| s.active_session_id().is_some()),
         );
         builder
-            .register_slot(&TODO_OPEN)
+            .register_slot(&crate::pill_menu::PILL_MENU)
             .register_slot(&TODO_TICKS)
+            .register_slot(&split::SESSION_OVERLAYS_SPLIT)
             .register_slot(&crate::agent_rows::AGENT_ROWS)
             .register_slot(&crate::question::QUESTION)
             .register_slot(&crate::permission::PERMISSION_SENT);
         builder.register_overlay(
-            opencode_kernel::OverlayRegistration::<App>::new("overlay.todos")
-                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    if let crate::Route::Session { id, .. } = &*s.route
-                        && let Some(panel) = panel(s, p, id)
-                    {
-                        let dismiss = rune::el()
-                            .key("todo-dismiss")
-                            .absolute(0.0, 0.0)
-                            .w_full()
-                            .h_full()
-                            .transition(rune::Transition::none())
-                            .on_background_press(|s: &mut App, tx: &mut Tx| {
-                                tx.instant();
-                                *s.kernel.slots.get_mut(&TODO_OPEN) = false;
-                            });
-                        vec![dismiss, panel]
-                    } else {
-                        Vec::new()
-                    }
-                })
+            OverlayRegistration::<App>::new("overlay.todos")
+                .with_is_open(split::todos_overlay_is_open)
+                .with_render(crate::overlays::layer::SURFACE_POPOVER, split::render_todos_overlay)
                 .above("overlay.subagents"),
         );
         builder.register_escape_layer(
             EscapeLayer::<App>::new(
                 "escape.todo",
                 crate::overlays::escape_band::PAGE_POPOVER,
-                |s| *s.kernel.slots.get(&TODO_OPEN),
+                split::todos_escape_active,
                 |s, _, tx| {
                     tx.instant();
-                    *s.kernel.slots.get_mut(&TODO_OPEN) = false;
+                    split::dismiss_todos(s);
                 },
             )
             .after("escape.activity"),
@@ -174,25 +203,43 @@ impl Feature<App> for TimelineExtrasFeature {
             EscapeLayer::<App>::new(
                 "escape.permission",
                 crate::overlays::escape_band::PAGE_POPOVER,
-                |s| s.permission_asked().is_some(),
+                crate::escape::permission_waiting,
                 |s, ev, tx| {
-                    if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift {
+                    if !crate::keys::is_bare_escape(ev, tx) {
                         return;
                     }
-                    if let Some(p) = s.permission_asked() {
-                        session_view::dock::permission::decide(s, p.id(), "reject", tx);
+                    if let Some(id) = session_view::dock::permission::rendered_id(s) {
+                        session_view::dock::permission::decide(s, &id, "reject", tx);
                     }
                 },
             )
             .after("escape.find"),
         );
         builder
+            .add_setup("session_overlays.waker", split::setup_waker)
             .add_rest("timeline_extras.todos", |s, keep| {
-                opencode_feature_timeline_extras::todos::rest(s, keep);
+                rest(s, keep);
             })
-            .add_close("timeline_extras.todos", |s| {
-                opencode_feature_timeline_extras::todos::close(s);
-            });
+            .add_close("timeline_extras.todos", split::todos_close);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            builder.add_setup("codemode_tools.waker", codemode_split::setup_waker);
+            builder.add_close("codemode_tools.close", codemode_split::on_close);
+            builder.add_setup("turn_notices.waker", notices_split::setup_waker);
+            builder.add_close("turn_notices.close", notices_split::on_close);
+            builder.add_setup("diff_render.waker", diff_split::setup_waker);
+            builder.add_close("diff_render.close", diff_split::on_close);
+            builder.add_setup("file_tools.waker", file_tools_split::setup_waker);
+            builder.add_close("file_tools.close", file_tools_split::on_close);
+            builder.add_setup("activity_rows.waker", activity_split::setup_waker);
+            builder.add_close("activity_rows.close", activity_split::on_close);
+            builder.add_setup("markdown_images.waker", md_images_split::setup_waker);
+            builder.add_close("markdown_images.close", md_images_split::on_close);
+            builder.add_setup("prompt_folds.waker", prompt_folds_split::setup_waker);
+            builder.add_close("prompt_folds.close", prompt_folds_split::on_close);
+            builder.add_setup("secret_forms.waker", secret_split::setup_waker);
+            builder.add_setup("stream_motion.waker", working_split::setup_waker);
+        }
         builder.schedule(crate::tick::stage::DERIVE_TIMELINE, "timeline_extras.todos", sync);
         builder.schedule(
             crate::tick::stage::DERIVE_TIMELINE,

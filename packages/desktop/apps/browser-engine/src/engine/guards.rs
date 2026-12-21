@@ -334,6 +334,7 @@ impl EngineManager {
             | M::SetTabPolicy { .. }
             | M::SetAgentDriven { .. }
             | M::SetZoom { .. }
+            | M::SetAudioMuted { .. }
             | M::Resize { .. }
             | M::Emulate { .. }
             | M::MouseMove { .. }
@@ -342,6 +343,8 @@ impl EngineManager {
             | M::Key { .. }
             | M::EditCmd { .. }
             | M::CopySelection { .. }
+            | M::ConfirmCut { .. }
+            | M::ConfirmClipboardWrite { .. }
             | M::PasteText { .. }
             | M::Ime { .. }
             | M::FrameRead { .. }

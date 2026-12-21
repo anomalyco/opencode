@@ -14,8 +14,9 @@ pub mod machine;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::{
-    AUX_HOST, aux_live_scale, aux_render_context, forward_requests, is_aux, parent_app,
-    set_aux_focused_embed,
+    AUX_EDITORS, AUX_HOST, aux_live_scale, aux_render_context, forward_requests,
+    get_or_seed_aux_editor, is_aux, key_aux_editor_to_parent, parent_app, set_aux_focused_embed,
+    submit_aux_editor_to_parent, sync_aux_editor_to_parent,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use machine::{AuxWindowEffect, AuxWindowEvent, AuxWindowPhase, OpenRequest};
@@ -188,6 +189,42 @@ mod native {
                     }
                 }).collect();
                 Ok(items.into())
+            })
+        }
+        fn displays(&self, _ctx: &mut HostCtx<'_>) -> JsResult<opencode_plugin_runtime::bindings::Encoded<Vec<spec::DisplayInfo>>> {
+            let items: Vec<spec::DisplayInfo> = rune::displays()
+                .into_iter()
+                .map(|d| {
+                    let ((wx, wy), (ww, wh)) = d.work_area();
+                    spec::DisplayInfo {
+                        name: d.name,
+                        x: f64::from(d.position.0),
+                        y: f64::from(d.position.1),
+                        width: f64::from(d.size.0),
+                        height: f64::from(d.size.1),
+                        work_x: f64::from(wx),
+                        work_y: f64::from(wy),
+                        work_width: f64::from(ww),
+                        work_height: f64::from(wh),
+                        scale: d.scale,
+                        primary: d.primary,
+                    }
+                })
+                .collect();
+            Ok(items.into())
+        }
+        fn parent_bounds(&self, _ctx: &mut HostCtx<'_>) -> JsResult<opencode_plugin_runtime::bindings::Encoded<Option<spec::WindowBounds>>> {
+            with_app("Windows.ParentBounds", |app| {
+                let bounds = crate::windows::handle(&app.window.id)
+                    .and_then(|h| h.placement())
+                    .map(|p| spec::WindowBounds {
+                        x: f64::from(p.position.0),
+                        y: f64::from(p.position.1),
+                        width: f64::from(p.content_size.0),
+                        height: f64::from(p.content_size.1),
+                        scale: p.scale,
+                    });
+                Ok(bounds.into())
             })
         }
     }
@@ -518,7 +555,7 @@ mod native {
         let aux_waker = app_handle.as_ref().map(app_waker);
         let render_ctx = parent_handle.clone().map(|ph| (ph, aux_waker));
         let built = host::with_aux_render_context(render_ctx, || {
-            let Some(script) = app.plugins.list[i].adopted_script() else {
+            let Some(script) = app.plugins.list[i].adopted_script().and_then(crate::plugin_host::runtime::engine::as_script) else {
                 return rune::el();
             };
             dispatch::with_event_routing(script, mailbox_key, Rc::from(plugin), id.to_owned(), vm_id, parent_handle, || {
@@ -628,6 +665,9 @@ mod native {
 
     /// Closes every auxiliary window spawned by this parent window (on parent close/quit).
     pub fn close_all(app: &mut App) {
+        if app.kernel.slots.try_untracked(&AUX_MANAGER).is_none_or(|m| m.entries.is_empty()) {
+            return;
+        }
         let entries = std::mem::take(&mut app.kernel.slots.get_mut(&AUX_MANAGER).entries);
         for ((plugin, id), entry) in entries {
             teardown_entry(app, &plugin, &id, entry);
@@ -667,7 +707,7 @@ mod native {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    AUX_MANAGER, AuxEntry, AuxWindowManager, WindowAction, apply_action, build, changes, close_all,
+    AUX_MANAGER, WindowAction, apply_action, build, changes, close_all,
     has_open, hide_all, is_open_in, list_version, reap_plugin, show_all, sync_renders, version,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -677,7 +717,7 @@ use native::{force_rerender, handle_event, on_os_created};
 mod web;
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    AUX_HOST, AUX_MANAGER, AuxEntries, AuxEntry, AuxHostSlot, AuxWindowManager, AuxWindowPhase,
-    WindowAction, apply_action, aux_render_context, forward_requests, has_open, hide_all, is_aux,
-    is_open_in, list_version, reap_plugin, show_all, sync_renders, version,
+    AUX_EDITORS, AUX_HOST, AUX_MANAGER, WindowAction, apply_action, aux_render_context, forward_requests,
+    has_open, hide_all, is_aux, is_open_in, list_version, reap_plugin, show_all,
+    version,
 };

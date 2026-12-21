@@ -238,6 +238,11 @@
       "label": "ქართული"
     },
     {
+      "id": "kab",
+      "tag": "kab-Latn-DZ",
+      "label": "Taqbaylit"
+    },
+    {
       "id": "km",
       "tag": "km-KH",
       "label": "ខ្មែរ"

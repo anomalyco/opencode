@@ -9,6 +9,7 @@ pub mod label;
 pub mod notice_glyph;
 pub mod rules;
 pub(crate) mod script_notice;
+pub(crate) mod shell_event;
 pub mod tiles;
 
 use rune::{Color, El, TextStyle, row, text};
@@ -42,6 +43,10 @@ pub fn micro_badge(p: &Pal, key: impl Into<String>, fill: Color, forced_ring: Co
         b = b.box_shadow(Pal::ring_in(forced_ring));
     }
     b
+}
+
+pub(crate) fn tag_width(label: &str) -> f32 {
+    rune::text::measure(label, &[], TAG, None).0 + 2.0 * BADGE_PX
 }
 
 /// Desktop's `Badge` after a row's words: "Failed", "Exit 1", "Stopped". `danger` in the

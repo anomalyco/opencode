@@ -25,7 +25,7 @@ module.exports = plugin.defineWindow((ctx) => {
         I18n,
         Theme: ctx.GetService("Theme"),
         Toast: ctx.GetService("Toast"),
-        Workspace: ctx.GetService("Workspace"),
+        Commands: ctx.GetService("Commands"),
         Layout: ctx.GetService("Layout"),
         Popover: ctx.GetService("Popover"),
         Dialog: ctx.GetService("Dialog"),
@@ -80,34 +80,49 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     );
 
-    ctx.AddPopover({
-        id: "usage",
-        title: I18n.T("usage.view"),
-        render: (view, props) => indicator.menu(env, view, props),
-    });
+    let popoverReg = null;
+    let dialogReg = null;
+    let panelReg = null;
 
-    ctx.AddDialog({
-        id: "raw",
-        title: "Raw context",
-        size: "x-large",
-        render: (view) => ensureTab().rawDialog(env, view),
-        onDismiss: () => {
-            if (_tab !== null && env.state !== null) {
-                _tab.closeRawModal(env);
-            }
-        },
-    });
+    function register() {
+        if (popoverReg != null) popoverReg.Withdraw();
+        if (dialogReg != null) dialogReg.Withdraw();
+        if (panelReg != null) panelReg.Withdraw();
 
-    ctx.AddPanel({
-        id: "main",
-        title: I18n.T("tab.title"),
-        description: I18n.T("mobile.title"),
-        icon: "status",
-        launcher: false,
-        first: true,
-        fallback: true,
-        mobile: { title: I18n.T("mobile.title"), order: 40, kind: "menu", icon: "status" },
-        render: (view, props) => ensureTab().panel(env, view, props),
-        label: (view, props) => indicator.label(env, view, props),
+        popoverReg = ctx.AddPopover({
+            id: "usage",
+            title: I18n.T("usage.view"),
+            render: (view, props) => indicator.menu(env, view, props),
+        });
+
+        dialogReg = ctx.AddDialog({
+            id: "raw",
+            title: I18n.T("rawModal.title"),
+            size: "x-large",
+            render: (view) => ensureTab().rawDialog(env, view),
+            onDismiss: () => {
+                if (_tab !== null && env.state !== null) {
+                    _tab.closeRawModal(env);
+                }
+            },
+        });
+
+        panelReg = ctx.AddPanel({
+            id: "main",
+            title: I18n.T("tab.title"),
+            description: I18n.T("usage.view"),
+            icon: "status",
+            launcher: false,
+            first: true,
+            fallback: true,
+            mobile: { title: I18n.T("tab.title"), order: 40, kind: "menu", icon: "status" },
+            render: (view, props) => ensureTab().panel(env, view, props),
+            label: (view, props) => indicator.label(env, view, props),
+        });
+    }
+
+    register();
+    I18n.Changed.Connect(() => {
+        register();
     });
 });

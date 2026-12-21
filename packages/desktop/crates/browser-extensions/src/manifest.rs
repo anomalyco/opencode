@@ -4,13 +4,18 @@
 //! Shared across `browser-extensions` and `opencode-browser-engine`, mirroring upstream
 //! `packages/gui-plugins/src/browser/profile/{extensions,extension-api/match-pattern}.ts`.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use base64::Engine as _;
+#[cfg(use_rune_sha)]
+use rune_sha::Sha256;
 use serde_json::Value;
+// `apps/browser-engine` includes this file via `#[path]` without `rune-sha`.
+#[cfg(not(use_rune_sha))]
 use sha2::{Digest, Sha256};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -360,28 +365,63 @@ pub fn matches_host(patterns: &[String], input: &str) -> bool {
     if !matches!(scheme_lower.as_str(), "http" | "https") {
         return false;
     }
-    let (authority, path_and_query) = match rest.find('/') {
+    let (authority, tail) = match rest.find(['/', '?', '#']) {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/"),
     };
+    if authority.is_empty()
+        || authority
+            .chars()
+            .any(|c| c == '\\' || c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
     let (target_host, target_port) = if let Some(after_open) = host_port.strip_prefix('[') {
-        match after_open.split_once(']') {
-            Some((inner, trailing)) => {
-                let host = inner
-                    .parse::<std::net::Ipv6Addr>()
-                    .map_or_else(|_| format!("[{}]", inner.to_ascii_lowercase()), |ip| format!("[{ip}]"));
-                (host, trailing.strip_prefix(':'))
+        let Some((inner, trailing)) = after_open.split_once(']') else {
+            return false;
+        };
+        let Ok(ip) = inner.parse::<std::net::Ipv6Addr>() else {
+            return false;
+        };
+        let port = if trailing.is_empty() {
+            None
+        } else {
+            let Some(p) = trailing.strip_prefix(':') else {
+                return false;
+            };
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
             }
-            None => (host_port.to_ascii_lowercase(), None),
-        }
+            Some(p)
+        };
+        (format!("[{ip}]"), port)
     } else {
-        match host_port.split_once(':') {
-            Some((h, p)) => (h.to_ascii_lowercase(), Some(p)),
-            None => (host_port.to_ascii_lowercase(), None),
+        if host_port.contains('[') || host_port.contains(']') {
+            return false;
         }
+        let (host, port) = match host_port.split_once(':') {
+            Some((h, p)) => {
+                if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                (h, Some(p))
+            }
+            None => (host_port, None),
+        };
+        if host.is_empty() {
+            return false;
+        }
+        (host.to_ascii_lowercase(), port)
     };
-    let path_no_hash = path_and_query.split('#').next().unwrap_or(path_and_query);
+    let before_hash = tail.split('#').next().unwrap_or("");
+    let path_no_hash = if before_hash.is_empty() {
+        Cow::Borrowed("/")
+    } else if before_hash.starts_with('/') {
+        Cow::Borrowed(before_hash)
+    } else {
+        Cow::Owned(format!("/{before_hash}"))
+    };
 
     patterns.iter().any(|pat| {
         if pat.len() > MAX_ITEM_CHARS {
@@ -404,7 +444,7 @@ pub fn matches_host(patterns: &[String], input: &str) -> bool {
         };
         host_covers(&pat_host, &target_host)
             && port_covers(pat_port.as_deref(), target_port)
-            && glob_match(&p_rest[slash..], path_no_hash)
+            && glob_match(&p_rest[slash..], &path_no_hash)
     })
 }
 

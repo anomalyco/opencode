@@ -1,15 +1,113 @@
-//! Platform microphone capture backends: native `cpal` (CoreAudio on macOS, WASAPI on Windows)
-//! and supervised stdout PCM pipe capture (`pw-record --raw`/`parec`/`arecord`) on Linux.
+//! Platform microphone capture backend powered by Rune's native audio input stack:
+//! CoreAudio/AudioToolbox on macOS, WASAPI on Windows, and runtime-`dlopen` PulseAudio/PipeWire
+//! (with ALSA fallback) on Linux.
 
 #![forbid(unsafe_code)]
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
 use rune::Waker;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use rune::time::Instant;
 
 use super::{ActiveCapture, CaptureConfig, CaptureDeviceInfo, CaptureSink};
+
+/// Bounded wait for Linux's asynchronous PulseAudio/ALSA reader thread to deliver its first PCM
+/// chunk before reporting capture startup success (leaves headroom inside `spawn_with_timeout`'s
+/// 5 s startup budget).
+#[cfg(target_os = "linux")]
+const LINUX_FIRST_SAMPLE_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// On macOS, if AudioQueue delivers no PCM callback for this duration, check once whether the
+/// active input device is still present in CoreAudio enumeration.
+#[cfg(target_os = "macos")]
+const MACOS_DEVICE_CHECK_AFTER: Duration = Duration::from_millis(2_500);
+
+/// Hard stall timeout on macOS if AudioQueue delivers zero callbacks continuously even while the
+/// device remains enumerated.
+#[cfg(target_os = "macos")]
+const MACOS_HARD_STALL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Single-bit condition variable for coalescing wakeup signals across capture threads.
+#[derive(Default)]
+struct WakeGate {
+    pending: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl WakeGate {
+    fn notify(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        *pending = true;
+        drop(pending);
+        self.cv.notify_all();
+    }
+
+    fn wait(&self, timeout: Option<Duration>) {
+        let guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = match timeout {
+            Some(limit) => {
+                self.cv.wait_timeout_while(guard, limit, |pending| !*pending).unwrap_or_else(|e| e.into_inner()).0
+            }
+            None => self.cv.wait_while(guard, |pending| !*pending).unwrap_or_else(|e| e.into_inner()),
+        };
+        *guard = false;
+    }
+}
+
+struct StreamMonitor {
+    wake: Arc<WakeGate>,
+    stop_flag: Arc<AtomicBool>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    chunks_received: Arc<AtomicU64>,
+    #[cfg(target_os = "macos")]
+    started_at: Instant,
+    #[cfg(target_os = "macos")]
+    last_chunk_ms: Arc<AtomicU64>,
+    #[cfg(target_os = "linux")]
+    want_first_sample: Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "linux")]
+static START_WAITERS: Mutex<Vec<(u64, Arc<WakeGate>)>> = Mutex::new(Vec::new());
+
+#[cfg(target_os = "linux")]
+static NEXT_START_WAITER_ID: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(target_os = "linux")]
+struct StartWaiterGuard(u64);
+
+#[cfg(target_os = "linux")]
+impl StartWaiterGuard {
+    fn register(wake: Arc<WakeGate>) -> Self {
+        let id = NEXT_START_WAITER_ID.fetch_add(1, Ordering::Relaxed);
+        START_WAITERS.lock().unwrap_or_else(|e| e.into_inner()).push((id, wake));
+        Self(id)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for StartWaiterGuard {
+    fn drop(&mut self) {
+        START_WAITERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != self.0);
+    }
+}
+
+/// Wakes any Linux capture worker waiting for its first sample after `CancelStart`.
+#[cfg(target_os = "linux")]
+pub(super) fn notify_start_cancelled() {
+    let waiters: Vec<Arc<WakeGate>> = START_WAITERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(_, wake)| Arc::clone(wake))
+        .collect();
+    for wake in waiters {
+        wake.notify();
+    }
+}
 
 #[derive(Clone, Default)]
 struct CaptureShared {
@@ -73,336 +171,353 @@ impl CaptureShared {
     }
 }
 
-/// Lists available microphone input devices on macOS (CoreAudio) and Windows (WASAPI).
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-pub(in crate::audio) fn list_input_devices() -> Vec<CaptureDeviceInfo> {
-    use cpal::traits::{DeviceTrait as _, HostTrait as _};
-    let host = cpal::default_host();
-    let default_id = host.default_input_device().and_then(|d| d.id().ok()).map(|id| id.to_string());
-    let Ok(devices) = host.input_devices() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for dev in devices {
-        let Ok(id_val) = dev.id() else { continue };
-        let id = id_val.to_string();
-        let name = dev.to_string();
-        let is_default = default_id.as_deref() == Some(id.as_str());
-        out.push(CaptureDeviceInfo { id, name, is_default });
+/// Strips legacy `cpal::DeviceId` platform prefixes (`coreaudio:<uid>` on macOS, `wasapi:<id>` on
+/// Windows) so persisted plugin microphone selections keep working after migrating to Rune.
+fn legacy_stripped_device_id(id: &str) -> Option<&str> {
+    #[cfg(target_os = "macos")]
+    {
+        id.strip_prefix("coreaudio:").filter(|s| !s.is_empty())
     }
-    out
+    #[cfg(target_os = "windows")]
+    {
+        id.strip_prefix("wasapi:").filter(|s| !s.is_empty())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = id;
+        None
+    }
 }
 
-/// Opens a native `cpal` microphone capture stream on macOS (CoreAudio) or Windows (WASAPI)
-/// on a dedicated OS thread (never tying up Rune's bounded task pool for long recordings).
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn open_input_stream(
+    opts: &CaptureConfig,
+    sink: Arc<Mutex<CaptureSink>>,
+    monitor: &StreamMonitor,
+) -> Result<rune::AudioInputStream, rune::AudioInputError> {
+    // Samples are consumed in-callback by `CaptureSink`, so keep Rune's internal ring small.
+    let ring_samples = usize::from(opts.channels.max(1)).saturating_mul(256);
+    let build_config = |device_id: Option<&str>| {
+        let sink = Arc::clone(&sink);
+        let stop_flag = Arc::clone(&monitor.stop_flag);
+        let sample_wake = Arc::clone(&monitor.wake);
+        let state_wake = Arc::clone(&monitor.wake);
+        // `SharedInput::push_captured` invokes `on_samples` immediately before `waker`, whereas
+        // `mark_device_lost` / `stop_internal` invoke `waker` alone. Counting in-flight sample
+        // callbacks suppresses steady-state sample wakes while waking immediately on state changes.
+        let pending_sample_wakes = Arc::new(AtomicU64::new(0));
+        let wake_pending = Arc::clone(&pending_sample_wakes);
+        let stop_notified = AtomicBool::new(false);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let chunks = Arc::clone(&monitor.chunks_received);
+        #[cfg(target_os = "macos")]
+        let started_at = monitor.started_at;
+        #[cfg(target_os = "macos")]
+        let last_chunk_ms = Arc::clone(&monitor.last_chunk_ms);
+        #[cfg(target_os = "linux")]
+        let want_first_sample = Arc::clone(&monitor.want_first_sample);
+        let stream_waker: Waker = Arc::new(move || {
+            if wake_pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_err() {
+                state_wake.notify();
+            }
+        });
+        let mut config = rune::AudioInputConfig::new(opts.sample_rate, opts.channels)
+            .buffer_capacity_samples(ring_samples)
+            .waker(stream_waker)
+            .on_samples(move |data: &[f32]| {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                if !data.is_empty() {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        last_chunk_ms.store(elapsed_ms, Ordering::Release);
+                    }
+                    chunks.fetch_add(1, Ordering::Release);
+                    #[cfg(target_os = "linux")]
+                    if want_first_sample.load(Ordering::Relaxed) && want_first_sample.swap(false, Ordering::AcqRel) {
+                        sample_wake.notify();
+                    }
+                }
+                pending_sample_wakes.fetch_add(1, Ordering::AcqRel);
+                sink.lock().unwrap_or_else(|e| e.into_inner()).push_f32(data);
+                if stop_flag.load(Ordering::Acquire) && !stop_notified.swap(true, Ordering::AcqRel) {
+                    sample_wake.notify();
+                }
+            });
+        if let Some(id) = device_id {
+            config = config.device_id(id);
+        }
+        config
+    };
+
+    let requested = opts.device_id.as_deref();
+    match rune::AudioInputStream::open(build_config(requested)) {
+        Ok(stream) => Ok(stream),
+        Err(rune::AudioInputError::DeviceNotFound(err)) => {
+            if let Some(stripped) = requested.and_then(legacy_stripped_device_id) {
+                rune::AudioInputStream::open(build_config(Some(stripped)))
+            } else {
+                Err(rune::AudioInputError::DeviceNotFound(err))
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Explicit watchdog state machine for macOS AudioQueue capture progress.
+///
+/// Pinned `rune-media` (`audio/input/macos.rs`) does not transition to `DeviceLost` when a
+/// microphone disconnects, so AudioQueue simply stops invoking its callback. Because CoreAudio
+/// delivers buffers continuously (~50 Hz) even for silence while a device is alive, stalled
+/// callback progress detects unplugged or wedged devices without busy-spinning.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug)]
+enum MacWatchdogState {
+    Active { last_chunks: u64, last_progress: Instant },
+    StalledChecked { last_chunks: u64, stalled_since: Instant },
+    Lost,
+}
+
+#[cfg(target_os = "macos")]
+enum MacWatchdogEvent {
+    Tick { now: Instant, chunks: u64, progress_at: Instant },
+    DevicePresent(bool),
+}
+
+#[cfg(target_os = "macos")]
+enum MacWatchdogEffect {
+    None,
+    CheckDevice,
+    Terminate,
+}
+
+#[cfg(target_os = "macos")]
+fn step_macos_watchdog(state: &mut MacWatchdogState, event: MacWatchdogEvent) -> MacWatchdogEffect {
+    match (*state, event) {
+        (MacWatchdogState::Lost, _) => MacWatchdogEffect::Terminate,
+        (
+            MacWatchdogState::Active { last_chunks, last_progress },
+            MacWatchdogEvent::Tick { now, chunks, progress_at },
+        ) => {
+            let (next_chunks, next_progress) =
+                if chunks != last_chunks { (chunks, progress_at) } else { (last_chunks, last_progress) };
+            if now.saturating_duration_since(next_progress) >= MACOS_DEVICE_CHECK_AFTER {
+                *state = MacWatchdogState::StalledChecked { last_chunks: next_chunks, stalled_since: next_progress };
+                MacWatchdogEffect::CheckDevice
+            } else {
+                *state = MacWatchdogState::Active { last_chunks: next_chunks, last_progress: next_progress };
+                MacWatchdogEffect::None
+            }
+        }
+        (
+            MacWatchdogState::StalledChecked { last_chunks, stalled_since },
+            MacWatchdogEvent::Tick { now, chunks, progress_at },
+        ) => {
+            if chunks != last_chunks {
+                if now.saturating_duration_since(progress_at) >= MACOS_DEVICE_CHECK_AFTER {
+                    *state = MacWatchdogState::StalledChecked { last_chunks: chunks, stalled_since: progress_at };
+                    MacWatchdogEffect::CheckDevice
+                } else {
+                    *state = MacWatchdogState::Active { last_chunks: chunks, last_progress: progress_at };
+                    MacWatchdogEffect::None
+                }
+            } else if now.saturating_duration_since(stalled_since) >= MACOS_HARD_STALL_TIMEOUT {
+                *state = MacWatchdogState::Lost;
+                MacWatchdogEffect::Terminate
+            } else {
+                MacWatchdogEffect::None
+            }
+        }
+        (MacWatchdogState::StalledChecked { .. }, MacWatchdogEvent::DevicePresent(false)) => {
+            *state = MacWatchdogState::Lost;
+            MacWatchdogEffect::Terminate
+        }
+        (MacWatchdogState::StalledChecked { .. } | MacWatchdogState::Active { .. }, MacWatchdogEvent::DevicePresent(_)) => {
+            MacWatchdogEffect::None
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_last_progress(started_at: Instant, last_chunk_ms: &AtomicU64, now: Instant) -> Instant {
+    let offset = Duration::from_millis(last_chunk_ms.load(Ordering::Acquire));
+    started_at.checked_add(offset).map_or(now, |t| t.min(now))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_watchdog_timeout(state: MacWatchdogState, now: Instant) -> Duration {
+    match state {
+        MacWatchdogState::Active { last_progress, .. } => {
+            MACOS_DEVICE_CHECK_AFTER.saturating_sub(now.saturating_duration_since(last_progress))
+        }
+        MacWatchdogState::StalledChecked { stalled_since, .. } => {
+            MACOS_HARD_STALL_TIMEOUT.saturating_sub(now.saturating_duration_since(stalled_since))
+        }
+        MacWatchdogState::Lost => Duration::ZERO,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn is_macos_device_present(resolved_id: Option<&str>) -> bool {
+    let devices = rune::list_audio_input_devices();
+    match resolved_id {
+        Some(id) => devices.iter().any(|dev| dev.id == id),
+        None => !devices.is_empty(),
+    }
+}
+
+/// Waits for Linux's asynchronous capture worker to deliver its first PCM chunk (or fail early)
+/// before reporting startup readiness, matching the prior stdout-pipe readiness guarantee.
+#[cfg(target_os = "linux")]
+fn wait_for_linux_first_sample(
+    stream: &rune::AudioInputStream,
+    monitor: &StreamMonitor,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let _guard = StartWaiterGuard::register(Arc::clone(&monitor.wake));
+    let started_at = Instant::now();
+    loop {
+        if cancel.load(Ordering::Acquire) || monitor.stop_flag.load(Ordering::Acquire) {
+            return Err("capture cancelled".to_owned());
+        }
+        if monitor.chunks_received.load(Ordering::Acquire) > 0 {
+            return Ok(());
+        }
+        if !stream.is_running() {
+            return Err(match stream.state() {
+                rune::AudioInputState::DeviceLost(reason) => format!("audio input stream: {reason}"),
+                _ => "audio input stream stopped before producing audio".to_owned(),
+            });
+        }
+        let remaining =
+            LINUX_FIRST_SAMPLE_TIMEOUT.saturating_sub(Instant::now().saturating_duration_since(started_at));
+        if remaining.is_zero() {
+            return Err("audio capture timed out waiting for first samples".to_owned());
+        }
+        monitor.wake.wait(Some(remaining));
+    }
+}
+
+/// Lists available microphone input devices across macOS (CoreAudio), Windows (WASAPI),
+/// and Linux (PulseAudio/PipeWire with ALSA fallback) via Rune.
+pub(in crate::audio) fn list_input_devices() -> Vec<CaptureDeviceInfo> {
+    rune::list_audio_input_devices()
+        .into_iter()
+        .map(|dev| CaptureDeviceInfo { id: dev.id, name: dev.name, is_default: dev.is_default })
+        .collect()
+}
+
+/// Opens a native Rune microphone capture stream on a dedicated OS thread so initialization and
+/// teardown never block the UI thread or tie up Rune's bounded task pool for long recordings.
 pub(in crate::audio) fn start_platform_capture(
     opts: CaptureConfig,
     cancel: Arc<AtomicBool>,
     waker: Option<Waker>,
 ) -> Result<ActiveCapture, String> {
-    use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
     if cancel.load(Ordering::Acquire) {
         return Err("capture cancelled".to_owned());
     }
-    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let wake = Arc::new(WakeGate::default());
+    let stop_wake = Arc::clone(&wake);
     CaptureShared::spawn_with_timeout(
         "plugin-audio-capture",
         "failed to spawn audio capture thread",
         move || {
-            stop_tx.send(()).ok();
+            stop_wake.notify();
         },
         move |shared, ready_tx| {
-            let host = cpal::default_host();
-            let device = match &opts.device_id {
-                Some(wanted) => wanted
-                    .parse::<cpal::DeviceId>()
-                    .ok()
-                    .and_then(|did| host.device_by_id(&did))
-                    .or_else(|| {
-                        host.input_devices()
-                            .ok()?
-                            .find(|d| d.id().ok().is_some_and(|id| id.to_string() == *wanted))
-                    }),
-                None => host.default_input_device(),
+            let sink = Arc::new(Mutex::new(shared.make_sink(opts.sample_rate, opts.channels, &opts, waker.clone())));
+            let monitor = StreamMonitor {
+                wake,
+                stop_flag: Arc::clone(&shared.stop_flag),
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                chunks_received: Arc::new(AtomicU64::new(0)),
+                #[cfg(target_os = "macos")]
+                started_at: Instant::now(),
+                #[cfg(target_os = "macos")]
+                last_chunk_ms: Arc::new(AtomicU64::new(0)),
+                #[cfg(target_os = "linux")]
+                want_first_sample: Arc::new(AtomicBool::new(true)),
             };
-            let Some(device) = device else {
-                ready_tx.send(Err("no audio input device available".to_owned())).ok();
-                return;
-            };
-            let config = match device.default_input_config() {
-                Ok(c) => c,
-                Err(e) => {
-                    ready_tx.send(Err(format!("audio input config: {e}"))).ok();
-                    return;
-                }
-            };
-            let (in_rate, in_channels, sample_format) = (config.sample_rate(), config.channels(), config.sample_format());
-            let stream_config: cpal::StreamConfig = config.into();
-            let mut sink = shared.make_sink(in_rate, in_channels, &opts, waker.clone());
-            let (err_ended, err_stop, err_waker) = (shared.ended.clone(), shared.stop_flag.clone(), waker);
-            let err_fn = move |err: cpal::Error| {
-                // Only terminate recording on fatal stream/device errors; transient Xrun,
-                // DeviceChanged (reroute), and RealtimeDenied leave the stream active.
-                let fatal = !matches!(
-                    err.kind(),
-                    cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied
-                );
-                if fatal {
-                    err_ended.store(true, Ordering::Release);
-                    err_stop.store(true, Ordering::Release);
-                    if let Some(w) = &err_waker {
-                        w();
-                    }
-                }
-            };
-            let stream = match sample_format {
-                cpal::SampleFormat::F32 => {
-                    device.build_input_stream(stream_config, move |data: &[f32], _| sink.push_f32(data), err_fn, None)
-                }
-                cpal::SampleFormat::I16 => {
-                    device.build_input_stream(stream_config, move |data: &[i16], _| sink.push_i16(data), err_fn, None)
-                }
-                cpal::SampleFormat::U16 => {
-                    device.build_input_stream(stream_config, move |data: &[u16], _| sink.push_u16(data), err_fn, None)
-                }
-                other => {
-                    ready_tx.send(Err(format!("unsupported sample format: {other:?}"))).ok();
-                    return;
-                }
-            };
-            let stream = match stream {
+            let stream = match open_input_stream(&opts, sink, &monitor) {
                 Ok(s) => s,
                 Err(e) => {
                     ready_tx.send(Err(format!("audio input stream: {e}"))).ok();
                     return;
                 }
             };
-            if cancel.load(Ordering::Acquire) {
+            #[cfg(target_os = "linux")]
+            if let Err(e) = wait_for_linux_first_sample(&stream, &monitor, &cancel) {
+                stream.stop();
+                drop(stream);
+                ready_tx.send(Err(e)).ok();
+                return;
+            }
+            if cancel.load(Ordering::Acquire) || shared.stop_flag.load(Ordering::Acquire) {
+                stream.stop();
                 drop(stream);
                 ready_tx.send(Err("capture cancelled".to_owned())).ok();
                 return;
             }
-            if let Err(e) = stream.play() {
-                ready_tx.send(Err(format!("audio input play: {e}"))).ok();
+            if ready_tx.send(Ok(())).is_err() {
+                stream.stop();
+                drop(stream);
                 return;
             }
-            ready_tx.send(Ok(())).ok();
-            // Keep the stream alive on its creating thread until stop_flag or stop_rx signals exit.
+            #[cfg(target_os = "macos")]
+            let resolved_device_id = stream.device_id();
+            #[cfg(target_os = "macos")]
+            let mut watchdog = MacWatchdogState::Active {
+                last_chunks: monitor.chunks_received.load(Ordering::Acquire),
+                last_progress: Instant::now(),
+            };
+            // Block off the UI thread until stopped, the input device is lost, or the next
+            // macOS AudioQueue stall-watchdog deadline arrives.
             while !shared.stop_flag.load(Ordering::Acquire) {
-                if stop_rx.recv_timeout(Duration::from_millis(50)).is_ok() {
+                if !stream.is_running() {
+                    shared.ended.store(true, Ordering::Release);
+                    shared.stop_flag.store(true, Ordering::Release);
+                    if let Some(w) = &waker {
+                        w();
+                    }
                     break;
                 }
+                #[cfg(target_os = "macos")]
+                let wait_limit = {
+                    let now = Instant::now();
+                    let chunks = monitor.chunks_received.load(Ordering::Acquire);
+                    let progress_at = match watchdog {
+                        MacWatchdogState::Active { last_chunks, last_progress: since }
+                        | MacWatchdogState::StalledChecked { last_chunks, stalled_since: since }
+                            if chunks != last_chunks =>
+                        {
+                            macos_last_progress(monitor.started_at, &monitor.last_chunk_ms, now).max(since)
+                        }
+                        _ => now,
+                    };
+                    let mut eff = step_macos_watchdog(
+                        &mut watchdog,
+                        MacWatchdogEvent::Tick { now, chunks, progress_at },
+                    );
+                    if matches!(eff, MacWatchdogEffect::CheckDevice) {
+                        let present = is_macos_device_present(resolved_device_id.as_deref());
+                        eff = step_macos_watchdog(&mut watchdog, MacWatchdogEvent::DevicePresent(present));
+                    }
+                    if matches!(eff, MacWatchdogEffect::Terminate) {
+                        shared.ended.store(true, Ordering::Release);
+                        shared.stop_flag.store(true, Ordering::Release);
+                        if let Some(w) = &waker {
+                            w();
+                        }
+                        break;
+                    }
+                    Some(macos_watchdog_timeout(watchdog, Instant::now()))
+                };
+                #[cfg(not(target_os = "macos"))]
+                let wait_limit = None;
+                monitor.wake.wait(wait_limit);
             }
+            stream.stop();
             drop(stream);
         },
     )
-}
-
-/// Lists Linux audio input devices via `pactl` or `arecord -L`, without linking `libasound`.
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(in crate::audio) fn list_input_devices() -> Vec<CaptureDeviceInfo> {
-    use std::process::Command;
-    let default_src = Command::new("pactl")
-        .args(["get-default-source"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .filter(|s| !s.is_empty());
-    if let Ok(out) = Command::new("pactl").args(["list", "short", "sources"]).output()
-        && out.status.success()
-    {
-        let text = String::from_utf8_lossy(&out.stdout);
-        let mut devices = Vec::new();
-        for line in text.lines() {
-            let mut cols = line.split('\t');
-            let _idx = cols.next();
-            let Some(id) = cols.next().map(str::trim).filter(|s| !s.is_empty()) else { continue };
-            if id.ends_with(".monitor") {
-                continue;
-            }
-            let is_default = default_src.as_deref() == Some(id);
-            devices.push(CaptureDeviceInfo { id: id.to_owned(), name: id.to_owned(), is_default });
-        }
-        if !devices.is_empty() {
-            return devices;
-        }
-    }
-    if let Ok(out) = Command::new("arecord").arg("-L").output()
-        && out.status.success()
-    {
-        let text = String::from_utf8_lossy(&out.stdout);
-        let mut devices = Vec::new();
-        for line in text.lines() {
-            if !line.starts_with(char::is_whitespace) && !line.is_empty() {
-                let id = line.trim();
-                devices.push(CaptureDeviceInfo {
-                    id: id.to_owned(),
-                    name: id.to_owned(),
-                    is_default: id == "default",
-                });
-            }
-        }
-        return devices;
-    }
-    Vec::new()
-}
-
-/// Captures microphone PCM16 audio on Linux via `pw-record --raw`, `parec`, or `arecord` stdout pipes.
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(in crate::audio) fn start_platform_capture(
-    opts: CaptureConfig,
-    cancel: Arc<AtomicBool>,
-    waker: Option<Waker>,
-) -> Result<ActiveCapture, String> {
-    use std::io::Read as _;
-    use std::process::{Child, Command, Stdio};
-    if cancel.load(Ordering::Acquire) {
-        return Err("capture cancelled".to_owned());
-    }
-    if let Some(d) = opts.device_id.as_deref()
-        && (d.starts_with('-') || d.chars().any(char::is_control))
-    {
-        return Err("invalid audio input device id".to_owned());
-    }
-    let sr = opts.sample_rate.to_string();
-    let ch = opts.channels.to_string();
-    let dev = opts.device_id.as_deref();
-    let mut candidates: Vec<(&str, Vec<String>)> = Vec::new();
-    // `--raw` forces raw little-endian s16 PCM instead of PipeWire's default AU container.
-    let mut pw = vec![
-        "--raw".into(),
-        "--format".into(),
-        "s16".into(),
-        "--rate".into(),
-        sr.clone(),
-        "--channels".into(),
-        ch.clone(),
-    ];
-    if let Some(d) = dev {
-        pw.extend(["--target".into(), d.to_owned()]);
-    }
-    pw.push("-".into());
-    candidates.push(("pw-record", pw));
-    let mut pa = vec!["--format=s16le".into(), format!("--rate={sr}"), format!("--channels={ch}")];
-    if let Some(d) = dev {
-        pa.push(format!("--device={d}"));
-    }
-    candidates.push(("parec", pa));
-    let mut ar = vec![
-        "-q".into(),
-        "-f".into(),
-        "S16_LE".into(),
-        "-r".into(),
-        sr,
-        "-c".into(),
-        ch,
-        "-t".into(),
-        "raw".into(),
-    ];
-    if let Some(d) = dev {
-        ar.extend(["-D".into(), d.to_owned()]);
-    }
-    ar.push("-".into());
-    candidates.push(("arecord", ar));
-
-    let shared_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
-    let w_child = shared_child.clone();
-    CaptureShared::spawn_with_timeout(
-        "plugin-audio-capture-linux",
-        "failed to spawn Linux audio capture thread",
-        move || {
-            // Reap the subprocess off the UI thread so stopping never stalls 120 Hz frames.
-            std::thread::Builder::new()
-                .name("plugin-audio-capture-stop".into())
-                .spawn(move || kill_child(&shared_child))
-                .ok();
-        },
-        move |shared, ready_tx| {
-            let mut sink = shared.make_sink(opts.sample_rate, opts.channels, &opts, waker.clone());
-            let mut ready_sent = false;
-            let mut raw = [0_u8; 4096];
-            let mut floats = Vec::with_capacity(2048);
-            for (bin, args) in candidates {
-                if shared.stop_flag.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) {
-                    break;
-                }
-                let mut cmd = Command::new(bin);
-                cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-                let Ok(mut child) = cmd.spawn() else { continue };
-                let Some(mut stdout) = child.stdout.take() else {
-                    child.kill().ok();
-                    child.wait().ok();
-                    continue;
-                };
-                *w_child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
-                let frame_bytes = 2 * usize::from(opts.channels.max(1));
-                let mut carry: Vec<u8> = Vec::with_capacity(frame_bytes);
-                let mut total_bytes = 0usize;
-                while !shared.stop_flag.load(Ordering::Acquire) {
-                    match stdout.read(&mut raw) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            total_bytes += n;
-                            if !ready_sent {
-                                ready_sent = true;
-                                ready_tx.send(Ok(())).ok();
-                            }
-                            floats.clear();
-                            let mut offset = 0usize;
-                            if !carry.is_empty() {
-                                let take = (frame_bytes - carry.len()).min(n);
-                                carry.extend_from_slice(&raw[..take]);
-                                offset = take;
-                                if carry.len() == frame_bytes {
-                                    push_pcm16_le_samples(&carry, &mut floats);
-                                    carry.clear();
-                                }
-                            }
-                            let rem = n - offset;
-                            let aligned = rem - (rem % frame_bytes);
-                            push_pcm16_le_samples(&raw[offset..offset + aligned], &mut floats);
-                            if aligned < rem {
-                                carry.extend_from_slice(&raw[offset + aligned..n]);
-                            }
-                            if !floats.is_empty() {
-                                sink.push_f32(&floats);
-                            }
-                        }
-                    }
-                }
-                kill_child(&w_child);
-                // If this backend produced audio or was explicitly stopped, do not fall through.
-                if total_bytes > 0 || shared.stop_flag.load(Ordering::Acquire) {
-                    break;
-                }
-            }
-            if !ready_sent {
-                ready_tx
-                    .send(Err("no Linux audio capture tool available (pw-record/parec/arecord)".to_owned()))
-                    .ok();
-            }
-            shared.ended.store(true, Ordering::Release);
-            if let Some(w) = &waker {
-                w();
-            }
-        },
-    )
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn push_pcm16_le_samples(bytes: &[u8], out: &mut Vec<f32>) {
-    for pair in bytes.chunks_exact(2) {
-        out.push(f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0);
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn kill_child(slot: &Mutex<Option<std::process::Child>>) {
-    let taken = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(mut c) = taken {
-        c.kill().ok();
-        c.wait().ok();
-    }
 }

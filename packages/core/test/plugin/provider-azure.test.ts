@@ -652,6 +652,29 @@ describe("AzurePlugin requests", () => {
       expect(handshake.headers).not.toHaveProperty("api-key")
     }),
   )
+  it.live("leaves the token of an identity the provider names to requests, even with an Azure CLI connection", () =>
+    Effect.gen(function* () {
+      const cli = yield* fakeAzureCli()
+      yield* connect(cliCredential())
+      yield* addPlugin().pipe(cli.provide)
+      yield* (yield* Provider.Service).transform((editor) => {
+        editor.update(Provider.ID.azure, (provider) => {
+          provider.experimental = { ...provider.experimental, identity: "corp" }
+        })
+      })
+      const evt = yield* (yield* PluginHooks.Service).trigger("session", "http.request", {
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ providerID: Provider.ID.azure, id: Model.ID.make("gpt-5-mini") }),
+        kind: "primary" as const,
+        sessionID: Session.ID.make("ses_identity"),
+        request: new Request("https://test-resource.openai.azure.com/openai/v1/responses", {
+          headers: { authorization: "Bearer corp-token" },
+        }),
+      })
+      expect(evt.request.headers.get("authorization")).toBe("Bearer corp-token")
+      expect(cli.commands.filter((args) => args.includes("get-access-token"))).toEqual([])
+    }),
+  )
 })
 
 describe("AzurePlugin resource name", () => {
@@ -757,6 +780,30 @@ describe("AzurePlugin resource name", () => {
       const mini = required(yield* models.get(Provider.ID.azure, Model.ID.make("gpt-5-mini")))
       yield* models.reload()
       expect(yield* models.get(Provider.ID.azure, Model.ID.make("gpt-5-mini"))).toBe(mini)
+    }),
+  )
+
+  it.effect("does not restore a removed model when expanding resource URLs", () =>
+    Effect.gen(function* () {
+      yield* setEnv({ AZURE_RESOURCE_NAME: "from-env" })
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const removed = Model.ID.make("anthropic")
+      yield* providers.transform((editor) => {
+        editor.update(Provider.ID.azure, (provider) => {
+          provider.activation = "enabled"
+        })
+        editor.models.update(Provider.ID.azure, removed, (model) => {
+          model.package = "@opencode/ai/providers/anthropic"
+          model.settings = { baseURL: "https://${AZURE_RESOURCE_NAME}.services.ai.azure.com/anthropic/v1" }
+        })
+      })
+      yield* models.transform((editor) => {
+        editor.remove(Provider.ID.azure, removed)
+      })
+      yield* addPlugin()
+
+      expect(yield* models.get(Provider.ID.azure, removed)).toBeUndefined()
     }),
   )
 })

@@ -97,9 +97,6 @@ pub enum CdpPending {
     CopyImageContent { frame_id: String, url: String },
     CopyImageWorld { source: crate::menu_extras::CopyImageSource },
     CopyImageEncode { url: String },
-    /// Host-bridged text Copy/Cut (`menu_extras.rs`): isolated world then DOM selection read.
-    CopySelectionWorld { cut: bool, session_id: Option<String> },
-    CopySelectionRead { cut: bool },
 }
 
 pub struct PendingClear {

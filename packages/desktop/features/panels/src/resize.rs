@@ -118,6 +118,24 @@ impl SideState {
         self.chat_resize.dragging() || self.split_resize.dragging() || self.bottom_resize.dragging()
     }
 
+    /// Whether the side-region width slot is arming or flying on `SIDE_SPRING`.
+    #[inline]
+    pub fn is_side_flying(&self) -> bool {
+        matches!(
+            self.live_size.side_motion.phase.get(),
+            SlotPhase::Arming(_) | SlotPhase::Flying(_)
+        )
+    }
+
+    /// Whether any width or height slot is waiting for its seeding frame to latch.
+    #[inline]
+    pub fn any_slot_arming(&self) -> bool {
+        let live = &self.live_size;
+        matches!(live.side_motion.phase.get(), SlotPhase::Arming(_))
+            || matches!(live.header_motion.phase.get(), SlotPhase::Arming(_))
+            || matches!(live.bottom_motion.phase.get(), SlotPhase::Arming(_))
+    }
+
     /// Total single-borrow resize-only mutations recorded on this `SideState`.
     /// Subtracting from `slots.version(&SIDE)` yields a structural version unchanged across pure resize drags.
     #[inline]
@@ -132,44 +150,65 @@ impl SideState {
     }
 }
 
-/// Explicit flight state for a width slot (`side-region` / `header-side-slot`) that detaches
-/// `El::live_width` at rest so settled exterior shell nodes never trip Rune's
-/// `node_has_boundary_hazard` or block `ParkedSubtrees`.
+/// Width slots attach at the laid-out source, then publish their destination after
+/// layout. Only the live property knows when it has actually arrived: an intervening
+/// layout pass may already report the destination while the spring is still moving.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SlotPhase {
-    /// Settled at `width` with static `El::w(width)` and no `live_width` binding.
     Resting(f32),
-    /// First commit entering a `SIDE_SPRING` flight from rest: `live_width` attaches at `from` so
-    /// Rune's initial `LatchOp::Snap` seeds `P_LIVE_W` at `from`, and an `on_layout_any` arming
-    /// handler publishes `slot.set(target)` on the next frame to launch the spring smoothly.
-    Arming { from: f32, target: f32 },
-    /// Actively animating on `SIDE_SPRING` toward `target` with `live_width` already latched.
-    Flying { target: f32 },
-    /// Actively tracking a resize drag with unsmoothed `El::live_width`.
+    Arming(SlotFlight),
+    Flying(SlotFlight),
     Dragging,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SlotFlight {
+    pub from: f32,
+    pub target: f32,
+    pub token: u64,
+    pub session: u64,
+    pub seeded: bool,
+}
+
+pub(crate) struct SlotMotion {
+    pub phase: Cell<SlotPhase>,
+    pub seeded_frame: Cell<u64>,
+    pub settled: rune::Tracked<()>,
+}
+
+impl SlotMotion {
+    fn new(width: f32) -> std::rc::Rc<Self> {
+        std::rc::Rc::new(Self {
+            phase: Cell::new(SlotPhase::Resting(width)),
+            seeded_frame: Cell::new(0),
+            settled: rune::Tracked::new(()),
+        })
+    }
+}
+
 /// Per-window `Live<f32>` layout-dimension handles bound via `El::live_width` / `El::live_height`
-/// during resize drags. The side slot and header spacer also move on `SIDE_SPRING`.
+/// during resize drags. The side slot, header spacer, and bottom dock also move on `SIDE_SPRING`.
 #[derive(Clone)]
 pub struct PanelLiveSizes {
     /// Outer `side-region` slot width (`w + 8.0` while open).
     pub side_slot_w: rune::Live<f32>,
     /// Per-window flight state machine for `side_slot_w`.
-    pub(crate) side_slot_phase: std::rc::Rc<Cell<SlotPhase>>,
+    pub(crate) side_motion: std::rc::Rc<SlotMotion>,
     /// Last `laid_w` observed by `side_region` so mid-flight width changes retarget even after
     /// `shell()` refreshes `SideState::laid_w` earlier in the same view build.
     pub(crate) side_slot_laid_w: Cell<f32>,
     /// Space in the chat header for the review toggle and its gap.
     pub header_slot_w: rune::Live<f32>,
     /// Per-window flight state machine for `header_slot_w`.
-    pub(crate) header_slot_phase: std::rc::Rc<Cell<SlotPhase>>,
+    pub(crate) header_motion: std::rc::Rc<SlotMotion>,
     /// Inner `side-column` width (`w`).
     pub side_w: rune::Live<f32>,
     /// Lower split pane height (`split_h.round()`).
     pub split_h: rune::Live<f32>,
     /// Outer `bottom-dock` height (`h + 16.0` while open).
     pub bottom_dock_h: rune::Live<f32>,
+    /// Per-window flight state machine for `bottom_dock_h`.
+    pub(crate) bottom_motion: std::rc::Rc<SlotMotion>,
     /// Inner `bottom-panel` card height (`h`).
     pub bottom_h: rune::Live<f32>,
     /// Reserved bottom spacer height above the bottom dock (`h + 8.0` while open).
@@ -180,13 +219,14 @@ impl Default for PanelLiveSizes {
     fn default() -> Self {
         Self {
             side_slot_w: rune::Live::new(0.0),
-            side_slot_phase: std::rc::Rc::new(Cell::new(SlotPhase::Resting(0.0))),
+            side_motion: SlotMotion::new(0.0),
             side_slot_laid_w: Cell::new(0.0),
             header_slot_w: rune::Live::new(36.0),
-            header_slot_phase: std::rc::Rc::new(Cell::new(SlotPhase::Resting(36.0))),
+            header_motion: SlotMotion::new(36.0),
             side_w: rune::Live::new(0.0),
             split_h: rune::Live::new(0.0),
             bottom_dock_h: rune::Live::new(0.0),
+            bottom_motion: SlotMotion::new(0.0),
             bottom_h: rune::Live::new(0.0),
             bottom_reserve_h: rune::Live::new(0.0),
         }
@@ -252,11 +292,18 @@ impl LiveDragSizes {
     }
 }
 
+struct ResizeHooks<'a> {
+    get_resize: &'a dyn Fn(&SideState) -> &Resize,
+    set_phase: &'a mut dyn FnMut(&mut SideState, ResizePhase),
+    map_next: &'a mut dyn FnMut(f32) -> Option<f32>,
+    set_value: &'a mut dyn FnMut(&mut SessionSideState, Option<f32>),
+}
+
 fn write_session_value(
     side: &mut SideState,
     key: &str,
     val: Option<f32>,
-    set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
+    set_value: &mut dyn FnMut(&mut SessionSideState, Option<f32>),
 ) {
     if let Some(st) = side.sessions.get_mut(key) {
         set_value(st, val);
@@ -269,16 +316,16 @@ fn commit_phase(
     host: &mut dyn PanelsHost,
     phase_changed: bool,
     next_phase: ResizePhase,
-    get_resize_mut: impl FnOnce(&mut SideState) -> &mut Resize,
+    set_phase: &mut dyn FnMut(&mut SideState, ResizePhase),
     commit: Option<(String, Option<f32>)>,
-    set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
+    set_value: &mut dyn FnMut(&mut SessionSideState, Option<f32>),
 ) -> StepOutcome {
     if !phase_changed && commit.is_none() {
         return StepOutcome::Unchanged;
     }
     let side = host.side_mut();
     if phase_changed {
-        get_resize_mut(side).phase = next_phase;
+        set_phase(side, next_phase);
     }
     let root = commit.as_ref().map(|(k, _)| k.clone());
     if let Some((key, val)) = commit {
@@ -295,6 +342,7 @@ fn commit_phase(
 /// writes changed dimensions to `SideState::live_drag` via interior mutability so outer layout
 /// tracks the pointer continuously at 1 px without invalidating `resolve_side_region`,
 /// `side-body`, `bottom-body`, or `poll.panels_native`.
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step_resize_drag(
     host: &mut dyn PanelsHost,
@@ -306,14 +354,47 @@ pub(crate) fn step_resize_drag(
     map_next: impl FnOnce(f32) -> Option<f32>,
     set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
 ) -> StepOutcome {
-    let resize = get_resize(host.side());
+    let mut get_resize_mut = Some(get_resize_mut);
+    let mut map_next = Some(map_next);
+    let mut set_value = Some(set_value);
+    step_resize_drag_dyn(
+        host,
+        axis,
+        event,
+        stored,
+        ResizeHooks {
+            get_resize: &get_resize,
+            set_phase: &mut |side, phase| {
+                if let Some(f) = get_resize_mut.take() {
+                    f(side).phase = phase;
+                }
+            },
+            map_next: &mut |v| map_next.take().and_then(|f| f(v)),
+            set_value: &mut |st, val| {
+                if let Some(f) = set_value.take() {
+                    f(st, val);
+                }
+            },
+        },
+    )
+}
+
+#[inline(never)]
+fn step_resize_drag_dyn(
+    host: &mut dyn PanelsHost,
+    axis: DragAxis,
+    event: ResizeEvent,
+    stored: Option<f32>,
+    hooks: ResizeHooks<'_>,
+) -> StepOutcome {
+    let resize = (hooks.get_resize)(host.side());
     match event {
         ResizeEvent::Move { position, direction } => {
             if !resize.dragging() {
                 return StepOutcome::Unchanged;
             }
             let effects = resize.step_inner(SplitDragEvent::Moved { position }, &Resize::config(direction));
-            let Some(mapped) = effects.live().and_then(map_next) else {
+            let Some(mapped) = effects.live().and_then(hooks.map_next) else {
                 return StepOutcome::Unchanged;
             };
             let prev = {
@@ -328,7 +409,7 @@ pub(crate) fn step_resize_drag(
             };
             if let Some((prev_root, prev_val)) = prev {
                 let side = host.side_mut();
-                write_session_value(side, &prev_root, prev_val, set_value);
+                write_session_value(side, &prev_root, prev_val, hooks.set_value);
                 side.resize_only.record(Some(&prev_root));
                 return StepOutcome::Committed;
             }
@@ -348,7 +429,7 @@ pub(crate) fn step_resize_drag(
             resize.drag.set(fresh);
             resize.was.set(was_stored);
             let pending = host.side().live_drag.take(axis);
-            commit_phase(host, phase_changed, ResizePhase::Active, get_resize_mut, pending, set_value)
+            commit_phase(host, phase_changed, ResizePhase::Active, hooks.set_phase, pending, hooks.set_value)
         }
         ResizeEvent::Up { cancelled } => {
             let phase_changed = resize.phase != ResizePhase::Idle;
@@ -356,6 +437,13 @@ pub(crate) fn step_resize_drag(
             let ev = if cancelled { SplitDragEvent::Cancel } else { SplitDragEvent::Release };
             let effect = resize.step_inner(ev, &Resize::config(DragDirection::Forward)).effect;
             let pending = host.side().live_drag.take(axis);
+            // Only a released chat divider with a live value changes the window default.
+            // A click, cancelled drag or programmatic resize leaves it alone.
+            if matches!(axis, DragAxis::Chat) && !cancelled
+                && let Some((_, Some(width))) = &pending
+            {
+                host.side_mut().default_session_width = Some(*width);
+            }
             let commit = match effect {
                 Some(SplitDragEffect::Cancel { .. }) => (stored.map(f32::to_bits) != was.map(f32::to_bits))
                     .then(|| {
@@ -367,7 +455,7 @@ pub(crate) fn step_resize_drag(
                     .flatten(),
                 _ => pending,
             };
-            commit_phase(host, phase_changed, ResizePhase::Idle, get_resize_mut, commit, set_value)
+            commit_phase(host, phase_changed, ResizePhase::Idle, hooks.set_phase, commit, hooks.set_value)
         }
     }
 }

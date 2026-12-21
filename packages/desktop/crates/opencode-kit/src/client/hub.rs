@@ -4,6 +4,8 @@
 //! and every event, reconnect and stream error reaches whoever subscribed to its hub.
 
 mod coalesce;
+mod fanout;
+mod filter;
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -12,11 +14,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rune_core::Waker;
-use rune_core::task::Queue;
+use crate::async_task::AsyncQueue;
 use rune_core::time::Instant;
 
 pub use self::coalesce::{CoalesceOutcome, try_coalesce_delta, try_coalesce_stream_event};
-use self::coalesce::{is_coalesce_barrier, try_coalesce_stream_event_from};
+pub use self::filter::SseStreamFilter;
+use self::coalesce::{ProgressPrep, is_coalesce_barrier, try_coalesce_stream_event_from};
+use self::fanout::{deliver_batch, deliver_one};
 #[cfg(target_arch = "wasm32")]
 use super::web::{WebStreamHandle, start_events as start_web_events};
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,6 +58,7 @@ enum Fan {
     Open {
         subs: Vec<Sub>,
         inbox: Receiver<Incoming>,
+        prep: ProgressPrep,
     },
     /// Nowhere: the hub dropped, its inbox closed, and its socket closes on the shared poller.
     Closed,
@@ -362,10 +367,15 @@ impl Drop for Sub {
 
 impl Sub {
     fn wants(&self, m: &Incoming) -> bool {
-        self.only.is_none_or(|ty| {
-            matches!(m, Incoming::Event { ty: t, .. } if t == ty)
-                || (ty == "session.tool.progress" && matches!(m, Incoming::ToolProgress { .. }))
-                || matches!(m, Incoming::ToolEvent(ev) if ev.event_type() == ty)
+        self.only.is_none_or(|ty| match m {
+            Incoming::Event { ty: t, .. } => t == ty,
+            Incoming::Delta(delta) => delta.event_type() == ty,
+            Incoming::StepStreamed(step) => step.event_type() == ty,
+            Incoming::PartLifecycle(lc) => lc.event_type() == ty,
+            Incoming::UsageUpdated(usage) => usage.event_type() == ty,
+            Incoming::ToolProgress { .. } => ty == "session.tool.progress",
+            Incoming::ToolEvent(ev) => ev.event_type() == ty,
+            _ => false,
         })
     }
 
@@ -440,8 +450,9 @@ impl Sub {
             }
             q.unpolled_batches = q.unpolled_batches.saturating_add(1);
             for m in cloned {
-                Self::push_locked(&mut q, &self.state, m, retired);
+                q.push_coalesced(m, retired);
             }
+            self.state.store(q.state_bits(), Ordering::Release);
             return SendOutcome::Sent;
         }
         // Filtered subscriber: preserve exact positions of filtered-out barriers between wanted items.
@@ -462,10 +473,11 @@ impl Sub {
         q.unpolled_batches = q.unpolled_batches.saturating_add(1);
         for step in steps {
             match step {
-                Some(m) => Self::push_locked(&mut q, &self.state, m, retired),
+                Some(m) => q.push_coalesced(m, retired),
                 None => q.record_barrier(),
             }
         }
+        self.state.store(q.state_bits(), Ordering::Release);
         SendOutcome::Sent
     }
 
@@ -479,7 +491,7 @@ impl Sub {
         let mut sent = false;
         for m in batch {
             if self.wants(&m) {
-                Self::push_locked(&mut q, &self.state, m, retired);
+                q.push_coalesced(m, retired);
                 sent = true;
             } else {
                 if self.only.is_some() && is_coalesce_barrier(&m) {
@@ -489,6 +501,7 @@ impl Sub {
             }
         }
         if sent {
+            self.state.store(q.state_bits(), Ordering::Release);
             q.unpolled_batches = q.unpolled_batches.saturating_add(1);
             SendOutcome::Sent
         } else {
@@ -512,16 +525,26 @@ impl EventHub {
     pub fn start(server: Server, idle: Duration) -> EventHub {
         let (events, inbox) = channel();
         let base = server.base.clone();
-        let fan = Arc::new(Mutex::new(Fan::Open { subs: Vec::new(), inbox }));
+        let fan = Arc::new(Mutex::new(Fan::Open { subs: Vec::new(), inbox, prep: ProgressPrep::default() }));
         let to = fan.clone();
         let wake: Waker = Arc::new(move || drain_fan(&to));
         #[cfg(target_arch = "wasm32")]
         let stream = Some(start_web_events(&server, idle, &events, &wake));
         #[cfg(not(target_arch = "wasm32"))]
         let stream = match start_events(&server, idle, &events, &wake) {
-            Ok(stream) => Some(stream),
+            Ok(stream) => {
+                {
+                    let mut guard = fan.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Fan::Open { prep, .. } = &mut *guard {
+                        prep.attach_filter(&stream.filter);
+                    }
+                }
+                stream.filter.enable_deferred_tool_progress_prep();
+                Some(stream)
+            }
             Err(e) => {
-                eprintln!("opencode-kit: couldn't start opencode-events task: {e}");
+                use std::io::Write as _;
+                writeln!(std::io::stderr(), "opencode-kit: couldn't start opencode-events task: {e}").ok();
                 close_fan(&fan);
                 None
             }
@@ -532,6 +555,13 @@ impl EventHub {
     /// The server whose stream this is.
     pub fn base(&self) -> &str {
         &self.base
+    }
+
+    /// Shared SSE payload-preparation filter controlling raw JSON retention and watched sessions
+    /// on the native stream worker (`None` if the stream failed to start).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn stream_filter(&self) -> Option<&Arc<SseStreamFilter>> {
+        self.stream.as_ref().map(|s| &s.filter)
     }
 
     /// Everything the stream says from now on, with `wake` called once per batch.
@@ -559,11 +589,12 @@ impl EventHub {
         }));
         let state = Arc::new(AtomicU8::new(0));
         let sub = Sub { queue: Arc::clone(&queue), state: Arc::clone(&state), wake, only };
+        let mut retired_raw = Vec::new();
         let (wakes, dead, retired, dropped_sub) = {
             let mut guard = self.fan.lock().unwrap_or_else(|e| e.into_inner());
             match &mut *guard {
-                Fan::Open { subs, inbox } => {
-                    let (wakes, dead, retired) = flush_inbox(subs, inbox);
+                Fan::Open { subs, inbox, prep } => {
+                    let (wakes, dead, retired) = flush_inbox(subs, inbox, prep, false, &mut retired_raw);
                     subs.push(sub);
                     (wakes, dead, retired, None)
                 }
@@ -571,6 +602,7 @@ impl EventHub {
             }
         };
         drop(dropped_sub);
+        drop(retired_raw);
         drop(retired);
         drop(dead);
         wakes.wake_all();
@@ -596,133 +628,54 @@ pub const HUB_AT: &str = "hubAt";
 
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 
+/// Converts a microsecond offset from the process's first hub back into a monotonic [`Instant`].
+pub fn heard_at_us(us: u64) -> Option<Instant> {
+    Some(*EPOCH.get()? + Duration::from_micros(us))
+}
+
 /// When the hub heard stream event `data`.
 pub fn heard_at(data: &serde_json::Value) -> Option<Instant> {
-    Some(*EPOCH.get()? + Duration::from_micros(data[HUB_AT].as_u64()?))
+    heard_at_us(data[HUB_AT].as_u64()?)
 }
 
 fn stamp_heard(m: &mut Incoming, heard: u64) {
-    if let Incoming::Event { data, .. } = m
-        && let Some(map) = data.as_object_mut()
-    {
-        map.insert(HUB_AT.into(), heard.into());
+    match m {
+        Incoming::Delta(delta) => {
+            delta.hub_at_us = Some(heard);
+        }
+        Incoming::StepStreamed(step) => {
+            step.hub_at_us = Some(heard);
+        }
+        Incoming::PartLifecycle(lc) => {
+            lc.hub_at_us = Some(heard);
+        }
+        Incoming::UsageUpdated(usage) => {
+            usage.hub_at_us = Some(heard);
+        }
+        Incoming::ToolEvent(ev) => {
+            if let Some(inner) = Arc::get_mut(ev) {
+                inner.hub_at_us = Some(heard);
+            }
+        }
+        Incoming::Event { data, .. } => {
+            if let Some(map) = data.as_object_mut() {
+                map.insert(HUB_AT.into(), heard.into());
+            }
+        }
+        _ => {}
     }
-}
-
-/// Non-blocking fan-out of one message across `subs`, moving ownership into the last subscriber
-/// that wants `m` (so filtered tail subscribers like `express` do not force the main subscriber to
-/// clone) while recording coalescing barriers on skipped filtered subscribers.
-fn deliver_one(subs: &mut Vec<Sub>, m: Incoming) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
-    let mut retired = Vec::new();
-    let barrier = is_coalesce_barrier(&m);
-    let Some(mut last_want) = subs.iter().rposition(|s| s.wants(&m)) else {
-        if barrier {
-            for sub in subs.iter() {
-                if sub.only.is_some() {
-                    sub.note_barrier();
-                }
-            }
-        }
-        retired.push(m);
-        return (Wakes::None, Vec::new(), retired);
-    };
-    let mut wakes = Wakes::None;
-    let mut dead = Vec::new();
-    let mut i = 0;
-    while i < last_want {
-        match subs[i].send_one_cloned(&m, &mut retired) {
-            SendOutcome::Sent => {
-                wakes.push(subs[i].wake.clone());
-                i += 1;
-            }
-            SendOutcome::Quiet => i += 1,
-            SendOutcome::Closed => {
-                dead.push(subs.remove(i));
-                last_want -= 1;
-            }
-        }
-    }
-    let tail_start = match subs[last_want].send_one_owned(m, &mut retired) {
-        SendOutcome::Sent => {
-            wakes.push(subs[last_want].wake.clone());
-            last_want + 1
-        }
-        SendOutcome::Quiet => last_want + 1,
-        SendOutcome::Closed => {
-            dead.push(subs.remove(last_want));
-            last_want
-        }
-    };
-    if barrier {
-        for sub in subs.iter().skip(tail_start) {
-            if sub.only.is_some() {
-                sub.note_barrier();
-            }
-        }
-    }
-    (wakes, dead, retired)
-}
-
-/// Non-blocking fan-out of a batch across `subs`, moving ownership into the last subscriber that
-/// matches at least one message in `batch` while preserving coalescing barriers on filtered subs.
-fn deliver_batch(
-    subs: &mut Vec<Sub>,
-    batch: VecDeque<Incoming>,
-    mut retired: Vec<Incoming>,
-) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
-    let any_barrier = batch.iter().any(is_coalesce_barrier);
-    let Some(mut last_want) = subs.iter().rposition(|s| batch.iter().any(|m| s.wants(m))) else {
-        if any_barrier {
-            for sub in subs.iter() {
-                if sub.only.is_some() {
-                    sub.note_barrier();
-                }
-            }
-        }
-        retired.extend(batch);
-        return (Wakes::None, Vec::new(), retired);
-    };
-    let mut wakes = Wakes::None;
-    let mut dead = Vec::new();
-    let mut i = 0;
-    while i < last_want {
-        match subs[i].send_cloned(&batch, any_barrier, &mut retired) {
-            SendOutcome::Sent => {
-                wakes.push(subs[i].wake.clone());
-                i += 1;
-            }
-            SendOutcome::Quiet => i += 1,
-            SendOutcome::Closed => {
-                dead.push(subs.remove(i));
-                last_want -= 1;
-            }
-        }
-    }
-    let tail_start = match subs[last_want].send_owned(batch, &mut retired) {
-        SendOutcome::Sent => {
-            wakes.push(subs[last_want].wake.clone());
-            last_want + 1
-        }
-        SendOutcome::Quiet => last_want + 1,
-        SendOutcome::Closed => {
-            dead.push(subs.remove(last_want));
-            last_want
-        }
-    };
-    if any_barrier {
-        for sub in subs.iter().skip(tail_start) {
-            if sub.only.is_some() {
-                sub.note_barrier();
-            }
-        }
-    }
-    (wakes, dead, retired)
 }
 
 /// Drains `inbox` into `subs` under the `fan` mutex; every subscriber uses an in-memory coalescing
 /// queue, so sending never blocks the SSE reader. Returned wakers, removed subscribers, and
 /// superseded payloads are run and dropped only after the caller releases the lock.
-fn flush_inbox(subs: &mut Vec<Sub>, inbox: &Receiver<Incoming>) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
+fn flush_inbox(
+    subs: &mut Vec<Sub>,
+    inbox: &Receiver<Incoming>,
+    prep: &mut ProgressPrep,
+    prepare_on_worker: bool,
+    retired_raw: &mut Vec<Arc<str>>,
+) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
     let Ok(mut first) = inbox.try_recv() else {
         return (Wakes::None, Vec::new(), Vec::new());
     };
@@ -730,13 +683,19 @@ fn flush_inbox(subs: &mut Vec<Sub>, inbox: &Receiver<Incoming>) -> (Wakes, Vec<S
         let mut retired = Vec::new();
         retired.push(first);
         retired.extend(inbox.try_iter());
+        prep.track_dropped(&retired);
         return (Wakes::None, Vec::new(), retired);
     }
+    let prepare_progress = prepare_on_worker
+        && subs.iter().any(|s| s.only.is_none_or(|t| t == "session.tool.progress"));
     let epoch = *EPOCH.get_or_init(Instant::now);
     let heard = epoch.elapsed().as_micros() as u64;
     stamp_heard(&mut first, heard);
     match inbox.try_recv() {
-        Err(_) => deliver_one(subs, first),
+        Err(_) => {
+            prep.finish_one(&mut first, prepare_progress, retired_raw);
+            deliver_one(subs, first)
+        }
         Ok(second) => {
             let mut batch = VecDeque::with_capacity(4);
             let mut retired = Vec::new();
@@ -750,6 +709,7 @@ fn flush_inbox(subs: &mut Vec<Sub>, inbox: &Receiver<Incoming>) -> (Wakes, Vec<S
                     }
                 }
             }
+            prep.finish_batch(&mut batch, prepare_progress, retired_raw);
             deliver_batch(subs, batch, retired)
         }
     }
@@ -758,11 +718,13 @@ fn flush_inbox(subs: &mut Vec<Sub>, inbox: &Receiver<Incoming>) -> (Wakes, Vec<S
 /// Direct delivery hook invoked by `opencode-events`, `opencode-verify`, and browser SSE chunks
 /// after pushing onto the hub's channel.
 fn drain_fan(fan: &Mutex<Fan>) {
+    let mut retired_raw = Vec::new();
     let (wakes, dead, retired) = {
         let mut guard = fan.lock().unwrap_or_else(|e| e.into_inner());
-        let Fan::Open { subs, inbox } = &mut *guard else { return };
-        flush_inbox(subs, inbox)
+        let Fan::Open { subs, inbox, prep } = &mut *guard else { return };
+        flush_inbox(subs, inbox, prep, true, &mut retired_raw)
     };
+    drop(retired_raw);
     drop(retired);
     drop(dead);
     wakes.wake_all();
@@ -771,7 +733,7 @@ fn drain_fan(fan: &Mutex<Fan>) {
 /// [`super::connect_with_idle`] for one window of several: its own serial fetch and write queues
 /// (zero dedicated idle threads), answering into the receiver; the event stream comes from its
 /// server's [`EventHub`].
-pub fn connect_workers(server: Server, wake: Waker) -> (Queue<Request>, Queue<Write>, Receiver<Incoming>) {
+pub fn connect_workers(server: Server, wake: Waker) -> (AsyncQueue<Request>, AsyncQueue<Write>, Receiver<Incoming>) {
     let (inbox_tx, inbox) = channel();
     let (req_tx, write_tx) = spawn_workers(&server, &inbox_tx, &wake);
     (req_tx, write_tx, inbox)

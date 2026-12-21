@@ -247,6 +247,16 @@ pub(super) fn toast_closed(s: &mut App, id: u64) {
     dispatch(s, Event::ToastClosed(id));
 }
 
+/// True when the JS service-worker listener is attached and no newer update revision is waiting.
+#[inline]
+pub(crate) fn is_idle(s: &App) -> bool {
+    let rev = JS_REV.with(Cell::get);
+    s.kernel
+        .slots
+        .try_untracked(&WEB_UPDATER)
+        .is_some_and(|st| st.listener_attached && st.seen_rev == rev)
+}
+
 /// Kernel feature registration for browser / PWA service-worker updates.
 pub struct UpdaterFeature;
 

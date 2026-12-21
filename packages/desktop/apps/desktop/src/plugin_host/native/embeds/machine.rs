@@ -331,10 +331,138 @@ pub struct EmbedEntry {
     #[cfg(not(target_arch = "wasm32"))]
     pub synced_ready: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    pub next_msg_poll: Option<Instant>,
+    pub bridge_wait: BridgeWait,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub pending_inbound: PendingInbound,
 }
 
-/// One in-flight `Embeds:EvalAsync`, `CaptureAsync`, HTML injection, or message-drain CDP request.
+/// Maximum inbound `Embeds.Message` payloads retained per embed while unsubscribed (matches the
+/// 64-item cap in `BRIDGE_INSTALL_JS`).
+#[cfg(not(target_arch = "wasm32"))]
+pub const MAX_PENDING_INBOUND_MSGS: usize = 64;
+/// Maximum cumulative serialized JSON UTF-8 bytes retained per embed while unsubscribed (1 MiB).
+#[cfg(not(target_arch = "wasm32"))]
+pub const MAX_PENDING_INBOUND_BYTES: usize = 1024 * 1024;
+
+/// Bounded FIFO buffer for inbound `Embeds.Message` payloads that arrived after the last listener
+/// disconnected while a CDP wait was already in flight, evicting oldest entries past 64 messages
+/// or 1 MiB.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub struct PendingInbound {
+    items: VecDeque<(usize, Data)>,
+    bytes: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PendingInbound {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn push(&mut self, len: usize, payload: Data) {
+        if len > MAX_PENDING_INBOUND_BYTES {
+            return;
+        }
+        while self.items.len() >= MAX_PENDING_INBOUND_MSGS
+            || self.bytes.saturating_add(len) > MAX_PENDING_INBOUND_BYTES
+        {
+            let Some((old_len, _)) = self.items.pop_front() else { break };
+            self.bytes = self.bytes.saturating_sub(old_len);
+        }
+        self.bytes = self.bytes.saturating_add(len);
+        self.items.push_back((len, payload));
+    }
+
+    pub fn drain_all(&mut self) -> impl Iterator<Item = Data> + '_ {
+        self.bytes = 0;
+        self.items.drain(..).map(|(_, d)| d)
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.bytes = 0;
+    }
+}
+
+/// Base backoff delay before retrying a failed, missing, or unexpected empty message wait
+/// (doubles per attempt: 250 ms, 500 ms, 1 s, 2 s, 4 s, 8 s, 16 s, capped at 30 s).
+#[cfg(not(target_arch = "wasm32"))]
+const BRIDGE_WAIT_RETRY_BASE_MS: u64 = 250;
+/// Maximum backoff delay while retrying a message wait on a still-`Ready` embed.
+#[cfg(not(target_arch = "wasm32"))]
+const BRIDGE_WAIT_RETRY_MAX_SECS: u64 = 30;
+
+/// Explicit arming and retry state for an embed's `awaitPromise` `Embeds.Message` CDP wait.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BridgeWait {
+    /// Waiting for `sync_ready_embed` to install `window.__opencodeBridge` before arming.
+    #[default]
+    AwaitingSync,
+    /// Eligible to arm `BRIDGE_WAIT_JS` immediately when mounted, `Ready`, and subscribed.
+    Ready,
+    /// Previous wait failed, missed the bridge, or returned empty while still `Ready`; retry after
+    /// `until`.
+    Backoff { until: Instant, attempts: u8 },
+}
+
+/// Input events driving [`BridgeWait::step`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeWaitEvent {
+    Synced,
+    Unsynced,
+    Messages,
+    Failed { now: Instant, still_ready: bool },
+}
+
+/// Decision returned by [`BridgeWait::poll`] for a ready, mounted, subscribed embed with no
+/// in-flight `PendingEmbedCdpKind::DrainMessages`.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeWaitPoll {
+    /// Wait for `sync_ready_embed`; do not arm or schedule a timer.
+    Idle,
+    /// Arm `BRIDGE_WAIT_JS` now (re-installing the bridge first when `reinstall` is true).
+    Arm { reinstall: bool },
+    /// Retry backoff has not elapsed yet; wake at the given `Instant`.
+    WakeAt(Instant),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BridgeWait {
+    pub fn step(&mut self, event: BridgeWaitEvent) {
+        match event {
+            BridgeWaitEvent::Synced | BridgeWaitEvent::Messages => *self = Self::Ready,
+            BridgeWaitEvent::Unsynced | BridgeWaitEvent::Failed { still_ready: false, .. } => {
+                *self = Self::AwaitingSync;
+            }
+            BridgeWaitEvent::Failed { now, still_ready: true } => {
+                let prev = match *self {
+                    Self::Backoff { attempts, .. } => attempts,
+                    Self::AwaitingSync | Self::Ready => 0,
+                };
+                let next = prev.saturating_add(1);
+                let shift = next.saturating_sub(1).min(7);
+                let delay = std::time::Duration::from_millis(BRIDGE_WAIT_RETRY_BASE_MS << shift)
+                    .min(std::time::Duration::from_secs(BRIDGE_WAIT_RETRY_MAX_SECS));
+                *self = Self::Backoff { until: now + delay, attempts: next };
+            }
+        }
+    }
+
+    pub fn poll(self, now: Instant) -> BridgeWaitPoll {
+        match self {
+            Self::AwaitingSync => BridgeWaitPoll::Idle,
+            Self::Ready => BridgeWaitPoll::Arm { reinstall: false },
+            Self::Backoff { until, .. } if now >= until => BridgeWaitPoll::Arm { reinstall: true },
+            Self::Backoff { until, .. } => BridgeWaitPoll::WakeAt(until),
+        }
+    }
+}
+
+/// One in-flight `Embeds:EvalAsync`, `CaptureAsync`, HTML injection, or message-wait CDP request.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct PendingEmbedCdp {
     pub embed_id: String,
@@ -343,12 +471,24 @@ pub struct PendingEmbedCdp {
     pub kind: PendingEmbedCdpKind,
 }
 
+/// Lifecycle mode of an in-flight [`PendingEmbedCdpKind::DrainMessages`] CDP wait.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrainMode {
+    /// Passively awaiting the next message from `window.__opencodeBridge.wait()` with a quiet
+    /// 60 s safety deadline to recover from silent tab hibernation or renderer crashes.
+    Awaiting,
+    /// `BRIDGE_CANCEL_JS` was sent after unsubscribe or the 60 s safety deadline; draining the
+    /// final reply (with `EVAL_TIMEOUT`) so any racing message is preserved instead of dropped.
+    Cancelling,
+}
+
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub enum PendingEmbedCdpKind {
     Eval(Completer),
     HtmlInject,
     Capture { plugin_id: Rc<str>, vm_id: Option<u64>, done: Completer },
-    DrainMessages,
+    DrainMessages(DrainMode),
 }
 
 /// One inbound `Embeds.Message` payload queued for delivery: `(plugin_id, vm_id, embed_id, payload)`.

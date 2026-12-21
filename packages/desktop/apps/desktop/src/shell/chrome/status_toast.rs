@@ -5,12 +5,14 @@
 
 pub use opencode_ui::toast::{
     ActionMeta, ComposerClearance, DURATION, FailureNotice, ToastButton, ToastHost, dismiss,
-    dismiss_id, fail, fail_details, from_server, hotkey, key, noted, plain, poll, retitle, say,
-    show, succeed, update_id, uploads_shown, view, visibility, waiting, write_title,
+    dismiss_id, fail, fail_details, from_server, hotkey, key, plain, poll, retitle, say, show,
+    succeed, update_id, uploads_shown, view, visibility, waiting, write_title,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use opencode_ui::toast::noted;
 
 use std::path::Path;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
 use std::path::PathBuf;
 
 use rune::{El, LiveRegion, Tx};
@@ -20,6 +22,7 @@ use crate::palette::Pal;
 use crate::rewind::UndoRewind;
 
 /// Built-in recovery toast buttons (`crate::crash_notice`): first is primary neutral, rest ghost.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeButton {
     OpenSkippedSession,
@@ -58,6 +61,7 @@ pub enum DesktopToastAction {
     /// A tip's Install (`crate::tips`): the tip is done and its page opens.
     Tip(crate::tips::queue::Tip),
     /// Built-in recovery button (`crate::crash_notice`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Native(NativeButton),
     /// A button of the toast a check for updates ends in (`crate::updater`).
     Updater(crate::updater::UpdateButton),
@@ -65,7 +69,7 @@ pub enum DesktopToastAction {
     #[cfg(not(target_arch = "wasm32"))]
     RestartLocalServer,
     /// Copies a saved local file to the OS clipboard when the user clicks the toast button.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
     CopyFile(PathBuf),
     /// Plugin toast button.
     Plugin(PluginButton),
@@ -118,7 +122,8 @@ impl ToastHost for App {
     }
 
     fn announce(&mut self, words: String, region: LiveRegion) {
-        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region);
+        let now = *self.clock;
+        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region, now);
     }
 
     fn announce_urgent(&mut self) {
@@ -158,7 +163,7 @@ impl ToastHost for App {
                 label: opencode_i18n::t!("rune.sidecar.versionMismatch.restart").to_owned(),
                 dedup: "restart-local-server".to_owned(),
             },
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
             DesktopToastAction::CopyFile(_) => ActionMeta {
                 key: "toast-copy-file",
                 label: "Copy file".to_owned(),
@@ -194,7 +199,7 @@ impl ToastHost for App {
             DesktopToastAction::Updater(button) => crate::updater::toast_pressed(self, id, button, tx),
             #[cfg(not(target_arch = "wasm32"))]
             DesktopToastAction::RestartLocalServer => crate::servers::sidecar::restart_from_toast(self, tx),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
             DesktopToastAction::CopyFile(path) => {
                 dismiss_id(self, id);
                 tx.copy_formats(rune::ClipboardOffer::new().files([path]));
@@ -256,6 +261,7 @@ pub fn plugin_buttons(buttons: Vec<PluginButton>) -> Vec<ToastButton<DesktopToas
 }
 
 /// Non-modal next-launch notice after an unexpected close (`crate::crash_notice`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn crash_notice(
     s: &mut App,
     title: String,
@@ -299,7 +305,7 @@ pub fn crash_notice(
 
 /// Shows `title` for [`DURATION`] s with a "Copy file" button that copies `path` to the OS
 /// clipboard when clicked.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
 pub fn say_copy_file(s: &mut App, title: impl Into<String>, path: PathBuf) -> u64 {
     let (title, description) = noted(s, title.into(), String::new());
     let e = Entry {

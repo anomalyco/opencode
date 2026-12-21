@@ -39,7 +39,10 @@ pub fn decode_text(conn: &Connection, stored: String) -> String {
 /// as it is.
 pub fn encode_text(text: &str) -> (String, Vec<(String, Vec<u8>)>) {
     let mut chunks = Vec::new();
-    if text.len() < crate::chunk::TEXT_THRESHOLD || !(text.starts_with('{') || text.starts_with('[')) {
+    if text.len() < crate::chunk::TEXT_THRESHOLD
+        || !(text.starts_with('{') || text.starts_with('['))
+        || !may_have_long_json_string(text, crate::chunk::TEXT_THRESHOLD)
+    {
         return (text.to_owned(), chunks);
     }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return (text.to_owned(), chunks) };
@@ -48,6 +51,39 @@ pub fn encode_text(text: &str) -> (String, Vec<(String, Vec<u8>)>) {
         return (text.to_owned(), chunks);
     }
     (encoded.to_string(), chunks)
+}
+
+/// Conservative zero-allocation pre-scan for [`encode_text`]: returns `true` only when `text`
+/// contains a closed JSON string literal whose raw span between quotes is at least `min_bytes`.
+/// Every decoded UTF-16 code unit occupies at least one raw byte in valid UTF-8 JSON (1-3 bytes
+/// unescaped for BMP, 4 bytes for a 2-unit surrogate pair, 2-6 bytes escaped, 12 bytes for an
+/// escaped surrogate pair), and `"` / `\` never appear inside multi-byte UTF-8 sequences, so
+/// `false` guarantees `crate::chunk::encode` emits no chunks.
+fn may_have_long_json_string(text: &str, min_bytes: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        i = start;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'"' => {
+                    if i - start >= min_bytes {
+                        return true;
+                    }
+                    i += 1;
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+    }
+    false
 }
 
 pub fn read_blob(conn: &Connection, id: &str) -> rusqlite::Result<Option<Vec<u8>>> {
@@ -305,6 +341,7 @@ const POPULATE_GC_REFS_SQL: &str = "
 const DELETE_ORPHAN_BLOBS_SQL: &str = "DELETE FROM blob WHERE rowid IN (SELECT rowid FROM blob WHERE touched_at < ?1 AND id NOT IN (SELECT id FROM temp._gc_refs) ORDER BY touched_at LIMIT ?2)";
 
 const OLDEST_ORPHAN_BLOB_SQL: &str = "SELECT touched_at FROM blob WHERE id NOT IN (SELECT id FROM temp._gc_refs) ORDER BY touched_at LIMIT 1";
+const OLDEST_IN_GRACE_ORPHAN_BLOB_SQL: &str = "SELECT touched_at FROM blob WHERE touched_at >= ?1 AND id NOT IN (SELECT id FROM temp._gc_refs) ORDER BY touched_at LIMIT 1";
 
 /// How many blobs one sweep drops at most: a sweep is one writer turn, and a profile with
 /// thousands of orphans shouldn't hold the writer (or a quit behind it) for seconds.
@@ -323,7 +360,15 @@ pub fn collect_blobs(conn: &Connection, before_ms: i64) -> rusqlite::Result<(Opt
     tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS _gc_refs (id TEXT PRIMARY KEY) WITHOUT ROWID; DELETE FROM temp._gc_refs;")?;
     tx.prepare_cached(POPULATE_GC_REFS_SQL)?.execute([])?;
     let deleted = tx.prepare_cached(DELETE_ORPHAN_BLOBS_SQL)?.execute(params![before_ms, COLLECT_BATCH])?;
-    let oldest = tx.prepare_cached(OLDEST_ORPHAN_BLOB_SQL)?.query_row([], |r| r.get::<_, i64>(0)).optional()?;
+    // `draft_gc` needs the oldest remaining orphan's `touched_at` to arm the next wake timer
+    // (`oldest + BLOB_GRACE_MS + 1`), so this query cannot be skipped when `deleted < COLLECT_BATCH`.
+    // Below the batch cap no expired orphan (`touched_at < before_ms`) remains, so bound the scan
+    // to `touched_at >= before_ms` to skip re-walking older referenced blobs.
+    let oldest = if deleted < COLLECT_BATCH as usize {
+        tx.prepare_cached(OLDEST_IN_GRACE_ORPHAN_BLOB_SQL)?.query_row([before_ms], |r| r.get::<_, i64>(0)).optional()?
+    } else {
+        tx.prepare_cached(OLDEST_ORPHAN_BLOB_SQL)?.query_row([], |r| r.get::<_, i64>(0)).optional()?
+    };
     tx.prepare_cached("DELETE FROM temp._gc_refs")?.execute([])?;
     tx.commit()?;
     Ok((oldest, deleted))

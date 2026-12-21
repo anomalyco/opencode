@@ -6,16 +6,15 @@
 //! shared off-UI background worker ([`crate::drop_off_ui`]).
 
 use std::collections::hash_map::Entry;
-use std::ops::Range;
 use std::sync::Arc;
 
-use super::state::{CodeDocState, Content, Slab};
+use super::state::{CodeDocState, Content, FileMatch, Slab};
 use crate::highlight::{
     ChunkQuery, FileDocGuard, RefreshOutcome, SessionKey, has_job_for, next_content_id,
     queue_has_capacity, remove_file_doc, request_recovery, request_settle, settled_epoch,
     try_refresh_chunk, ui_chunk, worker_available,
 };
-use crate::{CHUNK_LINES, HighlightChunk, Prepared, lang_for_path};
+use crate::{CHUNK_LINES, HighlightChunk, Prepared};
 
 /// Minimum estimated heap bytes before handing dropped buffers to the off-UI drop worker.
 const OFF_UI_MIN_BYTES: usize = 64 * 1024;
@@ -56,24 +55,13 @@ impl CodeDocState {
     }
 
     /// Approximate heap bytes held by this document (path, source text, line index, line IDs,
-    /// cached highlight chunks, Find slab, active Find matches, per-line match buckets, and
-    /// sparse laid-out row heights).
+    /// cached highlight chunks, Find slab, active Find matches, and sparse laid-out row heights).
     pub fn resident_bytes(&self) -> usize {
-        let line_id_bytes = self.line_ids.len().saturating_mul(std::mem::size_of::<u32>());
+        let line_id_bytes = self.line_ids.heap_bytes();
         let match_bytes = self
             .matches
             .capacity()
-            .saturating_mul(std::mem::size_of::<(u32, Range<usize>)>());
-        let by_line_bytes = self
-            .by_line_matches
-            .capacity()
-            .saturating_mul(std::mem::size_of::<(u32, Vec<(Range<usize>, bool)>)>() + 1)
-            .saturating_add(self.by_line_matches.values().fold(0usize, |acc, v| {
-                acc.saturating_add(
-                    v.capacity()
-                        .saturating_mul(std::mem::size_of::<(Range<usize>, bool)>()),
-                )
-            }));
+            .saturating_mul(std::mem::size_of::<FileMatch>());
         self.path
             .capacity()
             .saturating_add(self.source.estimated_bytes())
@@ -81,7 +69,6 @@ impl CodeDocState {
             .saturating_add(self.highlight_bytes())
             .saturating_add(self.find_slab_bytes())
             .saturating_add(match_bytes)
-            .saturating_add(by_line_bytes)
             .saturating_add(self.heights.estimated_bytes())
     }
 
@@ -94,6 +81,7 @@ impl CodeDocState {
         self.reset_fallback_count();
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
+        *self.recent.get_mut() = None;
         let mut cache = self.chunks.borrow_mut();
         if cache.is_empty() && cache.capacity() == 0 {
             return false;
@@ -108,8 +96,8 @@ impl CodeDocState {
         true
     }
 
-    /// Releases a ready or in-flight folded Find slab while keeping `matches` and
-    /// `by_line_matches` intact. Re-showing the file calls `prepare_slab` to refold off-UI;
+    /// Releases a ready or in-flight folded Find slab while keeping `matches` intact.
+    /// Re-showing the file calls `prepare_slab` to refold off-UI;
     /// editing the Find query also lazily rebuilds via `Slab::ready`. Returns `true` if dropped.
     pub fn drop_find_slab_off_ui(&mut self) -> bool {
         if matches!(self.slab, Slab::Absent) {
@@ -123,9 +111,9 @@ impl CodeDocState {
         true
     }
 
-    /// Moves all heavy `Send` buffers (`source`, `line_ids`, `row_keys`, `chunks`, `slab`, and
-    /// Find matches) onto the background drop worker when large, resetting this doc to empty
-    /// `Loading` state before removal.
+    /// Moves all heavy `Send` buffers (`source`, `line_ids`, `chunks`, `slab`, and Find matches)
+    /// onto the background drop worker when large, resetting this doc to empty `Loading` state
+    /// before removal.
     pub fn release_buffers_off_ui(&mut self) {
         self.reset_fallback_count();
         self.has_pending.set(false);
@@ -134,6 +122,7 @@ impl CodeDocState {
             || self.source.len() > 512
             || !self.chunks.borrow().is_empty()
             || !matches!(self.slab, Slab::Absent);
+        *self.recent.get_mut() = None;
         let chunks: Vec<Arc<HighlightChunk>> = {
             let mut cache = self.chunks.borrow_mut();
             let out = cache.drain().map(|(_, c)| c).collect();
@@ -141,17 +130,14 @@ impl CodeDocState {
             out
         };
         let old_source = std::mem::take(&mut self.source);
-        let old_ids = std::mem::replace(&mut self.line_ids, Arc::from([]));
-        let old_keys = std::mem::replace(&mut self.row_keys, Arc::from([]));
+        let old_ids = std::mem::take(&mut self.line_ids);
+        self.replaced_bands = 0..0;
         let old_slab = std::mem::replace(&mut self.slab, Slab::Absent);
-        let old_matches = (
-            std::mem::take(&mut self.matches),
-            std::mem::take(&mut self.by_line_matches),
-        );
+        let old_matches = std::mem::take(&mut self.matches);
         self.heights.clear();
         self.content = Content::Loading;
         if large {
-            crate::prepared::drop_off_ui((old_source, old_ids, old_keys, old_slab, old_matches, chunks));
+            crate::prepared::drop_off_ui((old_source, old_ids, old_slab, old_matches, chunks));
         }
     }
 
@@ -161,6 +147,7 @@ impl CodeDocState {
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
         self.content_id = next_content_id();
+        *self.recent.get_mut() = None;
         crate::clear_shrink_map(&mut self.chunks.borrow_mut(), floor);
     }
 
@@ -181,7 +168,7 @@ impl CodeDocState {
             self.has_pending.set(false);
             return;
         };
-        let Some(lang) = lang_for_path(&self.path) else {
+        let Some(lang) = self.lang else {
             self.has_pending.set(false);
             return;
         };
@@ -256,6 +243,7 @@ impl CodeDocState {
         self.reset_fallback_count();
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
+        *self.recent.borrow_mut() = None;
         let mut cache = self.chunks.borrow_mut();
         let had = !cache.is_empty();
         cache.clear();
@@ -271,14 +259,26 @@ impl CodeDocState {
     }
 
     pub(super) fn chunk_of_pooled(&self, line: u32) -> Option<Arc<HighlightChunk>> {
-        let lang = lang_for_path(&self.path)?;
+        let lang = self.lang?;
         let _ = self.sync_web_syntax_gen();
         let c = line.saturating_sub(1) / CHUNK_LINES;
+        {
+            let recent = self.recent.borrow();
+            if let Some((cached_c, ch)) = recent.as_ref()
+                && *cached_c == c
+                && !ch.is_pending()
+            {
+                return Some(Arc::clone(ch));
+            }
+        }
         let epoch_before = settled_epoch();
         let existing = self.chunks.borrow().get(&c).cloned();
         if let Some(cached) = &existing
             && (!cached.is_pending() || self.last_hl_epoch.get() == epoch_before)
         {
+            if !cached.is_pending() {
+                *self.recent.borrow_mut() = Some((c, Arc::clone(cached)));
+            }
             return Some(Arc::clone(cached));
         }
         let first_n = c * CHUNK_LINES + 1;
@@ -300,15 +300,33 @@ impl CodeDocState {
             self.last_hl_epoch.set(epoch_before);
             self.has_pending.set(true);
         }
-        let mut cache = self.chunks.borrow_mut();
-        crate::insert_chunk(&mut cache, c, Arc::clone(&built), |&k| {
-            k.abs_diff(c) <= crate::KEEP_CHUNK_RADIUS
-        });
-        self.sync_fallback_count(&cache);
-        if !built.is_pending() && self.has_pending.get() {
-            self.has_pending.set(cache.values().any(|ch| ch.is_pending()));
+        {
+            let mut cache = self.chunks.borrow_mut();
+            crate::insert_chunk(&mut cache, c, Arc::clone(&built), |&k| {
+                k.abs_diff(c) <= crate::KEEP_CHUNK_RADIUS
+            });
+            self.sync_fallback_count(&cache);
+            if !built.is_pending() && self.has_pending.get() {
+                self.has_pending.set(cache.values().any(|ch| ch.is_pending()));
+            }
         }
+        *self.recent.borrow_mut() = (!built.is_pending()).then(|| (c, Arc::clone(&built)));
         Some(built)
+    }
+
+    /// Whether [`Self::poll_highlights`] has web-upgrade, settled, or recoverable work to run.
+    pub fn needs_highlight_poll(&self) -> bool {
+        if self.last_web_gen.get() != rune_kit::syntax::web_ready_generation()
+            && self.has_fallback_auto_chunks()
+        {
+            return true;
+        }
+        if !self.has_pending.get() {
+            return false;
+        }
+        settled_epoch() != self.last_hl_epoch.get()
+            || (!has_job_for(SessionKey::File(self.syntax_doc.id()), self.content_id)
+                && queue_has_capacity())
     }
 
     /// Refreshes cached `Pending` chunks whose lines settled in the background syntax worker.
@@ -328,7 +346,7 @@ impl CodeDocState {
         if epoch == self.last_hl_epoch.get() && !can_recover {
             return false;
         }
-        let Some(lang) = lang_for_path(&self.path) else {
+        let Some(lang) = self.lang else {
             self.has_pending.set(false);
             return false;
         };
@@ -345,6 +363,7 @@ impl CodeDocState {
             self.last_hl_epoch.set(epoch);
             return false;
         }
+        let prev_len = cache.len();
         let mut changed = false;
         let mut still_pending = false;
         let mut any_busy = false;
@@ -416,7 +435,11 @@ impl CodeDocState {
             }
         }
         self.sync_fallback_count(&cache);
+        let evicted = cache.len() != prev_len;
         drop(cache);
+        if changed || evicted {
+            *self.recent.get_mut() = None;
+        }
         if !any_busy {
             self.last_hl_epoch.set(epoch);
         }

@@ -6,8 +6,8 @@
 use rune::{El, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use session_view::palette::{Elevate as _, Pal};
-use session_view::style::INSTANT;
 use opencode_ui::focus::FocusExt as _;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::attachments::AttachmentsHost;
 use crate::attachments::uploads::Upload;
@@ -39,7 +39,6 @@ fn cancel_button_shell(p: &Pal, name: &str) -> El {
         .focus_inset(p)
         .help(opencode_i18n::t!("prompt.toast.uploading.cancelFile", filename = name.to_owned()))
         .hover_group()
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(&ic::OUTLINE_XMARK, 12.0).color(p.icon_muted))
         .child(icon(&ic::OUTLINE_XMARK, 12.0).color(p.icon).absolute(4.0, 4.0).group_opacity(0.0, 1.0))
 }
@@ -76,8 +75,7 @@ fn upload_row_shell(p: &Pal, u: &Upload, after: bool, cancel: El) -> El {
         .fill(p.layer2)
         .child(bar);
     let track_row = row().key("upload-row-track").w_full().gap(8.0).center_y().child(track).child(cancel);
-    col()
-        .key(format!("upload-row-{}", u.id))
+    with_prefixed_key("upload-row-", &u.id, |k| col().key(k))
         .w_full()
         .gap(4.0)
         .mt(if after { 8.0 } else { 0.0 })

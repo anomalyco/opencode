@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
+import { Global } from "@opencode/util/global"
 import { OPENCODE_VERSION } from "../src/version"
 import { renderHelp } from "./fixture/help"
 import type { FormFields } from "@opencode/client"
@@ -291,9 +292,22 @@ describe.concurrent("auth command", () => {
     ])
   })
 
-  test("removes a selected stored credential", async () => {
+  test("removes a selected stored credential once the global config Location's plugins are loaded", async () => {
     const removed: string[] = []
+    const steps: string[] = []
     using server = authServer((request, url) => {
+      if (url.pathname === "/api/plugin" && url.searchParams.get("location[directory]") === Global.Path.config) {
+        // A cold Location lists no plugins until its first activation.
+        const loaded = steps.includes("plugins: none")
+        steps.push(loaded ? "plugins: loaded" : "plugins: none")
+        const plugin = {
+          id: "opencode.models.dev",
+          source: { type: "builtin" },
+          features: {},
+          state: { status: "active" },
+        }
+        return Response.json(located(loaded ? [plugin] : []))
+      }
       if (url.pathname === "/api/integration") {
         return Response.json(
           located([
@@ -307,6 +321,7 @@ describe.concurrent("auth command", () => {
         )
       }
       if (url.pathname === "/api/credential/cred_test" && request.method === "DELETE") {
+        steps.push("remove")
         removed.push("cred_test")
         return new Response(null, { status: 204 })
       }
@@ -317,6 +332,7 @@ describe.concurrent("auth command", () => {
     expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
     expect(result.stdout).toContain("Removed account from Anthropic")
     expect(removed).toEqual(["cred_test"])
+    expect(steps).toEqual(["plugins: none", "plugins: loaded", "remove"])
   })
 
   test("requires a target outside an interactive terminal, including through acp --login", async () => {

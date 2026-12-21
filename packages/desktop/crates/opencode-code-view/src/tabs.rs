@@ -23,6 +23,44 @@ pub fn visual_columns(line: &str) -> u32 {
     col
 }
 
+/// Returns `(visual_columns, wide_columns)` in one pass, matching [`visual_columns`] and
+/// [`expand_tabs`] tab expansion while counting every non-ASCII scalar value as 2 monospace cells
+/// (a conservative upper bound without importing `unicode-width`).
+pub(crate) fn visual_and_wide_columns(line: &str) -> (u32, u32) {
+    let mut col = 0u32;
+    if line.is_ascii() {
+        if !line.contains('\t') {
+            let n = line.len() as u32;
+            return (n, n);
+        }
+        for b in line.bytes() {
+            if b == b'\t' {
+                col = col.saturating_add(TAB - (col % TAB));
+            } else {
+                col = col.saturating_add(1);
+            }
+        }
+        return (col, col);
+    }
+    let mut wide = 0u32;
+    for ch in line.chars() {
+        if ch == '\t' {
+            let n = TAB - (col % TAB);
+            col = col.saturating_add(n);
+            wide = wide.saturating_add(n);
+        } else if ch.is_ascii() {
+            col = col.saturating_add(1);
+            wide = wide.saturating_add(1);
+        } else {
+            if !is_zero_width_combining(ch) {
+                col = col.saturating_add(1);
+            }
+            wide = wide.saturating_add(2);
+        }
+    }
+    (col, wide)
+}
+
 fn expand_line_tabs(line: &str) -> (String, TabStops) {
     let mut out = String::with_capacity(line.len() + 8);
     let mut stops = TabStops::new();
@@ -215,7 +253,7 @@ fn is_zero_width_combining(ch: char) -> bool {
 
 /// Sorted, non-overlapping inclusive ranges of Unicode 17.0 `General_Category` `Mn`
 /// (`Nonspacing_Mark`) and `Me` (`Enclosing_Mark`) code points above `U+036F`.
-const COMBINING_MARKS: &[(u32, u32)] = &[
+static COMBINING_MARKS: &[(u32, u32)] = &[
     (0x0483, 0x0489), (0x0591, 0x05BD), (0x05BF, 0x05BF), (0x05C1, 0x05C2), (0x05C4, 0x05C5),
     (0x05C7, 0x05C7), (0x0610, 0x061A), (0x064B, 0x065F), (0x0670, 0x0670), (0x06D6, 0x06DC),
     (0x06DF, 0x06E4), (0x06E7, 0x06E8), (0x06EA, 0x06ED), (0x0711, 0x0711), (0x0730, 0x074A),

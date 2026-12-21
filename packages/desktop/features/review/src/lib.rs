@@ -19,14 +19,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use opencode_code_view::data::review::{FetchedDiffs, FetchedVcs, ReviewFetchScope, ReviewFileMeta};
+use opencode_code_view::data::review::{ChangeList, FetchedDiffs, FetchedVcs, ReviewFetchScope, ReviewFileMeta};
 use opencode_code_view::SharedFileDiffs;
 use opencode_code_view::prepared::{drop_off_ui, into_send_files};
 use opencode_code_view::{DiffDocState, ExpandMode};
 use opencode_kit::client::Server;
+use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::wire_error::WireError;
 use rune::time::Instant;
-use rune::{Latest, Tx, Waker};
+use rune::{Tx, Waker};
 use rune_kit::diff::{DiffMode, FileDiff};
 use serde_json::Value;
 
@@ -275,6 +276,14 @@ pub(crate) fn meta_lines(meta: &[Arc<ReviewFileMeta>]) -> usize {
 
 pub(crate) fn diff_bytes(files: &[FileDiff]) -> usize { opencode_code_view::diff::state::files_bytes(files) }
 
+pub(crate) struct FetchedFileText {
+    pub session_id: String,
+    pub server_base: String,
+    pub dir_key: String,
+    pub path: String,
+    pub content: Option<String>,
+}
+
 pub struct ReviewPane {
     pub sessions: HashMap<String, SessionReview>,
     pub empty_diffs: DiffDocState,
@@ -282,9 +291,9 @@ pub struct ReviewPane {
     pub expand_mode: ExpandMode,
     pub refresh: Refresh,
     pub revision: u64,
-    pub(crate) diff_fetch: Latest<FetchedDiffs>,
-    pub(crate) vcs_fetch: Latest<(String, String, Option<FetchedVcs>)>,
-    pub(crate) file_fetch: Latest<(String, String, Option<String>)>,
+    pub(crate) diff_fetch: AsyncLatest<FetchedDiffs>,
+    pub(crate) vcs_fetch: AsyncLatest<(String, String, Option<FetchedVcs>)>,
+    pub(crate) file_fetch: AsyncLatest<FetchedFileText>,
     pub(crate) file_fetch_session: Option<String>,
     pub(crate) asked: Option<(String, ChangeMode, u64, ReviewFetchScope)>,
     /// Desktop's `waiting` (`packages/gui-plugins/src/review/machine.ts:22-28, 50, 92`): sessions
@@ -308,7 +317,7 @@ impl Default for ReviewPane {
             sessions: HashMap::new(), empty_diffs: DiffDocState::default(),
             // Desktop's `review.diffStyle` starts split; `FILESYSTEM_DEBOUNCE` runs in `Refresh`.
             diff_mode: DiffMode::Split, expand_mode: ExpandMode::Collapse, refresh: Refresh::Idle, revision: 1,
-            diff_fetch: Latest::default(), vcs_fetch: Latest::default(), file_fetch: Latest::default(),
+            diff_fetch: AsyncLatest::default(), vcs_fetch: AsyncLatest::default(), file_fetch: AsyncLatest::default(),
             file_fetch_session: None, asked: None, waiting: HashSet::new(), vcs_asked: None,
             vcs_cache: HashMap::new(), cache: HashMap::new(), cache_seq: 0, session_seq: 0,
             wake_due: std::cell::Cell::new(None),
@@ -317,6 +326,42 @@ impl Default for ReviewPane {
 }
 
 impl ReviewPane {
+    /// Returns session `sid`'s review when it belongs to `live_base` (or fixture/offline state
+    /// when `live_base` is `None`).
+    pub fn session_for(&self, sid: &str, live_base: Option<&str>) -> Option<&SessionReview> {
+        let base = live_base.unwrap_or("");
+        self.sessions.get(sid).filter(|sr| sr.server_base == base)
+    }
+
+    /// Mutable counterpart to [`Self::session_for`].
+    pub fn session_for_mut(&mut self, sid: &str, live_base: Option<&str>) -> Option<&mut SessionReview> {
+        let base = live_base.unwrap_or("");
+        self.sessions.get_mut(sid).filter(|sr| sr.server_base == base)
+    }
+
+    /// Mutable diff document for `sid` on `live_base`, falling back to [`Self::empty_diffs`].
+    pub fn diffs_for_mut(&mut self, sid: &str, live_base: Option<&str>) -> &mut DiffDocState {
+        let base = live_base.unwrap_or("");
+        match self.sessions.get_mut(sid).filter(|sr| sr.server_base == base) {
+            Some(sr) => &mut sr.diffs,
+            None => &mut self.empty_diffs,
+        }
+    }
+
+    /// Whether any session on `live_base` has a deferred pane width waiting to flush.
+    pub fn has_deferred_pane_width(&self, live_base: Option<&str>) -> bool {
+        let base = live_base.unwrap_or("");
+        self.sessions.values().any(|sr| sr.server_base == base && sr.deferred_pane_width.get().is_some())
+    }
+
+    /// Clears deferred pane widths for every session on `live_base`.
+    pub fn clear_deferred_pane_widths(&self, live_base: Option<&str>) {
+        let base = live_base.unwrap_or("");
+        for sr in self.sessions.values().filter(|sr| sr.server_base == base) {
+            sr.deferred_pane_width.set(None);
+        }
+    }
+
     /// Effective diff layout style applied to session `sid`'s rendered review diff: forces
     /// [`DiffMode::Unified`] while that session's [`SessionReview::diff_width`] is
     /// [`DiffWidthMode::Compact`] (`< 680 pt`) without mutating the user's saved
@@ -335,11 +380,14 @@ impl ReviewPane {
     }
 
     /// Whether the data, the pending live request, or the wait for the session's folder already
-    /// covers `sid` at `scope` (`SummaryOnly` or `Full`).
-    pub fn has_read_scope(&self, sid: &str, mode: ChangeMode, scope: ReviewFetchScope) -> bool {
+    /// covers `sid` on `server_base` at `scope` (`SummaryOnly` or `Full`).
+    pub fn has_read_scope(&self, sid: &str, server_base: &str, mode: ChangeMode, scope: ReviewFetchScope) -> bool {
         self.sessions.get(sid).is_some_and(|sr| {
-            sr.satisfies_read(mode, self.revision, scope) || (sr.mode == mode && self.waiting.contains(sid))
-        }) || self.asked_covers(sid, mode, self.revision, scope)
+            sr.server_base == server_base
+                && (sr.satisfies_read(mode, self.revision, scope)
+                    || (sr.mode == mode && self.waiting.contains(sid))
+                    || self.asked_covers(sid, mode, self.revision, scope))
+        })
     }
 
     /// Whether any session needs full diff hydration (reclaimed/summary-only) or a stale-revision
@@ -375,10 +423,44 @@ impl ReviewPane {
         if let Some(entry) = self.cache.get_mut(key) { self.cache_seq += 1; entry.seq = self.cache_seq; }
     }
 
+    /// Clears `self.asked` and discards any pending or untaken `diff_fetch` (dropping a settled
+    /// prepared payload off the UI thread) so an orphaned answer cannot land later.
+    pub(crate) fn clear_asked(&mut self) {
+        self.asked = None;
+        if self.diff_fetch.is_busy() {
+            if let Some(fetched) = self.diff_fetch.take() {
+                if let Ok(prepared) = fetched.changes {
+                    drop_off_ui(prepared);
+                }
+            } else {
+                self.diff_fetch.cancel();
+            }
+        }
+    }
+
+    /// Calls [`Self::clear_asked`] when `self.asked` targets session `id`.
+    pub(crate) fn clear_asked_for(&mut self, id: &str) {
+        if self.asked.as_ref().is_some_and(|(sid, ..)| sid == id) {
+            self.clear_asked();
+        }
+    }
+
+    /// Clears `self.file_fetch_session` and drains or cancels `self.file_fetch` when it targets `id`.
+    pub(crate) fn clear_file_fetch_for(&mut self, id: &str) {
+        if self.file_fetch_session.as_deref() != Some(id) {
+            return;
+        }
+        self.file_fetch_session = None;
+        if self.file_fetch.is_busy() && self.file_fetch.take().is_none() {
+            self.file_fetch.cancel();
+        }
+    }
+
     /// Removes session `id` and drops its heavy diff buffers off the UI thread.
     pub fn remove_session(&mut self, id: &str) {
         self.waiting.remove(id);
-        if self.asked.as_ref().is_some_and(|(sid, ..)| sid == id) { self.asked = None; }
+        self.clear_asked_for(id);
+        self.clear_file_fetch_for(id);
         if let Some(evicted) = self.sessions.remove(id) { evicted.drop_heavy_off_ui(); }
     }
 }
@@ -387,20 +469,41 @@ impl ReviewPane {
 #[derive(Clone, Debug)]
 pub enum ReviewJob {
     /// Lists an untracked folder's entries from `/api/vcs/diff?...&untracked=folders`.
-    ReadFolder { session_id: String, path: String, mode: ChangeMode, generation: u64, url: String },
+    ReadFolder { session_id: String, server_base: String, path: String, mode: ChangeMode, generation: u64, url: String },
 }
 
 /// Result of a [`ReviewJob`], applied back on the UI thread via [`apply_reply`].
-#[derive(Debug)]
 pub enum ReviewReply {
-    FolderLoaded { session_id: String, path: String, mode: ChangeMode, generation: u64, result: Result<Value, String> },
+    FolderLoaded { session_id: String, server_base: String, path: String, mode: ChangeMode, generation: u64, result: Result<ChangeList, String> },
+}
+
+impl std::fmt::Debug for ReviewReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FolderLoaded { session_id, server_base, path, mode, generation, result } => f
+                .debug_struct("FolderLoaded")
+                .field("session_id", session_id)
+                .field("server_base", server_base)
+                .field("path", path)
+                .field("mode", mode)
+                .field("generation", generation)
+                .field(
+                    "result",
+                    &result.as_ref().map(|rows| (rows.files.len(), rows.folders.len(), rows.count, rows.more)),
+                )
+                .finish(),
+        }
+    }
 }
 
 /// Object-safe host boundary for the Review changes engine, untracked folder loader,
 /// and narrow Changes view.
 pub trait ReviewHost: opencode_kernel::AppEnv {
     fn review(&self) -> &ReviewPane;
+    fn review_untracked(&self) -> &ReviewPane { self.review() }
     fn review_mut(&mut self) -> &mut ReviewPane;
+    /// Whether the currently routed session targets the currently checked-out server.
+    fn route_matches_server(&self) -> bool { true }
 
     fn session_directory(&self, sid: &str) -> Option<&str>;
     fn session_project_root(&self, sid: &str) -> Option<String> { self.session_directory(sid).map(str::to_owned) }
@@ -422,6 +525,8 @@ pub trait ReviewHost: opencode_kernel::AppEnv {
     fn show_review_tab(&mut self, _sid: &str, _focus_panel: bool, _tx: &mut Tx) {}
     fn open_file_in_files_panel(&mut self, _sid: &str, _path: &str, _tx: &mut Tx) {}
     fn spawn_job(&mut self, _job: ReviewJob) {}
+    /// Weak token alive while the checked-out server's job queue exists.
+    fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> { None }
     fn trace_review_asked(&self, _sid: &str, _revision: u64) {}
     fn trace_review_landed(&self, _sid: &str, _revision: u64, _swap: Instant, _files: usize) {}
     fn on_review_changed(&mut self, _sid: &str) {}

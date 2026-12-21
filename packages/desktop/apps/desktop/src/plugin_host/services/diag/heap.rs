@@ -41,13 +41,13 @@ pub(super) fn heap_snapshot(done: TypedCompleter<spec::SaveResult>) -> JsResult<
     let before: Json =
         serde_json::from_str(&crate::plugin_host::memory::report()).unwrap_or(Json::Null);
     let clock = Instant::now();
-    crate::plugin_host::tasks::run(move || {
+    crate::plugin_host::tasks::run_async(async move {
         let path = format!(
             "/api/debug/heap-dump?directory={}",
             crate::plugin_host::services::session::encode_uri(&directory.display().to_string())
         );
         let answer = match &server {
-            Some(srv) => srv.call_within("POST", &path, None, SNAPSHOT_TIMEOUT),
+            Some(srv) => srv.call_within("POST", &path, None, SNAPSHOT_TIMEOUT).await,
             None => Err("There is no local server".to_owned()),
         };
         let server = match answer {

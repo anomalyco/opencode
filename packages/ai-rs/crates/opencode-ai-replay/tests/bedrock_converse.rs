@@ -1310,6 +1310,67 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
 }
 
 #[test]
+fn sends_voxtral_audio_in_user_messages_and_after_parallel_tool_results() {
+    let uri = "s3://example-bucket/interview.wav";
+    let file = |uri: &str, mime: &str| ToolResultContentPart::File {
+        uri: Some(uri.into()),
+        data: None,
+        mime: mime.into(),
+        filename: None,
+    };
+    let request = Request::messages(
+        test_model("mistral.voxtral-small-24b-2507"),
+        [
+            Message::user_parts([
+                MediaPart::new(MediaAsset::from_bytes(vec![1, 2, 3], "audio/x-wav")).into(),
+                "Compare the recordings.".into(),
+            ]),
+            Message::assistant(AssistantMessage::new(vec![
+                AssistantContentPart::ToolCall(ToolCallPart::new("readClip1", "read", json!({}))),
+                AssistantContentPart::ToolCall(ToolCallPart::new("readClip2", "read", json!({}))),
+            ])),
+            Message::tool(ToolResultPart::new(
+                "readClip1",
+                "read",
+                ToolResultValue::Content {
+                    value: vec![file("data:audio/mpeg;base64,SUQz", "audio/mpeg")],
+                },
+            )),
+            Message::tool(ToolResultPart::new(
+                "readClip2",
+                "read",
+                ToolResultValue::Content {
+                    value: vec![
+                        ToolResultContentPart::Text {
+                            text: "Interview".into(),
+                        },
+                        file(uri, "audio/wav"),
+                    ],
+                },
+            )),
+        ],
+    )
+    .cache(CachePolicy::None);
+    let body = compile_client().compile_request(&request).unwrap().body;
+    assert_eq!(
+        body["messages"][0]["content"],
+        json!([
+            { "audio": { "format": "wav", "source": { "bytes": "AQID" } } },
+            { "text": "Compare the recordings." }
+        ])
+    );
+    assert_eq!(
+        body["messages"][2]["content"],
+        json!([
+            { "toolResult": { "toolUseId": "readClip1", "status": "success", "content": [{ "text": "Audio retrieved." }] } },
+            { "toolResult": { "toolUseId": "readClip2", "status": "success", "content": [{ "text": "Interview" }] } },
+            { "audio": { "format": "mp3", "source": { "bytes": "SUQz" } } },
+            { "audio": { "format": "wav", "source": { "s3Location": { "uri": uri } } } }
+        ])
+    );
+}
+
+#[test]
 fn sends_inline_and_s3_video_and_places_tool_videos_after_parallel_results() {
     let uri = "s3://example-bucket/clip.mov";
     let request = Request::messages(
@@ -1476,6 +1537,9 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
         MediaAsset::from_url("https://example.com/a.png").media_type("image/png"),
         MediaAsset::from_base64("!!!not-base64!!!", "image/png"),
         MediaAsset::from_base64(PNG_1X1_B64, "image/svg+xml"),
+        MediaAsset::from_base64("AQID", "audio/aiff"),
+        MediaAsset::from_base64("not base64!", "audio/mpeg"),
+        MediaAsset::from_url("https://example.com/interview.wav").media_type("audio/wav"),
         MediaAsset::from_base64("AQID", "video/x-msvideo"),
         MediaAsset::from_base64("not base64!", "video/mp4"),
         MediaAsset::from_url("https://example.com/clip.mp4").media_type("video/mp4"),

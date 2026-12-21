@@ -15,9 +15,7 @@ mod machine;
 
 use std::collections::VecDeque;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-use std::sync::atomic::AtomicBool;
-#[cfg(target_os = "macos")]
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -53,6 +51,14 @@ static HAS_CAPS: AtomicBool = AtomicBool::new(false);
 static NEEDS_DEVICE_BIND: AtomicBool = AtomicBool::new(false);
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 static LAST_OBSERVED_LUID: AtomicU64 = AtomicU64::new(0);
+/// Active CPU Office consumers requiring byte-backed `BitmapPixels::Rgba` frames.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+static CPU_OFFICE_CONSUMERS: AtomicU32 = AtomicU32::new(0);
+/// Latched on `CPU_OFFICE_CONSUMERS` `1 -> 0` so a delayed `FallbackBytes` reply calling
+/// `mirror_state()` cannot clear `NEEDS_DEVICE_BIND` and suppress macOS `MACOS_ANY` (`(0, 0)`)
+/// renegotiation before the next GPU `sync_host_device`.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+static PENDING_CPU_RELEASE_REBIND: AtomicBool = AtomicBool::new(false);
 /// Lock-free mirror of active negotiated `max_slots` and live un-released macOS `GpuFrameLease`s.
 #[cfg(target_os = "macos")]
 static ACTIVE_MAX_SLOTS: AtomicU32 = AtomicU32::new(0);
@@ -157,16 +163,93 @@ pub(crate) fn slot_retire_gen(slot_id: u32) -> u64 {
         .map_or(0, |c| c.load(Ordering::Acquire))
 }
 
-/// Returns the presenting window's adapter identifier (Windows DXGI LUID via Rune's safe
-/// `NativeSurface` API, or `AdapterLuid::MACOS_ANY` on macOS where `IOSurface` sharing is
-/// kernel-managed across same-host Metal devices).
+/// Registers or releases a CPU Office consumer requiring byte-backed `BitmapPixels::Rgba` frames.
+///
+/// While at least one consumer is active, `host_adapter_luid()` returns `None` so neither Windows
+/// shared-fence nor macOS `IOSurface` negotiation runs. Transitioning `0 -> 1` disables any active
+/// or pending GPU lane and returns `true` when pending GPU frames should be invalidated.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) fn set_cpu_consumer(active: bool) -> bool {
+    if active {
+        if CPU_OFFICE_CONSUMERS.fetch_add(1, Ordering::AcqRel) != 0 {
+            return false;
+        }
+        PENDING_CPU_RELEASE_REBIND.store(false, Ordering::Release);
+        LAST_OBSERVED_LUID.store(0, Ordering::Release);
+        dispatch(|_| GpuLaneEvent::DisableForCpuConsumer)
+    } else {
+        let prev = CPU_OFFICE_CONSUMERS.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(prev > 0, "CPU Office consumer count underflow");
+        if prev == 1 {
+            PENDING_CPU_RELEASE_REBIND.store(true, Ordering::Release);
+        }
+        false
+    }
+}
+
+/// Returns `true` when the Windows DXGI adapter identified by `(high, low)` is a software
+/// rasterizer (such as WARP / Microsoft Basic Render Driver) or cannot be verified via DXGI.
+///
+/// Uses Rune's zero-device DXGI enumeration (`Dx12Instance::enumerate_adapters`, no
+/// `D3D12CreateDevice` call) on cold misses and caches the latest hardware and software LUIDs in
+/// two tear-free `AtomicU64`s (`0` is the empty sentinel) so per-frame `sync_host_device` stays
+/// lock-free.
+#[cfg(target_os = "windows")]
+fn is_software_adapter_luid(high: i32, low: u32) -> bool {
+    static LAST_HW_LUID: AtomicU64 = AtomicU64::new(0);
+    static LAST_SOFT_LUID: AtomicU64 = AtomicU64::new(0);
+    let packed = pack_luid(Some(AdapterLuid { high, low }));
+    if packed == 0 {
+        return true;
+    }
+    if LAST_HW_LUID.load(Ordering::Relaxed) == packed {
+        return false;
+    }
+    if LAST_SOFT_LUID.load(Ordering::Relaxed) == packed {
+        return true;
+    }
+    let software = match rune::wgpu::dx12::Dx12Instance::new(rune::wgpu::InstanceFlags::empty()) {
+        Ok(instance) => instance
+            .enumerate_adapters()
+            .into_iter()
+            .find_map(|adapter| {
+                let luid = adapter.luid();
+                (luid.HighPart == high && luid.LowPart == low).then(|| {
+                    adapter.is_software() || rune::wgpu::pick::is_software_info(adapter.info())
+                })
+            })
+            .unwrap_or(true),
+        Err(_) => true,
+    };
+    if software {
+        LAST_SOFT_LUID.store(packed, Ordering::Relaxed);
+    } else {
+        LAST_HW_LUID.store(packed, Ordering::Relaxed);
+    }
+    software
+}
+
+/// Returns the presenting window's hardware adapter identifier (Windows DXGI LUID via Rune's safe
+/// `NativeSurface` API, excluding software/WARP adapters so sessions stay on `FallbackBytes`, or
+/// `AdapterLuid::MACOS_ANY` on macOS where `IOSurface` sharing is kernel-managed across same-host
+/// Metal devices). Returns `None` while any CPU Office consumer is active.
 pub(crate) fn host_adapter_luid() -> Option<AdapterLuid> {
     #[cfg(target_os = "windows")]
     {
-        rune::native_surface::windows::adapter_luid().map(|(high, low)| AdapterLuid { high, low })
+        if CPU_OFFICE_CONSUMERS.load(Ordering::Acquire) > 0 {
+            return None;
+        }
+        let (high, low) = rune::native_surface::windows::adapter_luid()?;
+        if is_software_adapter_luid(high, low) {
+            return None;
+        }
+        Some(AdapterLuid { high, low })
     }
     #[cfg(target_os = "macos")]
     {
+        if CPU_OFFICE_CONSUMERS.load(Ordering::Acquire) > 0 {
+            return None;
+        }
         Some(AdapterLuid::MACOS_ANY)
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -295,7 +378,7 @@ fn dispatch_effects(initial: (Vec<GpuLaneEffect>, bool, Option<u32>)) -> bool {
                     let _ = (epoch, slot_id, generation);
                 }
                 GpuLaneEffect::LogWarning(msg) => {
-                    eprintln!("{msg}");
+                    opencode_kernel::diag_eprintln!("{msg}");
                 }
             }
         }
@@ -318,10 +401,10 @@ pub(crate) fn on_engine_hello(caps: Option<GpuLaneCapabilities>, child_pid: Opti
     };
     let host_luid = if compatible && enabled { host_adapter_luid() } else { None };
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    LAST_OBSERVED_LUID.store(pack_luid(host_luid), Ordering::Relaxed);
+    LAST_OBSERVED_LUID.store(pack_luid(host_luid), Ordering::Release);
     #[cfg(not(target_os = "macos"))]
     let _ = child_pid;
-    dispatch(|c| {
+    let invalidate = dispatch(|c| {
         #[cfg(target_os = "macos")]
         {
             c.child_pid = child_pid;
@@ -334,8 +417,42 @@ pub(crate) fn on_engine_hello(caps: Option<GpuLaneCapabilities>, child_pid: Opti
             None
         };
         GpuLaneEvent::EngineHello { caps, host_luid, epoch, nonce, enabled }
-    })
+    });
+    subscribe_adapter_luid(compatible && enabled);
+    invalidate
 }
+
+#[cfg(target_os = "windows")]
+fn notify_adapter_luid_change() {
+    if !HAS_CAPS.load(Ordering::Acquire) {
+        return;
+    }
+    let packed = pack_luid(host_adapter_luid());
+    if LAST_OBSERVED_LUID.load(Ordering::Acquire) != packed {
+        NEEDS_DEVICE_BIND.store(true, Ordering::Release);
+        crate::registry::redraw();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn subscribe_adapter_luid(active: bool) {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    if !active {
+        return;
+    }
+    let mut registered = false;
+    HOOK.call_once(|| {
+        registered = true;
+        rune::native_surface::windows::on_adapter_luid(|_| notify_adapter_luid_change());
+    });
+    if !registered {
+        notify_adapter_luid_change();
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[inline]
+fn subscribe_adapter_luid(_active: bool) {}
 
 /// Fast per-frame device & adapter check called by `OfficeCompositor::prepare`.
 /// Does a single atomic load when no Office sidecar with GPU capabilities is active, skipping env
@@ -347,13 +464,18 @@ pub(crate) fn sync_host_device(device: rune::compose::DeviceKey, device_reset: b
     }
     let luid = host_adapter_luid();
     let packed = pack_luid(luid);
+    let rebind_after_cpu = CPU_OFFICE_CONSUMERS.load(Ordering::Acquire) == 0
+        && luid.is_some()
+        && PENDING_CPU_RELEASE_REBIND.load(Ordering::Acquire)
+        && PENDING_CPU_RELEASE_REBIND.swap(false, Ordering::AcqRel);
     if !device_reset
+        && !rebind_after_cpu
         && !NEEDS_DEVICE_BIND.load(Ordering::Acquire)
-        && LAST_OBSERVED_LUID.load(Ordering::Relaxed) == packed
+        && LAST_OBSERVED_LUID.load(Ordering::Acquire) == packed
     {
         return false;
     }
-    LAST_OBSERVED_LUID.store(packed, Ordering::Relaxed);
+    LAST_OBSERVED_LUID.store(packed, Ordering::Release);
     dispatch(|c| {
         let enabled = gpu_lane_enabled();
         let needs_offer = enabled && c.state.needs_offer(device, luid, device_reset);
@@ -394,7 +516,10 @@ pub(crate) fn report_import_failed(epoch: u64, reason: String) -> bool {
 
 pub(crate) fn on_engine_stopped() -> bool {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    LAST_OBSERVED_LUID.store(0, Ordering::Relaxed);
+    {
+        PENDING_CPU_RELEASE_REBIND.store(false, Ordering::Release);
+        LAST_OBSERVED_LUID.store(0, Ordering::Release);
+    }
     dispatch(|c| {
         #[cfg(target_os = "macos")]
         {

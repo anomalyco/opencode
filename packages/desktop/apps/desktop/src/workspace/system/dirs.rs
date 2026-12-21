@@ -81,6 +81,7 @@ pub fn data() -> Option<PathBuf> {
 }
 
 /// User configuration: `plugins-override/` (the same folder as `data` on macOS and Windows).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn config() -> Option<PathBuf> {
     Some(app()?.config().to_owned())
 }
@@ -94,6 +95,7 @@ pub fn cache() -> Option<PathBuf> {
 /// macOS keeps the folder it always had on dev (and under `RUNE_DIRS_ROOT`); each other channel's
 /// app id (`stable`, `beta`, `pr-<N>`, `debug`) names its own beside it, so two running channels
 /// never share one `motion.jsonl`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn logs() -> Option<PathBuf> {
     let app = app()?;
     #[cfg(target_os = "macos")]
@@ -104,6 +106,7 @@ pub fn logs() -> Option<PathBuf> {
 }
 
 /// The motion log (`motion.jsonl`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn motion_log() -> Option<PathBuf> {
     Some(logs()?.join("motion.jsonl"))
 }

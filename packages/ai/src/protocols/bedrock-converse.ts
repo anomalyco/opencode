@@ -48,7 +48,6 @@ type BedrockToolResultContentItem =
   | { readonly text: string }
   | { readonly json: unknown }
   | BedrockMedia.ImageBlock
-  | BedrockMedia.VideoBlock
   | BedrockMedia.DocumentBlock
 
 type BedrockToolResultBlock = {
@@ -62,6 +61,7 @@ type BedrockToolResultBlock = {
 type BedrockUserBlock =
   | BedrockTextBlock
   | BedrockMedia.ImageBlock
+  | BedrockMedia.AudioBlock
   | BedrockMedia.VideoBlock
   | BedrockMedia.DocumentBlock
   | BedrockToolResultBlock
@@ -277,7 +277,7 @@ const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart
     return [{ text: ProviderShared.toolResultText(part) }]
   if (part.result.type === "json") return [{ json: part.result.value }]
 
-  const content: Array<BedrockToolResultContentItem> = []
+  const content: Array<BedrockToolResultContentItem | BedrockMedia.AudioBlock | BedrockMedia.VideoBlock> = []
   for (const item of part.result.value) {
     if (item.type === "text") {
       content.push({ text: item.text })
@@ -287,20 +287,6 @@ const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart
     content.push(...media)
   }
   return content
-})
-
-const lowerToolResult = Effect.fnUntraced(function* (
-  part: ToolResultPart,
-  documentNames: Set<string>,
-  normalizeID: (id: string) => string,
-) {
-  return {
-    toolResult: {
-      toolUseId: normalizeID(part.id),
-      content: yield* lowerToolResultContent(part, documentNames),
-      status: part.result.type === "error" ? "error" : "success",
-    },
-  } satisfies BedrockToolResultBlock
 })
 
 // Keep Claude and Nova tool-result images inline; put other models' images beside the result.
@@ -313,8 +299,8 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
   const normalizeID = request.model.id.includes("mistral.") ? MistralToolID.normalizer(request) : (id: string) => id
   const metadataKey = request.model.api.metadataKey ?? request.model.provider
   const hoistImages = !keepToolImagesInline(request.model.id)
-  // Nova and GLM reject video inside toolResult. Keep all parallel results before their media.
-  const pendingMedia: Array<BedrockMedia.ImageBlock | BedrockMedia.VideoBlock> = []
+  // toolResult has no audio block, and Nova and GLM reject nested video. Keep parallel results before their media.
+  const pendingMedia: Array<BedrockMedia.ImageBlock | BedrockMedia.AudioBlock | BedrockMedia.VideoBlock> = []
   const flushMedia = () => {
     if (pendingMedia.length === 0) return
     const previous = messages.at(-1)
@@ -395,20 +381,30 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
 
     const content: BedrockUserBlock[] = []
     for (const part of message.content) {
-      const result = yield* lowerToolResult(part, documentNames, normalizeID)
+      const items = yield* lowerToolResultContent(part, documentNames)
       const kept: BedrockToolResultContentItem[] = []
-      for (const item of result.toolResult.content) {
-        if ("video" in item || (hoistImages && "image" in item)) {
+      for (const item of items) {
+        if ("audio" in item || "video" in item || (hoistImages && "image" in item)) {
           pendingMedia.push(item)
           continue
         }
         kept.push(item)
       }
-      if (kept.length === 0 && result.toolResult.content.length > 0) {
-        const video = result.toolResult.content.some((item) => "video" in item)
-        kept.push({ text: video ? "Video retrieved." : "See attached image." })
+      if (kept.length === 0 && items.length > 0) {
+        const text = items.some((item) => "audio" in item)
+          ? "Audio retrieved."
+          : items.some((item) => "video" in item)
+            ? "Video retrieved."
+            : "See attached image."
+        kept.push({ text })
       }
-      content.push({ toolResult: { ...result.toolResult, content: kept } })
+      content.push({
+        toolResult: {
+          toolUseId: normalizeID(part.id),
+          content: kept,
+          status: part.result.type === "error" ? "error" : "success",
+        },
+      })
       const cachePoint = BedrockCache.block(breakpoints, part.cache)
       if (cachePoint) content.push(cachePoint)
     }

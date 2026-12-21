@@ -1,230 +1,282 @@
 //! The animated side column and the layout of its visible panes.
 
-use std::cell::Cell;
+mod frame;
+mod slot;
+
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
 use std::rc::Rc;
 
-use opencode_ui::palette::{Elevate as _, Pal};
-use rune::{Anim, Curve, Cx, Easing, El, Tx, col, el};
+use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
+use rune::{Cx, El, Tx, el};
 
-use super::{SIDE_SPRING, pane_box, split_handle, toggle_in_strip};
+use self::frame::{
+    assemble_region_body, empty_side_body, finish_side_card, finish_side_region,
+    finish_story_card, focus_side_body, prepare_open_side_body, prepare_region_body,
+    prepare_side_frame, prepare_story_card, side_bottom_corners, side_card_base,
+    side_region_outer_base, wrap_body_clip, wrap_side_body_inner,
+};
+pub(crate) use self::slot::{SLOT_EPS, arm_pending_slots};
+use self::slot::{SlotAxis, SlotEvent, SlotWidthPrep, dispatch_slot, prepare_slot};
+use super::{pane_box, split_handle};
 use crate::SessionPane;
-use crate::drag::note_zones;
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
-use crate::resize::SlotPhase;
-use crate::state::flight::PaneFlight;
-use crate::state::{
-    CloseTabGuardEvent, ResolvedRegion, SPLIT_DEFAULT_RATIO, peek_resolved_side_region,
-    resolve_side_region, side_mounted, side_open,
+use crate::resize::{SlotMotion, SlotPhase};
+#[cfg(target_arch = "wasm32")]
+use crate::split_bridge::{
+    OpenSideBodyCall, OpenSideBodyFn, PaneChromeRegistrar, RegionChromeProvider, SideLayoutQuery,
+    StoryCardFn,
 };
-use crate::width::{side_slot_width, side_width, split_ratio};
+use crate::state::flight::PaneFlight;
+use crate::state::{ResolvedEntry, ResolvedRegion, side_mounted};
 
-/// Desktop's `panelOpacity` (`panel-motion.ts`): a side card's contents fade only across the
-/// last 15% of its travel, `min(1, (1 - closed) / 0.15)`. Over SIDE_SPRING (critically damped,
-/// ω = 2π / 0.3 s, travel `1 - (1 + ωt)e^-ωt`) that is opacity 1 for the first 161 ms of a
-/// close, then down to 0 by about 400 ms; an open reaches 1 after its first 15%, 32.5 ms in.
-/// Baked as the share of the change done at each share of the time.
-const CLOSE_FADE: Anim = Anim::new(Curve::tween(
-    0.4,
-    Easing::Piecewise(&[
-        [0.0, 0.0],
-        [0.4035, 0.0],
-        [0.45, 0.267],
-        [0.5, 0.475],
-        [0.55, 0.627],
-        [0.6, 0.736],
-        [0.65, 0.814],
-        [0.7, 0.87],
-        [0.75, 0.909],
-        [0.8, 0.937],
-        [0.9, 0.97],
-        [1.0, 1.0],
-    ]),
-));
-const OPEN_FADE: Anim = Anim::new(Curve::tween(
-    0.0325,
-    Easing::Piecewise(&[
-        [0.0, 0.0],
-        [0.23, 0.074],
-        [0.46, 0.267],
-        [0.69, 0.545],
-        [0.92, 0.875],
-        [1.0, 1.0],
-    ]),
-));
-/// How far the open side card's elevation shows past the side region's start edge.
-const SIDE_BLEED: f32 = 4.0;
-/// Corner radius of the raised side card and its fade scrim.
-const CARD_RADIUS: f32 = 10.0;
-
-const SLOT_EPS: f32 = 0.5;
-
-#[derive(Clone, Copy, Debug)]
-enum SlotEvent {
-    View {
-        target: f32,
-        flight: PaneFlight,
-        dragging: bool,
-        at_target: bool,
-        retarget_idle: bool,
-    },
-    Armed,
-}
-
-enum SlotEffect {
-    Static(f32),
-    Arm { from: f32 },
-    Fly { publish: Option<f32> },
-    Drag(f32),
-}
-
-fn step_slot_phase(state: &mut SlotPhase, event: SlotEvent) -> SlotEffect {
-    match event {
-        SlotEvent::Armed => {
-            if let SlotPhase::Arming { target, .. } = *state {
-                *state = SlotPhase::Flying { target };
-                SlotEffect::Fly { publish: Some(target) }
-            } else {
-                SlotEffect::Fly { publish: None }
-            }
-        }
-        SlotEvent::View { target, flight, dragging, at_target, retarget_idle } => {
-            if dragging {
-                *state = SlotPhase::Dragging;
-                return SlotEffect::Drag(target);
-            }
-            match *state {
-                SlotPhase::Resting(from) => {
-                    if flight == PaneFlight::Owed && (target - from).abs() > SLOT_EPS {
-                        *state = SlotPhase::Arming { from, target };
-                        SlotEffect::Arm { from }
-                    } else {
-                        *state = SlotPhase::Resting(target);
-                        SlotEffect::Static(target)
-                    }
-                }
-                SlotPhase::Arming { from, target: prev } => {
-                    if (flight == PaneFlight::Owed || retarget_idle)
-                        && (target - prev).abs() > SLOT_EPS
-                    {
-                        if (target - from).abs() <= SLOT_EPS || at_target {
-                            *state = SlotPhase::Resting(target);
-                            SlotEffect::Static(target)
-                        } else {
-                            *state = SlotPhase::Arming { from, target };
-                            SlotEffect::Arm { from }
-                        }
-                    } else if (target - prev).abs() <= SLOT_EPS && !at_target {
-                        SlotEffect::Arm { from }
-                    } else {
-                        *state = SlotPhase::Resting(target);
-                        SlotEffect::Static(target)
-                    }
-                }
-                SlotPhase::Flying { target: prev } => {
-                    // Check `at_target` before retargeting so a rapid reversal back to the
-                    // laid-out width before the first spring tick settles cleanly to `Resting`.
-                    if at_target {
-                        *state = SlotPhase::Resting(target);
-                        SlotEffect::Static(target)
-                    } else if (flight == PaneFlight::Owed || retarget_idle)
-                        && (target - prev).abs() > SLOT_EPS
-                    {
-                        *state = SlotPhase::Flying { target };
-                        SlotEffect::Fly { publish: Some(target) }
-                    } else if (target - prev).abs() <= SLOT_EPS {
-                        SlotEffect::Fly { publish: None }
-                    } else {
-                        *state = SlotPhase::Resting(target);
-                        SlotEffect::Static(target)
-                    }
-                }
-                SlotPhase::Dragging => {
-                    *state = SlotPhase::Resting(target);
-                    SlotEffect::Static(target)
-                }
-            }
-        }
-    }
-}
-
-fn step_cell(cell: &Cell<SlotPhase>, event: SlotEvent) -> SlotEffect {
-    let mut phase = cell.get();
-    let effect = step_slot_phase(&mut phase, event);
-    cell.set(phase);
-    effect
-}
-
-fn arm_slot(slot: &rune::Live<f32>, phase: &Cell<SlotPhase>) {
-    if let SlotEffect::Fly { publish: Some(target) } = step_cell(phase, SlotEvent::Armed) {
-        slot.set(target);
-    }
-}
-
-/// Applies static `El::w(target)` when settled at rest, unsmoothed `El::live_width` during drags,
-/// and smoothed `SIDE_SPRING` `El::live_width` only while a pane flight is arming or in-flight.
+/// Keep a slot subscribed only until its own live width or height settles.
 #[allow(clippy::too_many_arguments)]
-fn apply_slot_width(
+fn apply_slot<H: PanelsHost + 'static>(
+    host: &H,
+    node: El,
+    axis: SlotAxis,
+    slot: &rune::Live<f32>,
+    motion: &Rc<SlotMotion>,
+    target: f32,
+    animate: bool,
+    dragging: bool,
+) -> El {
+    let (node, token) =
+        match prepare_slot(host, node, axis, slot, motion, target, animate, dragging) {
+            SlotWidthPrep::Ready(done) => return done,
+            SlotWidthPrep::Flight { node, token } => (node, token),
+        };
+    let (m_mount, l_mount) = (Rc::clone(motion), slot.clone());
+    let (m_done, l_done) = (Rc::clone(motion), slot.clone());
+    node.on_mount(move |_: &mut H, tx| {
+        let next = dispatch_slot(&m_mount, &l_mount, SlotEvent::Mounted(token));
+        if matches!(next, SlotPhase::Arming(f) if f.token == token) {
+            m_mount.seeded_frame.set(tx.frame_id());
+            // Keep `live_only` so `deliver_mounts` does not re-commit before this frame's
+            // `latch_live` snaps `from`; the next frame's poll still runs and arms the flight.
+            tx.wake_after(std::time::Duration::ZERO);
+        }
+        if !matches!(next, SlotPhase::Resting(_)) {
+            tx.live_only();
+        }
+    })
+    .on_anim_complete(move |_: &mut H, token, _, tx| {
+        let was_flying = matches!(m_done.phase.get(), SlotPhase::Flying(_));
+        if was_flying
+            && matches!(
+                dispatch_slot(&m_done, &l_done, SlotEvent::Completed(token)),
+                SlotPhase::Resting(_)
+            )
+        {
+            // If a same-frame re-toggle re-arms on this same node, `on_mount` stays seen
+            // and will not re-fire; wake the next frame's poll as a fallback.
+            tx.wake_after(std::time::Duration::ZERO);
+        }
+    })
+}
+
+fn apply_slot_width<H: PanelsHost + 'static>(
+    host: &H,
     node: El,
     slot: &rune::Live<f32>,
-    phase: &Rc<Cell<SlotPhase>>,
+    motion: &Rc<SlotMotion>,
     target: f32,
-    flight: PaneFlight,
+    animate: bool,
     dragging: bool,
-    at_target: bool,
-    retarget_idle: bool,
 ) -> El {
-    let effect = step_cell(
-        phase,
-        SlotEvent::View { target, flight, dragging, at_target, retarget_idle },
-    );
-    match effect {
-        SlotEffect::Static(w) => {
-            slot.snap(w);
-            node.w(w)
-        }
-        SlotEffect::Arm { from } => {
-            slot.snap(from);
-            let live = slot.clone();
-            let phase_rc = Rc::clone(phase);
-            node.live_width(slot.smooth(SIDE_SPRING)).on_layout_any(move |_, tx| {
-                arm_slot(&live, &phase_rc);
-                tx.live_only();
-            })
-        }
-        SlotEffect::Fly { publish } => {
-            if let Some(w) = publish {
-                slot.set(w);
-            }
-            node.live_width(slot.smooth(SIDE_SPRING))
-        }
-        SlotEffect::Drag(w) => {
-            slot.snap(w);
-            node.w(w).live_width(slot)
-        }
-    }
+    apply_slot(host, node, SlotAxis::Width, slot, motion, target, animate, dragging)
+}
+
+pub(crate) fn apply_slot_height<H: PanelsHost + 'static>(
+    host: &H,
+    node: El,
+    slot: &rune::Live<f32>,
+    motion: &Rc<SlotMotion>,
+    target: f32,
+    animate: bool,
+    dragging: bool,
+) -> El {
+    apply_slot(host, node, SlotAxis::Height, slot, motion, target, animate, dragging)
 }
 
 /// The chat header is built before the side region consumes the pending flight.
-/// Move SessionHeaderSpacer (packages/app/src/session/header/session-header.tsx)
-/// in layout too: otherwise its siblings lose the full 28 + 8 pt on frame one.
-/// At rest, detaches `El::live_width` so `session-header` stays parkable and free of
-/// cross-boundary layout-size hazards.
-pub fn header_slot_width(host: &dyn PanelsHost, reserve: bool, node: El) -> El {
+pub fn header_slot_width<H: PanelsHost + 'static>(host: &H, reserve: bool, node: El) -> El {
     let side = host.side_untracked();
-    let slot = &side.live_size.header_slot_w;
-    let phase = &side.live_size.header_slot_phase;
-    let target = if reserve { 36.0 } else { 0.0 };
-    let flight = side.pane_flight.get();
-    let active = flight == PaneFlight::Owed
-        || matches!(phase.get(), SlotPhase::Arming { .. } | SlotPhase::Flying { .. });
-    let at_target = if active {
-        rune::memo::layout_with("header-side-slot", move |r| (r[2] - target).abs() <= SLOT_EPS)
-            .unwrap_or(false)
-    } else {
-        true
-    };
-    apply_slot_width(node, slot, phase, target, flight, false, at_target, false)
+    apply_slot_width(
+        host,
+        node,
+        &side.live_size.header_slot_w,
+        &side.live_size.header_motion,
+        if reserve { 36.0 } else { 0.0 },
+        side.pane_flight.get() == PaneFlight::Owed,
+        false,
+    )
+}
+
+struct SlotGoal {
+    target: f32,
+    animate: bool,
+    dragging: bool,
+}
+
+struct RegionFrame {
+    scale: f32,
+    zoomed_w: f32,
+    bottom_reserve: f32,
+    main: [f32; 2],
+}
+
+struct PaneBoxInput<'a> {
+    reg: &'a ResolvedRegion,
+    pane: SessionPane,
+    pane_size: (f32, f32),
+    env_scale: f32,
+    pose_owner: Option<SessionPane>,
+    held: Option<&'a ResolvedEntry>,
+    compact_key: Option<&'a str>,
+    flags: (bool, bool, bool, bool),
+}
+
+struct RegionBodyInput<'a> {
+    reg: &'a ResolvedRegion,
+    panes: &'static [SessionPane],
+    width: f32,
+    col_h: f32,
+    body_col_h: f32,
+    env_scale: f32,
+    ratio: f32,
+    pose_target: Option<(SessionPane, crate::menus::PosePaneTarget)>,
+    held: (Option<&'a ResolvedEntry>, Option<&'a ResolvedEntry>),
+    compact: (Option<&'a str>, Option<&'a str>),
+    flags: (bool, bool, bool),
+}
+
+trait BodyOps {
+    fn wire_body_background_press(&self, body: El) -> El;
+    fn pane_box(&self, p: &Pal, input: PaneBoxInput<'_>) -> El;
+    fn split_handle(&self, col_h: f32, split_h: f32, anchor_h: f32) -> El;
+}
+
+const _: Option<&dyn BodyOps> = None;
+
+impl<H: PanelsHost + 'static> BodyOps for H {
+    fn wire_body_background_press(&self, body: El) -> El {
+        body.on_background_press(|s: &mut H| focus_side_body(s))
+    }
+
+    fn pane_box(&self, p: &Pal, input: PaneBoxInput<'_>) -> El {
+        pane_box(
+            self,
+            p,
+            input.reg,
+            input.pane,
+            input.pane_size,
+            input.env_scale,
+            input.pose_owner,
+            input.held,
+            input.compact_key,
+            input.flags,
+        )
+    }
+
+    fn split_handle(&self, col_h: f32, split_h: f32, anchor_h: f32) -> El {
+        split_handle::<H>(col_h, split_h, anchor_h)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+trait SideLayoutQuery {
+    fn window_height(&self) -> f32;
+    fn spacer_collapsed(&self) -> bool;
+    fn column_height(&self) -> Option<f32>;
+}
+
+#[derive(Clone, Copy)]
+struct OpenBodyFrame {
+    zoomed_w: f32,
+    bottom_reserve: f32,
+    scale: f32,
+    sliding: bool,
+}
+
+trait SideOps {
+    fn apply_slot_width(
+        &self,
+        node: El,
+        slot: &rune::Live<f32>,
+        motion: &Rc<SlotMotion>,
+        goal: SlotGoal,
+    ) -> El;
+    fn wire_drawn_layout(&self, card: El) -> El;
+    fn open_side_body(&self, p: &Pal, prep: &frame::SideFramePrep, meta: OpenBodyFrame) -> Option<El>;
+}
+
+const _: Option<&dyn SideOps> = None;
+
+struct HostSideOps<'a, H> {
+    host: &'a H,
+    cx: &'a Cx<H>,
+}
+
+impl<H: PanelsHost + 'static> SideLayoutQuery for HostSideOps<'_, H> {
+    fn window_height(&self) -> f32 {
+        self.cx.window_height()
+    }
+
+    fn spacer_collapsed(&self) -> bool {
+        self.cx.layout_with("side-bottom-spacer", |r| r[3] <= 0.5) == Some(true)
+    }
+
+    fn column_height(&self) -> Option<f32> {
+        self.cx.layout_with("side-column", |r| r[3])
+    }
+}
+
+impl<H: PanelsHost + 'static> SideOps for HostSideOps<'_, H> {
+    fn apply_slot_width(
+        &self,
+        node: El,
+        slot: &rune::Live<f32>,
+        motion: &Rc<SlotMotion>,
+        goal: SlotGoal,
+    ) -> El {
+        apply_slot_width(self.host, node, slot, motion, goal.target, goal.animate, goal.dragging)
+    }
+
+    fn wire_drawn_layout(&self, card: El) -> El {
+        card.on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
+            s.side_untracked().drawn_rects.side.set(Some(r));
+            tx.live_only();
+        })
+    }
+
+    fn open_side_body(&self, p: &Pal, prep: &frame::SideFramePrep, meta: OpenBodyFrame) -> Option<El> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Some(build_open_side_body(self.host, self.host, self, p, prep, meta))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::split_bridge::open_side_body::<H>(
+                p,
+                OpenSideBodyCall {
+                    host: self.host,
+                    prep,
+                    layout: self,
+                    zoomed_w: meta.zoomed_w,
+                    bottom_reserve: meta.bottom_reserve,
+                    scale: meta.scale,
+                    col_open: prep.col_open,
+                    sliding: meta.sliding,
+                    resizing_w: prep.resizing_w,
+                    compact: prep.w <= 88.0,
+                },
+            )
+        }
+    }
 }
 
 /// Right-hand column of `Side` tabs, animated on `SIDE_SPRING`.
@@ -241,482 +293,306 @@ pub fn side_region<H: PanelsHost + 'static>(
     main: [f32; 2],
     cx: &mut Cx<H>,
 ) -> El {
-    // A drag's drop zones are read from the last layout every build, region or not.
-    note_zones(host);
-    let flight = crate::state::flight::note_committed(host);
-    // Until the window is first measured, the last width it had.
-    if zoomed_w > 0.0 {
-        host.side().laid_w.set(zoomed_w);
-    }
-    let laid_w = host.side().laid_w.get();
-    let prev_slot_laid_w = host.side().live_size.side_slot_laid_w.replace(laid_w);
-    let window_resized =
-        zoomed_w > 0.0 && prev_slot_laid_w > 0.0 && (laid_w - prev_slot_laid_w).abs() > 0.01;
-    let active_sid = host.active_session_id();
-    let on_session = active_sid.is_some() && !host.settings_open();
-    let w = side_width(host, laid_w);
-    let col_open = on_session && side_open(host) && w > 0.0;
-    let in_strip = toggle_in_strip(host);
     let scale = cx.env().scale;
-    let chrome = host.panel_chrome();
-    let slot_w = if col_open { side_slot_width(w) } else { 0.0 };
+    side_region_inner(
+        host,
+        &HostSideOps { host, cx },
+        p,
+        RegionFrame { scale, zoomed_w, bottom_reserve, main },
+    )
+}
+
+#[inline(never)]
+fn side_region_inner(
+    host: &dyn PanelsHost,
+    side_ops: &dyn SideOps,
+    p: &Pal,
+    frame: RegionFrame,
+) -> El {
+    let RegionFrame { scale, zoomed_w, bottom_reserve, main } = frame;
+    let mut prep = prepare_side_frame(host, zoomed_w, scale, main[1]);
     let side = host.side();
-    let resizing_w = side.chat_resize.dragging() || host.sidebar_resizing();
-    let resizing_split = side.split_resize.dragging();
-    let resizing_bottom = side.bottom_resize.dragging();
-
-    // As in packages/app/src/session/screen.tsx, move the split by layout while sliding or
-    // dragging so the header, timeline, pills and composer stay on the same frame, and detach
-    // `live_width` once settled so resting shell nodes never block timeline boundary remounts.
-    let side_phase = side.live_size.side_slot_phase.get();
-    let side_active = flight == PaneFlight::Owed
-        || matches!(side_phase, SlotPhase::Arming { .. } | SlotPhase::Flying { .. });
-    // Project layout reads to discrete booleans so `view()` only rebuilds on threshold
-    // crossings (at most twice per toggle) instead of every `SIDE_SPRING` animation frame.
-    // When opening instantaneously without a pending or in-flight slide (for example switching
-    // from a closed-panel tab to an open-panel tab), `apply_slot_width` snaps directly to
-    // `slot_w`; skip reading the outgoing tab's stale `r[2] == 0.0` rect so Pass 1 keeps
-    // `clip_rounded = true` and reuses `side-body-{sid}` without a Pass 2 rebuild.
-    let shown = col_open || cx.layout_with("side-region", |r| r[2] > 0.5).unwrap_or(false);
-    let sliding = !col_open
-        || (side_active
-            && cx.layout_with("side-region", move |r| r[2] + 0.5 < slot_w).unwrap_or(false));
-    let at_target = if !col_open {
-        !shown
-    } else if side_active {
-        cx.layout_with("side-region", move |r| (r[2] - slot_w).abs() <= SLOT_EPS).unwrap_or(false)
-    } else {
-        true
-    };
-    let retarget_idle = match side_phase {
-        SlotPhase::Arming { target: prev, .. } | SlotPhase::Flying { target: prev } => {
-            (window_resized || side.edge_flight.is_flying())
-                && prev > SLOT_EPS
-                && slot_w > SLOT_EPS
-        }
-        SlotPhase::Resting(_) | SlotPhase::Dragging => false,
-    };
-    let outer = apply_slot_width(
-        el().key("side-region")
-            .role("complementary")
-            .h_full()
-            .motion(SIDE_SPRING)
-            // Desktop moves the side panel by layout (the chat's width springs, `session/screen.tsx`),
-            // and Chromium paints a box layout moves on whole device pixels each frame, so the card's
-            // ring and shadow keep their resting profile mid-flight instead of blending.
-            .motion_snaps(),
+    let mut outer = side_ops.apply_slot_width(
+        side_region_outer_base(),
         &side.live_size.side_slot_w,
-        &side.live_size.side_slot_phase,
-        slot_w,
-        flight,
-        resizing_w,
-        at_target,
-        retarget_idle,
+        &side.live_size.side_motion,
+        SlotGoal { target: prep.slot_w, animate: prep.animate, dragging: prep.resizing_w },
     );
-    // Keep the clip outset and the card's matching inset constant. Animating the
-    // inset separately from the live clip would halve the gutter on the first frame.
-
-    // The column's fade track lives on a single pinned leaf scrim (`"side-dim"`, matching
-    // `"sidebar-dim"` in `sidebar.rs`) instead of subtree opacity on `"side-column"`, so
-    // opening/closing fades into `p.bg_deep` in the main pass with zero off-screen render passes.
-    // Its heavy body mounts only if this session has shown it; another session's pane never pays
-    // for it here. `layer_top` aligns vertically with `<main>`, while `paint_contained_self`
-    // locks horizontal snapping to the panel's own left edge during resizes and `SIDE_SPRING` slides.
-    let col_bottom = 8.0 + chrome.foot;
-    let top = chrome.top;
-    let main_top = main[1];
-    let layer_top = if scale > 0.0 {
-        ((main_top * scale + 0.5).floor() + ((top - main_top) * scale + 0.5).floor()) / scale
-    } else {
-        top
-    };
-    let mut column = col()
-        .key("side-column")
-        .pin(Some(SIDE_BLEED), Some(layer_top), None, Some(col_bottom - (layer_top - top)))
-        .w(w)
-        .paint_contained_self();
-    if col_open && resizing_w {
-        side.live_size.side_w.snap(w);
-        column = column.live_width(&side.live_size.side_w);
+    let side_phase = side.live_size.side_motion.phase.get();
+    let sliding = matches!(side_phase, SlotPhase::Arming(_) | SlotPhase::Flying(_));
+    if prep.col_open && prep.sidebar_flying {
+        prep.follow_sidebar |= matches!(
+            side_phase,
+            SlotPhase::Arming(f) | SlotPhase::Flying(f) if f.from > SLOT_EPS
+        );
     }
-    if on_session {
-        // Mount the card's frame with the column: its border follows the same track even on the
-        // first open. At zero opacity no body, plugin output or row layout is needed.
-        let mut card = card_frame(p)
-            .key("side-panel")
-            .role("region")
-            .label_static(opencode_i18n::t!("session.panel.reviewAndFiles"))
-            // No ring, as `#review-panel` (`tabIndex={-1}`, `outline-none`, `side-region.tsx:105-109`).
-            .focusable(col_open)
-            .tab_index(-1)
-            .no_focus_ring()
-            .grow(1.0)
-            .min_h(0.0)
-            .on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
-                s.side_untracked().drawn_rects.side.set(Some(r));
-                tx.live_only();
-            });
-        if shown && side_mounted(host) {
-            let view_sid = active_sid.unwrap_or("none");
-            let (mut body_key_buf, mut body_key_owned) = ([0u8; 160], String::new());
-            let body_key = super::pane::stack_region_key(
-                &mut body_key_buf,
-                &mut body_key_owned,
-                "side-body-",
-                view_sid,
-            );
-            let body = if !col_open {
-                // Closing flight (`CLOSE_FADE`): validate the cached `ResolvedRegion` against the
-                // active pane's session so rapid tab switches never mix outgoing panel content into
-                // an incoming session, while freezing same-session closes via `rune::memo` with
-                // zero tracked route reads inside `"side-body-{view_session}"`.
-                let panel_sid = host.panel_session_id();
-                let reg = peek_resolved_side_region(side).filter(|r| {
-                    panel_sid == Some(r.session_id.as_str())
-                        && active_sid == Some(r.view_session.as_str())
-                });
-                let closing_ver = {
-                    use std::hash::{DefaultHasher, Hash, Hasher};
-                    let mut h = DefaultHasher::new();
-                    (false, (p.theme, p.generation, p.dark), (w.to_bits(), scale.to_bits())).hash(&mut h);
-                    if let Some(r) = reg.as_ref() {
-                        (r.session_id.as_str(), r.view_session.as_str(), r.active.as_deref(), r.entries.len(), Rc::as_ptr(r) as usize).hash(&mut h);
-                    }
-                    h.finish()
-                };
-                rune::memo(body_key, closing_ver, || {
-                    let inner = match reg {
-                        Some(reg) => {
-                            let col_h = side.col_drag_h.get().unwrap_or_else(|| 720.0 / host.zoom());
-                            let ratio = side
-                                .sessions
-                                .get(&reg.session_id)
-                                .and_then(|st| st.split_ratio)
-                                .unwrap_or(SPLIT_DEFAULT_RATIO);
-                            let panes = visible_side_panes(host, &reg);
-                            let held = (closing_side_entry(host, &reg, SessionPane::Side), closing_side_entry(host, &reg, SessionPane::Split));
-                            region_body(host, p, &reg, panes, w, col_h, col_h, scale, ratio, false, None, held, (None, None), (false, in_strip, false))
-                        }
-                        None => col().key("side-body").w_full().grow(1.0).min_h(0.0),
-                    };
-                    col().w_full().grow(1.0).min_h(0.0).child(inner)
+    let shown = prep.col_open || sliding;
+    if !shown {
+        outer = outer.a11y_hidden();
+    }
+    let card = prep.on_session.then(|| {
+        let mut card = side_ops.wire_drawn_layout(side_card_base(p, prep.col_open));
+        if side_mounted(host)
+            && let Some(body) = side_ops.open_side_body(
+                p,
+                &prep,
+                OpenBodyFrame { zoomed_w, bottom_reserve, scale, sliding },
+            )
+        {
+            card = card.child(body);
+        }
+        finish_side_card(card, prep.col_open, shown)
+    });
+    #[cfg(target_arch = "wasm32")]
+    if crate::split_bridge::tracks_reopen()
+        && (!prep.on_session || (!prep.col_open && !crate::split_bridge::bottom_dock_visible(host)))
+    {
+        crate::split_bridge::arm_reopen();
+    }
+    finish_side_region(host, p, &prep, outer, card, bottom_reserve, main)
+}
+
+#[inline(never)]
+fn build_open_side_body(
+    host: &dyn PanelsHost,
+    body_ops: &dyn BodyOps,
+    layout: &dyn SideLayoutQuery,
+    p: &Pal,
+    prep: &frame::SideFramePrep,
+    meta: OpenBodyFrame,
+) -> El {
+    let OpenBodyFrame { zoomed_w, bottom_reserve, scale, sliding } = meta;
+    let side = host.side();
+    let measured = if !prep.col_open {
+        side.col_drag_win_h.set(None);
+        side.col_drag_h.get()
+    } else if prep.resizing_bottom {
+        side.col_drag_win_h.set(None);
+        None
+    } else {
+        let avail_h = layout.window_height() - prep.top - prep.col_bottom;
+        let held = (prep.resizing_w
+            && avail_h.is_finite()
+            && side
+                .col_drag_win_h
+                .get()
+                .is_some_and(|prev| (avail_h - prev).abs() <= 0.01))
+        .then(|| {
+            side.col_drag_h
+                .get()
+                .filter(|&h| {
+                    h.is_finite()
+                        && h > 0.0
+                        && side
+                            .col_base_h
+                            .get()
+                            .is_none_or(|base| (base - h - bottom_reserve).abs() <= 0.01)
                 })
-            } else {
-                let compact_side = crate::width::active_compact_in_pane(host, SessionPane::Side);
-                let compact_split = crate::width::active_compact_in_pane(host, SessionPane::Split);
-                let compact_bar = w <= 88.0;
-                let bucket_step = (resizing_w || resizing_split || resizing_bottom) && side_needs_bucket_commits(host);
-                let body_w = crate::width::quantize_drag_w(
-                    &side.body_drag_w,
-                    w,
-                    resizing_w,
-                    compact_side.is_some() || w < 96.0,
-                    bucket_step,
-                );
-                let ratio = split_ratio(host);
-                let live_col_h = if resizing_bottom {
+                .or_else(|| {
                     side.col_base_h
                         .get()
                         .map(|base| (base - bottom_reserve).max(0.0))
-                        .or_else(|| side.col_drag_h.get())
-                        .unwrap_or(720.0 / host.zoom())
-                } else {
-                    0.0
-                };
-                let body_col_key = if resizing_bottom {
-                    crate::width::quantize_drag_w(&side.col_drag_h, live_col_h, true, false, bucket_step).to_bits()
-                } else {
-                    0u32
-                };
-                let split_key = if resizing_split {
-                    let est_h = side
-                        .col_base_h
-                        .get()
-                        .map(|base| (base - bottom_reserve).max(0.0))
-                        .or_else(|| side.col_drag_h.get())
-                        .unwrap_or(720.0 / host.zoom());
-                    let exact_sh = (est_h * (1.0 - ratio)).round();
-                    crate::width::quantize_drag_w(&side.split_drag_h, exact_sh, true, false, bucket_step).to_bits()
-                } else {
-                    ratio.to_bits()
-                };
-                let (exact_col_h, body_col_h, col_h_known) = if resizing_bottom {
-                    // Derive exact `side-column` height from idle `col_base_h - bottom_reserve`
-                    // so split ratio tracks the dock 1:1 with zero `Phase::Down` shift and zero
-                    // raw `layout_with` registration; only `body_col_h` quantizes to 32 pt buckets.
-                    (live_col_h, f32::from_bits(body_col_key), false)
-                } else {
-                    let measured = cx.layout_with("side-column", |r| r[3]);
-                    let exact = measured.unwrap_or(720.0 / host.zoom());
-                    side.col_drag_h.set(Some(exact));
-                    if let Some(m) = measured {
-                        side.col_base_h.set(Some(m + bottom_reserve));
-                    }
-                    (exact, exact, measured.is_some_and(|m| m.is_finite() && m > 0.0))
-                };
-                let pose_scroll = crate::menus::launcher_pose_scroll(host.knobs());
-                let pose_chrome = host.pose_chrome_stamp();
-                let flying_pose = (pose_scroll || pose_chrome != 0) && side.edge_flight.is_flying();
-                let clip_rounded = !sliding;
-                let geom_known = !resizing_w
-                    && !resizing_split
-                    && !resizing_bottom
-                    && !flying_pose
-                    && zoomed_w.is_finite()
-                    && zoomed_w > 0.0
-                    && body_w.is_finite()
-                    && body_w > 0.0
-                    && scale.is_finite()
-                    && scale > 0.0
-                    && col_h_known;
-                // Resolve the active panel spec and route-derived flags OUTSIDE `side-body-{view_session}`
-                // so the cached region never subscribes to `&*self.route` or global `resolved_gen`.
-                let reg = resolve_side_region(host);
-                let unlisted = crate::state::routed_unlisted(host);
-                let bottom_w = (side.laid_w.get() - host.sidebar_shown_w() - 16.0).max(0.0);
-                let (panes, held_side, held_split, cs_key, csp_key, pose_target, reg_stamp) = match reg.as_deref() {
-                    Some(r) => {
-                        let panes = visible_side_panes(host, r);
-                        let hs = closing_side_entry(host, r, SessionPane::Side);
-                        let hsp = closing_side_entry(host, r, SessionPane::Split);
-                        let csk = compact_side.as_ref().filter(|(sid, _)| sid == &r.session_id).map(|(_, k)| k.as_str());
-                        let cspk = compact_split.as_ref().filter(|(sid, _)| sid == &r.session_id).map(|(_, k)| k.as_str());
-                        let pt = crate::menus::designated_pose_pane(host, r, body_w, bottom_w, geom_known);
-                        let st = super::pane::hash_side_region_stamp(host, p, r, panes, hs, hsp, csk, cspk, unlisted, pt, body_w);
-                        (panes, hs, hsp, csk, cspk, pt, st)
-                    }
-                    None => (&[][..], None, None, None, None, None, 0u64),
-                };
-                let pane_visible = col_open || host.stage_active();
-                let body_inputs = (
-                    (p.theme, p.generation, p.dark),
-                    (opencode_i18n::locale().id(), opencode_ui::keymap::overrides::version(), pose_scroll, rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
-                    (col_open, in_strip, compact_bar, resizing_w, resizing_split, resizing_bottom, flying_pose, clip_rounded, geom_known),
-                    (body_w.to_bits(), split_key, body_col_key, exact_col_h.to_bits(), scale.to_bits()),
-                    (host.panel_tabs_stamp(), pose_chrome, reg_stamp),
-                    host.plugin_surfaces_version(),
-                    host.plugin_tooltip_version(),
-                    (host.composer_focused_untracked(), opencode_ui::style::a11y_active()),
-                );
-                // Leave the `region_with` placeholder unmodified for Rune's `same_root_el` reuse.
-                rune::region_with(body_key, body_inputs, || {
-                    let inner = match reg.as_deref() {
-                        Some(reg) => region_body(
-                            host, p, reg, panes, body_w, exact_col_h, body_col_h, scale, ratio, clip_rounded,
-                            pose_target, (held_side, held_split), (cs_key, csp_key), (pane_visible, in_strip, unlisted),
-                        ),
-                        None => col().key("side-body").w_full().grow(1.0).min_h(0.0),
-                    };
-                    col().w_full().grow(1.0).min_h(0.0).child(inner)
+                        .filter(|&h| h.is_finite() && h > 0.0)
                 })
+        })
+        .flatten();
+        if held.is_some() {
+            held
+        } else {
+            let fresh = if bottom_reserve > 0.5 && layout.spacer_collapsed() {
+                side.col_base_h
+                    .get()
+                    .map(|base| (base - bottom_reserve).max(0.0))
+                    .or_else(|| side.col_drag_h.get())
+                    .or_else(|| {
+                        layout
+                            .column_height()
+                            .map(|m| (m - bottom_reserve).max(0.0))
+                    })
+            } else {
+                layout.column_height()
             };
-            card = card.child(body);
+            side.col_drag_win_h.set(
+                (avail_h.is_finite() && fresh.is_some_and(|h| h.is_finite() && h > 0.0))
+                    .then_some(avail_h),
+            );
+            fresh
         }
-        if !col_open {
-            // Detach the closing/closed side card from `A11yTree` so Review diff rows and
-            // `TextRun`s do not slide through UIA during `CLOSE_FADE` (matching `sidebar.rs`).
-            card = card.inert().a11y_hidden();
-        }
-        if !shown {
-            // Completely shut at rest: skip painting the card and its raised shadow so nothing
-            // bleeds into the constant `-SIDE_BLEED` clip outset while closed.
-            card = card.opacity(0.0);
-        }
-        column = column.child(card);
-    }
-    column = column.child(
-        el().key("side-dim")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .corners([CARD_RADIUS; 4])
-            .fill(p.bg_deep)
-            .opacity(if col_open { 0.0 } else { 1.0 })
-            .opacity_motion(if col_open { OPEN_FADE } else { CLOSE_FADE })
-            .a11y_hidden(),
+    };
+    let open = prepare_open_side_body(host, p, prep, zoomed_w, bottom_reserve, scale, measured);
+    let bottom_corners = open.bottom_corners;
+    // Leave the `region_with` placeholder unmodified for Rune's `same_root_el` reuse.
+    let body = with_prefixed_key(
+        "side-body-",
+        host.active_session_id().unwrap_or("none"),
+        |body_key| {
+            rune::region_with(body_key, open.body_inputs, || {
+                let inner = match open.reg.as_deref() {
+                    Some(reg) => region_body(
+                        host,
+                        body_ops,
+                        p,
+                        RegionBodyInput {
+                            reg,
+                            panes: open.panes,
+                            width: open.body_w,
+                            col_h: open.exact_col_h,
+                            body_col_h: open.body_col_h,
+                            env_scale: scale,
+                            ratio: open.ratio,
+                            pose_target: open.pose_target,
+                            held: open.held,
+                            compact: (open.cs_key.as_deref(), open.csp_key.as_deref()),
+                            flags: (open.pane_visible, open.body_in_strip, open.unlisted),
+                        },
+                    ),
+                    None => empty_side_body(),
+                };
+                wrap_side_body_inner(inner)
+            })
+        },
     );
-    let col_area = el()
-        .key("side-column-area")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(if col_open { column } else { column.inert() });
-    let mut bottom_spacer = el()
-        .key("side-bottom-spacer")
-        .w_full()
-        .h(if col_open { bottom_reserve } else { 0.0 });
-    if col_open && resizing_bottom && bottom_reserve > 0.0 {
-        side.live_size.bottom_reserve_h.snap(bottom_reserve);
-        bottom_spacer = bottom_spacer.live_height(&side.live_size.bottom_reserve_h);
+    wrap_body_clip(p, body, !(sliding || prep.resizing_w), bottom_corners)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn open_side_body_hook<H: PanelsHost + 'static>(p: &Pal, call: OpenSideBodyCall<'_>) -> El {
+    let (Some(host), Some(prep)) = (
+        call.host.downcast_ref::<H>(),
+        call.prep.downcast_ref::<frame::SideFramePrep>(),
+    ) else {
+        return empty_side_body();
+    };
+    build_open_side_body(
+        host,
+        host,
+        call.layout,
+        p,
+        prep,
+        OpenBodyFrame {
+            zoomed_w: call.zoomed_w,
+            bottom_reserve: call.bottom_reserve,
+            scale: call.scale,
+            sliding: call.sliding,
+        },
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn story_card_hook<H: PanelsHost + 'static>(host: &dyn Any, p: &Pal, width: f32, height: f32) -> El {
+    match host.downcast_ref::<H>() {
+        Some(h) => story_card_inner(h, h, p, width, height),
+        None => el().key("side-panel").size(width, height),
     }
-    let clip = col()
-        .key("side-region-clip")
-        .pin(Some(-SIDE_BLEED), Some(0.0), Some(0.0), Some(0.0))
-        .clip_soft(0.0)
-        .child(col_area)
-        .child(bottom_spacer);
-    el().key("side-region-wrap").h_full().paint_contained(main).child(outer.child(clip))
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: PanelsHost + 'static> RegionChromeProvider<H> for PaneChromeRegistrar {
+    fn open_side_body_hook() -> OpenSideBodyFn {
+        open_side_body_hook::<H>
+    }
+
+    fn story_card_hook() -> StoryCardFn {
+        story_card_hook::<H>
+    }
 }
 
 pub(crate) fn side_needs_bucket_commits(host: &dyn PanelsHost) -> bool {
-    host.needs_drag_bucket_commits(SessionPane::Side) || host.needs_drag_bucket_commits(SessionPane::Split)
+    host.needs_drag_bucket_commits(SessionPane::Side)
+        || host.needs_drag_bucket_commits(SessionPane::Split)
 }
 
 /// Standalone card for storybook stages (`side_stories.rs`).
 pub fn story_card<H: PanelsHost + 'static>(host: &H, p: &Pal, width: f32, height: f32) -> El {
-    crate::state::flight::note_committed(host);
-    let Some(reg) = resolve_side_region(host) else {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        story_card_inner(host, host, p, width, height)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::story_card(host, p, width, height)
+    }
+}
+
+#[inline(never)]
+fn story_card_inner(host: &dyn PanelsHost, ops: &dyn BodyOps, p: &Pal, width: f32, height: f32) -> El {
+    let Some(prep) = prepare_story_card(host, width, height) else {
         return el().key("side-panel").size(width, height);
     };
-    let geom_known = width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0;
-    let ratio = split_ratio(host);
-    let panes = visible_side_panes(host, &reg);
-    let bottom_w = (host.side().laid_w.get() - host.sidebar_shown_w() - 16.0).max(0.0);
-    let pose_target = crate::menus::designated_pose_pane(host, &reg, width, bottom_w, geom_known);
-    let held = (closing_side_entry(host, &reg, SessionPane::Side), closing_side_entry(host, &reg, SessionPane::Split));
-    let cs = crate::width::active_compact_in_pane(host, SessionPane::Side);
-    let csp = crate::width::active_compact_in_pane(host, SessionPane::Split);
-    let compact = (
-        cs.as_ref().filter(|(sid, _)| sid == &reg.session_id).map(|(_, k)| k.as_str()),
-        csp.as_ref().filter(|(sid, _)| sid == &reg.session_id).map(|(_, k)| k.as_str()),
+    let body = region_body(
+        host,
+        ops,
+        p,
+        RegionBodyInput {
+            reg: &prep.reg,
+            panes: prep.panes,
+            width,
+            col_h: height,
+            body_col_h: height,
+            env_scale: 2.0,
+            ratio: prep.ratio,
+            pose_target: prep.pose_target,
+            held: prep.held,
+            compact: (prep.cs_key.as_deref(), prep.csp_key.as_deref()),
+            flags: prep.flags,
+        },
     );
-    let flags = (side_open(host) || host.stage_active(), toggle_in_strip(host), crate::state::routed_unlisted(host));
-    card_frame(p)
-        .child(region_body(host, p, &reg, panes, width, height, height, 2.0, ratio, true, pose_target, held, compact, flags))
-        .key("side-panel")
-        .size(width, height)
+    finish_story_card(
+        p,
+        width,
+        height,
+        body,
+        side_bottom_corners(prep.panes, prep.pose_target),
+    )
 }
 
-fn card_frame(p: &Pal) -> El {
-    col().w_full().radius(CARD_RADIUS).fill(p.bg_base).elevate(p.raised)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn region_body<H: PanelsHost + 'static>(
-    host: &H,
-    p: &Pal,
-    reg: &ResolvedRegion,
-    panes: &'static [SessionPane],
-    width: f32,
-    col_h: f32,
-    body_col_h: f32,
-    env_scale: f32,
-    ratio: f32,
-    clip_rounded: bool,
-    pose_target: Option<(SessionPane, crate::menus::PosePaneTarget)>,
-    held: (Option<&crate::state::ResolvedEntry>, Option<&crate::state::ResolvedEntry>),
-    compact: (Option<&str>, Option<&str>),
-    flags: (bool, bool, bool),
-) -> El {
+#[inline(never)]
+fn region_body(host: &dyn PanelsHost, ops: &dyn BodyOps, p: &Pal, input: RegionBodyInput<'_>) -> El {
+    let RegionBodyInput {
+        reg,
+        panes,
+        width,
+        col_h,
+        body_col_h,
+        env_scale,
+        ratio,
+        pose_target,
+        held,
+        compact,
+        flags,
+    } = input;
     let (pane_visible, in_strip, unlisted) = flags;
-    let side = host.side();
-    let split_dragging = side.split_resize.dragging();
-    let bottom_dragging = side.bottom_resize.dragging();
-    let live_split = split_dragging || bottom_dragging;
-    let pose_owner = pose_target
-        .and_then(|(p, t)| (t == crate::menus::PosePaneTarget::Launcher).then_some(p));
-    let bottom_corners = panes
-        .last()
-        .and_then(|&last| pose_target.and_then(|(p, t)| (p == last).then_some(t.bottom_corners())));
-    // Split layout height always uses exact `col_h` (never quantized) so dragging the bottom dock
-    // scales both panes proportionally with zero `Phase::Down` jump.
-    let split_h = (col_h * (1.0 - ratio)).round();
-    let body_split_h = if split_dragging {
-        side.split_drag_h.get().unwrap_or(split_h)
-    } else if bottom_dragging {
-        (body_col_h * (1.0 - ratio)).round()
-    } else {
-        side.split_drag_h.set(Some(split_h));
-        split_h
-    };
-
-    let mut body = col()
-        .key("side-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .on_background_press(|s: &mut H| focus_side_body(s));
-    // While the side slot slides open or shut (`slot_w < w`), `side-region-clip` cuts across
-    // `side-body`; using axis-aligned `clip_soft(0.0)` mid-flight avoids forcing a full-panel
-    // off-screen render pass (`cut != mask`) on every slide frame. Settled open restores exact
-    // rounded corner clipping with zero extra passes (`cut == mask`).
-    body = if !clip_rounded {
-        body.clip_soft(0.0)
-    } else {
-        match bottom_corners {
-            // Drop bottom clip corner(s) on the certified `PoseOnly` column (leaving `10.0` on any
-            // open `ui.panelSidebar` tree edge, while `files-panel` / `html::view` round their bottom
-            // `bg_base` paint quads) so `trim_round_mask` clears inherited rounded clipping ahead of
-            // `El::retained_layer` without losing a single corner pixel.
-            Some([br, bl]) => body.clip_corners([10.0, 10.0, br, bl]),
-            None => body.clip_rounded(10.0),
-        }
-    };
-
+    let prep = prepare_region_body(host, panes.len(), col_h, body_col_h, ratio, pose_target);
+    let body = ops.wire_body_background_press(empty_side_body());
+    let mut pane_els: [Option<El>; 2] = [None, None];
     for (idx, &pane) in panes.iter().enumerate() {
-        let ph = if panes.len() == 1 {
-            body_col_h
-        } else if idx == 0 {
-            (body_col_h - body_split_h).max(0.0)
+        let (pane_held, pane_compact) = if pane == SessionPane::Split {
+            (held.1, compact.1)
         } else {
-            body_split_h
+            (held.0, compact.0)
         };
-        let (pane_held, pane_compact) = if pane == SessionPane::Split { (held.1, compact.1) } else { (held.0, compact.0) };
-        let pane_el = pane_box(
-            host, p, reg, pane, (width, ph), env_scale, pose_owner, pane_held, pane_compact,
-            (idx == 0, pane_visible, in_strip, unlisted),
-        );
-        // The lower pane takes its height from the split, under a 1 px `border-base` rule.
-        let sized = if idx == 0 {
-            pane_el.grow(1.0).min_h(0.0)
-        } else {
-            let mut lower = col()
-                .key("side-split-lower")
-                .w_full()
-                .h(split_h)
-                .paint_contained_self()
-                .child(el().w_full().h(1.0).fill(p.border))
-                .child(pane_el.grow(1.0).min_h(0.0));
-            if live_split {
-                side.live_size.split_h.snap(split_h);
-                lower = lower.live_height(&side.live_size.split_h);
-            }
-            lower
-        };
-        body = body.child(sized);
+        pane_els[idx] = Some(ops.pane_box(
+            p,
+            PaneBoxInput {
+                reg,
+                pane,
+                pane_size: (width, prep.pane_hs[idx]),
+                env_scale,
+                pose_owner: prep.pose_owner,
+                held: pane_held,
+                compact_key: pane_compact,
+                flags: (idx == 0, pane_visible, in_strip, unlisted),
+            },
+        ));
     }
-    if panes.len() > 1 {
-        let anchor_h = if live_split {
-            match side.split_handle_anchor_h.get() {
-                Some(h) => h,
-                None => {
-                    side.split_handle_anchor_h.set(Some(split_h));
-                    split_h
-                }
-            }
-        } else {
-            side.split_handle_anchor_h.set(Some(split_h));
-            split_h
-        };
-        body = body.child(split_handle::<H>(col_h, split_h, anchor_h));
-    }
-
-    if !clip_rounded {
-        // Mask the 4 outer corner wedges against `p.bg_deep` inside `side-body`'s axis-aligned
-        // `clip_soft(0.0)` so full-bleed browser/office/PDF surfaces never paint square corners
-        // outside `card_frame`'s `CARD_RADIUS` while sliding, without opening an off-screen pass
-        // or touching `card_frame`'s outer raised shadow.
-        body = body.child(
-            el().key("side-corners")
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .corners([CARD_RADIUS; 4])
-                .outline(CARD_RADIUS, 0.0, p.bg_deep)
-                .a11y_hidden(),
-        );
-    }
-
-    body
+    let handle = (panes.len() > 1).then(|| ops.split_handle(col_h, prep.split_h, prep.anchor_h));
+    assemble_region_body(host, p, body, &prep, pane_els, handle)
 }
 
-pub(crate) fn visible_side_panes(host: &dyn PanelsHost, reg: &ResolvedRegion) -> &'static [SessionPane] {
+pub(crate) fn visible_side_panes(
+    host: &dyn PanelsHost,
+    reg: &ResolvedRegion,
+) -> &'static [SessionPane] {
     let has_split = !reg.pane_entries(SessionPane::Split).is_empty()
         || closing_side_entry(host, reg, SessionPane::Split).is_some()
         || host
@@ -736,14 +612,4 @@ pub(crate) fn visible_side_panes(host: &dyn PanelsHost, reg: &ResolvedRegion) ->
         (false, true) => &[SessionPane::Split],
         (true, true) => &[SessionPane::Side, SessionPane::Split],
     }
-}
-
-fn focus_side_body(host: &mut dyn PanelsHost) {
-    {
-        let side = host.side_mut();
-        side.focus.press();
-        side.menu.close();
-        side.close_guard.step(CloseTabGuardEvent::RegionOpened);
-    }
-    host.set_composer_focused(false);
 }

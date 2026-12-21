@@ -292,28 +292,20 @@ export const OpenAIPlugin = define({
       })
     })
     yield* ctx.model.transform((models) => {
+      if (!chatgpt) return
       for (const model of models.list(Provider.ID.openai)) {
         // ChatGPT-plan tokens only authorize codex-eligible models, and the
         // subscription covers usage, so hide the rest and zero the cost.
         models.update(model.providerID, model.id, (draft) => {
           const apiID = draft.modelID ?? draft.id
-          if (apiID === "gpt-6.3-astra" && !draft.variants.some((variant) => variant.id === "persistent")) {
-            draft.variants = [
-              ...draft.variants,
-              {
-                id: Model.VariantID.make("persistent"),
-                settings: {
-                  reasoningEffort: "disabled",
-                  reasoningSummary: "auto",
-                  include: ["reasoning.encrypted_content"],
-                },
-              },
-            ]
-          }
-          if (!chatgpt) return
           if (plan.current) {
-            if (plan.current.has(draft.id)) draft.cost = []
-            else draft.enabled = false
+            if (!plan.current.has(draft.id)) {
+              draft.enabled = false
+              return
+            }
+            const modalities = plan.current.get(draft.id)
+            if (modalities) draft.capabilities = Model.mergeCapabilities(modalities, draft.capabilities)
+            draft.cost = []
             return
           }
           if (Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(draft.body?.reasoning)) {

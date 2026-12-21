@@ -14,7 +14,7 @@ use std::time::Duration;
 use tungstenite::WebSocket;
 use tungstenite::stream::MaybeTlsStream;
 
-use super::http::AbortHandle;
+use super::http::{AbortHandle, AbortWaitLease};
 use super::stream_wire::{
     DEFAULT_CLIENT_STREAM_WINDOW_BYTES, FRAME_DATA_CHUNK_BYTES, MAX_ATTACHMENT_BUFFERED_BYTES,
     MAX_PENDING_CONNECTS_PER_ATTACHMENT, MAX_STREAMS_PER_ATTACHMENT, MAX_WS_BUFFERED_BYTES,
@@ -23,7 +23,6 @@ use super::stream_wire::{
 use super::types::{CLOSE_ATTACHMENT_REPLACED, MuxCloseInfo, TunnelTarget, setup_failed};
 pub use stream::{MuxStream, ReadOutcome};
 
-pub(super) const POLL_SLICE: Duration = Duration::from_millis(200);
 const DEFAULT_CLOSE_REASON: &str = "Browser tunnel disconnected.";
 
 #[derive(Clone, Copy, Debug)]
@@ -300,6 +299,18 @@ impl ClientMux {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Registers an abort waiter that synchronizes on `self.state` before notifying `self.cv`,
+    /// preventing lost wakeups when callers park on `self.cv` without a polling slice.
+    pub(super) fn abort_waiter(self: &Arc<Self>, abort: &AbortHandle) -> Option<AbortWaitLease> {
+        let weak = Arc::downgrade(self);
+        abort.register_waiter(move || {
+            if let Some(mux) = weak.upgrade() {
+                drop(mux.lock());
+                mux.cv.notify_all();
+            }
+        })
+    }
+
     /// Spawns the dedicated `browser-stream-mux` I/O worker thread for `ws`.
     pub fn spawn(
         ws: WebSocket<MaybeTlsStream<TcpStream>>,
@@ -417,17 +428,21 @@ impl ClientMux {
         };
         self.poller.notify().ok();
 
+        let mut abort_lease = None;
         let mut g = self.lock();
         loop {
             if abort.is_aborted() {
-                if g.streams.get(&id).is_some_and(|s| s.status == StreamStatus::Opening) {
+                if let Some(status) = g.streams.get(&id).map(|s| s.status) {
+                    let send_reset =
+                        (status != StreamStatus::Closed).then(|| (ResetCode::Cancelled, String::new()));
                     g.cleanup_stream(
                         id,
                         Some("Browser tunnel open was cancelled.".into()),
-                        Some((ResetCode::Cancelled, String::new())),
+                        send_reset,
                     );
                     g.streams.remove(&id);
                     drop(g);
+                    self.cv.notify_all();
                     self.poller.notify().ok();
                 }
                 return Err("Browser tunnel open was cancelled.".into());
@@ -452,7 +467,11 @@ impl ClientMux {
                     });
                 }
                 Some(_) => {
-                    g = self.cv.wait_timeout(g, POLL_SLICE).unwrap_or_else(PoisonError::into_inner).0;
+                    if abort_lease.is_none() {
+                        let Some(lease) = self.abort_waiter(abort) else { continue };
+                        abort_lease = Some(lease);
+                    }
+                    g = self.cv.wait(g).unwrap_or_else(PoisonError::into_inner);
                 }
             }
         }

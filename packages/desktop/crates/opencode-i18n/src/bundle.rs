@@ -1,6 +1,8 @@
-//! A language's messages loaded on demand from external files beside the packaged app
-//! (`Contents/Resources/i18n/<id>.{txt,spans}` on macOS; `i18n/<id>.{txt,spans}` beside
-//! `opencode-desktop.exe` on Windows), whose binary embeds English only (`build.rs`).
+//! A language's messages loaded on demand from external files beside the binary
+//! (`Contents/Resources/i18n/<id>.{txt,spans}` in packaged macOS `.app` bundles,
+//! `<prefix>/share/<slug>/i18n/<id>.{txt,spans}` in packaged Linux installs, or
+//! `i18n/<id>.{txt,spans}` beside the executable on Windows and non-packaged builds such as
+//! `dev-fast`), whose binary embeds English only (`build.rs`).
 //!
 //! Files are the build's own blobs, verified against the build's compiled-in length and 128-bit
 //! FNV-1a manifest before leaking into the catalog. Each chosen locale is read once with bounded
@@ -8,7 +10,7 @@
 //! updates or delta patching, and no `unsafe` memory map).
 
 use std::fs::File;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -35,17 +37,62 @@ fn fnv1a_128(bytes: &[u8]) -> (u64, u64) {
 static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 static STATES: OnceLock<Box<[OnceLock<LoadState>]>> = OnceLock::new();
 
-/// Directory containing `<id>.txt` and `<id>.spans` for this packaged build, resolved once.
+#[cfg(not(target_arch = "wasm32"))]
+fn find_i18n_dir() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        #[cfg(target_os = "macos")]
+        if let Some(bundle_dir) = exe_dir.parent().map(|p| p.join("Resources").join("i18n"))
+            && bundle_dir.is_dir()
+        {
+            return Some(bundle_dir);
+        }
+        // Holds for `target/[<triple>/]<profile>/i18n` (`dev-fast`, `cargo run`, and build-tree
+        // packaging checks), thin exe + `opencode-desktop.dll`, one-file exe, portable zips, and
+        // flat Linux installs: `current_exe()` returns the host executable's path beside `i18n/`.
+        let beside = exe_dir.join("i18n");
+        if beside.is_dir() {
+            return Some(beside);
+        }
+        // Packaged Linux installs (`.deb`, `.rpm`, `.tar.zst`, AppImage) place the executable at
+        // `<prefix>/bin/<slug>` and externalized locales at `<prefix>/share/<slug>/i18n`.
+        #[cfg(target_os = "linux")]
+        if let Some(exe_name) = exe.file_name()
+            && let Some(share_dir) = exe_dir.parent().map(|p| p.join("share").join(exe_name).join("i18n"))
+            && share_dir.is_dir()
+        {
+            return Some(share_dir);
+        }
+        // Standalone examples and `deps/` binaries live one directory below
+        // `target/[<triple>/]<profile>/i18n`.
+        if exe_dir
+            .file_name()
+            .is_some_and(|name| name == "examples" || name == "deps")
+            && let Some(parent_i18n) = exe_dir.parent().map(|p| p.join("i18n"))
+            && parent_i18n.is_dir()
+        {
+            return Some(parent_i18n);
+        }
+    }
+    // Fallback for `OPENCODE_RUNE_BUNDLE_I18N=1` dev builds using split Cargo
+    // `build.build-dir` (unset in `OPENCODE_RUNE_BUNDLE_ASSETS=1` and packaged builds).
+    option_env!("OPENCODE_I18N_DEV_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir())
+}
+
+/// Directory containing `<id>.txt` and `<id>.spans` for this build, resolved once.
 fn i18n_dir() -> Option<&'static PathBuf> {
     DIR.get_or_init(|| {
-        let exe = std::env::current_exe().ok()?;
-        #[cfg(target_os = "macos")]
-        let dir = exe.parent()?.parent()?.join("Resources").join("i18n");
-        #[cfg(target_os = "windows")]
-        // Holds for thin exe + `opencode-desktop.dll`, one-file exe, and portable zips:
-        // `current_exe()` returns the host executable's path beside `i18n/`.
-        let dir = exe.parent()?.join("i18n");
-        dir.is_dir().then_some(dir)
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            find_i18n_dir()
+        }
     })
     .as_ref()
 }
@@ -102,44 +149,44 @@ fn validate_spans(text: &str, spans: &[u8]) -> Result<(), String> {
 
 fn load_once(index: usize, id: &str) -> LoadState {
     let Ok(entry_idx) = BUNDLE_MANIFEST.binary_search_by_key(&id, |entry| entry.0) else {
-        eprintln!("i18n: {id}: missing from build bundle manifest");
+        writeln!(std::io::stderr(), "i18n: {id}: missing from build bundle manifest").ok();
         return LoadState::Unavailable;
     };
     let (_, txt_len, txt_h1, txt_h2, spans_len, spans_h1, spans_h2) = BUNDLE_MANIFEST[entry_idx];
     let Some(dir) = i18n_dir() else {
-        eprintln!("i18n: locale directory missing beside executable; falling back for {id}");
+        writeln!(std::io::stderr(), "i18n: locale directory missing beside executable; falling back for {id}").ok();
         return LoadState::Unavailable;
     };
     let txt_bytes = match read_verified(&dir.join(format!("{id}.txt")), txt_len, txt_h1, txt_h2) {
         Ok(bytes) => bytes,
         Err(e) => {
-            eprintln!("i18n: {id}.txt in {}: {e}", dir.display());
+            writeln!(std::io::stderr(), "i18n: {id}.txt in {}: {e}", dir.display()).ok();
             return LoadState::Unavailable;
         }
     };
     let text = match String::from_utf8(txt_bytes) {
         Ok(text) => text,
         Err(e) => {
-            eprintln!("i18n: {id}.txt is not valid UTF-8: {e}");
+            writeln!(std::io::stderr(), "i18n: {id}.txt is not valid UTF-8: {e}").ok();
             return LoadState::Unavailable;
         }
     };
     let spans = match read_verified(&dir.join(format!("{id}.spans")), spans_len, spans_h1, spans_h2) {
         Ok(bytes) => bytes,
         Err(e) => {
-            eprintln!("i18n: {id}.spans in {}: {e}", dir.display());
+            writeln!(std::io::stderr(), "i18n: {id}.spans in {}: {e}", dir.display()).ok();
             return LoadState::Unavailable;
         }
     };
     if let Err(e) = validate_spans(&text, &spans) {
-        eprintln!("i18n: {id}: {e}");
+        writeln!(std::io::stderr(), "i18n: {id}: {e}").ok();
         return LoadState::Unavailable;
     }
     // The catalog hands out `&'static str`s into the text.
     match crate::CATALOG.load_blob(index, Box::leak(text.into_boxed_str()), Box::leak(spans.into_boxed_slice())) {
         Ok(()) => LoadState::Loaded,
         Err(e) => {
-            eprintln!("i18n: {id}: {e}");
+            writeln!(std::io::stderr(), "i18n: {id}: {e}").ok();
             LoadState::Unavailable
         }
     }

@@ -4,6 +4,7 @@
 //! steps it, so a render only reads it.
 
 pub mod load;
+mod surface;
 mod trim;
 
 use std::cell::Cell;
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use rune::{Image, ImageCache, Pixels};
 
 use load::{Load, LoadEffect, LoadEvent, Source};
+use surface::PendingSurfaceDecode;
 use trim::SourceTrimPin;
 
 /// Maximum concurrent plugin image fetch+decode tasks.
@@ -133,6 +135,8 @@ pub struct Images {
     decoding_count: usize,
     /// Drained once by `poll()` when `update_rgba` upgrades or resizes a surface.
     surface_notify: SurfaceNotify,
+    /// Pending off-thread encoded-frame decodes targeting existing surfaces (`Images.UpdateEncodedAsync`).
+    pending_surface_decodes: Vec<PendingSurfaceDecode>,
 }
 
 /// An image's id and what a reader read for it: its picture, decoding, and its bytes.
@@ -157,6 +161,7 @@ struct Entry {
     last_used: Cell<u64>,
     last_used_gen: Cell<u64>,
     last_used_at: Cell<rune::time::Instant>,
+    revision: u64,
 }
 
 impl Images {
@@ -337,12 +342,22 @@ impl Images {
     /// wakes the host on the next tick for upgrades, resizes, or background callers). Larger frames
     /// (up to `8192` px) fall back to `ImageCache::rgba_into` so 4096-limit GPUs downscale via mips.
     pub fn update_rgba(&mut self, plugin: &str, vm: Option<u64>, id: u32, bytes: Vec<u8>, width: u32, height: u32) -> bool {
+        self.update_rgba_inner(plugin, vm, id, None, bytes, width, height)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn update_rgba_if_rev(&mut self, plugin: &str, vm: Option<u64>, id: u32, expected_rev: u64, bytes: Vec<u8>, width: u32, height: u32) -> bool {
+        self.update_rgba_inner(plugin, vm, id, Some(expected_rev), bytes, width, height)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_rgba_inner(&mut self, plugin: &str, vm: Option<u64>, id: u32, expected_rev: Option<u64>, bytes: Vec<u8>, width: u32, height: u32) -> bool {
         let StoreState::Started { cache, .. } = &self.state else { return false };
         let Some(needed) = Self::valid_surface_bytes(width, height) else { return false };
         if bytes.len() != needed {
             return false;
         }
-        let Some(entry) = self.entry_for(plugin, id).filter(|e| e.source_key.is_none()) else {
+        let Some(entry) = self.entry_for(plugin, id).filter(|e| e.source_key.is_none() && expected_rev.is_none_or(|r| e.revision == r)) else {
             return false;
         };
         let is_surface = matches!(entry.load, Load::Surface { .. });
@@ -382,6 +397,10 @@ impl Images {
                 true
             }
         };
+        if expected_rev.is_none() {
+            entry.revision = entry.revision.wrapping_add(1).max(1);
+            self.settle_pending_surface_decodes(|p| p.plugin == plugin && p.id == id);
+        }
         if structural {
             self.surface_notify = SurfaceNotify::Changed;
             if let StoreState::Started { waker, .. } = &self.state {
@@ -461,6 +480,7 @@ impl Images {
             last_used: Cell::new(now),
             last_used_gen: Cell::new(self.frame_gen.get()),
             last_used_at: Cell::new(rune::time::Instant::now()),
+            revision: 0,
         });
         self.next
     }
@@ -510,7 +530,7 @@ impl Images {
         guard.1 += 1;
         drop(guard);
         let (fetched, fetched_pending, pool_w) = (self.fetched.clone(), self.fetched_pending.clone(), pool.clone());
-        if rune::task::spawn("plugin-images-read", move || {
+        if opencode_kit::async_task::spawn_async("plugin-images-read", async move {
             let mut active = ActiveGuard { pool: pool_w.clone(), armed: true };
             loop {
                 let (id, source, max_size) = {
@@ -524,7 +544,7 @@ impl Images {
                         }
                     }
                 };
-                let read = source.read().map(|bytes| {
+                let read = source.read().await.map(|bytes| {
                     let bytes: Arc<[u8]> = bytes.into();
                     (Self::decode_encoded(&cache, bytes.clone(), max_size), bytes)
                 });
@@ -556,6 +576,7 @@ impl Images {
     pub fn has_pending(&self) -> bool {
         self.decoding_count > 0
             || self.surface_notify == SurfaceNotify::Changed
+            || !self.pending_surface_decodes.is_empty()
             || self.fetched_pending.load(Ordering::Acquire)
     }
 
@@ -570,7 +591,7 @@ impl Images {
     pub fn poll_checking_only(&mut self, plugin: &str) -> (bool, bool) {
         let has_fetched = self.fetched_pending.load(Ordering::Acquire);
         let surface_changed = std::mem::take(&mut self.surface_notify) == SurfaceNotify::Changed;
-        if !has_fetched && !surface_changed && self.decoding_count == 0 {
+        if !has_fetched && !surface_changed && self.decoding_count == 0 && self.pending_surface_decodes.is_empty() {
             return (false, false);
         }
         let fetched = if has_fetched {
@@ -603,6 +624,7 @@ impl Images {
                 apply(self, id, LoadEvent::Decoded);
             }
         }
+        self.drain_pending_surface_decodes(plugin, &mut changed, &mut only_plugin);
         (changed, changed && only_plugin)
     }
 
@@ -649,6 +671,7 @@ impl Images {
     }
 
     pub fn remove(&mut self, plugin: &str, id: u32) {
+        self.settle_pending_surface_decodes(|p| p.plugin == plugin && p.id == id);
         if self.entry_for(plugin, id).is_some() {
             self.remove_entry(id);
             self.by_source.retain(|_, v| *v != id);
@@ -657,11 +680,13 @@ impl Images {
 
     /// Releases live RGBA surfaces created by older VMs of `plugin` (hot reload cleanup).
     pub fn reap_vm(&mut self, plugin: &str, keep_vm: Option<u64>) {
+        self.settle_pending_surface_decodes(|p| p.plugin == plugin && p.vm.is_some() && p.vm != keep_vm);
         self.retain_entries(|e| !(e.plugin == plugin && e.vm.is_some() && e.vm != keep_vm));
     }
 
     /// Forgets everything plugin `plugin` handed over or loaded (it stopped).
     pub fn forget(&mut self, plugin: &str) {
+        self.settle_pending_surface_decodes(|p| p.plugin == plugin);
         self.retain_entries(|e| e.plugin != plugin);
         self.by_source.retain(|(p, _, _), _| p != plugin);
     }

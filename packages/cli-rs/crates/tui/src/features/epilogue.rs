@@ -55,6 +55,20 @@ pub fn print(text: &str) {
     let _ = write(&mut Stdout::default(), &mut std::io::stdout().lock(), text);
 }
 
+/// Write raw escape bytes straight to stdout after terminal restoration, enabling Windows VT processing and skipping
+/// non-terminal streams so escape codes never leak into pipes.
+pub fn write_raw(bytes: &[u8]) {
+    use std::io::{IsTerminal, Write};
+    if bytes.is_empty() || !std::io::stdout().is_terminal() {
+        return;
+    }
+    let mut console = Stdout::default();
+    console.escapes_on();
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(bytes).and_then(|()| out.flush());
+    console.restore();
+}
+
 trait Console {
     fn escapes_on(&mut self);
     fn restore(&mut self);

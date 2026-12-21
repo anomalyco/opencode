@@ -7,7 +7,9 @@
 //! - Windows unwraps Chromium `Local State` DPAPI blobs in-process via `CryptUnprotectData`
 //!   (no shell, no PowerShell spawn).
 //! - macOS reads Safe Storage passwords in-process via `security-framework` (`SecItemCopyMatching`).
-//! - Linux invokes `/usr/bin/secret-tool` or `/bin/secret-tool` by absolute path with no shell.
+//! - Linux talks in-process over session D-Bus to KDE Wallet (`kwalletd6`/`kwalletd5`) and
+//!   Secret Service (`org.freedesktop.secrets`), falling back to `/usr/bin/secret-tool` or
+//!   `/bin/secret-tool` by absolute path only when no session bus is reachable (or on non-Linux Unix).
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -19,7 +21,11 @@ use std::time::UNIX_EPOCH;
 use base64::Engine as _;
 use serde::Deserialize;
 
-use super::chromium::{ChromiumKey, read_chromium_cookies, read_chromium_hosts};
+#[cfg(any(windows, target_os = "macos"))]
+use super::chromium::read_chromium_cookies;
+#[cfg(not(any(windows, target_os = "macos")))]
+use super::chromium::{ChromiumDecryptStats, read_chromium_cookies_with_stats};
+use super::chromium::{ChromiumKey, read_chromium_hosts};
 use super::database::{SnapshotScratch, read_regular_bounded};
 use super::firefox::{firefox_profiles, read_firefox_cookies, read_firefox_hosts};
 use super::safari::parse_binary_cookies;
@@ -49,6 +55,8 @@ struct Definition {
     keychain: &'static [(&'static str, &'static str)],
     #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     keyring: &'static [&'static str],
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    kwallet: &'static [(&'static str, &'static str)],
     layout: ChromiumLayout,
 }
 
@@ -79,7 +87,7 @@ fn join_rel(base: &Path, parts: &[&str]) -> PathBuf {
 }
 
 fn base_def(id: &'static str, name: &'static str, engine: BrowserEngineKind, root: PathBuf) -> Definition {
-    Definition { id, name, engine, root, keychain: &[], keyring: &[], layout: ChromiumLayout::Standard }
+    Definition { id, name, engine, root, keychain: &[], keyring: &[], kwallet: &[], layout: ChromiumLayout::Standard }
 }
 
 fn push_firefox_defs(out: &mut Vec<Definition>, base: &Path, specs: &[(&'static str, &'static str, &[&str])]) {
@@ -116,6 +124,10 @@ fn push_electron_defs(out: &mut Vec<Definition>, fallback_base: &Path) {
             keyring: super::electron::linux_keyring_candidates(channel),
             #[cfg(any(windows, target_os = "macos"))]
             keyring: &[],
+            #[cfg(not(any(windows, target_os = "macos")))]
+            kwallet: super::electron::linux_kwallet_candidates(channel),
+            #[cfg(any(windows, target_os = "macos"))]
+            kwallet: &[],
             layout: ChromiumLayout::Partition(ELECTRON_PARTITION_DIR),
         });
     }
@@ -199,25 +211,29 @@ fn definitions() -> Vec<Definition> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
+type UnixChromiumSpec = (&'static str, &'static str, &'static [&'static str], &'static [&'static str], &'static [(&'static str, &'static str)], ChromiumLayout);
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn definitions() -> Vec<Definition> {
     let home = user_home();
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".config"));
-    let chromium: &[(&'static str, &'static str, &[&str], &'static [&'static str], ChromiumLayout)] = &[
-        ("chrome", "Google Chrome", &["google-chrome"], &["chrome"], ChromiumLayout::Standard),
-        ("edge", "Microsoft Edge", &["microsoft-edge"], &["chromium"], ChromiumLayout::Standard),
-        ("helium", "Helium", &["net.imput.helium"], &["helium", "chromium"], ChromiumLayout::Standard),
-        ("brave", "Brave", &["BraveSoftware", "Brave-Browser"], &["brave"], ChromiumLayout::Standard),
-        ("vivaldi", "Vivaldi", &["vivaldi"], &["vivaldi", "chrome"], ChromiumLayout::Standard),
-        ("opera", "Opera", &["opera"], &["chromium"], ChromiumLayout::Flat),
-        ("chromium", "Chromium", &["chromium"], &["chromium"], ChromiumLayout::Standard),
+    let chromium: &[UnixChromiumSpec] = &[
+        ("chrome", "Google Chrome", &["google-chrome"], &["chrome"], &[("Chrome Keys", "Chrome Safe Storage")], ChromiumLayout::Standard),
+        ("edge", "Microsoft Edge", &["microsoft-edge"], &["microsoft-edge", "chromium"], &[("Microsoft Edge Keys", "Microsoft Edge Safe Storage"), ("Chromium Keys", "Microsoft Edge Safe Storage"), ("Chromium Keys", "Chromium Safe Storage")], ChromiumLayout::Standard),
+        ("helium", "Helium", &["net.imput.helium"], &["helium", "chromium"], &[("Helium Keys", "Helium Safe Storage"), ("Helium Keys", "Helium Storage Key"), ("Chromium Keys", "Helium Safe Storage"), ("Chromium Keys", "Helium Storage Key"), ("Chromium Keys", "Chromium Safe Storage")], ChromiumLayout::Standard),
+        ("brave", "Brave", &["BraveSoftware", "Brave-Browser"], &["brave", "chromium"], &[("Brave Keys", "Brave Safe Storage"), ("Chromium Keys", "Brave Safe Storage"), ("Chromium Keys", "Chromium Safe Storage")], ChromiumLayout::Standard),
+        ("vivaldi", "Vivaldi", &["vivaldi"], &["vivaldi", "chrome", "chromium"], &[("Vivaldi Keys", "Vivaldi Safe Storage"), ("Chrome Keys", "Vivaldi Safe Storage"), ("Chrome Keys", "Chrome Safe Storage"), ("Chromium Keys", "Chrome Safe Storage")], ChromiumLayout::Standard),
+        ("opera", "Opera", &["opera"], &["opera", "chromium", "chrome"], &[("Opera Keys", "Opera Safe Storage"), ("Chromium Keys", "Opera Safe Storage"), ("Chromium Keys", "Chromium Safe Storage"), ("Chrome Keys", "Chrome Safe Storage")], ChromiumLayout::Flat),
+        ("chromium", "Chromium", &["chromium"], &["chromium"], &[("Chromium Keys", "Chromium Safe Storage")], ChromiumLayout::Standard),
     ];
     let mut out: Vec<Definition> = chromium
         .iter()
-        .map(|&(id, name, rel, keyring, layout)| Definition {
+        .map(|&(id, name, rel, keyring, kwallet, layout)| Definition {
             keyring,
+            kwallet,
             layout,
             ..base_def(id, name, BrowserEngineKind::Chromium, join_rel(&config, rel))
         })
@@ -364,15 +380,27 @@ pub fn read_source_cookies(
     scratch: &SnapshotScratch,
     chosen_sites: Option<&[String]>,
 ) -> Result<CookieRead, ImportFailure> {
-    let (def, target) = locate_one(source_id, profile_id).ok_or(ImportFailure::Read)?;
+    read_source_cookies_with_status(source_id, profile_id, scratch, chosen_sites).map_err(|(err, _)| err)
+}
+
+/// Like [`read_source_cookies`], also returning any non-secret OS key-store error status code
+/// (such as macOS Keychain `OSStatus`) when key retrieval fails.
+pub fn read_source_cookies_with_status(
+    source_id: &str,
+    profile_id: &str,
+    scratch: &SnapshotScratch,
+    chosen_sites: Option<&[String]>,
+) -> Result<CookieRead, (ImportFailure, Option<i32>)> {
+    let (def, target) = locate_one(source_id, profile_id).ok_or((ImportFailure::Read, None))?;
     match def.engine {
         BrowserEngineKind::Firefox => match chosen_sites {
             Some(sites) => read_firefox_cookies(&target.directory, scratch, Some(site_filter(sites))),
             None => read_firefox_cookies::<fn(&str) -> bool>(&target.directory, scratch, None),
-        },
+        }
+        .map_err(|err| (err, None)),
         BrowserEngineKind::Safari => {
-            let data = read_regular_bounded(&target.database, MAX_COOKIE_FILE_BYTES)?;
-            let mut read = parse_binary_cookies(&data, true).ok_or(ImportFailure::Read)?;
+            let data = read_regular_bounded(&target.database, MAX_COOKIE_FILE_BYTES).map_err(|err| (err, None))?;
+            let mut read = parse_binary_cookies(&data, true).ok_or((ImportFailure::Read, None))?;
             if let Some(sites) = chosen_sites {
                 let mut keep = site_filter(sites);
                 read.cookies.retain(|c| keep(&c.host));
@@ -380,24 +408,19 @@ pub fn read_source_cookies(
             Ok(read)
         }
         BrowserEngineKind::Chromium => {
-            let key = chromium_key(&def).ok_or(ImportFailure::Key)?;
-            let mut read = match chosen_sites {
-                Some(sites) => {
-                    read_chromium_cookies(&target.database, &key, scratch, Some(site_filter(sites)))?
-                }
-                None => read_chromium_cookies::<fn(&str) -> bool>(
-                    &target.database,
-                    &key,
-                    scratch,
-                    None,
-                )?,
-            };
+            let mut read = read_chromium_source(&def, &target.database, scratch, chosen_sites)?;
             if matches!(def.layout, ChromiumLayout::Partition(_)) {
                 read.cookies.retain(|c| !is_probe_cookie(c));
             }
             Ok(read)
         }
     }
+}
+
+/// Returns the static canonical id when `source_id` matches a known browser source definition,
+/// or `"unknown"` so diagnostic logs never record raw caller-supplied strings.
+pub fn canonical_source_id(source_id: &str) -> &'static str {
+    definitions().into_iter().find(|d| d.id == source_id).map_or("unknown", |d| d.id)
 }
 
 fn locate_one(source_id: &str, profile_id: &str) -> Option<(Definition, LocatedProfile)> {
@@ -584,10 +607,24 @@ fn local_state_profiles(root: &Path) -> BTreeMap<String, String> {
 }
 
 pub(super) fn zeroize_bytes(buf: &mut [u8]) {
-    for b in buf.iter_mut() {
-        *b = 0;
-    }
+    buf.fill(0);
+    std::hint::black_box(buf);
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn read_chromium_source(
+    def: &Definition,
+    database: &Path,
+    scratch: &SnapshotScratch,
+    chosen_sites: Option<&[String]>,
+) -> Result<CookieRead, (ImportFailure, Option<i32>)> {
+    let key = chromium_key(def)?;
+    match chosen_sites {
+        Some(sites) => read_chromium_cookies(database, &key, scratch, Some(site_filter(sites))),
+        None => read_chromium_cookies::<fn(&str) -> bool>(database, &key, scratch, None),
+    }
+    .map_err(|err| (err, None))
 }
 
 #[cfg(windows)]
@@ -604,8 +641,8 @@ pub(super) fn read_local_state_dpapi_key(root: &Path) -> Option<ChromiumKey> {
 }
 
 #[cfg(windows)]
-fn chromium_key(def: &Definition) -> Option<ChromiumKey> {
-    read_local_state_dpapi_key(&def.root)
+fn chromium_key(def: &Definition) -> Result<ChromiumKey, (ImportFailure, Option<i32>)> {
+    read_local_state_dpapi_key(&def.root).ok_or((ImportFailure::Key, None))
 }
 
 #[cfg(windows)]
@@ -641,21 +678,16 @@ pub fn dpapi_unprotect(blob: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "macos")]
-fn chromium_key(def: &Definition) -> Option<ChromiumKey> {
+fn chromium_key(def: &Definition) -> Result<ChromiumKey, (ImportFailure, Option<i32>)> {
     use super::chromium::derive_cbc_key;
 
-    for &(service, account) in def.keychain {
-        let Ok(mut password) = super::electron::with_interactive_keychain(|| {
-            security_framework::passwords::get_generic_password(service, account)
-        }) else {
-            continue;
-        };
-        let trimmed_len = trim_trailing_newlines(&password).len();
-        let v10 = derive_cbc_key(&password[..trimmed_len], 1003);
-        zeroize_bytes(&mut password);
-        return Some(ChromiumKey::Cbc { v10, v11: None });
-    }
-    None
+    let allow_service_only = matches!(def.layout, ChromiumLayout::Partition(_));
+    let mut password = super::electron::read_macos_keychain_candidates(def.keychain, true, allow_service_only)
+        .map_err(|(os_status, _)| (ImportFailure::Key, os_status))?;
+    let trimmed_len = trim_trailing_newlines(&password).len();
+    let v10 = derive_cbc_key(&password[..trimmed_len], 1003);
+    zeroize_bytes(&mut password);
+    Ok(ChromiumKey::Cbc { v10, v11: Vec::new() })
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -688,13 +720,51 @@ fn lookup_linux_keyring(candidates: &[&str]) -> Option<[u8; 16]> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn chromium_key(def: &Definition) -> Option<ChromiumKey> {
-    use super::chromium::derive_cbc_key;
+fn read_chromium_with_key(
+    database: &Path,
+    key: &ChromiumKey,
+    scratch: &SnapshotScratch,
+    chosen_sites: Option<&[String]>,
+) -> Result<(CookieRead, ChromiumDecryptStats), (ImportFailure, Option<i32>)> {
+    match chosen_sites {
+        Some(sites) => read_chromium_cookies_with_stats(database, key, scratch, Some(site_filter(sites))),
+        None => read_chromium_cookies_with_stats::<fn(&str) -> bool>(database, key, scratch, None),
+    }
+    .map_err(|err| (err, None))
+}
 
-    Some(ChromiumKey::Cbc {
-        v10: derive_cbc_key(b"peanuts", 1),
-        v11: lookup_linux_keyring(def.keyring),
-    })
+#[cfg(not(any(windows, target_os = "macos")))]
+fn read_chromium_source(
+    def: &Definition,
+    database: &Path,
+    scratch: &SnapshotScratch,
+    chosen_sites: Option<&[String]>,
+) -> Result<CookieRead, (ImportFailure, Option<i32>)> {
+    #[cfg(target_os = "linux")]
+    {
+        super::electron_linux::read_chromium_interactive(
+            def.keyring,
+            def.kwallet,
+            |key| read_chromium_with_key(database, key, scratch, chosen_sites),
+            || lookup_linux_keyring(def.keyring),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let key = ChromiumKey::Cbc {
+            v10: super::chromium::derive_cbc_key(b"peanuts", 1),
+            v11: lookup_linux_keyring(def.keyring).into_iter().collect(),
+        };
+        let (read, stats) = read_chromium_with_key(database, &key, scratch, chosen_sites)?;
+        if stats.v11_seen > 0
+            && stats.v11_decrypted == 0
+            && stats.v10_decrypted == 0
+            && read.cookies.iter().all(is_probe_cookie)
+        {
+            return Err((ImportFailure::Key, None));
+        }
+        Ok(read)
+    }
 }
 
 #[cfg(not(windows))]

@@ -9,7 +9,9 @@
 //!   reconciles `Default` <-> each `RemoteServer` partition using `reconcile_cookie` (`link-machine.ts`),
 //!   never mirroring `IsolatedPreview` contexts. Turning sharing off clears remote partition cookies.
 
-use std::collections::{HashMap, HashSet};
+mod digest;
+
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -18,17 +20,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use cef::rc::Rc;
 use cef::{
     Basetime, CefString, CompletionCallback, Cookie, CookieManager, CookiePriority, CookieSameSite,
-    CookieVisitor, DeleteCookiesCallback, ImplCompletionCallback, ImplCookieManager,
-    ImplCookieVisitor, ImplDeleteCookiesCallback, ImplRequestContext, ImplSetCookieCallback,
-    RequestContext, SetCookieCallback, WrapCompletionCallback, WrapCookieVisitor,
-    WrapDeleteCookiesCallback, WrapSetCookieCallback, wrap_completion_callback,
-    wrap_cookie_visitor, wrap_delete_cookies_callback, wrap_set_cookie_callback,
+    DeleteCookiesCallback, ImplCompletionCallback, ImplCookieManager, ImplDeleteCookiesCallback,
+    ImplRequestContext, ImplSetCookieCallback, RequestContext, SetCookieCallback,
+    WrapCompletionCallback, WrapDeleteCookiesCallback, WrapSetCookieCallback,
+    wrap_completion_callback, wrap_delete_cookies_callback, wrap_set_cookie_callback,
 };
 
 use crate::context::ContextPool;
 use crate::engine::sign_in_gate::{HeldNav, SignInGates};
 use crate::output::Output;
 use crate::wire::{CookieSameSite as WireSameSite, EngineMsg, WireCookie};
+
+use self::digest::CookieDigest;
 
 pub const PROBE_COOKIE_HOST: &str = "cookie-check.opencode.invalid";
 pub const PROBE_COOKIE_NAME: &str = "opencode_cookie_check";
@@ -271,65 +274,13 @@ fn reconcile_cookie(
 
 // --- Zero-cookie-safe CEF visitor & completion callbacks ---
 
-struct VisitDone {
-    cookies: Mutex<Vec<WireCookie>>,
-    include_probe: bool,
-    failed: AtomicBool,
-    on_done: Mutex<Option<Box<dyn FnOnce(Result<Vec<WireCookie>, &'static str>) + Send>>>,
-}
-
-impl Drop for VisitDone {
-    fn drop(&mut self) {
-        if let Some(cb) = self.on_done.lock().unwrap().take() {
-            if self.failed.load(Ordering::Acquire) {
-                cb(Err("visit_all_cookies_rejected"));
-            } else {
-                let cookies = std::mem::take(&mut *self.cookies.lock().unwrap());
-                cb(Ok(cookies));
-            }
-        }
-    }
-}
-
-wrap_cookie_visitor! {
-    struct CollectCookiesVisitor {
-        state: Arc<VisitDone>,
-    }
-
-    impl CookieVisitor {
-        fn visit(
-            &self,
-            cookie: Option<&Cookie>,
-            _count: std::os::raw::c_int,
-            _total: std::os::raw::c_int,
-            _delete_cookie: Option<&mut std::os::raw::c_int>,
-        ) -> std::os::raw::c_int {
-            if let Some(c) = cookie {
-                let wire = from_cef_cookie(c);
-                if self.state.include_probe || !is_probe_cookie(&wire) {
-                    self.state.cookies.lock().unwrap().push(wire);
-                }
-            }
-            1
-        }
-    }
-}
-
 pub(crate) fn visit_all<F>(mgr: &CookieManager, include_probe: bool, on_done: F)
 where
     F: FnOnce(Result<Vec<WireCookie>, &'static str>) + Send + 'static,
 {
-    let state = Arc::new(VisitDone {
-        cookies: Mutex::new(Vec::new()),
-        include_probe,
-        failed: AtomicBool::new(false),
-        on_done: Mutex::new(Some(Box::new(on_done))),
+    digest::visit_all_filtered(mgr, include_probe, false, move |res| {
+        on_done(res.map(|(cookies, _)| cookies));
     });
-    let mut visitor = CollectCookiesVisitor::new(state.clone());
-    if mgr.visit_all_cookies(Some(&mut visitor)) == 0 {
-        state.failed.store(true, Ordering::Release);
-        // `visitor` and `state` drop immediately and trigger `VisitDone::drop` with `Err`.
-    }
 }
 
 struct CompletionOnce {
@@ -445,6 +396,10 @@ struct MirrorPartition {
     initial_settled: Arc<AtomicBool>,
     pending_side: Arc<Mutex<Option<LinkSide>>>,
     cancel: Arc<AtomicU8>,
+    /// `(profile, remote)` digests from the last settled full reconcile (zero ops).
+    /// Invalidated on writes, `on_profile_dirty`, `clear_all`, `set_share_sign_ins(false)`,
+    /// and `on_partition_dropped`.
+    last_settled_digests: Arc<Mutex<Option<(CookieDigest, CookieDigest)>>>,
 }
 
 impl MirrorPartition {
@@ -455,8 +410,68 @@ impl MirrorPartition {
             initial_settled: Arc::new(AtomicBool::new(false)),
             pending_side: Arc::new(Mutex::new(None)),
             cancel: Arc::new(AtomicU8::new(LIVE)),
+            last_settled_digests: Arc::new(Mutex::new(None)),
         }
     }
+}
+
+/// Clears `MirrorPartition::in_flight` at most once (explicitly or on drop) so every early return,
+/// cancellation, or dropped CEF visitor releases the partition without racing a later reconcile.
+struct InFlightGuard {
+    flag: Arc<AtomicBool>,
+    released: AtomicBool,
+}
+
+impl InFlightGuard {
+    fn new(flag: Arc<AtomicBool>) -> Self {
+        Self {
+            flag,
+            released: AtomicBool::new(false),
+        }
+    }
+
+    fn release(&self) {
+        if !self.released.swap(true, Ordering::AcqRel) {
+            self.flag.store(false, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn finish_reconcile(
+    in_flight: InFlightGuard,
+    initial_guard: Option<InitialCopyGuard>,
+    batch: DrainGuard,
+    notify: Option<(u64, Output)>,
+    ok: bool,
+) {
+    drop(in_flight);
+    drop(initial_guard);
+    drop(batch);
+    if let Some((request_id, out_tx)) = notify
+        && out_tx
+            .send(EngineMsg::ProfileActionDone { request_id, ok })
+            .is_err()
+    {}
+}
+
+struct ReconcileCtx {
+    profile_mgr: CookieManager,
+    remote_mgr: CookieManager,
+    base: Arc<Mutex<HashMap<CookieKey, WireCookie>>>,
+    settled_digests: Arc<Mutex<Option<(CookieDigest, CookieDigest)>>>,
+    cancel: Arc<AtomicU8>,
+    in_flight: InFlightGuard,
+    initial_guard: Option<InitialCopyGuard>,
+    batch: DrainGuard,
+    pump: Sender<crate::Event>,
+    changed: LinkSide,
+    notify: Option<(u64, Output)>,
 }
 
 /// Marks a partition's initial profile -> remote sign-in copy settled on drop (whether the copy
@@ -473,21 +488,6 @@ impl Drop for InitialCopyGuard {
             let _ = self.pump.send(crate::Event::Pump(0));
         }
     }
-}
-
-/// A cookie for this machine's own loopback (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`):
-/// on a remote server's partition it belongs to that other machine, so it never crosses the mirror
-/// either way (stricter than official's `link.ts`, which mirrors every key).
-fn is_loopback_host(host: &str) -> bool {
-    // `.localhost.` and `[::ffff:127.0.0.1]` are the same hosts as `localhost` and `127.0.0.1`.
-    let h = host.trim_start_matches('.').trim_end_matches('.').trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
-    h == "localhost"
-        || h.ends_with(".localhost")
-        || match h.parse::<std::net::IpAddr>() {
-            Ok(std::net::IpAddr::V6(v6)) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
-            Ok(ip) => ip.is_loopback(),
-            Err(_) => false,
-        }
 }
 
 /// Counts what still acts on a remote partition from an ended mirror (a batch of writes in flight,
@@ -515,7 +515,7 @@ impl Draining {
 
 /// Ends one draining action when dropped (after its callback ran, or with it if it never runs),
 /// waking the engine loop when draining reaches zero so any waiting initial copy starts immediately.
-struct DrainGuard {
+pub(crate) struct DrainGuard {
     count: Arc<AtomicUsize>,
     pump: Sender<crate::Event>,
 }
@@ -538,6 +538,8 @@ pub struct CookieController {
     gates: SignInGates,
     /// Navigations released from `gates` ready to be dispatched by `EngineManager`.
     released_loads: Vec<HeldNav>,
+    /// Active profile-wide wipe operations (including the default profile with zero remotes).
+    pending_ops: Arc<AtomicUsize>,
     dirty_all_profile: Arc<AtomicBool>,
     last_periodic: Instant,
     pump: Sender<crate::Event>,
@@ -551,10 +553,17 @@ impl CookieController {
             draining: HashMap::new(),
             gates: SignInGates::default(),
             released_loads: Vec::new(),
+            pending_ops: Arc::new(AtomicUsize::new(0)),
             dirty_all_profile: Arc::new(AtomicBool::new(false)),
             last_periodic: Instant::now(),
             pump,
         }
+    }
+
+    /// Tracks an async profile-wide wipe/clear operation until dropped, waking the main loop when
+    /// the last tracked operation finishes.
+    pub(crate) fn track_op(&self) -> DrainGuard {
+        Draining::new(self.pending_ops.clone(), self.pump.clone()).start()
     }
 
     /// Ensures the initial profile -> remote sign-in copy has been armed and started for
@@ -567,10 +576,14 @@ impl CookieController {
         let Some(ctx) = contexts.remote_context(partition) else {
             return;
         };
+        let had_mirrors = !self.mirrors.is_empty();
         if !self.mirrors.contains_key(partition) {
             self.gates.begin_copy(partition, Instant::now());
         }
         self.reconcile_partition(partition, ctx, LinkSide::Profile, None);
+        if !had_mirrors && !self.mirrors.is_empty() {
+            self.last_periodic = Instant::now();
+        }
     }
 
     /// Holds an HTTP/HTTPS navigation on `partition` while its initial sign-in copy is still in
@@ -784,6 +797,7 @@ impl CookieController {
         // the next reconcile starts a fresh one.
         for entry in self.mirrors.values() {
             entry.cancel.store(SIGNED_OUT, Ordering::Release);
+            *entry.last_settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         self.mirrors.clear();
         let released = self.gates.settle_all();
@@ -796,6 +810,11 @@ impl CookieController {
         let Some(mgr) = cef::cookie_manager_get_global_manager(None) else {
             return done(false);
         };
+        let op_guard = self.track_op();
+        let done = Box::new(move |ok| {
+            drop(op_guard);
+            done(ok);
+        });
         // `done` once every partition's sign-ins and cookies are gone and flushed: each remote's
         // HTTP sign-ins and cookies, the shared profile's HTTP sign-ins and cookies.
         let join = Join::new(2 * remotes.len() + 2, done);
@@ -850,6 +869,7 @@ impl CookieController {
                 }
                 self.reconcile_partition(&partition, ctx, LinkSide::Profile, None);
             }
+            self.last_periodic = Instant::now();
             return;
         }
         // Disabling: end every mirror (a reconcile in flight writes nothing more and, once its last
@@ -858,6 +878,7 @@ impl CookieController {
         // HTTP sign-ins now.
         for entry in self.mirrors.values() {
             entry.cancel.store(STOPPED, Ordering::Release);
+            *entry.last_settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         self.mirrors.clear();
         let released = self.gates.settle_all();
@@ -885,6 +906,7 @@ impl CookieController {
         let partition = partition.trim();
         if let Some(entry) = self.mirrors.remove(partition) {
             entry.cancel.store(STOPPED, Ordering::Release);
+            *entry.last_settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         self.gates.drop_partition(partition);
     }
@@ -899,9 +921,13 @@ impl CookieController {
     }
 
     pub fn on_profile_dirty(&mut self, contexts: &ContextPool) {
-        if !self.share_sign_ins {
+        if !self.share_sign_ins || !contexts.has_remote_partitions() {
             return;
         }
+        for entry in self.mirrors.values() {
+            *entry.last_settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        self.last_periodic = Instant::now();
         for (partition, ctx) in contexts.remote_partitions() {
             self.reconcile_partition(&partition, ctx, LinkSide::Profile, None);
         }
@@ -927,8 +953,77 @@ impl CookieController {
         self.reconcile_partition(partition, ctx, changed, Some((request_id, out_tx)));
     }
 
+    /// Reconciles idle remote partitions immediately when tabs wake from dormancy so cookies
+    /// written while periodic polling was paused sync right away, without queueing a duplicate
+    /// pass behind any mirror whose reconcile is already in flight (such as a newly created
+    /// partition's initial copy).
+    pub fn flush_on_wake(&mut self, contexts: &ContextPool) {
+        if !self.share_sign_ins || !contexts.has_remote_partitions() {
+            return;
+        }
+        if self.dirty_all_profile.swap(false, Ordering::AcqRel) {
+            self.on_profile_dirty(contexts);
+            let _ = self.pump.send(crate::Event::Pump(0));
+            return;
+        }
+        let mut started_any = false;
+        for (partition, ctx) in contexts.remote_partitions() {
+            let busy = self
+                .mirrors
+                .get(&partition)
+                .is_some_and(|e| e.in_flight.load(Ordering::Acquire));
+            if busy {
+                continue;
+            }
+            let waiting_start =
+                self.gates.is_copying(&partition) && !self.mirrors.contains_key(&partition);
+            let side = if waiting_start {
+                LinkSide::Profile
+            } else {
+                self.mirrors
+                    .get(&partition)
+                    .and_then(|e| e.pending_side.lock().unwrap().take())
+                    .unwrap_or(LinkSide::Other)
+            };
+            self.reconcile_partition(&partition, ctx, side, None);
+            started_any = true;
+        }
+        self.last_periodic = Instant::now();
+        if started_any || !self.released_loads.is_empty() {
+            let _ = self.pump.send(crate::Event::Pump(0));
+        }
+    }
+
+    /// Whether any remote cookie mirror, wipe, sign-in copy gate, or deferred dirty flush is
+    /// currently pending or in flight.
+    pub fn has_in_flight(&self) -> bool {
+        if self.dirty_all_profile.load(Ordering::Acquire)
+            || !self.released_loads.is_empty()
+            || self.pending_ops.load(Ordering::Acquire) > 0
+            || self.gates.has_copying()
+            || self.draining.values().any(|c| c.load(Ordering::Acquire) > 0)
+        {
+            return true;
+        }
+        self.mirrors.values().any(|e| {
+            e.in_flight.load(Ordering::Acquire) || e.pending_side.lock().unwrap().is_some()
+        })
+    }
+
+    /// Earliest instant at which the main loop must wake to service a deferred cookie flush,
+    /// initial sign-in gate timeout, or (while awake with remote partitions) periodic mirror poll.
+    pub fn next_wake(&self, now: Instant, has_awake: bool, contexts: &ContextPool) -> Option<Instant> {
+        if self.dirty_all_profile.load(Ordering::Acquire) || !self.released_loads.is_empty() {
+            return Some(now);
+        }
+        let gate_wake = self.gates.next_deadline();
+        let periodic_wake = (has_awake && self.share_sign_ins && contexts.has_remote_partitions())
+            .then(|| self.last_periodic + MIRROR_POLL_INTERVAL);
+        [gate_wake, periodic_wake].into_iter().flatten().min()
+    }
+
     /// Periodic & deferred-dirty mirror reconciliation driven by `EngineManager::poll_picks`.
-    pub fn poll(&mut self, contexts: &ContextPool) {
+    pub fn poll(&mut self, contexts: &ContextPool, allow_periodic: bool) {
         let settled_partitions: Vec<String> = self
             .mirrors
             .iter()
@@ -940,7 +1035,8 @@ impl CookieController {
         for partition in settled_partitions {
             self.released_loads.extend(self.gates.settle(&partition));
         }
-        for (partition, timed_out) in self.gates.tick(Instant::now()) {
+        let now = Instant::now();
+        for (partition, timed_out) in self.gates.tick(now) {
             eprintln!(
                 "cookies: initial sign-in copy timed out for partition {partition}; releasing {} held navigation(s)",
                 timed_out.len()
@@ -956,24 +1052,43 @@ impl CookieController {
             self.on_profile_dirty(contexts);
             return;
         }
-        // Reconcile any partitions waiting for a prior wipe to drain, queued while a previous sync
-        // was in flight, or periodically every 1.5 s to pick up JS `document.cookie` / XHR writes.
-        let periodic = self.last_periodic.elapsed() >= MIRROR_POLL_INTERVAL;
+        if !contexts.has_remote_partitions() {
+            return;
+        }
+        let has_deferred = self.gates.has_copying()
+            || self.mirrors.values().any(|e| {
+                !e.in_flight.load(Ordering::Acquire) && e.pending_side.lock().unwrap().is_some()
+            });
+        // Reconcile partitions waiting for a prior wipe to drain or queued while a previous sync
+        // was in flight; run the 1.5 s periodic fallback only while at least one tab is awake so
+        // dormant engines sleep without polling (and flush immediately on the next tab wake).
+        let periodic = allow_periodic
+            && now.saturating_duration_since(self.last_periodic) >= MIRROR_POLL_INTERVAL;
+        if !has_deferred && !periodic {
+            return;
+        }
         if periodic {
-            self.last_periodic = Instant::now();
+            self.last_periodic = now;
         }
         for (partition, ctx) in contexts.remote_partitions() {
-            let waiting_start =
-                self.gates.is_copying(&partition) && !self.mirrors.contains_key(&partition);
-            let pending = self
+            let busy = self
                 .mirrors
                 .get(&partition)
-                .and_then(|e| e.pending_side.lock().unwrap().take());
+                .is_some_and(|e| e.in_flight.load(Ordering::Acquire));
+            let waiting_start =
+                self.gates.is_copying(&partition) && !self.mirrors.contains_key(&partition);
+            let pending = (!busy)
+                .then(|| {
+                    self.mirrors
+                        .get(&partition)
+                        .and_then(|e| e.pending_side.lock().unwrap().take())
+                })
+                .flatten();
             if waiting_start {
                 self.reconcile_partition(&partition, ctx, LinkSide::Profile, None);
             } else if let Some(side) = pending {
                 self.reconcile_partition(&partition, ctx, side, None);
-            } else if periodic {
+            } else if periodic && !busy {
                 self.reconcile_partition(&partition, ctx, LinkSide::Other, None);
             }
         }
@@ -1028,39 +1143,93 @@ impl CookieController {
             }
             return;
         }
-        let base_arc = entry.base.clone();
-        let in_flight = entry.in_flight.clone();
-        let cancel = entry.cancel.clone();
-        let initial_guard = (!entry.initial_settled.load(Ordering::Acquire)).then(|| {
-            Arc::new(InitialCopyGuard {
-                settled: entry.initial_settled.clone(),
-                pump: self.pump.clone(),
-            })
-        });
+        let in_flight = InFlightGuard::new(entry.in_flight.clone());
+        let expected_digests = (notify.is_none() && entry.initial_settled.load(Ordering::Acquire))
+            .then(|| *entry.last_settled_digests.lock().unwrap_or_else(|e| e.into_inner()))
+            .flatten();
         // Held by this batch until its last callback: an ended mirror's batch keeps the partition draining.
-        let batch = Arc::new(Draining::new(drain.clone(), self.pump.clone()).start());
-        let pump = self.pump.clone();
-        let profile_mgr_w = profile_mgr.clone();
-        let remote_mgr_r = remote_mgr.clone();
-        let remote_mgr_w = remote_mgr.clone();
-
-        visit_all(&profile_mgr, false, move |profile_res| {
-            visit_all(&remote_mgr_r, false, move |remote_res| {
-                let batch = batch;
-                let initial_guard = initial_guard;
-                if cancel.load(Ordering::Acquire) != LIVE {
-                    in_flight.store(false, Ordering::Release);
-                    if let Some((request_id, out_tx)) = notify {
-                        let _ = out_tx.send(EngineMsg::ProfileActionDone { request_id, ok: true });
-                    }
+        let ctx = ReconcileCtx {
+            profile_mgr,
+            remote_mgr,
+            base: entry.base.clone(),
+            settled_digests: entry.last_settled_digests.clone(),
+            cancel: entry.cancel.clone(),
+            in_flight,
+            initial_guard: (!entry.initial_settled.load(Ordering::Acquire)).then(|| {
+                InitialCopyGuard {
+                    settled: entry.initial_settled.clone(),
+                    pump: self.pump.clone(),
+                }
+            }),
+            batch: Draining::new(drain, self.pump.clone()).start(),
+            pump: self.pump.clone(),
+            changed,
+            notify,
+        };
+        let Some((expected_profile, expected_remote)) = expected_digests else {
+            Self::run_full_reconcile(ctx);
+            return;
+        };
+        let profile_mgr = ctx.profile_mgr.clone();
+        digest::visit_digest(&profile_mgr, move |profile_res| {
+            if ctx.cancel.load(Ordering::Acquire) != LIVE {
+                return;
+            }
+            let Ok(profile_digest) = profile_res else {
+                return;
+            };
+            if profile_digest != expected_profile {
+                *ctx.settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                Self::run_full_reconcile(ctx);
+                return;
+            }
+            let remote_mgr = ctx.remote_mgr.clone();
+            digest::visit_digest(&remote_mgr, move |remote_res| {
+                if ctx.cancel.load(Ordering::Acquire) != LIVE {
                     return;
                 }
-                let (Ok(profile_list), Ok(remote_list)) = (profile_res, remote_res) else {
-                    in_flight.store(false, Ordering::Release);
-                    if let Some((request_id, out_tx)) = notify {
-                        let _ = out_tx.send(EngineMsg::ProfileActionDone { request_id, ok: false });
-                    }
+                let Ok(remote_digest) = remote_res else {
                     return;
+                };
+                if remote_digest != expected_remote {
+                    *ctx.settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    Self::run_full_reconcile(ctx);
+                }
+            });
+        });
+    }
+
+    fn run_full_reconcile(ctx: ReconcileCtx) {
+        let ReconcileCtx {
+            profile_mgr,
+            remote_mgr,
+            base: base_arc,
+            settled_digests,
+            cancel,
+            initial_guard,
+            in_flight,
+            batch,
+            pump,
+            changed,
+            notify,
+        } = ctx;
+        let profile_mgr_w = profile_mgr.clone();
+        let remote_mgr_r = remote_mgr.clone();
+        let remote_mgr_w = remote_mgr;
+
+        digest::visit_all_filtered(&profile_mgr, false, true, move |profile_res| {
+            if cancel.load(Ordering::Acquire) != LIVE {
+                return finish_reconcile(in_flight, initial_guard, batch, notify, true);
+            }
+            let Ok((profile_list, profile_digest)) = profile_res else {
+                return finish_reconcile(in_flight, initial_guard, batch, notify, false);
+            };
+            digest::visit_all_filtered(&remote_mgr_r, false, true, move |remote_res| {
+                if cancel.load(Ordering::Acquire) != LIVE {
+                    return finish_reconcile(in_flight, initial_guard, batch, notify, true);
+                }
+                let Ok((remote_list, remote_digest)) = remote_res else {
+                    return finish_reconcile(in_flight, initial_guard, batch, notify, false);
                 };
                 let mut profile_map = HashMap::with_capacity(profile_list.len());
                 for c in profile_list {
@@ -1071,48 +1240,51 @@ impl CookieController {
                     remote_map.insert(CookieKey::from_cookie(&c), c);
                 }
                 let mut base = base_arc.lock().unwrap();
-                let mut keys: HashSet<CookieKey> = HashSet::with_capacity(
-                    base.len() + profile_map.len() + remote_map.len(),
-                );
-                keys.extend(base.keys().cloned());
-                keys.extend(profile_map.keys().cloned());
-                keys.extend(remote_map.keys().cloned());
-
                 let mut ops: Vec<(LinkSide, CookieKey, Option<WireCookie>, bool)> = Vec::new();
-                for key in keys {
-                    if is_loopback_host(&key.host) {
-                        continue;
-                    }
-                    let step = reconcile_cookie(
-                        base.get(&key),
-                        profile_map.get(&key),
-                        remote_map.get(&key),
-                        changed,
-                    );
-                    if let Some(b) = step.base {
-                        base.insert(key.clone(), b);
-                    } else {
-                        base.remove(&key);
-                    }
-                    if let Some((to, val)) = step.write {
-                        let target_secure = match to {
-                            LinkSide::Profile => profile_map.get(&key),
-                            LinkSide::Other => remote_map.get(&key),
+                {
+                    let mut apply = |key: &CookieKey,
+                                     profile: Option<&WireCookie>,
+                                     remote: Option<&WireCookie>| {
+                        let step = reconcile_cookie(base.get(key), profile, remote, changed);
+                        if let Some(b) = step.base {
+                            if base.get(key) != Some(&b) {
+                                base.insert(key.clone(), b);
+                            }
+                        } else {
+                            base.remove(key);
                         }
-                        .is_some_and(|c| c.secure);
-                        ops.push((to, key, val, target_secure));
+                        if let Some((to, val)) = step.write {
+                            let target_secure = match to {
+                                LinkSide::Profile => profile,
+                                LinkSide::Other => remote,
+                            }
+                            .is_some_and(|c| c.secure);
+                            ops.push((to, key.clone(), val, target_secure));
+                        }
+                    };
+                    for (key, profile) in &profile_map {
+                        apply(key, Some(profile), remote_map.get(key));
+                    }
+                    for (key, remote) in &remote_map {
+                        if !profile_map.contains_key(key) {
+                            apply(key, None, Some(remote));
+                        }
                     }
                 }
+                base.retain(|key, _| profile_map.contains_key(key) || remote_map.contains_key(key));
                 drop(base);
 
                 if ops.is_empty() {
-                    in_flight.store(false, Ordering::Release);
-                    if let Some((request_id, out_tx)) = notify {
-                        let _ = out_tx.send(EngineMsg::ProfileActionDone { request_id, ok: true });
+                    if cancel.load(Ordering::Acquire) == LIVE {
+                        *settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = Some((profile_digest, remote_digest));
                     }
-                    return;
+                    return finish_reconcile(in_flight, initial_guard, batch, notify, true);
                 }
 
+                *settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let batch = Arc::new(batch);
+                let initial_guard = initial_guard.map(Arc::new);
+                let in_flight = Arc::new(in_flight);
                 let now = now_unix_secs();
                 let rem = Arc::new(AtomicUsize::new(ops.len()));
                 // What this batch wrote into the profile, removed again if the person signs out
@@ -1154,10 +1326,11 @@ impl CookieController {
                             // above, which the cookie store runs first) is done.
                             let batch_done = batch_c.clone();
                             let initial_done = initial_c.clone();
+                            let in_flight_done = in_flight_c.clone();
                             let mut cb = completion_cb(move || {
                                 drop(batch_done);
                                 drop(initial_done);
-                                in_flight_c.store(false, Ordering::Release);
+                                in_flight_done.release();
                                 let _ = pump_c.send(crate::Event::Pump(0));
                                 if let Some((request_id, out_tx)) = notify_c.lock().unwrap().take()
                                 {

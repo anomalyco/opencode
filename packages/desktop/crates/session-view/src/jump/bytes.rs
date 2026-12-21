@@ -50,6 +50,11 @@ impl Ends {
                 total = total.saturating_add(k.capacity()).saturating_add(look_rc_bytes);
             }
         }
+        if let Ok(gliding) = self.gliding.try_borrow()
+            && let Some(w) = gliding.as_ref()
+        {
+            total = total.saturating_add(w.session.capacity());
+        }
         match &self.returning {
             Returning::Idle => {}
             Returning::Due { session, row, .. } | Returning::Waiting { session, row, .. } => {

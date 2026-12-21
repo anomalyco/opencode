@@ -2,7 +2,7 @@
 # Authenticode verification + deterministic .tar.zst/.zip packing (-Mode Pack) for Windows artifacts.
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)][ValidateSet('Unpack', 'Pack', 'UnpackEngines', 'PackEngines')][string]$Mode,
+  [Parameter(Mandatory)][ValidateSet('Unpack', 'Pack', 'UnpackEngines', 'PackEngines', 'UnpackDesktop', 'PackDesktop', 'StageSetup', 'PackSetup')][string]$Mode,
   [string]$StageDir = '',
   [string]$BundleRoot = '',
   [string]$InputArchive = '',
@@ -10,6 +10,7 @@ param(
   [string[]]$AllowPE = @(),
   [string[]]$AllowData = @(),
   [switch]$AllowLocales,
+  [switch]$AllowI18n,
   [switch]$AllowAnyData,
   [string]$RequireMinStackExe = '',
   [string]$OverlayFrom = '',
@@ -79,6 +80,94 @@ if ($Mode -eq 'PackEngines') {
   return
 }
 
+if ($Mode -eq 'UnpackDesktop') {
+  $cliVer = $env:OPENCODE_VERSION
+  if ($cliVer -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z') { throw "Invalid OPENCODE_VERSION: '$cliVer'" }
+  $data = @('notification-icon.png','LICENSE','THIRD_PARTY_NOTICES.md')
+  $tarExe = Join-Path $env:SystemRoot 'System32\tar.exe'
+  foreach ($a in 'x64', 'arm64') {
+    $stage = Join-Path $env:RUNNER_TEMP "work\desktop-$a"
+    & $PSCommandPath -Mode Unpack -Arch $a -BundleRoot '.' `
+      -InputArchive (Join-Path $env:RUNNER_TEMP "in\build-desktop-windows-$a\unsigned-desktop-windows-$a.zip") `
+      -StageDir $stage -AllowPE @('opencode-desktop.exe','opencode-desktop.dll') `
+      -RequireMinStackExe 'opencode-desktop.exe' -AllowData $data -AllowI18n
+    $cliTarget = if ($a -eq 'x64') { 'x64-baseline' } else { 'arm64' }
+    $tgz = Join-Path $env:RUNNER_TEMP "in\build-npm-windows\opencode-cli-windows-$cliTarget-$cliVer.tgz"
+    if (-not (Test-Path -LiteralPath $tgz -PathType Leaf)) { throw "Missing CLI tarball: $tgz" }
+    $entries = @(& $tarExe -tzf $tgz | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0 -or $entries.Count -eq 0) { throw "Failed to list CLI tarball: $tgz" }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $found = $false
+    foreach ($e in $entries) {
+      $n = $e.TrimEnd('/')
+      if ($e.StartsWith('/') -or $e.Contains('\') -or $e.Contains(':') -or ($n.Split('/') -contains '..') -or -not $seen.Add($n)) {
+        throw "Unsafe or duplicate tar entry in ${tgz}: $e"
+      }
+      if ($n -ceq 'package/bin/opencode.exe') { $found = $true }
+    }
+    if (-not $found) { throw "Missing package/bin/opencode.exe in $tgz" }
+    $psi = [Diagnostics.ProcessStartInfo]::new($tarExe)
+    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    foreach ($arg in '--fast-read', '-xzOf', $tgz, 'package/bin/opencode.exe') { [void]$psi.ArgumentList.Add($arg) }
+    $proc = [Diagnostics.Process]::Start($psi); $ms = [IO.MemoryStream]::new()
+    try {
+      $errTask = $proc.StandardError.ReadToEndAsync(); $proc.StandardOutput.BaseStream.CopyTo($ms); $proc.WaitForExit()
+      if ($proc.ExitCode -ne 0) { throw "Failed to stream opencode.exe from ${tgz}: $($errTask.GetAwaiter().GetResult())" }
+      $b = $ms.ToArray()
+    } finally { $ms.Dispose(); $proc.Dispose() }
+    $off = if ($b.Length -ge 0x100) { [BitConverter]::ToInt32($b, 0x3C) } else { -1 }
+    $expectedMachine = if ($a -eq 'arm64') { [uint16]0xAA64 } else { [uint16]0x8664 }
+    if ($off -lt 0 -or ($off + 104) -gt $b.Length -or [BitConverter]::ToUInt32($b, $off) -ne 0x00004550 -or
+        [BitConverter]::ToUInt16($b, $off + 4) -ne $expectedMachine -or [BitConverter]::ToUInt16($b, $off + 24) -ne 0x20B) {
+      throw "Invalid or wrong-arch injected CLI PE for $a in $tgz"
+    }
+    [IO.File]::WriteAllBytes((Join-Path $stage 'opencode-cli.exe'), $b)
+    [IO.File]::WriteAllText((Join-Path $stage 'opencode-cli.version'), "$cliVer`n", [Text.UTF8Encoding]::new($false))
+  }
+  return
+}
+if ($Mode -eq 'PackDesktop') {
+  foreach ($a in 'x64', 'arm64') {
+    & $PSCommandPath -Mode Pack -BundleRoot '.' -StageDir (Join-Path $env:RUNNER_TEMP "work\desktop-$a") `
+      -OutTarZst "$env:RUNNER_TEMP\out-zst-$a\opencode-desktop-win-$a.tar.zst" `
+      -OutZip "$env:RUNNER_TEMP\out-zip\opencode-desktop-win-$a.zip"
+  }
+  return
+}
+if ($Mode -eq 'StageSetup') {
+  $work = Join-Path $env:RUNNER_TEMP 'work'
+  if (Test-Path -LiteralPath $work) { Remove-Item -Recurse -Force -LiteralPath $work }
+  New-Item -ItemType Directory -Force -Path $work | Out-Null
+  foreach ($a in 'x64', 'arm64') {
+    $src = Join-Path $env:RUNNER_TEMP "in\pack-desktop-windows-$a\opencode-desktop-win-$a.exe"
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing setup executable: $src" }
+    $b = [IO.File]::ReadAllBytes($src)
+    if ($b.Length -lt 0x100) { throw "Truncated setup PE: $src" }
+    $off = [BitConverter]::ToInt32($b, 0x3C)
+    if ($off -lt 0 -or ($off + 104) -gt $b.Length -or [BitConverter]::ToUInt32($b, $off) -ne 0x00004550) { throw "Invalid PE header: $src" }
+    $expectedMachine = if ($a -eq 'arm64') { [uint16]0xAA64 } else { [uint16]0x8664 }
+    $machine = [BitConverter]::ToUInt16($b, $off + 4)
+    $optMagic = [BitConverter]::ToUInt16($b, $off + 24)
+    if ($machine -ne $expectedMachine -or $optMagic -ne 0x20B) { throw "Setup PE arch/magic mismatch for $a (machine=0x$($machine.ToString('x4')) magic=0x$($optMagic.ToString('x')))" }
+    Copy-Item -LiteralPath $src -Destination (Join-Path $work "opencode-desktop-win-$a.exe") -Force
+  }
+  Write-Output 'ok - staged Windows desktop setups (x64, arm64)'
+  return
+}
+if ($Mode -eq 'PackSetup') {
+  $work = Join-Path $env:RUNNER_TEMP 'work'
+  $out = Join-Path $env:RUNNER_TEMP 'out'
+  & $PSCommandPath -Mode Pack -BundleRoot '.' -StageDir $work
+  New-Item -ItemType Directory -Force -Path $out | Out-Null
+  foreach ($a in 'x64', 'arm64') {
+    $src = Join-Path $work "opencode-desktop-win-$a.exe"
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing signed setup: $src" }
+    Copy-Item -LiteralPath $src -Destination (Join-Path $out "opencode-desktop-win-$a.exe") -Force
+  }
+  Write-Output 'ok - verified and packed Windows desktop setups (x64, arm64)'
+  return
+}
+
 if ($Mode -eq 'Unpack') {
   if (-not $InputArchive -or -not (Test-Path -LiteralPath $InputArchive)) { throw "Missing -InputArchive '$InputArchive'." }
   if (-not $Arch) { throw '-Arch (x64 or arm64) is required for -Mode Unpack.' }
@@ -136,7 +225,7 @@ if ($Mode -eq 'Unpack') {
         $stack = [BitConverter]::ToUInt64($b, $off + 24 + 72)
         if ($stack -lt 8388608) { throw "$rel SizeOfStackReserve=$stack (< 8 MiB required)" }
       }
-    } elseif ($AllowAnyData -or ($AllowData -contains $rel) -or ($AllowLocales -and $rel -match '^locales/[A-Za-z0-9_-]+\.pak$')) {
+    } elseif ($AllowAnyData -or ($AllowData -contains $rel) -or ($AllowLocales -and $rel -match '^locales/[A-Za-z0-9_-]+\.pak$') -or ($AllowI18n -and $rel -match '^i18n/[A-Za-z0-9_-]+\.(txt|spans)$')) {
       continue
     } else {
       throw "Unexpected non-PE file in $BundleRoot`: $rel"
@@ -193,7 +282,8 @@ if ($OutTarZst) {
   $ordered = @($priority | Where-Object { $rels -contains $_ }) + @($rels | Where-Object { $priority -notcontains $_ } | Sort-Object)
   [string[]]$entries = @(if ($BundleRoot -eq '.') { $ordered } else { $ordered | ForEach-Object { "$BundleRoot/$_" } })
   if ($entries.Count -eq 0) { throw "No files found under $root to pack" }
-  & $tarExe --format ustar --zstd --options 'zstd:compression-level=19' -cf $OutTarZst -C $StageDir @entries
+  $zstLevel = if ($env:OPENCODE_CHANNEL -eq 'latest') { 19 } else { 3 }
+  & $tarExe --format ustar --zstd --options "zstd:compression-level=$zstLevel,zstd:threads=0" -cf $OutTarZst -C $StageDir @entries
   if ($LASTEXITCODE -ne 0) { throw "tar failed creating $OutTarZst" }
   Write-Output "ok - packed $OutTarZst ($(Get-Item -LiteralPath $OutTarZst | ForEach-Object Length) bytes)"
 }
@@ -201,6 +291,7 @@ if ($OutZip) {
   $parent = Split-Path -Parent $OutZip
   if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
   if (Test-Path -LiteralPath $OutZip) { Remove-Item -Force -LiteralPath $OutZip }
-  [IO.Compression.ZipFile]::CreateFromDirectory($StageDir, $OutZip, [IO.Compression.CompressionLevel]::Optimal, $false)
+  $zipLevel = if ($env:OPENCODE_CHANNEL -eq 'latest') { [IO.Compression.CompressionLevel]::Optimal } else { [IO.Compression.CompressionLevel]::Fastest }
+  [IO.Compression.ZipFile]::CreateFromDirectory($StageDir, $OutZip, $zipLevel, $false)
   Write-Output "ok - packed $OutZip ($(Get-Item -LiteralPath $OutZip | ForEach-Object Length) bytes)"
 }

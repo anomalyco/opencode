@@ -2,33 +2,36 @@ use std::borrow::Cow;
 use std::fmt;
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::{Value, value::RawValue};
+use serde_json::value::RawValue;
 
 use super::super::lenient::{Atom, KeyStr, WirePartNative, drain_seq, map_visitor, seq_visitor};
 use super::{atom_i64_lossy, atom_into_cow};
+use crate::model::attachment::{WireOptFileFields, parse_attachment_fields};
 use crate::model::{
     Attachment, OptTimestamp, Part, ProseText, ReasoningText, TextPhase, ToolPayload, ToolStatus,
-    parse_attachment,
 };
 
 #[derive(Default)]
-struct WireToolContent {
-    output: Option<Box<str>>,
+struct WireToolContent<'a> {
+    output: Option<Cow<'a, str>>,
     files: Vec<Attachment>,
 }
 
-seq_visitor!('de, WireToolContent, WireToolContent::default(), |seq| {
-    let mut texts: Vec<String> = Vec::new();
+seq_visitor!('de, WireToolContent<'de>, WireToolContent::default(), |seq| {
+    let mut texts: Vec<Cow<'de, str>> = Vec::new();
     let mut files: Vec<Attachment> = Vec::new();
-    while let Some(mut v) = seq.next_element::<Value>()? {
-        match v["type"].as_str() {
+    while let Some(WireOptFileFields(item)) = seq.next_element()? {
+        let Some(f) = item else { continue };
+        match f.ty.as_deref() {
             Some("text") => {
-                if let Some(Value::String(t)) = v.as_object_mut().and_then(|m| m.remove("text")) {
+                if let Some(t) = f.text {
                     texts.push(t);
                 }
             }
             None | Some("file") => {
-                if let Some(f) = parse_attachment(&v) { files.push(f); }
+                if let Some(att) = parse_attachment_fields(&f) {
+                    files.push(att);
+                }
             }
             _ => {}
         }
@@ -36,8 +39,18 @@ seq_visitor!('de, WireToolContent, WireToolContent::default(), |seq| {
     files.shrink_to_fit();
     let output = match texts.len() {
         0 => None,
-        1 => texts.pop().map(String::into_boxed_str),
-        _ => Some(texts.join("\n").into_boxed_str()),
+        1 => texts.pop(),
+        _ => {
+            let total: usize = texts.iter().map(|s| s.len()).sum::<usize>() + texts.len() - 1;
+            let mut joined = String::with_capacity(total);
+            for (i, t) in texts.iter().enumerate() {
+                if i > 0 {
+                    joined.push('\n');
+                }
+                joined.push_str(t);
+            }
+            Some(Cow::Owned(joined))
+        }
     };
     Ok(WireToolContent { output, files })
 });
@@ -79,7 +92,7 @@ struct WireToolState<'a> {
     input_raw: Option<&'a RawValue>,
     metadata_raw: Option<&'a RawValue>,
     error: Option<Box<str>>,
-    content: WireToolContent,
+    content: WireToolContent<'a>,
 }
 
 map_visitor!('de, WireToolState<'de>, WireToolState::default(), |map| {
@@ -90,7 +103,7 @@ map_visitor!('de, WireToolState<'de>, WireToolState::default(), |map| {
             "input" => out.input_raw = Some(map.next_value::<&'de RawValue>()?),
             "metadata" => out.metadata_raw = Some(map.next_value::<&'de RawValue>()?),
             "error" => out.error = map.next_value::<WireToolError>()?.0,
-            "content" => out.content = map.next_value::<WireToolContent>()?,
+            "content" => out.content = map.next_value::<WireToolContent<'de>>()?,
             _ => { map.next_value::<IgnoredAny>()?; }
         }
     }
@@ -98,11 +111,11 @@ map_visitor!('de, WireToolState<'de>, WireToolState::default(), |map| {
 });
 
 #[derive(Default)]
-struct WirePartTime {
-    created: Option<i64>,
+pub(super) struct WirePartTime {
+    pub(super) created: Option<i64>,
     created_i: i64,
     completed: Option<i64>,
-    ran: Option<i64>,
+    pub(super) ran: Option<i64>,
 }
 
 map_visitor!('de, WirePartTime, WirePartTime::default(), |map| {
@@ -174,7 +187,7 @@ map_visitor!('de, PartItem, PartItem(None), |map| {
             let meta_str = st.metadata_raw.map_or("null", RawValue::get);
             let ran = time.ran.or(time.created);
             let settled = matches!(status, ToolStatus::Completed | ToolStatus::Error);
-            let payload = ToolPayload::from_preview_settled(&name, input_str, meta_str, st.content.output, None, st.error, ran, settled);
+            let payload = ToolPayload::from_preview_borrowed(&name, input_str, meta_str, st.content.output.as_deref(), None, st.error.as_deref(), ran, settled);
             Ok(PartItem(Some((Part::tool(id, &name, status, st.content.files, payload), None))))
         }
         _ => Ok(PartItem(None)),

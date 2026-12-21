@@ -4,9 +4,8 @@
 use super::{SETTINGS_PAGES, SETTINGS_SCREEN};
 use opencode_feature_settings::{
     ABOUT_NOTICES_OVERLAY_ID, GO_USAGE_OVERLAY_ID, OVERLAY_ID, PROVIDER_REMOVAL_OVERLAY_ID, Scheme, Settings,
-    THEME_PICKER_OVERLAY_ID, WORKTREE_DELETE_OVERLAY_ID, back_to_app, change_settings, close_settings, open_settings,
-    open_settings_at, pages, search, set_fold_user, set_scheme, set_show_agent, settings_key,
-    toggle_settings,
+    THEME_PICKER_OVERLAY_ID, WORKTREE_DELETE_OVERLAY_ID, change_settings, pages, set_fold_user, set_scheme,
+    set_show_agent,
 };
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration};
 use opencode_kit::model::Project;
@@ -20,8 +19,21 @@ impl App {
         self.kernel.slots.get(&SETTINGS_SCREEN).is_open()
     }
 
+    pub fn settings_is_capturing(&self) -> bool {
+        self.settings_open()
+            && self.kernel.slots.untracked(&SETTINGS_PAGES).shortcuts.capture.is_capturing()
+    }
+
     pub fn set_settings_open(&mut self, open: bool) {
+        if self.settings_open() != open {
+            crate::start_location::cancel_pending_new_session(self);
+        }
         self.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(open);
+        if open {
+            super::split::on_screen_opened_direct(self);
+        } else {
+            super::split::on_screen_closed_direct(self);
+        }
     }
 
     /// Effective theme id painted this frame: active theme-picker live preview when open, else saved theme.
@@ -39,15 +51,15 @@ impl App {
     }
 
     pub fn open_settings(&mut self) {
-        open_settings(self);
+        super::split::open_at(self, pages::Page::General);
     }
 
     pub fn open_settings_at(&mut self, page: pages::Page) {
-        open_settings_at(self, page);
+        super::split::open_at(self, page);
     }
 
     pub fn close_settings(&mut self) {
-        close_settings(self);
+        super::split::close_app(self);
     }
 
     pub(crate) fn change_settings(&mut self, f: impl FnOnce(&mut Settings)) {
@@ -117,12 +129,12 @@ impl App {
     }
 
     pub fn settings_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        settings_key(self, ev, tx)
+        super::split::key_app(self, ev, tx)
     }
 
     pub fn toggle_settings(&mut self, tx: &mut Tx) {
         let was_open = self.settings_open();
-        toggle_settings(self, tx);
+        super::split::toggle_app(self, tx);
         if was_open && !self.settings_open() && self.window.focused {
             crate::notifications::seen_routed(self);
         }
@@ -186,27 +198,32 @@ impl App {
     /// Initializes a freshly opened dedicated Settings window at `(page, server)`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_settings_window_target(&mut self, page: pages::Page, server: opencode_kit::servers::ServerKey) {
-        self.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = server;
+        if self.kernel.slots.untracked(&SETTINGS_PAGES).server.key != server {
+            self.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = server;
+        }
         self.open_settings_at(page);
     }
 
     /// Navigates an already-open dedicated Settings window to `(page, server)`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn navigate_settings_window(&mut self, page: pages::Page, server: opencode_kit::servers::ServerKey, tx: &mut Tx) {
-        self.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = server;
+        if self.kernel.slots.untracked(&SETTINGS_PAGES).server.key != server {
+            self.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = server;
+        }
         self.open_settings_page(page, tx);
     }
 
     pub fn open_settings_page(&mut self, page: pages::Page, tx: &mut Tx) {
-        pages::open_page(self, page, tx);
+        super::split::open_page(self, page, tx);
     }
 
     pub fn edit_project(&mut self, dir: &str, tx: &mut Tx) {
-        pages::project::edit_project(self, dir, tx);
+        super::split::edit_project_app(self, dir, tx);
     }
 
-    pub fn apply_project(&mut self, updated: Project) {
-        match self.projects.iter_mut().find(|p| p.id == updated.id) {
+    pub fn apply_project(&mut self, mut updated: Project) {
+        crate::projects::preserve_project_activity(rune::Tracked::untracked(&self.projects), std::slice::from_mut(&mut updated));
+        match self.projects.iter_mut().find(|p| crate::projects::same_project_entry(p, &updated)) {
             Some(p) => *p = updated,
             None => self.projects.push(updated),
         }
@@ -224,7 +241,13 @@ impl Feature<App> for SettingsFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder
             .register_slot(&SETTINGS_SCREEN)
-            .register_slot(&SETTINGS_PAGES);
+            .register_slot(&SETTINGS_PAGES)
+            .register_slot(&super::split::SETTINGS_SPLIT)
+            .register_slot(&crate::appearance::custom_themes::CUSTOM_THEMES);
+        builder.add_setup("settings.split_waker", |s, w| {
+            rune::split::set_stale_build_waker(w.clone());
+            s.kernel.slots.get_or_default_mut_untracked(&super::split::SETTINGS_SPLIT).set_waker(w);
+        });
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "settings",
@@ -253,90 +276,84 @@ impl Feature<App> for SettingsFeature {
             crate::commands::order::TEXT_RENDERING_CYCLE,
             |s, _| s.set_text_renderer(s.settings.text_renderer.cycle()),
         ));
+        use super::split::{self, SettingsOverlay};
         builder.register_overlay(
             OverlayRegistration::<App>::new(ABOUT_NOTICES_OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    pages::about::notices_dialog(s, p, cx)
+                    split::render_overlay(s, cx, SettingsOverlay::AboutNotices)
                 })
                 .above(crate::terminal::PASTE_OVERLAY_ID)
-                .with_dismiss(|s, tx| {
-                    tx.instant();
-                    pages::about::close_notices(s);
-                }),
+                .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SettingsOverlay::AboutNotices)),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(WORKTREE_DELETE_OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    pages::worktrees::dialog(s, p, cx)
+                    split::render_overlay(s, cx, SettingsOverlay::WorktreeDelete)
                 })
                 .above(crate::terminal::PASTE_OVERLAY_ID)
-                .with_dismiss(|s, tx| {
-                    let attempt = match &s.kernel.slots.get(&SETTINGS_PAGES).worktrees.delete.phase {
-                        pages::worktrees::Phase::ConfirmingOne { attempt, .. }
-                        | pages::worktrees::Phase::ConfirmingMany { attempt, .. } => Some(*attempt),
-                        _ => None,
-                    };
-                    if let Some(attempt) = attempt {
-                        tx.instant();
-                        pages::worktrees::dispatch(s, pages::worktrees::Event::ConfirmCancelled { attempt });
-                    }
-                }),
+                .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SettingsOverlay::WorktreeDelete)),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(OVERLAY_ID)
                 // Full-page Settings renders inside `shell`'s main panel (not as an overlay), so its
                 // key handler runs last in `key_band::LOW`, after both switchers.
                 .with_key_in(crate::overlays::key_band::LOW, |s, ev, tx| s.settings_key(ev, tx))
-                .with_dismiss(|s, tx| back_to_app(s, tx)),
+                .with_dismiss(split::back_to_app_app),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(GO_USAGE_OVERLAY_ID)
                 // Rendered inline from `pages::go_usage::trigger` via `El::portal(POPOVERS, ...)`.
-                .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| pages::go_usage::key(s, ev, tx))
-                .with_dismiss(|s, tx| {
-                    tx.instant();
-                    pages::go_usage::close(s);
-                }),
+                .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| {
+                    split::key_overlay(s, ev, tx, SettingsOverlay::GoUsage)
+                })
+                .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SettingsOverlay::GoUsage)),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(THEME_PICKER_OVERLAY_ID)
                 // Rendered inline from `pages::theme_picker::trigger` via `El::portal(POPOVERS, ...)`.
-                .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| pages::theme_picker::key(s, ev, tx))
-                .with_dismiss(|s, tx| {
-                    tx.instant();
-                    pages::theme_picker::dispatch(s, pages::theme_picker::Event::Closed { restore_focus: true }, tx);
-                }),
+                .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| {
+                    split::key_overlay(s, ev, tx, SettingsOverlay::ThemePicker)
+                })
+                .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SettingsOverlay::ThemePicker)),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(PROVIDER_REMOVAL_OVERLAY_ID)
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
-                    if s.settings_open() {
-                        let p = &crate::palette::pal(s.dark(cx));
-                        pages::providers::confirmation(s, p, cx)
-                    } else {
-                        Vec::new()
-                    }
+                    split::render_overlay(s, cx, SettingsOverlay::ProviderRemoval)
                 })
                 .above("dialog.servers")
-                .with_dismiss(|s, tx| {
-                    pages::providers::step_accounts(s, pages::providers::Event::Cancel, tx);
-                }),
+                .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SettingsOverlay::ProviderRemoval)),
         );
         use crate::tick::stage;
-        builder.schedule(stage::INGEST_LOCAL, "settings.search", |s, _, tx| search::poll(s, tx));
+        builder.schedule(stage::INGEST_LOCAL, "settings.split", |s, _, tx| split::poll(s, tx));
+        builder.schedule(stage::INGEST_LOCAL, "settings.search", |s, _, tx| {
+            split::poll_with(s, |m, s| (m.poll_search_and_models)(s, tx))
+        }).after("settings.split");
         builder.schedule(stage::INGEST_LOCAL, "settings.servers_unavailable", |s, _, tx| {
-            pages::servers::unavailable::poll(s, tx);
-            false
+            split::poll_with(s, |m, s| {
+                (m.poll_servers_unavailable)(s, tx);
+                false
+            })
         });
-        builder.schedule(stage::DERIVE_TIMELINE, "settings.worktrees", |s, _, tx| pages::worktrees::poll(s, tx));
-        builder.schedule(stage::REACT_STATUS, "settings.project", |s, _, tx| pages::project::poll(s, tx));
-        builder.schedule(stage::REACT_STATUS, "settings.about", |s, now, tx| pages::about::poll(s, now, tx));
-        builder.schedule(stage::REACT_STATUS, "settings.theme_picker", |s, now, tx| pages::theme_picker::poll(s, now, tx));
-        builder.schedule(stage::REACT_STATUS, "settings.secrets", |s, _, tx| pages::secrets::poll(s, tx));
+        builder.schedule(stage::DERIVE_TIMELINE, "settings.worktrees", |s, _, tx| {
+            split::poll_with(s, |m, s| (m.poll_worktrees)(s, tx))
+        });
+        builder.schedule(stage::REACT_STATUS, "settings.project", |s, _, tx| {
+            split::poll_with(s, |m, s| (m.poll_project)(s, tx))
+        });
+        builder.schedule(stage::REACT_STATUS, "settings.about", |s, now, tx| {
+            split::poll_with(s, |m, s| (m.poll_about)(s, now, tx))
+        });
+        builder.schedule(stage::REACT_STATUS, "settings.theme_picker", |s, now, tx| {
+            split::poll_with(s, |m, s| (m.poll_theme_picker)(s, now, tx))
+        });
+        builder.schedule(stage::REACT_STATUS, "settings.secrets", |s, _, tx| {
+            split::poll_with(s, |m, s| (m.poll_secrets)(s, tx))
+        });
         // Precaution: shares `SETTINGS_PAGES.project` with `settings.project`.
-        builder.schedule(stage::REACT_STATUS, "settings.projects", |s, _, _| pages::projects::poll(s)).after("settings.project");
+        builder.schedule(stage::REACT_STATUS, "settings.projects", |s, _, _| {
+            split::poll_with(s, |m, s| (m.poll_projects)(s))
+        }).after("settings.project");
         #[cfg(target_arch = "wasm32")]
         {
             builder.add_setup("settings.themes_waker", |_, w| {
