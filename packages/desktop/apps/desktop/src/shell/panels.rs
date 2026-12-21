@@ -472,6 +472,8 @@ impl App {
         pub fn open_side_tab(&mut self, key: &str, target_pane: Option<SessionPane>, preview: bool, first: bool, tx: &mut Tx);
         pub fn move_side_tab(&mut self, key: &str, pane: SessionPane, before: Option<&str>, tx: &mut Tx);
         pub fn promote_preview_tab(&mut self, key: &str);
+        pub fn freeze_label(&self, key: &str) -> Option<&'static str>;
+        pub fn toggle_freeze(&mut self, key: &str, tx: &mut Tx);
         pub fn close_side_tab(&mut self, key: &str, tx: &mut Tx);
         pub fn close_side_tab_from_key(&mut self, key: &str, tx: &mut Tx);
         pub fn try_close_side_tab(&mut self, tx: &mut Tx) -> bool;

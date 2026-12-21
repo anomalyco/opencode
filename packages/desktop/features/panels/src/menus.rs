@@ -610,18 +610,23 @@ struct TabMenuMeta {
     browser: Option<(u64, Option<String>)>,
 }
 
+/// The Freeze or Unfreeze row for tab `key`'s menu, also offered by panels with their own
+/// tab menu (such as terminals). A saved tab can always be unfrozen, even with the flag off.
+pub fn freeze_label(host: &dyn PanelsHost, key: &str) -> Option<&'static str> {
+    let reg = resolve_side_region(host)?;
+    let entry = reg.entry(key)?;
+    if entry.frozen {
+        return Some(opencode_i18n::t!("rune.tabs.unfreeze"));
+    }
+    (!entry.tab.pinned && !entry.tab.transient && host.can_freeze_tabs(&reg.session_id))
+        .then(|| opencode_i18n::t!("rune.tabs.freeze"))
+}
+
 fn tab_menu_meta(host: &dyn PanelsHost, target_key: &str) -> TabMenuMeta {
     let reg = resolve_side_region(host);
     let entry = reg.as_ref().and_then(|r| r.entry(target_key));
     let can_close = entry.is_some_and(|e| e.tab.can_close());
-    // A saved tab can always be unfrozen, even if the flag has since been disabled.
-    let freeze_label = entry.and_then(|e| {
-        if e.frozen {
-            return Some(opencode_i18n::t!("rune.tabs.unfreeze"));
-        }
-        (!e.tab.pinned && !e.tab.transient && host.can_freeze_tabs(&reg.as_ref()?.session_id))
-            .then(|| opencode_i18n::t!("rune.tabs.freeze"))
-    });
+    let freeze_label = freeze_label(host, target_key);
     let pane = entry.map_or(SessionPane::Side, |e| e.pane);
     let others: Vec<String> = reg
         .as_ref()

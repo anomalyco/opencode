@@ -498,7 +498,7 @@ pub fn hide_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     }
 }
 
-pub(crate) fn toggle_freeze(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
+pub fn toggle_freeze(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     tx.instant();
     release_strip_width_holds(host);
     host.side_mut().menu.close_tab_menu();

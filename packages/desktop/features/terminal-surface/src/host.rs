@@ -287,6 +287,15 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
     fn close_side_tab_from_key(&mut self, key: &str, tx: &mut Tx) {
         self.close_side_tab(key, tx);
     }
+    /// The Freeze or Unfreeze row for side tab `key`'s menu, when the strip offers one.
+    fn side_tab_freeze_label(&self, key: &str) -> Option<&'static str> {
+        let _ = key;
+        None
+    }
+    /// Freezes or unfreezes side tab `key` in the active session's panel strip.
+    fn toggle_side_tab_freeze(&mut self, key: &str, tx: &mut Tx) {
+        let _ = (key, tx);
+    }
     /// Forwards a tab-title drag gesture to the host's side-panel tab strip.
     fn side_tab_gesture(&mut self, key: &str, title: &str, draggable: bool, shown: bool, drag: &Drag, tx: &mut Tx) {
         let _ = (key, title, draggable, shown, drag, tx);
