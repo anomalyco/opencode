@@ -5,17 +5,14 @@
 //   app does and fetches that locale's `i18n/<id>.json` (the module reads the same file a moment
 //   later);
 // - boot.js gets the shared bounded response reader (`crates/ureq-web/src/body.js`);
-// - static `./snippets/**/*.js` ES modules imported by `app.js` are inlined into lexically isolated
-//   IIFEs (with safe bailout to external files) so cold loads skip extra module fetches and digests;
 // - the worker gets the build's id and the files the first frame needs;
 // - emitted JS, HTML/CSS, split-manifest.json, themes.json, and manifest.webmanifest are minified/compacted before hashing.
 // Usage: node (or bun) scripts/web-page.mjs <built folder> [--playground]
 import { createHash } from "node:crypto"
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { dirname, join, relative, sep } from "node:path"
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { join, relative, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { minifyJs, scanString } from "./web-minify.mjs"
-import { inlineSnippets, stampSnippetImports } from "./web-snippets.mjs"
 
 const out = process.argv[2]
 const playground = process.argv.includes("--playground")
@@ -30,6 +27,7 @@ const BOOT_PRELOAD_MARKER = '<link rel="modulepreload" href="boot.js">'
 const APP_PRELOAD_MARKER = '<link rel="modulepreload" href="app.js">'
 const BOOT_SCRIPT_MARKER = '<script type="module" blocking="render" src="boot.js"></script>'
 const BODY_MARKER = "/* bounded-response-reader */"
+const SNIPPET_IMPORT_RE = /((?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)['"]\.\/snippets\/[^'"?]+\.js)(?:\?v=[0-9a-f]{12})?(['"])/g
 
 const CSS_NB = new Set("{};,>~)"), CSS_NA = new Set("{};,>~:(")
 const HTML_TRIM = new Set("!doctype html head body title meta link style base div section article aside main header footer nav ul ol li dl dt dd table thead tbody tfoot tr th td form fieldset legend p h1 h2 h3 h4 h5 h6 hr br pre".split(" "))
@@ -126,7 +124,7 @@ function minifyHtml(src) {
 
 // Strip any prior `?v=<build>` stamp from `app.js` snippet imports before mode checks and
 // hashing so `-SkipCargo` re-runs stay idempotent and produce the exact same build hash.
-const rawAppJs = stampSnippetImports(minifyJs(readFileSync(join(out, "app.js"), "utf8")), null)
+const rawAppJs = minifyJs(readFileSync(join(out, "app.js"), "utf8")).replace(SNIPPET_IMPORT_RE, "$1$2")
 const hasPlaygroundExport = /\bexport\s+function\s+playground_mode\s*\(/.test(rawAppJs)
 if (playground && !hasPlaygroundExport) {
   throw new Error("built wasm does not include the `playground` feature; rebuild with -Playground (without -SkipCargo)")
@@ -142,15 +140,11 @@ const files = (dir) =>
         .sort()
     : []
 const rel = (file) => relative(out, file).split(sep).join("/")
-const allSnippets = files(join(out, "snippets"))
+const snippets = files(join(out, "snippets"))
   .map(rel)
   .filter((f) => f.endsWith(".js"))
   .sort()
-const allSnippetJs = new Map(allSnippets.map((snippet) => [snippet, minifyJs(readFileSync(join(out, snippet), "utf8"))]))
-const bundled = inlineSnippets(rawAppJs, allSnippetJs)
-const appJs = bundled.inlined.size > 0 ? minifyJs(bundled.code) : rawAppJs
-const snippets = allSnippets.filter((snippet) => !bundled.inlined.has(snippet))
-const snippetJs = new Map(snippets.map((snippet) => [snippet, allSnippetJs.get(snippet)]))
+const snippetJs = new Map(snippets.map((snippet) => [snippet, minifyJs(readFileSync(join(out, snippet), "utf8"))]))
 const pluginPacks = files(join(out, "plugins"))
   .map(rel)
   .filter((f) => f.endsWith(".psbcpack"))
@@ -208,13 +202,13 @@ const bodyJs = readFileSync(join(root, "crates", "ureq-web", "src", "body.js"), 
   .replace(/\bexport\s+(?=(?:async\s+)?function\b)/g, "")
 const bootJs = minifyJs(bootTemplate.replace(BODY_MARKER, () => bodyJs))
 
-// Hash the Wasm binary together with generated JS bindings (`app.js`, remaining `snippets/**/*.js`),
+// Hash the Wasm binary together with generated JS bindings (`app.js`, `snippets/**/*.js`),
 // the boot module, the shell templates, WOFF2 fonts, and lazy Rune Wasm/math assets so
 // service-worker cache versions stay atomic across updates.
 const hasher = createHash("sha256")
   .update(wasm)
   .update("\0app.js\0")
-  .update(appJs)
+  .update(rawAppJs)
   .update("\0index.html\0")
   .update(minifyHtml(htmlTemplate.replace(PRELOAD_MARKER, "<link>").replace(WASM_PRELOAD_MARKER, "<meta>")))
   .update("\0boot.js\0")
@@ -285,7 +279,7 @@ const json = JSON.stringify(page).replaceAll("</", "<\\/")
 // Stamp `?v=${build}` on every build-coupled script, modulepreload, and wasm-bindgen snippet
 // import so an in-process PWA reload never pairs a new Wasm binary with a stale JS module from
 // Blink/WebKit's renderer MemoryCache or an upstream URL-keyed proxy cache.
-const stampedAppJs = stampSnippetImports(appJs, build)
+const stampedAppJs = rawAppJs.replace(SNIPPET_IMPORT_RE, `$1?v=${build}$2`)
 const wasmPreload = `<link rel="preload" href="app_bg.wasm?v=${build}" as="fetch" type="application/wasm" crossorigin>`
 const preloads = snippets
   .map((f) => `<link rel="modulepreload" href="${f.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}?v=${build}">`)
@@ -297,19 +291,6 @@ const html = minifyHtml((preloads ? htmlTemplate.replace(PRELOAD_MARKER, () => p
   .replace(WASM_PRELOAD_MARKER, () => wasmPreload)
   .replace(PAGE_MARKER, () => `<script id="page" type="application/json">${json}</script>`))
 writeFileSync(join(out, "app.js"), stampedAppJs)
-const snippetsRoot = join(out, "snippets")
-const snippetsPrefix = snippetsRoot + sep
-for (const snippet of bundled.inlined) {
-  const file = join(out, snippet)
-  rmSync(file, { force: true })
-  for (let dir = dirname(file); dir.startsWith(snippetsPrefix); dir = dirname(dir)) {
-    if (readdirSync(dir).length > 0) break
-    rmSync(dir, { recursive: true, force: true })
-  }
-}
-if (bundled.inlined.size > 0 && existsSync(snippetsRoot) && readdirSync(snippetsRoot).length === 0) {
-  rmSync(snippetsRoot, { recursive: true, force: true })
-}
 writeFileSync(join(out, "index.html"), html)
 writeFileSync(join(out, "boot.js"), bootJs)
 writeFileSync(join(out, "warm.js"), warmJs)
@@ -364,4 +345,4 @@ const worker = swTemplate
   .replace("__SHELL__", () => JSON.stringify(shell))
   .replace("__DIGESTS__", () => JSON.stringify(digests))
 writeFileSync(join(out, "sw.js"), worker)
-console.log(`web page: build ${build}, ${Object.keys(english).length} messages, ${snippets.length} preloaded snippets (${bundled.inlined.size} inlined), ${shell.length} files in the shell`)
+console.log(`web page: build ${build}, ${Object.keys(english).length} messages, ${snippets.length} preloaded snippets, ${shell.length} files in the shell`)
