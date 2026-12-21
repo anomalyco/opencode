@@ -206,11 +206,11 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         }
     }
     prompt
-        // `ps-4 pt-4 pb-2`, and 12 less the gutter at the end
-        // (`editor.tsx:314`, `editor.css:29-34`), on the editor itself,
-        // so they follow its own direction and cover the full hit box.
-        .pl(16.0)
-        .pr(12.0 - SCROLLBAR)
+        // Symmetric horizontal padding on the editor itself. `prompt_dir` gives every
+        // line its own direction (`dir_by_paragraph`), so a wrapped line of the opposite
+        // direction aligns to the end side; an asymmetric end inset (12 less the scrollbar
+        // gutter) left it touching the border. The scrollbar gutter stays in `editor-pad`.
+        .px(16.0)
         .pt(16.0)
         .pb(8.0)
         .color(p.text)
