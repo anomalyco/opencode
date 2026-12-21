@@ -386,6 +386,7 @@ impl TerminalPane {
         if changed && !focused {
             for ws in self.workspaces.values() {
                 for tab in &ws.tabs {
+                    tab.retained.clear_held_keys();
                     if let mount::TextDrag::Reporting { button, x_bits, y_bits } = tab.drag.get() {
                         tab.drag.set(mount::TextDrag::Idle);
                         tab.retained.last_mouse_cell.set(None);

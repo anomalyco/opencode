@@ -1,7 +1,7 @@
 //! Keyboard and IME translation from Rune events into `terminal::KeyInput`, copy/paste, and scroll.
 
 use opencode_ui::keymap::{Bind, overrides, takes_from_pane};
-use rune::{Ime, Key, KeyEvent, KeyPlatform, Mods, Tx};
+use rune::{Ime, Key, KeyEvent, KeyPlatform, Mods, PhysicalKeyCode, Tx};
 use terminal::{GhosttyKey, GhosttyKey as G, KeyAction, KeyInput, ScrollOp, SelectionOp, StreamHandle};
 
 use crate::{TabSession, TerminalSurfaceHost, TerminalTab, dir_name};
@@ -42,6 +42,102 @@ pub enum DispatchMode {
     ForceTerminal,
 }
 
+/// Kitty keyboard protocol `report_event_types` flag (`1 << 1`: 2 = repeat, 3 = release).
+pub(crate) const KITTY_REPORT_EVENTS: u8 = 1 << 1;
+/// Sentinel for `unshifted_codepoint == None` (never a valid Unicode scalar).
+const NO_UNSHIFTED: u32 = u32::MAX;
+const MAX_HELD_KEYS: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HeldKey {
+    physical: Option<PhysicalKeyCode>,
+    key: GhosttyKey,
+    unshifted: u32,
+    strip_ctrl: bool,
+}
+
+impl HeldKey {
+    #[inline]
+    const fn new(physical: Option<PhysicalKeyCode>, key: GhosttyKey, unshifted: Option<u32>, strip_ctrl: bool) -> Self {
+        let unshifted = match unshifted { Some(cp) => cp, None => NO_UNSHIFTED };
+        Self { physical, key, unshifted, strip_ctrl }
+    }
+
+    #[inline]
+    const fn unshifted_codepoint(self) -> Option<u32> {
+        if self.unshifted == NO_UNSHIFTED { None } else { Some(self.unshifted) }
+    }
+}
+
+impl Default for HeldKey {
+    fn default() -> Self { Self::new(None, GhosttyKey::Unidentified, None, false) }
+}
+
+/// Zero-heap inline FIFO buffer of owned keys held while Kitty `report_event_types` is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HeldKeys {
+    entries: [HeldKey; MAX_HELD_KEYS],
+    len: u8,
+}
+
+impl Default for HeldKeys {
+    fn default() -> Self { Self { entries: [HeldKey::default(); MAX_HELD_KEYS], len: 0 } }
+}
+
+impl HeldKeys {
+    #[inline]
+    pub(crate) const fn is_empty(&self) -> bool { self.len == 0 }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) { self.len = 0; }
+
+    #[inline]
+    fn has_unkeyed(&self) -> bool {
+        self.entries[..usize::from(self.len)].iter().any(|e| e.physical.is_none())
+    }
+
+    fn upsert(&mut self, entry: HeldKey) {
+        let len = usize::from(self.len);
+        if let Some(slot) = self.entries[..len].iter_mut().find(|e| match (e.physical, entry.physical) {
+            (Some(a), Some(b)) => a == b,
+            _ => e.key == entry.key && e.unshifted == entry.unshifted && e.strip_ctrl == entry.strip_ctrl,
+        }) {
+            *slot = entry;
+            return;
+        }
+        if len == MAX_HELD_KEYS {
+            self.entries.copy_within(1..MAX_HELD_KEYS, 0);
+            self.entries[MAX_HELD_KEYS - 1] = entry;
+        } else {
+            self.entries[len] = entry;
+            self.len += 1;
+        }
+    }
+
+    fn take_physical(&mut self, physical: PhysicalKeyCode) -> Option<HeldKey> {
+        let idx = self.entries[..usize::from(self.len)].iter().position(|e| e.physical == Some(physical))?;
+        Some(self.remove(idx))
+    }
+
+    fn take_logical(&mut self, physical: Option<PhysicalKeyCode>, key: GhosttyKey, unshifted: Option<u32>) -> Option<HeldKey> {
+        let unshifted = unshifted.unwrap_or(NO_UNSHIFTED);
+        let idx = self.entries[..usize::from(self.len)].iter().position(|e| {
+            (physical.is_none() || e.physical.is_none())
+                && e.key == key
+                && (unshifted == NO_UNSHIFTED || e.unshifted == NO_UNSHIFTED || e.unshifted == unshifted)
+        })?;
+        Some(self.remove(idx))
+    }
+
+    fn remove(&mut self, idx: usize) -> HeldKey {
+        let len = usize::from(self.len);
+        let entry = self.entries[idx];
+        self.entries.copy_within(idx + 1..len, idx);
+        self.len -= 1;
+        entry
+    }
+}
+
 /// Per-event host options for [`dispatch_key`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DispatchCtx {
@@ -65,14 +161,17 @@ pub(crate) fn logo_held_on(mods: Mods, platform: KeyPlatform) -> bool {
 }
 
 pub fn dispatch_key(
-    session: &TabSession,
+    tab: &TerminalTab,
     fixture: Option<(&StreamHandle, &str)>,
     ev: &KeyEvent,
     ctx: DispatchCtx,
     tx: &mut Tx,
 ) -> KeyOutcome {
+    let session = &tab.session;
     let DispatchCtx { viewport_rows, option_meta, plugin_takes_chord, mode, ctrl_latched } = ctx;
     let platform = tx.key_platform();
+    let action = if tx.key_repeat() { KeyAction::Repeat } else { KeyAction::Press };
+    let physical = tx.physical_key();
     let mac = platform == KeyPlatform::Mac;
     // macOS Option as Meta (a setting): the chord is the key it's on, unmodified, with Alt, which
     // the key encoder sends as Esc and the key. A key that types no single character keeps Option.
@@ -82,10 +181,10 @@ pub fn dispatch_key(
     // Mobile touch-bar `Ctrl` latch (`OneShot` / `Locked`): dispatch valid control characters
     // and navigation keys straight to the PTY with `Mods::CTRL` (bypassing desktop shortcuts),
     // while non-control text passes through unmodified and still consumes `OneShot`.
-    if ctrl_latched && let Some(action) = classify_ctrl_latch(ev) {
-        let out = match action {
-            CtrlLatchKey::Send(latched) => send_to_terminal(session, fixture, &latched, platform),
-            CtrlLatchKey::PassThroughConsume => send_to_terminal(session, fixture, ev, platform),
+    if ctrl_latched && let Some(latch) = classify_ctrl_latch(ev) {
+        let out = match latch {
+            CtrlLatchKey::Send(latched) => send_to_terminal(tab, fixture, &latched, platform, action, physical),
+            CtrlLatchKey::PassThroughConsume => send_to_terminal(tab, fixture, ev, platform, action, physical),
         };
         if out == KeyOutcome::ConsumedResetBlink {
             return KeyOutcome::ConsumedCtrlLatch;
@@ -93,7 +192,7 @@ pub fn dispatch_key(
     }
 
     if mode == DispatchMode::ForceTerminal {
-        return send_to_terminal(session, fixture, ev, platform);
+        return send_to_terminal(tab, fixture, ev, platform, action, physical);
     }
 
     let m = ev.mods;
@@ -106,7 +205,9 @@ pub fn dispatch_key(
         if !m.ctrl {
             return KeyOutcome::Ignored;
         }
-        session.send_key(KeyInput::press(GhosttyKey::F6));
+        let ki = KeyInput { action, ..KeyInput::press(GhosttyKey::F6) };
+        record_held_key(tab, physical, ki.key, ki.unshifted_codepoint, true);
+        session.send_key(ki);
         return KeyOutcome::ConsumedResetBlink;
     }
     // ⌘C, and Ctrl+Shift+C everywhere (Desktop `terminal.tsx:477`), copy the selection; ⌘C with
@@ -137,7 +238,14 @@ pub fn dispatch_key(
     if meta.is_none() && let Some(text) = layout_text(ev, platform) {
         reset_view(session);
         let (key, base) = char_to_ghostty_key(text.chars().next().unwrap_or(' '));
-        session.send_key(KeyInput { text: Some(text.to_owned()), unshifted_codepoint: Some(base), ..KeyInput::press(key) });
+        let ki = KeyInput {
+            action,
+            text: Some(text.to_owned()),
+            unshifted_codepoint: Some(base),
+            ..KeyInput::press(key)
+        };
+        record_held_key(tab, physical, ki.key, ki.unshifted_codepoint, false);
+        session.send_key(ki);
         if let Some((st, dir)) = fixture {
             echo_fixture_key(st, &KeyEvent { key: ev.key.clone(), mods: rune::Mods::default() }, dir_name(dir));
         }
@@ -197,6 +305,7 @@ pub fn dispatch_key(
     // `⌘Backspace` kills the line (`\x15`, matching OpenCode Desktop `terminal-key-event.ts`).
     if Bind::TerminalKillLine.matches_tx(ev, tx) {
         let mut ki = KeyInput::press(GhosttyKey::Backspace);
+        ki.action = action;
         ki.cmd = true;
         session.send_key(ki);
         return KeyOutcome::ConsumedResetBlink;
@@ -269,13 +378,75 @@ pub fn dispatch_key(
         return KeyOutcome::ConsumedResetBlink;
     }
 
-    send_to_terminal(session, fixture, ev, platform)
+    send_to_terminal(tab, fixture, ev, platform, action, physical)
 }
 
-fn send_to_terminal(session: &TabSession, fixture: Option<(&StreamHandle, &str)>, ev: &KeyEvent, platform: KeyPlatform) -> KeyOutcome {
-    let Some(ki) = map_key_event(ev, platform) else { return KeyOutcome::Ignored };
-    reset_view(session);
-    session.send_key(ki);
+fn kitty_reports_events(session: &TabSession) -> bool {
+    session.is_attached() && (session.peek().kitty_keyboard_flags & KITTY_REPORT_EVENTS) != 0
+}
+
+fn record_held_key(tab: &TerminalTab, physical: Option<PhysicalKeyCode>, key: GhosttyKey, unshifted: Option<u32>, strip_ctrl: bool) {
+    if kitty_reports_events(&tab.session) {
+        tab.retained.held_keys.borrow_mut().upsert(HeldKey::new(physical, key, unshifted, strip_ctrl));
+    } else if !tab.retained.held_keys_empty() {
+        tab.retained.clear_held_keys();
+    }
+}
+
+/// Pops the matching owned held key for a key-up event and builds its `KeyAction::Release`
+/// payload (always `text: None`). Returns `None` when unowned or Kitty `report_event_types`
+/// is inactive, clearing any stale held entries in the latter case.
+pub(crate) fn take_release_key(tab: &TerminalTab, ev: &KeyEvent, option_meta: bool, platform: KeyPlatform, tx: &Tx) -> Option<KeyInput> {
+    if tab.retained.held_keys_empty() {
+        return None;
+    }
+    let physical = tx.physical_key();
+    let (held, need_logical) = {
+        let mut held_keys = tab.retained.held_keys.borrow_mut();
+        match physical.and_then(|code| held_keys.take_physical(code)) {
+            Some(entry) => (Some(entry), false),
+            None => (None, physical.is_none() || held_keys.has_unkeyed()),
+        }
+    };
+    let held = match held {
+        Some(entry) => entry,
+        None if need_logical => {
+            let meta = meta_key(ev, option_meta, tx);
+            let mapped = map_key_event(meta.as_ref().unwrap_or(ev), platform, KeyAction::Release)?;
+            tab.retained.held_keys.borrow_mut().take_logical(physical, mapped.key, mapped.unshifted_codepoint)?
+        }
+        None => return None,
+    };
+    if !kitty_reports_events(&tab.session) {
+        tab.retained.clear_held_keys();
+        return None;
+    }
+    let m = ev.mods;
+    let ctrl = m.ctrl || (platform != KeyPlatform::Mac && m.cmd && !m.logo);
+    Some(KeyInput {
+        key: held.key,
+        action: KeyAction::Release,
+        shift: m.shift,
+        ctrl: !held.strip_ctrl && ctrl,
+        alt: m.alt,
+        cmd: logo_held_on(m, platform),
+        text: None,
+        unshifted_codepoint: held.unshifted_codepoint(),
+    })
+}
+
+fn send_to_terminal(
+    tab: &TerminalTab,
+    fixture: Option<(&StreamHandle, &str)>,
+    ev: &KeyEvent,
+    platform: KeyPlatform,
+    action: KeyAction,
+    physical: Option<PhysicalKeyCode>,
+) -> KeyOutcome {
+    let Some(ki) = map_key_event(ev, platform, action) else { return KeyOutcome::Ignored };
+    reset_view(&tab.session);
+    record_held_key(tab, physical, ki.key, ki.unshifted_codepoint, false);
+    tab.session.send_key(ki);
     if let Some((st, dir)) = fixture {
         echo_fixture_key(st, ev, dir_name(dir));
     }
@@ -409,7 +580,7 @@ pub fn dispatch_ime(tab: &mut TerminalTab, ime: &Ime, ctrl_latched: bool) -> Ime
                 if let Some(ch) = chars.next()
                     && chars.next().is_none()
                     && let Some(mods) = ctrl_latched_char_mods(ch, Mods::NONE)
-                    && let Some(ki) = map_key_event(&KeyEvent { key: Key::Text(text.clone()), mods }, KeyPlatform::current())
+                    && let Some(ki) = map_key_event(&KeyEvent { key: Key::Text(text.clone()), mods }, KeyPlatform::current(), KeyAction::Press)
                 {
                     session.send_key(ki);
                     return ImeOutcome::ConsumedCtrlLatch;
@@ -474,7 +645,7 @@ fn echo_fixture_key(st: &StreamHandle, ev: &KeyEvent, short_dir: &str) {
     }
 }
 
-fn map_key_event(ev: &KeyEvent, platform: KeyPlatform) -> Option<KeyInput> {
+fn map_key_event(ev: &KeyEvent, platform: KeyPlatform, action: KeyAction) -> Option<KeyInput> {
     let m = ev.mods;
     let ctrl = m.ctrl || (platform != KeyPlatform::Mac && m.cmd && !m.logo);
     let logo = logo_held_on(m, platform);
@@ -524,7 +695,7 @@ fn map_key_event(ev: &KeyEvent, platform: KeyPlatform) -> Option<KeyInput> {
 
     Some(KeyInput {
         key,
-        action: KeyAction::Press,
+        action,
         shift: m.shift,
         ctrl,
         alt: m.alt,
