@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use opencode_kit::client::{Incoming, Ticket, TicketKind};
+use opencode_kit::client::{FlagsOutcome, Incoming, Ticket, TicketKind};
 use opencode_kit::model::{Project, SessionInfo};
 use rune::{Tracked, Tx};
 
@@ -42,13 +42,31 @@ fn surviving_parent_for(s: &App, id: &str, ids: &[String], snap: Option<&str>, o
         .map(str::to_owned)
 }
 
+fn is_non_heard(m: &Incoming) -> bool {
+    matches!(
+        m,
+        Incoming::Status(_)
+            | Incoming::Failed(_)
+            | Incoming::Inbox { result: Err(_), .. }
+            | Incoming::Branches { result: Err(_), .. }
+            | Incoming::Settled { result: Err(_), .. }
+            | Incoming::SessionWrite { error: Some(_), .. }
+            | Incoming::Pending { permissions: Err(_), forms: Err(_), .. }
+            | Incoming::Flags { outcome: FlagsOutcome::Failed, .. }
+            | Incoming::ProjectOpenFailed { .. }
+            | Incoming::WorktreesFailed { .. }
+            | Incoming::ActiveFailed(_)
+            | Incoming::StreamDown(_)
+            | Incoming::Unanswered(_)
+            | Incoming::SendFailed { .. }
+            | Incoming::Reconnected
+            | Incoming::Opened
+    ) || matches!(m, Incoming::DefaultDirectory(_, d) if d.is_empty())
+}
+
 fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_heard_check: &mut bool, tx: &mut Tx) -> bool {
     let mut changed = false;
-    let is_status = matches!(
-        h,
-        crate::events::Heard::Message(m)
-            if matches!(**m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::Inbox { result: Err(_), .. } | Incoming::ProjectOpenFailed { .. } | Incoming::WorktreesFailed { .. } | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_))
-    );
+    let is_status = matches!(h, crate::events::Heard::Message(m) if is_non_heard(m));
     if is_status {
         *need_heard_check = true;
     } else if *need_heard_check {
@@ -272,9 +290,7 @@ fn settled(s: &mut App, ticket: Ticket, result: Result<Option<SessionInfo>, open
 
 /// One reply to this window's own reads and writes.
 pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
-    let link_changed = !matches!(m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::Inbox { result: Err(_), .. } | Incoming::ProjectOpenFailed { .. } | Incoming::WorktreesFailed { .. } | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_) | Incoming::SendFailed { .. })
-        && !matches!(&m, Incoming::DefaultDirectory(_, d) if d.is_empty())
-        && reconnect::heard(s);
+    let link_changed = !is_non_heard(&m) && reconnect::heard(s);
     match m {
         Incoming::Sessions { sessions: list, epoch } => {
             s.stops.active_sync.sessions_landed();

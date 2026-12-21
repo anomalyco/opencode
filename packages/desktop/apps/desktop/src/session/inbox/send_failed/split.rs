@@ -663,10 +663,11 @@ fn inbox_load_retry(s: &App) -> LoadRetry {
     LoadRetry::Now
 }
 
+fn has_probe_hit(s: &App) -> bool { s.kernel.slots.try_untracked(&INBOX_SPLIT).is_some_and(|st| st.lazy.probe_hit.load(Ordering::Acquire) && !st.lazy.opened_outbox.is_empty()) }
+
 pub(crate) fn tick_outbox(s: &mut App, tx: &mut Tx) -> bool {
     let unsent = Tracked::untracked(&s.unsent);
-    if unsent.session_ids().next().is_none() { return false; }
-    if unsent.waiting_for_link() || unsent.slow_writes(*s.clock) {
+    if (unsent.session_ids().next().is_some() && (unsent.waiting_for_link() || unsent.slow_writes(*s.clock))) || has_probe_hit(s) {
         let retry = match inbox_load_retry(s) {
             LoadRetry::Now => true,
             LoadRetry::Wait(delay) => { tx.wake_after(std::time::Duration::from_secs_f64(delay)); false }
@@ -678,7 +679,7 @@ pub(crate) fn tick_outbox(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn pump_outbox(s: &mut App) -> bool {
-    if Tracked::untracked(&s.unsent).waiting_for_link() {
+    if Tracked::untracked(&s.unsent).waiting_for_link() || has_probe_hit(s) {
         let retry = matches!(inbox_load_retry(s), LoadRetry::Now);
         request_load(s, retry, false, None);
     }

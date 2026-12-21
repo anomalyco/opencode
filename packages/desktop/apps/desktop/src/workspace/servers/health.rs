@@ -176,6 +176,9 @@ pub fn get(key: &ServerKey) -> Option<Health> {
     HEALTH.with_borrow(|h| h.state.health(h.resolve(key)))
 }
 
+/// Attempt number of `key`'s latest settled healthy probe (`None` while refreshing or unhealthy).
+pub fn settled_healthy(key: &ServerKey) -> Option<u64> { HEALTH.with_borrow(|h| match h.state.get(h.resolve(key)) { Some(health::Slot::Settled { result: ProbeResult::Healthy { .. }, attempt, .. }) => Some(attempt.0), _ => None }) }
+
 /// The status mark a row shows for server `key` (`selectServerIndicator`).
 pub fn indicator(key: &ServerKey) -> Indicator {
     health::indicator(get(key).as_ref())
@@ -510,6 +513,7 @@ fn run(host: &dyn ServerRuntimeHost, before: Shown, fx: rune::machine::Effects<E
                 }
             }
             Effect::NotifyProbe(probe) => {
+                if matches!(probe.result, ProbeResult::Healthy { .. }) { changed = true; }
                 if let ProbeResult::Healthy { hostname: Some(name), .. } = &probe.result {
                     HEALTH.with_borrow_mut(|h| h.hostnames.insert(probe.key.clone(), name.clone()));
                 }

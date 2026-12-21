@@ -283,6 +283,8 @@ pub struct Links {
     /// Servers whose `/api/event` SSE stream has genuinely completed a handshake and has not
     /// dropped, gone unauthorized, or gone unanswered.
     stream_open: HashSet<ServerId>,
+    /// Earliest `/api/event` drop timestamp per server (cleared on `StreamUp`) for the 30 s catalog refresh.
+    stream_down_since: HashMap<ServerId, f64>,
     /// Last reported server version per server, to detect restarts on reconnect.
     server_versions: HashMap<ServerId, String>,
     /// What the launch and the health probe last said of each server, as the link last heard it.
@@ -304,6 +306,7 @@ impl Links {
     pub fn forget(&mut self, server: &str) {
         self.states.remove(server);
         self.stream_open.remove(server);
+        self.stream_down_since.remove(server);
         self.server_versions.remove(server);
         self.heard.remove(server);
         self.catch_up.remove(server);
@@ -321,45 +324,40 @@ fn server_of(s: &App) -> Option<ServerId> {
 pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::Event, tx: &mut Tx) -> bool {
     use opencode_kit::servers::link::Effect;
     let mut state = s.services.server_links.state(server);
-    let (before, was_online) = (std::mem::discriminant(&state), state == Link::Online);
+    let was_online = state == Link::Online;
     let was_streaming = was_online && s.services.server_links.stream_open.contains(server);
     let was_signed_out = matches!(state, Link::SignedOut);
     let opened = matches!(event, Event::StreamUp);
     let stream_down = matches!(event, Event::StreamDown { .. });
     let call_intercepted = matches!(event, Event::CallIntercepted { .. });
-    let stream_closed = matches!(
-        event,
-        Event::StreamDown { .. } | Event::Unanswered { .. } | Event::Unauthorized | Event::Unreachable { .. }
-    );
+    let stream_closed = matches!(event, Event::StreamDown { .. } | Event::Unanswered { .. } | Event::Unauthorized | Event::Unreachable { .. });
     let effects = state.step(event);
     let signed_out = matches!(state, Link::SignedOut);
     if opened {
         s.services.server_links.stream_open.insert(server.to_owned());
+        s.services.server_links.stream_down_since.remove(server);
     } else if stream_closed
         || (!call_intercepted
             && matches!(state, Link::Connecting | Link::Offline { .. } | Link::SignedOut | Link::Incompatible | Link::Intercepted { .. }))
     {
         s.services.server_links.stream_open.remove(server);
     }
+    if !opened && !call_intercepted && let Link::Reopening { since, .. } | Link::Offline { since, .. } | Link::Intercepted { since } = state { s.services.server_links.stream_down_since.entry(server.to_owned()).or_insert(since); }
+    let key = opencode_kit::servers::ServerKey::new(server);
     let online_now = state == Link::Online;
     let streaming_now = online_now && s.services.server_links.stream_open.contains(server);
     if online_now {
         s.services.server_links.states.remove(server);
     } else {
-        if std::mem::discriminant(&state) != before && s.services.server_links.heard.get(server) == Some(&Probe::Answering) { s.services.server_links.heard.remove(server); }
-        s.services.server_links.states.insert(server.to_owned(), state);
+        if matches!(s.services.server_links.heard.get(server), None | Some(Probe::Unknown)) && let Some(a) = crate::servers::health::settled_healthy(&key) { s.services.server_links.heard.insert(server.to_owned(), Probe::Answering(a)); }
+        if s.services.server_links.states.get(server) != Some(&state) { s.services.server_links.states.insert(server.to_owned(), state); }
     }
     // `health::streaming` is strictly true iff a real `/api/event` SSE stream is open AND `Link`
     // is `Online` (never on `Offline -> Connecting` or probe-only `Healthy`, and always cleared on
     // `StreamDown`, `Offline`, or `SignedOut`), so periodic `/api/info` polling never stands down
     // without a live SSE stream.
-    let key = opencode_kit::servers::ServerKey::new(server);
-    if opened || stream_closed || was_streaming != streaming_now {
-        crate::servers::health::streaming(s, &key, streaming_now, tx);
-    }
-    if stream_down && signed_out && !was_signed_out && !was_streaming {
-        crate::servers::health::nudge(s, &key, tx);
-    }
+    if opened || stream_closed || was_streaming != streaming_now { crate::servers::health::streaming(s, &key, streaming_now, tx); }
+    if stream_down && signed_out && !was_signed_out && !was_streaming { crate::servers::health::nudge(s, &key, tx); }
     let mut changed = false;
     for effect in effects {
         match effect {
@@ -406,7 +404,8 @@ pub fn should_refresh_catalogs(s: &mut App, server: &opencode_kit::servers::Serv
     let prolonged_or_hard = matches!(
         link,
         Link::Offline { .. } | Link::SignedOut | Link::Intercepted { .. } | Link::Incompatible
-    ) || matches!(link, Link::Reopening { since, .. } if *s.clock - since >= CATALOG_REFRESH_OUTAGE_SECS);
+    ) || matches!(link, Link::Reopening { since, .. } if *s.clock - since >= CATALOG_REFRESH_OUTAGE_SECS)
+        || s.services.server_links.stream_down_since.get(server.as_str()).is_some_and(|&since| *s.clock - since >= CATALOG_REFRESH_OUTAGE_SECS);
     let version_changed = match opencode_servers::health::version(crate::servers::health::get(server).as_ref()) {
         Some(ver) => {
             let prev = s.services.server_links.server_versions.insert(server.as_str().to_owned(), ver.to_owned());
@@ -599,7 +598,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Probe {
     Unknown,
-    Answering,
+    Answering(u64),
     SignedOut,
     Incompatible,
     Unreachable,
@@ -623,7 +622,7 @@ fn probed(s: &mut App, tx: &mut Tx) -> bool {
     let active_key = crate::servers::runtime::active(s).clone();
     for key in s.checkout.keys() {
         let server = key.as_str().to_owned();
-        let healthy = crate::servers::health::get(&key).is_some_and(|h| opencode_servers::health::is_healthy(Some(&h)));
+        let healthy = crate::servers::health::settled_healthy(&key);
         // Only treat launch's Offline phase as authoritative over a healthy probe for the active
         // server (or when the server is Unlisted); a parked server's healthy probe clears it.
         let launch_offline = s.launch.phase(&server).is_some_and(|p| {
@@ -633,23 +632,18 @@ fn probed(s: &mut App, tx: &mut Tx) -> bool {
             Some(Cover::SignedOut) => Probe::SignedOut,
             Some(Cover::Incompatible) => Probe::Incompatible,
             None if launch_offline || unavailable::unreachable(&key) => Probe::Unreachable,
-            None if healthy => Probe::Answering,
-            None => Probe::Unknown,
+            None => healthy.map_or(Probe::Unknown, Probe::Answering),
         };
-        if s.services.server_links.heard.get(&server).copied().unwrap_or(Probe::Unknown) == probe {
-            continue;
-        }
+        let prev = s.services.server_links.heard.get(&server).copied().unwrap_or(Probe::Unknown);
+        if prev == probe { continue; }
         let event = match probe {
             Probe::SignedOut => Event::Unauthorized,
             Probe::Incompatible => Event::Healthy { compatible: false },
-            Probe::Answering => Event::Healthy { compatible: true },
+            Probe::Answering(_) => Event::Healthy { compatible: true },
             // Heard only once the stream is down too, so asked again each poll until then.
             Probe::Unreachable if matches!(link_of(s, &server), Link::Online | Link::Suspect { .. }) => continue,
             Probe::Unreachable => Event::Unreachable { now },
-            Probe::Unknown => {
-                s.services.server_links.heard.insert(server, probe);
-                continue;
-            }
+            Probe::Unknown => { if !matches!(prev, Probe::Answering(_)) { s.services.server_links.heard.insert(server, probe); } continue; }
         };
         s.services.server_links.heard.insert(server.clone(), probe);
         changed |= step_link(s, &server, event, tx);

@@ -604,7 +604,11 @@ enum PumpOutcome { Dispatched, AwaitingAsync, Blocked }
 /// leaves; an in-flight or unconfirmed prompt blocks only its own session, even when a
 /// queue-first prompt was inserted ahead of it. Queue rewrites retain the same session fence.
 pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
-    matches!(pump_outbox_inner(host), PumpOutcome::Dispatched)
+    let out = pump_outbox_inner(host);
+    if matches!(out, PumpOutcome::AwaitingAsync) && host.unsent_untracked().retry != Retry::Ready {
+        host.unsent_mut().retry = Retry::Ready;
+    }
+    matches!(out, PumpOutcome::Dispatched)
 }
 
 fn pump_outbox_inner(host: &mut dyn SendFailedHost) -> PumpOutcome {
