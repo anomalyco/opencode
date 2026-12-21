@@ -174,6 +174,12 @@ pub(crate) fn set_cpu_consumer(active: bool) -> bool {
     } else {
         let prev = CPU_OFFICE_CONSUMERS.fetch_sub(1, Ordering::AcqRel);
         debug_assert!(prev > 0, "CPU Office consumer count underflow");
+        if prev == 1 {
+            // `AdapterLuid::MACOS_ANY` packs to `0` (same as `None`), so mark a bind pending
+            // to ensure the next GPU `sync_host_device` renegotiates once instead of skipping on
+            // `LAST_OBSERVED_LUID == 0`.
+            NEEDS_DEVICE_BIND.store(true, Ordering::Release);
+        }
         false
     }
 }
