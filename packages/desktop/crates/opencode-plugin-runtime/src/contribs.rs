@@ -144,20 +144,20 @@ impl Contribs {
     }
 }
 
-fn prepare_spec_json(
+fn prepare_spec_data(
     ctx: &HostCtx<'_>,
     obj: Val,
     type_name: &'static str,
     knows: fn(&str) -> bool,
     warn: &dyn Fn(&str),
-) -> serde_json::Value {
+) -> Data {
     let data = Data::from_val(ctx, obj);
     if let Data::Map(fields) = &data {
         for name in fields.keys().filter(|k| !knows(k)) {
             warn(&format!("{type_name}: unknown key {name:?}"));
         }
     }
-    data.to_json()
+    data
 }
 
 fn pin_callbacks(
@@ -188,8 +188,8 @@ fn push<S: DeserializeOwned + Record>(
     key: &'static str,
     warn: &dyn Fn(&str),
 ) -> JsResult<()> {
-    let json = prepare_spec_json(ctx, obj, S::NAME, S::knows, warn);
-    let spec: S = S::deserialize(&json).map_err(|e| crate::js::decode_err(S::NAME, e))?;
+    let data = prepare_spec_data(ctx, obj, S::NAME, S::knows, warn);
+    let spec: S = crate::js::decode_data(&data).map_err(|e| crate::js::decode_err(S::NAME, e))?;
     let fns = pin_callbacks(ctx, obj, S::CALLBACKS);
     list.retain(|c| c.key != key);
     list.push(Contrib { spec, fns, key });
