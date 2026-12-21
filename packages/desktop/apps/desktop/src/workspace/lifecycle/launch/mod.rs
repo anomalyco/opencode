@@ -567,6 +567,8 @@ fn engine_fetch(s: &mut App) {
     if (waiting(s) && !late) || !input_ready { return; }
     s.launch.engine_fetch = EngineFetch::Asked;
     crate::surfaces::browser::cookie_import::sweep_left_copies();
+    #[cfg(target_os = "macos")]
+    boot::prewarm::schedule();
     if !s.use_mock_browser() && s.plugins.plugin_available(crate::surfaces::browser::PLUGIN) {
         s.workspace_panes.browser.host.fetch_in_background();
     }
