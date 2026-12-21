@@ -222,8 +222,9 @@ impl MediaStore {
             let f = Attachment { mime: "image/png".into(), media: Some(hash.into()), ..Default::default() };
             // Scene callbacks run before the first `view()` sets `device_scale`, so match the
             // primary/headless display scale to avoid Frame-0 `Resize::Replacing` re-decodes.
+            // Cap at 2× so 3 thumbnails with mips stay within `PIXEL_BUDGET` (12 MiB) before Frame 1 upload without `evict_pixels()`.
             #[cfg(not(target_arch = "wasm32"))]
-            let max_pt = if display_scale() <= 1.0 { THUMB_MAX_PT * rune::primary_display_scale().unwrap_or(1.0).clamp(1.0, 4.0) } else { THUMB_MAX_PT };
+            let max_pt = if display_scale() <= 1.0 { THUMB_MAX_PT * rune::primary_display_scale().unwrap_or(1.0).clamp(1.0, 2.0) } else { THUMB_MAX_PT };
             #[cfg(target_arch = "wasm32")]
             let max_pt = THUMB_MAX_PT;
             if let Some(img) = self.image_sized_impl(&f, max_pt) { img.wait().ok(); }
