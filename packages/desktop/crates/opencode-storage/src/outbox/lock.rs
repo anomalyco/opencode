@@ -1,15 +1,18 @@
 //! Cross-tab outbox pump lease coordination (`navigator.locks` with an `AbortController`
 //! for BFCache safety and an atomic IndexedDB fencing-token fallback).
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
+use serde::Serialize;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::IdbTransactionMode;
 
 use super::watch_req_or_abort;
+use crate::machine::draft_gc::{KeyStr, StrictSkip, strict_map};
 use crate::outbox::OutboxLease;
 use crate::web::idb::{
     OUTBOX_LEASE_PREFIX, TxErrTrack, on_success, transaction, wire_req, wire_tx,
@@ -338,6 +341,58 @@ fn step_lease(state: &mut LeaseState, event: LeaseEvent) -> (OutboxLease, LeaseE
     }
 }
 
+/// Shared lenient scalar for outbox/lease streaming decoders (drains containers via [`StrictSkip`]).
+pub(super) enum StrictVal<'de> { Other, Null, Bool(bool), I64(i64), U64(u64), Str(Cow<'de, str>) }
+impl<'de> StrictVal<'de> {
+    pub(super) fn as_str(&self) -> Option<&str> { match self { Self::Str(s) => Some(s.as_ref()), _ => None } }
+    fn into_cow(self) -> Option<Cow<'de, str>> { match self { Self::Str(s) => Some(s), _ => None } }
+    pub(super) fn into_string(self) -> Option<String> { self.into_cow().map(Cow::into_owned) }
+    pub(super) fn into_opt_string(self) -> Option<Option<String>> { match self { Self::Null => Some(None), Self::Str(s) => Some(Some(s.into_owned())), _ => None } }
+    pub(super) fn as_bool(&self) -> Option<bool> { match *self { Self::Bool(b) => Some(b), _ => None } }
+    pub(super) fn as_i64(&self) -> Option<i64> { match *self { Self::I64(i) => Some(i), Self::U64(u) => i64::try_from(u).ok(), _ => None } }
+    fn as_u64(&self) -> Option<u64> { match *self { Self::U64(u) => Some(u), Self::I64(i) => u64::try_from(i).ok(), _ => None } }
+}
+impl<'de> serde::de::Deserialize<'de> for StrictVal<'de> {
+    fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Deserializer, Error, MapAccess, SeqAccess, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = StrictVal<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
+            fn visit_bool<E: Error>(self, v: bool) -> Result<Self::Value, E> { Ok(StrictVal::Bool(v)) }
+            fn visit_i64<E: Error>(self, v: i64) -> Result<Self::Value, E> { Ok(StrictVal::I64(v)) }
+            fn visit_u64<E: Error>(self, v: u64) -> Result<Self::Value, E> { Ok(StrictVal::U64(v)) }
+            fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> { Ok(StrictVal::Other) }
+            fn visit_borrowed_str<E: Error>(self, v: &'de str) -> Result<Self::Value, E> { Ok(StrictVal::Str(Cow::Borrowed(v))) }
+            fn visit_str<E: Error>(self, v: &str) -> Result<Self::Value, E> { Ok(StrictVal::Str(Cow::Owned(v.to_owned()))) }
+            fn visit_string<E: Error>(self, v: String) -> Result<Self::Value, E> { Ok(StrictVal::Str(Cow::Owned(v))) }
+            fn visit_unit<E: Error>(self) -> Result<Self::Value, E> { Ok(StrictVal::Null) }
+            fn visit_none<E: Error>(self) -> Result<Self::Value, E> { Ok(StrictVal::Null) }
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> { d.deserialize_any(self) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> { while seq.next_element::<StrictSkip>()?.is_some() {} Ok(StrictVal::Other) }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> { while map.next_entry::<StrictSkip, StrictSkip>()?.is_some() {} Ok(StrictVal::Other) }
+        }
+        d.deserialize_any(V)
+    }
+}
+#[derive(Serialize)]
+struct IdbLease<'a> { owner: Cow<'a, str>, fence: u64, expires: i64 }
+#[derive(Default)]
+struct IdbLeaseRead<'a> { owner: Option<Cow<'a, str>>, fence: Option<u64>, expires: Option<i64> }
+strict_map!('de, IdbLeaseRead<'de>, IdbLeaseRead::default(), |map| {
+    let mut cur = IdbLeaseRead::default();
+    while let Some(KeyStr(k)) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "owner" => cur.owner = map.next_value::<StrictVal<'de>>()?.into_cow(),
+            "fence" => cur.fence = map.next_value::<StrictVal<'de>>()?.as_u64(),
+            "expires" => cur.expires = map.next_value::<StrictVal<'de>>()?.as_i64(),
+            _ => { map.next_value::<StrictSkip>()?; }
+        }
+    }
+    Ok(cur)
+});
+fn parse_idb_lease(raw: &str) -> Option<IdbLeaseRead<'_>> { serde_json::from_str(raw).ok() }
+
 /// Atomically claims or renews the server's lease inside a single IndexedDB `Readwrite` transaction
 /// with a monotonic fencing token (used when `navigator.locks` is unavailable).
 fn claim_idb_lease(server: String, token: u64, owner: String, now: i64) {
@@ -377,25 +432,14 @@ fn claim_idb_lease(server: String, token: u64, owner: String, now: i64) {
     wire_req(
         &req,
         move |v| {
-            let (cur_owner, cur_fence, cur_exp) = v
-                .as_string()
-                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-                .map(|j| {
-                    (
-                        j["owner"].as_str().unwrap_or_default().to_owned(),
-                        j["fence"].as_u64().unwrap_or(0),
-                        j["expires"].as_i64().unwrap_or(0),
-                    )
-                })
-                .unwrap_or_default();
-            if !cur_owner.is_empty() && cur_owner != owner && cur_exp > now {
+            let raw = v.as_string();
+            let cur = raw.as_deref().and_then(parse_idb_lease).unwrap_or_default();
+            if cur.owner.as_deref().is_some_and(|o| !o.is_empty() && o != owner.as_str()) && cur.expires.unwrap_or(0) > now {
                 return;
             }
-            let next_fence = cur_fence.saturating_add(1);
+            let next_fence = cur.fence.unwrap_or(0).saturating_add(1);
             let expires_ms = now + LEASE_TTL_MS;
-            let payload =
-                serde_json::json!({ "owner": owner, "fence": next_fence, "expires": expires_ms })
-                    .to_string();
+            let payload = serde_json::to_string(&IdbLease { owner: Cow::Borrowed(&owner), fence: next_fence, expires: expires_ms }).unwrap_or_else(|_| "{}".into());
             if watch_req_or_abort(
                 rows.put_with_key(&JsValue::from_str(&payload), &key_c),
                 &tx_c,
@@ -442,11 +486,10 @@ fn drop_idb_lease(server: &str, owner: String, fence: u64) {
         return;
     };
     on_success(&req, move |v| {
-        if let Some(j) = v
-            .as_string()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            && j["owner"].as_str() == Some(owner.as_str())
-            && j["fence"].as_u64() == Some(fence)
+        if let Some(raw) = v.as_string()
+            && let Some(cur) = parse_idb_lease(&raw)
+            && cur.owner.as_deref() == Some(owner.as_str())
+            && cur.fence == Some(fence)
         {
             let _ = rows.delete(&lease_key);
         }
