@@ -64,10 +64,22 @@ test.each(["show", "hide"] as const)("tools setting %s controls tool and skill t
       messageID: "msg_2",
       partID: "prt_text",
     })
+    // A `!` command the user ran shows either way (#73912).
+    const shell = {
+      kind: "tool",
+      source: "tool",
+      partID: "shell:sh_1",
+      tool: "shell",
+      shell: { command: "echo hi" },
+    } as const
+    app.footer.append({ ...shell, text: "", phase: "start" })
+    app.footer.append({ ...shell, text: "hi\n", phase: "progress", toolState: "completed" })
     await app.footer.idle()
     const text = app.externalOutput.takeText()
     expect(text).toContain("do the thing")
     expect(text).toContain("all done")
+    expect(text).toContain("$ echo hi")
+    expect(text).toContain("hi")
     if (tools === "hide") {
       expect(text).not.toContain("Read")
       expect(text).not.toContain("Skill")
