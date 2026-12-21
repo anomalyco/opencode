@@ -49,7 +49,7 @@ pub fn embedded<S: ComposerHost>(
     let mut pad = Some(prompt_pad_frame(p, bind(field), prompt_multiline(edit, scope, min), None, edit.text.is_empty()));
     let controls = build::Secondary { edit, height, chips, toolbar };
     let editor = build::composer_build_inner(s, p, scope, None, Some(controls),
-        &mut |_, _| pad.take().expect("each composer builds one prompt"),
+        &mut |_, _| pad.take().unwrap_or_else(rune::col),
         &mut |p, scope, _| {
             let live = action != Submit::Disabled;
             let button = submit_button_face(p, action == Submit::Stop, false, live);
