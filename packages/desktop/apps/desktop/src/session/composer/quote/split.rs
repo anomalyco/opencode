@@ -124,7 +124,7 @@ pub(super) fn dismiss(s: &mut App, tx: &mut Tx) -> bool {
     { (eager_module().dismiss)(s, tx) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
-        let lc = crate::line_comments::split::lazy::cancel_pending(s, true, Some(tx));
+        let lc = crate::line_comments::split::lazy::dismiss_pending(s, true, Some(tx));
         let q = if let Some(m) = ready_module(s) { (m.dismiss)(s, tx) } else { lazy::clear_pending(s, true, true, Some(tx)) };
         lc || q
     }

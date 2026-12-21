@@ -620,7 +620,7 @@ pub(crate) mod lazy {
 
     /// Cancels any active pending/stale modal and clears deferred line-comment UI state
     /// (selection and handoff), preserving `LoadPhase::Failed { stale }` on an unstarted retry.
-    pub(super) fn dismiss_pending(s: &mut App, restore: bool, tx: Option<&mut Tx>) -> bool {
+    pub(crate) fn dismiss_pending(s: &mut App, restore: bool, tx: Option<&mut Tx>) -> bool {
         let (had_any, removed) = {
             let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return false };
             let removed = st.lazy.take_modal();
