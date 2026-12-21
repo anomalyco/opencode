@@ -7,9 +7,13 @@ use opencode_ui::keymap::modifier_label;
 use opencode_ui::palette::{Elevate, Pal};
 use opencode_ui::style::{OUTLINE_QUOTE, composer_fill};
 use rune::{Anim, El, Spring, TextStyle, Transition, Tx, el, icon, row, text};
-use terminal::{SelectionOp, TerminalSnapshot};
+#[cfg(not(target_arch = "wasm32"))]
+use terminal::SelectionOp;
+use terminal::TerminalSnapshot;
 
-use crate::{TerminalSurfaceHost, ops};
+use crate::TerminalSurfaceHost;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::ops;
 
 const INSTANT: Anim = Anim::INSTANT;
 const QUOTE_BUTTON: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
@@ -59,7 +63,7 @@ impl crate::TerminalTab {
 }
 
 /// The selection's place in `snap`.
-fn place(snap: &TerminalSnapshot, cell_w: f32, cell_h: f32) -> Option<(QuoteSource, QuotePlace)> {
+pub(crate) fn place(snap: &TerminalSnapshot, cell_w: f32, cell_h: f32) -> Option<(QuoteSource, QuotePlace)> {
     let rows: Vec<(usize, u16, u16)> = snap.screen_rows.iter().enumerate()
         .filter_map(|(r, row)| {
             let mut selected = row.bg_spans.iter().filter(|s| s.selected);
@@ -106,6 +110,20 @@ fn handle_quote_press(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: 
     // The button's click opens the quote's comment editor; with Alt held it skips the comment,
     // as its tooltip says (`quote.tsx`: `skipComment: event.altKey`).
     let comment = !tx.mods().alt;
+    #[cfg(target_arch = "wasm32")]
+    let Some((text, place)) = crate::split_bridge::core_ops::take_selection_quote(
+        host,
+        ws_key,
+        tab_id,
+        if comment {
+            crate::split_bridge::core_ops::QuoteSourceMode::Capture(cell.0, cell.1)
+        } else {
+            crate::split_bridge::core_ops::QuoteSourceMode::Clear
+        },
+    ) else {
+        return;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let (text, place) = {
         let Some(t) = ops::terminal_tab_mut(host, ws_key, tab_id) else { return };
         let Some(text) = t.session.selected_text() else { return };
@@ -122,6 +140,17 @@ fn handle_quote_press(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: 
 }
 
 /// Floating Quote button matching Desktop's `TerminalQuote` toolbar.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn render_bar_impl<H: 'static>(p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> El {
+    let (wk, tid) = (ws_key.to_owned(), tab_id.to_owned());
+    let button = quote_button_shell(p).on_press(move |app: &mut H, tx: &mut Tx| {
+        crate::split_bridge::core_ops::with_host_mut(app, |h| handle_quote_press(h, &wk, &tid, cell, tx));
+    });
+    quote_toolbar_shell(p, button)
+}
+
+/// Floating Quote button matching Desktop's `TerminalQuote` toolbar.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn render_bar_impl<H: TerminalSurfaceHost + 'static>(p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> El {
     let (wk, tid) = (ws_key.to_owned(), tab_id.to_owned());
     let button = quote_button_shell(p)
