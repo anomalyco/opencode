@@ -59,6 +59,15 @@ pub fn active_on(src: &str) -> bool {
     enabled() && has_markdown(src)
 }
 
+/// Whether a user prompt of `len` bytes (`has_markdown`: whether Markdown rendering is active on
+/// this frame) renders raw text without `bubble_badges` mention/session rewriting, regardless of
+/// whether the prompt is folded or expanded.
+#[inline]
+pub fn skips_bubble_badges(len: usize, has_markdown: bool) -> bool {
+    len > MAX_USER_MARKDOWN_BYTES
+        || (!has_markdown && len > super::user_large::LARGE_EXPANDED_PLAIN_BYTES)
+}
+
 /// Like [`active_on`], avoiding `ColdStr` decompression on cached settled [`opencode_kit::model::ProseText`].
 #[inline]
 pub(crate) fn active_on_prose(text: &opencode_kit::model::ProseText) -> bool {

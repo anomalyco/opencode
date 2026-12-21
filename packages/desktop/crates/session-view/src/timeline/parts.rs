@@ -403,9 +403,7 @@ fn user_bubble_inner(s: &dyn ops::BubbleOps, p: &Pal, a: UserBubbleArgs<'_>) -> 
     } else {
         (body, false)
     };
-    let virtualized = !truncated
-        && (body.len() > crate::user_markdown::MAX_USER_MARKDOWN_BYTES
-            || (!scan.is_active() && body.len() > super::user_large::LARGE_EXPANDED_PLAIN_BYTES));
+    let virtualized = !truncated && crate::user_markdown::skips_bubble_badges(body.len(), scan.is_active());
     let default_fold = || if fold.viewport != 0.0 { fold } else { Fold { viewport: crate::fold::default_viewport() } };
     let (words, plain_shown, fold) = if scan.is_active() {
         let resolved_fold = if truncated { default_fold() } else { s.resolve_fold_scan(session, fold, body, scan) };
@@ -421,7 +419,7 @@ fn user_bubble_inner(s: &dyn ops::BubbleOps, p: &Pal, a: UserBubbleArgs<'_>) -> 
         };
         (s.large_user_words(p, id, body, pending, ink, find), None, default_fold())
     } else {
-        let parts = if body.len() > crate::user_markdown::MAX_USER_MARKDOWN_BYTES {
+        let parts = if crate::user_markdown::skips_bubble_badges(body.len(), false) {
             (display.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
         } else {
             s.bubble_badges(p, id, display, ink)
