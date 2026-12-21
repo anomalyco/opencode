@@ -473,12 +473,13 @@ impl App {
                         }
                         if let Some((draft, saved)) = restore
                             && matches!(&*s.route, Route::Draft(id) if *id == draft)
-                            && (s.draft_dir() == saved || s.draft_dir() == root)
+                            && let Some(tab) = s.tabs.iter().find(|t| t.id == draft && t.server == key)
+                            && (tab.directory == saved || tab.directory == root)
                             && !s.draft_creates()
                             && s.last_used_checkout(&pid) == Some(saved.as_str())
                         {
                             let dir = s.project_worktree_at(&pid, &saved).unwrap_or(root);
-                            if dir != s.draft_dir() {
+                            if dir != tab.directory {
                                 s.update_draft_dir(dir);
                             }
                         }
