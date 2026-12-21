@@ -27,7 +27,7 @@ use caches::{cached_chained_counts, cached_chained_diff, cached_edit_counts, cac
 
 use opencode_ui::virtual_key::with_replaced_key;
 use rune::{El, Span, col, el, icon, rich, row, text};
-use rune_kit::diff::{FileDiff, parse};
+use rune_kit::diff::{FileDiff, LineKind, parse};
 
 use crate::turn_diff::{TurnDiffFile, TurnDiffStatus};
 
@@ -135,8 +135,28 @@ impl<'a> Source<'a> {
         if h.old_start + u32::from(h.old_count == 0) > 1 || h.new_start + u32::from(h.new_count == 0) > 1 {
             return None;
         }
-        let side = |keep: rune_kit::diff::LineKind| h.lines.iter().filter(|l| l.kind != keep).map(|l| format!("{}\n", l.text)).collect::<String>();
-        Some((side(rune_kit::diff::LineKind::Added), side(rune_kit::diff::LineKind::Removed)))
+        let (mut before_cap, mut after_cap) = (0usize, 0usize);
+        for l in &h.lines {
+            let line_len = l.text.len() + 1;
+            if l.kind != LineKind::Added {
+                before_cap += line_len;
+            }
+            if l.kind != LineKind::Removed {
+                after_cap += line_len;
+            }
+        }
+        let (mut before, mut after) = (String::with_capacity(before_cap), String::with_capacity(after_cap));
+        for l in &h.lines {
+            if l.kind != LineKind::Added {
+                before.push_str(&l.text);
+                before.push('\n');
+            }
+            if l.kind != LineKind::Removed {
+                after.push_str(&l.text);
+                after.push('\n');
+            }
+        }
+        Some((before, after))
     }
 }
 
@@ -181,11 +201,61 @@ impl Item<'_> {
         h.finish()
     }
 
+    /// Batches unresolved `LazyPatch` entries that share a `ToolPayload` (2+ slots) so each
+    /// payload's compressed metadata is decompressed and streamed once per `Item`.
+    fn prefetch_lazy_patches(&self) {
+        type Slot<'a> = (usize, &'a OnceCell<Option<String>>);
+        type Group<'a> = (&'a opencode_kit::model::ToolPayload, Slot<'a>, Vec<Slot<'a>>);
+        if self.entries.len() < 2 {
+            return;
+        }
+        let mut first: Option<(usize, &opencode_kit::model::ToolPayload, Slot<'_>)> = None;
+        let mut groups: rustc_hash::FxHashMap<usize, Group<'_>> = rustc_hash::FxHashMap::default();
+        for entry in &self.entries {
+            let Source::LazyPatch { call, raw_index, patch, .. } = &entry.source else { continue };
+            if patch.get().is_some() {
+                continue;
+            }
+            // Key by inner `ToolPayload` address (via `summary()` inside its `Arc`) so cloned
+            // handles to the same payload batch together without `unsafe`.
+            let key = std::ptr::from_ref(call.payload.summary()).addr();
+            let slot = (*raw_index, patch);
+            if groups.is_empty() {
+                match first.take() {
+                    None => {
+                        first = Some((key, call.payload, slot));
+                        continue;
+                    }
+                    Some((fk, fp, fslot)) => {
+                        groups.insert(fk, (fp, fslot, Vec::new()));
+                    }
+                }
+            }
+            groups.entry(key).and_modify(|g| g.2.push(slot)).or_insert((call.payload, slot, Vec::new()));
+        }
+        for (payload, first_slot, rest) in groups.into_values() {
+            if rest.is_empty() {
+                continue;
+            }
+            let mut indices = Vec::with_capacity(1 + rest.len());
+            indices.push(first_slot.0);
+            indices.extend(rest.iter().map(|&(raw_index, _)| raw_index));
+            let mut values = payload.file_patches_for(&indices).into_iter();
+            if let Some(value) = values.next() {
+                first_slot.1.get_or_init(|| value);
+            }
+            for ((_, patch), value) in rest.into_iter().zip(values) {
+                patch.get_or_init(|| value);
+            }
+        }
+    }
+
     /// The net diff when each change starts where the one before ended (unmemoized compute).
     fn compute_chained(&self) -> Option<FileDiff> {
         if self.entries.len() < 2 || !self.entries.iter().all(|e| e.source.can_chain()) {
             return None;
         }
+        self.prefetch_lazy_patches();
         let contents: Vec<(String, String)> = self.entries.iter().map(|e| e.source.contents()).collect::<Option<_>>()?;
         contents.windows(2).all(|w| w[0].1 == w[1].0).then(|| FileDiff::from_texts_with_context(self.path, &contents[0].0, &contents[contents.len() - 1].1, TEXT_CONTEXT))
     }
@@ -225,12 +295,14 @@ impl Item<'_> {
     fn patch_diffs(&self, chained: Option<Rc<FileDiff>>) -> Vec<Rc<FileDiff>> {
         match chained {
             Some(fd) => vec![fd],
-            None => self
-                .entries
-                .iter()
-                .filter(|e| !matches!(e.source, Source::LazyFile { .. }))
-                .map(|e| e.source.diff(e.path, e.kind))
-                .collect(),
+            None => {
+                self.prefetch_lazy_patches();
+                self.entries
+                    .iter()
+                    .filter(|e| !matches!(e.source, Source::LazyFile { .. }))
+                    .map(|e| e.source.diff(e.path, e.kind))
+                    .collect()
+            }
         }
     }
 }
