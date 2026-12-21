@@ -152,6 +152,50 @@ impl Registry {
         live.chain(remembered).collect()
     }
 
+    /// Loads persisted inventories once if not already loaded.
+    pub fn ensure_loaded(&mut self, load_known: impl FnOnce() -> Option<Value>) {
+        self.ensure_known(load_known);
+    }
+
+    /// Returns the first non-`Ready` server record whose `<plugin>:<id>` key equals `server_key`
+    /// at the lowest source `order` (matching [`Self::all`] after a stable sort by `order`). Call
+    /// [`Self::ensure_loaded`] first so remembered stopped inventories are included.
+    pub fn find_non_ready(&self, server_key: &str) -> Option<ServerRec> {
+        let mut best: Option<(i64, &ServerRec, bool)> = None;
+        for s in &self.sources {
+            let Some(rest) = server_key.strip_prefix(s.plugin.as_str()).and_then(|r| r.strip_prefix(':')) else {
+                continue;
+            };
+            for r in s.state.entries() {
+                if r.state != ServerState::Ready && r.id == rest && best.is_none_or(|(best_order, _, _)| s.order < best_order) {
+                    best = Some((s.order, r, false));
+                }
+            }
+        }
+        if let Some(known) = self.known.as_ref() {
+            for (plugin, inv) in known {
+                let Some(rest) = server_key.strip_prefix(plugin.as_str()).and_then(|r| r.strip_prefix(':')) else {
+                    continue;
+                };
+                if self.sources.iter().any(|s| s.plugin == *plugin && (s.state.complete() || !s.state.entries().is_empty())) {
+                    continue;
+                }
+                for r in &inv.servers {
+                    if r.id == rest && best.is_none_or(|(best_order, _, _)| inv.order < best_order) {
+                        best = Some((inv.order, r, true));
+                    }
+                }
+            }
+        }
+        best.map(|(_, r, remembered)| {
+            if remembered {
+                ServerRec { state: ServerState::Stopped, url: String::new(), password: String::new(), ..r.clone() }
+            } else {
+                r.clone()
+            }
+        })
+    }
+
     /// `(plugin, source)` pairs whose list isn't complete yet.
     pub fn pending_sources(&self) -> Vec<(String, String)> {
         self.sources.iter().filter(|s| !s.state.complete()).map(|s| (s.plugin.clone(), s.id.clone())).collect()

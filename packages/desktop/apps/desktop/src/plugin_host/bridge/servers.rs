@@ -654,7 +654,7 @@ pub fn cover(app: &App, p: &crate::palette::Pal) -> Option<rune::El> {
         return None;
     }
     // Check `http://`/`https://` keys too: manifests allow plugin IDs `"http"`/`"https"` and entry
-    // IDs starting with `"//"`. `find_non_ready` serves a cached list, cloning only a match.
+    // IDs starting with `"//"`. `find_non_ready` scans sources by borrow, cloning only a match.
     let rec = super::server_sources::find_non_ready(server_key)?;
     if is_session {
         let tab = format!("{server_key}:{id}");
