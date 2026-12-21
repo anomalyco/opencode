@@ -362,13 +362,15 @@ impl MachReceiver {
                 let mut acked_tabs: HashMap<u64, u64> = HashMap::new();
                 while !stop_flag.load(Ordering::Relaxed) {
                     let mut rmsg = FrameRecvMsg::default();
+                    let rmsg_ptr = std::ptr::from_mut(&mut rmsg).cast::<MachMsgHeader>();
                     // SAFETY: `FrameRecvMsg` is `#[repr(C)]` starting with `msg.header` and
-                    // consists only of integer/byte fields, so `&mut rmsg.msg.header` points to a
-                    // writable `size_of::<FrameRecvMsg>()`-byte buffer; `raw_recv_port` stays live
-                    // until `MachReceiver::drop` joins this thread before `_recv_port` drops.
+                    // consists only of integer/byte fields, so `rmsg_ptr` (derived from the full
+                    // `FrameRecvMsg` allocation) points to a writable `size_of::<FrameRecvMsg>()`-
+                    // byte buffer; `raw_recv_port` stays live until `MachReceiver::drop` joins
+                    // this thread before `_recv_port` drops.
                     let kr = unsafe {
                         mach_msg(
-                            &mut rmsg.msg.header,
+                            rmsg_ptr,
                             MACH_RCV_MSG | MACH_RCV_TIMEOUT,
                             0,
                             std::mem::size_of::<FrameRecvMsg>() as u32,
@@ -388,11 +390,13 @@ impl MachReceiver {
                         && rmsg.msg.port_desc.disposition == MACH_MSG_TYPE_PORT_SEND
                         && is_valid_port(rmsg.msg.port_desc.name);
                     if !is_frame {
-                        // SAFETY: `mach_msg` returned `KERN_SUCCESS`, so `rmsg.msg.header` starts a
-                        // complete kernel-delivered Mach message inside `rmsg`; `mach_msg_destroy`
-                        // releases any port rights or OOL descriptors in the rejected message.
+                        let destroy_ptr = std::ptr::from_mut(&mut rmsg).cast::<MachMsgHeader>();
+                        // SAFETY: `mach_msg` returned `KERN_SUCCESS`, so `destroy_ptr` (derived from
+                        // the full `FrameRecvMsg` allocation) starts a complete kernel-delivered Mach
+                        // message inside `rmsg`; `mach_msg_destroy` releases any port rights or OOL
+                        // descriptors in the rejected message.
                         unsafe {
-                            mach_msg_destroy(&mut rmsg.msg.header);
+                            mach_msg_destroy(destroy_ptr);
                         }
                         continue;
                     }

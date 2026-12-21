@@ -61,6 +61,9 @@ struct PopupOverlay {
     view_gen: u64,
     /// True once a popup-composited frame has been handed to the host without a subsequent clean frame.
     slot_dirty: bool,
+    /// True when `view` holds a newer clean `PET_VIEW` snapshot not yet forwarded or presented
+    /// (for example, skipped while the ring was full), independently of `slot_dirty`.
+    view_unpublished: bool,
     /// True when a composite was skipped because all ring slots were busy and should retry once a
     /// `HostMsg::FrameRead` frees a slot.
     pending_present: bool,
@@ -75,6 +78,7 @@ impl PopupOverlay {
         self.view_scale = None;
         self.view_gen = 0;
         self.slot_dirty = false;
+        self.view_unpublished = false;
         self.pending_present = false;
         self.ring.clear();
     }
@@ -82,6 +86,7 @@ impl PopupOverlay {
     fn take_view(&mut self) -> Option<OwnedIoSurface> {
         self.view_scale = None;
         self.view_gen = 0;
+        self.view_unpublished = false;
         self.view.take()
     }
 
@@ -103,6 +108,7 @@ impl PopupOverlay {
             self.view = None;
             self.view_scale = None;
             self.view_gen = 0;
+            self.view_unpublished = false;
             self.pending_present = false;
             self.ring.clear();
         }
@@ -122,10 +128,12 @@ impl PopupOverlay {
             self.view = None;
             self.view_scale = None;
             self.view_gen = 0;
+            self.view_unpublished = false;
             self.ring.clear();
             self.view = Some(OwnedIoSurface::create(w, h)?);
         }
         self.view_scale = None;
+        self.view_unpublished = false;
         self.bump_view_gen();
         let copied = {
             let view = self.view.as_mut()?;
@@ -145,6 +153,7 @@ impl PopupOverlay {
             return None;
         }
         self.view_scale = Some(scale.max(1.0));
+        self.view_unpublished = true;
         Some(())
     }
 
@@ -169,44 +178,65 @@ impl PopupOverlay {
         let (pos_x, pos_y) = rect.to_device_origin(scale);
         let view_src = ViewSource { surface: view, generation: self.view_gen };
         let Some(blit) = clip_popup_blit(pos_x, pos_y, popup.width, popup.height, view.width(), view.height()) else {
-            if std::mem::replace(&mut self.slot_dirty, false) {
+            let was_dirty = std::mem::replace(&mut self.slot_dirty, false);
+            let was_unpublished = std::mem::replace(&mut self.view_unpublished, false);
+            if was_dirty || was_unpublished {
                 return match self.ring.render(view_src, None, next_id) {
-                    RenderResult::Ready(presented) => {
+                    RenderResult::Ready(mut presented) => {
+                        presented.unpublished_view_gen = if was_unpublished { self.view_gen } else { 0 };
                         self.pending_present = false;
-                        MacPopupOutcome::Present { presented, invalidate_view_on_fail: true }
+                        MacPopupOutcome::Present {
+                            presented,
+                            on_fail: OnSendFail::InvalidateView { dirty: was_dirty, unpublished: false },
+                        }
                     }
                     RenderResult::Full { has_acked_in_use } => {
-                        self.slot_dirty = true;
+                        self.slot_dirty = was_dirty;
+                        self.view_unpublished = was_unpublished;
                         self.pending_present = true;
                         MacPopupOutcome::RingFull { has_acked_in_use }
                     }
-                    RenderResult::Failed => MacPopupOutcome::NeedsInvalidate { view: true, popup: false },
+                    RenderResult::Failed => {
+                        self.view_unpublished = was_unpublished;
+                        MacPopupOutcome::NeedsInvalidate { view: true, popup: false }
+                    }
                 };
             }
             self.pending_present = false;
             return MacPopupOutcome::None;
         };
+        let was_unpublished = std::mem::replace(&mut self.view_unpublished, false);
         let popup_src = PopupSource { width: popup.width, bgra: &popup.bgra, blit };
         match self.ring.render(view_src, Some(popup_src), next_id) {
-            RenderResult::Ready(presented) => {
+            RenderResult::Ready(mut presented) => {
+                presented.unpublished_view_gen = if was_unpublished { self.view_gen } else { 0 };
                 self.slot_dirty = true;
                 self.pending_present = false;
-                MacPopupOutcome::Present { presented, invalidate_view_on_fail: false }
+                MacPopupOutcome::Present { presented, on_fail: OnSendFail::Ignore }
             }
             RenderResult::Full { has_acked_in_use } => {
+                self.view_unpublished = was_unpublished;
                 self.pending_present = true;
                 MacPopupOutcome::RingFull { has_acked_in_use }
             }
-            RenderResult::Failed => MacPopupOutcome::None,
+            RenderResult::Failed => {
+                self.view_unpublished = was_unpublished;
+                MacPopupOutcome::None
+            }
         }
     }
+}
+
+enum OnSendFail {
+    Ignore,
+    InvalidateView { dirty: bool, unpublished: bool },
 }
 
 enum MacPopupOutcome {
     /// Tab is in software mode; caller should fall through to `cpu_popup`.
     Unhandled,
     None,
-    Present { presented: PresentedSurface, invalidate_view_on_fail: bool },
+    Present { presented: PresentedSurface, on_fail: OnSendFail },
     RingFull { has_acked_in_use: bool },
     NeedsInvalidate { view: bool, popup: bool },
 }
@@ -227,7 +257,12 @@ pub(crate) struct FrameSink<'a> {
 /// Per-tab macOS accelerated frame state: transient-resize repaint recovery plus optional
 /// `IOSurface` popup compositing (disabled when the tab runs in software mode).
 pub struct TabFrames {
+    /// Transient-resize repaint recovery (`WaitingForUnscaled` / `AllowFallback`); tracked
+    /// independently from `waiting_for_slot` so ring backpressure or ACK replays never cancel it.
     repaint: RepaintNeed,
+    /// True when a deferred popup composite waits for an already-ACKed slot's `IOSurfaceIsInUse`
+    /// flag to clear on `FRAME_RETRY` polling.
+    waiting_for_slot: bool,
     popup: Option<PopupOverlay>,
     frame_seq: Option<Arc<AtomicU64>>,
 }
@@ -236,6 +271,7 @@ impl TabFrames {
     pub fn new(shared_texture: bool) -> Self {
         Self {
             repaint: RepaintNeed::Idle,
+            waiting_for_slot: false,
             popup: shared_texture.then(PopupOverlay::default),
             frame_seq: None,
         }
@@ -247,24 +283,8 @@ impl TabFrames {
         }
     }
 
-    fn clear_waiting_for_slot(&mut self) {
-        if self.repaint == RepaintNeed::WaitingForSlot {
-            self.repaint = RepaintNeed::Idle;
-        }
-    }
-
-    fn note_ring_full(&mut self, has_acked_in_use: bool) {
-        if has_acked_in_use && !matches!(self.repaint, RepaintNeed::WaitingForUnscaled { .. }) {
-            step_repaint(&mut self.repaint, RepaintEvent::RingFull);
-        }
-    }
-
-    fn update_repaint_for_outcome(&mut self, outcome: &MacPopupOutcome) {
-        match outcome {
-            MacPopupOutcome::Present { .. } => self.clear_waiting_for_slot(),
-            MacPopupOutcome::RingFull { has_acked_in_use } => self.note_ring_full(*has_acked_in_use),
-            _ => {}
-        }
+    fn update_slot_wait(&mut self, outcome: &MacPopupOutcome) {
+        self.waiting_for_slot = matches!(outcome, MacPopupOutcome::RingFull { has_acked_in_use: true });
     }
 
     /// Resets transient-resize recovery and drops cached popup backing surfaces whose size or
@@ -272,13 +292,14 @@ impl TabFrames {
     /// after a display-scale change.
     pub fn on_resize(&mut self, scale_changed: bool) -> bool {
         step_repaint(&mut self.repaint, RepaintEvent::Resized);
-        self.clear_waiting_for_slot();
+        self.waiting_for_slot = false;
         let Some(p) = &mut self.popup else {
             return false;
         };
         p.view = None;
         p.view_scale = None;
         p.view_gen = 0;
+        p.view_unpublished = false;
         p.pending_present = false;
         p.ring.clear();
         if scale_changed {
@@ -290,18 +311,42 @@ impl TabFrames {
 
     pub fn clear(&mut self) {
         step_repaint(&mut self.repaint, RepaintEvent::Cleared);
+        self.waiting_for_slot = false;
         if let Some(p) = &mut self.popup {
             p.clear_surfaces();
         }
     }
 
     pub fn wake_at(&self, now: Instant, slot_retry: Duration) -> Option<Instant> {
-        self.repaint.wake_at(now, slot_retry)
+        let repaint_wake = self.repaint.wake_at(now, slot_retry);
+        let slot_wake = (self.waiting_for_slot
+            && self.popup.as_ref().is_some_and(|p| p.pending_present))
+        .then(|| now + slot_retry);
+        match (repaint_wake, slot_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub fn poll_repaint(&mut self, now: Instant) -> bool {
-        let has_free_slot = self.popup.as_ref().is_none_or(|p| p.ring.has_free_slot());
-        step_repaint(&mut self.repaint, RepaintEvent::Poll { now, has_free_slot }) == RepaintEffect::Invalidate
+        let slot_ready = match self.popup.as_ref().filter(|_| self.waiting_for_slot) {
+            Some(p) if p.pending_present && p.ring.has_free_slot() => {
+                self.waiting_for_slot = false;
+                true
+            }
+            Some(p) if p.pending_present => false,
+            _ => {
+                self.waiting_for_slot = false;
+                false
+            }
+        };
+        // Keep transient-resize recovery (`WaitingForUnscaled`) independent of ring pressure:
+        // a fresh unscaled `PET_VIEW` is always stored in `PopupOverlay::view` without needing a
+        // ring slot, so polling while full must never collapse `WaitingForUnscaled`.
+        let unscaled_ready =
+            step_repaint(&mut self.repaint, RepaintEvent::Poll { now, has_free_slot: true })
+                == RepaintEffect::Invalidate;
+        slot_ready || unscaled_ready
     }
 
     fn handle_frame_read(&mut self, pool: u64, frame_id: u64, awake_scale: Option<f32>) -> Option<MacPopupOutcome> {
@@ -312,10 +357,12 @@ impl TabFrames {
         let outcome = {
             let p = self.popup.as_mut()?;
             if !p.pending_present {
+                self.waiting_for_slot = false;
                 return None;
             }
             if !p.shown {
                 p.pending_present = false;
+                self.waiting_for_slot = false;
                 return None;
             }
             let scale = awake_scale?;
@@ -324,7 +371,7 @@ impl TabFrames {
                 None => MacPopupOutcome::NeedsInvalidate { view: false, popup: true },
             }
         };
-        self.update_repaint_for_outcome(&outcome);
+        self.update_slot_wait(&outcome);
         Some(outcome)
     }
 
@@ -337,6 +384,7 @@ impl TabFrames {
             p.shown = true;
             p.popup = None;
             p.pending_present = false;
+            self.waiting_for_slot = false;
             return if awake && p.view.is_none() {
                 MacPopupOutcome::NeedsInvalidate { view: true, popup: false }
             } else {
@@ -349,15 +397,16 @@ impl TabFrames {
         p.pending_present = false;
         p.ring.clear();
         let was_dirty = std::mem::replace(&mut p.slot_dirty, false);
+        let was_unpublished = std::mem::replace(&mut p.view_unpublished, false);
         let clean = p.take_view();
-        self.clear_waiting_for_slot();
-        if !was_dirty || !awake {
+        self.waiting_for_slot = false;
+        if !(was_dirty || was_unpublished) || !awake {
             return MacPopupOutcome::None;
         }
         match clean {
             Some(surface) => MacPopupOutcome::Present {
                 presented: PresentedSurface::unpooled(surface, next_frame_id(frame_seq)),
-                invalidate_view_on_fail: true,
+                on_fail: OnSendFail::InvalidateView { dirty: was_dirty, unpublished: was_unpublished },
             },
             None => MacPopupOutcome::NeedsInvalidate { view: true, popup: false },
         }
@@ -380,14 +429,22 @@ impl TabFrames {
             p.popup = None;
             p.pending_present = false;
             p.ring.clear();
-            let was_dirty = awake && std::mem::replace(&mut p.slot_dirty, false);
-            let clean = if was_dirty { p.take_view() } else { None };
-            self.clear_waiting_for_slot();
-            if was_dirty {
+            let (was_dirty, was_unpublished) = if awake {
+                (
+                    std::mem::replace(&mut p.slot_dirty, false),
+                    std::mem::replace(&mut p.view_unpublished, false),
+                )
+            } else {
+                (false, false)
+            };
+            let needs_clean = was_dirty || was_unpublished;
+            let clean = if needs_clean { p.take_view() } else { None };
+            self.waiting_for_slot = false;
+            if needs_clean {
                 return match clean {
                     Some(surface) => MacPopupOutcome::Present {
                         presented: PresentedSurface::unpooled(surface, next_frame_id(frame_seq)),
-                        invalidate_view_on_fail: true,
+                        on_fail: OnSendFail::InvalidateView { dirty: was_dirty, unpublished: was_unpublished },
                     },
                     None => MacPopupOutcome::NeedsInvalidate { view: true, popup: false },
                 };
@@ -397,10 +454,14 @@ impl TabFrames {
         if p.rect.is_some_and(|prev| prev.width != next.width || prev.height != next.height) {
             p.popup = None;
             p.pending_present = false;
+            self.waiting_for_slot = false;
         }
         let moved = p.rect != Some(next);
         p.rect = Some(next);
         if (dropped_view || dropped_popup) && awake && p.shown {
+            if !p.pending_present {
+                self.waiting_for_slot = false;
+            }
             return MacPopupOutcome::NeedsInvalidate {
                 view: dropped_view || p.view.is_none(),
                 popup: dropped_popup || p.popup.is_none(),
@@ -411,7 +472,9 @@ impl TabFrames {
         } else {
             MacPopupOutcome::None
         };
-        self.update_repaint_for_outcome(&outcome);
+        if moved {
+            self.update_slot_wait(&outcome);
+        }
         outcome
     }
 
@@ -455,7 +518,7 @@ impl TabFrames {
         drop(src);
         p.popup = Some(PopupPixels { width: src_rect.width, height: src_rect.height, scale: scale.max(1.0), bgra });
         let outcome = p.composite(scale, || next_frame_id(frame_seq));
-        self.update_repaint_for_outcome(&outcome);
+        self.update_slot_wait(&outcome);
         outcome
     }
 
@@ -495,6 +558,7 @@ impl TabFrames {
         };
         if !p.shown {
             p.clear_surfaces();
+            self.waiting_for_slot = false;
             return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: false };
         }
         let (_, dropped_popup) = p.drop_stale_scale(scale);
@@ -503,9 +567,11 @@ impl TabFrames {
             p.view = None;
             p.view_scale = None;
             p.view_gen = 0;
+            p.view_unpublished = false;
             p.slot_dirty = false;
             p.pending_present = false;
             p.ring.clear();
+            self.waiting_for_slot = false;
             return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: dropped_popup };
         }
         if let (Some(popup), Some(rect), Some(view)) = (p.popup.as_ref(), p.rect, p.view.as_ref()) {
@@ -513,10 +579,11 @@ impl TabFrames {
             if clip_popup_blit(pos_x, pos_y, popup.width, popup.height, view.width(), view.height()).is_some() {
                 match p.composite(scale, || frame_id) {
                     MacPopupOutcome::Present { presented, .. } => {
+                        self.waiting_for_slot = false;
                         return ViewPaintOutcome::PresentOwned(presented);
                     }
                     MacPopupOutcome::RingFull { has_acked_in_use } => {
-                        self.note_ring_full(has_acked_in_use);
+                        self.waiting_for_slot = has_acked_in_use;
                         return ViewPaintOutcome::Skip;
                     }
                     _ => {}
@@ -525,6 +592,8 @@ impl TabFrames {
         }
         p.slot_dirty = false;
         p.pending_present = false;
+        p.view_unpublished = false;
+        self.waiting_for_slot = false;
         ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: dropped_popup }
     }
 }
@@ -553,6 +622,7 @@ fn send_presented_inner(
     let port = mach_port.load(Ordering::Relaxed);
     let pool = presented.pool;
     let frame_id = presented.frame_id;
+    let unpublished_view_gen = presented.unpublished_view_gen;
     // SAFETY: `presented` owns a live, retained, unlocked `IOSurfaceRef` for `send_pooled_surface`.
     let sent = unsafe {
         mach_tx::send_pooled_surface(
@@ -565,10 +635,15 @@ fn send_presented_inner(
         )
     };
     drop(presented);
-    if !sent && pool != 0 {
+    if !sent && (pool != 0 || unpublished_view_gen != 0) {
         let mut guard = lock_frames(frames);
         if let Some(p) = &mut guard.popup {
-            p.ring.release(pool, frame_id);
+            if pool != 0 {
+                p.ring.release(pool, frame_id);
+            }
+            if unpublished_view_gen != 0 && p.view_gen == unpublished_view_gen {
+                p.view_unpublished = true;
+            }
         }
     }
     sent
@@ -593,12 +668,15 @@ fn emit_outcome(
     match outcome {
         MacPopupOutcome::Unhandled => false,
         MacPopupOutcome::None | MacPopupOutcome::RingFull { .. } => true,
-        MacPopupOutcome::Present { presented, invalidate_view_on_fail } => {
-            if !send_presented_inner(tab_id, presented, frames, mach_port) && invalidate_view_on_fail {
+        MacPopupOutcome::Present { presented, on_fail } => {
+            if !send_presented_inner(tab_id, presented, frames, mach_port)
+                && let OnSendFail::InvalidateView { dirty, unpublished } = on_fail
+            {
                 {
                     let mut guard = lock_frames(frames);
                     if let Some(p) = &mut guard.popup {
-                        p.slot_dirty = true;
+                        p.slot_dirty |= dirty;
+                        p.view_unpublished |= unpublished;
                     }
                 }
                 invalidate(browser, true, false);

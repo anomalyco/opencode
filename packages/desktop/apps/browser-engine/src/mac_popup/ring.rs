@@ -30,11 +30,14 @@ pub(crate) struct PresentedSurface {
     /// Non-zero when retained by a [`PopupRing`] slot; `0` for one-shot unpooled surfaces.
     pub(super) pool: u64,
     pub(super) frame_id: u64,
+    /// Non-zero `view_gen` when this presentation cleared `PopupOverlay::view_unpublished`, so
+    /// a failed `mach_msg` restores `view_unpublished` if that exact view is still cached.
+    pub(super) unpublished_view_gen: u64,
 }
 
 impl PresentedSurface {
     pub(super) fn unpooled(surface: OwnedIoSurface, frame_id: u64) -> Self {
-        Self { surface, pool: 0, frame_id }
+        Self { surface, pool: 0, frame_id, unpublished_view_gen: 0 }
     }
 
     pub(super) fn as_ptr(&self) -> *const c_void {
@@ -200,6 +203,7 @@ impl PopupRing {
             surface: slot.surface.retain(),
             pool: self.pool,
             frame_id,
+            unpublished_view_gen: 0,
         })
     }
 }

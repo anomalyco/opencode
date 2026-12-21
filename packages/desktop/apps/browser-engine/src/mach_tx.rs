@@ -186,13 +186,16 @@ pub unsafe fn send_pooled_surface(
         height: size.1,
         pool,
     };
-    // SAFETY: `FrameSendMsg` is `#[repr(C)]` starting with `header`, `msgh_size` matches its
-    // exact size, and `surface_port` is a valid Mach send right copied by the kernel.
+    let send_size = msg.header.msgh_size;
+    let msg_ptr = std::ptr::from_mut(&mut msg).cast::<MachMsgHeader>();
+    // SAFETY: `FrameSendMsg` is `#[repr(C)]` starting with `header`, `msg_ptr` is derived from
+    // the complete `FrameSendMsg` allocation, `send_size` matches its exact size, and
+    // `surface_port` is a valid Mach send right copied by the kernel.
     let kr = unsafe {
         mach_msg(
-            &mut msg.header,
+            msg_ptr,
             MACH_SEND_MSG,
-            msg.header.msgh_size,
+            send_size,
             0,
             MACH_PORT_NULL,
             0,
@@ -200,11 +203,11 @@ pub unsafe fn send_pooled_surface(
         )
     };
     if kr != 0 {
-        // SAFETY: `msg.header` starts a live `FrameSendMsg` whose pseudo-receive send failed.
-        // `mach_msg_destroy` releases any rights `mach_msg` left attached to `msg` without
+        // SAFETY: `msg_ptr` is derived from the live `FrameSendMsg` whose pseudo-receive send
+        // failed. `mach_msg_destroy` releases any rights `mach_msg` left attached to `msg` without
         // double-deallocating rights already consumed.
         unsafe {
-            mach_msg_destroy(&mut msg.header);
+            mach_msg_destroy(msg_ptr);
         }
     }
     // `surface_port` drops here and deallocates this task's single send right once; because
