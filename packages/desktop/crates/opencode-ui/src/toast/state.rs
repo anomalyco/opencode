@@ -311,11 +311,61 @@ fn entry_key<S: ToastHost>(s: &S, entry: &Entry<S::CustomAction>, secs: Option<f
     entry_key_in(&entry.title, parts, secs, action, &mut buttons)
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn next_deferred_key_seq() -> u64 {
+    thread_local! {
+        static SEQ: Cell<u64> = const { Cell::new(0) };
+    }
+    let next = SEQ.get().wrapping_add(1);
+    SEQ.set(next);
+    next
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn has_custom_action<C>(entry: &Entry<C>) -> bool {
+    matches!(entry.action, Some(ToastAction::Custom(_))) || !entry.buttons.is_empty()
+}
+
+/// Disambiguates colliding stack keys for host-actionable toasts (`ToastAction::Custom` or
+/// `buttons`) while `status_toasts` is unloaded or failed to load, so `ToastStack::shown` neither
+/// reuses an unseen front toast's id (which commits a prior deferred offer in `Undos::step`) nor
+/// evicts an unseen buried toast (which invokes `ToastHost::on_closed`) before first render.
+/// Plain, `CopyDetails`, and `Reveal` toasts that do not collide with a custom toast keep normal
+/// key deduplication.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn keep_unseen_distinct<S: ToastHost>(
+    s: &S,
+    entry: &Entry<S::CustomAction>,
+    key: String,
+) -> String {
+    if super::split::is_ready() {
+        return key;
+    }
+    let entries = s.toast().stack.entries();
+    let incoming_custom = has_custom_action(entry);
+    let collides_custom = entries.iter().any(|e| {
+        e.key == key
+            && (incoming_custom
+                || matches!(&e.options, Shown::Status(old) if has_custom_action(old)))
+    });
+    if !collides_custom {
+        return key;
+    }
+    loop {
+        let candidate = format!("{key}\u{1e}{}", next_deferred_key_seq());
+        if !entries.iter().any(|e| e.key == candidate) {
+            return candidate;
+        }
+    }
+}
+
 /// Shows `entry` in front, for `secs` or until dismissed; returns its stack id. A copy still in
 /// front updates in place, and a buried one comes to the front (`showToast`'s key).
 #[inline(never)]
 pub fn show<S: ToastHost>(s: &mut S, entry: Entry<S::CustomAction>, secs: Option<f64>) -> u64 {
     let key = entry_key(s, &entry, secs);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let key = keep_unseen_distinct(s, &entry, key);
     let now = inner::announce_entry(
         s,
         &entry.title,
