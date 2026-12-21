@@ -215,6 +215,23 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
         host.background_mut().hint = hint;
     }
     let frame = tx.frame_id();
+    let blur_rescued = match &host.background_untracked().row_handoff {
+        RowHandoff::RescuedPressed { frame: pressed_frame, rescued_path, set_composer, set_dock_text } => {
+            let same_frame = frame != 0 && frame == *pressed_frame;
+            let blur = same_frame && tx.focused_path() == Some(rescued_path.as_str());
+            Some((blur, same_frame && *set_composer, same_frame && *set_dock_text))
+        }
+        _ => None,
+    };
+    if let Some((blur, set_composer, set_dock_text)) = blur_rescued {
+        host.background_mut().row_handoff = RowHandoff::Idle;
+        if blur {
+            tx.blur();
+            host.revert_background_rescue(set_composer, set_dock_text);
+        } else if set_composer || set_dock_text {
+            host.revert_background_rescue(set_composer && tx.focused() != Some("prompt"), set_dock_text);
+        }
+    }
     let (next_row, row_focus) = if matches!(host.background_untracked().row_handoff, RowHandoff::Idle) {
         (None, None)
     } else {
@@ -360,12 +377,16 @@ enum RowHandoff {
     /// Handed focus off on `frame`; passively retained until the next frame (zero wake) so a
     /// same-frame pointer press drained into `.on_any_press` after `poll` can cancel it.
     Rescued { frame: u64, session: String, set_composer: bool, set_dock_text: bool },
+    /// A same-frame pointer press arrived after a mid-frame `split` commit had already applied the
+    /// rescue; resolved in the same-frame follow-up `poll` (via `tx.request_poll()`) once the
+    /// press's own `Action::FocusControl` / `Action::Focus` / `Action::Blur` has run.
+    RescuedPressed { frame: u64, rescued_path: String, set_composer: bool, set_dock_text: bool },
 }
 
 impl RowHandoff {
     fn watch(&self) -> Option<&RowWatch> {
         match self {
-            RowHandoff::Idle | RowHandoff::Rescued { .. } => None,
+            RowHandoff::Idle | RowHandoff::Rescued { .. } | RowHandoff::RescuedPressed { .. } => None,
             RowHandoff::AwaitingPaletteCommit { watch, .. }
             | RowHandoff::AwaitingPaletteReturn { watch, .. }
             | RowHandoff::Waiting(watch)
@@ -381,7 +402,8 @@ impl RowHandoff {
             RowHandoff::AwaitingPaletteCommit { .. }
             | RowHandoff::AwaitingPaletteReturn { .. }
             | RowHandoff::Settling { .. }
-            | RowHandoff::Checking { .. } => Some(i64::MIN),
+            | RowHandoff::Checking { .. }
+            | RowHandoff::RescuedPressed { .. } => Some(i64::MIN),
         }
     }
 
@@ -433,7 +455,7 @@ fn step_row_handoff(
     }
     let on_origin = input.focused == Some(watch.origin_key.as_str());
     match state {
-        RowHandoff::Idle | RowHandoff::Rescued { .. } => (None, None),
+        RowHandoff::Idle | RowHandoff::Rescued { .. } | RowHandoff::RescuedPressed { .. } => (None, None),
         RowHandoff::AwaitingPaletteCommit { since_frame, .. }
         | RowHandoff::AwaitingPaletteReturn { since_frame, .. } => {
             if frame == 0 || frame == *since_frame {
@@ -571,29 +593,49 @@ fn arm_row_handoff(
 pub(super) fn cancel_row_handoff_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     let rescued = match &host.background_untracked().row_handoff {
         RowHandoff::Idle => return false,
+        RowHandoff::RescuedPressed { frame, .. } if *frame != 0 && tx.frame_id() == *frame => {
+            return false;
+        }
         RowHandoff::Rescued { frame, session, set_composer, set_dock_text } => {
             Some((*frame, session.clone(), *set_composer, *set_dock_text))
         }
         _ => None,
     };
-    host.background_mut().row_handoff = RowHandoff::Idle;
-    let bg = host.background_untracked();
-    sync_wake(ROW_HANDOFF_WAKE, &bg.row_wake, host.now_ms(), None, tx);
+    let mut next_state = RowHandoff::Idle;
     if let Some((frame, session, set_composer, set_dock_text)) = rescued
         && frame != 0
         && tx.frame_id() == frame
-        && focus_dropped(tx.focused(), &session)
     {
-        // `queue::merge` folds `tx.blur` with `|=` without clearing `tx.cold.focus_to`, and
-        // `latch_focus` applies `focus_to` after `blur`. Step `blur()` (clearing any stale
-        // `handoff` on `Focus::None`) and overwrite `focus_to` with an empty-scope
-        // `FocusAsk::Focus` (rejected by `in_focus_scope` / `link_target`, never arming
-        // `focus_owed`, and never turning into `FocusRequest::Blur` that would clobber a
-        // subsequent `Action::FocusControl` or `Action::Focus` from the same press).
-        tx.blur();
-        tx.focus_in("", "", false);
-        host.revert_background_rescue(set_composer && tx.focused() != Some("prompt"), set_dock_text);
+        if focus_dropped(tx.focused(), &session) {
+            // `poll` has not committed yet: `queue::merge` folds `tx.blur` with `|=` without
+            // clearing `tx.cold.focus_to`, and `latch_focus` applies `focus_to` after `blur`.
+            // Step `blur()` (clearing stale `handoff` on `Focus::None`) and replace `focus_to`
+            // with an empty-scope `FocusAsk::Focus` (rejected by `in_focus_scope` / `link_target`,
+            // never arming `focus_owed`, and never clobbering a following `Action::FocusControl`
+            // or `Action::Focus` from this press).
+            tx.blur();
+            tx.focus_in("", "", false);
+            host.revert_background_rescue(set_composer, set_dock_text);
+        } else if let Some(path) = tx.focused_path()
+            && tx.focused().is_none_or(|k| !tx.is_hovered(k))
+        {
+            // A mid-frame `split` commit already applied the rescue before `Action::AnyPress`.
+            // `set_focus` does not clear `tx.blur` / `FocusRequest::Blur`, so calling `tx.blur()`
+            // here would blur a subsequent `Action::FocusControl` / `Action::Focus` from this
+            // press. Defer the blur to the same-frame follow-up `poll` after the press finishes
+            // (skipping when the pointer is already over the rescued control itself).
+            next_state = RowHandoff::RescuedPressed {
+                frame,
+                rescued_path: path.to_owned(),
+                set_composer,
+                set_dock_text,
+            };
+            tx.request_poll();
+        }
     }
+    host.background_mut().row_handoff = next_state;
+    let bg = host.background_untracked();
+    sync_wake(ROW_HANDOFF_WAKE, &bg.row_wake, host.now_ms(), None, tx);
     true
 }
 
