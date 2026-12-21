@@ -18,9 +18,12 @@
 //! scheduled poll system or edits to `plugin_host/feature.rs` or `engine.rs` (matching
 //! `ui/widgets/split.rs` and `ui/canvas/split.rs`). When `plugin_tooltip` finishes loading after a
 //! deferred render, `install_hooks` touches `TOOLTIP` and invalidates plugin surfaces so the live
-//! tooltip anchor and overlay activate immediately. Transient load failures keep rendering
-//! `trigger` cleanly without spinning retries and retry once on the next hover; stale-build
-//! failures remain terminal (`StaleToast::Once`). If all plugins stop or the engine is torn down
+//! tooltip anchor and overlay activate immediately. Enabled unloaded tooltips with content
+//! chain a passive zero-capture `BoolHandler` observer directly onto `trigger` across all
+//! unloaded states (no `el().child(...)` wrapper, preserving layout and any existing hover
+//! handler) so transient load failures keep rendering `trigger` cleanly without spinning
+//! retries under a stationary pointer and retry only after a genuine new pointer enter;
+//! stale-build failures remain terminal (`StaleToast::Once`). If all plugins stop or the engine is torn down
 //! before settling, `cancel_unsettled` clears pending flags, disarms and resets `HookSplitDriver`
 //! (preserving `Ready` and terminal `Failed { stale: true }`), and cancels `WAKE_KEY`. On native
 //! desktop and unsplit `wasm32`, every entrypoint dispatches synchronously in zero frames.
@@ -67,7 +70,7 @@ mod imp {
 
     use opencode_kernel::Slot;
     use rune::tracked::Paused;
-    use rune::{El, KeyEvent, Tracked, Tx, WakeKey, el};
+    use rune::{BoolHandler, El, KeyEvent, Tracked, Tx, WakeKey, el};
     use rune_psychoscript::NodeArgs;
 
     use super::super::{
@@ -104,6 +107,8 @@ mod imp {
         static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
         static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
         static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
+        static HOVERED: Cell<bool> = const { Cell::new(false) };
+        static RETRY_NEEDS_LEAVE: Cell<bool> = const { Cell::new(false) };
     }
 
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -136,9 +141,7 @@ mod imp {
         mode: HookMode::Retryable {
             surface: SURFACE_NAME,
             stale_toast: StaleToast::Once,
-            on_failed: Some(|s, tx, changed| {
-                if changed && DEFERRED_RENDERED.get() { invalidate_surfaces(s, tx); }
-            }),
+            on_failed: None,
             on_retry_pending: None,
         },
     };
@@ -155,6 +158,8 @@ mod imp {
             slot_version_any: slot_version_any_impl,
         }));
         clear_requests();
+        HOVERED.set(false);
+        RETRY_NEEDS_LEAVE.set(false);
         STATE.set(BridgeState::Ready);
         if DEFERRED_RENDERED.replace(false) {
             let _touched = s.kernel.slots.try_get_mut(&TOOLTIP);
@@ -182,12 +187,14 @@ mod imp {
 
     fn set_loading() {
         if !matches!(STATE.get(), BridgeState::Ready | BridgeState::Failed { stale: true }) {
+            RETRY_NEEDS_LEAVE.set(false);
             STATE.set(BridgeState::Loading);
         }
     }
 
     fn set_failed(stale: bool) {
         if !matches!(STATE.get(), BridgeState::Ready | BridgeState::Failed { stale: true }) {
+            RETRY_NEEDS_LEAVE.set(!stale && HOVERED.get());
             STATE.set(BridgeState::Failed { stale });
         }
     }
@@ -195,6 +202,8 @@ mod imp {
     fn reset_on_close() {
         clear_requests();
         DEFERRED_RENDERED.set(false);
+        HOVERED.set(false);
+        RETRY_NEEDS_LEAVE.set(false);
         if !matches!(STATE.get(), BridgeState::Ready | BridgeState::Failed { stale: true }) {
             STATE.set(BridgeState::Idle);
         }
@@ -280,6 +289,7 @@ mod imp {
         // `take_requests`.
         LOAD_REQ.set(true);
         RETRY_REQ.set(true);
+        RETRY_NEEDS_LEAVE.set(false);
         STATE.set(BridgeState::Loading);
         DEFERRED_RENDERED.set(true);
         if !drive_poll(s, tx) {
@@ -288,7 +298,17 @@ mod imp {
     }
 
     fn on_retry_hover(s: &mut App, inside: bool, tx: &mut Tx) {
-        if !inside || !matches!(STATE.get(), BridgeState::Failed { stale: false }) {
+        if MODULE.get().is_some() {
+            tx.live_only();
+            return;
+        }
+        HOVERED.set(inside);
+        if !inside {
+            RETRY_NEEDS_LEAVE.set(false);
+            tx.live_only();
+            return;
+        }
+        if !matches!(STATE.get(), BridgeState::Failed { stale: false }) || RETRY_NEEDS_LEAVE.get() {
             tx.live_only();
             return;
         }
@@ -311,28 +331,16 @@ mod imp {
         let disabled = a.flag("disabled");
         let user_key = a.string("key").map(str::to_owned);
         let mut children = std::mem::take(&mut a.children).into_iter();
-        let Some(trigger) = children.next() else {
+        let Some(mut trigger) = children.next() else {
             return Ok(el());
         };
-        if children.next().is_none() {
-            return Ok(match user_key {
-                Some(k) => trigger.key(k),
-                None => trigger,
-            });
-        }
-        if !disabled {
+        if children.next().is_some() && !disabled {
             DEFERRED_RENDERED.set(true);
             request_load();
-            if matches!(STATE.get(), BridgeState::Failed { stale: false }) {
-                let wrapped = el().child(trigger).on_hover_change(on_retry_hover);
-                return Ok(match user_key {
-                    Some(k) => wrapped.key(k),
-                    None => wrapped,
-                });
-            }
+            trigger = trigger.chain_on_hover_change_handler(BoolHandler::new(on_retry_hover));
         }
         Ok(match user_key {
-            Some(k) => el().key(k).child(trigger),
+            Some(k) => trigger.key(k),
             None => trigger,
         })
     }
