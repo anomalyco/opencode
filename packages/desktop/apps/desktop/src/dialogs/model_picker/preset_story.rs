@@ -1,5 +1,5 @@
 //! Model favorites with a mix of providers, effort levels, speeds and offers.
-//! Variants cover the unfiltered list, search and speed selection. R replays.
+//! Variants cover the unfiltered list, search, speed selection and the details card. R replays.
 
 use crate::pickers::PickerHost as _;
 use rune::Play;
@@ -9,6 +9,7 @@ use crate::App;
 use crate::pickers::Kind;
 use crate::pickers::presets::Preset;
 use crate::pickers::presets::actions::{apply_preset, open_speeds};
+use crate::pickers::presets::details::Card;
 use crate::stories::{Story, Trigger, replay};
 
 const KEYS: &[Trigger] = &[replay(open)];
@@ -23,6 +24,8 @@ const VARIANTS: &[(&str, usize)] = &[
     ("Search, free", 6),
     ("Search, a speed", 7),
     ("Speeds", 8),
+    ("Details", 9),
+    ("Search, name before version", 10),
 ];
 
 fn efforts(names: &[&str]) -> Value {
@@ -30,7 +33,18 @@ fn efforts(names: &[&str]) -> Value {
 }
 
 fn model(id: &str, provider: &str, name: &str, family: &str, input: f64, levels: &[&str]) -> Value {
-    json!({ "id": id, "providerID": provider, "name": name, "family": family, "variants": efforts(levels), "cost": [{ "input": input }] })
+    json!({
+        "id": id, "providerID": provider, "name": name, "family": family, "variants": efforts(levels), "cost": [{ "input": input }],
+        "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
+        "limit": { "context": 128_000, "output": 32_000 },
+    })
+}
+
+/// `m` reading `inputs` besides text, with a context window of `context` tokens.
+fn reads(mut m: Value, inputs: &[&str], context: u64) -> Value {
+    m["capabilities"]["input"] = std::iter::once("text").chain(inputs.iter().copied()).collect();
+    m["limit"]["context"] = json!(context);
+    m
 }
 
 /// `base` at another speed, as `/api/model` lists it: a model of its own that names its base.
@@ -54,17 +68,20 @@ fn catalog() -> (Value, Value) {
     const NONE: &[&str] = &[];
     // Claude Agent's models as its server lists them: under Claude Code's own ids, an alias
     // ("haiku") or a full id ("claude-haiku-4-5"), with no family (`claude-agent/provider.ts`).
-    let agent_opus = model("opus", "claude-agent", "Opus 4.1", "", 0.0, FIVE);
-    let flagship = model("gpt-5", "opencode", "GPT-5", "gpt", 2.0, FIVE);
+    let agent_opus = reads(model("opus", "claude-agent", "Opus 4.1", "", 0.0, FIVE), &["image", "pdf"], 200_000);
+    let flagship = reads(model("gpt-5", "opencode", "GPT-5", "gpt", 2.0, FIVE), &["image", "pdf"], 400_000);
     let models = json!([
-        model("haiku", "claude-agent", "Haiku 4.5", "", 0.0, FIVE),
-        model("claude-haiku-4-5", "claude-agent", "Haiku 4.5", "", 0.0, FIVE),
+        reads(model("haiku", "claude-agent", "Haiku 4.5", "", 0.0, FIVE), &["image", "pdf"], 200_000),
+        reads(model("claude-haiku-4-5", "claude-agent", "Haiku 4.5", "", 0.0, FIVE), &["image", "pdf"], 200_000),
         agent_opus,
         at_speed(&agent_opus, "fast", true, 2.0),
-        model("sonnet", "claude-agent", "Sonnet 4.5", "", 0.0, FIVE),
-        model("claude-opus-4-1", "opencode", "Claude Opus 4.1", "claude-opus", 5.0, FIVE),
-        offered(model("gemini-2.5-pro", "opencode", "Gemini 2.5 Pro", "gemini", 2.5, &["low", "medium", "high"]), 0.5, "2027-01-01"),
+        reads(model("sonnet", "claude-agent", "Sonnet 4.5", "", 0.0, FIVE), &["image", "pdf"], 200_000),
+        reads(model("claude-opus-4-1", "opencode", "Claude Opus 4.1", "claude-opus", 5.0, FIVE), &["image", "pdf"], 200_000),
+        offered(reads(model("gemini-2.5-pro", "opencode", "Gemini 2.5 Pro", "gemini", 2.5, &["low", "medium", "high"]), &["image", "pdf", "audio", "video"], 1_048_576), 0.5, "2027-01-01"),
         flagship,
+        model("gpt-6.3-sol", "opencode", "GPT-6.3 Sol", "gpt-sol", 2.0, FIVE),
+        model("gpt-5.6-sol", "opencode", "GPT-5.6 Sol", "gpt-sol", 2.0, FIVE),
+        model("gpt-6.3-astra", "opencode", "GPT-6.3 Astra", "gpt-astra", 8.0, FIVE),
         at_speed(&flagship, "flex", false, 0.5),
         at_speed(&flagship, "fast", true, 2.0),
         offered(at_speed(&flagship, "ultrafast", true, 6.0), 0.5, "2027-03-01"),
@@ -84,11 +101,11 @@ fn catalog() -> (Value, Value) {
         model("glm-4p5", "console-fireworks-ai", "GLM-4.5", "glm", 1.0, THREE),
         model("glm-4p5-turbo", "console-fireworks-ai", "GLM-4.5 Turbo", "glm", 1.5, THREE),
         // Its letters hold "glm" in order: a search for GLM used to list it among them.
-        model("gemini-2.5-flash-mini", "console-google", "Gemini 2.5 Flash Mini", "gemini", 2.0, &["low", "high"]),
+        reads(model("gemini-2.5-flash-mini", "console-google", "Gemini 2.5 Flash Mini", "gemini", 2.0, &["low", "high"]), &["image", "pdf", "audio", "video"], 1_048_576),
         model("glm-4.5", "console-manhattan-glm", "GLM-4.5", "glm", 1.0, THREE),
         model("glm-4.5", "console-z-ai", "GLM-4.5", "glm", 1.0, THREE),
         model("glm-4.6", "console-z-ai", "GLM-4.6", "glm", 1.2, THREE),
-        model("kimi-k2.5", "opencode-go", "Kimi K2.5", "kimi", 1.0, &["none", "high"]),
+        reads(model("kimi-k2.5", "opencode-go", "Kimi K2.5", "kimi", 1.0, &["none", "high"]), &["image", "video"], 262_144),
         offered(model("glm-4.5", "opencode-go", "GLM-4.5", "glm", 1.0, &["none", "high"]), 0.0, "2026-12-14"),
     ]);
     let providers = json!([
@@ -171,6 +188,9 @@ fn open(s: &mut App, _: &mut Play<App>) {
             s.composer_ext.pickers.preset_menu.active = "model:opencode:gpt-5".into();
             open_speeds(s, true);
         }
+        // Gemini 2.5 Pro, the favorite that reads everything.
+        9 => *s.composer_ext.pickers.preset_details = Card::Shown { row: "preset:3".into() },
+        10 => search(s, "sol6"),
         _ => {}
     }
 }
@@ -184,7 +204,6 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("model-presets", |s| {
         crate::scenes::open_scene(s);
         seed(s);
-        s.composer_ext.pickers.presets_store.note_speeds();
         apply_preset(s, &preset("opencode", "gpt-5", "high"));
     }),
 ]);

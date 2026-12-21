@@ -339,7 +339,7 @@ impl ProjectsHost for App {
                 crate::servers::runtime::switch(self, server);
             }
             if self.draft_dir() != dir {
-                self.set_draft_dir(dir);
+                self.set_draft_project(dir);
             } else if switching {
                 self.save_tabs();
             }

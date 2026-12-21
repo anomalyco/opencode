@@ -39,8 +39,9 @@ pub use preferences::{PreferenceKey, PreferenceRow};
 pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
     CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, TERMINAL_FONTS, TabLayout,
-    TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, step_zoom,
+    TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, matches_font_name, step_zoom,
 };
+use types::{PLATFORM_FONT_FAMILY, sanitize_font_name};
 
 pub const OVERLAY_ID: &str = "dialog.settings";
 pub const PROVIDER_REMOVAL_OVERLAY_ID: &str = "dialog.settings.provider_removal";
@@ -510,14 +511,28 @@ impl Settings {
 }
 
 /// The sans and mono font family lists `settings` picks, as `AppSpec::families` and
-/// `Tx::set_font_families` take them: a typed family before the default.
+/// `Tx::set_font_families` take them: a typed family before the default (with Rune's browser
+/// platform face ahead of the bundled fallback on `wasm32`, where system-font discovery is empty
+/// and installed client fonts resolve through Canvas 2D).
 pub fn families(settings: &Settings) -> (String, String) {
-    let pick = |custom: &str, chosen: &Font, base: &Font| {
-        if custom.is_empty() { chosen.family.to_owned() } else { format!("{}, {}", css_family(custom), base.family) }
+    let pick = |fonts: &[Font], index: usize, custom: &str| {
+        let clean = sanitize_font_name(custom);
+        if clean.is_empty() {
+            return fonts[index.min(fonts.len() - 1)].family.to_owned();
+        }
+        if let Some(preset) = fonts.iter().find(|f| matches_font_name(f.name, &clean)) {
+            return preset.family.to_owned();
+        }
+        let family = css_family(&clean);
+        if cfg!(target_arch = "wasm32") {
+            format!("{family}, \"{PLATFORM_FONT_FAMILY}\", {}", fonts[0].family)
+        } else {
+            format!("{family}, {}", fonts[0].family)
+        }
     };
     (
-        pick(&settings.ui_font_name, &UI_FONTS[settings.ui_font.min(UI_FONTS.len() - 1)], &UI_FONTS[0]),
-        pick(&settings.code_font_name, &CODE_FONTS[settings.code_font.min(CODE_FONTS.len() - 1)], &CODE_FONTS[0]),
+        pick(&UI_FONTS, settings.ui_font, &settings.ui_font_name),
+        pick(&CODE_FONTS, settings.code_font, &settings.code_font_name),
     )
 }
 

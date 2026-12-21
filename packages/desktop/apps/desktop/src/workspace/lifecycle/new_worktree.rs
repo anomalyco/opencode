@@ -259,7 +259,24 @@ impl App {
         if let Some(m) = split::ready_module(self) { (m.note_existing_worktree)(self, project, dir); } else { split::stash::note_existing_worktree_unloaded(self, project, dir); }
     }
 
-    pub(crate) fn note_destination(&mut self, dir: &str, place: &str) {
+    /// An explicit checkout wins for this draft. Last used remembers only the kind of checkout.
+    pub fn set_draft_dir(&mut self, dir: String) {
+        if self.project_at(&dir).is_some_and(|p| self.has_worktree_at(p, &dir)) {
+            crate::view::draft_location::mark_used(self);
+            self.note_destination(&dir, "workspace");
+        } else {
+            self.note_destination(&dir, "default");
+        }
+        self.update_draft_dir(dir);
+    }
+
+    /// Picking a project uses its saved destination without replacing it with the project root.
+    pub(crate) fn set_draft_project(&mut self, dir: String) {
+        self.update_draft_dir(dir);
+        self.apply_default_destination();
+    }
+
+    fn note_destination(&mut self, dir: &str, place: &str) {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         (split::eager_module().note_destination)(self, dir, place);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

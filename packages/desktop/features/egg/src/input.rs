@@ -56,7 +56,7 @@ fn start_game(live: &mut Live, now: f64, tx: &mut Tx) {
 
 fn ensure_live_at(s: &mut dyn EggHost, geo: Geo, now: f64) -> Option<&mut Live> {
     if s.egg().live.is_none() {
-        if !gpu::on_gpu() { return None; }
+        if !s.is_gpu_renderer() || !gpu::on_gpu() { return None; }
         let still = s.reduced_motion();
         s.egg_mut().live = Some(Box::new(Live::new(now, geo, still)));
     }

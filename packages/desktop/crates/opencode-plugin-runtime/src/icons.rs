@@ -31,6 +31,12 @@ use rune::{
 
 #[cfg(target_arch = "wasm32")]
 pub use theme::register_theme_icon_lookup;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use theme::{
+    ThemeIconLoadState, has_theme_icon_lookup, has_theme_icon_request, register_theme_icon_waker,
+    set_theme_icon_load_state, take_theme_icon_request,
+};
 pub use theme::{CLOCK_ICON, TERMINAL_ICON, lookup_all_theme_icons, panel_icon};
 
 /// Hard cap on distinct icon files one plugin may register.

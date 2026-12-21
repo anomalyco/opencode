@@ -116,6 +116,7 @@ pub(super) fn init_open(s: &mut dyn PresetOps) {
         s.pickers_mut().presets_store.save(initial);
     }
     s.pickers_mut().preset_menu.reset();
+    super::super::details::dismiss(s.pickers_mut());
     let recent = s.recent_at_open();
     s.pickers_mut().preset_menu.recent = recent;
     let start = {
@@ -396,6 +397,8 @@ pub(in super::super) fn toggle_favorite_row(s: &mut dyn PresetOps, row_id: &str,
     let Some((kind, item_key, preset, tid, group)) = info else {
         return;
     };
+    // The row moves between Favorites and its group, so its card would be left beside another.
+    super::super::details::dismiss(s.pickers_mut());
     if s.pickers().search.text.trim().is_empty() {
         return toggle_favorite_in_list(s, row_id, kind, &item_key, preset, &tid, &group, tx);
     }
