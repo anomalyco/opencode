@@ -483,8 +483,8 @@ fn open_gesture(kind: Kind, tx: &Tx) -> super::menu::Gesture {
 #[inline(never)]
 fn finish_open(pk: &Pickers, tx: &mut Tx) -> bool {
     match pk.open() {
-        // Desktop's dialog is whole in the frame it opens (`context/dialog.tsx`).
-        Some(Kind::Model) => tx.instant(),
+        // Keep trigger color snaps instant while letting the model picker play its entrance.
+        Some(Kind::Model) => tx.color_motion(rune::Spring::NONE),
         Some(_) => return true,
         None => {}
     }

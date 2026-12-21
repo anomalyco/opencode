@@ -19,7 +19,7 @@ use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover::{self as pop, LIST};
 use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
+use rune::{El, Icon, Span, Spring, SpringPair, Transition, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
 
@@ -50,22 +50,43 @@ pub(super) fn favorite_star(p: &Pal) -> El {
     icon(&STAR_FILLED, STAR).key("favorite").color(p.icon_muted)
 }
 
+/// Snappy open/close transitions for the classic centered model picker (slightly crisper and
+/// more responsive than `opencode_ui::dialog::transition()`).
+fn dialog_card_transition() -> Transition {
+    if opencode_ui::style::settled_software() {
+        return Transition::none();
+    }
+    let open = Transition::scale(0.93).combined(Transition::offset(0.0, 8.0));
+    let close = Transition::scale(0.95).combined(Transition::offset(0.0, 4.0));
+    Transition::asymmetric(open, close).springs(SpringPair::new(Spring::new(0.22, 0.12), Spring::new(0.14, 0.0)))
+}
+
+fn dialog_scrim_transition() -> Transition {
+    if opencode_ui::style::settled_software() {
+        return Transition::none();
+    }
+    Transition::opacity().springs(SpringPair::new(Spring::new(0.22, 0.0), Spring::new(0.14, 0.0)))
+}
+
 /// The scrim, the dialog and the lit model's flyout, while the model picker is open.
 pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
-    let flyout = flyout::view(s, p);
+    let flyout = flyout::view(s, p).map(|f| {
+        f.transition(Transition::opacity().springs(SpringPair::new(Spring::new(0.1, 0.0), Spring::new(0.08, 0.0))))
+    });
     let has_flyout = flyout.is_some();
     // A press on the scrim closes it and hands focus back to the composer, as Desktop's picker
     // does on an outside click.
     let scrim = col().key("picker-model-scrim").absolute(0.0, 0.0).w_full().h_full().px(16.0).py(48.0).center()
         .fill(p.scrim)
-        .transition(Transition::none())
+        .transition(dialog_scrim_transition())
+        .enter_in_instant()
         // Omit the scrim's implicit modal `dialog` role (avoiding a nested dialog around
         // `picker-model`) while keeping `.modal_tx` here for outside-click dismissal and flyout
         // hover tracking.
         .role("none")
         .focusable(false)
         .on_press(|s: &mut S, tx: &mut Tx| {
-            tx.instant();
+            tx.color_motion(Spring::NONE);
             s.close_picker(true);
         })
         // Desktop's dialog: Tab cycles its search, Connect and Manage; Escape or a press outside
@@ -74,10 +95,11 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         // flyout's watch (`hover::watch`) and the flyout drawn after it.
         .escape_band(rune::EscapeBand::MODAL)
         .modal_tx(true, |s: &mut S, tx: &mut Tx| {
-            tx.instant();
             if s.pickers().header_menu.is_open() {
+                tx.instant();
                 workspace::dispatch_header_menu(s, workspace::HeaderMenuEvent::Close, tx);
             } else {
+                tx.color_motion(Spring::NONE);
                 s.close_picker(true);
             }
         })
@@ -209,7 +231,8 @@ fn dialog_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, has_flyout: bool) -> El 
             .radius(LIST.radius())
             .fill(p.bg_base)
             .elevate(p.overlay)
-            .transition(Transition::none())
+            .transition(dialog_card_transition())
+            .enter_in_instant()
             .motion(Spring::NONE)
             .instant_changes(),
     )
