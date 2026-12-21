@@ -7,6 +7,7 @@ import { httpClient, httpFetch } from "@opencode/util/effect/app-node-platform"
 import { AppProcess } from "@opencode/util/process"
 import { Context, Effect, Scope } from "effect"
 import { Agent } from "../agent.js"
+import { AgentMailbox } from "../agent-mailbox.js"
 import { App } from "../app.js"
 import { Artifact } from "../artifact.js"
 import { BlobStore } from "../blob-store.js"
@@ -96,6 +97,7 @@ import { ReadTool } from "../tool/plugin/read.js"
 import { ArtifactTools } from "../tool/plugin/artifact.js"
 import { AutomationTools } from "../tool/plugin/automation.js"
 import { CrossSessionTools } from "../tool/plugin/cross-session.js"
+import { AgentMailboxTool } from "../tool/plugin/agent-mailbox.js"
 import { SessionInterruptTool } from "../tool/plugin/session-interrupt.js"
 import { CancelTool } from "../tool/plugin/cancel.js"
 import { WaitTool } from "../tool/plugin/wait.js"
@@ -142,6 +144,7 @@ import { WellKnownPlugin } from "../wellknown/plugin.js"
 
 const nodes = [
   Agent.node,
+  AgentMailbox.node,
   // Activation clears the ambient context, so built-ins see the configured build channel only through this.
   App.node,
   Artifact.node,
@@ -268,6 +271,7 @@ const pre = [
   ShellTool.Plugin,
   SkillTool.Plugin,
   SubagentTool.Plugin,
+  AgentMailboxTool.Plugin,
   CodeModeAgentsPlugin.Plugin,
   TodoTool.Plugin,
   WebSearchTool.Plugin,
