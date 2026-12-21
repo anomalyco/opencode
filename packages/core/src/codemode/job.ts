@@ -14,7 +14,6 @@ import type { Session } from "../session.js"
 import { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
 import type { Tool } from "../tool.js"
-import { waitOffered } from "../tool/wait-guidance.js"
 import { ToolOutput } from "../tool-output.js"
 
 export function notice(job: Pick<Job.Info, "id" | "status" | "output" | "error">) {
@@ -56,8 +55,8 @@ export const Current = Context.Reference<Run | undefined>("@opencode/CodeModeJob
 
 export const RunID = CodeModeJobRun.RunID
 
-// A result's files cannot reach the model as text, so each is saved and named in the output, where every later
-// reader of it (a notice, or `wait` returning the result inline) passes the paths on.
+// A result's files cannot reach the model as text, so each is saved and named in the output, where its notice
+// passes the paths on.
 const saveFiles = (output: ToolOutput.Interface, content: ReadonlyArray<Tool.Content>) =>
   Effect.forEach(
     content.filter((part) => part.type === "file"),
@@ -160,8 +159,7 @@ const deliver = (input: {
     // none; a caller cancel is reported here like any other outcome, while a teardown cancel stays silent so it does
     // not wake the session it interrupted.
     if (!info || (info.status === "cancelled" && !(yield* input.jobs.isCancelled(input.id)))) return
-    // Teardown or `wait` already returning this result inline skips the notice.
-    if (CodeModeAgents.isStopping(input.sessionID) || (yield* input.closed) || !(yield* input.jobs.deliver(input.id))) {
+    if (CodeModeAgents.isStopping(input.sessionID) || (yield* input.closed)) {
       yield* input.jobs.completeBackground(input.notificationID)
       return
     }
@@ -319,9 +317,7 @@ export const make = Effect.fnUntraced(function* (
         const status = options?.background
           ? `Script ${id} started in the background.`
           : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background.`
-        const text = waitOffered(flags)
-          ? `${status} Do other work meanwhile, or call \`wait\` when you have nothing else to do; don't poll, sleep, or run it again.`
-          : `${status} You'll be notified when it finishes. Don't poll, sleep, or run it again.`
+        const text = `${status} You'll be notified when it finishes. Don't poll, sleep, or run it again.`
         return {
           content: [{ type: "text" as const, text }],
           output: { output: text, toolCalls: [], files: [] },
