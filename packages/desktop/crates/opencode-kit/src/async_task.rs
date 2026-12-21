@@ -179,13 +179,73 @@ mod native_signal {
     }
 }
 
+/// Spawns a type-erased future on `rune_core::task`'s shared foreground pool through a single
+/// non-generic [`block_on_fast`] instantiation across all callers.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+pub fn spawn_boxed(name: &str, fut: BoxFuture<'static, ()>) -> std::io::Result<()> {
+    rune_core::task::spawn(name, move || block_on_fast(fut))
+}
+
+/// Spawns a type-erased future on the browser microtask executor via `wasm_bindgen_futures::spawn_local`
+/// without re-boxing `fut`.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub fn spawn_boxed(_name: &str, fut: BoxFuture<'static, ()>) -> std::io::Result<()> {
+    web::spawn_boxed(fut);
+    Ok(())
+}
+
+/// Spawns a type-erased background future on `rune_core::task`'s shared background pool through a
+/// single non-generic [`block_on_fast`] instantiation across all callers.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+pub fn spawn_boxed_background(name: &str, fut: BoxFuture<'static, ()>) -> std::io::Result<()> {
+    rune_core::task::spawn_background(name, move || block_on_fast(fut))
+}
+
+/// Spawns a type-erased background future on the browser microtask executor via
+/// `wasm_bindgen_futures::spawn_local` without re-boxing `fut`.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub fn spawn_boxed_background(_name: &str, fut: BoxFuture<'static, ()>) -> std::io::Result<()> {
+    web::spawn_boxed(fut);
+    Ok(())
+}
+
+/// Spawns a type-erased future after `delay` on `rune_core::task`'s shared timer and worker pool
+/// through a single non-generic [`block_on_fast`] instantiation across all callers.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+pub fn spawn_boxed_after(
+    name: &str,
+    delay: Duration,
+    fut: BoxFuture<'static, ()>,
+) -> std::io::Result<()> {
+    rune_core::task::spawn_after(name, delay, move || block_on_fast(fut))
+}
+
+/// Spawns a type-erased future after `delay` using [`sleep_async`] on
+/// `wasm_bindgen_futures::spawn_local` without re-boxing `fut`.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub fn spawn_boxed_after(
+    _name: &str,
+    delay: Duration,
+    fut: BoxFuture<'static, ()>,
+) -> std::io::Result<()> {
+    web::spawn_after_boxed(delay, fut);
+    Ok(())
+}
+
 /// Spawns `fut` on `rune_core::task`'s shared foreground pool.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_async<'a, F>(name: impl Into<Cow<'a, str>>, fut: F) -> std::io::Result<()>
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    rune_core::task::spawn(name, move || block_on_fast(fut))
+    let name: Cow<'a, str> = name.into();
+    spawn_boxed(&name, Box::pin(fut))
 }
 
 /// Spawns `fut` on the browser microtask executor via `wasm_bindgen_futures::spawn_local`.
@@ -205,7 +265,8 @@ pub fn spawn_async_background<'a, F>(name: impl Into<Cow<'a, str>>, fut: F) -> s
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    rune_core::task::spawn_background(name, move || block_on_fast(fut))
+    let name: Cow<'a, str> = name.into();
+    spawn_boxed_background(&name, Box::pin(fut))
 }
 
 /// Spawns background `fut` on the browser microtask executor via `wasm_bindgen_futures::spawn_local`.
@@ -229,7 +290,8 @@ pub fn spawn_async_after<'a, F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    rune_core::task::spawn_after(name, delay, move || block_on_fast(fut))
+    let name: Cow<'a, str> = name.into();
+    spawn_boxed_after(&name, delay, Box::pin(fut))
 }
 
 /// Spawns `fut` after `delay` using [`sleep_async`] on `wasm_bindgen_futures::spawn_local`.
