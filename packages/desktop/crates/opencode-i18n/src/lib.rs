@@ -171,10 +171,14 @@ pub fn detect() -> &'static str {
 
 /// The index of the locale that best matches the system's preferred languages, else `en`'s:
 /// what Desktop's `Intl` calls without a locale (`toLocaleTimeString(undefined)`) format in,
-/// whatever language is chosen.
+/// whatever language is chosen. Cached on the first call for the lifetime of the process,
+/// matching [`date::week_start`].
 pub fn system_locale() -> usize {
-    let languages = rune_i18n::system_languages();
-    I18N.negotiate(languages.iter().map(String::as_str))
+    static LOCALE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LOCALE.get_or_init(|| {
+        let languages = rune_i18n::system_languages();
+        I18N.negotiate(languages.iter().map(String::as_str))
+    })
 }
 
 /// Which way a locale's text and the whole window run.
