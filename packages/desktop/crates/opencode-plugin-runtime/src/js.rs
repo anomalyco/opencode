@@ -321,12 +321,34 @@ pub(crate) fn decode_opt_arg_as<T: DeserializeOwned>(
 
 #[cold]
 #[inline(never)]
-pub(crate) fn non_string_arg_err(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsError {
+fn arg_expected_err(index: usize, expected: &'static str) -> JsError {
+    JsError::type_error(format!("argument {} must be {expected}", index + 1))
+}
+
+#[cold]
+#[inline(never)]
+fn arg_type_err(ctx: &HostCtx<'_>, v: Val, index: usize, expected: &'static str) -> JsError {
     JsError::type_error(format!(
-        "argument {} must be a string, got {}",
+        "argument {} must be {expected}, got {}",
         index + 1,
         ctx.type_name(v)
     ))
+}
+
+#[cold]
+#[inline(never)]
+fn arg_elem_type_err(ctx: &HostCtx<'_>, item: Val, index: usize, elem: usize) -> JsError {
+    JsError::type_error(format!(
+        "argument {}[{elem}] must be a string, got {}",
+        index + 1,
+        ctx.type_name(item)
+    ))
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn non_string_arg_err(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsError {
+    arg_type_err(ctx, v, index, "a string")
 }
 
 fn parse_str(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<String> {
@@ -334,13 +356,13 @@ fn parse_str(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<String> {
 }
 
 fn parse_f64(v: Val, index: usize) -> JsResult<f64> {
-    v.as_f64().ok_or_else(|| JsError::type_error(format!("argument {} must be a number", index + 1)))
+    v.as_f64().ok_or_else(|| arg_expected_err(index, "a number"))
 }
 
 fn parse_i64(v: Val, index: usize) -> JsResult<i64> {
     let n = parse_f64(v, index)?;
     if !n.is_finite() {
-        return Err(JsError::type_error(format!("argument {} must be a finite integer", index + 1)));
+        return Err(arg_expected_err(index, "a finite integer"));
     }
     Ok(n as i64)
 }
@@ -348,19 +370,17 @@ fn parse_i64(v: Val, index: usize) -> JsResult<i64> {
 fn parse_u64(v: Val, index: usize) -> JsResult<u64> {
     let n = parse_f64(v, index)?;
     if !n.is_finite() || n < 0.0 {
-        return Err(JsError::type_error(format!("argument {} must be a non-negative integer", index + 1)));
+        return Err(arg_expected_err(index, "a non-negative integer"));
     }
     Ok(n as u64)
 }
 
 fn parse_bool(v: Val, index: usize) -> JsResult<bool> {
-    v.as_bool().ok_or_else(|| JsError::type_error(format!("argument {} must be a boolean", index + 1)))
+    v.as_bool().ok_or_else(|| arg_expected_err(index, "a boolean"))
 }
 
 fn parse_bytes(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<Vec<u8>> {
-    bytes_of(ctx, v).ok_or_else(|| {
-        JsError::type_error(format!("argument {} must be a Uint8Array or string, got {}", index + 1, ctx.type_name(v)))
-    })
+    bytes_of(ctx, v).ok_or_else(|| arg_type_err(ctx, v, index, "a Uint8Array or string"))
 }
 
 pub fn arg_str(ctx: &HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<String> {
@@ -445,21 +465,16 @@ pub fn arg_opt_decode<T: DeserializeOwned + Default>(
 
 pub fn arg_fn(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<JsFn> {
     let v = args.get(index);
-    JsFn::pin(ctx, v)
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be a function, got {}", index + 1, ctx.type_name(v))))
+    JsFn::pin(ctx, v).ok_or_else(|| arg_type_err(ctx, v, index, "a function"))
 }
 
 pub fn arg_str_vec(ctx: &HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<Vec<String>> {
     let v = args.get(index);
-    let len = ctx.array_len(v).ok_or_else(|| {
-        JsError::type_error(format!("argument {} must be an array of strings, got {}", index + 1, ctx.type_name(v)))
-    })?;
+    let len = ctx.array_len(v).ok_or_else(|| arg_type_err(ctx, v, index, "an array of strings"))?;
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
         let item = ctx.array_get(v, i).unwrap_or(Val::UNDEFINED);
-        let s = ctx.as_str(item).ok_or_else(|| {
-            JsError::type_error(format!("argument {}[{}] must be a string, got {}", index + 1, i, ctx.type_name(item)))
-        })?;
+        let s = ctx.as_str(item).ok_or_else(|| arg_elem_type_err(ctx, item, index, i))?;
         out.push(s);
     }
     Ok(out)
