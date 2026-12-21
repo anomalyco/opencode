@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub use opencode_plugin_abi::claim::{FencePart, Part, State, ToolPart};
 use opencode_plugin_abi::v2::{self, ContentRef, Node, Source};
 use opencode_plugin_abi::{self as abi};
-use opencode_ui::theme::Theme;
+use opencode_tui_ui::theme::Theme;
 use opentui::prelude::*;
 use opentui::style::Color;
 use opentui::widget::MarkdownColors;
@@ -138,6 +138,11 @@ pub fn with_fence_width<T>(width: u16, build: impl FnOnce() -> T) -> T {
     built
 }
 
+/// The width a fence built now gets before its layout: [`with_fence_width`]'s, else the terminal's.
+pub(crate) fn fence_width(app: &App) -> u16 {
+    FENCE_WIDTH.get().unwrap_or(app.size().0)
+}
+
 /// Every claimed part mounted on this thread, oldest first.
 pub fn mounted() -> Vec<Shown> {
     LIVE.with_borrow(|live| {
@@ -202,9 +207,9 @@ impl ToolClaims {
     /// The claim of the calls of tool `name`, by the name as the transcript has it or as the host names the tool. At
     /// one tool the plugin last in activation order wins.
     pub fn find(&self, name: &str) -> Option<ToolClaim> {
-        let canonical = opencode_ui::tool_info::canonical_tool_name(name);
+        let canonical = opencode_tui_ui::tool_info::canonical_tool_name(name);
         let (_, claim) = self.0.iter().rev().find(|(claimed, _)| {
-            claimed == name || opencode_ui::tool_info::canonical_tool_name(claimed) == canonical
+            claimed == name || opencode_tui_ui::tool_info::canonical_tool_name(claimed) == canonical
         })?;
         Some(ToolClaim(claim.clone()))
     }
@@ -808,7 +813,7 @@ pub(crate) fn fence(claim: Rc<Registered>) -> crate::CodeBlockRender {
         static KEYS: AtomicU64 = AtomicU64::new(1);
         // A fence in a claimed part's own Markdown is code: a claim inside a claim could nest without bound. A restyle
         // builds the block again more than once; the claim takes the last build, so it is viewed once.
-        if ADOPTING.get() > 0 || opencode_ui::markdown::restyling() {
+        if ADOPTING.get() > 0 || opencode_tui_ui::markdown::restyling() {
             return None;
         }
         let part = Part::Fence(FencePart {
@@ -826,7 +831,7 @@ pub(crate) fn fence(claim: Rc<Registered>) -> crate::CodeBlockRender {
             Some(held) => held,
             None => {
                 let key = format!("fence-{}", KEYS.fetch_add(1, Ordering::Relaxed));
-                let width = FENCE_WIDTH.get().unwrap_or(block.app.size().0);
+                let width = fence_width(block.app);
                 let core = Core::new(claim.clone(), block.app, &key, width);
                 // The fence holds the widget's children and not the widget, whose handlers hold the fence.
                 let slot = View::new(block.app).column().shrink(0.0).visible(false);
@@ -921,7 +926,8 @@ impl FenceCode {
             Some(code) if code.look == look => {
                 if code.bg != bg {
                     let (theme, _) = &look;
-                    let colors = opencode_ui::markdown::view_colors(theme, &opencode_ui::code::syntax_theme(theme));
+                    let colors =
+                        opencode_tui_ui::markdown::view_colors(theme, &opencode_tui_ui::code::syntax_theme(theme));
                     code.markdown.colors(MarkdownColors { code_bg: bg.unwrap_or(colors.code_bg), ..colors });
                     code.bg = bg;
                 }
@@ -933,11 +939,11 @@ impl FenceCode {
             }
             _ => {
                 let (theme, conceal) = &look;
-                let syntax = opencode_ui::code::syntax_theme(theme);
-                let renderers = opencode_ui::markdown::CodeBlockRenderers::default();
-                let markdown = opencode_ui::markdown::view(&self.app, theme, &syntax, &renderers, *conceal, true);
+                let syntax = opencode_tui_ui::code::syntax_theme(theme);
+                let renderers = opencode_tui_ui::markdown::CodeBlockRenderers::default();
+                let markdown = opencode_tui_ui::markdown::view(&self.app, theme, &syntax, &renderers, *conceal, true);
                 if let Some(bg) = bg {
-                    let colors = opencode_ui::markdown::view_colors(theme, &syntax);
+                    let colors = opencode_tui_ui::markdown::view_colors(theme, &syntax);
                     markdown.colors(MarkdownColors { code_bg: bg, ..colors });
                 }
                 let markdown = markdown.set_markdown(source.clone()).streaming(fence.streaming);

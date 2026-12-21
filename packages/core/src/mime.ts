@@ -33,6 +33,28 @@ export function detectMedia(bytes: Uint8Array) {
 /** The bare type, lowercased and without parameters: `Application/PDF; name=a.pdf` is `application/pdf`. */
 export const essence = (mime: string) => mime.split(";", 1)[0].trim().toLowerCase()
 
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/
+const validBase64 = (value: string) =>
+  value.length > 0 &&
+  value.length % 4 !== 1 &&
+  BASE64_PATTERN.test(value) &&
+  (!value.endsWith("=") || value.length % 4 === 0)
+
+/** Validates non-empty standard base64 (ignoring ASCII whitespace) without copying clean inputs. */
+export function isValidBase64(value: string) {
+  if (value.length === 0) return false
+  if (!/\s/.test(value)) return validBase64(value)
+  return validBase64(value.replace(/\s+/g, ""))
+}
+
+/** Sniffs media magic bytes from the leading 48 decoded bytes of a base64 string. */
+export function detectMediaFromBase64(value: string) {
+  const sample = /\s/.test(value.slice(0, 96)) ? value.slice(0, 256).replace(/\s+/g, "") : value
+  const head = sample.slice(0, 64)
+  if (head.length < 4) return undefined
+  return detectMedia(Buffer.from(head.slice(0, head.length - (head.length % 4)), "base64"))
+}
+
 // Audio and video formats Gemini, the main model family that accepts them, documents. Other containers stay binary files,
 // since a stored attachment the provider rejects would fail every later request.
 export const audioVideo = new Set([

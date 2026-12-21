@@ -17,6 +17,7 @@ export type ClientConnectionOptions = {
   readonly reconnect?: (signal: AbortSignal) => Promise<OpenCodeClient>
   readonly onEvent: (event: OpenCodeEvent) => void
   readonly flushInterval?: number
+  readonly reconnectDelay?: number
   readonly pageLifecycle?: boolean
   /**
    * Abort and reconnect a stream that receives no bytes for this long. The server writes a keepalive
@@ -30,7 +31,7 @@ export type ClientConnectionOptions = {
 }
 
 const connectTimeout = 2_000
-const reconnectDelay = 1_000
+const defaultReconnectDelay = 1_000
 const connectionHistoryLimit = 50
 export const defaultIdleTimeout = 45_000
 // Longer than one server keepalive interval: a stream that is silent this long when the page
@@ -41,6 +42,7 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
   const abort = new AbortController()
   const history: ClientConnectionEvent[] = []
   const idleTimeout = options.idleTimeout ?? defaultIdleTimeout
+  const reconnectDelay = options.reconnectDelay ?? defaultReconnectDelay
   const [connection, setConnection] = createStore<{
     status: ClientConnectionStatus
     attempt: number

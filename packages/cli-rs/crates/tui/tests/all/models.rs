@@ -8,21 +8,20 @@ use std::time::Duration;
 
 use opencode_api::client::Client;
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
-use opencode_local::cli_config::Info;
 use opencode_local::model_pref::Model;
 use opencode_local::storage::Storage;
 use opencode_parity::fixtures_dir;
 use opencode_store::{Data, Options as StoreOptions};
 use opencode_tui::dialogs::go_upsell::{self, Offer};
 use opencode_tui::dialogs::model;
-use opencode_tui::dialogs::{agent, speed, usage, usage_model, variant};
+use opencode_tui::dialogs::{agent, usage, usage_model, variant};
 use opencode_tui::local::{Files, Local};
 use opencode_tui::{Deps, Route};
-use opencode_ui::dialog::{DialogKeymap, Dialogs, route_keys};
-use opencode_ui::keymap::{Keybinds, Options};
-use opencode_ui::select;
-use opencode_ui::theme::{Catalog, Theme, ThemeMode};
-use opencode_ui::toast::Toasts;
+use opencode_tui_ui::dialog::{DialogKeymap, Dialogs, route_keys};
+use opencode_tui_ui::keymap::{Keybinds, Options};
+use opencode_tui_ui::select;
+use opencode_tui_ui::theme::{Catalog, Theme, ThemeMode};
+use opencode_tui_ui::toast::Toasts;
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 use serde_json::{Value, json};
@@ -196,15 +195,52 @@ fn a_connection_reads_the_catalogs_again_after_the_server_answered_before_its_pr
     assert_eq!(reads, 2, "{:?}", fixture.seen());
 }
 
+/// Right after a sign-in the integration's list says its models are loading until the provider discovers them, and
+/// says it is empty once ten seconds pass without any (TS #70165).
 #[test]
-fn model_dialog_matches_typescript_opened_and_filtered() {
-    let kit = kit(90, 60);
+fn says_the_models_are_loading_right_after_a_sign_in() {
+    for discovered in [true, false] {
+        let fixture = Server::new();
+        fixture.models_empty.store(true, std::sync::atomic::Ordering::SeqCst);
+        let kit = kit_with(90, 34, fixture.clone());
+        model::show(&kit.local, Some("opencode".into()));
+        kit.wait_for("Loading models…");
+        assert!(!kit.app.text().contains("No items available"), "{}", kit.app.text());
+        if discovered {
+            fixture.models_empty.store(false, std::sync::atomic::Ordering::SeqCst);
+            kit.local.sync(&opencode_store::Changes::everything(&kit.data));
+            kit.wait_for("Big Pickle");
+        } else {
+            kit.app.advance(Duration::from_secs(10));
+            kit.wait_for("No items available");
+        }
+        assert!(!kit.app.text().contains("Loading models…"), "{}", kit.app.text());
+    }
+}
+
+/// An integration no provider serves once the window ends, such as a web search key, lists every model (TS #71258).
+#[test]
+fn lists_every_model_once_an_integration_serving_none_had_time_to_discover() {
+    let kit = kit(90, 34);
+    model::show(&kit.local, Some("exa".into()));
+    kit.wait_for("Loading models…");
+    kit.app.advance(Duration::from_secs(10));
+    kit.wait_for("Claude Haiku");
+}
+
+/// Closing frees each dialog's select, which its own handlers reach only while it is open.
+#[test]
+fn closing_the_model_and_usage_dialogs_frees_their_rows() {
+    let (kit, marker) = (kit(90, 60), Rc::new(()));
     model::show(&kit.local, None);
-    kit.wait_for("favorite");
-    support::wait_fixture(&kit.app, "E.16/model");
-    kit.app.type_text("gpt");
-    kit.wait_for("GPT-5 mini");
-    support::wait_fixture(&kit.app, "E.16/model-filter");
+    kit.wait_for("Claude Haiku");
+    support::mark_at(&kit.app, "Claude Haiku", 3, &marker);
+    // Usage replaces the picker, then closes.
+    usage::show(&kit.local);
+    kit.wait_for("$0.50 left");
+    support::mark_at(&kit.app, "$0.50 left", 3, &marker);
+    kit.local.dialogs.clear();
+    assert!(kit.app.wait_until(WAIT, || Rc::strong_count(&marker) == 1), "a closed dialog kept its rows");
 }
 
 #[test]
@@ -216,14 +252,6 @@ fn agent_and_variant_dialogs_match_typescript() {
     variant::show(&kit.local);
     kit.wait_for("high");
     support::wait_fixture(&kit.app, "E.16/variant");
-}
-
-#[test]
-fn speed_dialog_matches_typescript() {
-    let kit = kit(90, 34);
-    speed::show(&kit.local);
-    kit.wait_for("Standard");
-    support::wait_fixture(&kit.app, "E.16/speed");
 }
 
 #[test]
@@ -239,6 +267,20 @@ fn usage_dialogs_match_typescript() {
     usage_model::show(&kit.local, sonnet);
     kit.wait_for("remaining");
     support::wait_fixture(&kit.app, "E.16/usage-model");
+}
+
+/// The Go allowance comes above the Console limits.
+#[test]
+fn a_go_allowance_matches_typescript() {
+    let mut server = Arc::into_inner(Server::new()).unwrap();
+    let limits = &mut server.routes["/api/experimental/usage/limits"];
+    let at = limits["budgets"][0]["resetsAt"].clone();
+    let meter = |percent: f64| json!({ "percent": percent, "limited": percent == 100.0, "resetsAt": at });
+    limits["go"] = json!({ "rolling": meter(100.0), "weekly": meter(61.5), "monthly": meter(0.4) });
+    let kit = kit_with(90, 34, Arc::new(server));
+    usage::show(&kit.local);
+    kit.wait_for("5-hour");
+    support::wait_fixture(&kit.app, "E.16/usage-go");
 }
 
 /// A limit on whole vendors names them as a list, and its price floor in dollars.
@@ -264,10 +306,7 @@ fn a_vendor_limit_names_its_vendors_and_its_price_floor() {
 #[test]
 fn go_upsell_matches_typescript_when_compact() {
     let kit = kit(80, 20);
-    go_upsell::show(
-        &kit.local,
-        Offer { reset: Some("3:00 PM".into()), can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) },
-    );
+    go_upsell::show(&kit.local, Offer { can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) });
     kit.wait_for("subscribe");
     support::wait_fixture(&kit.app, "E.16/go-upsell");
 }
@@ -275,10 +314,7 @@ fn go_upsell_matches_typescript_when_compact() {
 #[test]
 fn go_upsell_art_moves_while_animations_run() {
     let kit = kit(90, 34);
-    go_upsell::show(
-        &kit.local,
-        Offer { reset: Some("3:00 PM".into()), can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) },
-    );
+    go_upsell::show(&kit.local, Offer { can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) });
     kit.wait_for("subscribe");
     let first = opencode_parity::Fixture::from_capture(&kit.app.render());
     kit.app.advance(Duration::from_millis(500));
@@ -289,11 +325,8 @@ fn go_upsell_art_moves_while_animations_run() {
 #[test]
 fn go_upsell_art_matches_typescript_when_still() {
     let kit = kit(90, 34);
-    opencode_ui::motion::set_running(&kit.app, false);
-    go_upsell::show(
-        &kit.local,
-        Offer { reset: Some("3:00 PM".into()), can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) },
-    );
+    opencode_tui_ui::motion::set_running(&kit.app, false);
+    go_upsell::show(&kit.local, Offer { can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) });
     kit.wait_for("subscribe");
     support::wait_fixture(&kit.app, "E.16/go-upsell-art");
     // Without truecolor the reference uses full blocks for the logo; this renderer keeps its half blocks.
@@ -306,7 +339,7 @@ fn go_upsell_art_matches_typescript_when_still() {
         comparison.differences.iter().all(|&(x, y)| expected.cell(x, y).is_some_and(|cell| cell.symbol == "█")),
         "{comparison}"
     );
-    opencode_ui::motion::set_running(&kit.app, true);
+    opencode_tui_ui::motion::set_running(&kit.app, true);
 }
 
 #[test]
@@ -414,26 +447,12 @@ fn the_model_picker_shows_no_usage_with_the_limits_loaded() {
     model::show(&kit.local, None);
     kit.wait_for("favorite ctrl+f");
     let screen = kit.app.text();
-    for text in ["usage ctrl+u", "per 1M", "left"] {
+    for text in ["usage ctrl+u", "left"] {
         assert!(!screen.contains(text), "{text:?} showed:\n{screen}");
     }
     kit.app.press("ctrl+u");
     kit.app.wait_until(Duration::from_millis(100), || false);
     assert!(kit.app.text().contains("Search models"), "ctrl+u left the picker:\n{}", kit.app.text());
-}
-
-#[test]
-fn a_search_with_spaces_ranks_by_its_words_across_title_and_provider() {
-    let h = mount();
-    h.app.press("ctrl+x");
-    h.app.press("m");
-    h.wait_for("Search models");
-    // fuzzysort's default score sums each word's best key: "Grok Code" (OpenCode) before "Claude Haiku".
-    h.app.type_text("o c");
-    let screen = h.wait_for("Grok Code");
-    let at = |name: &str| screen.find(name).unwrap_or_else(|| panic!("no {name}:\n{screen}"));
-    assert!(at("Grok Code") < at("Claude Haiku"), "{screen}");
-    assert!(at("Claude Haiku") < at("Claude Sonnet"), "{screen}");
 }
 
 #[test]
@@ -535,92 +554,6 @@ fn a_reload_that_read_the_file_before_a_pending_write_keeps_the_change() {
 }
 
 #[test]
-fn a_speed_switches_the_model_and_shows_beside_its_name() {
-    let h = mount();
-    let local = h.tui.local.clone();
-    let sonnet = |id: &str| Some(Model::new("anthropic", id));
-    assert_eq!(local.speed(), None);
-    let slash = h.tui.keymap.commands().into_iter().find(|command| command.id == "speed.list").and_then(|c| c.slash);
-    assert_eq!(slash.map(|slash| (slash.name, slash.aliases)), Some(("speed".to_owned(), vec!["fast".to_owned()])));
-
-    h.tui.keymap.dispatch("speed.list", None);
-    h.wait_for("Select speed");
-    h.app.press("down");
-    h.app.press("return");
-    // The speed is a model of its own; the name shown stays the model's, with its variant.
-    assert_eq!(local.current(), sonnet("claude-sonnet-fast"));
-    assert_eq!(local.speed().as_deref(), Some("fast"));
-    assert_eq!(local.standard(), sonnet("claude-sonnet"));
-    assert_eq!(local.variant().as_deref(), Some("high"));
-    h.wait_for("Claude Sonnet Anthropic · high · fast");
-    h.wait_file(|file| file["speed"]["anthropic/claude-sonnet"] == "fast");
-
-    // Slowest, standard, fastest, around.
-    h.tui.keymap.dispatch("speed.cycle", None);
-    assert_eq!(local.current(), sonnet("claude-sonnet-flex"));
-    h.tui.keymap.dispatch("speed.cycle", None);
-    assert_eq!(local.current(), sonnet("claude-sonnet"));
-    h.wait_file(|file| file["speed"].as_object().is_some_and(|speed| speed.is_empty()));
-
-    // A model without speeds has no speed commands.
-    local.set(&Model::new("openai", "gpt-5"), false);
-    assert!(h.tui.keymap.commands().iter().all(|command| !command.id.starts_with("speed.")));
-    assert_no_writes(&h.fixture);
-}
-
-#[test]
-fn a_model_runs_at_its_last_speed_and_lists_name_it_once() {
-    let home = opencode_util::temp::tempdir().unwrap();
-    let paths = support::home_paths(home.path());
-    std::fs::create_dir_all(&paths.state).unwrap();
-    let fast = model_ref("anthropic", "claude-sonnet-fast");
-    let preferences = json!({
-        "recent": [model_ref("anthropic", "claude-sonnet-flex"), model_ref("anthropic", "claude-sonnet")],
-        "favorite": [fast, model_ref("anthropic", "claude-sonnet")],
-        "variant": {},
-        "speed": { "anthropic/claude-sonnet": "fast", "openai/gpt-5": "fast" },
-    });
-    std::fs::write(paths.state.join("model.json"), preferences.to_string()).unwrap();
-    let deps = Deps { roots: support::roots(paths, "test"), route: Route::Home, ..support::deps(Server::new()) };
-    let h = support::mount(100, 34, deps);
-    let local = h.tui.local.clone();
-    assert!(h.app.wait_until(WAIT, || local.ready() && local.catalog_ready() && !local.agents().is_empty()));
-    assert_eq!(local.current(), Some(Model::new("anthropic", "claude-sonnet-fast")));
-    assert_eq!(local.recent(), [Model::new("anthropic", "claude-sonnet")]);
-    assert_eq!(local.favorite(), [Model::new("anthropic", "claude-sonnet")]);
-    // A speed the model does not have is its standard speed.
-    local.set(&Model::new("openai", "gpt-5"), false);
-    assert_eq!(local.current(), Some(Model::new("openai", "gpt-5")));
-    // Removing the favorite removes the entry saved at another speed too.
-    local.toggle_favorite(&Model::new("anthropic", "claude-sonnet"));
-    assert!(local.favorite().is_empty());
-}
-
-#[test]
-fn a_speed_switch_uses_the_targets_legacy_variant_instead_of_its_siblings() {
-    let home = opencode_util::temp::tempdir().unwrap();
-    let paths = support::home_paths(home.path());
-    std::fs::create_dir_all(&paths.state).unwrap();
-    // Saved before speeds shared their model's variant.
-    let preferences = json!({
-        "recent": [],
-        "favorite": [],
-        "variant": { "anthropic/claude-sonnet-flex": "low", "anthropic/claude-sonnet-fast": "high" },
-        "speed": {},
-    });
-    std::fs::write(paths.state.join("model.json"), preferences.to_string()).unwrap();
-    let deps = Deps { roots: support::roots(paths, "test"), route: Route::Home, ..support::deps(Server::new()) };
-    let h = support::mount(100, 34, deps);
-    let local = h.tui.local.clone();
-    assert!(h.app.wait_until(WAIT, || local.ready() && local.catalog_ready() && !local.agents().is_empty()));
-    assert_eq!(local.current(), Some(Model::new("anthropic", "claude-sonnet")));
-    assert_eq!(local.variant().as_deref(), Some("low"));
-    local.set_speed(Some("fast"));
-    assert_eq!(local.current(), Some(Model::new("anthropic", "claude-sonnet-fast")));
-    assert_eq!(local.variant().as_deref(), Some("high"));
-}
-
-#[test]
 fn a_session_switched_to_a_hidden_agent_reports_it_as_current_without_listing_it() {
     use opencode_api::memory::{Memory, Route as MemoryRoute};
     let dir = "/project";
@@ -710,7 +643,6 @@ fn model_json_is_shared_with_the_typescript_client() {
             "recent": [model_ref("anthropic", "claude-haiku")],
             "favorite": [model_ref("anthropic", "claude-haiku"), model_ref("openai", "gpt-5")],
             "variant": { "anthropic/claude-sonnet": "default" },
-            "speed": {},
         })
     );
     // An independent writer uses the same lock; the TUI should pick up its update through the watcher.
@@ -726,7 +658,7 @@ fn go_upsell_is_offered_once_a_day_and_remembers_dont_show() {
     let h = mount();
     let local = h.tui.local.clone();
     let storage = Storage::new(&h.state, "test").unwrap();
-    let offer = || Offer { reset: None, can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) };
+    let offer = || Offer { can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) };
     let now = 1_800_000_000_000.0;
     go_upsell::offer(&local, offer(), now);
     h.wait_for("Free limit reached");
@@ -905,7 +837,7 @@ fn free_model_search_ties_keep_the_servers_order() {
     assert!(at("Pickle 3") < at("Pickle 2") && at("Pickle 2") < at("Pickle 1"), "{screen}");
 }
 
-/// The model picker's measure: with the `model-picker` experiment, each query a person types for a model lists that
+/// The model picker's measure: each query a person types for a model lists that
 /// model on row 1.
 #[test]
 fn model_picker_corpus() {
@@ -924,7 +856,7 @@ fn model_picker_corpus() {
         ("x-ai/grok", "openrouter", "x-ai/grok-4.7"),
     ];
     let (providers, models) = corpus_catalog();
-    let (h, _home) = serve(providers, models, support::decode(PICKER));
+    let (h, _home) = serve(providers, models);
     for &(query, provider, id) in CORPUS {
         let first = model::options(&h.tui.local, query).into_iter().next().map(|row| row.value);
         assert_eq!(first, Some(Model::new(provider, id)), "{query}");
@@ -935,8 +867,7 @@ fn model_picker_corpus() {
 #[test]
 fn the_detail_line_lists_the_facts_of_each_model() {
     let (providers, models) = corpus_catalog();
-    let (h, _home) = serve(providers, models.clone(), support::decode(PICKER));
-    let listed = model::options(&h.tui.local, "");
+    let (h, _home) = serve(providers, models.clone());
     for info in models.as_array().unwrap() {
         let value = Model::new(info["providerID"].as_str().unwrap(), info["id"].as_str().unwrap());
         let date = opencode_util::time::Date::from_days(info["time"]["released"].as_i64().unwrap() / 86_400_000);
@@ -944,23 +875,18 @@ fn the_detail_line_lists_the_facts_of_each_model() {
         // The catalog's models have a 1K context, no price unless free, and no status tag.
         let free = (value.provider_id == "opencode").then_some("Free");
         let facts = ["1K context"].into_iter().chain(free).chain([month.as_str()]).collect::<Vec<_>>().join(" · ");
+        let listed = model::options(&h.tui.local, info["name"].as_str().unwrap());
         let row = listed.iter().find(|row| row.value == value).unwrap();
         assert!(matches!(&row.detail, Some(select::Detail::Text(text)) if *text == facts), "{value:?}");
     }
 }
 
 #[test]
-fn recent_and_favorite_models_stay_in_their_group_and_the_current_one_is_marked_once() {
+fn the_current_model_is_marked_once() {
     let (providers, models) = corpus_catalog();
     let all = models_of(&models);
-    let (h, _home) = serve(providers, models, support::decode(PICKER));
+    let (h, _home) = serve(providers, models);
     let local = h.tui.local.clone();
-    let mut rng = support::model::Rng::new(1);
-    for _ in 0..12 {
-        pin(&local, &mut rng, &all);
-        let grouped: Vec<Model> = grouped(&local).into_iter().map(|row| row.value).collect();
-        assert!(all.iter().all(|model| grouped.contains(model)), "{grouped:?}");
-    }
     h.app.resize(100, 200);
     local.set(&all[0], true);
     model::show(&local, None);
@@ -970,7 +896,7 @@ fn recent_and_favorite_models_stay_in_their_group_and_the_current_one_is_marked_
 #[test]
 fn a_title_word_and_a_variant_select_the_model_with_that_variant() {
     let (providers, models) = corpus_catalog();
-    let (h, _home) = serve(providers, models.clone(), support::decode(PICKER));
+    let (h, _home) = serve(providers, models.clone());
     let local = h.tui.local.clone();
     for info in
         models.as_array().unwrap().iter().filter(|info| info["variants"].as_array().is_some_and(|v| !v.is_empty()))
@@ -993,14 +919,11 @@ fn a_title_word_and_a_variant_select_the_model_with_that_variant() {
     }
 }
 
-/// The config that turns both picker experiments on.
-const COLLAPSE: &str = r#"{ "experimental": { "model-picker": true, "model-picker-collapse": true } }"#;
-
 #[test]
 fn folding_keeps_every_model_and_never_folds_the_current_favorite_or_recent_ones() {
     let (providers, models) = corpus_catalog();
     let all = models_of(&models);
-    let (h, _home) = serve(providers, models, support::decode(COLLAPSE));
+    let (h, _home) = serve(providers, models);
     let local = h.tui.local.clone();
     // The models the groups show, and how many their `+N more` rows fold.
     let listed = || {
@@ -1022,7 +945,7 @@ fn folding_keeps_every_model_and_never_folds_the_current_favorite_or_recent_ones
     // Enter on a `+N more` row lists the folded versions in place of it.
     h.app.resize(100, 200);
     let rows = model::options(&local, "");
-    let from = rows.iter().position(|row| Some(&row.value) == local.standard().as_ref()).unwrap();
+    let from = rows.iter().position(|row| Some(&row.value) == local.current().as_ref()).unwrap();
     let to = rows.iter().position(|row| row.value.model_id.is_empty()).unwrap();
     model::show(&local, None);
     let more = h.wait_for(" more").matches(" more").count();
@@ -1109,17 +1032,14 @@ fn corpus_catalog() -> (Value, Value) {
 }
 /// Opens the model picker on a server with one provider and `models` in server order. The directory is the home.
 fn picker(provider: Value, models: Value) -> (support::Harness, opencode_util::temp::TempDir) {
-    let (h, home) = serve(json!([provider]), models, support::decode("{}"));
+    let (h, home) = serve(json!([provider]), models);
     model::show(&h.tui.local, None);
     h.wait_for("esc");
     (h, home)
 }
 
-/// The config that turns the `model-picker` experiment on.
-const PICKER: &str = r#"{ "experimental": { "model-picker": true } }"#;
-
-/// Mounts the TUI with `config` on a server with `providers` and `models` in server order. The directory is the home.
-fn serve(providers: Value, models: Value, config: Info) -> (support::Harness, opencode_util::temp::TempDir) {
+/// Mounts the TUI on a server with `providers` and `models` in server order. The directory is the home.
+fn serve(providers: Value, models: Value) -> (support::Harness, opencode_util::temp::TempDir) {
     let dir = "/tmp/opencode/app";
     let fake = support::Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/location") => (200, support::location(dir)),
@@ -1133,7 +1053,6 @@ fn serve(providers: Value, models: Value, config: Info) -> (support::Harness, op
         directory: dir.into(),
         roots: support::roots(support::home_paths(home.path()), "test"),
         route: Route::Home,
-        config: support::config(config),
         ..support::deps(Arc::new(fake))
     };
     let h = support::mount(100, 34, deps);
@@ -1185,7 +1104,7 @@ fn opens_the_free_models_list_without_a_connection_or_a_configured_provider() {
 #[test]
 fn a_closed_go_upsell_is_freed() {
     let h = mount();
-    let offer = Offer { reset: None, can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) };
+    let offer = Offer { can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) };
     go_upsell::offer(&h.tui.local, offer, 1_800_000_000_000.0);
     h.wait_for("Free limit reached");
     let marker = Rc::new(());

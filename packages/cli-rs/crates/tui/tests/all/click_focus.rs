@@ -2,6 +2,8 @@
 
 use crate::support;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,7 +11,8 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_api::pty::{self, Incoming, Remote};
 use opencode_plugin::abi;
 use opencode_tui::{Args, Deps};
-use opencode_ui::toast::{ToastOptions, Variant};
+use opencode_tui_ui::keymap::{Bind, KeymapLayer, TuiCommand};
+use opencode_tui_ui::toast::{ToastOptions, Variant};
 use opentui::AppOptions;
 use opentui::prelude::*;
 use opentui::testing::TestApp;
@@ -85,9 +88,14 @@ struct Focus {
 support::deref_harness!(Focus);
 
 fn mount() -> Focus {
-    let memory = Memory::new(routes());
+    mount_with(r#"{"animations":false}"#, Vec::new())
+}
+
+/// [`mount`] with `config` (cli.json) and `first` answering before the usual routes.
+fn mount_with(config: &str, first: Vec<MemoryRoute>) -> Focus {
+    let memory = Memory::new(first.into_iter().chain(routes()).collect());
     let deps = Deps {
-        config: support::config(support::decode(r#"{"animations":false}"#)),
+        config: support::config(support::decode(config)),
         events: true,
         ..support::deps(Arc::new(memory.clone()))
     };
@@ -244,6 +252,71 @@ fn a_click_on_the_terminal_focuses_it_and_one_on_the_session_pane_gives_it_back(
     assert!(h.sent().ends_with(b"t"), "a click on the terminal did not focus it:\n{}", h.app.text());
     assert_eq!(h.prompt_text(), "");
     h.click_then_type("session pane", (20, 8), "g");
+}
+
+/// W05 and #71399: while the terminal has the input, a click on the background hint only gives the prompt the input
+/// back, as under TS's click guard; the next one moves the running work.
+#[test]
+fn a_click_on_the_background_hint_takes_the_input_back_first() {
+    let tool = json!({
+        "type": "tool", "id": "call_1", "name": "bash", "time": { "created": 2000, "ran": 2000 },
+        "state": { "status": "running", "input": { "command": "make" }, "metadata": {} },
+    });
+    let assistant = json!({
+        "id": "msg_2", "type": "assistant", "agent": "build", "model": { "providerID": "provider", "id": "model" },
+        "time": { "created": 2000 }, "content": [tool],
+    });
+    let messages = json!({ "data": [assistant], "cursor": {} });
+    let h = mount_with(
+        r#"{"animations":false}"#,
+        vec![MemoryRoute::json("GET", "/api/session/ses_a/message", 200, &messages)],
+    );
+    h.tui.data.set_status(&opencode_api::generated::SessionID("ses_a".into()), opencode_store::SessionStatus::Running);
+    let hint = h.find("Press ctrl+b", 0);
+    let at = h.open_terminal();
+    h.app.click(at.0, at.1);
+    assert!(!h.prompt_focused(), "the terminal did not take the input");
+    let posts = || h.memory.requests().iter().filter(|seen| seen.path == "/api/session/ses_a/background").count();
+    let dispatched = Rc::new(Cell::new(0));
+    let counted = dispatched.clone();
+    let spy = TuiCommand::new("session.background", move |_, _| {
+        counted.set(counted.get() + 1);
+        false
+    })
+    .bind(Bind::Off);
+    let _spy = h.tui.keymap.layer(KeymapLayer::global(vec![spy]).priority(10)).unwrap();
+    h.app.advance(Duration::from_millis(600));
+    h.app.click(hint.0 + 10, hint.1);
+    assert!(h.prompt_focused(), "the click did not give the prompt the input back");
+    assert_eq!(dispatched.get(), 0, "the click ran session.background while the terminal had the input");
+    h.app.advance(Duration::from_millis(600));
+    h.app.click(hint.0 + 10, hint.1);
+    assert_eq!(dispatched.get(), 1);
+    assert!(h.app.wait_until(support::WAIT, || posts() == 1), "the second click moved nothing");
+}
+
+/// TS turns the session's layers off while the right pane has the input (`InteractivityProvider`): no session binding
+/// claims Ctrl+B in a focused panel, running or not, even where the panel binds none of its own (the diff viewer's page
+/// up is `pageup` here), so the key goes on to the panel.
+#[test]
+fn ctrl_b_in_a_focused_panel_leaves_the_session_alone() {
+    let h = mount_with(r#"{"animations":false,"keybinds":{"diff.page.up":"pageup"}}"#, Vec::new());
+    h.wait_for("ctrl+p commands");
+    let ctrl_b = KeyEvent::from_shortcut("ctrl+b").unwrap();
+    let claimed = || h.tui.keymap.handle_key(&ctrl_b).handled;
+    h.tui.keymap.dispatch("diff.open", None);
+    h.wait_for("src/main.rs");
+    let (x, y) = h.find("src/main.rs", 0);
+    h.app.click(x, y + 2);
+    assert!(!h.prompt_focused());
+    for running in [false, true] {
+        let status = if running { opencode_store::SessionStatus::Running } else { opencode_store::SessionStatus::Idle };
+        h.tui.data.set_status(&opencode_api::generated::SessionID("ses_a".into()), status);
+        h.app.render();
+        assert!(!claimed(), "a session binding took Ctrl+B from the panel (running: {running})");
+    }
+    h.tui.keymap.dispatch("pane.focus.left", None);
+    assert!(claimed(), "Ctrl+B in the session is no session.background");
 }
 
 #[test]

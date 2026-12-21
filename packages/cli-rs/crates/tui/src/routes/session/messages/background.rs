@@ -1,7 +1,7 @@
-//! Offer to background a running shell after three seconds. Subagents already run in the background.
+//! Offer to background a running shell, or a script running as a job, after three seconds. Subagents already run in the background.
 
 use opencode_api::generated::{SessionMessageAssistantContentItem, SessionMessageAssistantToolState};
-use opencode_ui::tool_info::ToolKind;
+use opencode_tui_ui::tool_info::{ToolKind, tool_metadata};
 
 use crate::prelude::*;
 
@@ -22,8 +22,31 @@ struct Inner {
 }
 
 impl Hint {
-    pub fn new(app: &App, theme: &Theme) -> Self {
-        let text = Text::new(app, "").fg(theme.text.muted);
+    pub fn new(tui: &Tui, theme: &Theme) -> Self {
+        let app = &tui.app;
+        let text =
+            Text::new(app, "").fg(theme.text.muted).align_self(Align::Start).mouse_pointer(MousePointer::POINTER);
+        // A plain click (`plainClick`): a press and a release on one cell of the hint as it is now, without a selection.
+        // The release goes on to the session pane, which takes the input back from the right pane (W05); while the right
+        // pane has it, that is all the click does, as under TS's click guard.
+        let pressed = Rc::new(Cell::new(None));
+        let press = pressed.clone();
+        text.on_mouse(move |_, event| match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => press.set(plain(event).then_some((event.x, event.y))),
+            MouseEventKind::Drag(_) => press.set(None),
+            _ => {}
+        });
+        let weak = tui.weak();
+        text.on_click(move |_, event| {
+            let Some(tui) = weak.upgrade() else { return };
+            if pressed.take() == Some((event.x, event.y))
+                && plain(event)
+                && tui.app.selected_text().is_none()
+                && crate::frame::session_interactive(&tui)
+            {
+                tui.keymap.dispatch("session.background", None);
+            }
+        });
         let root = View::new(app)
             .margin_edge(Edge::Top, 1)
             .padding_edge(Edge::Left, 3)
@@ -113,6 +136,10 @@ impl Inner {
     }
 }
 
+fn plain(event: &MouseEvent) -> bool {
+    [Modifiers::CTRL, Modifiers::ALT, Modifiers::SHIFT].into_iter().all(|modifier| !event.modifiers.contains(modifier))
+}
+
 fn running(messages: &[SessionMessageInfo]) -> Option<(String, f64)> {
     let current = messages.iter().rev().find_map(|message| match message {
         SessionMessageInfo::Assistant(assistant) if assistant.time.completed.is_none() => Some(assistant),
@@ -121,10 +148,19 @@ fn running(messages: &[SessionMessageInfo]) -> Option<(String, f64)> {
     current.content.iter().find_map(|item| match item {
         SessionMessageAssistantContentItem::Tool(tool)
             if matches!(tool.state, SessionMessageAssistantToolState::Running(_))
-                && ToolKind::of(&tool.name) == ToolKind::Shell =>
+                && movable(&tool.name, &tool.state) =>
         {
             Some((format!("{}:{}", current.id.as_str(), tool.id), tool.time.ran.unwrap_or(tool.time.created)))
         }
         _ => None,
     })
+}
+
+/// Only a script running as a job can move to the background.
+fn movable(name: &str, state: &SessionMessageAssistantToolState) -> bool {
+    match ToolKind::of(name) {
+        ToolKind::Shell => true,
+        ToolKind::Execute => tool_metadata(state).get("background") == Some(&Value::Bool(true)),
+        _ => false,
+    }
 }

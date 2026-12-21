@@ -4,7 +4,16 @@ import path from "node:path"
 import { Effect, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import type { Driver } from "./driver.js"
-import { Failed, NotFound, paginate, WrongKind, type FileInfo, type Files, type FileType } from "./files.js"
+import {
+  Failed,
+  isValidReadRange,
+  NotFound,
+  paginate,
+  WrongKind,
+  type FileInfo,
+  type Files,
+  type FileType,
+} from "./files.js"
 
 const STREAM_CHUNK_BYTES = 64 * 1024
 
@@ -17,13 +26,7 @@ const STREAM_CHUNK_BYTES = 64 * 1024
 export const localFiles: Files = {
   read: (value, range) =>
     Effect.gen(function* () {
-      if (
-        range !== undefined &&
-        (!Number.isSafeInteger(range.offset) ||
-          range.offset < 0 ||
-          !Number.isSafeInteger(range.length) ||
-          range.length < 0)
-      ) {
+      if (range !== undefined && !isValidReadRange(range)) {
         return yield* new Failed({ path: value, cause: new Error("Invalid read range") })
       }
       const info = yield* stat(value, true)

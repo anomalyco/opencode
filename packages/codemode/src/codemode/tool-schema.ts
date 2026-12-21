@@ -170,10 +170,7 @@ const renderSchema = (
     ? listed.filter((item) => !effectNumberSentinel(item))
     : listed
   if (alternatives) {
-    if (
-      alternatives.some((item) => item.type === "number") &&
-      alternatives.every((item) => item.type === "number" || effectNumberSentinel(item))
-    )
+    if (alternatives.some((item) => item.type === "number") && alternatives.every((item) => item.type === "number"))
       return "number"
     // Older Effect releases emitted this pair for an empty struct, and raw schemas from their generators still can.
     if (

@@ -1,6 +1,6 @@
 //! Preserve the in-progress prompt for each session and for home across navigation.
 
-use opencode_ui::prompt_input::parse::measure;
+use opencode_tui_ui::prompt_input::parse::measure;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::prelude::*;
@@ -44,6 +44,12 @@ impl Drafts {
 
     pub(crate) fn forget(&self, session: &SessionID) {
         self.restored.borrow_mut().remove(session);
+    }
+
+    /// Drops everything kept for a session no tab can show again, pasted images included.
+    pub(crate) fn remove(&self, session: &SessionID) {
+        self.by_tab.borrow_mut().remove(&Some(session.clone()));
+        self.forget(session);
     }
 
     pub(crate) fn clear_restored(&self, tui: &Tui, session: &SessionID) {

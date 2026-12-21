@@ -2,6 +2,7 @@
 
 pub mod channel;
 pub mod cli_config;
+pub mod flag;
 pub mod generated;
 pub mod id;
 pub mod jsonc;

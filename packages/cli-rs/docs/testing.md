@@ -32,7 +32,7 @@ bun run cargo test -p opencode-tui --test all tabs::      # one area of the TUI'
 bun run cargo test -p opencode-tui --lib                  # its unit tests
 ```
 
-`opencode-tui` and `opencode-ui` link the static OpenTUI library, so each has one integration test binary,
+`opencode-tui` and `opencode-tui-ui` link the static OpenTUI library, so each has one integration test binary,
 `tests/all/main.rs`, with a module for each area and shared helpers in `tests/all/support`. Add a module there, not a
 new `tests/*.rs`.
 

@@ -35,6 +35,12 @@
     Ludvig .............. x.com/ludvigrask_
     Juliana ......... x.com/juliana_ardila3
     Michelle ......... x.com/MichelleBakels
+    Jack .................. x.com/JackJ2481
+    Daniel .................... x.com/d3sdc
+    Bailey ................. x.com/beezyc89
+    Dan ............... x.com/DanielSmolsky
+    Adam Hearn ............ x.com/adamhearn
+    Gianmarco ............... x.com/Gsimone
 
 
     ───────── CONTRIBUTORS 1,000+ ─────────
@@ -47,7 +53,6 @@
     @jerome-benoit ............. 35 commits
     @spoons-and-mirrors ........ 33 commits
     @elithrar .................. 30 commits
-    @Tarquinen ................. 29 commits
     @veracioux ................. 28 commits
     @gigamonster256 ............ 28 commits
     @remorses .................. 26 commits
@@ -76,7 +81,7 @@
 
             opencode.ai/contribute
 
-         last updated 18 November 2026
+         last updated 18 December 2026
 
 
                       ###

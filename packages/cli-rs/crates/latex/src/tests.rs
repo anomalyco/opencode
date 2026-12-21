@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use opencode_plugin::node::Fences;
-use opencode_ui::markdown::CodeBlockRenderers;
-use opencode_ui::theme::{Catalog, Theme, ThemeMode};
+use opencode_tui_ui::markdown::CodeBlockRenderers;
+use opencode_tui_ui::theme::{Catalog, Theme, ThemeMode};
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 use serde_json::Value;
@@ -125,7 +125,10 @@ fn markdown(app: &TestApp, theme: &Theme, streaming: bool) -> Markdown {
         let (render, theme, fences) = (render.clone(), theme.clone(), Fences::default());
         renderers.register(
             language.clone(),
-            Rc::new(move |block| fences.render(block, &theme, |fence| render(&Dark, &fence))),
+            Rc::new(move |block| {
+                let render = render.clone();
+                fences.render(block, &theme, move |fence| render(&Dark, fence))
+            }),
         );
     }
     for render in setup.inline_math() {
@@ -134,8 +137,8 @@ fn markdown(app: &TestApp, theme: &Theme, streaming: bool) -> Markdown {
             Some(render(&Dark, tex)?.iter().map(|span| opencode_plugin::node::styled(&theme, span, None)).collect())
         }));
     }
-    let syntax = opencode_ui::code::syntax_theme(theme);
-    opencode_ui::markdown::view(app, theme, &syntax, &renderers, true, streaming)
+    let syntax = opencode_tui_ui::code::syntax_theme(theme);
+    opencode_tui_ui::markdown::view(app, theme, &syntax, &renderers, true, streaming)
 }
 
 /// The radical and matrix layouts have known differences, and TS draws two blank rows above a formula after a block
@@ -310,12 +313,15 @@ fn removed_streaming_fences_leave_nothing_kept() {
         let (render, theme, fences) = (render.clone(), theme.clone(), Fences::new(Some(gone.clone())));
         renderers.register(
             language.clone(),
-            Rc::new(move |block| fences.render(block, &theme, |fence| render(&Dark, &fence))),
+            Rc::new(move |block| {
+                let render = render.clone();
+                fences.render(block, &theme, move |fence| render(&Dark, fence))
+            }),
         );
     }
-    let syntax = opencode_ui::code::syntax_theme(&theme);
+    let syntax = opencode_tui_ui::code::syntax_theme(&theme);
     for _ in 0..5 {
-        let view = opencode_ui::markdown::view(&app, &theme, &syntax, &renderers, true, true);
+        let view = opencode_tui_ui::markdown::view(&app, &theme, &syntax, &renderers, true, true);
         app.root().add(&view);
         view.append("```latex\nx^2");
         app.render();
@@ -564,4 +570,11 @@ fn accepts_the_control_space_in_strict_mode() {
     for whitespace in ["\n", "\t", "\r\n"] {
         assert_eq!(crate::parse::parse(&format!("a\\{whitespace}b")).unwrap(), expected, "{whitespace:?}");
     }
+}
+
+/// A formula that parses but draws nothing shows its source, which Find counts.
+#[test]
+fn blank_formula_does_not_draw() {
+    assert!(crate::draws(r"\frac{a}{b}"));
+    assert!(!crate::draws(r"\quad"));
 }

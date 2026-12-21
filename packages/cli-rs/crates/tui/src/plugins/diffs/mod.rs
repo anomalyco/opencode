@@ -2,7 +2,7 @@
 
 use opencode_api::generated::{SessionExecutionInterruptedDataReason, V2Event};
 use opencode_plugin::abi::interact::{Button, Event, Handled, OpenPanel, PointerKind};
-use opencode_plugin::abi::v2::{Place, ScrollEvent, Surface};
+use opencode_plugin::abi::v2::{Geometry, Notify, Place, ScrollEvent, Surface};
 use opencode_plugin::abi::{self, Command, Dialog, Host, RequestId};
 
 pub mod base_branch;
@@ -64,6 +64,8 @@ pub struct Diffs {
     viewers: Cell<u64>,
     requests: RefCell<HashMap<RequestId, Asked>>,
     picker: RefCell<base_branch::Picker>,
+    /// The image files whose cards were within a screen of the view at the last layout: those it previews.
+    pub(crate) shown: RefCell<Vec<String>>,
 }
 
 fn setup(setup: &mut abi::Setup) -> Result<(), String> {
@@ -137,12 +139,30 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     });
     let replied = diffs.clone();
     setup.on_reply(move |host, id, reply| replied.reply(host, id, reply));
+    let woken = diffs.clone();
+    setup.on_wake(move |host| {
+        woken.with_viewer(host, |viewer| {
+            viewer.preview_shown(host, &woken);
+            true
+        })
+    });
+    let waker = setup.waker();
     for (name, place) in [(PANEL, Place::Panel(PANEL.to_owned())), (PAGE, Place::Route(ROUTE.to_owned()))] {
-        let (viewed, handled) = (diffs.clone(), diffs.clone());
+        let (viewed, handled, laid, waker) = (diffs.clone(), diffs.clone(), diffs.clone(), waker.clone());
+        // The scroll's own notice lays the cards out again when its view grows, which moves no card.
+        let notify = vec![
+            Notify::Group { scroll: FILES.to_owned(), group: "file".to_owned() },
+            Notify::Scroll { id: FILES.to_owned() },
+        ];
         let surface = Surface::new(name, place, move |cx| view::view(&viewed, cx))
             .palette()
             .mounts()
-            .layout(Vec::new(), view::layout)
+            .layout(notify, move |geometry| {
+                if laid.near(geometry) {
+                    waker.iter().for_each(abi::Waker::wake);
+                }
+                view::layout(geometry)
+            })
             .on(move |host, event| handled.handle(host, name, event))
             .layers(vec![keys::layer()]);
         setup.surface(surface);
@@ -174,6 +194,28 @@ impl Diffs {
         }
         *self.back.borrow_mut() = Some(route);
         host.navigate(abi::Route::Plugin { id: ID.to_owned(), name: ROUTE.to_owned() });
+    }
+
+    /// Keeps the image cards within a screen of the view, as `geometry` lays them out: whether one has no preview
+    /// yet, which a wake reads.
+    fn near(&self, geometry: &Geometry) -> bool {
+        let Some(state) = geometry.scroll(FILES) else { return false };
+        let Some((.., anchors)) = geometry.groups.iter().find(|(scroll, group, _)| scroll == FILES && group == "file")
+        else {
+            return false;
+        };
+        let Ok(held) = self.viewer.try_borrow() else { return false };
+        let Some(viewer) = held.as_ref() else { return false };
+        let rows = state.offset - state.viewport..state.offset + 2 * state.viewport;
+        let near: Vec<&viewer::File> = anchors
+            .iter()
+            .filter(|anchor| rows.contains(&anchor.row))
+            .filter_map(|anchor| viewer.files().get(viewer.file_of(&anchor.id)?))
+            .collect();
+        // All of them, as a switch of source may preview them without laying them out again.
+        let unread = near.iter().any(|file| viewer.previewed(file) && !viewer.previews.contains_key(&file.file));
+        *self.shown.borrow_mut() = near.into_iter().map(|file| file.file.clone()).collect();
+        unread
     }
 
     fn with_viewer(&self, host: &dyn Host, f: impl FnOnce(&mut Viewer) -> bool) {

@@ -135,9 +135,17 @@ export const message = (notification: Notification) => {
       body,
       data,
     })
+  const initial = make(notification.data, notification.directory)
+  if (Buffer.byteLength(initial, "utf8") <= maxMessageBytes) return initial
   const over: Over = (data) => Buffer.byteLength(make(data, notification.directory), "utf8") - maxMessageBytes
-  const data = steps.reduce((data, step) => (over(data) > 0 ? step(data, over) : data), notification.data)
-  if (over(data) <= 0) return make(data, notification.directory)
+  let data = notification.data
+  for (const step of steps) {
+    const next = step(data, over)
+    if (next === data) continue
+    data = next
+    const serialized = make(data, notification.directory)
+    if (Buffer.byteLength(serialized, "utf8") <= maxMessageBytes) return serialized
+  }
   return make({
     requestID: data.requestID,
     formID: data.formID,
@@ -210,10 +218,11 @@ const layer = Layer.effect(
         sessionID: notification.sessionID,
         devices: Array.from(new Set([...(previous?.devices ?? []), ...devices.map((device) => device.id)])),
       })
+      const text = message(notification)
       yield* Effect.forEach(
         devices,
         (device) =>
-          push(device, message(notification), false).pipe(
+          push(device, text, false).pipe(
             Effect.ignoreCause({ log: "Warn", message: "Failed to send a push notification" }),
           ),
         { concurrency: "unbounded", discard: true },
@@ -245,12 +254,14 @@ const layer = Layer.effect(
         const sent = decodeSent(entry.value)
         return Option.isSome(sent) && sent.value.sessionID === sessionID ? [entry.key.slice(sentPrefix.length)] : []
       })
+      if (ids.length === 0) return
       yield* clear(ids, time)
     })
 
     return Service.of({
       send: (notification) => deliver(notification).pipe(Effect.forkIn(scope), Effect.asVoid),
-      clear: (ids, time) => clear(ids, time).pipe(Effect.forkIn(scope), Effect.asVoid),
+      clear: (ids, time) =>
+        ids.length === 0 ? Effect.void : clear(ids, time).pipe(Effect.forkIn(scope), Effect.asVoid),
       clearSession: (sessionID, time) => clearSession(sessionID, time).pipe(Effect.forkIn(scope), Effect.asVoid),
     })
   }),

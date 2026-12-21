@@ -17,7 +17,7 @@ unicode-width.workspace = true
 
 [dev-dependencies]
 opencode-plugin.workspace = true
-opencode-ui.workspace = true
+opencode-tui-ui.workspace = true
 opentui.workspace = true
 opencode-parity.workspace = true
 serde_json.workspace = true

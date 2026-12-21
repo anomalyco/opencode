@@ -1,26 +1,26 @@
-//! Binds psychoscript setup, reads, effects, waits, `client` namespace, `console`, and `view.memo` to the linked SDK.
+//! Binds psychoscript setup, reads, effects, waits, `client`, `console`, and `view.memo` to the linked SDK.
 //!
-//! Host functions in psychoscript must be `Send + Sync + 'static`, while the host's per-call borrows (`Read`, `Host`,
-//! `Setup`, `View`) live only for the active call on the UI thread, reached via thread-local slots (`CURRENT` and
-//! `SETTING_UP`) entered for each call and restored on drop.
+//! The host functions are made once per build ([`bindings`]) and must be `Send + Sync + 'static`, while the host's
+//! per-call borrows (`Read`, `Host`, `Setup`, `View`) and the plugin that runs live only for the active call on the UI
+//! thread, reached via thread-local slots (`CURRENT` and `PLUGIN`) entered for each call and restored on drop.
+//!
+//! A wait (`host.fetch`, `sleep`, a `client` call) is a direct call that starts it and returns its id; its outcome
+//! reaches the program through the activation's inbox ([`Activation::settle`]), which settles the prelude's promise.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
-use std::future::Future;
-use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
-use std::task::{Context, Poll, Waker};
+use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
 use opencode_plugin_abi::interact::{self, Handled};
 use opencode_plugin_abi::{self as abi, v2};
-use psychoscript::{HostError, HostFunction, HostResult, HostString, HostValue, Namespace, Resolved, Returned};
+use psychoscript::{HostError, HostFunction, HostResult, HostString, HostValue, Val};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::value;
-use super::vm::{Activation, CallOutcome, Compiled, HostBindings, Refusal};
+use super::vm::{self, Activation, CallOutcome, Compiled, HostBindings};
 use crate::client;
 use crate::current::{ChangedSlot, Current, Enter, EnterChanged, Slot};
 
@@ -40,20 +40,21 @@ const DROP_HERE: usize = 64;
 thread_local! {
     static CURRENT: Slot = const { Slot::new() };
     static CURRENT_CHANGED: ChangedSlot = const { ChangedSlot::new() };
-    static SETTING_UP: RefCell<Option<Rc<Plugin>>> = const { RefCell::new(None) };
+    static PLUGIN: RefCell<Option<Rc<Plugin>>> = const { RefCell::new(None) };
 }
 
-struct SetupGuard(Option<Rc<Plugin>>);
+/// Makes a plugin the one whose activation runs until dropped, restoring the one it interrupted.
+struct Entered(Option<Rc<Plugin>>);
 
-impl SetupGuard {
+impl Entered {
     fn new(plugin: &Rc<Plugin>) -> Self {
-        Self(SETTING_UP.with(|slot| slot.replace(Some(plugin.clone()))))
+        Self(PLUGIN.with_borrow_mut(|slot| slot.replace(plugin.clone())))
     }
 }
 
-impl Drop for SetupGuard {
+impl Drop for Entered {
     fn drop(&mut self) {
-        SETTING_UP.with(|slot| slot.replace(self.0.take()));
+        PLUGIN.with_borrow_mut(|slot| *slot = self.0.take());
     }
 }
 
@@ -94,43 +95,25 @@ enum ReplyKind {
 }
 
 struct PendingWait {
-    slot: Arc<Mutex<WaitSlot>>,
     reply: ReplyKind,
     owner: u64,
-}
-
-#[derive(Default)]
-struct WaitSlot {
-    result: Option<HostResult>,
-    waker: Option<Waker>,
-}
-
-struct WaitFuture(Arc<Mutex<WaitSlot>>);
-
-impl Future for WaitFuture {
-    type Output = HostResult;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<HostResult> {
-        let mut slot = lock(&self.0);
-        match slot.result.take() {
-            Some(result) => Poll::Ready(result),
-            None => {
-                slot.waker = Some(cx.waker().clone());
-                Poll::Pending
-            }
-        }
-    }
+    /// The registration whose task started the wait.
+    running: String,
 }
 
 /// A live script plugin activation held by its registered host callbacks.
 pub(crate) struct Plugin {
     pub(crate) vm: RefCell<Option<Activation>>,
+    tasks: RefCell<TaskState>,
+    /// `[setup id, options]`, which the prelude's `tasked` reads.
+    setup: HostValue,
 }
 
 impl Plugin {
-    fn run<R>(&self, current: Current, f: impl FnOnce(&mut Activation) -> Result<R, String>) -> R {
+    fn run<R>(self: &Rc<Self>, current: Current, f: impl FnOnce(&mut Activation) -> Result<R, String>) -> R {
         let called = CURRENT.with(|slot| {
             let _enter = Enter::new(slot, current);
+            let _entered = Entered::new(self);
             let result = match self.vm.try_borrow_mut() {
                 Ok(mut guard) => match guard.as_mut() {
                     Some(vm) => f(vm),
@@ -161,7 +144,7 @@ pub(crate) fn setup(
     memory: usize,
     options: Option<&str>,
 ) -> Result<Rc<Plugin>, String> {
-    let options_val = match options {
+    let options = match options {
         Some(text) => {
             let parsed: serde_json::Value =
                 serde_json::from_str(text).map_err(|error| format!("the plugin's options: {error}"))?;
@@ -169,200 +152,187 @@ pub(crate) fn setup(
         }
         None => HostValue::Undefined,
     };
-    let setup_id = setup.id().to_owned();
-    let tasks = Arc::new(Mutex::new(TaskState::default()));
-    let plugin = Rc::new(Plugin { vm: RefCell::new(None) });
-    let _setup_guard = SetupGuard::new(&plugin);
+    let setup_id = HostValue::from(setup.id());
+    let plugin = Rc::new(Plugin {
+        vm: RefCell::new(None),
+        tasks: RefCell::default(),
+        setup: HostValue::Array(vec![Some(setup_id), Some(options)]),
+    });
     let activation = CURRENT.with(|slot| {
         let _enter = Enter::new(slot, Current::setting_up(setup));
-        Activation::start(compiled, PRELUDE, limit, memory, |refusal| {
-            build_bindings(compiled.id(), &setup_id, options_val, refusal, tasks.clone())
-        })
+        let _entered = Entered::new(&plugin);
+        Activation::start(compiled, limit, memory)
     })?;
     *plugin.vm.borrow_mut() = Some(activation);
-    lock(&tasks).can_wait = true;
-    register_wait_callbacks(setup, &plugin, &tasks);
+    plugin.tasks.borrow_mut().can_wait = true;
+    register_wait_callbacks(setup, &plugin);
     Ok(plugin)
 }
 
-fn build_bindings(
-    plugin_id: &str,
-    setup_id: &str,
-    setup_options: HostValue,
-    refusal: Refusal,
-    tasks: Arc<Mutex<TaskState>>,
-) -> HostBindings {
-    let reads: Vec<(HostString, HostValue)> = READS
-        .iter()
-        .map(|&(name, f)| {
-            let refusal = refusal.clone();
-            let func = HostFunction::new(move |args, _| -> HostResult {
-                f(CURRENT.with(Slot::get).read().map_err(located)?, &args, &refusal)
-            });
-            (HostString::from(name), HostValue::from(func))
-        })
-        .collect();
+/// Compiles plugin `id`'s `sources` from `entry` against the prelude and the host functions.
+pub(crate) fn compile(sources: &crate::source::Sources, id: &str, entry: &str) -> Result<Compiled, String> {
+    Compiled::new(sources, id, entry, PRELUDE, bindings(id))
+}
 
-    let mut host_entries = reads.clone();
-    for &(name, f) in EFFECTS {
-        let refusal = refusal.clone();
-        let func = HostFunction::new(move |args, _| -> HostResult {
-            f(CURRENT.with(Slot::get).host().map_err(located)?, &args, &refusal)
-        });
-        host_entries.push((HostString::from(name), HostValue::from(func)));
-    }
-    host_entries.push((
-        "fetch".into(),
-        HostValue::from(HostFunction::new({
-            let (tasks, refusal) = (tasks.clone(), refusal.clone());
-            move |args, _| -> Returned {
-                start_wait(&tasks, "host.fetch", |host| {
-                    Ok(host.try_fetch(decode(arg(&args, 0), &refusal)?).map(|id| (id, ReplyKind::Value)))
+/// The host functions `opencode:host` exports for the prelude, and the `console` global, for plugin `plugin_id`.
+pub(super) fn bindings(plugin_id: &str) -> HostBindings {
+    let read = |&(name, f): &(&'static str, ReadFn)| {
+        let read = vm::direct(move |args| f(CURRENT.with(Slot::get).read().map_err(located)?, args));
+        (HostString::from(name), HostValue::from(read))
+    };
+    let effect = |&(name, f): &(&'static str, EffectFn)| {
+        let effect = vm::direct(move |args| f(CURRENT.with(Slot::get).host().map_err(located)?, args));
+        (HostString::from(name), HostValue::from(effect))
+    };
+    let reads: Vec<_> = READS.iter().map(read).collect();
+    let host = READS.iter().map(read).chain(EFFECTS.iter().map(effect)).collect();
+    let id = plugin_id.to_owned();
+    let functions = [
+        ("rawSetup", vm::direct(|_| Ok(active()?.setup.clone()))),
+        (
+            "rawFetch",
+            vm::direct(|args| {
+                start_wait("host.fetch", |host| {
+                    Ok(host.try_fetch(decode(arg(args, 0))?).map(|id| (id, ReplyKind::Value)))
                 })
-            }
-        })),
-    ));
-    host_entries.push((
-        "foreground".into(),
-        HostValue::from(HostFunction::new({
-            let (tasks, refusal) = (tasks.clone(), refusal.clone());
-            move |args, _| -> Returned {
-                start_wait(&tasks, "host.foreground", |host| {
-                    Ok(host.try_foreground(decode(arg(&args, 0), &refusal)?).map(|id| (id, ReplyKind::Value)))
+            }),
+        ),
+        (
+            "rawForeground",
+            vm::direct(|args| {
+                start_wait("host.foreground", |host| {
+                    Ok(host.try_foreground(decode(arg(args, 0))?).map(|id| (id, ReplyKind::Value)))
                 })
-            }
-        })),
-    ));
-
-    let sleep_fn = HostFunction::new({
-        let (tasks, refusal) = (tasks.clone(), refusal.clone());
-        move |args, _| -> Returned {
-            start_wait(&tasks, "sleep", |host| {
-                let ms: f64 = decode(arg(&args, 0), &refusal)?;
-                let delay = match ms {
-                    ms if ms.is_nan() || ms <= 0.0 => Duration::ZERO,
-                    ms => Duration::try_from_secs_f64(ms / 1000.0).unwrap_or(Duration::MAX),
-                };
-                Ok(host.try_timer(delay).map(|id| (id, ReplyKind::Void)))
-            })
-        }
-    });
-
-    let memo_same_fn = HostFunction::new({
-        let refusal = refusal.clone();
-        move |args, _| -> HostResult {
-            let key = decode_str(&args, 0, &refusal)?;
-            let val: serde_json::Value = decode(arg(&args, 1), &refusal)?;
-            let view = CURRENT.with(Slot::get).view().ok_or_else(|| located("view.memo runs only in a view"))?;
-            Ok(HostValue::Bool(view.memo_same(&key, &val)))
-        }
-    });
-
-    let raw_owner_fn = HostFunction::new(move |_, _| -> HostResult {
-        Ok(HostValue::Number(CURRENT.with(Slot::get).host().map_err(located)?.owner() as f64))
-    });
-
-    let raw_set_owner_fn = HostFunction::new({
-        let refusal = refusal.clone();
-        move |args, _| -> HostResult {
-            let owner: Option<u64> = decode_optional(arg(&args, 0), &refusal)?;
-            CURRENT.with(Slot::get).host().map_err(located)?.set_owner(owner);
-            Ok(HostValue::Undefined)
-        }
-    });
-
-    let set_can_wait_fn = HostFunction::new({
-        let tasks = tasks.clone();
-        move |args, _| {
-            let mut state = lock(&tasks);
-            let prev = state.can_wait;
-            state.can_wait = matches!(arg(&args, 0), HostValue::Bool(true));
-            HostValue::Bool(prev)
-        }
-    });
-
-    let park_try_fn = HostFunction::new({
-        let (tasks, refusal) = (tasks.clone(), refusal.clone());
-        move |args, _| -> HostResult {
-            let name = decode_str(&args, 0, &refusal)?;
-            let park = !matches!(arg(&args, 1), HostValue::Bool(false));
-            check_can_wait(&tasks, &name, park)?;
-            if park {
-                lock(&tasks).parked += 1;
-            }
-            Ok(HostValue::Undefined)
-        }
-    });
-
-    let park_done_fn = HostFunction::new({
-        let tasks = tasks.clone();
-        move |_, _| {
-            let mut state = lock(&tasks);
-            state.parked = state.parked.saturating_sub(1);
-            HostValue::Undefined
-        }
-    });
-
-    let task_ended_fn = HostFunction::new({
-        let id = plugin_id.to_owned();
-        move |args, _| {
-            let name = arg(&args, 0).as_str().unwrap_or("Error");
-            let msg = match arg(&args, 1) {
-                HostValue::String(s) => s.to_string_lossy().into_owned(),
-                _ => String::new(),
-            };
-            log::warn!("plugin {id}: task ended with {name}: {msg}");
-            HostValue::Undefined
-        }
-    });
-
-    let raw_changed_fn = HostFunction::new(move |args, _| -> HostResult {
-        CURRENT_CHANGED.with(|slot| {
-            let Some(changed) = slot.get() else {
-                return Ok(HostValue::Undefined);
-            };
-            match arg(&args, 0).as_f64().map(|n| n as u32) {
-                Some(0) => out(&changed.sessions),
-                Some(1) => out(&changed.lists),
-                Some(2) => out(&changed.messages),
-                Some(3) => out(&changed.locations),
-                _ => Ok(HostValue::Undefined),
-            }
-        })
-    });
-
-    let mut internal = vec![
-        ("setupId".to_owned(), HostValue::from(setup_id)),
-        ("setupOptions".to_owned(), setup_options),
-        ("rawRead".to_owned(), HostValue::Object(reads)),
-        ("rawHost".to_owned(), HostValue::Object(host_entries)),
-        ("rawSleep".to_owned(), HostValue::from(sleep_fn)),
-        ("rawClient".to_owned(), HostValue::from(client_namespace(tasks, refusal.clone()))),
-        ("memoSame".to_owned(), HostValue::from(memo_same_fn)),
-        ("rawOwner".to_owned(), HostValue::from(raw_owner_fn)),
-        ("rawSetOwner".to_owned(), HostValue::from(raw_set_owner_fn)),
-        ("setCanWait".to_owned(), HostValue::from(set_can_wait_fn)),
-        ("parkTry".to_owned(), HostValue::from(park_try_fn)),
-        ("parkDone".to_owned(), HostValue::from(park_done_fn)),
-        ("taskEnded".to_owned(), HostValue::from(task_ended_fn)),
-        ("rawChanged".to_owned(), HostValue::from(raw_changed_fn)),
+            }),
+        ),
+        (
+            "rawSleep",
+            vm::direct(|args| {
+                start_wait("sleep", |host| {
+                    let delay = match decode::<f64>(arg(args, 0))? {
+                        ms if ms.is_nan() || ms <= 0.0 => Duration::ZERO,
+                        ms => Duration::try_from_secs_f64(ms / 1000.0).unwrap_or(Duration::MAX),
+                    };
+                    Ok(host.try_timer(delay).map(|id| (id, ReplyKind::Void)))
+                })
+            }),
+        ),
+        (
+            "rawClient",
+            vm::direct(|args| {
+                let name: String = decode(arg(args, 0))?;
+                start_wait(&format!("client.{name}"), |host| {
+                    let input = match arg(args, 1) {
+                        HostValue::Undefined | HostValue::Null => serde_json::Value::Object(serde_json::Map::new()),
+                        other => decode::<serde_json::Value>(other)?,
+                    };
+                    Ok(client::request(&name, &input)
+                        .and_then(|(fetch, reply)| host.try_fetch(fetch).map(|id| (id, ReplyKind::Client(reply)))))
+                })
+            }),
+        ),
+        (
+            "clientKeys",
+            vm::direct(|args| {
+                let path: String = decode(arg(args, 0))?;
+                let prefix = if path.is_empty() { path } else { format!("{path}.") };
+                let keys: BTreeSet<&str> =
+                    client::names().filter_map(|op| op.strip_prefix(&prefix)?.split('.').next()).collect();
+                out(&keys)
+            }),
+        ),
+        (
+            "memoSame",
+            vm::direct(|args| {
+                let key: String = decode(arg(args, 0))?;
+                let val: serde_json::Value = decode(arg(args, 1))?;
+                let view = CURRENT.with(Slot::get).view().ok_or_else(|| located("view.memo runs only in a view"))?;
+                Ok(HostValue::Bool(view.memo_same(&key, &val)))
+            }),
+        ),
+        (
+            "rawOwner",
+            vm::direct(|_| Ok(HostValue::Number(CURRENT.with(Slot::get).host().map_err(located)?.owner() as f64))),
+        ),
+        (
+            "rawSetOwner",
+            vm::direct(|args| {
+                let owner: Option<u64> = decode_optional(arg(args, 0))?;
+                CURRENT.with(Slot::get).host().map_err(located)?.set_owner(owner);
+                Ok(HostValue::Undefined)
+            }),
+        ),
+        (
+            "setCanWait",
+            vm::direct(|args| {
+                let plugin = active()?;
+                let mut tasks = plugin.tasks.borrow_mut();
+                let prev = tasks.can_wait;
+                tasks.can_wait = matches!(arg(args, 0), HostValue::Bool(true));
+                Ok(HostValue::Bool(prev))
+            }),
+        ),
+        (
+            "parkTry",
+            vm::direct(|args| {
+                let name: String = decode(arg(args, 0))?;
+                let park = !matches!(arg(args, 1), HostValue::Bool(false));
+                let plugin = active()?;
+                let mut tasks = plugin.tasks.borrow_mut();
+                check_can_wait(&tasks, &name, park)?;
+                tasks.parked += usize::from(park);
+                Ok(HostValue::Undefined)
+            }),
+        ),
+        (
+            "parkDone",
+            vm::direct(|_| {
+                let plugin = active()?;
+                let mut tasks = plugin.tasks.borrow_mut();
+                tasks.parked = tasks.parked.saturating_sub(1);
+                Ok(HostValue::Undefined)
+            }),
+        ),
+        (
+            "taskEnded",
+            vm::direct(move |args| {
+                let name = arg(args, 0).as_str().unwrap_or("Error");
+                let message = arg(args, 1).as_str().unwrap_or("");
+                log::warn!("plugin {id}: task ended with {name}: {message}");
+                Ok(HostValue::Undefined)
+            }),
+        ),
+        (
+            "rawChanged",
+            vm::direct(|args| {
+                CURRENT_CHANGED.with(|slot| {
+                    let Some(changed) = slot.get() else { return Ok(HostValue::Undefined) };
+                    match arg(args, 0).as_f64().map(|n| n as u32) {
+                        Some(0) => out(&changed.sessions),
+                        Some(1) => out(&changed.lists),
+                        Some(2) => out(&changed.messages),
+                        Some(3) => out(&changed.locations),
+                        _ => Ok(HostValue::Undefined),
+                    }
+                })
+            }),
+        ),
     ];
-
-    for &(export, name, f) in REGISTRATIONS {
-        let refusal = refusal.clone();
-        let func = HostFunction::new(move |args, _| -> HostResult {
-            let plugin = SETTING_UP
-                .with(|slot| slot.borrow().clone())
-                .ok_or_else(|| located(format!("setup.{name} registers only while setup runs")))?;
-            let current = CURRENT.with(Slot::get);
-            let setup =
-                current.setup().ok_or_else(|| located(format!("setup.{name} registers only while setup runs")))?;
-            f(&args, &refusal, &plugin, setup)?;
+    let registrations = REGISTRATIONS.iter().map(|&(export, name, f)| {
+        let register = vm::direct(move |args| {
+            let refused = || located(format!("setup.{name} registers only while setup runs"));
+            let plugin = PLUGIN.with_borrow(Clone::clone).ok_or_else(refused)?;
+            f(args, &plugin, CURRENT.with(Slot::get).setup().ok_or_else(refused)?)?;
             Ok(HostValue::Undefined)
         });
-        internal.push((export.to_owned(), HostValue::from(func)));
-    }
-
+        (export, register)
+    });
+    let internal = functions
+        .into_iter()
+        .chain(registrations)
+        .map(|(name, f)| (name.to_owned(), HostValue::from(f)))
+        .chain([("rawRead".to_owned(), HostValue::Object(reads)), ("rawHost".to_owned(), HostValue::Object(host))])
+        .collect();
     HostBindings { globals: vec![("console".to_owned(), console_object(plugin_id))], internal }
 }
 
@@ -372,8 +342,9 @@ fn located(message: impl Into<HostString>) -> HostValue {
     HostError::located("Error", message)
 }
 
-fn named_error(kind: &str, message: impl Into<HostString>) -> HostValue {
-    HostValue::Error(Box::new(HostError::new(message).with_field("name", kind)))
+/// The plugin whose activation runs.
+fn active() -> Result<Rc<Plugin>, HostValue> {
+    PLUGIN.with_borrow(Clone::clone).ok_or_else(|| located("no script plugin runs"))
 }
 
 fn out<T: Serialize + ?Sized>(value: &T) -> HostResult {
@@ -385,27 +356,27 @@ fn arg(args: &[HostValue], index: usize) -> &HostValue {
     args.get(index).unwrap_or(&UNDEF)
 }
 
-fn decode<T: DeserializeOwned>(value: &HostValue, refusal: &Refusal) -> Result<T, HostValue> {
-    match value::from_host(value) {
-        Ok(decoded) => Ok(decoded),
-        Err(value::Error::Limit(reason)) => Err(refusal.refuse(reason)),
-        Err(value::Error::Message(reason)) => Err(located(reason)),
-    }
+/// Decodes a host call's argument; a value past the decoder's bounds refuses the plugin ([`vm::refuse`]).
+fn decode<T: DeserializeOwned>(value: &HostValue) -> Result<T, HostValue> {
+    value::from_host(value).map_err(|error| match error {
+        value::Error::Limit(reason) => vm::refuse(reason),
+        value::Error::Message(reason) => located(reason),
+    })
 }
 
-fn decode_optional<T: DeserializeOwned>(value: &HostValue, refusal: &Refusal) -> Result<Option<T>, HostValue> {
+fn decode_optional<T: DeserializeOwned>(value: &HostValue) -> Result<Option<T>, HostValue> {
     match value {
         HostValue::Undefined | HostValue::Null => Ok(None),
-        other => decode(other, refusal).map(Some),
+        other => decode(other).map(Some),
     }
 }
 
-fn decode_str(args: &[HostValue], index: usize, refusal: &Refusal) -> Result<String, HostValue> {
-    decode::<String>(arg(args, index), refusal)
+fn decode_str(args: &[HostValue], index: usize) -> Result<String, HostValue> {
+    decode::<String>(arg(args, index))
 }
 
-fn decode_opt_str(args: &[HostValue], index: usize, refusal: &Refusal) -> Result<Option<String>, HostValue> {
-    decode_optional::<String>(arg(args, index), refusal)
+fn decode_opt_str(args: &[HostValue], index: usize) -> Result<Option<String>, HostValue> {
+    decode_optional::<String>(arg(args, index))
 }
 
 fn handler_id(args: &[HostValue], index: usize) -> u32 {
@@ -417,10 +388,6 @@ fn decode_callback_opt<T: DeserializeOwned>(value: &HostValue) -> Result<Option<
         HostValue::Undefined | HostValue::Null => Ok(None),
         other => value::from_host(other).map(Some).map_err(|error| error.to_string()),
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Drops large JSON replies on a background thread so freeing thousands of small allocations stays off the UI thread.
@@ -453,50 +420,43 @@ fn larger(value: &serde_json::Value, left: &mut usize) -> bool {
     }
 }
 
-// --- Unified waits and client Namespace ---
+// --- Waits ---
 
-fn check_can_wait(tasks: &Mutex<TaskState>, name: &str, check_limit: bool) -> Result<(), HostValue> {
-    let state = lock(tasks);
-    if !state.can_wait {
+fn check_can_wait(tasks: &TaskState, name: &str, check_limit: bool) -> Result<(), HostValue> {
+    if !tasks.can_wait {
         return Err(located(format!(
             "{name} waits, and only a task can: a command's, an event's, a mount's, a layer's or a surface's handler, or spawn"
         )));
     }
-    if check_limit && state.parked >= PARKED {
+    if check_limit && tasks.parked >= PARKED {
         return Err(located(format!("{name}: more than {PARKED} tasks of the plugin wait")));
     }
     Ok(())
 }
 
+/// Starts a wait: its id, which the prelude's promise waits on, or the host's reason it could not start, which
+/// rejects it.
 fn start_wait(
-    tasks: &Arc<Mutex<TaskState>>,
     name: &str,
     start: impl FnOnce(&dyn abi::Host) -> Result<Result<(abi::RequestId, ReplyKind), String>, HostValue>,
-) -> Returned {
-    if let Err(err) = check_can_wait(tasks, name, true) {
-        return Returned::Now(Err(err));
-    }
-    let host = match CURRENT.with(Slot::get).host() {
-        Ok(host) => host,
-        Err(err) => return Returned::Now(Err(located(err))),
+) -> HostResult {
+    let plugin = active()?;
+    check_can_wait(&plugin.tasks.borrow(), name, true)?;
+    let host = CURRENT.with(Slot::get).host().map_err(located)?;
+    let (id, reply) = match start(host)? {
+        Ok(started) => started,
+        Err(why) => return Ok(HostValue::from(why)),
     };
-    let (id, reply) = match start(host) {
-        Ok(Ok(started)) => started,
-        Ok(Err(why)) => return Returned::Pending(Box::pin(std::future::ready(Err(named_error("HostError", why))))),
-        Err(err) => return Returned::Now(Err(err)),
-    };
-    let owner = host.owner();
-    let slot = Arc::new(Mutex::new(WaitSlot::default()));
-    let mut state = lock(tasks);
-    state.parked += 1;
-    state.waits.insert(id, PendingWait { slot: slot.clone(), reply, owner });
-    Returned::Pending(Box::pin(WaitFuture(slot)))
+    let mut tasks = plugin.tasks.borrow_mut();
+    tasks.parked += 1;
+    tasks.waits.insert(id, PendingWait { reply, owner: host.owner(), running: vm::running() });
+    Ok(HostValue::Number(id.0 as f64))
 }
 
-fn register_wait_callbacks(setup: &mut abi::Setup<'_>, plugin: &Rc<Plugin>, tasks: &Arc<Mutex<TaskState>>) {
-    let (reply_tasks, reply_plugin) = (tasks.clone(), plugin.clone());
+fn register_wait_callbacks(setup: &mut abi::Setup<'_>, plugin: &Rc<Plugin>) {
+    let replied = plugin.clone();
     setup.on_reply(move |host, id, result| {
-        let Some(pending) = take_wait(&reply_tasks, id) else {
+        let Some(pending) = take_wait(&replied, id) else {
             if let Ok(value) = result {
                 drop_later(value);
             }
@@ -506,96 +466,58 @@ fn register_wait_callbacks(setup: &mut abi::Setup<'_>, plugin: &Rc<Plugin>, task
             Ok(body) => match pending.reply {
                 ReplyKind::Void | ReplyKind::Client(client::Reply::Empty) => Ok(HostValue::Undefined),
                 ReplyKind::Client(client::Reply::Data) => match body.as_object() {
-                    Some(obj) => match obj.get("data") {
-                        Some(data) => value::to_host(data).map_err(|e| named_error("HostError", e.to_string())),
-                        None => Ok(HostValue::Undefined),
-                    },
-                    None => Err(named_error("HostError", "the reply is not an object with data")),
+                    Some(obj) => obj.get("data").map_or(Ok(HostValue::Undefined), |data| {
+                        value::to_host(data).map_err(|error| error.to_string())
+                    }),
+                    None => Err("the reply is not an object with data".to_owned()),
                 },
-                ReplyKind::Value | ReplyKind::Client(_) => {
-                    value::to_host(body).map_err(|e| named_error("HostError", e.to_string()))
-                }
+                ReplyKind::Value | ReplyKind::Client(_) => value::to_host(body).map_err(|error| error.to_string()),
             },
-            Err(err) => Err(named_error("HostError", err.as_str())),
+            Err(err) => Err(err.clone()),
         };
         if let Ok(value) = result {
             drop_later(value);
         }
-        finish_wait(&reply_plugin, host, pending, outcome);
+        finish_wait(&replied, host, id, pending, outcome.map_err(|message| ("HostError", message)));
     });
 
-    let (cancel_tasks, cancel_plugin) = (tasks.clone(), plugin.clone());
+    let cancelled = plugin.clone();
     setup.on_cancelled(move |host, id| {
-        let Some(pending) = take_wait(&cancel_tasks, id) else { return };
-        finish_wait(&cancel_plugin, host, pending, Err(named_error("AbortError", "cancelled")));
+        let Some(pending) = take_wait(&cancelled, id) else { return };
+        finish_wait(&cancelled, host, id, pending, Err(("AbortError", "cancelled".to_owned())));
     });
 }
 
-fn take_wait(tasks: &Mutex<TaskState>, id: abi::RequestId) -> Option<PendingWait> {
-    let mut state = lock(tasks);
-    let pending = state.waits.remove(&id)?;
-    state.parked = state.parked.saturating_sub(1);
+fn take_wait(plugin: &Plugin, id: abi::RequestId) -> Option<PendingWait> {
+    let mut tasks = plugin.tasks.borrow_mut();
+    let pending = tasks.waits.remove(&id)?;
+    tasks.parked = tasks.parked.saturating_sub(1);
     Some(pending)
 }
 
-fn finish_wait(plugin: &Plugin, host: &dyn abi::Host, pending: PendingWait, outcome: HostResult) {
-    {
-        let mut slot = lock(&pending.slot);
-        slot.result = Some(outcome);
-        if let Some(waker) = slot.waker.take() {
-            waker.wake();
-        }
-    }
+fn finish_wait(
+    plugin: &Rc<Plugin>,
+    host: &dyn abi::Host,
+    id: abi::RequestId,
+    pending: PendingWait,
+    outcome: Result<HostValue, (&str, String)>,
+) {
+    let outcome = match outcome {
+        Ok(value) => [HostValue::Bool(true), value, HostValue::Undefined],
+        Err((name, message)) => [HostValue::Bool(false), HostValue::from(message), HostValue::from(name)],
+    };
     host.set_owner(Some(pending.owner));
-    plugin.run(Current::acting(host), |vm| vm.poll_idle());
-}
-
-fn client_namespace(tasks: Arc<Mutex<TaskState>>, refusal: Refusal) -> Namespace {
-    Namespace::new(
-        |path| {
-            let prefix = if path.is_empty() {
-                String::new()
-            } else {
-                let joined: Vec<String> = path.iter().map(|s| s.to_string_lossy().into_owned()).collect();
-                format!("{}.", joined.join("."))
-            };
-            let mut children = BTreeSet::new();
-            for op in client::names() {
-                if let Some(rest) = op.strip_prefix(&prefix)
-                    && let Some(seg) = rest.split('.').next()
-                {
-                    children.insert(seg.to_owned());
-                }
-            }
-            Ok(children.into_iter().map(HostString::from).collect())
-        },
-        move |path| {
-            let op_name = path.iter().map(|s| s.to_string_lossy().into_owned()).collect::<Vec<_>>().join(".");
-            let (tasks, refusal) = (tasks.clone(), refusal.clone());
-            Resolved::Function(HostFunction::new(move |args, _| -> Returned {
-                start_wait(&tasks, &format!("client.{op_name}"), |host| {
-                    let input = match arg(&args, 0) {
-                        HostValue::Undefined | HostValue::Null => serde_json::Value::Object(serde_json::Map::new()),
-                        other => decode::<serde_json::Value>(other, &refusal)?,
-                    };
-                    let (fetch, reply) = match client::request(&op_name, &input) {
-                        Ok(built) => built,
-                        Err(why) => return Ok(Err(why)),
-                    };
-                    Ok(host.try_fetch(fetch).map(|id| (id, ReplyKind::Client(reply))))
-                })
-            }))
-        },
-    )
+    plugin.run(Current::acting(host), |vm| vm.settle(id.0, &pending.running, outcome));
 }
 
 // --- Registrations ---
 
-type RegFn = fn(&[HostValue], &Refusal, &Rc<Plugin>, &mut abi::Setup<'static>) -> Result<(), HostValue>;
+type RegFn = fn(&[HostValue], &Rc<Plugin>, &mut abi::Setup<'static>) -> Result<(), HostValue>;
 
 fn call_render(
     vm: &mut Activation,
     handler: u32,
+    running: &str,
     mut args: Vec<HostValue>,
     changed: &abi::Changed,
 ) -> Result<abi::Render, String> {
@@ -610,15 +532,21 @@ fn call_render(
     args.push(HostValue::Number(f64::from(flags)));
     let val = CURRENT_CHANGED.with(|slot| {
         let _guard = EnterChanged::new(slot, changed);
-        vm.call_sync(handler, args, "render")
+        vm.call_sync(handler, running, args, "render")
     })?;
     Ok(decode_callback_opt::<abi::Render>(&val)?.unwrap_or(abi::Render::Hide))
 }
 
-fn handle_event(plugin: &Rc<Plugin>, handler: u32, host: &dyn abi::Host, event: &interact::Event) -> Handled {
+fn handle_event(
+    plugin: &Rc<Plugin>,
+    handler: u32,
+    running: &str,
+    host: &dyn abi::Host,
+    event: &interact::Event,
+) -> Handled {
     plugin.run(Current::acting(host), |vm| {
         let event_val = value::to_host(event).map_err(|error| error.to_string())?;
-        match vm.call(handler, vec![event_val])? {
+        match vm.call(handler, running, vec![event_val])? {
             CallOutcome::Done(val) => Ok(decode_callback_opt::<Handled>(&val)?.unwrap_or(Handled::Pass)),
             CallOutcome::Waiting => Ok(Handled::Consume),
         }
@@ -626,12 +554,12 @@ fn handle_event(plugin: &Rc<Plugin>, handler: u32, host: &dyn abi::Host, event: 
 }
 
 const REGISTRATIONS: &[(&str, &str, RegFn)] = &[
-    ("regStorageKey", "storageKey", |args, rf, _, setup| {
-        setup.storage_key(&decode_str(args, 0, rf)?);
+    ("regStorageKey", "storageKey", |args, _, setup| {
+        setup.storage_key(&decode_str(args, 0)?);
         Ok(())
     }),
-    ("regCommand", "command", |args, rf, plugin, setup| {
-        let serde_json::Value::Object(given) = decode::<serde_json::Value>(arg(args, 0), rf)? else {
+    ("regCommand", "command", |args, plugin, setup| {
+        let serde_json::Value::Object(given) = decode::<serde_json::Value>(arg(args, 0))? else {
             return Err(located("setup.command spec must be an object"));
         };
         let mut whole = serde_json::to_value(abi::Command::default()).map_err(|e| located(e.to_string()))?;
@@ -641,10 +569,11 @@ const REGISTRATIONS: &[(&str, &str, RegFn)] = &[
         let command: abi::Command = serde_json::from_value(whole).map_err(|e| located(e.to_string()))?;
         let handler = handler_id(args, 1);
         let plugin = plugin.clone();
+        let running = format!("command {}", command.name);
         setup.command(command, move |host, input| {
             plugin.run(Current::acting(host), |vm| {
                 let arg = input.map(HostValue::from).unwrap_or(HostValue::Undefined);
-                match vm.call(handler, vec![arg])? {
+                match vm.call(handler, &running, vec![arg])? {
                     CallOutcome::Done(val) => Ok(decode_callback_opt::<Handled>(&val)?.unwrap_or(Handled::Consume)),
                     CallOutcome::Waiting => Ok(Handled::Consume),
                 }
@@ -652,102 +581,111 @@ const REGISTRATIONS: &[(&str, &str, RegFn)] = &[
         });
         Ok(())
     }),
-    ("regSlot", "slot", |args, rf, plugin, setup| {
-        let at: Placement = decode(arg(args, 0), rf)?;
+    ("regSlot", "slot", |args, plugin, setup| {
+        let at: Placement = decode(arg(args, 0))?;
         let handler = handler_id(args, 1);
         let plugin = plugin.clone();
+        let running = format!("slot {}", at.path);
         setup.slot(abi::Placement::new(at.kind, at.path), move |read, slot, changed| {
             plugin.run(Current::reading(read), |vm| {
                 let slot_val = value::to_host(slot).map_err(|e| e.to_string())?;
-                call_render(vm, handler, vec![slot_val], changed)
+                call_render(vm, handler, &running, vec![slot_val], changed)
             })
         });
         Ok(())
     }),
-    ("regOnMount", "onMount", |args, rf, plugin, setup| {
-        let at: Placement = decode(arg(args, 0), rf)?;
+    ("regOnMount", "onMount", |args, plugin, setup| {
+        let at: Placement = decode(arg(args, 0))?;
         let handler = handler_id(args, 1);
         let plugin = plugin.clone();
+        let running = format!("onMount {}", at.path);
         setup.on_mount(abi::Placement::new(at.kind, at.path), move |host, slot, mounted| {
             plugin.run(Current::acting(host), |vm| {
                 let slot_val = value::to_host(slot).map_err(|e| e.to_string())?;
-                vm.call(handler, vec![slot_val, HostValue::Bool(mounted)]).map(drop)
+                vm.call(handler, &running, vec![slot_val, HostValue::Bool(mounted)]).map(drop)
             });
         });
         Ok(())
     }),
-    ("regRoute", "route", |args, rf, plugin, setup| {
-        let name = decode_str(args, 0, rf)?;
+    ("regRoute", "route", |args, plugin, setup| {
+        let name = decode_str(args, 0)?;
         let handler = handler_id(args, 1);
         let plugin = plugin.clone();
+        let running = format!("route {name}");
         setup.route(&name, move |read, changed| {
-            plugin.run(Current::reading(read), |vm| call_render(vm, handler, Vec::new(), changed))
+            plugin.run(Current::reading(read), |vm| call_render(vm, handler, &running, Vec::new(), changed))
         });
         Ok(())
     }),
-    ("regOnRouteMount", "onRouteMount", |args, rf, plugin, setup| {
-        let name = decode_str(args, 0, rf)?;
+    ("regOnRouteMount", "onRouteMount", |args, plugin, setup| {
+        let name = decode_str(args, 0)?;
         let handler = handler_id(args, 1);
         let plugin = plugin.clone();
+        let running = format!("onRouteMount {name}");
         setup.on_route_mount(&name, move |host, mounted| {
-            plugin.run(Current::acting(host), |vm| vm.call(handler, vec![HostValue::Bool(mounted)]).map(drop));
+            plugin
+                .run(Current::acting(host), |vm| vm.call(handler, &running, vec![HostValue::Bool(mounted)]).map(drop));
         });
         Ok(())
     }),
-    ("regCodeBlock", "codeBlock", |args, rf, plugin, setup| {
-        let language = decode_str(args, 0, rf)?;
+    ("regCodeBlock", "codeBlock", |args, plugin, setup| {
+        let language = decode_str(args, 0)?;
         let handler = handler_id(args, 1);
         let plugin = plugin.clone();
+        let running = format!("codeBlock {language}");
         setup.code_block(&language, move |read, fence| {
             plugin.run(Current::reading(read), |vm| {
                 let fence_val = value::to_host(fence).map_err(|e| e.to_string())?;
-                let val = vm.call_sync(handler, vec![fence_val], "codeBlock")?;
+                let val = vm.call_sync(handler, &running, vec![fence_val], "codeBlock")?;
                 Ok(decode_callback_opt::<abi::Fenced>(&val)?.unwrap_or(abi::Fenced::Code))
             })
         });
         Ok(())
     }),
-    ("regOnEvent", "onEvent", |args, rf, plugin, setup| {
-        let types: Vec<String> = decode(arg(args, 0), rf)?;
+    ("regOnEvent", "onEvent", |args, plugin, setup| {
+        let types: Vec<String> = decode(arg(args, 0))?;
         let handler = handler_id(args, 1);
         let plugin = plugin.clone();
         let refs: Vec<&str> = types.iter().map(String::as_str).collect();
+        let running = format!("onEvent {}", types.join(","));
         setup.on_event(&refs, move |host, event| {
             plugin.run(Current::acting(host), |vm| {
                 let event_val = value::to_host(event).map_err(|e| e.to_string())?;
-                vm.call(handler, vec![event_val]).map(drop)
+                vm.call(handler, &running, vec![event_val]).map(drop)
             });
         });
         Ok(())
     }),
-    ("regOnDispose", "onDispose", |args, _, plugin, setup| {
+    ("regOnDispose", "onDispose", |args, plugin, setup| {
         let handler = handler_id(args, 0);
         let plugin = plugin.clone();
         setup.on_dispose(move |host| {
-            plugin.run(Current::acting(host), |vm| vm.call_sync(handler, vec![], "onDispose").map(drop));
+            plugin.run(Current::acting(host), |vm| vm.call_sync(handler, "onDispose", vec![], "onDispose").map(drop));
         });
         Ok(())
     }),
-    ("regLayer", "layer", |args, rf, plugin, setup| {
-        let layer: interact::Layer = decode(arg(args, 0), rf)?;
+    ("regLayer", "layer", |args, plugin, setup| {
+        let layer: interact::Layer = decode(arg(args, 0))?;
         let handler = handler_id(args, 1);
         let plugin = plugin.clone();
-        setup.layer(layer, move |host, event| handle_event(&plugin, handler, host, event));
+        setup.layer(layer, move |host, event| handle_event(&plugin, handler, "layer", host, event));
         Ok(())
     }),
-    ("regSurface", "surface", |args, rf, plugin, setup| {
-        let spec: SurfaceSpec = decode(arg(args, 0), rf)?;
+    ("regSurface", "surface", |args, plugin, setup| {
+        let spec: SurfaceSpec = decode(arg(args, 0))?;
         let view_handler = handler_id(args, 1);
         let event_handler = match arg(args, 2) {
             HostValue::Undefined | HostValue::Null => None,
             _ => Some(handler_id(args, 2)),
         };
         let viewing = plugin.clone();
+        let running = format!("surface {}", spec.name);
+        let view_running = running.clone();
         let mut surface = v2::Surface::new(spec.name, (&spec.place).into(), move |surface| {
             let surface_input = surface.input;
             let raw = viewing.run(Current::viewing(surface), |vm| {
                 let input_val = value::to_host(surface_input).map_err(|e| e.to_string())?;
-                vm.call_sync(view_handler, vec![input_val], "view")
+                vm.call_sync(view_handler, &view_running, vec![input_val], "view")
             });
             let decoded = if has_memo(&raw, 0) { decode_memo_node(surface, &raw, 0) } else { value::from_host(&raw) };
             decoded.unwrap_or_else(|error| viewing.fail(error.to_string()))
@@ -761,7 +699,7 @@ const REGISTRATIONS: &[(&str, &str, RegFn)] = &[
         }
         if let Some(handler) = event_handler {
             let acting = plugin.clone();
-            surface = surface.on(move |host, event| handle_event(&acting, handler, host, event));
+            surface = surface.on(move |host, event| handle_event(&acting, handler, &running, host, event));
         }
         setup.surface(surface);
         Ok(())
@@ -882,64 +820,62 @@ fn decode_memo_node(surface: &mut v2::View<'_>, raw: &HostValue, depth: usize) -
 
 // --- 34 reads & 27 sync effects ---
 
-type ReadFn = fn(&dyn abi::Read, &[HostValue], &Refusal) -> HostResult;
-type EffectFn = fn(&dyn abi::Host, &[HostValue], &Refusal) -> HostResult;
+type ReadFn = fn(&dyn abi::Read, &[HostValue]) -> HostResult;
+type EffectFn = fn(&dyn abi::Host, &[HostValue]) -> HostResult;
 
 const READS: &[(&str, ReadFn)] = &[
-    ("themeMode", |r, _, _| {
+    ("themeMode", |r, _| {
         out(match r.theme_mode() {
             abi::ThemeMode::Dark => "dark",
             abi::ThemeMode::Light => "light",
         })
     }),
-    ("color", |r, a, rf| out(&r.color(&decode_str(a, 0, rf)?))),
-    ("storageGet", |r, a, rf| out(&r.storage_get(&decode_str(a, 0, rf)?))),
-    ("session", |r, a, rf| out(&r.session(&decode_str(a, 0, rf)?))),
-    ("sessions", |r, _, _| out(&r.sessions())),
-    ("family", |r, a, rf| out(&r.family(&decode_str(a, 0, rf)?))),
-    ("messages", |r, a, rf| {
-        let id = decode_str(a, 0, rf)?;
+    ("color", |r, a| out(&r.color(&decode_str(a, 0)?))),
+    ("storageGet", |r, a| out(&r.storage_get(&decode_str(a, 0)?))),
+    ("session", |r, a| out(&r.session(&decode_str(a, 0)?))),
+    ("sessions", |r, _| out(&r.sessions())),
+    ("family", |r, a| out(&r.family(&decode_str(a, 0)?))),
+    ("messages", |r, a| {
+        let id = decode_str(a, 0)?;
         let mut result = Ok(HostValue::Null);
         r.messages(&id, &mut |messages| result = out(messages));
         result
     }),
-    ("pending", |r, a, rf| out(&r.pending(&decode_str(a, 0, rf)?))),
-    ("models", |r, a, rf| out(&r.models(decode_optional::<abi::LocationRef>(arg(a, 0), rf)?.as_ref()).as_deref())),
-    ("providers", |r, a, rf| {
-        out(&r.providers(decode_optional::<abi::LocationRef>(arg(a, 0), rf)?.as_ref()).as_deref())
-    }),
-    ("limits", |r, _, _| out(&r.limits())),
-    ("model", |r, _, _| out(&r.model())),
-    ("info", |r, _, _| out(&r.info())),
-    ("route", |r, _, _| out(&r.route())),
-    ("interactive", |r, _, _| out(&r.interactive())),
-    ("shortcut", |r, a, rf| out(&r.shortcut(&decode_str(a, 0, rf)?))),
-    ("dialogOpen", |r, a, rf| out(&r.dialog_open(&decode_str(a, 0, rf)?))),
-    ("keymapPending", |r, _, _| out(&r.keymap_pending())),
-    ("composer", |r, _, _| out(&r.composer())),
-    ("tabs", |r, _, _| out(&r.tabs())),
-    ("tabsEnabled", |r, _, _| out(&r.tabs_enabled())),
-    ("theme", |r, _, _| out(&r.theme())),
-    ("themes", |r, _, _| out(&r.themes())),
-    ("selection", |r, _, _| out(&r.selection())),
-    ("rect", |r, a, rf| out(&r.rect(&decode_str(a, 0, rf)?))),
-    ("focused", |r, _, _| out(&r.focused())),
-    ("mode", |r, _, _| out(&r.mode())),
-    ("mount", |r, _, _| out(&r.mount())),
-    ("setting", |r, a, rf| out(&r.setting(&decode_str(a, 0, rf)?))),
-    ("plugins", |r, _, _| out(&r.plugins())),
-    ("abi", |r, _, _| {
+    ("pending", |r, a| out(&r.pending(&decode_str(a, 0)?))),
+    ("models", |r, a| out(&r.models(decode_optional::<abi::LocationRef>(arg(a, 0))?.as_ref()).as_deref())),
+    ("providers", |r, a| out(&r.providers(decode_optional::<abi::LocationRef>(arg(a, 0))?.as_ref()).as_deref())),
+    ("limits", |r, _| out(&r.limits())),
+    ("model", |r, _| out(&r.model())),
+    ("info", |r, _| out(&r.info())),
+    ("route", |r, _| out(&r.route())),
+    ("interactive", |r, _| out(&r.interactive())),
+    ("shortcut", |r, a| out(&r.shortcut(&decode_str(a, 0)?))),
+    ("dialogOpen", |r, a| out(&r.dialog_open(&decode_str(a, 0)?))),
+    ("keymapPending", |r, _| out(&r.keymap_pending())),
+    ("composer", |r, _| out(&r.composer())),
+    ("tabs", |r, _| out(&r.tabs())),
+    ("tabsEnabled", |r, _| out(&r.tabs_enabled())),
+    ("theme", |r, _| out(&r.theme())),
+    ("themes", |r, _| out(&r.themes())),
+    ("selection", |r, _| out(&r.selection())),
+    ("rect", |r, a| out(&r.rect(&decode_str(a, 0)?))),
+    ("focused", |r, _| out(&r.focused())),
+    ("mode", |r, _| out(&r.mode())),
+    ("mount", |r, _| out(&r.mount())),
+    ("setting", |r, a| out(&r.setting(&decode_str(a, 0)?))),
+    ("plugins", |r, _| out(&r.plugins())),
+    ("abi", |r, _| {
         let abi = r.abi();
         out(&serde_json::json!({ "major": abi.major, "minor": abi.minor, "features": abi.features }))
     }),
-    ("hasFeature", |r, a, rf| out(&r.abi().has_feature(&decode_str(a, 0, rf)?))),
-    ("utcOffset", |r, a, rf| out(&r.utc_offset(decode::<f64>(arg(a, 0), rf)? as i64))),
-    ("measure", |r, a, rf| out(&r.measure(&decode_str(a, 0, rf)?))),
+    ("hasFeature", |r, a| out(&r.abi().has_feature(&decode_str(a, 0)?))),
+    ("utcOffset", |r, a| out(&r.utc_offset(decode::<f64>(arg(a, 0))? as i64))),
+    ("measure", |r, a| out(&r.measure(&decode_str(a, 0)?))),
 ];
 
 macro_rules! void_effect {
-    ($name:literal, |$h:ident, $a:pat_param, $rf:pat_param| $body:expr) => {
-        ($name, |$h, $a, $rf| {
+    ($name:literal, |$h:ident, $a:pat_param| $body:expr) => {
+        ($name, |$h, $a| {
             $body;
             Ok(HostValue::Undefined)
         })
@@ -947,79 +883,82 @@ macro_rules! void_effect {
 }
 
 const EFFECTS: &[(&str, EffectFn)] = &[
-    void_effect!("storageSet", |h, a, rf| h.storage_set(&decode_str(a, 0, rf)?, decode(arg(a, 1), rf)?)),
-    void_effect!("storageMerge", |h, a, rf| h.storage_merge(&decode_str(a, 0, rf)?, decode(arg(a, 1), rf)?)),
-    void_effect!("dispatch", |h, a, rf| h.dispatch(&decode_str(a, 0, rf)?, decode_opt_str(a, 1, rf)?.as_deref())),
-    void_effect!("setEnabled", |h, a, rf| h.set_enabled(&decode_str(a, 0, rf)?, decode(arg(a, 1), rf)?)),
-    void_effect!("toast", |h, a, rf| h.toast(decode(arg(a, 0), rf)?)),
-    void_effect!("attention", |h, a, rf| h.attention(decode(arg(a, 0), rf)?)),
-    void_effect!("openRoute", |h, a, rf| h.open_route(&decode_str(a, 0, rf)?)),
-    void_effect!("navigate", |h, a, rf| h.navigate(decode(arg(a, 0), rf)?)),
-    void_effect!("dialog", |h, a, rf| h.dialog(decode(arg(a, 0), rf)?)),
-    void_effect!("copy", |h, a, rf| h.copy(&decode_str(a, 0, rf)?, decode_optional(arg(a, 1), rf)?)),
-    void_effect!("editComposer", |h, a, rf| h.edit_composer(decode(arg(a, 0), rf)?)),
-    void_effect!("setTitle", |h, a, rf| h.set_title(&decode_str(a, 0, rf)?)),
-    ("setVariant", |h, a, rf| Ok(HostValue::Bool(h.set_variant(decode_opt_str(a, 0, rf)?.as_deref())))),
-    void_effect!("setModel", |h, a, rf| h.set_model(&decode_str(a, 0, rf)?, &decode_str(a, 1, rf)?)),
-    ("editTab", |h, a, rf| Ok(HostValue::Bool(h.edit_tab(decode(arg(a, 0), rf)?)))),
-    void_effect!("clearSelection", |h, _, _| h.clear_selection()),
-    ("setTheme", |h, a, rf| Ok(HostValue::Bool(h.set_theme(&decode_str(a, 0, rf)?)))),
-    void_effect!("setSetting", |h, a, rf| h.set_setting(&decode_str(a, 0, rf)?, decode(arg(a, 1), rf)?)),
-    void_effect!("scroll", |h, a, rf| h.scroll(decode(arg(a, 0), rf)?, decode(arg(a, 1), rf)?)),
-    void_effect!("openPanel", |h, a, rf| h.open_panel(decode(arg(a, 0), rf)?)),
-    void_effect!("closePanel", |h, a, rf| h.close_panel(&decode_str(a, 0, rf)?)),
-    void_effect!("overlay", |h, a, rf| h.overlay(decode(arg(a, 0), rf)?)),
-    void_effect!("closeOverlay", |h, a, rf| h.close_overlay(&decode_str(a, 0, rf)?)),
-    void_effect!("focus", |h, a, rf| h.focus(&decode_str(a, 0, rf)?)),
-    void_effect!("blur", |h, _, _| h.blur()),
-    void_effect!("setMode", |h, a, rf| h.set_mode(decode_opt_str(a, 0, rf)?.as_deref())),
-    void_effect!("releaseKeys", |h, _, _| h.release_keys()),
+    void_effect!("storageSet", |h, a| h.storage_set(&decode_str(a, 0)?, decode(arg(a, 1))?)),
+    void_effect!("storageMerge", |h, a| h.storage_merge(&decode_str(a, 0)?, decode(arg(a, 1))?)),
+    void_effect!("dispatch", |h, a| h.dispatch(&decode_str(a, 0)?, decode_opt_str(a, 1)?.as_deref())),
+    void_effect!("setEnabled", |h, a| h.set_enabled(&decode_str(a, 0)?, decode(arg(a, 1))?)),
+    void_effect!("toast", |h, a| h.toast(decode(arg(a, 0))?)),
+    void_effect!("attention", |h, a| h.attention(decode(arg(a, 0))?)),
+    void_effect!("openRoute", |h, a| h.open_route(&decode_str(a, 0)?)),
+    void_effect!("navigate", |h, a| h.navigate(decode(arg(a, 0))?)),
+    void_effect!("dialog", |h, a| h.dialog(decode(arg(a, 0))?)),
+    void_effect!("copy", |h, a| h.copy(&decode_str(a, 0)?, decode_optional(arg(a, 1))?)),
+    void_effect!("editComposer", |h, a| h.edit_composer(decode(arg(a, 0))?)),
+    void_effect!("setTitle", |h, a| h.set_title(&decode_str(a, 0)?)),
+    ("setVariant", |h, a| Ok(HostValue::Bool(h.set_variant(decode_opt_str(a, 0)?.as_deref())))),
+    void_effect!("setModel", |h, a| h.set_model(&decode_str(a, 0)?, &decode_str(a, 1)?)),
+    ("editTab", |h, a| Ok(HostValue::Bool(h.edit_tab(decode(arg(a, 0))?)))),
+    void_effect!("clearSelection", |h, _| h.clear_selection()),
+    ("setTheme", |h, a| Ok(HostValue::Bool(h.set_theme(&decode_str(a, 0)?)))),
+    void_effect!("setSetting", |h, a| h.set_setting(&decode_str(a, 0)?, decode(arg(a, 1))?)),
+    void_effect!("scroll", |h, a| h.scroll(decode(arg(a, 0))?, decode(arg(a, 1))?)),
+    void_effect!("openPanel", |h, a| h.open_panel(decode(arg(a, 0))?)),
+    void_effect!("closePanel", |h, a| h.close_panel(&decode_str(a, 0)?)),
+    void_effect!("overlay", |h, a| h.overlay(decode(arg(a, 0))?)),
+    void_effect!("closeOverlay", |h, a| h.close_overlay(&decode_str(a, 0)?)),
+    void_effect!("focus", |h, a| h.focus(&decode_str(a, 0)?)),
+    void_effect!("blur", |h, _| h.blur()),
+    void_effect!("setMode", |h, a| h.set_mode(decode_opt_str(a, 0)?.as_deref())),
+    void_effect!("releaseKeys", |h, _| h.release_keys()),
 ];
 
 // --- console ---
 
 fn console_object(id: &str) -> HostValue {
-    HostValue::Object(
-        ["log", "info", "warn", "error", "debug"]
-            .into_iter()
-            .map(|method| {
-                let id = id.to_owned();
-                let func = HostFunction::new(move |args, _| {
-                    log_console(&id, &args);
-                    HostValue::Undefined
-                });
-                (HostString::from(method), HostValue::from(func))
-            })
-            .collect(),
-    )
+    let method = |name: &str| {
+        let id = id.to_owned();
+        // Each value is formatted where it is, bounded and safe on a circular one, and never crosses whole.
+        let log = HostFunction::direct(move |ctx, args| {
+            let (mut kept, mut total) = (Vec::new(), 0usize);
+            // Whether the line is full.
+            let mut keep = |part: &[u8]| {
+                kept.extend_from_slice(&part[..part.len().min(PRINT - kept.len())]);
+                total += part.len();
+                kept.len() >= PRINT
+            };
+            // A string is borrowed where it is; once the line is full, the rest is not read.
+            let mut full = false;
+            let unread = (0..args.len()).any(|at| {
+                if full {
+                    return true;
+                }
+                if at > 0 {
+                    keep(b" ");
+                }
+                let value = args.get(at);
+                full = ctx
+                    .with_str(value, |text| keep(text.as_bytes()))
+                    .unwrap_or_else(|| keep(ctx.format_val(value).as_bytes()));
+                false
+            });
+            log_console(&id, &kept, total, unread);
+            Ok(Val::undefined())
+        });
+        (HostString::from(name), HostValue::from(log))
+    };
+    HostValue::Object(["log", "info", "warn", "error", "debug"].into_iter().map(method).collect())
 }
 
-fn log_console(id: &str, args: &[HostValue]) {
-    let (mut kept, mut total) = (Vec::new(), 0usize);
-    let mut keep = |part: &[u8]| {
-        kept.extend_from_slice(&part[..part.len().min(PRINT - kept.len())]);
-        total += part.len();
-    };
-    for (index, value) in args.iter().enumerate() {
-        if index > 0 {
-            keep(b" ");
-        }
-        match value {
-            HostValue::String(text) => keep(text.to_string_lossy().as_bytes()),
-            HostValue::Undefined => keep(b"undefined"),
-            HostValue::Null => keep(b"null"),
-            HostValue::Bool(b) => keep(if *b { b"true" } else { b"false" }),
-            HostValue::Number(n) => keep(n.to_string().as_bytes()),
-            other => {
-                let formatted = other.to_json().map(|j| j.to_string()).unwrap_or_else(|| format!("{other:?}"));
-                keep(formatted.as_bytes());
-            }
-        }
-    }
-    let line: String = String::from_utf8_lossy(&kept)
+/// Logs the `kept` bytes of a `total`-byte line, escaped, or of a longer one when values are `unread`.
+fn log_console(id: &str, kept: &[u8], total: usize, unread: bool) {
+    let line: String = String::from_utf8_lossy(kept)
         .chars()
         .flat_map(|ch| if ch.is_control() { ch.escape_default().collect::<Vec<_>>() } else { vec![ch] })
         .collect();
+    if unread {
+        log::info!("plugin {id} printed: {line}... (more than {total} bytes, cut at {PRINT})");
+        return;
+    }
     if total > PRINT {
         log::info!("plugin {id} printed: {line}... ({total} bytes, cut at {PRINT})");
         return;

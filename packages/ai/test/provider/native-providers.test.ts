@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
@@ -18,7 +19,6 @@ import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Groq } from "../../src/providers/groq.js"
 import { OpenAI } from "../../src/providers/openai.js"
 import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
-import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 import { OpenRouter } from "../../src/providers/openrouter.js"
 import { TogetherAI } from "../../src/providers/togetherai.js"
 import { XAI } from "../../src/providers/xai.js"
@@ -56,10 +56,10 @@ describe("native OpenAI-compatible providers", () => {
         "custom",
       ],
       [
-        OpenAICompatibleResponses.openaiCompatibleResponses({
+        OpenAICompatible.openaiCompatible({
           baseURL: "https://example.test/v1",
           provider: "custom",
-        }).model("model"),
+        }).model("model", { api: "responses" }),
         "custom",
       ],
       [Cerebras.cerebras({ apiKey: "test" }).model("model"), "cerebras"],
@@ -90,7 +90,7 @@ describe("native OpenAI-compatible providers", () => {
     })
     expect(together.api.name).toBe("chat-completions")
     expect(together.api.metadataKey).toBe("togetherai")
-    expect(together.api.protocol.id).toBe("openai-chat")
+    expect(internal(together.api).protocol.id).toBe("openai-chat")
     expect(together.api.baseURL).toBe("https://api.together.xyz/v1")
     expect(cerebras).toMatchObject({
       provider: "cerebras",
@@ -98,7 +98,7 @@ describe("native OpenAI-compatible providers", () => {
     })
     expect(cerebras.api.name).toBe("chat-completions")
     expect(cerebras.api.metadataKey).toBe("cerebras")
-    expect(cerebras.api.protocol.id).toBe("openai-chat")
+    expect(internal(cerebras.api).protocol.id).toBe("openai-chat")
     expect(cerebras.api.baseURL).toBe("https://api.cerebras.ai/v1")
   })
 
@@ -118,7 +118,7 @@ describe("native OpenAI-compatible providers", () => {
         expect(String(selected.provider)).toBe(id)
         expect(selected.api.name).toBe("chat-completions")
         expect(selected.api.metadataKey).toBe(id)
-        expect(selected.api.protocol.id).toBe("openai-chat")
+        expect(internal(selected.api).protocol.id).toBe("openai-chat")
         expect(selected.api.baseURL).toBe(settings.baseURL)
         const input = {
           prompt: "Use a tool.",
@@ -145,7 +145,7 @@ describe("native OpenAI-compatible providers", () => {
     })
     expect(deepinfra.api.name).toBe("chat-completions")
     expect(deepinfra.api.metadataKey).toBe("deepinfra")
-    expect(deepinfra.api.protocol.id).toBe("openai-chat")
+    expect(internal(deepinfra.api).protocol.id).toBe("openai-chat")
     expect(deepinfra.api.baseURL).toBe("https://api.deepinfra.com/v1/openai")
   })
 

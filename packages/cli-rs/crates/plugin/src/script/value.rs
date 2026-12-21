@@ -1,13 +1,16 @@
 //! Direct serde bridge between contract types and psychoscript's [`HostValue`], with no intermediate JSON tree.
 //!
 //! - Rust -> script ([`to_host`]): `Option::None` becomes `HostValue::Undefined` and is omitted from objects and maps;
-//!   JSON `null` (`serialize_unit`) stays `HostValue::Null`.
+//!   JSON `null` (`serialize_unit`) stays `HostValue::Null`. Fails as it builds once the value passes what crosses
+//!   into the VM ([`super::vm`]), so a read past it is never built whole. [`to_val`] then makes it in the run.
+//! - Script -> host ([`Crossing::copy`]): reads the program's value in place and copies it within the crossing bounds,
+//!   so a shared DAG or a sparse array is refused before it is built whole.
 //! - Script -> Rust ([`from_host`]): enforces parts ([`parts_limit`]), text byte, and nesting depth ([`MAX_DEPTH`])
 //!   budgets directly on [`HostValue`], charging skipped/ignored values so nothing bypasses the bounds.
 
 use std::fmt;
 
-use psychoscript::{HostString, HostValue};
+use psychoscript::{HostCtx, HostString, HostValue, Val};
 use serde::de::{
     self, DeserializeOwned, DeserializeSeed, Deserializer, EnumAccess, IntoDeserializer, MapAccess, SeqAccess,
     VariantAccess, Visitor,
@@ -66,12 +69,160 @@ impl de::Error for Error {
 }
 
 pub(crate) fn to_host<T: Serialize + ?Sized>(value: &T) -> Result<HostValue, Error> {
-    value.serialize(HostSerializer)
+    let nodes = parts_limit().saturating_add(super::vm::VALUE_NODES_SLACK);
+    let mut budget = Budget::new(nodes, super::vm::VALUE_STRING_BYTES as u64, MAX_DEPTH);
+    value.serialize(HostSerializer(&mut budget))
 }
 
 pub(crate) fn from_host<T: DeserializeOwned>(value: &HostValue) -> Result<T, Error> {
     let mut budget = Budget::new(parts_limit(), crate::limits::get().plugin_content, MAX_DEPTH);
     T::deserialize(HostDeserializer { value, budget: &mut budget, depth: 0 })
+}
+
+/// One host call's arguments as they cross: [`to_host`]'s parts and text, nested as deep as a value and the call's
+/// envelope, and the containers the copy is inside.
+pub(crate) struct Crossing {
+    budget: Budget,
+    path: Vec<u64>,
+}
+
+/// Containers deeper than this are told apart by identity, so a circular value fails as one; the shallow ones of an
+/// ordinary value cost no lookup.
+const TRACKED: usize = 16;
+
+/// Why a value did not cross: a bound or a kind that cannot ([`Error`]), or what a getter threw, as it threw it.
+pub(crate) enum Uncopied<'a> {
+    Refused(Error),
+    Threw(Val<'a>),
+}
+
+impl From<Error> for Uncopied<'_> {
+    fn from(error: Error) -> Self {
+        Self::Refused(error)
+    }
+}
+
+pub(crate) fn crossing() -> Crossing {
+    let nodes = parts_limit().saturating_add(super::vm::VALUE_NODES_SLACK);
+    let budget = Budget::new(nodes, super::vm::VALUE_STRING_BYTES as u64, super::vm::VALUE_DEPTH);
+    Crossing { budget, path: Vec::new() }
+}
+
+impl Crossing {
+    /// Copies the program's `value` for the host, charging each part as it reads it. Program getters run as the
+    /// program reads them; a function, a symbol or a circular value cannot cross.
+    pub(crate) fn copy<'a>(
+        &mut self,
+        ctx: &mut HostCtx<'a>,
+        value: Val<'a>,
+        depth: usize,
+    ) -> Result<HostValue, Uncopied<'a>> {
+        self.budget.charge()?;
+        if value.is_undefined() {
+            return Ok(HostValue::Undefined);
+        }
+        if value.is_null() {
+            return Ok(HostValue::Null);
+        }
+        if let Some(b) = value.as_bool() {
+            return Ok(HostValue::Bool(b));
+        }
+        if let Some(n) = value.as_f64() {
+            return Ok(HostValue::Number(n));
+        }
+        if let Some(text) = ctx.text(value) {
+            self.budget.charge_bytes(text.len())?;
+            return Ok(HostValue::String(HostString::from(text.into_owned())));
+        }
+        let kind = ctx.type_of(value);
+        if kind != "object" {
+            return Err(Error::Message(format!("a {kind} cannot cross to the host")).into());
+        }
+        if let Some(bytes) = ctx.bytes(value) {
+            self.budget.charge_bytes(bytes.len())?;
+            return Ok(HostValue::Bytes(bytes.to_vec()));
+        }
+        let next = self.budget.enter(depth)?;
+        let identity = if depth >= TRACKED { ctx.object_id(value) } else { None };
+        if let Some(id) = identity {
+            if self.path.contains(&id) {
+                return Err(Error::Message("a circular value cannot cross to the host".to_owned()).into());
+            }
+            self.path.push(id);
+        }
+        let copied = match ctx.is_array(value) {
+            true => self.items(ctx, value, next)?,
+            false => self.fields(ctx, value, next)?,
+        };
+        if identity.is_some() {
+            self.path.pop();
+        }
+        Ok(copied)
+    }
+
+    fn items<'a>(&mut self, ctx: &mut HostCtx<'a>, array: Val<'a>, depth: usize) -> Result<HostValue, Uncopied<'a>> {
+        let len = ctx.get(array, "length").map_err(Uncopied::Threw)?.as_f64().unwrap_or(0.0);
+        self.budget.check_room(len as usize)?;
+        let mut items = Vec::with_capacity(len as usize);
+        for at in 0..len as u32 {
+            let item = ctx.get_index(array, at).map_err(Uncopied::Threw)?;
+            items.push(Some(self.copy(ctx, item, depth)?));
+        }
+        Ok(HostValue::Array(items))
+    }
+
+    fn fields<'a>(&mut self, ctx: &mut HostCtx<'a>, object: Val<'a>, depth: usize) -> Result<HostValue, Uncopied<'a>> {
+        let (mut fields, mut over) = (Vec::new(), None);
+        let budget = &mut self.budget;
+        let walked = ctx.for_each_own(object, |key, field| {
+            match budget.charge().and_then(|()| budget.charge_bytes(key.len())) {
+                Ok(()) => {
+                    fields.push((HostString::from(key), field));
+                    Ok(())
+                }
+                Err(error) => {
+                    over = Some(error);
+                    Err(Val::undefined())
+                }
+            }
+        });
+        if let Some(error) = over {
+            return Err(error.into());
+        }
+        walked.map_err(Uncopied::Threw)?;
+        let mut entries = Vec::with_capacity(fields.len());
+        for (key, field) in fields {
+            entries.push((key, self.copy(ctx, field, depth)?));
+        }
+        Ok(HostValue::Object(entries))
+    }
+}
+
+/// Makes `value`, as [`to_host`] builds it, in the run.
+pub(crate) fn to_val<'a>(ctx: &mut HostCtx<'a>, value: &HostValue) -> Result<Val<'a>, Val<'a>> {
+    Ok(match value {
+        HostValue::Null => Val::null(),
+        HostValue::Bool(b) => Val::bool(*b),
+        HostValue::Number(n) => Val::num(*n),
+        HostValue::String(s) => ctx.string(&s.to_string_lossy()),
+        HostValue::Bytes(b) => ctx.new_bytes(b),
+        HostValue::Array(items) => {
+            let mut made = Vec::with_capacity(items.len());
+            for item in items {
+                made.push(item.as_ref().map_or(Ok(Val::undefined()), |item| to_val(ctx, item))?);
+            }
+            ctx.array(&made)
+        }
+        HostValue::Object(fields) => {
+            let object = ctx.object();
+            for (key, field) in fields {
+                let field = to_val(ctx, field)?;
+                ctx.set(object, &key.to_string_lossy(), field)?;
+            }
+            object
+        }
+        _ => Val::undefined(),
+    })
 }
 
 // --- Serializer ---
@@ -86,18 +237,19 @@ macro_rules! ser_numbers {
     };
 }
 
-struct HostSerializer;
+/// Builds a [`HostValue`], charging each element and each string's bytes to its budget.
+struct HostSerializer<'a>(&'a mut Budget);
 
-impl Serializer for HostSerializer {
+impl<'a> Serializer for HostSerializer<'a> {
     type Ok = HostValue;
     type Error = Error;
-    type SerializeSeq = SeqSer;
-    type SerializeTuple = SeqSer;
-    type SerializeTupleStruct = SeqSer;
-    type SerializeTupleVariant = SeqSer;
-    type SerializeMap = ObjectSer;
-    type SerializeStruct = ObjectSer;
-    type SerializeStructVariant = ObjectSer;
+    type SerializeSeq = SeqSer<'a>;
+    type SerializeTuple = SeqSer<'a>;
+    type SerializeTupleStruct = SeqSer<'a>;
+    type SerializeTupleVariant = SeqSer<'a>;
+    type SerializeMap = ObjectSer<'a>;
+    type SerializeStruct = ObjectSer<'a>;
+    type SerializeStructVariant = ObjectSer<'a>;
 
     fn serialize_bool(self, v: bool) -> Result<HostValue, Error> {
         Ok(HostValue::Bool(v))
@@ -119,14 +271,17 @@ impl Serializer for HostSerializer {
     );
 
     fn serialize_char(self, v: char) -> Result<HostValue, Error> {
+        self.0.charge_bytes(v.len_utf8())?;
         Ok(HostValue::String(HostString::from(v.to_string())))
     }
 
     fn serialize_str(self, v: &str) -> Result<HostValue, Error> {
+        self.0.charge_bytes(v.len())?;
         Ok(HostValue::String(HostString::from(v)))
     }
 
     fn serialize_bytes(self, v: &[u8]) -> Result<HostValue, Error> {
+        self.0.charge_bytes(v.len())?;
         Ok(HostValue::Bytes(v.to_vec()))
     }
 
@@ -164,16 +319,16 @@ impl Serializer for HostSerializer {
         Ok(HostValue::Object(vec![(HostString::from(variant), value.serialize(self)?)]))
     }
 
-    fn serialize_seq(self, len: Option<usize>) -> Result<SeqSer, Error> {
-        Ok(SeqSer::new(None, len.unwrap_or(0)))
+    fn serialize_seq(self, len: Option<usize>) -> Result<SeqSer<'a>, Error> {
+        SeqSer::new(self.0, None, len.unwrap_or(0))
     }
 
-    fn serialize_tuple(self, len: usize) -> Result<SeqSer, Error> {
-        Ok(SeqSer::new(None, len))
+    fn serialize_tuple(self, len: usize) -> Result<SeqSer<'a>, Error> {
+        SeqSer::new(self.0, None, len)
     }
 
-    fn serialize_tuple_struct(self, _: &'static str, len: usize) -> Result<SeqSer, Error> {
-        Ok(SeqSer::new(None, len))
+    fn serialize_tuple_struct(self, _: &'static str, len: usize) -> Result<SeqSer<'a>, Error> {
+        SeqSer::new(self.0, None, len)
     }
 
     fn serialize_tuple_variant(
@@ -182,16 +337,16 @@ impl Serializer for HostSerializer {
         _: u32,
         variant: &'static str,
         len: usize,
-    ) -> Result<SeqSer, Error> {
-        Ok(SeqSer::new(Some(variant), len))
+    ) -> Result<SeqSer<'a>, Error> {
+        SeqSer::new(self.0, Some(variant), len)
     }
 
-    fn serialize_map(self, len: Option<usize>) -> Result<ObjectSer, Error> {
-        Ok(ObjectSer::new(None, len.unwrap_or(0)))
+    fn serialize_map(self, len: Option<usize>) -> Result<ObjectSer<'a>, Error> {
+        ObjectSer::new(self.0, None, len.unwrap_or(0))
     }
 
-    fn serialize_struct(self, _: &'static str, len: usize) -> Result<ObjectSer, Error> {
-        Ok(ObjectSer::new(None, len))
+    fn serialize_struct(self, _: &'static str, len: usize) -> Result<ObjectSer<'a>, Error> {
+        ObjectSer::new(self.0, None, len)
     }
 
     fn serialize_struct_variant(
@@ -200,23 +355,26 @@ impl Serializer for HostSerializer {
         _: u32,
         variant: &'static str,
         len: usize,
-    ) -> Result<ObjectSer, Error> {
-        Ok(ObjectSer::new(Some(variant), len))
+    ) -> Result<ObjectSer<'a>, Error> {
+        ObjectSer::new(self.0, Some(variant), len)
     }
 }
 
-struct SeqSer {
+struct SeqSer<'a> {
+    budget: &'a mut Budget,
     variant: Option<&'static str>,
     items: Vec<Option<HostValue>>,
 }
 
-impl SeqSer {
-    fn new(variant: Option<&'static str>, cap: usize) -> Self {
-        Self { variant, items: Vec::with_capacity(cap) }
+impl<'a> SeqSer<'a> {
+    fn new(budget: &'a mut Budget, variant: Option<&'static str>, cap: usize) -> Result<Self, Error> {
+        budget.check_room(cap)?;
+        Ok(Self { budget, variant, items: Vec::with_capacity(cap) })
     }
 
     fn push<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
-        self.items.push(Some(value.serialize(HostSerializer)?));
+        self.budget.charge()?;
+        self.items.push(Some(value.serialize(HostSerializer(&mut *self.budget))?));
         Ok(())
     }
 
@@ -229,7 +387,7 @@ impl SeqSer {
     }
 }
 
-impl SerializeSeq for SeqSer {
+impl SerializeSeq for SeqSer<'_> {
     type Ok = HostValue;
     type Error = Error;
     fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
@@ -240,7 +398,7 @@ impl SerializeSeq for SeqSer {
     }
 }
 
-impl SerializeTuple for SeqSer {
+impl SerializeTuple for SeqSer<'_> {
     type Ok = HostValue;
     type Error = Error;
     fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
@@ -251,7 +409,7 @@ impl SerializeTuple for SeqSer {
     }
 }
 
-impl SerializeTupleStruct for SeqSer {
+impl SerializeTupleStruct for SeqSer<'_> {
     type Ok = HostValue;
     type Error = Error;
     fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
@@ -262,7 +420,7 @@ impl SerializeTupleStruct for SeqSer {
     }
 }
 
-impl SerializeTupleVariant for SeqSer {
+impl SerializeTupleVariant for SeqSer<'_> {
     type Ok = HostValue;
     type Error = Error;
     fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
@@ -273,19 +431,22 @@ impl SerializeTupleVariant for SeqSer {
     }
 }
 
-struct ObjectSer {
+struct ObjectSer<'a> {
+    budget: &'a mut Budget,
     variant: Option<&'static str>,
     entries: Vec<(HostString, HostValue)>,
     key: Option<HostString>,
 }
 
-impl ObjectSer {
-    fn new(variant: Option<&'static str>, cap: usize) -> Self {
-        Self { variant, entries: Vec::with_capacity(cap), key: None }
+impl<'a> ObjectSer<'a> {
+    fn new(budget: &'a mut Budget, variant: Option<&'static str>, cap: usize) -> Result<Self, Error> {
+        budget.check_room(cap)?;
+        Ok(Self { budget, variant, entries: Vec::with_capacity(cap), key: None })
     }
 
     fn insert<T: Serialize + ?Sized>(&mut self, key: HostString, value: &T) -> Result<(), Error> {
-        let val = value.serialize(HostSerializer)?;
+        self.budget.charge()?;
+        let val = value.serialize(HostSerializer(&mut *self.budget))?;
         if !matches!(val, HostValue::Undefined) {
             self.entries.push((key, val));
         }
@@ -301,12 +462,12 @@ impl ObjectSer {
     }
 }
 
-impl SerializeMap for ObjectSer {
+impl SerializeMap for ObjectSer<'_> {
     type Ok = HostValue;
     type Error = Error;
 
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Error> {
-        let key = match key.serialize(HostSerializer)? {
+        let key = match key.serialize(HostSerializer(&mut *self.budget))? {
             HostValue::String(s) => s,
             HostValue::Bool(b) => HostString::from(if b { "true" } else { "false" }),
             HostValue::Number(n) if n.is_finite() && n.fract() == 0.0 => HostString::from(format!("{n:.0}")),
@@ -326,7 +487,7 @@ impl SerializeMap for ObjectSer {
     }
 }
 
-impl SerializeStruct for ObjectSer {
+impl SerializeStruct for ObjectSer<'_> {
     type Ok = HostValue;
     type Error = Error;
 
@@ -339,7 +500,7 @@ impl SerializeStruct for ObjectSer {
     }
 }
 
-impl SerializeStructVariant for ObjectSer {
+impl SerializeStructVariant for ObjectSer<'_> {
     type Ok = HostValue;
     type Error = Error;
 
@@ -417,7 +578,7 @@ fn charge_tree(value: &HostValue, budget: &mut Budget, depth: usize) -> Result<(
     budget.charge()?;
     match value {
         HostValue::String(s) => budget.charge_host_str(s)?,
-        HostValue::Bytes(b) | HostValue::Buffer(b) => budget.charge_bytes(b.len())?,
+        HostValue::Bytes(b) => budget.charge_bytes(b.len())?,
         HostValue::Array(items) => {
             let next = budget.enter(depth)?;
             budget.check_room(items.len())?;
@@ -435,21 +596,6 @@ fn charge_tree(value: &HostValue, budget: &mut Budget, depth: usize) -> Result<(
                 budget.charge()?;
                 budget.charge_host_str(k)?;
                 charge_tree(v, budget, next)?;
-            }
-        }
-        HostValue::Map(entries) => {
-            let next = budget.enter(depth)?;
-            budget.check_room(entries.len())?;
-            for (k, v) in entries {
-                charge_tree(k, budget, next)?;
-                charge_tree(v, budget, next)?;
-            }
-        }
-        HostValue::Set(items) => {
-            let next = budget.enter(depth)?;
-            budget.check_room(items.len())?;
-            for item in items {
-                charge_tree(item, budget, next)?;
             }
         }
         _ => {}
@@ -500,7 +646,7 @@ impl<'de> Deserializer<'de> for HostDeserializer<'de, '_> {
                 if n.is_finite() { visitor.visit_f64(n) } else { visitor.visit_unit() }
             }
             HostValue::String(s) => Self::visit_str(s, self.budget, visitor),
-            HostValue::Bytes(b) | HostValue::Buffer(b) => {
+            HostValue::Bytes(b) => {
                 self.budget.charge_bytes(b.len())?;
                 visitor.visit_borrowed_bytes(b)
             }
@@ -714,6 +860,7 @@ impl<'de> VariantAccess<'de> for HostDeserializer<'de, '_> {
 }
 
 fn unexpected(value: &HostValue, expected: &str) -> Error {
+    // What crosses from script ([`copy`]) is plain data.
     let kind = match value {
         HostValue::Undefined => "undefined",
         HostValue::Null => "null",
@@ -722,20 +869,8 @@ fn unexpected(value: &HostValue, expected: &str) -> Error {
         HostValue::String(_) => "a string",
         HostValue::Array(_) => "an array",
         HostValue::Object(_) => "an object",
-        HostValue::Map(_) => "a Map",
-        HostValue::Set(_) => "a Set",
-        HostValue::Function(_) | HostValue::Durable(_) | HostValue::Namespace(_) | HostValue::FunctionMarker => {
-            "a function"
-        }
-        HostValue::Error(_) | HostValue::Located(_) | HostValue::Failure(_) => "an Error",
-        HostValue::Date(_) => "a Date",
-        HostValue::RegExp { .. } => "a RegExp",
-        HostValue::Url(_) => "a URL",
-        HostValue::SearchParams(_) => "URLSearchParams",
-        HostValue::Headers(_) => "Headers",
-        HostValue::Bytes(_) | HostValue::Buffer(_) | HostValue::TypedArray(_) => "bytes",
-        HostValue::Response(_) => "a Response",
-        HostValue::Interrupt => "an interrupt",
+        HostValue::Bytes(_) => "bytes",
+        _ => "a host value",
     };
     Error::Message(format!("invalid type: {kind}, expected {expected}"))
 }

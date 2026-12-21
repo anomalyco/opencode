@@ -164,7 +164,7 @@ export const handshake = (options: Options) => {
             yield* mixDh(token)
           }
           parts.push(yield* encryptAndHash(payload))
-          const message = new Uint8Array(Buffer.concat(parts))
+          const message = concat(parts)
           if (message.length > MAX_MESSAGE) return yield* tooLong
           step++
           return message
@@ -323,7 +323,13 @@ const encrypt = (k: Uint8Array, n: bigint, ad: Uint8Array, plaintext: Uint8Array
   const cipher = createCipheriv("aes-256-gcm", k, nonce(n), { authTagLength: TAGLEN })
   if (ad.length > 0) cipher.setAAD(ad)
   const body = plaintext.length > 0 ? cipher.update(plaintext) : EMPTY
-  return new Uint8Array(Buffer.concat([body, cipher.final(), cipher.getAuthTag()]))
+  const final = cipher.final()
+  const tag = cipher.getAuthTag()
+  const out = new Uint8Array(body.byteLength + final.byteLength + tag.byteLength)
+  out.set(body, 0)
+  out.set(final, body.byteLength)
+  out.set(tag, body.byteLength + final.byteLength)
+  return out
 }
 
 /** Section 12.3 DECRYPT. The tag check inside `final` is the only comparison of secrets this module makes. */
@@ -335,10 +341,23 @@ const decrypt = (k: Uint8Array, n: bigint, ad: Uint8Array, ciphertext: Uint8Arra
   const plaintext =
     ciphertext.length > TAGLEN ? decipher.update(ciphertext.subarray(0, ciphertext.length - TAGLEN)) : EMPTY
   try {
-    return Result.succeed(new Uint8Array(Buffer.concat([plaintext, decipher.final()])))
+    const final = decipher.final()
+    const out = new Uint8Array(plaintext.byteLength + final.byteLength)
+    out.set(plaintext, 0)
+    out.set(final, plaintext.byteLength)
+    return Result.succeed(out)
   } catch {
     return badMessage
   }
+}
+
+const concat = (parts: ReadonlyArray<Uint8Array>) => {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0))
+  parts.reduce((offset, part) => {
+    out.set(part, offset)
+    return offset + part.byteLength
+  }, 0)
+  return out
 }
 
 /** Section 4.3 HKDF with two outputs, the only count XX uses; three outputs are for PSK modes. */

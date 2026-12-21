@@ -66,21 +66,12 @@ async function validateModelsSnapshot(text: string) {
 }
 
 async function compile(text: string) {
-  const [base, withSpeeds] = await Promise.all([
-    Effect.runPromise(ModelsDev.decodeSnapshotForCompile(text, false)),
-    Effect.runPromise(ModelsDev.decodeSnapshotForCompile(text, true)),
-  ])
-  const baseByID = new Map(base.snapshots.map((snapshot) => [snapshot.info.id, JSON.stringify(snapshot)]))
-  const speedDiff = withSpeeds.snapshots.filter((snapshot) => baseByID.get(snapshot.info.id) !== JSON.stringify(snapshot))
+  const { snapshots, dateCosts } = await Effect.runPromise(ModelsDev.decodeSnapshotForCompile(text))
   const compiled: ModelsDev.CompiledSnapshot = {
-    base: gzipSync(JSON.stringify(base.snapshots), { level: 9 }).toString("base64"),
-    speeds: speedDiff.length > 0 ? gzipSync(JSON.stringify(speedDiff), { level: 9 }).toString("base64") : "",
-    dateCosts: {
-      base: base.dateCosts,
-      speeds: withSpeeds.dateCosts,
-    },
+    base: gzipSync(JSON.stringify(snapshots), { level: 9 }).toString("base64"),
+    dateCosts,
   }
-  return { compiled, providers: base.snapshots.length }
+  return { compiled, providers: snapshots.length }
 }
 
 export async function compileModelsSnapshot(text: string): Promise<ModelsDev.CompiledSnapshot> {

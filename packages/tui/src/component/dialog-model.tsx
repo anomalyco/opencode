@@ -1,8 +1,9 @@
 import type { ModelInfo } from "@opencode/client"
-import { createMemo, createSignal, Show } from "solid-js"
+import { useRenderer } from "@opentui/solid"
+import { createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { useLocal } from "../context/local"
 import { DialogSelect } from "../ui/dialog-select"
-import { useDialog } from "../ui/dialog"
+import { DIALOG_LIST_INSET, useDialog } from "../ui/dialog"
 import { DialogIntegration } from "./dialog-integration"
 import { DialogVariant } from "./dialog-variant"
 import * as fuzzysort from "fuzzysort"
@@ -13,8 +14,9 @@ import { useLocation } from "../context/location"
 import { useNewDesigns } from "../config"
 import { DialogFreeModels } from "./dialog-model-free"
 import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
+import { Spinner } from "./spinner"
 
-const signInDefaults = new Map([["google-ai-plan", { modelID: "gemini-4-hydrogen", variant: "high" }]])
+const signInDefaults = new Map([["google-ai-plan", { modelID: "gemini-helium", variant: "high" }]])
 
 /** After a sign-in: selects the provider's recommended model, or lists the models the integration just connected. */
 export function openAfterSignIn(
@@ -94,7 +96,7 @@ function DialogConnectedModels(props: {
   }
   // OpenCode's own free models get their own group at the end of the list instead of joining "OpenCode".
   const freeGroup = (model: ModelInfo) =>
-    newDesigns() && !props.integrationID && model.providerID === "opencode" && isFreeModel(model)
+    newDesigns() && !integrationID() && model.providerID === "opencode" && isFreeModel(model)
 
   const connected = useConnected()
   const providers = createMemo(
@@ -102,7 +104,24 @@ function DialogConnectedModels(props: {
   )
   const models = createMemo(() => data.location.model.list(location.ref) ?? [])
 
-  const showExtra = createMemo(() => connected() && !props.integrationID)
+  // Right after a sign-in, some providers are still discovering their models, such as a LiteLLM proxy's deployments,
+  // so an empty list says it is loading for a while before saying it is empty. A gateway such as LiteLLM adds its
+  // provider only once it has discovered them, so an integration still without one by then, such as a web search
+  // key, lists every model instead.
+  const renderer = useRenderer()
+  const [discovering, setDiscovering] = createSignal(props.integrationID !== undefined)
+  const [integrationID, setIntegrationID] = createSignal(props.integrationID)
+  if (props.integrationID) {
+    const id = props.integrationID
+    const timer = renderer.clock.setTimeout(() => {
+      setDiscovering(false)
+      if (![...providers().values()].some((provider) => provider.integrationID === id || provider.id === id))
+        setIntegrationID(undefined)
+    }, 10_000)
+    onCleanup(() => renderer.clock.clearTimeout(timer))
+  }
+
+  const showExtra = createMemo(() => connected() && !integrationID())
 
   // Built apart from the query so that typing reuses the same options and the list keeps its rows instead of
   // rebuilding one per model on every key.
@@ -112,12 +131,10 @@ function DialogConnectedModels(props: {
         .filter((model) => model.status !== "deprecated")
         .filter(
           (model) =>
-            !props.integrationID ||
-            model.providerID === props.integrationID ||
-            providers().get(model.providerID)?.integrationID === props.integrationID,
+            !integrationID() ||
+            model.providerID === integrationID() ||
+            providers().get(model.providerID)?.integrationID === integrationID(),
         )
-        // A model's faster and slower speeds are chosen with the speed selector.
-        .filter((model) => !local.model.isSpeed({ providerID: model.providerID, modelID: model.id }))
         .map((model) => {
           const provider = providers().get(model.providerID)
           const value = { providerID: model.providerID, modelID: model.id }
@@ -214,8 +231,8 @@ function DialogConnectedModels(props: {
 
   const title = createMemo(
     () =>
-      (props.integrationID &&
-        data.location.integration.list(location.ref)?.find((item) => item.id === props.integrationID)?.name) ||
+      (integrationID() &&
+        data.location.integration.list(location.ref)?.find((item) => item.id === integrationID())?.name) ||
       "Select model",
   )
 
@@ -246,10 +263,17 @@ function DialogConnectedModels(props: {
         },
       ]}
       onFilter={setQuery}
+      emptyView={
+        discovering() ? (
+          <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
+            <Spinner>Loading models…</Spinner>
+          </box>
+        ) : undefined
+      }
       flat={true}
       skipFilter={true}
       title={title()}
-      current={local.model.standard()}
+      current={local.model.current()}
     />
   )
 }

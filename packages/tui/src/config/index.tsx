@@ -427,6 +427,12 @@ export function useSessionFindExperiment() {
   return () => config.data.experimental?.["session-find"] === true
 }
 
+/** Reactive accessor for the temporary "compaction_fold" experiment. */
+export function useCompactionFoldExperiment() {
+  const config = useConfig()
+  return () => config.data.experimental?.compaction_fold === true
+}
+
 /** Reactive accessor for the temporary "client-mcp" experiment. */
 export function useClientMcpExperiment() {
   const config = useConfig()

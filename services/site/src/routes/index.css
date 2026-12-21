@@ -309,6 +309,21 @@
         }
       }
     }
+
+    /* An announcement's shorter phone line (announcement.ts), so the chip stays on one line. */
+    [data-slot="phone"] {
+      display: none;
+    }
+
+    @media (max-width: 40rem) {
+      [data-slot="full"]:has(+ [data-slot="phone"]) {
+        display: none;
+      }
+
+      [data-slot="phone"] {
+        display: inline;
+      }
+    }
   }
 
   /* "banner": the in-content line and bar give way to the banner above the page. */
@@ -327,6 +342,14 @@
 
     @media (prefers-reduced-motion: reduce) {
       transition: none;
+    }
+
+    /* On phones the one-line chip sits in the hero's top space, between the header and the
+       headline, instead of adding its own space above the headline. */
+    @media (max-width: 60rem) {
+      &:is([data-style="text"], [data-style="chip"]) {
+        margin-top: -2rem;
+      }
     }
   }
 

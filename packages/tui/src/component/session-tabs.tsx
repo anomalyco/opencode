@@ -20,7 +20,8 @@ import {
   onCleanup,
   untrack,
 } from "solid-js"
-import { onAnimationTick, Portal, useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { onAnimationTick, Portal, useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
 import { useConfig } from "../config"
 import { useSessionTabs } from "../context/session-tabs"
 import { useData } from "../context/data"

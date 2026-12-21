@@ -2,7 +2,9 @@ import { isArrayNonEmpty } from "effect/Array"
 import { fromWritable } from "@effect/platform-node/NodeSink"
 import { fromReadable } from "@effect/platform-node/NodeStream"
 import {
+  Context,
   Deferred,
+  Duration,
   Effect,
   Exit,
   FileSystem,
@@ -11,6 +13,7 @@ import {
   PlatformError,
   Predicate,
   Redacted,
+  Result,
   Sink,
   Stream,
 } from "effect"
@@ -386,7 +389,14 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     Effect.callback<Spawned, PlatformError.PlatformError>((resume) => {
       const closed = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
       const exited = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
-      const proc = launch(file, command.args.map(unwrap), opts)
+      // cross-spawn throws instead of spawning when a line break would reach cmd.exe (for a .cmd or .bat on Windows),
+      // which can't pass it on.
+      const launched = Result.try(() => launch(file, command.args.map(unwrap), opts))
+      if (Result.isFailure(launched)) {
+        resume(Effect.fail(toPlatformError("spawn", launched.failure as NodeJS.ErrnoException, command)))
+        return
+      }
+      const proc = launched.success
       let settle = () => {}
       let end = false
       let exit: readonly [code: number | null, signal: NodeJS.Signals | null] | undefined
@@ -442,7 +452,8 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
         // Almost every ecosystem has tried to fix this; there's no single "good" answer here.
         // Calls that trigger this are e.g. dotnet build with warmed MSBuild processes, agent-browser, etc.
         // One shared deadline covers stdout and stderr, then the output pump finishes its file.
-        if ((yield* Effect.timeoutOption(Deferred.await(closed), "1 second"))._tag === "Some") return
+        const captureDeadline = yield* CaptureDeadline
+        if ((yield* Effect.timeoutOption(Deferred.await(closed), captureDeadline))._tag === "Some") return
         yield* Deferred.succeed(stopOutput, undefined)
         discard(proc.stdout)
         discard(proc.stderr)
@@ -688,6 +699,10 @@ const layer: Layer.Layer<ChildProcessSpawner, never, FileSystem.FileSystem | Pat
   ChildProcessSpawner,
   makeCrossSpawnSpawner,
 )
+
+export const CaptureDeadline = Context.Reference<Duration.Input>("@opencode/CrossSpawnSpawner/CaptureDeadline", {
+  defaultValue: () => "1 second",
+})
 
 export const node = makeGlobalNode({ service: ChildProcessSpawner, layer, deps: [filesystem, path] })
 

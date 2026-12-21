@@ -17,16 +17,19 @@ import {
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
-import { Instance } from "./instance.js"
+import { Instance } from "./instance/service.js"
 import { Location } from "./location.js"
 import { LocationLifecycle } from "./location-lifecycle.js"
 import { LocationServiceMap } from "./location-service-map.js"
+import { lazy } from "./util/lazy.js"
 
 export { LocationServiceMap } from "./location-service-map.js"
 
 export type LocationServices = Instance.Services
 
 const HELD_WARNING_AFTER = "30 seconds"
+
+const loadInstance = lazy(() => import("./instance.js"))
 
 /** A cached instance: a Location's default one, or a private one a registered builder keyed within the Location. */
 interface Key {
@@ -73,10 +76,11 @@ export function buildLocationServiceMap(
         }
         const pending = Deferred.makeUnsafe<LayerNode.Host>()
         deferred = pending
-        const build = Effect.suspend(() => {
+        const build = Effect.gen(function* () {
           buildingFiber = Fiber.getCurrent()
-          return Layer.buildWithMemoMap(
-            LayerNode.compile(Instance.globals(stage1), { replacements: stage1 }),
+          const { globals } = yield* Effect.promise(loadInstance)
+          return yield* Layer.buildWithMemoMap(
+            LayerNode.compile(globals(stage1), { replacements: stage1 }),
             memoMap,
             globalScope,
           )
@@ -103,10 +107,10 @@ export function buildLocationServiceMap(
       })
       // Indexed by a Key's `instance.owner`.
       const privateBuilds: LocationServiceMap.PrivateBuild[] = []
-      const boot = (key: Key, resolved: LayerNode.Host) =>
-        key.instance
-          ? privateBuilds[key.instance.owner](key.ref, key.instance.key, resolved)
-          : Instance.layer(key.ref, { host: resolved })
+      const boot = (key: Key, resolved: LayerNode.Host) => {
+        if (key.instance) return Effect.succeed(privateBuilds[key.instance.owner](key.ref, key.instance.key, resolved))
+        return Effect.map(Effect.promise(loadInstance), ({ layer }) => layer(key.ref, { host: resolved }))
+      }
       // Registered when the lookup starts, before any configuration is awaited, so an invalidation that
       // arrives mid-boot detaches it.
       const builds = MutableHashMap.empty<Key, { close?: Effect.Effect<void> }>()
@@ -134,7 +138,8 @@ export function buildLocationServiceMap(
                   Effect.sync(() => live.delete(tracked)),
                 )
               }
-              return yield* Layer.buildWithMemoMap(boot(key, yield* host), memoMap, scope).pipe(withoutParentSpan)
+              const layer = yield* boot(key, yield* host)
+              return yield* Layer.buildWithMemoMap(layer, memoMap, scope).pipe(withoutParentSpan)
             }).pipe(
               Effect.onExit((exit) => {
                 const finish = Effect.suspend(() => {

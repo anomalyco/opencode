@@ -12,6 +12,7 @@ import { Link } from "@opencode/core/machine/link"
 import { FromWorker, type Hello, Instance, ToWorker } from "@opencode/core/machine/wire"
 import { WorkerClient } from "@opencode/core/machine/worker-client"
 import { Workspace } from "@opencode/core/workspace"
+import { WorkspaceProvider } from "@opencode/core/workspace/provider"
 import { makeWorker } from "./fixture/machine-worker"
 import { it } from "./lib/effect"
 
@@ -142,6 +143,38 @@ describe("EnvironmentDriver.lazy", () => {
       })
       const closedErr = yield* Environment.makeFiles(closedDriver).stat("/x").pipe(Effect.flip)
       expect(closedErr._tag === "Environment.Failed" && closedErr.transient).toBe(true)
+
+      const wrappedClosedDriver = EnvironmentDriver.lazy(
+        Effect.fail(new WorkspaceProvider.Error({ message: "closed", cause: new Link.Closed() })),
+        {
+          module: "TestDriver",
+          spawnDescription: "wrapped closed",
+        },
+      )
+      const wrappedClosedErr = yield* Environment.makeFiles(wrappedClosedDriver).stat("/x").pipe(Effect.flip)
+      expect(wrappedClosedErr._tag === "Environment.Failed" && wrappedClosedErr.transient).toBe(true)
+
+      const transientFailedDriver = EnvironmentDriver.lazy(
+        Effect.fail(new Environment.Failed({ path: "/x", cause: new Error("drop"), transient: true })),
+        {
+          module: "TestDriver",
+          spawnDescription: "transient failed",
+        },
+      )
+      const transientFailedErr = yield* Environment.makeFiles(transientFailedDriver).stat("/x").pipe(Effect.flip)
+      expect(transientFailedErr._tag === "Environment.Failed" && transientFailedErr.transient).toBe(true)
+
+      const nonTransientProviderDriver = EnvironmentDriver.lazy(
+        Effect.fail(new WorkspaceProvider.Error({ message: "permanent", cause: new Error("bad") })),
+        {
+          module: "TestDriver",
+          spawnDescription: "permanent",
+        },
+      )
+      const nonTransientErr = yield* Environment.makeFiles(nonTransientProviderDriver).stat("/x").pipe(Effect.flip)
+      expect(nonTransientErr._tag).toBe("Environment.Failed")
+      expect(nonTransientErr._tag === "Environment.Failed" && nonTransientErr.transient).toBeUndefined()
+
       const spawnErr = yield* failing.spawner.spawn(ChildProcess.make("echo", ["hi"])).pipe(Effect.flip)
       expect(spawnErr._tag).toBe("PlatformError")
       expect(spawnErr.message).toContain("failed to connect")

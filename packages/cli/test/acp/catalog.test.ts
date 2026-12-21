@@ -100,10 +100,13 @@ describe("acp catalog and config options over the wire", () => {
     const plugins = acp.server.catalog.plugins.splice(0)
     acp.server.catalog.models.splice(1)
     await acp.initialize()
-    const activated = Bun.sleep(200).then(() => {
-      acp.server.catalog.plugins.push(...plugins)
-      acp.server.catalog.models.push(secondModel)
-    })
+    // Activation lands once the agent has seen the cold location's empty plugin list.
+    const activated = acp
+      .until(() => acp.server.requests.some((request) => request.path === "/api/plugin"), "a cold plugin read")
+      .then(() => {
+        acp.server.catalog.plugins.push(...plugins)
+        acp.server.catalog.models.push(secondModel)
+      })
 
     const session = await acp.newSession()
     const selected = await acp.request("session/set_config_option", {

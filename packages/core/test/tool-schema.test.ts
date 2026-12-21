@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema, SchemaGetter } from "effect"
 import { z } from "zod"
-import { emptyInputJsonSchema } from "@opencode/ai/internal"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { Info } from "@opencode/schema/tool"
 import { Tool } from "../src/tool"
-import { definition, execute } from "../src/tool/runtime"
+import { decode, definition, execute } from "../src/tool/runtime"
 import { noToolCalls } from "./lib/tool"
 
 const context = {
@@ -111,8 +110,8 @@ test("empty input normalization preserves explicit Effect overrides and raw JSON
   }
 })
 
-// Projection rules are covered by @opencode/ai; core must delegate to them and execute the decoded input.
-test("Effect inputs delegate empty-input projection to the shared helper", async () => {
+// Core projects empty Effect inputs the same way @opencode/ai does, and executes the decoded input.
+test("Effect inputs project an empty input as an empty object", async () => {
   // Callers send `{}`; the handler receives a token.
   const defaulted = Schema.Struct({}).pipe(
     Schema.decodeTo(Schema.Struct({ token: Schema.String }), {
@@ -128,13 +127,11 @@ test("Effect inputs delegate empty-input projection to the shared helper", async
     execute: (value) => Effect.succeed({ content: JSON.stringify(value) }),
   })
 
-  expect(emptyInputJsonSchema(defaulted)).toEqual(definition(tool(defaulted)).inputSchema)
   expect(definition(tool(defaulted)).inputSchema).toEqual({
     type: "object",
     properties: {},
     additionalProperties: false,
   })
-  expect(emptyInputJsonSchema(checked)).toBeUndefined()
   expect(definition(tool(checked)).inputSchema).toEqual({ not: { type: "null" }, minProperties: 1 })
   expect(await Effect.runPromise(execute(tool(defaulted), {}, context))).toMatchObject({
     content: [{ type: "text", text: JSON.stringify({ token: "default" }) }],
@@ -456,6 +453,22 @@ test("raw JSON schemas validate and decode tool input", async () => {
         'Invalid arguments for tool "raw":\n- value: Expected string\n- nested.count: Expected a value greater than or equal to 1\n\nArguments provided:\n{\n  "value": 1,\n  "nested": {\n    "count": 0\n  }\n}\n\nUpdate the arguments and call the tool again.',
     }),
   )
+})
+
+test("Code Mode input errors name the expected input", async () => {
+  const tool: Info = {
+    name: "closed",
+    description: "Closed tool",
+    input: Schema.Struct({ command: Schema.String, workdir: Schema.optionalKey(Schema.String) }),
+    execute: (input) => Effect.succeed({ content: JSON.stringify(input) }),
+  }
+  const failure = (codemode: boolean) => Effect.runPromise(Effect.flip(decode(tool, { workdir: 1 }, codemode)))
+
+  expect((await failure(true)).message).toContain("\n\nExpected input: { command: string; workdir?: string }\n\n")
+  // A direct call's tool definition already shows the model the schema.
+  expect((await failure(false)).message).not.toContain("Expected input:")
+  // Unknown keys are still ignored, as in plain JavaScript.
+  expect(await Effect.runPromise(decode(tool, { command: "ls", timeout: 5 }, true))).toEqual({ command: "ls" })
 })
 
 test("raw JSON schemas resolve draft-07 definitions", async () => {

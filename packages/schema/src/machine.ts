@@ -94,8 +94,75 @@ export const Reach = Schema.Struct({
 }).annotate({ identifier: "Machine.Reach" })
 export type Reach = typeof Reach.Type
 
+const RELAY_IPV4 = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
+const RELAY_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
+const RELAY_NUMERIC_TLD = /^(?:\d+|0[xX][0-9A-Fa-f]*)$/
+const RELAY_PORT = /^\d+$/
+
+const isRelayHost = (host: string) => {
+  if (host.length === 0) return false
+  if (RELAY_IPV4.test(host)) return true
+  const domain = host.endsWith(".") ? host.slice(0, -1) : host
+  if (domain.length === 0 || domain.length > 253) return false
+  const labels = domain.split(".")
+  if (!labels.every((label) => RELAY_LABEL.test(label))) return false
+  return !RELAY_NUMERIC_TLD.test(labels[labels.length - 1])
+}
+
+const isRelayPort = (port: string) => {
+  if (!RELAY_PORT.test(port)) return false
+  const parsed = Number(port)
+  return parsed >= 1 && parsed <= 65_535
+}
+
+const isRelayAuthority = (authority: string) => {
+  if (authority.length === 0 || authority.includes("@")) return false
+  if (authority.startsWith("[")) {
+    const close = authority.indexOf("]")
+    if (close < 0) return false
+    const tail = authority.slice(close + 1)
+    if (tail.length === 0) return true
+    if (!tail.startsWith(":")) return false
+    return isRelayPort(tail.slice(1))
+  }
+  const colon = authority.lastIndexOf(":")
+  if (colon < 0) return isRelayHost(authority)
+  return isRelayHost(authority.slice(0, colon)) && isRelayPort(authority.slice(colon + 1))
+}
+
+// Kept identical to opencode-worker's `join::is_valid_relay_url` so invites emitted by the server are never dropped.
+const isRelayUrl = (value: string) => {
+  if (value.length === 0 || /[\x00-\x20\x7f\\]/.test(value)) return false
+  const rest = value.startsWith("https://")
+    ? value.slice("https://".length)
+    : value.startsWith("http://")
+      ? value.slice("http://".length)
+      : undefined
+  if (rest === undefined) return false
+  const end = rest.search(/[/?#]/)
+  const authority = end < 0 ? rest : rest.slice(0, end)
+  return isRelayAuthority(authority) && URL.canParse(value)
+}
+
+/** An `http://` or `https://` URL for an Iroh relay server. */
+export const RelayUrl = Schema.String.check(
+  Schema.makeFilter(isRelayUrl, {
+    // Provide portable metadata for httpapi-codegen's `checksPortable`; `isRelayUrl` enforces the full rule set.
+    ...Schema.isPattern(/^https?:\/\/[^/?#\\@\x00-\x20\x7f]+(?:[/?#][^\\\x00-\x20\x7f]*)?$/).annotations,
+    expected: "an http:// or https:// relay URL",
+  }),
+)
+export type RelayUrl = typeof RelayUrl.Type
+
 /** A way a join string tells the worker to reach this server. `iroh` dials the join string's `home` key. */
-export const InviteReach = Schema.Union([Reach, Schema.Struct({ type: Schema.Literal("iroh") })])
+export const InviteReach = Schema.Union([
+  Reach,
+  Schema.Struct({
+    type: Schema.Literal("iroh"),
+    /** Custom Iroh relay URLs to use instead of n0's public relays. Omitted when using n0 defaults. */
+    relays: Schema.optionalKey(Schema.Array(RelayUrl)),
+  }),
+])
 export type InviteReach = typeof InviteReach.Type
 
 export const AddPayload = Schema.Struct({

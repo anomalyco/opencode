@@ -347,6 +347,20 @@ export const copyVariants = {
       "OpenCode with nothing in the way. Replies print into your terminal's scrollback like any command's output, and a single prompt with a status line waits at the bottom.",
     ],
   },
+  "card.ai.body": {
+    label: "AI card",
+    lines: 1,
+    options: [
+      "One API for any AI model, in TypeScript or Rust.",
+    ],
+  },
+  "product.ai.intro": {
+    label: "AI intro",
+    lines: 1,
+    options: [
+      "Use any AI model through one API, in TypeScript or Rust.",
+    ],
+  },
 } satisfies Record<string, { label: string; lines: number; options: readonly string[] }>
 
 export type CopyId = keyof typeof copyVariants

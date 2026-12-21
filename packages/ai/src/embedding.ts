@@ -1,17 +1,15 @@
 import { Effect, Schema } from "effect"
-import { AI } from "./ai.js"
-import type { Execute } from "./embedding-client.js"
+import { AIService } from "./ai-service.js"
 import { Media } from "./media.js"
-import { tryRequest, type builtRoute } from "./media-model.js"
+import { requestParser } from "./media-model.js"
+import { isModel, type Model } from "./model.js"
 import {
   type AIError,
   type BaseRequest,
-  type TransportOptions,
-  ModelID,
-  ProviderID,
   NativeMetadata,
   NativeOptions,
   Usage,
+  type NativeOptionsOf,
 } from "./schema/index.js"
 
 // ---------------------------------------------------------------------------
@@ -37,73 +35,12 @@ export type EmbeddingInputType = "query" | "document"
 
 export type EmbeddingOptions = Record<string, unknown>
 
-/** What an embedding model's route does; `Api.bind` builds one from an embedding API. */
-export interface EmbeddingModelRoute<Options extends EmbeddingOptions = EmbeddingOptions> {
-  readonly id: string
-  generate(
-    request: EmbeddingRequest<EmbeddingModel<Options>>,
-    execute: Execute,
-  ): Effect.Effect<EmbeddingResponse, AIError>
-}
+/** A model on an embedding API: the plain `Model` record of kind `embedding`. */
+export type EmbeddingModel<Options extends EmbeddingOptions = EmbeddingOptions> = Model<"embedding", Options>
 
-export class EmbeddingModel<Options extends EmbeddingOptions = EmbeddingOptions> {
-  declare protected readonly _Options: Options
-  readonly id: ModelID
-  readonly provider: ProviderID
-  /** Its name; how it encodes requests and reaches its host stays internal. */
-  readonly route: EmbeddingModel.Route
-  /** Deployment `http` settings, below each request's own. */
-  readonly transport?: TransportOptions
-  /** Defaults under each request's `native`, such as options a provider package reads from its settings. */
-  readonly native?: NativeOptions
-
-  constructor(input: EmbeddingModel.Input<Options>) {
-    this.id = input.id
-    this.provider = input.provider
-    // The full route is the view's runtime value; `routeOf` reads it back.
-    this.route = input.route as EmbeddingModel.Route
-    this.transport = input.transport
-    this.native = input.native
-  }
-
-  static make<Options extends EmbeddingOptions = EmbeddingOptions>(input: EmbeddingModel.MakeInput<Options>) {
-    return new EmbeddingModel<Options>({
-      ...input,
-      id: ModelID.make(input.id),
-      provider: ProviderID.make(input.provider),
-    })
-  }
-}
-
-export namespace EmbeddingModel {
-  /** An embedding model's route as public types show it. */
-  export interface Route {
-    readonly id: string
-    readonly [builtRoute]: true
-  }
-
-  export interface Input<Options extends EmbeddingOptions = EmbeddingOptions> {
-    readonly id: ModelID
-    readonly provider: ProviderID
-    /** A model copied from another passes the route it carries. */
-    readonly route: EmbeddingModelRoute<Options> | Route
-    readonly transport?: TransportOptions
-    readonly native?: NativeOptions
-  }
-
-  export interface MakeInput<Options extends EmbeddingOptions = EmbeddingOptions>
-    extends Omit<Input<Options>, "id" | "provider"> {
-    readonly id: string | ModelID
-    readonly provider: string | ProviderID
-  }
-}
-
-export const EmbeddingModelSchema = Schema.declare(
-  (value): value is EmbeddingModel => value instanceof EmbeddingModel,
-  { expected: "Embedding.Model" },
-)
-
-export type EmbeddingModelOptions<Model> = Model extends EmbeddingModel<infer Options> ? Options : never
+export const EmbeddingModelSchema = Schema.declare((value): value is EmbeddingModel => isModel(value, "embedding"), {
+  expected: "Embedding.Model",
+})
 
 // ---------------------------------------------------------------------------
 // Request and response
@@ -121,7 +58,7 @@ const EmbeddingRequestSchema = Schema.Struct({
 
 /** A normalized embedding request, the plain object `ai.embedding.request(...)` returns. */
 export interface EmbeddingRequest<Model extends EmbeddingModel = EmbeddingModel>
-  extends BaseRequest<Model, EmbeddingModelOptions<Model>> {
+  extends BaseRequest<Model, NativeOptionsOf<Model>> {
   readonly values: ReadonlyArray<EmbeddingValue>
   /** Requested vector length, for models that can shorten their output. */
   readonly dimensions?: number
@@ -130,7 +67,7 @@ export interface EmbeddingRequest<Model extends EmbeddingModel = EmbeddingModel>
 
 /** Input accepted by `ai.embedding.request` and `generate`. An `EmbeddingRequest` is also a valid input. */
 export interface EmbeddingRequestInput<Model extends EmbeddingModel = EmbeddingModel>
-  extends BaseRequest<Model, NoInfer<EmbeddingModelOptions<Model>>> {
+  extends BaseRequest<Model, NoInfer<NativeOptionsOf<Model>>> {
   readonly values: ReadonlyArray<EmbeddingValueInput>
   readonly dimensions?: number
   readonly inputType?: EmbeddingInputType
@@ -155,16 +92,14 @@ export const request = <const Model extends EmbeddingModel>(
   values: input.values.map((value) => (typeof value === "string" ? value : Media.make(value))),
 })
 
-const validate = Schema.decodeUnknownSync(EmbeddingRequestSchema)
+const parseRequest = requestParser(EmbeddingRequestSchema)
 
 export function generate<const Model extends EmbeddingModel>(
   input: EmbeddingRequestInput<Model>,
-): Effect.Effect<EmbeddingResponse, AIError, AI.Service> {
-  return tryRequest(() => {
-    const normalized = request(input)
-    validate(normalized)
-    return normalized
-  }).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.embedding.generate(request))))
+): Effect.Effect<EmbeddingResponse, AIError, AIService> {
+  return parseRequest(() => request(input)).pipe(
+    Effect.flatMap((request) => AIService.use((ai) => ai.embedding.generate(request))),
+  )
 }
 
 export const Embedding = {

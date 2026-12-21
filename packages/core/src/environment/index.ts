@@ -21,6 +21,7 @@ import {
   type FilesImpl,
   type FileType,
   NotFound,
+  paginate,
   readAhead,
   stream,
   typeFollowing,
@@ -43,20 +44,22 @@ export {
   type Files,
   type FilesImpl,
   type FileType,
+  ID,
   localFiles,
+  localID,
   makeFiles,
   makeLocalDriver,
   makeMemoryDriver,
   type MemoryDriver,
   NotFound,
-  type SpawnedFileExit,
+  paginate,
+  Place,
   readAhead,
+  type SpawnedFileExit,
   stream,
   typeFollowing,
   WrongKind,
 }
-
-export { ID, localID, Place }
 
 /** Target properties supplied by whoever constructs an Environment. */
 export interface Options {
@@ -68,7 +71,7 @@ export interface Options {
   readonly local?: boolean
   /** False when this environment has no execution plane (such as a bare workerd Location or a removed machine). */
   readonly available?: boolean
-  /** The path rules of its files, when they are not the server's. */
+  /** The path rules of its files; defaults to host `node:path` when `local`, POSIX otherwise. */
   readonly path?: path.PlatformPath
   /** Whether file paths in this environment ignore case by default (macOS and Windows). */
   readonly caseInsensitive?: boolean
@@ -99,7 +102,7 @@ export interface Interface extends Options {
 export class Service extends Context.Service<Service, Interface>()("@opencode/Environment") {}
 
 export const make = (id: ID, driver: Driver, options?: Options): Interface => {
-  const paths = options?.path ?? driver.options?.path ?? path
+  const paths = options?.path ?? driver.options?.path ?? (options?.local === true ? path : path.posix)
   return {
     ...driver.options,
     ...options,
@@ -131,11 +134,8 @@ export const local = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"
 /** A workspace sandbox environment; runs ripgrep through its own spawner and uses POSIX path rules and `sh`. */
 export const workspace = (id: Workspace.ID, driver: Driver) =>
   make(ID.make(id), driver, {
-    shell: "sh",
-    rg: Effect.succeed("rg"),
-    ...driver.options,
-    path: driver.options?.path ?? path.posix,
-    local: false,
+    shell: driver.options?.shell ?? "sh",
+    ...(driver.options && "rg" in driver.options ? {} : { rg: Effect.succeed("rg") }),
   })
 
 /**

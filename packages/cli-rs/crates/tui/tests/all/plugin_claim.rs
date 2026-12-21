@@ -18,8 +18,8 @@ use opencode_plugin::claim::{Shown, ledger, mounted};
 use opencode_plugin::node::{self, Act};
 use opencode_tui::Deps;
 use opencode_tui::plugins::host::host;
-use opencode_ui::markdown::CodeBlockRenderers;
-use opencode_ui::theme::Theme;
+use opencode_tui_ui::markdown::CodeBlockRenderers;
+use opencode_tui_ui::theme::Theme;
 use opentui::input::MouseEventKind;
 use opentui::prelude::*;
 use opentui::testing::{Capture, TestApp};
@@ -307,7 +307,7 @@ impl World {
             "/api/session" => (200, json!({ "data": [], "cursor": {} })),
             "/api/session/ses_c" => (200, json!({ "data": session })),
             "/api/session/ses_c/message" => (200, json!({ "data": messages(), "cursor": {} })),
-            "/api/session/ses_c/permission" | "/api/session/ses_c/inbox" => (200, json!({ "data": [] })),
+            "/api/session/ses_c/inbox" => (200, json!({ "data": [] })),
             _ => support::not_found(),
         });
         let deps = Deps {
@@ -491,15 +491,15 @@ impl World {
 }
 
 /// `node` mounted fresh, `width` by `height`, in `theme`: ABI 1.x nodes through `node::add`, the host's mount path
-/// for plugin claims of 1.x, and Markdown as `opencode_ui` draws it. No reconcile. Also the rows it takes.
+/// for plugin claims of 1.x, and Markdown as `opencode_tui_ui` draws it. No reconcile. Also the rows it takes.
 fn fresh(node: &v2::Node, width: u16, height: u16, theme: &Theme) -> (Capture, u32) {
     let app = TestApp::new(width, height);
     let parent = View::new(&app).column().width(Length::percent(100.0));
     app.root().add(&parent);
     let act: Act = Rc::new(|_| {});
-    let syntax = opencode_ui::code::syntax_theme(theme);
+    let syntax = opencode_tui_ui::code::syntax_theme(theme);
     let markdown = |text: &str| {
-        opencode_ui::markdown::view(&app, theme, &syntax, &CodeBlockRenderers::default(), true, false)
+        opencode_tui_ui::markdown::view(&app, theme, &syntax, &CodeBlockRenderers::default(), true, false)
             .set_markdown(text)
             .as_any()
     };
@@ -1130,14 +1130,14 @@ impl World {
     }
 }
 
-/// Each call in its own row: no exploration group, and no activity group, which low verbosity makes.
+/// Each call in its own row: no exploration group, and no activity group, which Medium verbosity makes.
 fn ungrouped() -> Session {
-    Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::Medium), ..Session::default() }
+    Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::High), ..Session::default() }
 }
 
-/// The default transcript settings: grouping on, low verbosity.
+/// Grouping on at Medium verbosity (classic Low: activity groups fold calls instead of Quiet hiding them).
 fn grouped() -> Session {
-    Session { verbosity: Some(Verbosity::Low), ..Session::default() }
+    Session { verbosity: Some(Verbosity::Medium), ..Session::default() }
 }
 
 impl World {
@@ -1231,7 +1231,7 @@ fn a_claimed_call_waiting_on_a_permission_is_viewed_with_it() {
         world.emit("session.tool.called", json!({ "id": "call_1", "input": {}, "executed": true }));
         world.settle();
         let line = |waits: bool| format!("shell call_1 Running permission {waits} base -");
-        let folded = session.verbosity == Some(Verbosity::Low);
+        let folded = session.verbosity == Some(Verbosity::Medium);
         match folded {
             true => assert!(mounted().is_empty(), "{:?}", mounted()),
             false => world.draws("call_1", &line(false), None),

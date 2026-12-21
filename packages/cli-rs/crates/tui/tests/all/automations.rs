@@ -1,9 +1,7 @@
-//! The `automations` experiment: `/automations` and its read of the server exist only while it is on, and a row's keys
-//! act on it.
+//! `/automations`: a row's keys act on it.
 
 use std::sync::Arc;
 
-use opencode_tui::dialogs::settings;
 use opencode_tui::{Deps, Route};
 use serde_json::json;
 
@@ -11,11 +9,10 @@ use crate::support::{self, Fake, Harness, Log, Seen};
 
 const PATH: &str = "/api/experimental/automation";
 
-fn open(config: &str, reply: impl Fn(&Seen) -> Option<support::Reply> + Send + Sync + 'static) -> (Harness, Log) {
+fn open(reply: impl Fn(&Seen) -> Option<support::Reply> + Send + Sync + 'static) -> (Harness, Log) {
     let fake = Fake::new(move |seen| reply(seen).unwrap_or_else(|| support::base(seen, support::DIRECTORY)));
     let log = fake.log();
-    let deps =
-        Deps { route: Route::Home, config: support::config(support::decode(config)), ..support::deps(Arc::new(fake)) };
+    let deps = Deps { route: Route::Home, config: support::config(support::still()), ..support::deps(Arc::new(fake)) };
     (support::mount(100, 30, deps), log)
 }
 
@@ -26,37 +23,8 @@ fn settle(harness: &Harness) {
     }
 }
 
-fn offered(harness: &Harness) -> bool {
-    harness.tui.keymap.commands().into_iter().any(|command| command.id == "automations.list" && command.enabled)
-}
-
 fn seen(log: &Log, method: &str, path: &str) -> usize {
     log.lock().unwrap().iter().filter(|seen| seen.method == method && seen.path == path).count()
-}
-
-fn experiment(harness: &Harness, on: bool) {
-    settings::update(&harness.tui, move |config| {
-        settings::set_path(config, &["experimental", "automations"], json!(on))
-    });
-    settle(harness);
-}
-
-#[test]
-fn only_the_experiment_offers_automations_and_reads_them() {
-    let (harness, log) =
-        open(r#"{ "animations": false }"#, |seen| (seen.path == PATH).then(|| (200, json!({ "data": [] }))));
-    settle(&harness);
-    for on in [false, true, false] {
-        experiment(&harness, on);
-        assert_eq!(offered(&harness), on);
-        harness.dispatch("automations.list");
-        settle(&harness);
-        assert_eq!(harness.tui.dialogs.is_open(), on);
-        harness.tui.dialogs.clear();
-    }
-    harness.wait("the one read", || seen(&log, "GET", PATH) == 1);
-    let directory = log.lock().unwrap().iter().find(|seen| seen.path == PATH).map(|seen| seen.param("directory"));
-    assert_eq!(directory.as_deref(), Some(support::DIRECTORY));
 }
 
 #[test]
@@ -67,8 +35,7 @@ fn a_delete_waits_for_a_second_press_and_a_refusal_shows_in_the_list() {
         "action": { "type": "shell", "command": "true" }, "status": "active", "runCount": 0,
         "time": { "created": 1, "updated": 1 },
     });
-    let config = r#"{ "animations": false, "experimental": { "automations": true } }"#;
-    let (harness, log) = open(config, move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+    let (harness, log) = open(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", PATH) => Some((200, json!({ "data": [row.clone()] }))),
         ("POST", "/api/experimental/automation/aut_1/run") => {
             Some((400, json!({ "_tag": "BadRequest", "message": "Run refused: still running" })))
@@ -79,6 +46,8 @@ fn a_delete_waits_for_a_second_press_and_a_refusal_shows_in_the_list() {
     settle(&harness);
     harness.dispatch("automations.list");
     let screen = harness.wait_for("CI watch");
+    let directory = log.lock().unwrap().iter().find(|seen| seen.path == PATH).map(|seen| seen.param("directory"));
+    assert_eq!(directory.as_deref(), Some(support::DIRECTORY));
     assert!(screen.contains("pause") && !screen.contains("resume"), "{screen}");
     harness.app.press("ctrl+r");
     harness.wait_for("Run refused: still running");
@@ -102,8 +71,7 @@ fn a_typed_search_never_acts_on_the_highlighted_row() {
         "action": { "type": "shell", "command": "true" }, "status": "active", "runCount": 0,
         "time": { "created": 1, "updated": 1 },
     });
-    let config = r#"{ "animations": false, "experimental": { "automations": true } }"#;
-    let (harness, log) = open(config, move |seen| (seen.path == PATH).then(|| (200, json!({ "data": [row.clone()] }))));
+    let (harness, log) = open(move |seen| (seen.path == PATH).then(|| (200, json!({ "data": [row.clone()] }))));
     settle(&harness);
     harness.dispatch("automations.list");
     harness.wait_for("Nightly backup");

@@ -25,7 +25,7 @@ import {
   type ToolChanges,
   type ToolResultPart,
 } from "../schema/index.js"
-import { JsonObject, knownString, optionalArray, optionalNull, ProviderShared, withUntypedFrames } from "./shared.js"
+import { JsonObject, knownString, optionalNull, ProviderShared, withUntypedFrames } from "./shared.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
 import { addsTools, toolsUpdate, type ToolUpdateEncoding } from "../tool-updates.js"
@@ -77,7 +77,7 @@ export const ContextManagement = Schema.Struct({
 export type ContextManagement = typeof ContextManagement.Type
 
 // =============================================================================
-// Request Body Schema
+// Request Body
 // =============================================================================
 const AnthropicCacheControl = Schema.Struct({
   type: Schema.tag("ephemeral"),
@@ -86,213 +86,139 @@ const AnthropicCacheControl = Schema.Struct({
 const AnthropicServiceTier = knownString<"auto" | "standard_only">()
 const AnthropicSpeed = knownString<"fast" | "standard">()
 
-const AnthropicTextBlock = Schema.Struct({
-  type: Schema.tag("text"),
-  text: Schema.String,
-  cache_control: Schema.optional(AnthropicCacheControl),
-})
-type AnthropicTextBlock = Schema.Schema.Type<typeof AnthropicTextBlock>
+type AnthropicCacheControl = typeof AnthropicCacheControl.Type
+
+type AnthropicTextBlock = {
+  readonly type: "text"
+  readonly text: string
+  readonly cache_control?: AnthropicCacheControl
+}
 
 // SDK: Base64ImageSource:201 {type:"base64", media_type:"image/jpeg"|... , data}, URLImageSource:3817 {type:"url", url}, FileImageSource:2350 {type:"file", file_id}
 // SDK: ImageBlockParam:2356 {source: Base64|URL|File, cache_control, transformations:2381 {oversized_image?}}
-const AnthropicBase64ImageSource = Schema.Struct({
-  type: Schema.tag("base64"),
-  media_type: Schema.String,
-  data: Schema.String,
-})
-const AnthropicURLImageSource = Schema.Struct({ type: Schema.tag("url"), url: Schema.String })
-const AnthropicFileImageSource = Schema.Struct({ type: Schema.tag("file"), file_id: Schema.String })
-const AnthropicImageSource = Schema.Union([
-  AnthropicBase64ImageSource,
-  AnthropicURLImageSource,
-  AnthropicFileImageSource,
-])
+type AnthropicImageSource =
+  | { readonly type: "base64"; readonly media_type: string; readonly data: string }
+  | { readonly type: "url"; readonly url: string }
+  | { readonly type: "file"; readonly file_id: string }
 const AnthropicImageTransformations = Schema.Struct({
   oversized_image: Schema.optional(Schema.Literals(["downsize", "error"])),
 })
 
-const AnthropicImageBlock = Schema.Struct({
-  type: Schema.tag("image"),
-  source: AnthropicImageSource,
-  cache_control: Schema.optional(AnthropicCacheControl),
-  transformations: Schema.optional(AnthropicImageTransformations),
-})
-type AnthropicImageBlock = Schema.Schema.Type<typeof AnthropicImageBlock>
+type AnthropicImageBlock = {
+  readonly type: "image"
+  readonly source: AnthropicImageSource
+  readonly cache_control?: AnthropicCacheControl
+  readonly transformations?: typeof AnthropicImageTransformations.Type
+}
 
-const AnthropicVideoBlock = Schema.Struct({
-  type: Schema.tag("video"),
-  source: AnthropicImageSource,
-  cache_control: Schema.optional(AnthropicCacheControl),
-})
-type AnthropicVideoBlock = Schema.Schema.Type<typeof AnthropicVideoBlock>
+type AnthropicVideoBlock = {
+  readonly type: "video"
+  readonly source: AnthropicImageSource
+  readonly cache_control?: AnthropicCacheControl
+}
 
 // SDK: Base64PDFSource:209 {type:"base64", media_type:"application/pdf", data}, PlainTextSource:2716 {type:"text", media_type:"text/plain", data},
 // SDK: URLPDFSource:3823 {type:"url", url}, FileDocumentSource:2344 {type:"file", file_id}, ContentBlockSource:2266 {type:"content", content}
 // SDK: DocumentBlockParam:2297 {source: 5-way union, cache_control, citations, context, title}
-const AnthropicBase64PDFSource = Schema.Struct({
-  type: Schema.tag("base64"),
-  media_type: Schema.Literal("application/pdf"),
-  data: Schema.String,
-})
-const AnthropicPlainTextSource = Schema.Struct({
-  type: Schema.tag("text"),
-  media_type: Schema.Literal("text/plain"),
-  data: Schema.String,
-})
-const AnthropicURLPDFSource = Schema.Struct({ type: Schema.tag("url"), url: Schema.String })
-const AnthropicFileDocumentSource = Schema.Struct({ type: Schema.tag("file"), file_id: Schema.String })
-const AnthropicDocumentSource = Schema.Union([
-  AnthropicBase64PDFSource,
-  AnthropicPlainTextSource,
-  AnthropicURLPDFSource,
-  AnthropicFileDocumentSource,
-])
+type AnthropicDocumentBlock = {
+  readonly type: "document"
+  readonly source:
+    | { readonly type: "base64"; readonly media_type: "application/pdf"; readonly data: string }
+    | { readonly type: "text"; readonly media_type: "text/plain"; readonly data: string }
+    | { readonly type: "url"; readonly url: string }
+    | { readonly type: "file"; readonly file_id: string }
+  readonly cache_control?: AnthropicCacheControl
+  readonly title?: string
+  readonly context?: string
+  readonly citations?: { readonly enabled: boolean }
+}
 
-const AnthropicDocumentBlock = Schema.Struct({
-  type: Schema.tag("document"),
-  source: AnthropicDocumentSource,
-  cache_control: Schema.optional(AnthropicCacheControl),
-  title: Schema.optional(Schema.String),
-  context: Schema.optional(Schema.String),
-  citations: Schema.optional(Schema.Struct({ enabled: Schema.Boolean })),
-})
-type AnthropicDocumentBlock = Schema.Schema.Type<typeof AnthropicDocumentBlock>
+type AnthropicToolUseBlock = {
+  readonly type: "tool_use"
+  readonly id: string
+  readonly name: string
+  readonly input: unknown
+  readonly cache_control?: AnthropicCacheControl
+}
 
-const AnthropicThinkingBlock = Schema.Struct({
-  type: Schema.tag("thinking"),
-  thinking: Schema.String,
-  signature: Schema.String,
-  cache_control: Schema.optional(AnthropicCacheControl),
-})
-
-// Safety-filtered thinking arrives as an opaque encrypted `data` payload with
-// no visible text. It must round-trip verbatim so multi-turn thinking + tool
-// use conversations keep their reasoning continuity.
-const AnthropicRedactedThinkingBlock = Schema.Struct({
-  type: Schema.tag("redacted_thinking"),
-  data: Schema.String,
-  cache_control: Schema.optional(AnthropicCacheControl),
-})
-
-const AnthropicToolUseBlock = Schema.Struct({
-  type: Schema.tag("tool_use"),
-  id: Schema.String,
-  name: Schema.String,
-  input: Schema.Unknown,
-  cache_control: Schema.optional(AnthropicCacheControl),
-})
-type AnthropicToolUseBlock = Schema.Schema.Type<typeof AnthropicToolUseBlock>
-
-const AnthropicServerToolUseBlock = Schema.Struct({
-  type: Schema.tag("server_tool_use"),
-  id: Schema.String,
-  name: Schema.String,
-  input: Schema.Unknown,
-  cache_control: Schema.optional(AnthropicCacheControl),
-})
-type AnthropicServerToolUseBlock = Schema.Schema.Type<typeof AnthropicServerToolUseBlock>
+type AnthropicServerToolUseBlock = Omit<AnthropicToolUseBlock, "type"> & { readonly type: "server_tool_use" }
 
 // Server tool result blocks: web_search_tool_result, code_execution_tool_result,
 // and web_fetch_tool_result. The provider executes the tool and inlines the
 // structured result into the assistant turn — there is no client tool_result
 // round-trip. We round-trip the structured `content` payload as opaque JSON so
 // the next request can echo it back when continuing the conversation.
-const AnthropicServerToolResultType = Schema.Literals([
-  "web_search_tool_result",
-  "code_execution_tool_result",
-  "web_fetch_tool_result",
-])
-type AnthropicServerToolResultType = Schema.Schema.Type<typeof AnthropicServerToolResultType>
+type AnthropicServerToolResultType = "web_search_tool_result" | "code_execution_tool_result" | "web_fetch_tool_result"
 
-const AnthropicServerToolResultBlock = Schema.Struct({
-  type: AnthropicServerToolResultType,
-  tool_use_id: Schema.String,
-  content: Schema.Unknown,
-  cache_control: Schema.optional(AnthropicCacheControl),
-})
-type AnthropicServerToolResultBlock = Schema.Schema.Type<typeof AnthropicServerToolResultBlock>
+type AnthropicServerToolResultBlock = {
+  readonly type: AnthropicServerToolResultType
+  readonly tool_use_id: string
+  readonly content: unknown
+  readonly cache_control?: AnthropicCacheControl
+}
 
 // Anthropic accepts either a plain string or an ordered array of text, image, and
 // document blocks inside `tool_result.content`. The array form keeps media as native
 // model input instead of JSON-stringifying base64 into prompt text.
-const AnthropicToolResultContent = Schema.Union([
-  AnthropicTextBlock,
-  AnthropicImageBlock,
-  AnthropicDocumentBlock,
-  AnthropicVideoBlock,
-])
+type AnthropicToolResultBlock = {
+  readonly type: "tool_result"
+  readonly tool_use_id: string
+  readonly content:
+    | string
+    | ReadonlyArray<AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock | AnthropicVideoBlock>
+  readonly is_error?: boolean
+  readonly cache_control?: AnthropicCacheControl
+}
 
-const AnthropicToolResultBlock = Schema.Struct({
-  type: Schema.tag("tool_result"),
-  tool_use_id: Schema.String,
-  content: Schema.Union([Schema.String, Schema.Array(AnthropicToolResultContent)]),
-  is_error: Schema.optional(Schema.Boolean),
-  cache_control: Schema.optional(AnthropicCacheControl),
-})
-
-const AnthropicUserBlock = Schema.Union([
-  AnthropicTextBlock,
-  AnthropicImageBlock,
-  AnthropicDocumentBlock,
-  AnthropicVideoBlock,
-  AnthropicToolResultBlock,
-])
-type AnthropicUserBlock = Schema.Schema.Type<typeof AnthropicUserBlock>
+type AnthropicUserBlock =
+  | AnthropicTextBlock
+  | AnthropicImageBlock
+  | AnthropicDocumentBlock
+  | AnthropicVideoBlock
+  | AnthropicToolResultBlock
 const AnthropicCompactionBlock = Schema.Struct({
   type: Schema.Literal("compaction"),
   content: Schema.NullOr(Schema.String),
 })
-const AnthropicAssistantBlock = Schema.Union([
-  AnthropicCompactionBlock,
-  AnthropicTextBlock,
-  AnthropicThinkingBlock,
-  AnthropicRedactedThinkingBlock,
-  AnthropicToolUseBlock,
-  AnthropicServerToolUseBlock,
-  AnthropicServerToolResultBlock,
-])
-type AnthropicAssistantBlock = Schema.Schema.Type<typeof AnthropicAssistantBlock>
-type AnthropicToolResultBlock = Schema.Schema.Type<typeof AnthropicToolResultBlock>
+type AnthropicAssistantBlock =
+  | typeof AnthropicCompactionBlock.Type
+  | AnthropicTextBlock
+  | {
+      readonly type: "thinking"
+      readonly thinking: string
+      readonly signature: string
+      readonly cache_control?: AnthropicCacheControl
+    }
+  // Safety-filtered thinking arrives as an opaque encrypted `data` payload with
+  // no visible text. It must round-trip verbatim so multi-turn thinking + tool
+  // use conversations keep their reasoning continuity.
+  | { readonly type: "redacted_thinking"; readonly data: string; readonly cache_control?: AnthropicCacheControl }
+  | AnthropicToolUseBlock
+  | AnthropicServerToolUseBlock
+  | AnthropicServerToolResultBlock
 
-const AnthropicTool = Schema.Struct({
-  name: Schema.String,
-  description: Schema.String,
-  input_schema: JsonObject,
-  cache_control: Schema.optional(AnthropicCacheControl),
-})
-type AnthropicTool = Schema.Schema.Type<typeof AnthropicTool>
+type AnthropicTool = {
+  readonly name: string
+  readonly description: string
+  readonly input_schema: JsonObject
+  readonly cache_control?: AnthropicCacheControl
+}
 
-const AnthropicToolAdditionBlock = Schema.Struct({
-  type: Schema.tag("tool_addition"),
-  tool: Schema.Struct({ type: Schema.tag("tool_definition"), definition: AnthropicTool }),
-})
-const AnthropicToolRemovalBlock = Schema.Struct({
-  type: Schema.tag("tool_removal"),
-  tool: Schema.Struct({ type: Schema.tag("tool_reference"), name: Schema.String }),
-})
-
-const AnthropicMessage = Schema.Union([
-  Schema.Struct({ role: Schema.Literal("user"), content: Schema.Array(AnthropicUserBlock) }),
-  Schema.Struct({ role: Schema.Literal("assistant"), content: Schema.Array(AnthropicAssistantBlock) }),
-  Schema.Struct({
-    role: Schema.Literal("system"),
-    content: Schema.Array(Schema.Union([AnthropicTextBlock, AnthropicToolAdditionBlock, AnthropicToolRemovalBlock])),
-    output_config: Schema.optional(Schema.Struct({ effort: Schema.String })),
-  }),
-]).pipe(Schema.toTaggedUnion("role"))
-type AnthropicMessage = Schema.Schema.Type<typeof AnthropicMessage>
-
-const AnthropicToolChoice = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literals(["auto", "any", "none"]),
-    disable_parallel_tool_use: Schema.optional(Schema.Boolean),
-  }),
-  Schema.Struct({
-    type: Schema.tag("tool"),
-    name: Schema.String,
-    disable_parallel_tool_use: Schema.optional(Schema.Boolean),
-  }),
-])
+type AnthropicMessage =
+  | { readonly role: "user"; readonly content: ReadonlyArray<AnthropicUserBlock> }
+  | { readonly role: "assistant"; readonly content: ReadonlyArray<AnthropicAssistantBlock> }
+  | {
+      readonly role: "system"
+      readonly content: ReadonlyArray<
+        | AnthropicTextBlock
+        | {
+            readonly type: "tool_addition"
+            readonly tool: { readonly type: "tool_definition"; readonly definition: AnthropicTool }
+          }
+        | { readonly type: "tool_removal"; readonly tool: { readonly type: "tool_reference"; readonly name: string } }
+      >
+      readonly output_config?: { readonly effort: string }
+    }
 
 const AnthropicThinkingBlockBinding = Schema.Struct({
   prefix_mismatch_behavior: Schema.optional(knownString<"error" | "drop_block">()),
@@ -316,10 +242,6 @@ type AnthropicThinking = typeof AnthropicThinking.Type
 const AnthropicJsonOutputFormat = Schema.Struct({
   type: Schema.Literal("json_schema"),
   schema: JsonObject,
-})
-const AnthropicOutputConfig = Schema.Struct({
-  effort: Schema.optional(Schema.String),
-  format: Schema.optional(Schema.NullOr(AnthropicJsonOutputFormat)),
 })
 
 // SDK Metadata:2649 {user_id?: string|null}
@@ -382,42 +304,43 @@ const Options = Schema.Struct({
 })
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
-const AnthropicBodyFields = {
-  context_management: Schema.optional(
-    Schema.Struct({
-      edits: Schema.Array(
-        Schema.Struct({
-          type: Schema.Literal("compact_20260112"),
-          trigger: ContextManagement.fields.edits.value.fields.trigger,
-          pause_after_compaction: Schema.optional(Schema.Boolean),
-          instructions: Schema.optional(Schema.String),
-        }),
-      ),
-    }),
-  ),
-  model: Schema.String,
-  system: optionalArray(AnthropicTextBlock),
-  messages: Schema.Array(AnthropicMessage),
-  tools: optionalArray(AnthropicTool),
-  tool_choice: Schema.optional(AnthropicToolChoice),
-  stream: Schema.Literal(true),
-  max_tokens: Schema.Number,
-  temperature: Schema.optional(Schema.Number),
-  top_p: Schema.optional(Schema.Number),
-  top_k: Schema.optional(Schema.Number),
-  stop_sequences: optionalArray(Schema.String),
-  thinking: Schema.optional(AnthropicThinking),
-  output_config: Schema.optional(AnthropicOutputConfig),
+type Edit = ContextManagement["edits"][number]
+
+export type AnthropicMessagesBody = {
+  readonly context_management?: {
+    readonly edits: ReadonlyArray<{
+      readonly type: Edit["type"]
+      readonly trigger?: Edit["trigger"]
+      readonly pause_after_compaction?: boolean
+      readonly instructions?: string
+    }>
+  }
+  readonly model: string
+  readonly system?: ReadonlyArray<AnthropicTextBlock>
+  readonly messages: ReadonlyArray<AnthropicMessage>
+  readonly tools?: ReadonlyArray<AnthropicTool>
+  readonly tool_choice?:
+    | { readonly type: "auto" | "any" | "none"; readonly disable_parallel_tool_use?: boolean }
+    | { readonly type: "tool"; readonly name: string; readonly disable_parallel_tool_use?: boolean }
+  readonly stream: true
+  readonly max_tokens: number
+  readonly temperature?: number
+  readonly top_p?: number
+  readonly top_k?: number
+  readonly stop_sequences?: ReadonlyArray<string>
+  readonly thinking?: AnthropicThinking
+  readonly output_config?: {
+    readonly effort?: string
+    readonly format?: typeof AnthropicJsonOutputFormat.Type | null
+  }
   // SDK top-level passthrough: cache_control:4638, container:4643, inference_geo:4649, metadata:4654, service_tier:4670
-  cache_control: Schema.optional(AnthropicCacheControl),
-  container: Schema.optional(Schema.NullOr(AnthropicContainer)),
-  inference_geo: Schema.optional(Schema.NullOr(Schema.String)),
-  metadata: Schema.optional(AnthropicMetadata),
-  service_tier: Schema.optional(AnthropicServiceTier),
-  speed: Schema.optional(AnthropicSpeed),
+  readonly cache_control?: AnthropicCacheControl
+  readonly container?: typeof AnthropicContainer.Type | null
+  readonly inference_geo?: string | null
+  readonly metadata?: typeof AnthropicMetadata.Type
+  readonly service_tier?: typeof AnthropicServiceTier.Type
+  readonly speed?: typeof AnthropicSpeed.Type
 }
-export const AnthropicMessagesBody = Schema.Struct(AnthropicBodyFields)
-export type AnthropicMessagesBody = Schema.Schema.Type<typeof AnthropicMessagesBody>
 
 const AnthropicIterationUsage = Schema.StructWithRest(
   Schema.Struct({
@@ -537,8 +460,8 @@ const invalid = ProviderShared.invalidRequest
 // =============================================================================
 // Anthropic accepts at most 4 explicit cache_control breakpoints per request,
 // across `tools`, `system`, and `messages`. Beyond the cap the API returns a
-// 400 — so the lowering layer counts emitted markers and silently drops any
-// that exceed it.
+// 400 — so the lowering layer counts emitted markers and drops (with a warning)
+// any that exceed it.
 const ANTHROPIC_BREAKPOINT_CAP = 4
 
 const cacheControl = (breakpoints: Cache.Breakpoints, cache: CacheHint | undefined) => {
@@ -594,11 +517,12 @@ const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
 
 const scrubToolCallID = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, "_")
 
-const lowerToolCall = (part: ToolCallPart): AnthropicToolUseBlock => ({
+const lowerToolCall = (part: ToolCallPart, breakpoints: Cache.Breakpoints): AnthropicToolUseBlock => ({
   type: "tool_use",
   id: scrubToolCallID(part.id),
   name: part.name,
   input: part.input,
+  cache_control: cacheControl(breakpoints, part.cache),
 })
 
 const lowerServerToolCall = (part: ToolCallPart): AnthropicServerToolUseBlock => ({
@@ -665,7 +589,7 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
     } satisfies AnthropicVideoBlock
   }
   const options = yield* decodeMediaOptions(
-    part.native?.[Api.record(request.model.api).metadataKey ?? request.model.provider] ?? {},
+    part.native?.[request.model.api.metadataKey ?? request.model.provider] ?? {},
   )
   const image = (source: AnthropicImageBlock["source"]): AnthropicImageBlock => ({
     type: "image",
@@ -708,11 +632,11 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
       data: Buffer.from(media.base64, "base64").toString("utf8"),
     })
 
-  if (media.mime === "application/pdf")
+  if (media.mediaType === "application/pdf")
     return document({ type: "base64", media_type: "application/pdf", data: media.base64 })
-  if (!media.mime.startsWith("image/"))
+  if (!media.mediaType.startsWith("image/"))
     return yield* invalid(`Anthropic Messages does not support media type ${part.media.mediaType}`)
-  return image({ type: "base64", media_type: media.mime, data: media.base64 })
+  return image({ type: "base64", media_type: media.mediaType, data: media.base64 })
 })
 
 // Tool results may carry structured text, images, and documents. Keep media as provider-native
@@ -738,7 +662,7 @@ const requireThinkingSignature = (request: LLMRequest, signature: string | undef
   if (signature === "") return false
   const provider = request.model.provider.toLowerCase()
   const model = request.model.id.toLowerCase()
-  const baseURL = (ProviderShared.baseURL(request.model) ?? "").toLowerCase()
+  const baseURL = (request.model.api.baseURL ?? "").toLowerCase()
   if (
     provider === "kimi-for-coding" ||
     provider === "moonshotai" ||
@@ -833,7 +757,7 @@ const appendToUserTurn = (messages: AnthropicMessage[], block: AnthropicUserBloc
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoints: Cache.Breakpoints) {
   const messages: AnthropicMessage[] = []
-  const metadataKey = Api.record(request.model.api).metadataKey ?? request.model.provider
+  const metadataKey = request.model.api.metadataKey ?? request.model.provider
   // Text updates stay where they are unless a user turn follows them; then they move after the latest
   // user turn, the nearest spot where Anthropic accepts a native system message.
   const holdUpdates = supportsNativeSystemUpdates(request)
@@ -924,7 +848,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
           continue
         }
         if (part.type === "tool-call") {
-          content.push(part.providerExecuted ? lowerServerToolCall(part) : lowerToolCall(part))
+          content.push(part.providerExecuted ? lowerServerToolCall(part) : lowerToolCall(part, breakpoints))
           continue
         }
         if (part.type === "tool-result" && part.providerExecuted) {
@@ -962,7 +886,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
 })
 
 // The model-ID checks below are fallbacks for models that leave `capabilities.reasoning.updates`,
-// `capabilities.systemUpdates` and `compatibility.supportsThinkingBlockBinding` unset.
+// `capabilities.systemUpdates` and `capabilities.reasoning.blockBinding` unset.
 const isThinkingOff = Schema.is(AnthropicThinkingDisabled)
 
 // Per-turn effort started with Claude Opus 5 and every Claude 5.1 model; later versions of any family inherit it.
@@ -1012,7 +936,9 @@ const fitThinking = (thinking: AnthropicThinking | undefined, maxTokens: number)
       }
     : thinking
 
-const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (
+  request: LLMRequest,
+): Effect.fn.Return<AnthropicMessagesBody, AIError> {
   const options = yield* decodeOptions(request.native ?? {})
   const management = options.contextManagement
   const outputConfig = options.output_config ?? options.outputConfig
@@ -1557,22 +1483,24 @@ const step = (state: ParserState, event: AnthropicEvent) => {
 // Protocol And Anthropic Route
 // =============================================================================
 /**
- * The Anthropic Messages protocol — request body construction, body schema,
+ * The Anthropic Messages protocol — request body construction
  * and the streaming-event state machine shared by Anthropic-compatible and
  * Vertex-hosted Messages routes.
  */
+export const nativeKeys = Object.keys(Options.fields)
+
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
-    schema: AnthropicMessagesBody,
     from: fromRequest,
   },
+  nativeKeys,
   stream: {
     event: Protocol.jsonEvent(AnthropicEvent),
     initial: (request) => ({
       provider: request.model.provider,
       compactions: {},
-      metadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
+      metadataKey: request.model.api.metadataKey ?? request.model.provider,
       tools: ToolStream.empty<number>(),
       reasoningSignatures: {},
       lifecycle: Lifecycle.initial(),
@@ -1644,6 +1572,8 @@ function requiredBetaHeaders(
 const path = (input: EndpointInput<AnthropicMessagesBody>) =>
   input.request.model.provider === "anthropic" ? `${PATH}?beta=true` : PATH
 
+const VERSION_HEADER = () => ({ "anthropic-version": "2023-06-01" })
+
 /** The Anthropic Messages API, which any host binds with its own base URL and auth. */
 export const api = Api.http({
   name: "messages",
@@ -1651,8 +1581,25 @@ export const api = Api.http({
   protocol,
   path,
   transport: transport<AnthropicMessagesBody>(),
-  headers: () => ({ "anthropic-version": "2023-06-01" }),
-  cachePolicy: "auto",
+  headers: VERSION_HEADER,
+  capabilities: { cache: { explicit: true } },
 })
+
+/** Anthropic Messages over plain HTTP+SSE (without Anthropic's beta-header transport), for compatible hosts. */
+export const compatibleApi = <Body = AnthropicMessagesBody, Event = AnthropicEvent, State = ParserState>(
+  options: {
+    readonly protocol?: Protocol<Body, string, Event, State>
+    readonly headers?: (() => Record<string, string>) | undefined
+  } = {},
+) =>
+  Api.http({
+    name: "messages",
+    kind: "language",
+    protocol: (options.protocol ?? protocol) as Protocol<Body, string, Event, State>,
+    path: PATH,
+    framing,
+    headers: "headers" in options ? options.headers : VERSION_HEADER,
+    capabilities: { cache: { explicit: true } },
+  })
 
 export * as AnthropicMessages from "./anthropic-messages.js"

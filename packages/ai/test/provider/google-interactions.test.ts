@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Stream } from "effect"
-import { ai, LanguageModel, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.js"
+import { ai, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.js"
 import { GoogleInteractions } from "../../src/protocols/google-interactions.js"
 import { Google } from "../../src/providers/google.js"
 import { Auth } from "../../src/route/auth.js"
@@ -9,6 +9,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const model = Google.google({ apiKey: "test", baseURL: "https://generativelanguage.test/v1beta" }).model(
   "gemini-3.8-flash",
@@ -21,7 +22,7 @@ const interactions = GoogleInteractions.api.with({
   metadataKey: "google",
 })
 const toolUpdates = { updates: ["add", "remove", "replace"] } as const
-const updating = LanguageModel.make({
+const updating = languageModel({
   id: "gemini-4-neon",
   provider: "google",
   api: interactions,
@@ -131,12 +132,11 @@ describe("Google Interactions", () => {
       ).pipe(Effect.flip)
 
       expect(error.reason).toMatchObject({
-        _tag: "InvalidProviderOutput",
-        route: "google/interactions",
+        _tag: "Provider",
         message: "The provider response ended unexpectedly.",
-        classification: "incomplete-stream",
+        problem: "incomplete-stream",
       })
-      expect(error.partial && Message.text(error.partial.message)).toBe("Partial")
+      expect(error.partial?.text).toBe("Partial")
       expect(error.isRetryable).toBe(true)
     }),
   )
@@ -187,22 +187,21 @@ describe("Google Interactions", () => {
         ).pipe(Effect.flip)
 
         expect(fromCompleted.reason).toMatchObject({
-          _tag: "InvalidProviderOutput",
-          route: "google/interactions",
+          _tag: "Provider",
+          problem: "incomplete-stream",
           message: `Stopped: ${code}`,
-          classification: "incomplete-stream",
           body: JSON.stringify(completedEvent),
         })
-        expect(fromCompleted.partial && Message.reasoning(fromCompleted.partial.message)).toBe("Planning tool call")
+        // The partial keeps only the answer text, and only reasoning arrived.
+        expect(fromCompleted.partial).toEqual({ text: "" })
         expect(fromCompleted.isRetryable).toBe(true)
 
         const streamEvent = { event_type: "error", error: { code, message: `Stream error: ${code}` } }
         const fromError = yield* generate(streamEvent).pipe(Effect.flip)
         expect(fromError.reason).toMatchObject({
-          _tag: "InvalidProviderOutput",
-          route: "google/interactions",
+          _tag: "Provider",
+          problem: "incomplete-stream",
           message: `Stream error: ${code}`,
-          classification: "incomplete-stream",
           body: JSON.stringify(streamEvent),
         })
         expect(fromError.isRetryable).toBe(true)
@@ -219,24 +218,21 @@ describe("Google Interactions", () => {
         }
         const fromCompleted = yield* generate(completedEvent).pipe(Effect.flip)
         expect(fromCompleted.reason).toMatchObject({
-          _tag: "InvalidProviderOutput",
+          _tag: "InvalidOutput",
           route: "google/interactions",
           message: `Rejected: ${code}`,
           body: JSON.stringify(completedEvent),
         })
-        if (fromCompleted.reason._tag === "InvalidProviderOutput")
-          expect(fromCompleted.reason.classification).toBeUndefined()
         expect(fromCompleted.isRetryable).toBe(false)
 
         const streamEvent = { event_type: "error", error: { code, message: `Stream rejected: ${code}` } }
         const fromError = yield* generate(streamEvent).pipe(Effect.flip)
         expect(fromError.reason).toMatchObject({
-          _tag: "InvalidProviderOutput",
+          _tag: "InvalidOutput",
           route: "google/interactions",
           message: `Stream rejected: ${code}`,
           body: JSON.stringify(streamEvent),
         })
-        if (fromError.reason._tag === "InvalidProviderOutput") expect(fromError.reason.classification).toBeUndefined()
         expect(fromError.isRetryable).toBe(false)
       }
     }),
@@ -255,14 +251,13 @@ describe("Google Interactions", () => {
       const overflow = { event_type: "error", error: "prompt is too long" }
       const overflowError = yield* generate(overflow).pipe(Effect.flip)
       expect(overflowError.reason).toMatchObject({
-        _tag: "InvalidRequest",
+        _tag: "ContextOverflow",
         message: "prompt is too long",
-        classification: "context-overflow",
         body: JSON.stringify(overflow),
       })
 
       const bare = yield* generate({ event_type: "error" }).pipe(Effect.flip)
-      expect(bare.reason).toMatchObject({ _tag: "UnknownProvider", message: "Google Interactions stream error" })
+      expect(bare.reason).toMatchObject({ _tag: "Provider", message: "Google Interactions stream error" })
     }),
   )
 
@@ -286,7 +281,7 @@ describe("Google Interactions", () => {
         }
         const fromCompleted = yield* generate(completedEvent).pipe(Effect.flip)
         expect(fromCompleted.reason).toMatchObject({
-          _tag: "ContentPolicy",
+          _tag: "ContentFilter",
           message: `Blocked: ${code}`,
           body: JSON.stringify(completedEvent),
         })
@@ -295,7 +290,7 @@ describe("Google Interactions", () => {
         const streamEvent = { event_type: "error", error: { code, message: `Stream blocked: ${code}` } }
         const fromError = yield* generate(streamEvent).pipe(Effect.flip)
         expect(fromError.reason).toMatchObject({
-          _tag: "ContentPolicy",
+          _tag: "ContentFilter",
           message: `Stream blocked: ${code}`,
           body: JSON.stringify(streamEvent),
         })
@@ -333,7 +328,7 @@ describe("Google Interactions", () => {
       ).pipe(Effect.flip)
 
       expect(unknown.reason).toMatchObject({
-        _tag: "InvalidProviderOutput",
+        _tag: "InvalidOutput",
         route: "google-interactions",
         message: "Unsupported Interactions delta: image",
       })
@@ -506,7 +501,7 @@ describe("Google Interactions", () => {
 
     it.effect("folds tool updates without system updates and keeps hosted tools unsupported", () =>
       Effect.gen(function* () {
-        const toolsOnly = LanguageModel.make({
+        const toolsOnly = languageModel({
           id: "gemini-4-neon",
           provider: "google",
           api: interactions,
@@ -747,8 +742,8 @@ describe("Google Interactions response continuation", () => {
       const error = yield* ai.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies).toHaveLength(1)
-      expect(error.partial && Message.text(error.partial.message)).toBe("One, two")
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(error.partial?.text).toBe("One, two")
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
       expect(error.isRetryable).toBe(true)
     }),
   )
@@ -769,7 +764,7 @@ describe("Google Interactions response continuation", () => {
       const error = yield* ai.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies).toHaveLength(1)
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
     }),
   )
 
@@ -828,7 +823,7 @@ describe("Google Interactions response continuation", () => {
       const error = yield* ai.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies.map((body) => body.continuation_token)).toEqual([undefined, "repeat"])
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
     }),
   )
 
@@ -853,8 +848,8 @@ describe("Google Interactions response continuation", () => {
         "repeat",
       ])
       expect(error.reason).toMatchObject({
-        _tag: "InvalidProviderOutput",
-        classification: "incomplete-stream",
+        _tag: "Provider",
+        problem: "incomplete-stream",
         message: expect.stringContaining("last connection reset"),
       })
       expect(error.isRetryable).toBe(true)

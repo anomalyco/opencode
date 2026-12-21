@@ -26,11 +26,12 @@ export const DurationString = Schema.String.annotate({
   identifier: "Automation.Duration",
   description: 'A duration such as "90 seconds", "5 minutes" or "2 hours".',
 })
+export type DurationString = typeof DurationString.Type
 
 const zone = {
-  tz: Schema.String.pipe(optional).annotate({
+  tz: Schema.String.annotate({
     description: "IANA time zone. Defaults to the configured timezone, then the server's local zone.",
-  }),
+  }).pipe(optional),
 }
 
 /** Runs once: at an instant with an offset, a wall-clock time in `tz` such as "2026-10-27T09:00", or "in 10 minutes". */
@@ -68,10 +69,15 @@ export type Trigger = typeof Trigger.Type
 /** Declares a variant field absent, so `{ session, subagent }` fails instead of silently dropping one. */
 const absent = Schema.optionalKey(Schema.Never)
 
+/** A model written "providerID/modelID", or "providerID/modelID#variant" to include a variant. */
+const model = Schema.String.check(Schema.isPattern(/^[^/#]+\/[^#]+(?:#[^#]+)?$/u)).annotate({
+  description: 'A model written "providerID/modelID", or "providerID/modelID#variant" to include a variant.',
+})
+
 /** Where a prompt action goes: an existing Session, or a new child of the creating Session with an agent on every run. */
 export const Target = Schema.Union([
-  Schema.Struct({ session: SessionID, subagent: absent }),
-  Schema.Struct({ subagent: Agent.ID, session: absent }),
+  Schema.Struct({ session: SessionID, subagent: absent, model: absent }),
+  Schema.Struct({ subagent: Agent.ID, session: absent, model: model.pipe(optional) }),
 ]).annotate({ identifier: "Automation.Target" })
 export type Target = typeof Target.Type
 
@@ -92,7 +98,7 @@ export const CodeResult = Schema.Struct({
   done: Schema.Boolean.pipe(optional),
   send: Schema.Struct({
     prompt: Schema.String.check(Schema.isPattern(/\S/)),
-    to: Schema.Struct({ subagent: Agent.ID.check(Schema.isPattern(/\S/)) }).pipe(optional),
+    to: Schema.Struct({ subagent: Agent.ID.check(Schema.isPattern(/\S/)), model: model.pipe(optional) }).pipe(optional),
   }).pipe(optional),
 }).annotate({ identifier: "Automation.CodeResult" })
 export interface CodeResult extends Schema.Schema.Type<typeof CodeResult> {}
@@ -147,6 +153,8 @@ export const Info = Schema.Struct({
   lastRunAt: DateTimeUtcFromMillis.pipe(optional),
   lastOutcome: Outcome.pipe(optional),
   lastOutput: Schema.String.pipe(optional),
+  /** A run that takes longer than this is stopped and recorded as failed. */
+  timeout: DurationString.pipe(optional),
   /** True while a shell command or code run is in progress on the server that answered. Prompt runs only enqueue. */
   running: Schema.Boolean.pipe(optional),
   state: Schema.Json.pipe(optional),
@@ -159,10 +167,10 @@ export const PromptActionInput = Schema.Struct({
   prompt: Schema.String.check(Schema.isMinLength(1)).annotate({
     description: "The message the target Session receives, with enough context to act on it without this conversation.",
   }),
-  to: Target.pipe(optional).annotate({
+  to: Target.annotateKey({
     description:
-      'Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>" } to start a new child of the creating Session with that agent each run. Defaults to the creating Session.',
-  }),
+      'Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>", model?: "providerID/modelID" | "providerID/modelID#variant" } to start a new child of the creating Session each run (model overrides the agent\'s and creating Session\'s). Defaults to the creating Session.',
+  }).pipe(optional),
 }).annotate({ identifier: "Automation.PromptActionInput" })
 export interface PromptActionInput extends Schema.Schema.Type<typeof PromptActionInput> {}
 
@@ -176,11 +184,11 @@ export const CodeActionInput = Schema.Struct({
       "Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs.",
       "Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema.",
       "Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs.",
-      "Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent } } } starts a permitted child that does not report back. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done.",
+      'Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent, model? } } } starts a permitted child that does not report back, where model "providerID/modelID" (or "providerID/modelID#variant") picks the child\'s model. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done.',
       'Example code string: if (runs < 2) return; return { done: true, send: { prompt: "Three checks elapsed. Review the build." } }',
     ].join(" "),
   }),
-  args: Schema.Json.pipe(optional).annotate({ description: "JSON passed to every run as input.args." }),
+  args: Schema.Json.annotate({ description: "JSON passed to every run as input.args." }).pipe(optional),
 }).annotate({ identifier: "Automation.CodeActionInput" })
 export interface CodeActionInput extends Schema.Schema.Type<typeof CodeActionInput> {}
 
@@ -209,9 +217,15 @@ export const Request = Schema.Struct({
     description:
       'What it does: { type: "prompt", prompt, to? } sends a prompt; { type: "code", code, args? } runs Code Mode; { type: "shell", command } runs a fixed shell command.',
   }),
-  expires: Schema.String.pipe(optional).annotate({
+  expires: Schema.String.annotate({
     description: 'When it stops for good: an instant, a wall-clock time in tz, or "in 8 hours".',
-  }),
+  }).pipe(optional),
+  timeout: Schema.String.annotate({
+    description: 'Max run duration for code and shell only, like "10 minutes" (no limit if unset).',
+  }).pipe(optional),
+  state: Schema.Json.annotate({
+    description: "Initial JSON state (`input.state` for code actions). Defaults to `null`.",
+  }).pipe(optional),
 }).annotate({ identifier: "Automation.Request" })
 export interface Request extends Schema.Schema.Type<typeof Request> {}
 
@@ -224,3 +238,27 @@ export const CreateInput = Schema.Struct({
   ...Request.fields,
 }).annotate({ identifier: "Automation.CreateInput" })
 export interface CreateInput extends Schema.Schema.Type<typeof CreateInput> {}
+
+/** Changes to an automation. Fields left out stay as they are. */
+export const Update = Schema.Struct({
+  name: Request.fields.name.pipe(optional),
+  trigger: Request.fields.trigger.pipe(optional),
+  action: Request.fields.action.pipe(optional),
+  expires: Schema.Union([Schema.String, Schema.Literal(false)])
+    .annotate({
+      description: 'When it stops for good: an instant, a wall-clock time in tz, "in 8 hours", or false to remove.',
+    })
+    .pipe(optional),
+  timeout: Schema.Union([Schema.String, Schema.Literal(false)])
+    .annotate({ description: 'Max run duration for code and shell only, like "10 minutes", or false to remove.' })
+    .pipe(optional),
+  state: Schema.Json.pipe(optional).annotate({
+    description: "Replace saved JSON state (`input.state` for code actions). Pass `null` to reset.",
+  }),
+}).annotate({ identifier: "Automation.Update" })
+export interface Update extends Schema.Schema.Type<typeof Update> {}
+
+export const UpdateInput = Schema.Struct({ id: ID, ...Update.fields }).annotate({
+  identifier: "Automation.UpdateInput",
+})
+export interface UpdateInput extends Schema.Schema.Type<typeof UpdateInput> {}

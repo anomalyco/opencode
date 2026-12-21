@@ -62,6 +62,8 @@ const errors: string[][] = [
   ["--prompt", "hi", "run"],
   ["--auto", "--continue", "session", "list"],
   ["--server"],
+  ["--server", "ftp://example.com"],
+  ["session", "list", "--server", "exa mple.com"],
   ["upgrade", "--server", "http://a"],
   ["--server", "http://a", "upgrade"],
   ["--standalone", "debug", "heap-dump"],

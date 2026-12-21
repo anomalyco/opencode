@@ -20,6 +20,8 @@ export interface Spec {
   readonly resources?: false
   /** Sends no instructions. */
   readonly instructions?: false
+  /** Offers an MCP App: `chart` shows the `ui://fixture/chart` view, and `refresh` is for that view alone. */
+  readonly apps?: boolean
 }
 
 export type Era = "modern" | "legacy"
@@ -43,6 +45,12 @@ export const INSTRUCTIONS = "Use the fixture tools."
 export const README = { uri: "docs://readme", text: "hello", mimeType: "text/plain" }
 export const LOGO = { uri: "docs://logo", blob: "aGVsbG8=", mimeType: "image/png" }
 export const ELICITATION_URL = "https://example.com/authorize"
+export const CHART = {
+  uri: "ui://fixture/chart",
+  mimeType: "text/html;profile=mcp-app",
+  text: "<!doctype html><html><body>chart</body></html>",
+  _meta: { ui: { csp: { connectDomains: ["https://api.example.com"] }, prefersBorder: false } },
+}
 
 const object = { type: "object" as const, properties: {} }
 const entries = skillEntry("deploy", SKILL_FILES).then((entry) => [entry])
@@ -89,6 +97,12 @@ export function make(spec: Spec, state: State, changed: () => void) {
           annotations: { readOnlyHint: false, idempotentHint: true },
           outputSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
         },
+        ...(spec.apps
+          ? [
+              { name: "chart", inputSchema: object, _meta: { ui: { resourceUri: CHART.uri } } },
+              { name: "refresh", inputSchema: object, _meta: { ui: { resourceUri: CHART.uri, visibility: ["app"] } } },
+            ]
+          : []),
         ...state.added.map((name) => ({ name, inputSchema: object })),
       ],
     }),
@@ -177,6 +191,19 @@ export function make(spec: Spec, state: State, changed: () => void) {
         state.added.push(`added_${state.added.length + 1}`)
         changed()
         return Promise.resolve({ content: [{ type: "text" as const, text: "changed" }] })
+      case "chart":
+      case "refresh":
+        return Promise.resolve({
+          content: [
+            { type: "text" as const, text: `${request.params.name}: 3 points` },
+            // `image: true` adds the chart as an image.
+            ...(request.params.arguments?.image === true
+              ? [{ type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" }]
+              : []),
+          ],
+          structuredContent: { points: [1, 2, 3] },
+          _meta: { rendered: request.params.name },
+        })
       default:
         if (!state.added.includes(request.params.name))
           return Promise.reject(new Error(`Unknown tool: ${request.params.name}`))
@@ -200,6 +227,7 @@ export function make(spec: Spec, state: State, changed: () => void) {
     server.registerResource("File", new ResourceTemplate("docs://{path}", { list: undefined }), {}, (uri) =>
       Promise.resolve({ contents: [{ uri: uri.href, text: uri.href }] }),
     )
+    if (spec.apps) server.registerResource("Chart", CHART.uri, {}, () => Promise.resolve({ contents: [CHART] }))
   }
   const folders = state.skills ?? (Array.isArray(spec.skills) ? spec.skills : undefined)
   const listed = folders

@@ -10,6 +10,7 @@ import { emptyThemeSource } from "../fixture/fixture"
 import { createApi, createEventStream, createFetch, json } from "../fixture/tui-client"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { until } from "../fixture/turn"
 
 const starting = () => json({ code: "service_starting" }, { status: 503, headers: { "retry-after": "1" } })
 
@@ -45,14 +46,6 @@ async function mount(responses: Array<() => Response>) {
   return { app, polls, toast: () => state.toast?.currentToast ?? null }
 }
 
-async function until(fn: () => boolean, timeout = 2000) {
-  const start = Date.now()
-  while (!fn()) {
-    if (Date.now() - start > timeout) throw new Error("timed out waiting for condition")
-    await Bun.sleep(10)
-  }
-}
-
 test("retries transient failures while the server boots", async () => {
   const setup = await mount([
     starting,
@@ -86,7 +79,7 @@ test("reports a migration error from the status", async () => {
 test("reports failure once transient retries run out", async () => {
   const setup = await mount([starting])
   try {
-    await until(() => setup.toast() !== null, 5000)
+    await until(() => setup.toast() !== null)
     expect(setup.toast()?.title).toBe("Data migration failed")
     expect(setup.polls.count).toBe(31)
   } finally {

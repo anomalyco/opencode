@@ -329,6 +329,7 @@ impl TerminalService {
             bail!("output_path must be absolute");
         }
         validate_metadata(&request.metadata)?;
+        self.release_finished();
         self.insert(|id, order| {
             TerminalHandle::spawn_pipe(
                 id,
@@ -338,6 +339,19 @@ impl TerminalService {
                 self.escalations.clone(),
             )
         })
+    }
+
+    /// Exited processes stay registered so their output and exit can still be
+    /// read, often by hundreds at once. Each starting process frees what the
+    /// finished ones no longer use, so they hold no pipe and no exited thread.
+    fn release_finished(&self) {
+        let Ok(terminals) = self.terminals.lock() else {
+            return;
+        };
+        let terminals: Vec<_> = terminals.values().cloned().collect();
+        for terminal in terminals {
+            terminal.release_finished();
+        }
     }
 
     fn insert(
@@ -919,6 +933,35 @@ impl TerminalHandle {
             .send(make(reply_tx))
             .map_err(|_| anyhow!("terminal actor stopped"))?;
         await_reply(&reply_rx, &self.actor_done)
+    }
+
+    /// Joins the worker threads that already ended, which never blocks, and
+    /// drops the cancel pipe once only the actor is left, as nothing reads it
+    /// any more. A thread left unjoined keeps its stack after it ends. A
+    /// shutdown holds `joins` while it waits for its threads, so a busy
+    /// process is skipped rather than waited for; the next spawn retries it.
+    fn release_finished(&self) {
+        let Ok(mut joins) = self.joins.try_lock() else {
+            return;
+        };
+        let Some(handles) = joins.as_mut() else {
+            return;
+        };
+        if !handles.iter().any(JoinHandle::is_finished) {
+            return;
+        }
+        let (finished, running): (Vec<_>, Vec<_>) =
+            handles.drain(..).partition(JoinHandle::is_finished);
+        *handles = running;
+        for handle in finished {
+            let _ = handle.join();
+        }
+        if handles.len() <= 1 {
+            self.cancel
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+        }
     }
 
     fn shutdown(&self) -> Result<()> {

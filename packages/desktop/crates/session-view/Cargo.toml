@@ -1,0 +1,47 @@
+[package]
+name = "session-view"
+version = "0.0.1"
+description = "Embeddable OpenCode session timeline view for Rune apps"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+browser-policy = { path = "../browser-policy" }
+harness-log = { path = "../harness-log" }
+memchr = "2"
+opencode-i18n = { path = "../opencode-i18n" }
+opencode-kit = { path = "../opencode-kit" }
+opencode-runtime = { path = "../opencode-runtime" }
+opencode-ui = { path = "../opencode-ui" }
+rune.workspace = true
+rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
+rune-knobs.workspace = true
+rune-markdown.workspace = true
+rune-parts = { path = "../rune-parts", features = ["view"] }
+rune-sha.workspace = true
+rune-theme-opencode.workspace = true
+serde_json.workspace = true
+serde = { version = "1", features = ["derive"] }
+rustc-hash = "2"
+unicode-segmentation = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { workspace = true, features = ["bmp", "gif", "icc", "ico", "jpeg", "png", "svg", "webp"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rune = { workspace = true, features = ["accessibility", "dbus", "metal-backend", "svg", "x11"] }
+rune-knobs = { workspace = true, features = ["panel"] }
+
+[features]
+open-bench = ["rune/frame-profile"]
+
+[[example]]
+name = "open_bench"
+required-features = ["open-bench"]
+
+[lints]
+workspace = true

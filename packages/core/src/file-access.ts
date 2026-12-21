@@ -220,28 +220,19 @@ const layer = Layer.effect(
           : undefined
       const ready = !sameEnvironment && target ? yield* reachable(id, text) : undefined
       const rules = target ? target.path : path.posix
-      const windows = rules === path.win32
-      const home =
-        (sameEnvironment || crossEnvironment) && isHome && target?.home && (windows || !written.startsWith("~\\"))
-          ? yield* target.home.pipe(Effect.mapError((cause) => new Environment.Failed({ path: text, cause })))
-          : undefined
-      const rooted = home !== undefined ? rules.join(home, written.slice(1)) : written
-      // A prefixed path must be absolute by its machine's own rules, or it would resolve against this server's working
-      // directory (`gpu:C:/x` on a POSIX machine, `ghost:C:/x` on an unknown one) or the worker's current drive
-      // (`win:/x`). On Windows only a drive with its root (`C:\`) or a whole UNC share is: a bare drive (`C:sub`)
-      // is relative to that drive's own directory, wherever it is written.
-      const winRoot = windows ? rules.parse(rooted).root.length : 0
-      const absolute = windows ? winRoot > 2 : rules.isAbsolute(rooted)
-      if (rooted.startsWith("~") || (parsed && !absolute) || winRoot === 2)
-        return yield* new Environment.Failed({
-          path: text,
-          cause: new EnvironmentPath.NotAbsolute({ machine: id, ...(windows ? { windows } : {}) }),
-        })
       // A relative text is relative to the directory it was written in, which is the base when there is one and
       // otherwise the working directory itself: a session cwd in another environment is still a directory there.
+      const resolved = yield* EnvironmentPath.resolvePrefixed({
+        machine: id,
+        written,
+        rules,
+        home: sameEnvironment || crossEnvironment ? target?.home : undefined,
+        origin,
+        requireAbsolute: parsed !== undefined,
+      }).pipe(Effect.mapError((cause) => new Environment.Failed({ path: text, cause })))
       return {
         place: {
-          absolute: AbsolutePath.make(rules.resolve(origin, rooted)),
+          absolute: AbsolutePath.make(resolved),
           environment: { id },
         },
         target,

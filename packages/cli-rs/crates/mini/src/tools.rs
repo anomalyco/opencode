@@ -2,7 +2,7 @@
 //! shared with `run`.
 
 use opencode_api::generated::{SessionMessageAssistantToolState as State, ToolContent};
-use opencode_ui::tool_info::{
+use opencode_tui_ui::tool_info::{
     LspInput, QuestionInput, SearchInput, ShellInput, SkillInput, SubagentInput, Todo, TodoInput, TodoStatus,
     ToolInput, ToolKind, WebFetchInput, WebSearchInput, WriteInput, canonical_tool_name, normalize_metadata,
     primitive_input_summary, todo_marker, tool_display_content, tool_display_metadata, tool_output_text, tool_path,
@@ -123,7 +123,7 @@ impl Frame<'_> {
     /// `span`: how long the tool ran.
     fn span(&self) -> String {
         match (self.start, self.end) {
-            (Some(start), Some(end)) if end > start => opencode_ui::locale::duration(end - start),
+            (Some(start), Some(end)) if end > start => opencode_tui_ui::locale::duration(end - start),
             _ => String::new(),
         }
     }
@@ -349,7 +349,7 @@ fn patch_final(frame: &Frame) -> String {
 }
 
 fn agent_kind(frame: &Frame, fallback: &str) -> String {
-    opencode_ui::tool_info::titlecase(match SubagentInput(frame.input).legacy_agent().text() {
+    opencode_tui_ui::tool_info::titlecase(match SubagentInput(frame.input).legacy_agent().text() {
         "" => fallback,
         agent => agent,
     })
@@ -706,8 +706,8 @@ pub fn filetype(path: &str) -> Option<&'static str> {
 }
 
 /// `PatchDiff`'s colors from the block theme, with `text` for the code (the scrollback's and the permission's).
-pub fn diff_look(block: &crate::theme::BlockTheme, text: Color) -> opencode_ui::diff::Look {
-    opencode_ui::diff::Look {
+pub fn diff_look(block: &crate::theme::BlockTheme, text: Color) -> opencode_tui_ui::diff::Look {
+    opencode_tui_ui::diff::Look {
         colors: DiffColors {
             line_number: block.diff_line_number,
             line_number_bg: block.diff_context_bg,
@@ -736,7 +736,7 @@ pub fn structured_widget(app: &App, snapshot: &Snapshot, theme: &RunTheme, mono:
     let syntax = theme.syntax.clone().unwrap_or_default();
     match snapshot {
         Snapshot::Code { title, content, file } => {
-            opencode_ui::grammars::register();
+            opencode_tui_ui::grammars::register();
             let code = Code::new(app)
                 .fg(block.text)
                 .syntax_theme(syntax)
@@ -760,7 +760,7 @@ pub fn structured_widget(app: &App, snapshot: &Snapshot, theme: &RunTheme, mono:
                     let plural = if lines == 1 { "" } else { "s" };
                     entry.add(&text(&format!("-{lines} line{plural}"), block.diff_removed));
                 } else {
-                    let diff = opencode_ui::diff::view_with(
+                    let diff = opencode_tui_ui::diff::view_with(
                         app,
                         &look,
                         &syntax,
