@@ -91,6 +91,10 @@ function rejectsUnknownQuery(url: URL) {
   if (/(^|\.)zohomcp\.[a-z.]+$/.test(url.hostname)) return true
   // Dropbox MCP returns 429, which the configured-URL retry does not cover.
   if (url.hostname === "mcp.dropbox.com") return true
+  // Wolfram AgentTools MCP treats any query string as a separate resource and returns 401.
+  if (url.hostname === "agenttools.wolfram.com") return true
+  // LaunchDarkly's hosted MCP rejects unknown query parameters with 400.
+  if (url.hostname === "mcp.launchdarkly.com") return true
   // Loopback servers run on this machine (Figma Desktop's Dev Mode MCP returns 404), so they are not hosted Code Mode servers.
   return url.hostname === "localhost" || url.hostname === "[::1]" || /^127(\.\d+){3}$/.test(url.hostname)
 }
