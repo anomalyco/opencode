@@ -105,11 +105,10 @@ fn stored_mode(app: &App, sid: &str) -> Option<ChangeMode> {
 
     let key = stores::key("session", &store::scope_session(app, sid));
     let text = store::session_text("review", REVIEW_NS, "session", sid, &key)?;
-    let raw = text.trim_ascii_start();
-    if !raw.starts_with('{') {
+    if !text.trim_ascii_start().starts_with('{') {
         return None;
     }
-    let stored: StoredReviewMode<'_> = serde_json::from_str(raw).ok()?;
+    let stored: StoredReviewMode<'_> = serde_json::from_str(&text).ok()?;
     let mode = stored.mode?;
     ChangeMode::parse(&mode.0)
 }

@@ -177,8 +177,8 @@ pub(in crate::plugin_host::runtime) fn debug_bar_shown() -> bool {
     match value {
         Lookup::Pending => false,
         Lookup::Ready(v) => v.is_some_and(|v| {
-            let raw = v.trim_ascii_start();
-            raw.starts_with('{') && serde_json::from_str::<BarVisible>(raw).is_ok_and(|bar| bar.visible)
+            v.trim_ascii_start().starts_with('{')
+                && serde_json::from_str::<BarVisible>(&v).is_ok_and(|bar| bar.visible)
         }),
     }
 }
