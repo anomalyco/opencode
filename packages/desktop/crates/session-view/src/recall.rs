@@ -66,8 +66,15 @@ pub(crate) fn track_sticky_header(header_key: &str, inset: f32, header: El) -> (
     let marks = CURRENT_MARKS.with(|slot| slot.borrow().clone());
     match marks {
         Some(m) => {
-            let (anchor, tracked) = m.sticky_header(header_key, inset, header);
-            (Some(anchor), tracked)
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            {
+                let (anchor, tracked) = m.sticky_header(header_key, inset, header);
+                (Some(anchor), tracked)
+            }
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            {
+                crate::disclosure::split_bridge::sticky_header(&m, header_key, inset, header)
+            }
         }
         None => (None, header),
     }

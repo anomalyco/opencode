@@ -13,6 +13,8 @@
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod console_logs_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod disclosures_split;
 pub(crate) mod split;
 
 use std::borrow::Cow;
@@ -315,6 +317,8 @@ impl Feature<App> for FindFeature {
         });
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         builder.add_setup("console_logs.waker", console_logs_split::setup_waker);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        builder.add_setup("disclosures.waker", disclosures_split::setup_waker);
         // Scheduled outside `find.poll` because `find.poll` carries `SKIP_FIND_IDLE | SKIP_DRAG`
         // while `FIND` is still `State::Closed` during chunk download; `O(1)` untracked exit when idle.
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
