@@ -176,7 +176,7 @@ impl Link {
                 *self = Link::Intercepted { since: now };
                 Effects::none()
             }
-            (Link::Suspect { .. } | Link::Slow { .. } | Link::Intercepted { .. }, Event::Heard) => {
+            (Link::Connecting | Link::Suspect { .. } | Link::Slow { .. } | Link::Intercepted { .. }, Event::Heard) => {
                 *self = Link::Online;
                 Effects::none()
             }

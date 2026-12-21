@@ -426,6 +426,10 @@ pub(crate) mod lazy {
         }
     }
 
+    pub(crate) const RETRY_COOLDOWN_SECS: f64 = 5.0;
+    #[derive(Clone, Copy, Default)]
+    pub(crate) enum RetryState { #[default] Idle, Cooldown { until: f64 } }
+
     #[derive(Default)]
     pub(crate) struct State {
         pub(crate) schedule_poll: Option<Waker>,
@@ -442,6 +446,7 @@ pub(crate) mod lazy {
         pub(crate) last_sent_id: Option<(ServerKey, String, String)>,
         explicit_request: bool,
         failure_toast_shown: bool,
+        pub(crate) retry: RetryState,
         pub(crate) view_requested: Cell<bool>,
     }
 
@@ -488,12 +493,11 @@ pub(crate) mod lazy {
             if !matches!(st.phase, LoadPhase::Failed { stale: true }) { st.lazy.explicit_request |= explicit; }
             let mut changed = false;
             match st.phase {
-                LoadPhase::Idle => { st.phase = LoadPhase::Requested { retry: false }; changed = true; }
+                LoadPhase::Idle => { st.phase = LoadPhase::Requested { retry: false }; st.lazy.retry = RetryState::Idle; changed = true; }
                 LoadPhase::Failed { stale: false } if allow_retry => {
-                    st.lazy.failure_toast_shown = false;
-                    st.lazy.wake_gate.disarm();
-                    st.phase = LoadPhase::Requested { retry: true };
-                    changed = true;
+                    if explicit { st.lazy.failure_toast_shown = false; }
+                    st.lazy.wake_gate.disarm(); st.lazy.retry = RetryState::Idle;
+                    st.phase = LoadPhase::Requested { retry: true }; changed = true;
                 }
                 LoadPhase::Failed { .. } | LoadPhase::Requested { .. } | LoadPhase::Initialized => {}
             }
@@ -501,10 +505,7 @@ pub(crate) mod lazy {
             if let LoadPhase::Requested { retry } = st.phase {
                 match tx.as_deref_mut() {
                     Some(tx) if st.slot.is_idle() => { changed |= st.slot.load(tx); }
-                    Some(tx) if retry && st.slot.is_failed() => {
-                        st.phase = LoadPhase::Requested { retry: false };
-                        changed |= st.slot.retry(tx);
-                    }
+                    Some(tx) if retry && st.slot.is_failed() => { st.phase = LoadPhase::Requested { retry: false }; changed |= st.slot.retry(tx); }
                     Some(_) => {}
                     None => { need_later = true; }
                 }
@@ -512,11 +513,7 @@ pub(crate) mod lazy {
             (changed, st.slot.value().is_some() || st.slot.is_failed(), need_later)
         };
         if changed { s.kernel.slots.touch(&INBOX_SPLIT); }
-        if need_later {
-            schedule_poll_now(s);
-        } else if let Some(tx) = tx {
-            if settled { poll_load(s, tx); } else { sync_wake_timer(s, tx); if changed { wake_app(s); } }
-        }
+        if need_later { schedule_poll_now(s); } else if let Some(tx) = tx { if settled { poll_load(s, tx); } else { sync_wake_timer(s, tx); if changed { wake_app(s); } } }
     }
 
     pub(crate) fn retry_load(s: &mut App, tx: &mut Tx) { tx.instant(); request_load(s, true, true, Some(tx)); }
@@ -610,13 +607,13 @@ pub(crate) mod lazy {
         }
         enum Outcome { Pending, Failed { stale: bool, show_toast: bool }, Ready { became_ready: bool } }
         struct PollStep { changed: bool, outcome: Outcome, module: Option<InboxModule>, pending: VecDeque<PendingAction>, opened: Vec<ServerKey>, cancelled: Vec<CancelledEntry>, failed: Vec<FailedUnjournaled>, probe_hit: bool }
+        let now = *s.clock;
         let step = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
             st.lazy.view_requested.set(false);
             let mut changed = false;
             if st.phase == LoadPhase::Idle && st.lazy.probe_hit.load(Ordering::Acquire) && !st.lazy.opened_outbox.is_empty() {
-                st.phase = LoadPhase::Requested { retry: false };
-                changed = true;
+                st.phase = LoadPhase::Requested { retry: false }; st.lazy.retry = RetryState::Idle; changed = true;
             }
             if let LoadPhase::Requested { retry } = st.phase {
                 if st.slot.is_idle() { changed |= st.slot.load(tx); }
@@ -626,7 +623,7 @@ pub(crate) mod lazy {
             changed |= polled;
             if let Some(module) = st.slot.value().copied() {
                 let became_ready = st.phase != LoadPhase::Initialized;
-                if became_ready { st.phase = LoadPhase::Initialized; st.lazy.failure_toast_shown = false; st.lazy.wake_gate.disarm(); st.lazy.stale_journaled.clear(); clear_committed_ledger(&st.lazy.in_flight); }
+                if became_ready { st.phase = LoadPhase::Initialized; st.lazy.failure_toast_shown = false; st.lazy.retry = RetryState::Idle; st.lazy.wake_gate.disarm(); st.lazy.stale_journaled.clear(); clear_committed_ledger(&st.lazy.in_flight); }
                 st.lazy.explicit_request = false;
                 st.lazy.last_sent_id = None;
                 let pending = std::mem::take(&mut st.lazy.pending);
@@ -650,6 +647,7 @@ pub(crate) mod lazy {
                     Outcome::Pending
                 } else {
                     st.phase = LoadPhase::Failed { stale };
+                    st.lazy.retry = if stale || !now.is_finite() { RetryState::Idle } else { RetryState::Cooldown { until: now + RETRY_COOLDOWN_SECS } };
                     let has_sends = !pending.is_empty() || st.lazy.pending.iter().any(|a| matches!(a, PendingAction::Send(_)));
                     let show_toast = (st.lazy.explicit_request || has_sends) && !st.lazy.failure_toast_shown;
                     st.lazy.failure_toast_shown |= show_toast;
