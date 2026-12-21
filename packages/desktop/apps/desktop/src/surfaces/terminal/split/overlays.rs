@@ -189,6 +189,10 @@ mod imp {
         if split_bridge::is_ready() {
             return false;
         }
+        let synced = split_bridge::take_sync();
+        if synced {
+            crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
+        }
         if split_bridge::take_driver_reset() {
             reset_unsettled_driver(s);
         }
@@ -198,13 +202,13 @@ mod imp {
             let _cleared = split_bridge::take_driver_reset();
             reset_unsettled_driver(s);
             tx.cancel_wake(TERMINAL_OVERLAYS_WAKE_KEY);
-            return false;
+            return synced;
         }
         let changed = SPEC.poll(s, tx);
-        if changed && !split_bridge::is_ready() {
+        if changed && !synced && !split_bridge::is_ready() {
             crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
         }
-        changed
+        changed || synced
     }
 
     /// Wires the `App::deliverer()`-backed poll waker once `terminal_surface` finishes loading.
@@ -212,10 +216,10 @@ mod imp {
         SPEC.setup_waker(s, waker);
     }
 
-    /// Returns `true` only while an unloaded load/retry request is queued (never while idle).
+    /// Returns `true` only while an unloaded load/retry request or cancel sync is queued.
     #[inline]
     pub(in super::super) fn needs_poll() -> bool {
-        !split_bridge::is_ready() && split_bridge::has_request()
+        !split_bridge::is_ready() && (split_bridge::has_request() || split_bridge::needs_sync())
     }
 
     /// Drives queued overlay load requests and resets unsettled loads once no demand remains.
@@ -223,11 +227,7 @@ mod imp {
         if split_bridge::is_ready() {
             return false;
         }
-        if split_bridge::take_driver_reset() {
-            reset_unsettled_driver(s);
-            tx.cancel_wake(TERMINAL_OVERLAYS_WAKE_KEY);
-        }
-        if split_bridge::has_request() {
+        if split_bridge::has_request() || split_bridge::needs_sync() {
             return drive_poll(s, tx);
         }
         if matches!(split_bridge::load_state(), LoadState::Loading | LoadState::Failed { stale: false })
@@ -266,9 +266,18 @@ mod imp {
         let _had = cancel_ephemeral_inner(s, tx);
     }
 
-    /// Cancels a pending ephemeral overlay action on Escape, returning `true` when consumed.
+    /// Cancels a pending ephemeral overlay action on Escape (preserving narrow/quote render
+    /// demand), returning `true` when consumed.
     pub(in super::super) fn cancel_on_escape(s: &mut App) -> bool {
-        cancel_ephemeral_inner(s, None)
+        if split_bridge::is_ready() {
+            return false;
+        }
+        let had_action = split_bridge::clear_pending_only();
+        if !has_active_demand(s) {
+            split_bridge::reset_unsettled_load();
+        }
+        reset_after_cancel(s, None, had_action);
+        had_action
     }
 
     /// Cancels pending ephemeral overlay actions tied to a removed or replaced server.

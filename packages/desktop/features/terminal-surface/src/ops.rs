@@ -196,6 +196,8 @@ pub fn select_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab
         changed = true;
     }
     if changed {
+        #[cfg(target_arch = "wasm32")]
+        crate::split_bridge::cancel_on_tab_change(ws_key);
         let _ = crate::touch_keys::reset_ctrl_latch(host);
     }
     focus_terminal_surface(host);
@@ -239,9 +241,14 @@ fn adjacent_key(order: &[&str], current: Option<&str>, offset: i32) -> Option<St
 pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, tx: &mut Tx) {
     #[cfg(target_arch = "wasm32")]
     crate::split_bridge::cancel_for_tab(ws_key, tab_id);
+    #[cfg(target_arch = "wasm32")]
+    let mut active_changed = false;
     if let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key)
         && let Some(idx) = ws.tabs.iter().position(|t| t.id == tab_id)
     {
+        #[cfg(target_arch = "wasm32")]
+        let was_effective_active =
+            ws.active.as_deref() == Some(tab_id) || (ws.active.is_none() && idx == 0);
         ws.tabs.remove(idx);
         if ws.active.as_deref() == Some(tab_id) {
             ws.active = if idx > 0 {
@@ -250,6 +257,14 @@ pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_
                 ws.tabs.first().map(|t| t.id.clone())
             };
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            active_changed = was_effective_active;
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    if active_changed {
+        crate::split_bridge::cancel_on_tab_change(ws_key);
     }
 
     // Closing a tab ends its shell on the server, as Desktop's close does.
@@ -539,6 +554,10 @@ fn insert_stream_with(
         quote_source: Cell::new(None),
         retained: crate::retained::TabRetained::default(),
     });
+    #[cfg(target_arch = "wasm32")]
+    if ws.active.as_deref() != Some(id) {
+        crate::split_bridge::cancel_on_tab_change(ws_key);
+    }
     ws.active = Some(id.to_owned());
     Some(id.to_owned())
 }

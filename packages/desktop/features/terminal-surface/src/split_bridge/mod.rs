@@ -10,7 +10,9 @@
 
 #![forbid(unsafe_code)]
 
+mod cold;
 mod fallback;
+mod pending;
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -22,7 +24,11 @@ use rune::{Cx, El, PointerPress, Tracked, Tx};
 use terminal::TerminalSnapshot;
 
 use crate::grid::QuoteSource;
-use crate::{TerminalSurfaceHost, TerminalTab, ops, panel_key, rename};
+use self::pending::{
+    PendingAction, capture_active_origin, capture_link_token, tab_is_active_routed,
+    tab_label_matches_origin,
+};
+use crate::{TerminalSurfaceHost, TerminalTab, rename};
 
 /// Load lifecycle mirrored from `opencode-desktop`'s `terminal_overlays` split driver.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -32,40 +38,6 @@ pub enum LoadState {
     Loading,
     Ready,
     Failed { stale: bool },
-}
-
-enum PendingAction {
-    Find { wk: String, tid: String },
-    Menu { wk: String, tid: String, press: PointerPress },
-    TabMenu { id: String, press: PointerPress },
-    RenameStart { id: String, source: rename::Source },
-    FollowLink { wk: String, tid: String, pos: (u16, u16), flags: (bool, bool) },
-}
-
-impl PendingAction {
-    fn is_visual(&self) -> bool {
-        matches!(self, Self::Find { .. })
-    }
-
-    fn matches_tab(&self, ws_key: &str, tab_id: &str) -> bool {
-        match self {
-            Self::Find { wk, tid }
-            | Self::Menu { wk, tid, .. }
-            | Self::FollowLink { wk, tid, .. } => wk == ws_key && tid == tab_id,
-            Self::TabMenu { id, .. } | Self::RenameStart { id, .. } => id == tab_id,
-        }
-    }
-
-    fn matches_server(&self, server_base: &str) -> bool {
-        match self {
-            Self::Find { wk, .. }
-            | Self::Menu { wk, .. }
-            | Self::FollowLink { wk, .. } => {
-                wk.split_once('\0').is_some_and(|(srv, _)| srv == server_base)
-            }
-            Self::TabMenu { .. } | Self::RenameStart { .. } => true,
-        }
-    }
 }
 
 type FindOpenHook = fn(&mut dyn TerminalSurfaceHost, &str, &str);
@@ -88,24 +60,24 @@ type ReloadHook = fn(&mut dyn Any);
 type CancelHook = fn(&mut dyn Any, &mut Tx);
 
 #[derive(Clone, Copy)]
-struct OverlayHooks {
-    find_open: FindOpenHook,
-    find_bar: FindBarHook,
-    menu_open: MenuOpenHook,
-    osc8_dialog: OverlayDialogHook,
-    osc8_answer: OverlayAnswerHook,
-    paste_dialog: OverlayDialogHook,
-    paste_answer: OverlayAnswerHook,
-    touch_keys_bar: TouchKeysBarHook,
-    narrow_view: NarrowViewHook,
-    quote_bar: QuoteBarHook,
-    quote_origin: QuoteOriginHook,
-    links_follow: LinksFollowHook,
-    rename_field: RenameFieldHook,
-    rename_menu: RenameMenuHook,
-    rename_start: RenameStartHook,
-    rename_poll: RenamePollHook,
-    rename_reply: RenameReplyHook,
+pub(super) struct OverlayHooks {
+    pub(super) find_open: FindOpenHook,
+    pub(super) find_bar: FindBarHook,
+    pub(super) menu_open: MenuOpenHook,
+    pub(super) osc8_dialog: OverlayDialogHook,
+    pub(super) osc8_answer: OverlayAnswerHook,
+    pub(super) paste_dialog: OverlayDialogHook,
+    pub(super) paste_answer: OverlayAnswerHook,
+    pub(super) touch_keys_bar: TouchKeysBarHook,
+    pub(super) narrow_view: NarrowViewHook,
+    pub(super) quote_bar: QuoteBarHook,
+    pub(super) quote_origin: QuoteOriginHook,
+    pub(super) links_follow: LinksFollowHook,
+    pub(super) rename_field: RenameFieldHook,
+    pub(super) rename_menu: RenameMenuHook,
+    pub(super) rename_start: RenameStartHook,
+    pub(super) rename_poll: RenamePollHook,
+    pub(super) rename_reply: RenameReplyHook,
 }
 
 thread_local! {
@@ -119,6 +91,7 @@ thread_local! {
     static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
     static NEEDS_DRIVER_RESET: Cell<bool> = const { Cell::new(false) };
+    static NEEDS_SYNC: Cell<bool> = const { Cell::new(false) };
     static WANTS_NARROW: Cell<bool> = const { Cell::new(false) };
     static WANTS_QUOTE: Cell<bool> = const { Cell::new(false) };
     static WANTS_FIND: Cell<bool> = const { Cell::new(false) };
@@ -140,6 +113,11 @@ fn wake_host() {
     if let Some(wake) = HOST_WAKE.get() {
         wake();
     }
+}
+
+fn wake_or_request_reset() {
+    NEEDS_SYNC.set(true);
+    wake_host();
 }
 
 /// Registers host callbacks used to schedule chunk loads, reload after a stale build, or reset the
@@ -193,6 +171,26 @@ pub fn take_driver_reset() -> bool {
 }
 
 #[inline]
+pub fn needs_sync() -> bool {
+    NEEDS_SYNC.get() || NEEDS_DRIVER_RESET.get()
+}
+
+#[inline]
+pub fn take_sync() -> bool {
+    NEEDS_SYNC.replace(false)
+}
+
+/// Returns `true` when an unloaded, Escape-cancellable ephemeral action is pending (always `false`
+/// once ready, when empty, or for non-visual actions after terminal stale-build failure).
+pub(crate) fn has_pending_ephemeral() -> bool {
+    if is_ready() {
+        return false;
+    }
+    let stale = matches!(LOAD_STATE.get(), LoadState::Failed { stale: true });
+    PENDING.with(|cell| cell.borrow().as_ref().is_some_and(|act| act.is_visual() || !stale))
+}
+
+#[inline]
 pub fn has_pending_action() -> bool {
     PENDING.with(|cell| cell.borrow().is_some())
 }
@@ -225,6 +223,52 @@ pub fn clear_non_visual_pending() {
     });
     if cleared {
         touch_ready();
+    }
+}
+
+/// Clears only an Escape-cancellable buffered action (`PENDING`), leaving narrow/quote render
+/// demand intact. Returns `true` when an action was dropped.
+pub fn clear_pending_only() -> bool {
+    if !has_pending_ephemeral() {
+        return false;
+    }
+    let cleared = PENDING.with(|cell| cell.borrow_mut().take().is_some());
+    if cleared {
+        touch_ready();
+    }
+    cleared
+}
+
+/// Cancels a pending ephemeral overlay/find action on bare Escape from a focused terminal.
+pub(crate) fn cancel_pending_ephemeral(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
+    if !clear_pending_only() {
+        return false;
+    }
+    tx.instant();
+    let _touched = host.terminal_mut();
+    wake_or_request_reset();
+    true
+}
+
+/// Clears pending ephemeral actions and quote/find render demand in `ws_key` when the active
+/// terminal tab changes (`prev != next`), preserving narrow-view render demand.
+pub(crate) fn cancel_on_tab_change(ws_key: &str) {
+    if is_ready() {
+        return;
+    }
+    let cleared_action = PENDING.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.as_ref().is_some_and(|act| act.matches_workspace(ws_key)) {
+            slot.take().is_some()
+        } else {
+            false
+        }
+    });
+    let cleared_quote = WANTS_QUOTE.replace(false);
+    let cleared_find = WANTS_FIND.replace(false);
+    if cleared_action || cleared_quote || cleared_find {
+        touch_ready();
+        wake_or_request_reset();
     }
 }
 
@@ -272,7 +316,7 @@ pub(crate) fn cancel_for_tab(ws_key: &str, tab_id: &str) {
     });
     if cleared {
         touch_ready();
-        wake_host();
+        wake_or_request_reset();
     }
 }
 
@@ -336,32 +380,14 @@ pub fn install_for<H: TerminalSurfaceHost + 'static>() {
     let _load = LOAD_REQ.replace(false);
     let _retry = RETRY_REQ.replace(false);
     NEEDS_DRIVER_RESET.set(false);
+    NEEDS_SYNC.set(false);
     WANTS_NARROW.set(false);
     WANTS_QUOTE.set(false);
     WANTS_FIND.set(false);
     set_state(LoadState::Ready);
 }
 
-fn tab_is_active_routed(host: &dyn TerminalSurfaceHost, wk: &str, tid: &str) -> bool {
-    let server_ok = host.is_story_stage()
-        || (host.is_checked_out_server_routed()
-            && wk.split_once('\0').is_some_and(|(srv, _)| srv == ops::server_id_str(host)));
-    if !server_ok || ops::terminal_tab_untracked(host, wk, tid).is_none() {
-        return false;
-    }
-    host.side_tab_visible(&panel_key(tid)) || host.narrow_terminal_active()
-}
-
-fn active_tab_exists(host: &dyn TerminalSurfaceHost, id: &str) -> bool {
-    if !host.is_story_stage() && !host.is_checked_out_server_routed() {
-        return false;
-    }
-    let Some(sid) = host.active_session_id() else { return false };
-    let wk = ops::terminal_workspace_key_for_session(host, sid);
-    ops::terminal_tab_untracked(host, &wk, id).is_some()
-}
-
-/// Replays the buffered overlay action if its target terminal is still routed and visible.
+/// Replays the buffered overlay action if its originating tab and snapshot are still current.
 pub fn replay_pending(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
     let pending = PENDING.with(|cell| cell.borrow_mut().take());
     WANTS_NARROW.set(false);
@@ -378,13 +404,20 @@ pub fn replay_pending(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
         PendingAction::Menu { wk, tid, press } if tab_is_active_routed(host, &wk, &tid) => {
             (hooks.menu_open)(host, &wk, &tid, press, tx);
         }
-        PendingAction::TabMenu { id, press } if active_tab_exists(host, &id) => {
+        PendingAction::TabMenu { wk, id, origin_active, press }
+            if tab_label_matches_origin(host, &wk, &id, origin_active.as_deref()) =>
+        {
             (hooks.rename_menu)(host, &id, press, tx);
         }
-        PendingAction::RenameStart { id, source } if active_tab_exists(host, &id) => {
+        PendingAction::RenameStart { wk, id, origin_active, source }
+            if tab_label_matches_origin(host, &wk, &id, origin_active.as_deref()) =>
+        {
             (hooks.rename_start)(host, &id, source, tx);
         }
-        PendingAction::FollowLink { wk, tid, pos, flags } if tab_is_active_routed(host, &wk, &tid) => {
+        PendingAction::FollowLink { wk, tid, pos, flags, snap }
+            if tab_is_active_routed(host, &wk, &tid)
+                && capture_link_token(host, &wk, &tid, pos.1) == Some(snap) =>
+        {
             (hooks.links_follow)(host, &wk, &tid, pos, flags, tx);
         }
         _ => {}
@@ -593,7 +626,10 @@ pub(crate) fn links_follow(
         (hooks.links_follow)(host, wk, tid, pos, flags, tx);
         return;
     }
-    queue_action(PendingAction::FollowLink { wk: wk.to_owned(), tid: tid.to_owned(), pos, flags });
+    let Some(snap) = capture_link_token(host, wk, tid, pos.1) else {
+        return;
+    };
+    queue_action(PendingAction::FollowLink { wk: wk.to_owned(), tid: tid.to_owned(), pos, flags, snap });
 }
 
 pub(crate) fn rename_field<H: TerminalSurfaceHost + 'static>(
@@ -614,7 +650,10 @@ pub(crate) fn rename_menu(
         (hooks.rename_menu)(host, id, press, tx);
         return;
     }
-    queue_action(PendingAction::TabMenu { id: id.to_owned(), press });
+    let Some((wk, origin_active)) = capture_active_origin(host) else {
+        return;
+    };
+    queue_action(PendingAction::TabMenu { wk, id: id.to_owned(), origin_active, press });
 }
 
 pub(crate) fn rename_start(
@@ -627,7 +666,10 @@ pub(crate) fn rename_start(
         (hooks.rename_start)(host, id, source, tx);
         return;
     }
-    queue_action(PendingAction::RenameStart { id: id.to_owned(), source });
+    let Some((wk, origin_active)) = capture_active_origin(host) else {
+        return;
+    };
+    queue_action(PendingAction::RenameStart { wk, id: id.to_owned(), origin_active, source });
 }
 
 pub(crate) fn rename_poll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
@@ -644,93 +686,5 @@ pub(crate) fn apply_rename_reply(
 ) {
     if let Some(hooks) = HOOKS.get() {
         (hooks.rename_reply)(host, ws, id, attempt, answer, tx);
-    }
-}
-
-/// Cold submodule bindings reachable exclusively through [`install_for`].
-mod cold {
-    use std::any::Any;
-
-    use opencode_ui::palette::Pal;
-    use rune::{Cx, El, el};
-
-    use super::{OverlayHooks, fallback};
-    use crate::grid::quote;
-    use crate::{TerminalSurfaceHost, find, links, menu, narrow, osc8, paste, rename, touch_keys};
-
-    fn osc8_dialog_hook<H: TerminalSurfaceHost + 'static>(
-        host: &dyn Any,
-        p: &Pal,
-        cx: &dyn Any,
-    ) -> Vec<El> {
-        let (Some(s), Some(cx)) = (host.downcast_ref::<H>(), cx.downcast_ref::<Cx<H>>()) else {
-            return Vec::new();
-        };
-        osc8::dialog_impl(s, p, cx)
-    }
-
-    fn paste_dialog_hook<H: TerminalSurfaceHost + 'static>(
-        host: &dyn Any,
-        p: &Pal,
-        cx: &dyn Any,
-    ) -> Vec<El> {
-        let (Some(s), Some(cx)) = (host.downcast_ref::<H>(), cx.downcast_ref::<Cx<H>>()) else {
-            return Vec::new();
-        };
-        paste::dialog_impl(s, p, cx)
-    }
-
-    fn touch_keys_bar_hook<H: TerminalSurfaceHost + 'static>(
-        host: &dyn Any,
-        p: &Pal,
-        wk: &str,
-        tab_id: &str,
-    ) -> El {
-        let Some(s) = host.downcast_ref::<H>() else {
-            return fallback::touch_keys(p);
-        };
-        touch_keys::bar_impl(s, p, wk, tab_id)
-    }
-
-    fn narrow_view_hook<H: TerminalSurfaceHost + 'static>(
-        host: &dyn Any,
-        p: &Pal,
-        sid: &str,
-    ) -> El {
-        let Some(s) = host.downcast_ref::<H>() else {
-            return el();
-        };
-        narrow::view_impl(s, p, sid)
-    }
-
-    fn rename_field_hook<H: TerminalSurfaceHost + 'static>(
-        host: &dyn Any,
-        p: &Pal,
-        id: &str,
-    ) -> Option<El> {
-        let s = host.downcast_ref::<H>()?;
-        rename::field(s, p, id)
-    }
-
-    pub(super) fn build<H: TerminalSurfaceHost + 'static>() -> OverlayHooks {
-        OverlayHooks {
-            find_open: find::open_impl,
-            find_bar: find::bar_impl::<H>,
-            menu_open: menu::open_impl,
-            osc8_dialog: osc8_dialog_hook::<H>,
-            osc8_answer: osc8::answer_impl,
-            paste_dialog: paste_dialog_hook::<H>,
-            paste_answer: paste::answer_paste_impl,
-            touch_keys_bar: touch_keys_bar_hook::<H>,
-            narrow_view: narrow_view_hook::<H>,
-            quote_bar: quote::render_bar_impl::<H>,
-            quote_origin: quote::origin_impl,
-            links_follow: links::follow_with_flags,
-            rename_field: rename_field_hook::<H>,
-            rename_menu: rename::menu,
-            rename_start: rename::start,
-            rename_poll: rename::poll,
-            rename_reply: rename::apply_rename_reply,
-        }
     }
 }

@@ -122,17 +122,6 @@ fn handle_quote_press(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: 
 }
 
 /// Floating Quote button matching Desktop's `TerminalQuote` toolbar.
-pub(super) fn render_bar<H: TerminalSurfaceHost + 'static>(p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> Option<El> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        crate::split_bridge::quote_bar(p, ws_key, tab_id, cell)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        Some(render_bar_impl::<H>(p, ws_key, tab_id, cell))
-    }
-}
-
 pub(crate) fn render_bar_impl<H: TerminalSurfaceHost + 'static>(p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> El {
     let (wk, tid) = (ws_key.to_owned(), tab_id.to_owned());
     let button = quote_button_shell(p)
