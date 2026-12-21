@@ -3,14 +3,18 @@ export * as SubagentTool from "./subagent.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
-import { Effect, Predicate, Schema } from "effect"
+import { DateTime, Effect, Predicate, Schema, Stream } from "effect"
+import { Automation } from "@opencode/schema/automation"
+import { CodeModeAgents } from "../../codemode/agents.js"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
+import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
+import { SessionStopTree } from "../../session/stop-tree.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import { Flag } from "../../flag.js"
@@ -252,10 +256,47 @@ export const Plugin = {
           ),
         ].join("\n")
       })
+    // Committing a revert drops the turns from its boundary message on. A subagent started by one of them that is still
+    // running would report into history that no longer explains it and start another turn, so stop every running child
+    // created at or after the boundary. Children started earlier, by kept turns or by commands, keep running.
+    const { stopTree } = SessionStopTree.make(sessions, jobs)
+    const stopReverted = Effect.fnUntraced(function* (parentID: SessionSchema.ID, boundary: SessionMessage.ID) {
+      const children = yield* sessions.list({ parentID, limit: 1000 }).pipe(Effect.orDie)
+      const active = yield* sessions.active
+      for (const child of children.data) {
+        // An agent() worker belongs to its script, and an automation run to its automation.
+        if (Automation.isRunSession(child.id) || CodeModeAgents.sessionMarker(child.id, child.metadata) !== undefined)
+          continue
+        if (!createdSince(DateTime.toEpochMillis(child.time.created), boundary)) continue
+        if (active.has(child.id) || (yield* jobs.get(child.id))?.status === "running") yield* stopTree(child.id)
+      }
+    })
+    yield* ctx.event.subscribe({ types: ["session.revert.committed"] }).pipe(
+      Stream.runForEach((event) =>
+        stopReverted(event.data.sessionID, event.data.to).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("failed to stop subagents of reverted turns", { sessionID: event.data.sessionID, cause }),
+          ),
+        ),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+
     yield* ctx.session.hook("context", hook)
     yield* ctx.session.hook("compaction", hook)
     yield* ctx.session.hook("generate", hook)
   }),
+}
+
+// The revert boundary's row is gone by the time the commit is observed, so its time comes from its ID: an ascending ID
+// starts with 12 hex digits of (milliseconds * 0x1000 + counter), truncated to 48 bits, which keeps the milliseconds
+// modulo 2^36 (about 795 days). Comparing modulo that span holds for any child created within about 397 days of it.
+const span = 2 ** 36
+const createdSince = (created: number, boundary: SessionMessage.ID) => {
+  const encoded = Number.parseInt(boundary.slice("msg_".length, "msg_".length + 12), 16)
+  if (!Number.isFinite(encoded)) return false
+  const millis = Math.floor(encoded / 0x1000)
+  return (((created % span) - millis + span) % span) < span / 2
 }
 
 /** A model a caller named as "providerID/modelID" or "providerID/modelID#variant", checked to be an available chat model. */
