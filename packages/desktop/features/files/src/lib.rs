@@ -81,6 +81,7 @@ pub struct SessionFiles {
     pub expanded_dirs: BTreeSet<String>,
     pub listed_dirs: BTreeSet<String>,
     pub tree: TreeModel<FileNode<bool>>,
+    pub(crate) reveal: tree_machine::TreeReveal,
     /// Recently opened paths, oldest first (at most 30; the oldest drops off the front in O(1)).
     pub recent: VecDeque<String>,
     pub highlighted_filter_path: Option<String>,
@@ -172,6 +173,7 @@ impl Default for SessionFiles {
             expanded_dirs: BTreeSet::new(),
             listed_dirs: BTreeSet::new(),
             tree: TreeModel::new().key("files-tree"),
+            reveal: Default::default(),
             recent: VecDeque::new(),
             highlighted_filter_path: None,
             search: Search::Idle,
@@ -309,6 +311,7 @@ impl SessionFiles {
     /// Releases all buffers (code, decoded images, video players, tables, HTML, code-path checks,
     /// pending jumps/link opens) when a file side tab closes or a preview tab is displaced.
     pub fn close_file(&mut self, path: &str) {
+        self.reveal.step(tree_machine::RevealEvent::Closed(path));
         self.clear_filtered_cache();
         self.invalidate_document(path);
         self.remove_image(path);

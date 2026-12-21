@@ -300,6 +300,7 @@ pub fn toggle_workspace_dir_in(host: &mut dyn FilesHost, sid: &str, dir_path: &s
     let is_live = host.is_live();
     let need_fetch = {
         let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
+        ws.reveal.step(crate::tree_machine::RevealEvent::Cancel);
         let added = !ws.expanded_dirs.remove(dir_path);
         if added { ws.expanded_dirs.insert(dir_path.to_owned()); }
         // `known_files`/`known_dirs` (and `build_workspace_tree` placeholders) are unchanged here.
@@ -509,6 +510,7 @@ pub fn start_read(host: &mut dyn FilesHost, sid: &str, path: &str, attempt: u64)
 
 /// Opens workspace-relative `path` (local or remote) as an isolated `oc-preview://` tab.
 pub fn open_html_in_browser(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
+    if let Some(ws) = host.files_mut().sessions.get_mut(sid) { ws.reveal.step(crate::tree_machine::RevealEvent::Cancel); }
     host.open_workspace_preview(sid, path, tx);
 }
 
@@ -560,7 +562,7 @@ fn open_workspace_file_from(
 ) {
     // A skill's or a machine's file is no file of the folder the browser pane can show.
     if lines.is_none() && !crate::data::is_virtual(path) && host.opens_as_page(path) {
-        host.open_workspace_preview(sid, path, tx);
+        open_html_in_browser(host, sid, path, tx);
         return;
     }
     open_workspace_file_in_viewer(host, sid, path, preview, lines, steal_focus, false, origin, tx);
@@ -664,6 +666,7 @@ fn open_workspace_file_in_viewer(
     let outside = crate::data::is_outside(path);
     let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
     ws.narrow = ws.narrow.step(narrow::NarrowFilesEvent::Opened);
+    ws.reveal.step(crate::tree_machine::RevealEvent::Cancel);
     ws.push_recent(path);
     // Ensure parent folders in the tree are expanded so the active file highlights in context.
     let parts: Vec<&str> = if outside { Vec::new() } else { path.split('/').collect() };

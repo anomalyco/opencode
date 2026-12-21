@@ -218,6 +218,7 @@ impl FilesPane {
                 .saturating_add(count_packed(&ws.known_files))
                 .saturating_add(count_set(&ws.known_dirs))
                 .saturating_add(btree_set_bytes(&ws.expanded_dirs))
+                .saturating_add(ws.reveal.path().map_or(0, str::len))
                 .saturating_add(btree_set_bytes(&ws.listed_dirs))
                 .saturating_add(tree_bytes)
                 .saturating_add(search_bytes)

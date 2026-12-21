@@ -4,6 +4,7 @@ use opencode_kit::path;
 use rune::Tx;
 
 use super::is_bare_word;
+use crate::tree_machine::{RevealEvent, TreeReveal, ancestors};
 use crate::{FilesHost, LinkOpen, data, markdown, ops, pdf, video};
 
 /// Opens `path` (relative to `sid` or absolute) in the viewer once it's known to exist, at
@@ -103,6 +104,9 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
         markdown::scroll_to_heading(host, sid, path, &h, tx);
     }
     ops::open_workspace_file_for_session(host, sid, path, false, link.lines, false, tx);
+    if data::is_outside(path) { return; }
+    let Some(ws) = host.files_mut().sessions.get_mut(sid) else { return };
+    ws.reveal.step(RevealEvent::File(path));
 }
 
 /// Expands `rel_dir` (and its ancestor folders; `""` opens the workspace root) in the side-panel
@@ -110,32 +114,66 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
 /// live servers.
 pub(crate) fn open_workspace_directory(host: &mut dyn FilesHost, sid: &str, rel_dir: &str, tx: &mut Tx) {
     ops::ensure_workspace_files(host, sid);
-    let is_live = host.is_live();
     let norm = data::normalize_path(rel_dir);
-    let mut to_fetch = Vec::new();
     {
         let pane = host.files_mut();
         pane.filter = rune::TextEdit::new("");
         let ws = pane.sessions.entry(sid.to_owned()).or_default();
         ws.highlighted_filter_path = None;
+        ws.reveal.step(RevealEvent::Directory(&norm));
         ws.narrow = ws.narrow.step(crate::narrow::NarrowFilesEvent::AllFiles);
-        if !norm.is_empty() {
-            let parts: Vec<&str> = norm.split('/').collect();
-            for i in 0..parts.len() {
-                let prefix = parts[..=i].join("/");
-                ws.expanded_dirs.insert(prefix.clone());
-                if is_live && !ws.listed_dirs.contains(&prefix) {
-                    to_fetch.push(prefix);
-                }
-            }
-        }
+        ws.expanded_dirs.extend(ancestors(&norm).map(str::to_owned));
         ws.rebuild_tree();
     }
-    if !to_fetch.is_empty() && let Some((srv, directory)) = ops::live_server_and_dir(host, sid) {
-        ops::spawn_dir_batch(host, srv, sid.to_owned(), directory, to_fetch, false, 0);
-    }
+    list_ancestors(host, sid, &norm);
     host.open_side_tab(sid, data::OPEN_TAB_KEY, true, false, false, tx);
     host.set_file_filter("", false);
+}
+
+fn list_ancestors(host: &dyn FilesHost, sid: &str, dir: &str) -> bool {
+    if !host.is_live() { return false; }
+    let Some(ws) = host.files_untracked().sessions.get(sid) else { return false };
+    let dirs: Vec<_> = ancestors(dir)
+        .filter(|p| !ws.listed_dirs.contains(*p))
+        .map(str::to_owned)
+        .collect();
+    if !dirs.is_empty() && let Some((srv, directory)) = ops::live_server_and_dir(host, sid) {
+        ops::spawn_dir_batch(host, srv, sid.to_owned(), directory, dirs, false, 0);
+        return true;
+    }
+    false
+}
+
+pub(crate) fn reveal_tree_link(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
+    let pane = host.files_untracked();
+    let Some(sid) = pane.shown_session.as_deref() else { return false };
+    let Some(ws) = pane.sessions.get(sid) else { return false };
+    let Some(path) = ws.reveal.path() else { return false };
+    if !ws.tree_load.is_ready() || !host.unfiltered_files_tree_shown(sid) { return false; }
+    // Narrow All files has no side tab. Its session and browse state determine visibility.
+    let directory = matches!(ws.reveal, TreeReveal::Directory(_));
+    let expected = if directory { None } else { Some(path) };
+    let file = pane.shown.as_ref().filter(|(s, _)| s == sid).map(|(_, p)| p.as_str());
+    let event = if pane.shown_side_open && file != expected {
+        RevealEvent::Cancel
+    } else if ws.tree.visible_row(path).is_some() {
+        RevealEvent::Shown
+    } else if !matches!(ws.reveal, TreeReveal::File(_)) {
+        return false;
+    } else if let Some((parent, _)) = path.rsplit_once('/') && list_ancestors(host, sid, parent) {
+        RevealEvent::Listing
+    } else {
+        RevealEvent::Cancel
+    };
+    let sid = sid.to_owned();
+    if let Some(ws) = host.files_mut().sessions.get_mut(&sid)
+        && let Some(target) = ws.reveal.step(event)
+    {
+        if !directory { ws.tree.select(&target); }
+        tx.scroll_into_view_in("files-tree", format!("ft:{target}"));
+        return true;
+    }
+    false
 }
 
 /// A workspace read returns 404 when a directory symlink leads outside the physical root.

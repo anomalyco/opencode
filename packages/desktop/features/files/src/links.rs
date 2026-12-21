@@ -26,6 +26,7 @@ mod parse;
 mod reveal;
 
 use file::open_file_link;
+pub(crate) use file::reveal_tree_link;
 pub(crate) use file::{finish_file_link, open_workspace_directory};
 use parse::{collapse, decode, machine, parse_l_fragment, scheme, split_line_suffix};
 pub use parse::slug;
@@ -304,7 +305,7 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
             }
         }
         Link::Inside { path, lines: None, .. } if host.opens_as_page(&path) => {
-            host.open_workspace_preview(sid, &path, tx);
+            crate::ops::open_html_in_browser(host, sid, &path, tx);
         }
         Link::Inside { path, lines, heading } => open_file_link(host, sid, &path, lines, heading, tx),
         Link::Outside { path, lines, heading } => {

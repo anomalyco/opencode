@@ -21,6 +21,11 @@ use crate::App;
 const PLUGIN: &str = "file";
 const FILTER_EDITOR: usize = 0;
 
+pub(crate) fn filter_active(app: &App) -> bool {
+    let Ok(editors) = rune::Tracked::untracked(&app.plugins).editors.try_borrow() else { return true };
+    editors.get(PLUGIN, FILTER_EDITOR).is_some_and(|edit| !edit.text.trim().is_empty())
+}
+
 fn blur_for_filter(app: &mut App) {
     app.composer.focused = false;
     super::super::blur_fields(app);

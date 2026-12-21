@@ -361,6 +361,9 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn files_tree_shown_session(&self) -> Option<String> {
         None
     }
+    /// Only the built-in, unfiltered tree mounts the `files-tree` scroll target.
+    fn unfiltered_files_tree_shown(&self, sid: &str) -> bool;
+
     /// Returns whether `sid`'s workspace file tree is currently visible on screen (built-in Files
     /// panel or any visible third-party plugin `ui.fileTree`).
     fn files_tree_shown_for(&self, sid: &str) -> bool {

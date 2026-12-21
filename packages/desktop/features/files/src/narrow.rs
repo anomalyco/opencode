@@ -49,7 +49,10 @@ const TAB: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
 
 fn on_all_files_press(host: &mut dyn FilesHost, sid: &str, tx: &mut Tx) {
     tx.instant();
-    let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
+    // Switching to Browse keeps the same narrow view and active tab.
+    let pane = host.files_mut();
+    pane.last_vis_stamp.set(None);
+    let ws = pane.sessions.entry(sid.to_owned()).or_default();
     ws.narrow = ws.narrow.step(NarrowFilesEvent::AllFiles);
 }
 

@@ -300,6 +300,10 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         // `sessions`, and `fixture`, so `vis_quiet` wakes once a reachable binding arrives.
         host.files().last_vis_stamp.set(host.visibility_stamp());
     }
+    // Filter edits can restore the tree without changing the visibility stamp.
+    if !route_deferred {
+        changed |= crate::links::reveal_tree_link(host, tx);
+    }
     // Run after visibility updates so `Cooldown -> Scheduled` transitions from `watch::shown`
     // or `ops::on_tree_shown` arm `tx.wake_after` in the same tick.
     changed |= poll_tree_timers(host, tx);
