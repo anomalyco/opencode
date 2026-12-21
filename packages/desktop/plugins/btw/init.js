@@ -49,6 +49,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const MAX_PARENT_HOPS = 32;
     const owners = Object.create(null);
     const ownerOrder = [];
+    let prewarmOwners = true;
 
     function rememberOwner(id, sid) {
         if (!id || !sid) {
@@ -61,6 +62,18 @@ module.exports = plugin.defineWindow((ctx) => {
             }
         }
         owners[id] = sid;
+    }
+
+    function touchOwner(id) {
+        const last = ownerOrder.length - 1;
+        if (last <= 0 || ownerOrder[last] === id) {
+            return;
+        }
+        const idx = ownerOrder.indexOf(id);
+        if (idx !== -1) {
+            ownerOrder.splice(idx, 1);
+            ownerOrder.push(id);
+        }
     }
 
     function forgetOwner(id) {
@@ -77,14 +90,28 @@ module.exports = plugin.defineWindow((ctx) => {
     function saved(session) {
         const v = chats.Get(session);
         const list = v && typeof v === "object" && Array.isArray(v.chats) ? v.chats : [];
-        if (session && list.length <= MAX_OWNERS) {
+        if (session && prewarmOwners && list.length <= MAX_OWNERS) {
             for (const c of list) {
-                if (c && c.id) {
+                if (ownerOrder.length >= MAX_OWNERS) {
+                    break;
+                }
+                if (c && c.id && !hasOwn.call(owners, c.id)) {
                     rememberOwner(c.id, session);
                 }
             }
         }
         return list;
+    }
+
+    function activeTabServer(tabs) {
+        if (Array.isArray(tabs)) {
+            for (const t of tabs) {
+                if (t && t.active && t.server) {
+                    return t.server;
+                }
+            }
+        }
+        return "";
     }
 
     // Anchors a side question to the open tab's root session when asked inside a subagent so the
@@ -94,11 +121,17 @@ module.exports = plugin.defineWindow((ctx) => {
         if (!sid) {
             return sid;
         }
+        let resolvedServer = serverId || "";
+        let tabs = null;
+        if (!resolvedServer) {
+            tabs = Tabs.List();
+            resolvedServer = activeTabServer(tabs);
+        }
         const open = Object.create(null);
         const list = Sessions.Open();
         if (Array.isArray(list)) {
             for (const s of list) {
-                if (s && s.id) {
+                if (s && s.id && (!resolvedServer || !s.serverId || s.serverId === resolvedServer)) {
                     open[s.id] = true;
                 }
             }
@@ -120,13 +153,15 @@ module.exports = plugin.defineWindow((ctx) => {
         if (hasOwn.call(open, cur)) {
             return cur;
         }
-        const tabs = Tabs.List();
+        if (tabs === null) {
+            tabs = Tabs.List();
+        }
         if (Array.isArray(tabs)) {
             let activeSid = "";
             let matchedCur = "";
             for (const t of tabs) {
                 const tabSid = t && t.sessionId ? t.sessionId : "";
-                if (!tabSid || (serverId && t.server && t.server !== serverId)) {
+                if (!tabSid || (resolvedServer && t.server && t.server !== resolvedServer)) {
                     continue;
                 }
                 if (tabSid === sid) {
@@ -192,11 +227,24 @@ module.exports = plugin.defineWindow((ctx) => {
                 return recordColdOwner(id, cur, deferRefresh);
             }
         }
+        let tabs = null;
+        if (!serverId) {
+            const current = Sessions.Routed();
+            if (current && current.id === session && current.serverId) {
+                serverId = current.serverId;
+            } else {
+                tabs = Tabs.List();
+                serverId = activeTabServer(tabs);
+            }
+        }
         const open = Sessions.Open();
         if (Array.isArray(open)) {
             for (const s of open) {
                 const openId = s && s.id ? s.id : "";
                 if (!openId || hasOwn.call(checked, openId)) {
+                    continue;
+                }
+                if (serverId && s.serverId && s.serverId !== serverId) {
                     continue;
                 }
                 checked[openId] = true;
@@ -205,7 +253,9 @@ module.exports = plugin.defineWindow((ctx) => {
                 }
             }
         }
-        const tabs = Tabs.List();
+        if (tabs === null) {
+            tabs = Tabs.List();
+        }
         if (Array.isArray(tabs)) {
             const rest = [];
             for (const t of tabs) {
@@ -451,18 +501,33 @@ module.exports = plugin.defineWindow((ctx) => {
         icon: "comment",
         transient: true,
         list: (session, open) => {
+            const canDefer = open.length <= MAX_OWNERS;
+            const keepWarm = canDefer && ownerOrder.length + open.length > MAX_OWNERS;
+            const prevPrewarm = prewarmOwners;
+            if (keepWarm) {
+                prewarmOwners = false;
+                for (const id of open) {
+                    if (id && hasOwn.call(owners, id)) {
+                        touchOwner(id);
+                    }
+                }
+            }
             const bySession = Object.create(null);
             const tabs = [];
-            for (const id of open) {
-                const sid = owner(session, id, true);
-                if (!sid) {
-                    continue;
+            try {
+                for (const id of open) {
+                    const sid = owner(session, id, canDefer);
+                    if (!sid) {
+                        continue;
+                    }
+                    const stored = hasOwn.call(bySession, sid) ? bySession[sid] : (bySession[sid] = saved(sid));
+                    const question = machine.tab(state, stored, sid, id);
+                    if (question) {
+                        tabs.push({ instance: id, title: question });
+                    }
                 }
-                const stored = hasOwn.call(bySession, sid) ? bySession[sid] : (bySession[sid] = saved(sid));
-                const question = machine.tab(state, stored, sid, id);
-                if (question) {
-                    tabs.push({ instance: id, title: question });
-                }
+            } finally {
+                prewarmOwners = prevPrewarm;
             }
             return tabs;
         },
