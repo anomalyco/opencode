@@ -412,7 +412,7 @@ mod ops {
         }
         fn streaming_motion(&self) -> bool { streaming_motion(self) }
         fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
-        fn has_matching_code_block(&self, src: &str) -> bool { S::has_markdown_code_blocks() && super::diff::may_have_matching_code_block::<S>(src) }
+        fn has_matching_code_block(&self, src: &str) -> bool { S::has_markdown_code_blocks() && crate::style::diff::may_have_matching_code_block::<S>(src) }
         fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }
         fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
         fn has_rewrite_markdown(&self, src: &str) -> bool { S::rewrite_markdown(src).is_some() }
