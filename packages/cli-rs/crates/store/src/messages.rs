@@ -614,8 +614,11 @@ impl State {
         }
     }
 
-    /// True when a compaction settlement at `seq` or newer was already processed for `session`.
+    /// True when a compaction settlement at `seq` or newer was already processed for a followed `session`.
     pub(crate) fn seen_compaction(&mut self, session: &SessionID, seq: i64) -> bool {
+        if self.is_missing(session) || !self.follows(session) {
+            return false;
+        }
         let record = self.sessions.get_or_insert(session);
         if record.compaction_seq.is_some_and(|last| last >= seq) {
             return true;
