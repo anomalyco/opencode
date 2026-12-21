@@ -201,20 +201,33 @@ pub fn loopback_origin(url: &str) -> Option<String> {
     };
     let authority = rest.split(['/', '?', '#']).next()?;
     let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
-    let loopback = match authority.strip_prefix('[') {
-        Some(v6) => {
-            let (host, after) = v6.split_once(']')?;
-            host.eq_ignore_ascii_case("::1").then(|| after.strip_prefix(':').unwrap_or(""))
+    #[cfg(opencode_client_core)]
+    {
+        let parsed = opencode_client_core::server::url::normalize_origin(&[scheme, "://", authority].concat()).ok()?;
+        if opencode_client_core::server::url::classify_host(&parsed.host)
+            != opencode_client_core::server::url::ConnectionRoute::Loopback
+        {
+            return None;
         }
-        None => {
-            let (host, port) = authority.rsplit_once(':').unwrap_or((authority, ""));
-            (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host.eq_ignore_ascii_case("[::1]")).then_some(port)
-        }
-    };
-    let port = loopback?;
-    let default = if scheme == "https" { "443" } else { "80" };
-    let port = if port.is_empty() || port == default { default } else { port };
-    Some(format!("{scheme}://127.0.0.1:{port}"))
+        return Some(format!("{scheme}://127.0.0.1:{}", parsed.effective_port()));
+    }
+    #[cfg(not(opencode_client_core))]
+    {
+        let loopback = match authority.strip_prefix('[') {
+            Some(v6) => {
+                let (host, after) = v6.split_once(']')?;
+                host.eq_ignore_ascii_case("::1").then(|| after.strip_prefix(':').unwrap_or(""))
+            }
+            None => {
+                let (host, port) = authority.rsplit_once(':').unwrap_or((authority, ""));
+                (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host.eq_ignore_ascii_case("[::1]")).then_some(port)
+            }
+        };
+        let port = loopback?;
+        let default = if scheme == "https" { "443" } else { "80" };
+        let port = if port.is_empty() || port == default { default } else { port };
+        Some(format!("{scheme}://127.0.0.1:{port}"))
+    }
 }
 
 /// The answer of one `/api/info` probe (`ServerProbeResult`, `health-machine.ts:7-11`).

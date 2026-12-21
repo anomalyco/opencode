@@ -14,6 +14,14 @@ pub struct Link {
 }
 
 /// Reads a connect link, or None when `value` isn't one. The server is the link's origin.
+#[cfg(opencode_client_core)]
+pub fn parse(value: &str) -> Option<Link> {
+    let parsed = opencode_client_core::server::pairing::parse_pairing_link(value).ok()?;
+    Some(Link { server: parsed.urls.into_iter().next()?, code: parsed.code })
+}
+
+/// Reads a connect link, or None when `value` isn't one. The server is the link's origin.
+#[cfg(not(opencode_client_core))]
 pub fn parse(value: &str) -> Option<Link> {
     let value = value.trim();
     let (scheme, rest) = value.split_once("://")?;

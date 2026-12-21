@@ -1,12 +1,14 @@
 //! Pure server address and pairing-link parsers (Desktop's `servers/connect/pairing.ts`,
 //! `normalizeServerUrl`): what the Add server / Edit server form accepts, without network I/O.
 
+#[cfg(not(opencode_client_core))]
 use serde_json::Value;
 
 /// `normalizeServerUrl`: trimmed, `http://` when it names no scheme, no trailing slashes.
 pub use opencode_kit::servers::key::normalize_server_url as normalize;
 
 /// The parts of an `http(s)` URL this form looks at, borrowed from the input.
+#[cfg(not(opencode_client_core))]
 struct Parsed<'a> {
     scheme: &'static str,
     /// `host[:port]`, as written.
@@ -17,6 +19,7 @@ struct Parsed<'a> {
     query: bool,
 }
 
+#[cfg(not(opencode_client_core))]
 fn authority_host(authority: &str) -> &str {
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, rest)| rest);
     if host_port.starts_with('[') {
@@ -26,6 +29,7 @@ fn authority_host(authority: &str) -> &str {
     }
 }
 
+#[cfg(not(opencode_client_core))]
 fn parse(value: &str) -> Option<Parsed<'_>> {
     if value.contains('#') || value.chars().any(char::is_whitespace) {
         return None;
@@ -53,6 +57,7 @@ fn parse(value: &str) -> Option<Parsed<'_>> {
     })
 }
 
+#[cfg(not(opencode_client_core))]
 fn parse_server_address(value: &str, accept: fn(&Parsed<'_>) -> bool) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.split_once("://").is_some_and(|(scheme, _)| !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https")) {
@@ -66,6 +71,7 @@ fn parse_server_address(value: &str, accept: fn(&Parsed<'_>) -> bool) -> Option<
     Some(normalized)
 }
 
+#[cfg(not(opencode_client_core))]
 fn is_bare_host(url: &Parsed<'_>) -> bool {
     (url.path.is_empty() || url.path == "/")
         && (url.host.eq_ignore_ascii_case("localhost")
@@ -75,12 +81,42 @@ fn is_bare_host(url: &Parsed<'_>) -> bool {
 }
 
 /// `serverAddress`: an `http(s)` address without credentials, query or fragment, normalized.
+#[cfg(opencode_client_core)]
+pub fn server_address(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.split_once("://").is_some_and(|(scheme, _)| !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https")) {
+        return None;
+    }
+    let normalized = normalize(value)?;
+    if normalized.contains('#') || normalized.contains('?') || normalized.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let scheme_end = normalized.find("://")? + 3;
+    let rest = &normalized[scheme_end..];
+    if rest.split('/').next().is_some_and(|authority| authority.contains('@')) {
+        return None;
+    }
+    let origin = match rest.find('/') {
+        Some(idx) => &normalized[..scheme_end + idx],
+        None => normalized.as_str(),
+    };
+    opencode_client_core::server::url::normalize_origin(origin).ok()?;
+    Some(normalized)
+}
+
+#[cfg(not(opencode_client_core))]
 pub fn server_address(value: &str) -> Option<String> {
     parse_server_address(value, |_| true)
 }
 
 /// `bareServerAddress`: a server address typed where a pairing link was expected. A host with no
 /// path, so a bare code or a cut-off link is not mistaken for a server.
+#[cfg(opencode_client_core)]
+pub fn bare_server_address(value: &str) -> Option<String> {
+    opencode_client_core::server::url::bare_server_address(value)
+}
+
+#[cfg(not(opencode_client_core))]
 pub fn bare_server_address(value: &str) -> Option<String> {
     parse_server_address(value, is_bare_host)
 }
@@ -100,12 +136,20 @@ impl std::fmt::Debug for Link {
     }
 }
 
+#[cfg(not(opencode_client_core))]
 fn valid_code(code: &str) -> bool {
     !code.is_empty() && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// `pairingLink`: `opencode pair`'s `<server>/auth/connect/<code>` link, or its QR code's
-/// `{"code","urls"}` JSON.
+/// `pairingLink`: `opencode pair`'s `<server>/auth/connect/<code>` link, its QR code's
+/// `{"code","urls"}` JSON, `https://opencode.ai/pair#...`, or `opencode://pair` deep link.
+#[cfg(opencode_client_core)]
+pub fn pairing_link(value: &str) -> Option<Link> {
+    let parsed = opencode_client_core::server::pairing::parse_pairing_link(value).ok()?;
+    Some(Link { urls: parsed.urls, code: parsed.code, name: parsed.name })
+}
+
+#[cfg(not(opencode_client_core))]
 pub fn pairing_link(value: &str) -> Option<Link> {
     let trimmed = value.trim();
     if trimmed.starts_with('{') {
@@ -143,6 +187,29 @@ pub fn pairing_link(value: &str) -> Option<Link> {
 
 /// `legacyPairingLink`: servers before one-time links paired with `/connect#<credentials>` or
 /// `/connect?data=<credentials>`.
+#[cfg(opencode_client_core)]
+pub fn legacy_pairing_link(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let (base, hash) = trimmed.split_once('#').map_or((trimmed, ""), |(b, h)| (b, h));
+    let (without_query, query) = base.split_once('?').map_or((base, ""), |(b, q)| (b, q));
+    let Some((scheme, rest)) = without_query.split_once("://") else { return false };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return false;
+    }
+    let Some((authority, path)) = rest.split_once('/') else { return false };
+    if path != "connect" {
+        return false;
+    }
+    if opencode_client_core::server::url::normalize_origin(&[scheme, "://", authority].concat()).is_err() {
+        return false;
+    }
+    !hash.is_empty() || query.split('&').any(|kv| kv == "data" || kv.starts_with("data="))
+}
+
+#[cfg(not(opencode_client_core))]
 pub fn legacy_pairing_link(value: &str) -> bool {
     let trimmed = value.trim();
     let (base, hash) = trimmed.split_once('#').map_or((trimmed, ""), |(b, h)| (b, h));

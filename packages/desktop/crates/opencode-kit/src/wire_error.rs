@@ -149,10 +149,19 @@ pub fn parse_retry_after(raw: &str) -> Option<Duration> {
     if trimmed.is_empty() {
         return None;
     }
-    if let Ok(secs) = trimmed.parse::<u64>() {
-        return Some(Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)));
+    #[cfg(opencode_client_core)]
+    {
+        return opencode_client_core::server::retry::parse_retry_after_ms(trimmed)
+            .map(|ms| Duration::from_secs((ms / 1_000).min(MAX_RETRY_AFTER_SECS)))
+            .or_else(|| parse_retry_after_date(trimmed));
     }
-    parse_retry_after_date(trimmed)
+    #[cfg(not(opencode_client_core))]
+    {
+        if let Ok(secs) = trimmed.parse::<u64>() {
+            return Some(Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)));
+        }
+        parse_retry_after_date(trimmed)
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

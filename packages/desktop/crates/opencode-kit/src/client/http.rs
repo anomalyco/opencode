@@ -173,7 +173,15 @@ pub(crate) fn loopback(base: &str) -> bool {
     } else {
         authority.rsplit_once(':').map_or(authority, |(h, p)| if p.parse::<u16>().is_ok() { h } else { authority })
     };
-    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    #[cfg(opencode_client_core)]
+    {
+        return opencode_client_core::server::url::classify_host(host)
+            == opencode_client_core::server::url::ConnectionRoute::Loopback;
+    }
+    #[cfg(not(opencode_client_core))]
+    {
+        host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    }
 }
 
 /// The agent a server's requests share (connections kept alive between them). A plain `http://`

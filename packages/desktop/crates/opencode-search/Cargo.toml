@@ -9,6 +9,7 @@ license.workspace = true
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 icu_properties = "2"
 memchr = "2"
+opencode-client-core.workspace = true
 unicode-segmentation = "1"
 
 [lints]

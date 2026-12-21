@@ -78,7 +78,7 @@ members = [
     "crates/ureq-web",
     "crates/win-install",
 ]
-exclude = ["apps/browser-engine", "apps/office-engine", "crates/office-preview", "tools/terminal-wasm"]
+exclude = ["apps/browser-engine", "apps/office-engine", "crates/office-preview", "tools/client-core-stub", "tools/terminal-wasm"]
 
 [workspace.package]
 edition = "2024"
@@ -150,6 +150,10 @@ rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "8e65b9f2
 rune-sha = { git = "https://github.com/anomalyco/rune", rev = "8e65b9f28716b40580c1c02d84c0c8da70811205" }
 rune-toml = { git = "https://github.com/anomalyco/rune", rev = "8e65b9f28716b40580c1c02d84c0c8da70811205" }
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "8e65b9f28716b40580c1c02d84c0c8da70811205", default-features = false }
+# Public placeholder for the opt-in shared client core. The private anomalyco/client-core-rs
+# checkout is injected by scripts/with-client-core.sh through Cargo's `paths` override; the
+# default public checkout resolves only this local empty stub and never fetches the private repo.
+opencode-client-core = { path = "tools/client-core-stub" }
 base64 = "0.23"
 polling = "3.11"
 rustc-hash = "2"

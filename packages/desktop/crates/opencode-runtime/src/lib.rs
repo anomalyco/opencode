@@ -23,6 +23,9 @@ pub mod transcript_edits;
 pub mod types;
 pub mod window;
 
+#[cfg(opencode_client_core)]
+pub use opencode_client_core as client_core;
+
 pub use catalog::{Catalog, CatalogEpochs, CostDelta, RowPush};
 pub use draft::{DehydratedFile, Entry, SavedDraft};
 pub use types::{

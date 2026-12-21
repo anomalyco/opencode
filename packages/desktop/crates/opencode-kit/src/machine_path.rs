@@ -6,8 +6,10 @@
 //! `wrk_[A-Za-z0-9_-]+`; the rest starts at a root as the server roots them (`/`, `~`, `~/`, and
 //! on a machine also a drive or `~\`) and never with two slashes (`//`, `\\`: URL-like or UNC).
 
+#[cfg(not(opencode_client_core))]
 use std::borrow::Cow;
 
+#[cfg(not(opencode_client_core))]
 #[inline]
 fn slash_cow(s: &str) -> Cow<'_, str> {
     if s.as_bytes().contains(&b'\\') { Cow::Owned(s.replace('\\', "/")) } else { Cow::Borrowed(s) }
@@ -22,6 +24,16 @@ pub struct MachinePath<'a> {
 }
 
 /// `value` as a machine path, or `None` for any other path or URL.
+#[cfg(opencode_client_core)]
+pub fn parse(value: &str) -> Option<MachinePath<'_>> {
+    let parsed = opencode_client_core::machine_path::parse_machine_path(value)?;
+    let (machine, path) = value.split_once(':')?;
+    debug_assert_eq!(machine, parsed.machine.as_str());
+    debug_assert_eq!(path, parsed.path.as_str());
+    Some(MachinePath { machine, path })
+}
+
+#[cfg(not(opencode_client_core))]
 pub fn parse(value: &str) -> Option<MachinePath<'_>> {
     let (machine, path) = value.split_once(':')?;
     let b = machine.as_bytes();
@@ -36,12 +48,24 @@ pub fn parse(value: &str) -> Option<MachinePath<'_>> {
 }
 
 /// Whether `value` is a machine path.
+#[cfg(opencode_client_core)]
+pub fn is_machine_path(value: &str) -> bool {
+    opencode_client_core::machine_path::is_machine_path(value)
+}
+
+#[cfg(not(opencode_client_core))]
 pub fn is_machine_path(value: &str) -> bool {
     parse(value).is_some()
 }
 
 /// `value` as the server takes it in a query: a drive or `~\` path with `/` separators
 /// (`win:C:/Users/kit/a.png`), any other as written. `None` when it's no machine path.
+#[cfg(opencode_client_core)]
+pub fn canonical(value: &str) -> Option<String> {
+    opencode_client_core::machine_path::canonical_machine_path(value)
+}
+
+#[cfg(not(opencode_client_core))]
 pub fn canonical(value: &str) -> Option<String> {
     let p = parse(value)?;
     let path = if drive(p.path) || p.path.starts_with("~\\") { slash_cow(p.path) } else { Cow::Borrowed(p.path) };
@@ -49,6 +73,7 @@ pub fn canonical(value: &str) -> Option<String> {
 }
 
 /// `/` or `~` (`~/`), and on a machine also `~\` or a drive (`C:\`, `C:/`).
+#[cfg(not(opencode_client_core))]
 fn rooted(path: &str, workspace: bool) -> bool {
     path.starts_with('/') || path == "~" || path.starts_with("~/") || !workspace && (path.starts_with("~\\") || drive(path))
 }
@@ -87,6 +112,26 @@ impl MachineFile<'_> {
 /// backslashes on POSIX machines and normalizing separators on Windows machines
 /// (`splitMachineFile`, `packages/app/src/workspaces/files/path.ts`, `opencode#68381`).
 /// Returns `None` for non-machine paths and machine root paths (`gpu:/`, `gpu:~`, `win:C:/`).
+#[cfg(opencode_client_core)]
+pub fn split_file(input: &str) -> Option<MachineFile<'_>> {
+    let split = opencode_client_core::machine_path::split_machine_file(input)?;
+    let parsed = parse(input)?;
+    let trimmed = if split.windows {
+        parsed.path.trim_end_matches(['/', '\\'])
+    } else {
+        parsed.path.trim_end_matches('/')
+    };
+    let separator = if split.windows {
+        trimmed.rfind(['/', '\\'])
+    } else {
+        trimmed.rfind('/')
+    }?;
+    let name = &trimmed[separator + 1..];
+    debug_assert_eq!(name, split.name.as_str());
+    Some(MachineFile { directory: split.directory, name, windows: split.windows })
+}
+
+#[cfg(not(opencode_client_core))]
 pub fn split_file(input: &str) -> Option<MachineFile<'_>> {
     let parsed = parse(input)?;
     let windows = drive_prefix(parsed.path) || parsed.path.starts_with("~\\");
@@ -106,6 +151,7 @@ pub fn split_file(input: &str) -> Option<MachineFile<'_>> {
     Some(MachineFile { directory, name: &trimmed[separator + 1..], windows })
 }
 
+#[cfg(not(opencode_client_core))]
 fn drive(path: &str) -> bool {
     let b = path.as_bytes();
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')

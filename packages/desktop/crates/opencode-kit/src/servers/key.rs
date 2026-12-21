@@ -254,19 +254,26 @@ pub fn draft_href(draft_id: &str) -> String {
 /// `normalizeServerUrl` (`registry.tsx:12-19`): trimmed, `http://` when it names no scheme, and
 /// no trailing `/`. None for an empty address.
 pub fn normalize_server_url(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return None;
+    #[cfg(opencode_client_core)]
+    {
+        return opencode_client_core::server::url::normalize_server_url(input);
     }
-    let mut url = match trimmed.split_once("://") {
-        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => ["https://", rest].concat(),
-        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => ["http://", rest].concat(),
-        _ => ["http://", trimmed].concat(),
-    };
-    // Drops the trailing `/`s in place instead of copying the trimmed slice a second time.
-    let keep = url.trim_end_matches('/').len();
-    url.truncate(keep);
-    Some(url)
+    #[cfg(not(opencode_client_core))]
+    {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut url = match trimmed.split_once("://") {
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => ["https://", rest].concat(),
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => ["http://", rest].concat(),
+            _ => ["http://", trimmed].concat(),
+        };
+        // Drops the trailing `/`s in place instead of copying the trimmed slice a second time.
+        let keep = url.trim_end_matches('/').len();
+        url.truncate(keep);
+        Some(url)
+    }
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

@@ -51,6 +51,10 @@ impl SearchFold {
 
     #[inline]
     pub fn fold(self, s: &str) -> String {
+        #[cfg(opencode_client_core)]
+        if self == Self::default() {
+            return opencode_client_core::search::fold::fold_plain(s);
+        }
         let mut out = String::with_capacity(s.len());
         self.fold_into(s, &mut out);
         out

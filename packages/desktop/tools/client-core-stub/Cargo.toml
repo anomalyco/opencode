@@ -1,0 +1,10 @@
+[package]
+name = "opencode-client-core"
+version = "0.1.0"
+description = "Public placeholder for the opt-in shared client core overlay"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
