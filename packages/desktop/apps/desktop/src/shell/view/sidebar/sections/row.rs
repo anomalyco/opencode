@@ -701,17 +701,22 @@ fn build_tab_row(
             with_prefixed_key("row:", &layout_uid, |k| if let Some(entry) = rects.get_mut(k) { *entry = r; } else { rects.insert(k.to_owned(), r); });
         });
     if !is_editing {
-        let (press_uid, middle_uid, hover_uid, drag_uid, menu_uid) =
-            (Rc::clone(&uid), Rc::clone(&uid), Rc::clone(&uid), Rc::clone(&uid), Rc::clone(&uid));
-        let hover_anchor = Rc::clone(&anchor);
+        let (press_uid, drag_uid) = (Rc::clone(&uid), Rc::clone(&uid));
         let target = m.target.clone();
         r = r
             .on_press(move |s: &mut App, tx: &mut Tx| sec::press(s, &press_uid, tx))
-            .closable_tab(move |s: &mut App, tx: &mut Tx| s.close_tab_animated(&middle_uid, tx))
             .on_double_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.begin_rename(&target);
             })
+            .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::tab_drag(s, &drag_uid, index, d, tx));
+    }
+    let mut body = super::look::tab_body(p, row_h, hover_bg, r, built.tail, built.acts);
+    if !is_editing {
+        let (middle_uid, hover_uid, menu_uid) = (Rc::clone(&uid), Rc::clone(&uid), Rc::clone(&uid));
+        let hover_anchor = Rc::clone(&anchor);
+        body = body
+            .closable_tab(move |s: &mut App, tx: &mut Tx| s.close_tab_animated(&middle_uid, tx))
             .on_pointer_move_local(|s: &mut App, p: rune::PointerEvent, tx: &mut Tx| {
                 s.preview_pointer_moved([p.window_x, p.window_y], tx);
             })
@@ -719,10 +724,9 @@ fn build_tab_row(
                 s.hover_prefetch(&hover_uid, inside, tx);
                 s.preview_hover_at(&hover_uid, &hover_anchor, inside, tx);
             })
-            .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::tab_drag(s, &drag_uid, index, d, tx))
             .on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| super::menu::tab(s, &menu_uid, press, tx));
     }
-    let mut slot = super::look::tab_slot(p, slot_key, m.uid, row_h, hover_bg, place, ctx.reduced_motion, ctx.virtual_band, r, built.tail, built.acts)
+    let mut slot = super::look::tab_slot(slot_key, m.uid, row_h, place, ctx.reduced_motion, ctx.virtual_band, body)
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
             sec::on_band_focus(s, &uid, &anchor, focused, tx);
         });

@@ -60,21 +60,15 @@ pub(super) fn wash(color: Color) -> El {
 /// Wraps a section tab pill (`role="tab"`) and its pinned trailing controls (`tail`, `acts`) as
 /// siblings inside a presentational hover-group box so close/action buttons never nest inside
 /// `role="tab"` while preserving exact geometry, fill, hover overlay, and focus-within reveal.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn tab_slot(
+pub(super) fn tab_body(
     p: &Pal,
-    slot_key: &str,
-    uid: &str,
     row_h: f32,
     hover_bg: Color,
-    place: Place,
-    reduced_motion: bool,
-    virtual_band: bool,
     tab: El,
     tail: Option<El>,
     acts: Option<El>,
 ) -> El {
-    let body = el()
+    el().key("body")
         .role("none")
         .w_full()
         .h(row_h)
@@ -84,7 +78,20 @@ pub(super) fn tab_slot(
         .hover_group_focus()
         .child(tab)
         .children(tail)
-        .children(acts);
+        .children(acts)
+}
+
+/// Places a row's [`tab_body`] inside its keyed, transition- and `matched`-wired slot, leaving
+/// `REACH` padding and any outer `marked_slot` muted-bell indicator outside the body wrapper.
+pub(super) fn tab_slot(
+    slot_key: &str,
+    uid: &str,
+    row_h: f32,
+    place: Place,
+    reduced_motion: bool,
+    virtual_band: bool,
+    body: El,
+) -> El {
     let slot = super::apply_row_transition(
         el().key(slot_key).w_full().h(row_h + super::REACH * 2.0).py(super::REACH).motion(super::GLIDE),
         reduced_motion,

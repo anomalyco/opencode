@@ -175,6 +175,7 @@ mod trigger_ops {
 
     pub(super) trait NewTabOps: 'static {
         fn wire_pill(&self, pill: El, w: &NewTabWire) -> El;
+        fn wire_slot(&self, slot: El, w: &NewTabWire) -> El;
         fn close_btn(&self, p: &Pal, key: String, active: bool, w: &NewTabWire) -> El;
     }
 
@@ -182,9 +183,8 @@ mod trigger_ops {
 
     impl<H: PanelsHost + 'static> NewTabOps for Wire<H> {
         fn wire_pill(&self, pill: El, w: &NewTabWire) -> El {
-            let (pane, shown, close) = (w.pane, w.shown, w.close);
-            let (drag_nid, press_nid, middle_nid) = (w.nid.clone(), w.nid.clone(), w.nid.clone());
-            let middle_sid = w.sid.clone();
+            let (pane, shown) = (w.pane, w.shown);
+            let (drag_nid, press_nid) = (w.nid.clone(), w.nid.clone());
             pill
                 // Selected as the mouse button goes down, as the pane's other tabs are (Kobalte's
                 // `Tabs.Trigger`); a key or a tap selects it on the press.
@@ -192,17 +192,21 @@ mod trigger_ops {
                     side_new_tab_gesture(s, pane, &drag_nid, shown, d, tx)
                 })
                 .on_press(move |s: &mut H, tx: &mut Tx| on_new_tab_press(s, pane, &press_nid, tx))
-                // A middle click closes it, as its × does (`side-region.tsx`'s `onMiddleClick`).
-                .closable_tab(move |s: &mut H, tx: &mut Tx| {
-                    on_mouse_dismiss_new_tab(
-                        s,
-                        pane,
-                        &middle_nid,
-                        close.into_mouse_close(&middle_sid),
-                        true,
-                        tx,
-                    )
-                })
+        }
+
+        fn wire_slot(&self, slot: El, w: &NewTabWire) -> El {
+            let (pane, close, middle_nid, middle_sid) = (w.pane, w.close, w.nid.clone(), w.sid.clone());
+            // A middle click closes it, as its × does (`side-region.tsx`'s `onMiddleClick`).
+            slot.closable_tab(move |s: &mut H, tx: &mut Tx| {
+                on_mouse_dismiss_new_tab(
+                    s,
+                    pane,
+                    &middle_nid,
+                    close.into_mouse_close(&middle_sid),
+                    true,
+                    tx,
+                )
+            })
         }
 
         fn close_btn(&self, p: &Pal, key: String, active: bool, w: &NewTabWire) -> El {
@@ -246,7 +250,8 @@ fn new_tab_trigger_inner(p: &Pal, a: NewTabArgs<'_>, ops: &dyn trigger_ops::NewT
             .shrink(),
     );
     let close = ops.close_btn(p, format!("side-new-close-{}", a.nid), a.active, &wire);
-    wrap_tab_slot(p, a.width, a.active, false, pill, Some(close)).key(format!("side-new-slot-{}", a.nid))
+    ops.wire_slot(wrap_tab_slot(p, a.width, a.active, false, pill, Some(close)), &wire)
+        .key(format!("side-new-slot-{}", a.nid))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -355,6 +360,7 @@ struct TabTriggerArgs<'a> {
 
 struct TabTriggerHooks<'a> {
     wire_pill: &'a dyn Fn(El) -> El,
+    wire_slot: &'a dyn Fn(El) -> El,
     close_btn: &'a dyn Fn(String, bool) -> El,
 }
 
@@ -376,23 +382,28 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
     let can_close = entry.tab.can_close();
     let (draggable, shown) = (!entry.tab.pinned && entry.tab.draggable, active && focused);
     let wire_pill = |pill: El| {
-        let (select_key, promote_key, menu_key, drag_key) = (key.clone(), key.clone(), key.clone(), key.clone());
+        let (select_key, promote_key, drag_key) = (key.clone(), key.clone(), key.clone());
         let drag_title = entry.tab.title.clone();
-        let mut pill = pill
-            .on_press(move |s: &mut H, tx: &mut Tx| on_tab_press(s, &select_key, tx))
+        pill.on_press(move |s: &mut H, tx: &mut Tx| on_tab_press(s, &select_key, tx))
             .on_double_press(move |s: &mut H| promote_preview_tab(s, &promote_key))
-            .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| on_open_tab_menu(s, &menu_key, ev, tx));
+            .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
+                side_tab_gesture(s, &drag_key, &drag_title, draggable, shown, d, tx);
+            })
+    };
+    let wire_slot = |slot: El| {
+        let menu_key = key.clone();
+        let mut slot = slot.on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| {
+            on_open_tab_menu(s, &menu_key, ev, tx)
+        });
         // A middle click closes a tab that can close, on its release over the tab
         // (`panel-trigger.tsx`'s `onMiddleClick`, Desktop's `auxclick`).
         if can_close {
             let (middle_key, middle_sid) = (key.clone(), sid.clone());
-            pill = pill.closable_tab(move |s: &mut H, tx: &mut Tx| {
+            slot = slot.closable_tab(move |s: &mut H, tx: &mut Tx| {
                 on_mouse_close_tab(s, pane, &middle_key, close.into_mouse_close(&middle_sid), true, tx)
             });
         }
-        pill.on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
-            side_tab_gesture(s, &drag_key, &drag_title, draggable, shown, d, tx);
-        })
+        slot
     };
     let close_btn = |close_key: String, always_visible: bool| {
         let (tab_key, close_sid) = (key.clone(), sid.clone());
@@ -403,7 +414,7 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
     build_tab_trigger_inner(
         p,
         TabTriggerArgs { pane, entry, lead, pill_key, width, active, focused, dragging },
-        &TabTriggerHooks { wire_pill: &wire_pill, close_btn: &close_btn },
+        &TabTriggerHooks { wire_pill: &wire_pill, wire_slot: &wire_slot, close_btn: &close_btn },
     )
 }
 
@@ -501,7 +512,7 @@ fn build_tab_trigger_inner(p: &Pal, args: TabTriggerArgs<'_>, hooks: &TabTrigger
         let id = pill_key.strip_prefix("side-tab-").unwrap_or(&entry.key);
         (hooks.close_btn)(format!("side-tab-close-{id}"), always_visible)
     });
-    wrap_tab_slot(p, width, active, dragging, pill, close)
+    (hooks.wire_slot)(wrap_tab_slot(p, width, active, dragging, pill, close))
 }
 
 /// A tab's close button (`tabs-trigger-close-button`): 20 pt, the 16 pt small cross, shown on
