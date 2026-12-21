@@ -424,6 +424,14 @@ fn lay_in(s: &App, shown: &[(usize, String)]) -> Laid {
     model::lay_items(items, shown)
 }
 
+/// Group-by-Project `(id, name)` for `tab` in `s`.
+pub(crate) fn project_group(s: &App, tab: &Tab) -> (String, String) {
+    match crate::view::tab_strip::project_of(s, tab) {
+        Some(pr) => (format!("{}{}\0{}", model::GROUP, tab.server.as_str(), pr.id), pr.name.clone()),
+        None => (model::GROUP.to_owned(), opencode_i18n::t!("navigation.section.noProject").to_owned()),
+    }
+}
+
 /// The Sidebar sorted by Manual's Group by Project, from each open tab's project; empty when off.
 pub(crate) fn grouping(s: &App) -> model::Grouping {
     use crate::settings::new_navigation::ManualGroupBy;
@@ -432,10 +440,7 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
     }
     let mut g = model::Grouping { folded: state(s).folded.clone(), ..model::Grouping::default() };
     for t in s.tabs.iter() {
-        let (id, name) = match crate::view::tab_strip::project_of(s, t) {
-            Some(pr) => (format!("{}{}\0{}", model::GROUP, t.server.as_str(), pr.id), pr.name.clone()),
-            None => (model::GROUP.to_owned(), opencode_i18n::t!("navigation.section.noProject").to_owned()),
-        };
+        let (id, name) = project_group(s, t);
         if !g.groups.iter().any(|(known, _)| *known == id) {
             g.groups.push((id.clone(), name));
         }

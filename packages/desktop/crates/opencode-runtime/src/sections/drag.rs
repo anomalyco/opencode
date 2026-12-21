@@ -34,7 +34,7 @@ const RUBBER_CAP: f32 = 24.0;
 /// How long the overlay preview stays gliding on `GLIDE` after release before handing off in-list.
 pub const LAND_SETTLE: f64 = 0.35;
 /// Transient placeholder UID used only while measuring incoming cross-window drop shifts.
-const INCOMING_UID: &str = "\0incoming";
+pub const INCOMING_UID: &str = "\0incoming";
 
 /// Post-release overlay glide target carrying only the data valid for that item kind.
 #[derive(Clone, Debug, PartialEq)]
@@ -584,12 +584,26 @@ fn section_shifts(before: &Layout, after: &Layout, dragged_id: &str) -> Shifts {
 
 /// Computes the next [`DragState::Incoming`] for an external tab hovering at content `y`,
 /// returning `None` when a local drag owns `prev` or when the resulting state is unchanged.
-pub fn incoming_state(prev: &DragState, items: &[Item], end: SectionStyle, y: f32) -> Option<DragState> {
+pub fn incoming_state(
+    prev: &DragState,
+    items: &[Item],
+    end: SectionStyle,
+    grouping: &model::Grouping,
+    y: f32,
+) -> Option<DragState> {
     let prev_raw = match prev {
         DragState::Idle => None,
         DragState::Incoming { raw_zone, .. } => raw_zone.clone(),
         _ => return None,
     };
+    if items.is_empty() {
+        let next = DragState::Incoming {
+            raw_zone: None,
+            drop: Some(Drop::End),
+            shifts: Shifts { end_line: Some(REACH + 1.0), ..Shifts::default() },
+        };
+        return (next != *prev).then_some(next);
+    }
     let before = model::measure(items, end);
     let carried = [INCOMING_UID.to_owned()];
     let next_raw = zone_at(&before, end, &carried, y);
@@ -597,16 +611,23 @@ pub fn incoming_state(prev: &DragState, items: &[Item], end: SectionStyle, y: f3
         p if p != next_raw && (zone_at(&before, end, &carried, y - HYST) == p || zone_at(&before, end, &carried, y + HYST) == p) => p,
         _ => next_raw,
     };
-    let drop = raw_zone.clone();
+    let mut after_items = Vec::new();
+    let drop = raw_zone
+        .clone()
+        .filter(|d| fits_group(items, &carried, d, grouping))
+        .filter(|d| {
+            after_items = items.to_vec();
+            model::land(&mut after_items, &carried, d);
+            model::regroup(&mut after_items, grouping);
+            after_items.as_slice() != items
+        });
     let shifts = drop.as_ref().map_or_else(Shifts::default, |d| {
-        let mut after_items = items.to_vec();
-        model::land(&mut after_items, &carried, d);
         let after = model::measure(&after_items, end);
         let mut shifts = tab_shifts(&before, &after, &carried, d);
         if shifts.end_line.is_none()
             && shifts.tabs.is_empty()
             && shifts.heads.is_empty()
-            && matches!(d, Drop::After(_))
+            && matches!(d, Drop::After(_) | Drop::BeforeSection(_))
             && let Some(ar) = after.tab(INCOMING_UID)
         {
             shifts.end_line = Some(ar.pill[0] - REACH);

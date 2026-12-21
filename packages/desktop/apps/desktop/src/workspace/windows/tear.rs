@@ -58,7 +58,7 @@ mod native {
     /// Configures a `Life::Torn` preview window as a click-through, floating ordinary window so
     /// the source strip keeps the drag, macOS stays on the active Space before drop, and
     /// `keep_torn` can promote the window in place.
-    pub(super) fn configure_preview(mut spec: WindowSpec<App>) -> WindowSpec<App> {
+    pub fn configure_preview(mut spec: WindowSpec<App>) -> WindowSpec<App> {
         spec.options.click_through = true;
         spec.options.always_on_top = true;
         #[cfg(target_os = "macos")]
@@ -107,6 +107,8 @@ mod native {
         over: Option<Over>,
         /// The window's only tab: letting go on the desktop moves the window rather than splitting it.
         lone: bool,
+        /// Group-by-Project `(id, name)` sampled from the source window for target drop previews.
+        group: (String, String),
     }
 
     /// Another window's strip with a gap open for the torn tab, and where the pointer last was on it.
@@ -160,7 +162,8 @@ mod native {
             if out.over.as_ref().is_some_and(|o| (o.at[0] - at[0]).abs() < 1.0 && (o.at[1] - at[1]).abs() < 1.0) {
                 return;
             }
-            t.app.update_if(move |a, tx| a.tab_incoming(Some(at), tx));
+            let group = out.group.clone();
+            t.app.update_if(move |a, tx| a.tab_incoming_for(Some(at), Some(&group), tx));
             out.over = Some(Over { id: t.id, app: t.app, at });
         }
 
@@ -257,7 +260,8 @@ mod native {
             let id = w.id.clone();
             let Some(handle) = open(self, w, Some(frame), true) else { return };
             self.gestures.tab_drag.hand_off();
-            self.window.tear = Tear::Out(Out { tab, id, handle, offset, over: None, lone });
+            let group = sections::project_group(self, &tab);
+            self.window.tear = Tear::Out(Out { tab, id, handle, offset, over: None, lone, group });
         }
 
         /// Where a window showing the torn tab goes so the pointer at `point` holds it at `grab`
@@ -269,9 +273,14 @@ mod native {
             let scale = p.scale as f32;
             let inset = (p.content_position.0 - p.position.0, p.content_position.1 - p.position.1);
             let zoom = self.effective_zoom();
-            let x = ((strip[0] + grab[0] * zoom) * scale).round() as i32 + inset.0;
-            let y = ((strip[1] + grab[1] * zoom) * scale).round() as i32 + inset.1;
+            let (mut cx, mut cy) = (((strip[0] + grab[0] * zoom) * scale).round() as i32, ((strip[1] + grab[1] * zoom) * scale).round() as i32);
             let (width, height) = self.torn_size(&p);
+            if p.full_screen {
+                let pad = (24.0 * if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }).round() as i32;
+                cx = fit_torn_offset(cx, p.content_size.0, width, pad);
+                cy = fit_torn_offset(cy, p.content_size.1, height, pad);
+            }
+            let (x, y) = (cx + inset.0, cy + inset.1);
             let frame = Frame { x: Some(point.0 - x), y: Some(point.1 - y), width, height, ..Frame::default() };
             Some((frame, (x, y)))
         }
@@ -333,6 +342,10 @@ mod native {
         /// A tab dragged from another window is over this window's strip at `at` (window points), or
         /// left it: the strip opens a gap where it would land (`TabDragState::set_incoming`).
         pub(crate) fn tab_incoming(&mut self, at: Option<[f32; 2]>, tx: &mut Tx) -> bool {
+            self.tab_incoming_for(at, None, tx)
+        }
+
+        fn tab_incoming_for(&mut self, at: Option<[f32; 2]>, group: Option<&(String, String)>, tx: &mut Tx) -> bool {
             if self.uses_section_strip() {
                 let mut changed = false;
                 if self.gestures.tab_drag.incoming_slot().is_some() {
@@ -343,10 +356,12 @@ mod native {
                     Some(y) => {
                         let items = sections::shown_items(self);
                         let style = crate::view::sidebar::sections::look::section_style(self);
+                        let grouping = self.incoming_grouping(group);
                         if let Some(next) = section_drag::incoming_state(
                             &self.kernel.slots.untracked(&sections::SECTIONS).drag,
                             &items,
                             style,
+                            &grouping,
                             y,
                         ) {
                             sections::state_mut(self).drag = next;
@@ -397,22 +412,45 @@ mod native {
             }
         }
 
-        fn take_section_incoming(&mut self, at: Option<[f32; 2]>) -> Option<SectionDrop> {
-            let taken = if matches!(self.kernel.slots.untracked(&sections::SECTIONS).drag, SectionDragState::Incoming { .. }) {
-                sections::state_mut(self).drag.take_incoming()
-            } else {
-                None
-            };
-            if !self.uses_section_strip() {
-                return None;
+        fn incoming_grouping(&self, group: Option<&(String, String)>) -> sections::model::Grouping {
+            let mut g = sections::grouping(self);
+            if g.groups.is_empty() {
+                return g;
             }
-            taken.or_else(|| {
-                let y = self.section_content_y(at?)?;
-                let items = sections::shown_items(self);
-                let style = crate::view::sidebar::sections::look::section_style(self);
-                section_drag::incoming_state(&SectionDragState::Idle, &items, style, y)
-                    .and_then(|mut st| st.take_incoming())
-            })
+            let Some((id, name)) = group else { return g };
+            if !g.groups.iter().any(|(known, _)| known == id) {
+                g.groups.push((id.clone(), name.clone()));
+                let order = &self.kernel.slots.untracked(&sections::SECTIONS).group_order;
+                let rank = |gid: &str| order.iter().position(|o| o == gid).unwrap_or(usize::MAX);
+                g.groups.sort_by(|a, b| {
+                    rank(&a.0)
+                        .cmp(&rank(&b.0))
+                        .then_with(|| (a.0 == sections::model::GROUP).cmp(&(b.0 == sections::model::GROUP)))
+                        .then_with(|| rune::text::compare_names(&a.1, &b.1))
+                        .then_with(|| a.0.cmp(&b.0))
+                });
+            }
+            g.of.insert(section_drag::INCOMING_UID.to_owned(), id.clone());
+            g
+        }
+
+        fn take_section_incoming(&mut self, at: Option<[f32; 2]>, tab: &Tab) -> Option<SectionDrop> {
+            let (was_incoming, taken) = if matches!(self.kernel.slots.untracked(&sections::SECTIONS).drag, SectionDragState::Incoming { .. }) {
+                (true, sections::state_mut(self).drag.take_incoming())
+            } else {
+                (false, None)
+            };
+            let at = at.filter(|&pt| self.uses_section_strip() && on_strip(pt, self.window.strip))?;
+            if was_incoming {
+                return taken;
+            }
+            let y = self.section_content_y(at)?;
+            let items = sections::shown_items(self);
+            let style = crate::view::sidebar::sections::look::section_style(self);
+            let group = sections::project_group(self, tab);
+            let grouping = self.incoming_grouping(Some(&group));
+            section_drag::incoming_state(&SectionDragState::Idle, &items, style, &grouping, y)
+                .and_then(|mut st| st.take_incoming())
         }
 
         /// A tab dropped onto this window from another: on the strip at `at` (window points), into
@@ -430,6 +468,7 @@ mod native {
             at: Option<[f32; 2]>,
             tx: &mut Tx,
         ) {
+            let section_drop = self.take_section_incoming(at, &tab);
             let (text, parked, mode) = draft;
             let already_shown = self.kernel.slots.get(&crate::restore::RESTORE).shown.as_deref() == Some(tab.id.as_str());
             if already_shown {
@@ -456,10 +495,14 @@ mod native {
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(tab.id.clone(), mode);
             let slot = self.gestures.tab_drag.incoming_slot();
             self.gestures.tab_drag.set_incoming(None);
-            let section_drop = self.take_section_incoming(at);
+            let in_sections = self.uses_section_strip();
             let uid = tab.uid_str();
             if !self.tabs.iter().any(|t| t.uid_eq(uid)) {
-                let index = slot.or_else(|| at.map(|at| self.drop_index(at))).unwrap_or(self.tabs.len()).min(self.tabs.len());
+                let index = if in_sections {
+                    self.tabs.len()
+                } else {
+                    slot.or_else(|| at.map(|at| self.drop_index(at))).unwrap_or(self.tabs.len()).min(self.tabs.len())
+                };
                 self.tabs.insert(index, tab.clone());
             }
             if let Some(drop) = section_drop
@@ -562,13 +605,34 @@ mod native {
         })
     }
 
+    /// Keeps a full-screen preview's grab offset inside the shrunk restored span `new_span`
+    /// (scaling proportionally when past `new_span - margin`) so LTR and RTL previews stay under the pointer.
+    fn fit_torn_offset(raw: i32, old_span: u32, new_span: u32, pad: i32) -> i32 {
+        if new_span == 0 {
+            return raw.max(0);
+        }
+        let new_i = i32::try_from(new_span).unwrap_or(i32::MAX);
+        let margin = pad.clamp(0, new_i / 2);
+        let hi = (new_i - margin).max(margin);
+        if old_span > new_span && raw > hi {
+            ((f64::from(raw) * (f64::from(new_span) / f64::from(old_span))).round() as i32).clamp(margin, hi)
+        } else {
+            raw.clamp(0, hi)
+        }
+    }
+
+    /// Whether window-point `at` falls on `strip` (with the same slack as [`hit`]).
+    fn on_strip(at: [f32; 2], strip: Option<[f32; 4]>) -> bool {
+        let slack = 12.0;
+        strip.is_some_and(|r| at[0] >= r[0] - slack && at[0] <= r[0] + r[2] + slack && at[1] >= r[1] - slack && at[1] <= r[1] + r[3] + slack)
+    }
+
     /// A point in a window's points: whether it's on the strip `strip` (with a little slack, as the
     /// strip's own reattach distance gives), and whether it's in the window at all (`size`).
     fn hit(at: [f32; 2], strip: Option<[f32; 4]>, size: [f32; 2]) -> (bool, bool) {
-        let slack = 12.0;
-        let on_strip = strip.is_some_and(|r| at[0] >= r[0] - slack && at[0] <= r[0] + r[2] + slack && at[1] >= r[1] - slack && at[1] <= r[1] + r[3] + slack);
-        let inside = on_strip || (at[0] >= 0.0 && at[1] >= 0.0 && at[0] <= size[0] && at[1] <= size[1]);
-        (on_strip, inside)
+        let over = on_strip(at, strip);
+        let inside = over || (at[0] >= 0.0 && at[1] >= 0.0 && at[0] <= size[0] && at[1] <= size[1]);
+        (over, inside)
     }
 }
 
