@@ -7,8 +7,9 @@ use opencode_ui::virtual_key::format_u64;
 use rune::TextStyle;
 
 use super::cache::{
-    MeasuredCar, MeasuredTrack, PLUS_CACHE_LEN, PlusKind, TrackCounts, activity_counts,
-    lookup_plus, lookup_separators, lookup_track, store_plus, store_separators, store_track,
+    MeasuredCar, MeasuredTrack, MetricsStamp, PLUS_CACHE_LEN, PlusKind, TrackCounts,
+    activity_counts, lookup_plus, lookup_separators, lookup_track, store_plus, store_separators,
+    store_track,
 };
 use crate::activity::label::{self as activity, Car, Clause};
 use crate::style::UI;
@@ -18,8 +19,8 @@ use crate::style::UI;
 pub(super) const TRIGGER_CHEVRON_W: f32 = 22.0;
 
 // Compile-time constants independent of `opencode_ui::readability::stamp()` and `device_scale()`
-// (`rune::text::measure` shapes at fixed `scale = 1.0`), so `rune::text::font_epoch()` is the sole
-// font/style invalidation input for cached label widths.
+// (`rune::text::measure` shapes at fixed `scale = 1.0`), so `rune::text::metrics_stamp()` is the
+// sole font/metrics invalidation input for cached label widths (bypassed when `None`).
 const BADGE_PAD: f32 = 2.0 * crate::activity::BADGE_PX;
 const CHIP_FONT: TextStyle = UI.lh(crate::activity::BADGE_H);
 const MORE_CHIP_FONT: TextStyle = CHIP_FONT.features("\"tnum\"");
@@ -114,37 +115,44 @@ fn format_plus(n: usize, buf: &mut [u8; 24]) -> &str {
     std::str::from_utf8(&buf[..end]).unwrap_or("+0")
 }
 
-fn measure_separators(epoch: u64) -> (f32, f32) {
-    if let Some(seps) = lookup_separators(epoch) {
+fn measure_separators(stamp: Option<MetricsStamp>) -> (f32, f32) {
+    if let Some(stamp) = stamp
+        && let Some(seps) = lookup_separators(stamp)
+    {
         return seps;
     }
     let comma_w = rune::text::measure(", ", &[], UI, None).0;
     let dot_w = rune::text::measure("\u{00b7}", &[], UI, None).0 + 12.0;
     let seps = (comma_w, dot_w);
-    if rune::text::font_epoch() == epoch {
-        store_separators(epoch, seps);
+    if let Some(stamp) = stamp
+        && rune::text::metrics_stamp() == Some(stamp)
+    {
+        store_separators(stamp, seps);
     }
     seps
 }
 
-fn measure_plus(epoch: u64, n: usize, kind: PlusKind) -> f32 {
-    let cached_idx = n.checked_sub(1).filter(|&idx| idx < PLUS_CACHE_LEN);
-    if let Some(idx) = cached_idx
-        && let Some(width) = lookup_plus(epoch, idx, kind)
-    {
-        return width;
-    }
+fn measure_plus(n: usize, kind: PlusKind) -> f32 {
     let style = match kind {
         PlusKind::Chip => MORE_CHIP_FONT,
         PlusKind::Tail => TNUM_FONT,
     };
-    let mut buf = [0u8; 24];
-    let width = rune::text::measure(format_plus(n, &mut buf), &[], style, None).0;
-    if let Some(idx) = cached_idx
-        && !width.is_nan()
-        && rune::text::font_epoch() == epoch
-    {
-        store_plus(epoch, idx, kind, width);
+    let measure_raw = || {
+        let mut buf = [0u8; 24];
+        rune::text::measure(format_plus(n, &mut buf), &[], style, None).0
+    };
+    let Some(idx) = n.checked_sub(1).filter(|&idx| idx < PLUS_CACHE_LEN) else {
+        return measure_raw();
+    };
+    let Some(stamp) = rune::text::metrics_stamp() else {
+        return measure_raw();
+    };
+    if let Some(width) = lookup_plus(stamp, idx, kind) {
+        return width;
+    }
+    let width = measure_raw();
+    if !width.is_nan() && rune::text::metrics_stamp() == Some(stamp) {
+        store_plus(stamp, idx, kind, width);
     }
     width
 }
@@ -162,7 +170,7 @@ fn add_slice_width(mut w: f32, s: &CarSlice<'_>, mc: &MeasuredCar, track: &Measu
         w += chip_w + BADGE_PAD + if i + 1 < pill_total { 4.0 } else { 0.0 };
     }
     if s.extra_chips > 0 {
-        w += measure_plus(track.font_epoch, s.extra_chips, PlusKind::Chip) + BADGE_PAD;
+        w += measure_plus(s.extra_chips, PlusKind::Chip) + BADGE_PAD;
     }
     if pill_total > 0 && s.clauses > 0 {
         w += 1.0 + track.comma_w;
@@ -181,7 +189,6 @@ fn add_slice_width(mut w: f32, s: &CarSlice<'_>, mc: &MeasuredCar, track: &Measu
 }
 
 fn build_measured_track(
-    epoch: u64,
     a: &activity::Activity,
     (comma_w, dot_w): (f32, f32),
     counts: TrackCounts,
@@ -208,7 +215,6 @@ fn build_measured_track(
         });
     }
     let mut track = MeasuredTrack {
-        font_epoch: epoch,
         exact: 0.0,
         comma_w,
         dot_w,
@@ -236,15 +242,17 @@ fn build_measured_track(
 
 #[inline(never)]
 pub(super) fn measure_track(a: &activity::Activity, activity_hash: u64) -> Rc<MeasuredTrack> {
-    let epoch = rune::text::font_epoch();
     let counts = activity_counts(a);
-    if let Some(hit) = lookup_track(epoch, a, activity_hash, counts) {
+    let Some(stamp) = rune::text::metrics_stamp() else {
+        return Rc::new(build_measured_track(a, measure_separators(None), counts));
+    };
+    if let Some(hit) = lookup_track(stamp, a, activity_hash, counts) {
         return hit;
     }
-    let seps = measure_separators(epoch);
-    let track = Rc::new(build_measured_track(epoch, a, seps, counts));
-    if rune::text::font_epoch() == epoch {
-        store_track(epoch, activity_hash, counts.text_bytes, Rc::clone(&track));
+    let seps = measure_separators(Some(stamp));
+    let track = Rc::new(build_measured_track(a, seps, counts));
+    if rune::text::metrics_stamp() == Some(stamp) {
+        store_track(stamp, activity_hash, counts.text_bytes, Rc::clone(&track));
     }
     track
 }
@@ -300,9 +308,8 @@ pub(super) fn fit_track_for_avail<'a>(
     }
     let comma_w = track.comma_w;
     let dot_w = track.dot_w;
-    let epoch = track.font_epoch;
-    let more_chip_w = |n: usize| measure_plus(epoch, n, PlusKind::Chip) + BADGE_PAD;
-    let tail_more_w = |n: usize| dot_w + measure_plus(epoch, n, PlusKind::Tail);
+    let more_chip_w = |n: usize| measure_plus(n, PlusKind::Chip) + BADGE_PAD;
+    let tail_more_w = |n: usize| dot_w + measure_plus(n, PlusKind::Tail);
 
     let mut slices: Vec<CarSlice<'a>> = Vec::with_capacity(len);
     let mut used_w = 0.0f32;

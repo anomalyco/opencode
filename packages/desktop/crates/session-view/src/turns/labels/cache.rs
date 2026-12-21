@@ -2,14 +2,16 @@
 //!
 //! Caches per-track measured widths (`verb`, `chip`, `clause`), separator widths (`", "` and
 //! `"\u{00b7}"`), and overflow suffix widths (`"+1"..="+99"`) behind a 32-slot, 32 KiB ring keyed
-//! by [`rune::text::font_epoch`], `hash_activity` (SipHash `DefaultHasher`), and exact track shape.
-//! All callers read and store outside [`rune::text::measure`] so no `RefCell` borrow is ever held
-//! across external text-shaping or hook-registration calls.
+//! by [`rune::text::metrics_stamp`], `hash_activity` (SipHash `DefaultHasher`), and exact track
+//! shape. Callers bypass caching when `metrics_stamp` is `None` or changes mid-call, and read/store
+//! outside [`rune::text::measure`] so no `RefCell` borrow is ever held across external calls.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::activity::label::Activity;
+
+pub(super) type MetricsStamp = (u64, u64);
 
 const FIT_CACHE_SLOTS: usize = 32;
 const MAX_FIT_CACHE_BYTES: usize = 32 * 1024;
@@ -24,9 +26,8 @@ pub(super) struct MeasuredCar {
     pub(super) clause_len: usize,
 }
 
-/// Pre-measured widths for one [`Activity`] at a single [`rune::text::font_epoch`].
+/// Pre-measured widths for one [`Activity`] at a single [`rune::text::metrics_stamp`].
 pub(super) struct MeasuredTrack {
-    pub(super) font_epoch: u64,
     pub(super) exact: f32,
     pub(super) comma_w: f32,
     pub(super) dot_w: f32,
@@ -79,7 +80,7 @@ struct FitSlot {
 }
 
 struct FitCache {
-    font_epoch: u64,
+    stamp: Option<MetricsStamp>,
     separators: Option<(f32, f32)>,
     plus: Option<Box<PlusWidths>>,
     slots: [Option<FitSlot>; FIT_CACHE_SLOTS],
@@ -90,7 +91,7 @@ struct FitCache {
 impl FitCache {
     const fn new() -> Self {
         Self {
-            font_epoch: 0,
+            stamp: None,
             separators: None,
             plus: None,
             slots: [const { None }; FIT_CACHE_SLOTS],
@@ -100,6 +101,7 @@ impl FitCache {
     }
 
     fn clear(&mut self) {
+        self.stamp = None;
         self.separators = None;
         self.plus = None;
         self.slots = [const { None }; FIT_CACHE_SLOTS];
@@ -107,10 +109,10 @@ impl FitCache {
         self.used_bytes = 0;
     }
 
-    fn sync_epoch(&mut self, epoch: u64) {
-        if self.font_epoch != epoch {
+    fn sync_stamp(&mut self, stamp: MetricsStamp) {
+        if self.stamp != Some(stamp) {
             self.clear();
-            self.font_epoch = epoch;
+            self.stamp = Some(stamp);
         }
     }
 
@@ -242,7 +244,7 @@ fn matches_shape(track: &MeasuredTrack, a: &Activity, counts: TrackCounts) -> bo
         && track.chip_ws.len() == counts.chips
         && track.clause_ws.len() == counts.clauses
         && track.cars.iter().zip(a.cars.iter()).all(|(mc, car)| {
-            mc.verb_w.is_some() == !car.verb.is_empty()
+            mc.verb_w.is_none() == car.verb.is_empty()
                 && mc.chip_len == car.chips.len()
                 && mc.clause_len == car.clauses.len()
         })
@@ -260,7 +262,7 @@ fn tracks_same_shape(a: &MeasuredTrack, b: &MeasuredTrack) -> bool {
 }
 
 pub(super) fn lookup_track(
-    epoch: u64,
+    stamp: MetricsStamp,
     a: &Activity,
     activity_hash: u64,
     counts: TrackCounts,
@@ -268,7 +270,7 @@ pub(super) fn lookup_track(
     FIT_CACHE
         .try_with(|cell| {
             let cache = cell.try_borrow().ok()?;
-            if cache.font_epoch != epoch {
+            if cache.stamp != Some(stamp) {
                 return None;
             }
             cache.slots.iter().flatten().find_map(|slot| {
@@ -283,7 +285,7 @@ pub(super) fn lookup_track(
 }
 
 pub(super) fn store_track(
-    epoch: u64,
+    stamp: MetricsStamp,
     activity_hash: u64,
     text_bytes: usize,
     track: Rc<MeasuredTrack>,
@@ -296,7 +298,7 @@ pub(super) fn store_track(
     FIT_CACHE
         .try_with(|cell| {
             if let Ok(mut cache) = cell.try_borrow_mut() {
-                cache.sync_epoch(epoch);
+                cache.sync_stamp(stamp);
                 cache.insert_track(FitSlot {
                     activity_hash,
                     text_bytes,
@@ -308,11 +310,11 @@ pub(super) fn store_track(
         .ok();
 }
 
-pub(super) fn lookup_separators(epoch: u64) -> Option<(f32, f32)> {
+pub(super) fn lookup_separators(stamp: MetricsStamp) -> Option<(f32, f32)> {
     FIT_CACHE
         .try_with(|cell| {
             let cache = cell.try_borrow().ok()?;
-            if cache.font_epoch != epoch {
+            if cache.stamp != Some(stamp) {
                 return None;
             }
             cache.separators
@@ -321,23 +323,23 @@ pub(super) fn lookup_separators(epoch: u64) -> Option<(f32, f32)> {
         .flatten()
 }
 
-pub(super) fn store_separators(epoch: u64, seps: (f32, f32)) {
+pub(super) fn store_separators(stamp: MetricsStamp, seps: (f32, f32)) {
     ensure_rest_hook();
     FIT_CACHE
         .try_with(|cell| {
             if let Ok(mut cache) = cell.try_borrow_mut() {
-                cache.sync_epoch(epoch);
+                cache.sync_stamp(stamp);
                 cache.separators = Some(seps);
             }
         })
         .ok();
 }
 
-pub(super) fn lookup_plus(epoch: u64, idx: usize, kind: PlusKind) -> Option<f32> {
+pub(super) fn lookup_plus(stamp: MetricsStamp, idx: usize, kind: PlusKind) -> Option<f32> {
     FIT_CACHE
         .try_with(|cell| {
             let cache = cell.try_borrow().ok()?;
-            if cache.font_epoch != epoch {
+            if cache.stamp != Some(stamp) {
                 return None;
             }
             cache
@@ -352,14 +354,14 @@ pub(super) fn lookup_plus(epoch: u64, idx: usize, kind: PlusKind) -> Option<f32>
         .flatten()
 }
 
-pub(super) fn store_plus(epoch: u64, idx: usize, kind: PlusKind, width: f32) {
+pub(super) fn store_plus(stamp: MetricsStamp, idx: usize, kind: PlusKind, width: f32) {
     ensure_rest_hook();
     FIT_CACHE
         .try_with(|cell| {
             let Ok(mut cache) = cell.try_borrow_mut() else {
                 return;
             };
-            cache.sync_epoch(epoch);
+            cache.sync_stamp(stamp);
             if cache.plus.is_none() {
                 let bytes = std::mem::size_of::<PlusWidths>();
                 if !cache.evict_for(bytes) {
