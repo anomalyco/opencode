@@ -396,6 +396,32 @@ const narrationThenTool = (narration: string, textID: string, callID: string, na
   )
 
 describe("agent()", () => {
+  e2e.live("lists only available roles when the default agent is disabled", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      yield* Agent.Service.use((agents) =>
+        agents.transform((editor) => {
+          editor.remove(Agent.ID.make("general"))
+          editor.remove(Agent.ID.make("explore"))
+          editor.update(Agent.ID.make("readonly"), (agent) => {
+            agent.hidden = true
+          })
+          editor.update(Agent.ID.make("build"), (agent) => {
+            agent.permissions.push({ action: "subagent", resource: "blocked", effect: "deny" })
+          })
+        }),
+      ).pipe(Effect.provide(h.locations.get(h.location)))
+      yield* addSubagent(h, "blocked")
+      const result = yield* h.run(`return await agent("Review").catch(error => error.message)`, {})
+      expect(result).toContain("Available subagents: reviewer")
+      expect(result).not.toContain("blocked")
+      expect(result).not.toContain("readonly")
+      const [request] = yield* h.llm.requests()
+      expect(JSON.stringify(request.system)).toContain("Available subagents: reviewer")
+      expect(JSON.stringify(request.system)).not.toContain("explore")
+    }),
+  )
+
   e2e.live("returns the value a child recorded through structured_output, after it fixed what failed the schema", () =>
     Effect.gen(function* () {
       const h = yield* harness()

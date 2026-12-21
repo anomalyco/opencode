@@ -391,7 +391,13 @@ export const Plugin = {
             `agent() cannot start agents this deep (limit ${depth}). Increase "experimental.subagent_depth" to allow nested agents.`,
           )
         const info = yield* agents.resolve(input.agent ?? DEFAULT_AGENT)
-        if (info === undefined) return yield* fail(`Unknown agent: ${input.agent ?? DEFAULT_AGENT}`)
+        if (info === undefined) {
+          const caller = yield* agents.resolve(execution.agent ?? parent.agent)
+          if (!caller) return yield* fail(`Unknown agent: ${input.agent ?? DEFAULT_AGENT}`)
+          const policy = Permission.Policy.fromRules(caller.permissions, parent.permissions ?? [])
+          const ids = CodeModeAgents.available(yield* agents.list(), policy)
+          return yield* fail(`Unknown agent: ${input.agent ?? DEFAULT_AGENT}. ${CodeModeAgents.roles(ids)}`)
+        }
         if (info.mode === "primary") return yield* fail(`Agent ${info.id} cannot run as a subagent`)
         yield* permission.assert({
           action: "subagent",

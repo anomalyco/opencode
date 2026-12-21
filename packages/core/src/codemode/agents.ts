@@ -16,6 +16,8 @@ import {
   SchemaRepresentation,
   Scope,
 } from "effect"
+import type { Agent } from "../agent.js"
+import { PermissionPolicy } from "../permission/policy.js"
 import { Instructions } from "../instructions/index.js"
 import { CodeModeExecution } from "./execution.js"
 
@@ -241,19 +243,34 @@ export const node = makeLocationNode({ service: Service, layer, deps: [] })
 /** For runs without the `agents` extension, whose environment still names this service. */
 export const unavailable = Service.of({ register: () => Effect.void, current: Effect.succeed(undefined) })
 
+export function available(agents: readonly Agent.Info[], policy: PermissionPolicy.Policy) {
+  return agents
+    .filter(
+      (agent) =>
+        agent.mode !== "primary" &&
+        !agent.hidden &&
+        PermissionPolicy.evaluate(policy, "subagent", agent.id).effect !== "deny",
+    )
+    .map((agent) => agent.id)
+    .sort()
+}
+
+export const roles = (ids: readonly string[]) =>
+  ids.length ? `Available subagents: ${ids.join(", ")}` : "No subagents are available."
+
 // prettier-ignore
-const guide = `## agent(), agent.start() and llm() in Code Mode
+const guide = (ids: readonly string[]) => `## agent(), agent.start() and llm() in Code Mode
 
 Inside \`execute\`, these globals accept an optional options object. Unknown keys are errors.
 - \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` runs one child with tools and no parent history, waits for it, and returns its final text or a value checked against \`schema\` (a JSON Schema object). The child is a full subagent run; \`agent()\` stops anything it left running when the call ends.
 - \`const w = await agent.start({ agent?, model?, label? })\` starts a reusable worker that keeps its history for this script. \`await w.ask(message, { schema?, retries? })\` runs one turn and returns its reply, or a value checked against \`schema\`. \`w.id\` is its transcript ID. \`await w.jobs()\` lists its running background jobs as \`{ id, kind: "shell" | "codemode", title, command?, status: "running", startedAt }\`. \`await w.stop()\` interrupts active and queued work but leaves the handle open; \`await w.close()\` disposes of it.
 - \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one stateless model call with no tools or history. Without \`schema\` it returns text; with \`schema\` it returns the checked value, so do not parse it. Use it to classify, extract, summarize or judge text the script already has.
 
-\`agent\` is the subagent role (\`"general"\` by default, \`"explore"\` for read-only work). \`model\` is \`"providerID/modelID"\` or \`"providerID/modelID#variant"\`; omit it to inherit, and find ids and variants with \`tools.opencode.models\`. \`label\` titles the call's progress row and any child session, not the prompt. \`system\` is an instruction separate from \`prompt\`. \`retries\` allows 0–3 extra attempts on failure. Use it instead of a manual retry loop. After any usage or rate limit, no more calls start. Read a small shared file once and include it in worker prompts instead of having each worker read it.
+\`agent\` is the subagent role. ${roles(ids)} ${ids.includes("general") ? 'The default is "general".' : ids.length ? "Specify a role explicitly." : "Use llm() for tool-free calls."} \`model\` is \`"providerID/modelID"\` or \`"providerID/modelID#variant"\`; omit it to inherit, and find ids and variants with \`tools.opencode.models\`. \`label\` titles the call's progress row and any child session, not the prompt. \`system\` is an instruction separate from \`prompt\`. \`retries\` allows 0–3 extra attempts on failure. Use it instead of a manual retry loop. After any usage or rate limit, no more calls start. Read a small shared file once and include it in worker prompts instead of having each worker read it.
 
-Reuse one worker when later turns need earlier context:
+In these examples, set \`role\` to an available subagent ID. Reuse one worker when later turns need earlier context:
 \`\`\`js
-const w = await agent.start({ agent: "explore", label: "docs" })
+const w = await agent.start({ agent: role, label: "docs" })
 try {
   const names = await w.ask("Find documented features", {
     schema: { type: "array", items: { type: "string" } },
@@ -269,7 +286,7 @@ A worker belongs to the script that started it. It closes when that script ends,
 
 Independent calls run together when started before awaiting. When some may fail, keep each item's identity and skip its dependent work on rejection:
 \`\`\`js
-const settled = await Promise.allSettled(items.map((item) => agent(\`Review \${item.id}\`, { label: item.id })))
+const settled = await Promise.allSettled(items.map((item) => agent(\`Review \${item.id}\`, { agent: role, label: item.id })))
 return settled.map((r, i) => r.status === "fulfilled" ? { item: items[i], reply: r.value } : { failed: items[i].id })
 \`\`\`
 If a later required step fails, return the requested failure value or propagate it rather than an earlier answer. Await every call whose result or cleanup matters. The \`codemode-agents\` skill has advanced fan-out, verification and reuse patterns.`
@@ -284,11 +301,11 @@ const instructionsKey = Instructions.Key.make("core/codemode-agents")
 const instructionsCodec = Schema.toCodecJson(Schema.String)
 
 /** The short guide to agent(), agent.start() and llm(), sent while the session's Code Mode has them. */
-export const instructions = (enabled: boolean, canSpawnAgents = true): Instructions.List =>
+export const instructions = (enabled: boolean, canSpawnAgents = true, ids: readonly string[] = []): Instructions.List =>
   Instructions.make({
     key: instructionsKey,
     codec: instructionsCodec,
-    read: Effect.succeed(!enabled ? Instructions.removed : canSpawnAgents ? guide : llmOnlyGuide),
+    read: Effect.succeed(!enabled ? Instructions.removed : canSpawnAgents ? guide(ids) : llmOnlyGuide),
     render: {
       initial: (text) => text,
       changed: (previous, current) =>

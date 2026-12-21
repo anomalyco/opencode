@@ -246,6 +246,8 @@ const layer = Layer.effect(
         // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
         tools: available,
       })
+      const spawn = codeModeAgents && tools.codeModeCatalog !== undefined
+      const roles = spawn && delegate ? CodeModeAgents.available(yield* agents.list(), policy) : []
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
         {
@@ -268,7 +270,7 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
           CodeModeInstructions.make(tools.codeModeCatalog),
-          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),
+          CodeModeAgents.instructions(spawn, delegate, roles),
           loaded.mcp,
           loaded.references,
           loaded.skills,
