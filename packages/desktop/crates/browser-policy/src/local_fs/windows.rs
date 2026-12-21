@@ -579,7 +579,7 @@ const MAX_REG_STRING_BYTES: u32 = 65_536;
 /// `.url`, executables, and directories are ALWAYS selected in their parent folder rather than
 /// executed or opened into a shell namespace container. Third-party handlers that omit
 /// `IShellWindows` (e.g. XYplorer) still open the folder via `ShellExecuteExW` before the call
-/// times out waiting for `explorer.exe`; accept non-pre-launch failures only when an installed
+/// times out waiting for `explorer.exe`; accept allowlisted selection failures only when an installed
 /// non-Explorer folder handler is registered under `HKCR` (avoiding duplicate windows).
 pub(super) fn shell_select(path: &str) -> bool {
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
@@ -612,20 +612,23 @@ pub(super) fn shell_select(path: &str) -> bool {
     if select_hr >= 0 {
         return true;
     }
-    if hr < 0 || is_prelaunch_shell_error(select_hr) {
+    if hr < 0 || !is_postlaunch_selection_error(select_hr) {
         return false;
     }
     folder_shell_class(path, used_parent).is_some_and(has_installed_non_explorer_folder_handler)
 }
 
-/// Excludes pre-launch / argument / permission / COM-init / cancellation HRESULTs
-/// (`E_INVALIDARG`, `E_OUTOFMEMORY`, `E_ACCESSDENIED`, `E_HANDLE`, `E_POINTER`,
-/// `CO_E_NOTINITIALIZED`, `RPC_E_CHANGED_MODE`, `ERROR_CANCELLED`, `ERROR_ELEVATION_REQUIRED`).
-fn is_prelaunch_shell_error(hr: i32) -> bool {
+/// Allows only confirmed post-launch `IShellWindows` wait/selection failure HRESULTs;
+/// `ERROR_BAD_EXE_FORMAT`, `ERROR_NO_ASSOCIATION`, `REGDB_E_CLASSNOTREG`, `E_ACCESSDENIED`,
+/// `ERROR_CANCELLED`, `ERROR_ELEVATION_REQUIRED`, `E_INVALIDARG`, etc. all remain rejected.
+fn is_postlaunch_selection_error(hr: i32) -> bool {
     matches!(
         hr as u32,
-        0x8007_0057 | 0x8007_000E | 0x8007_0005 | 0x8007_0006 | 0x8000_4003
-            | 0x8004_01F0 | 0x8001_0106 | 0x8007_04C7 | 0x8007_02E4
+        0x8007_0002 // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND): window not found in IShellWindows
+            | 0x8007_05B4 // HRESULT_FROM_WIN32(ERROR_TIMEOUT): timed out waiting for explorer window
+            | 0x8000_4005 // E_FAIL: generic post-launch shell selection failure
+            | 0x8000_4002 // E_NOINTERFACE: handler lacks IShellBrowser / IShellView
+            | 0x8000_4001 // E_NOTIMPL: handler does not implement item selection
     )
 }
 
@@ -667,12 +670,19 @@ fn check_shell_class(class: &str) -> Option<bool> {
     verbs.into_iter().find_map(|verb| check_shell_verb(class, verb))
 }
 
+fn is_valid_guid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 38 && b[0] == b'{' && b[37] == b'}'
+        && b.iter().enumerate().skip(1).take(36).all(|(i, &c)| {
+            if matches!(i, 9 | 14 | 19 | 24) { c == b'-' } else { c.is_ascii_hexdigit() }
+        })
+}
+
 fn check_shell_verb(class: &str, verb: &str) -> Option<bool> {
     let key = format!("{class}\\shell\\{verb}\\command");
     if let Some(clsid) = reg_get_string(&key, Some("DelegateExecute")) && !clsid.trim().is_empty() {
         let id = clsid.trim();
-        let valid = !id.eq_ignore_ascii_case(CLSID_EXECUTE_FOLDER) && id.len() >= 3
-            && id.starts_with('{') && id.ends_with('}') && !id.contains(['\\', '/', '\0']);
+        let valid = !id.eq_ignore_ascii_case(CLSID_EXECUTE_FOLDER) && is_valid_guid(id);
         return Some(valid && (reg_key_exists(&format!("CLSID\\{id}\\InProcServer32"))
             || reg_key_exists(&format!("CLSID\\{id}\\LocalServer32"))));
     }
@@ -681,19 +691,22 @@ fn check_shell_verb(class: &str, verb: &str) -> Option<bool> {
     (!trimmed.is_empty()).then(|| is_installed_non_explorer_command(trimmed))
 }
 
+fn is_explorer_name(path: &str) -> bool {
+    let base = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    base.is_empty() || base.eq_ignore_ascii_case("explorer.exe") || base.eq_ignore_ascii_case("explorer")
+}
+
 fn is_installed_non_explorer_command(cmd: &str) -> bool {
-    use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
     let Some(exe) = extract_command_exe(cmd) else { return false };
-    let base = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
-    if base.is_empty() || base.eq_ignore_ascii_case("explorer.exe") || base.eq_ignore_ascii_case("explorer")
-        || is_unc_or_device_path(exe) || !is_safe_local_media_drive(exe, 0)
-    {
+    if is_explorer_name(exe) {
         return false;
     }
-    let wide = wide_nul(exe);
-    // SAFETY: `wide` is NUL-terminated UTF-16 and `exe` was verified on a local non-network drive.
-    let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
-    attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0
+    // Reuse the component-wise regular-file walk (`safe_local_reveal_path` + `walk_regular_file`):
+    // holds `FILE_FLAG_OPEN_REPARSE_POINT` ancestor handles, blocks UNC/device/network/
+    // `subst`-to-UNC and unknown reparse tags (e.g. `WindowsApps` `APPEXECLINK`), allows
+    // `DRIVE_FIXED | DRIVE_REMOVABLE`, and re-verifies any local NTFS symlink/junction target via
+    // `FSCTL_GET_REPARSE_POINT` without OS traversal.
+    super::verify_local_regular_file(exe).is_ok_and(|v| v.is_file && !is_explorer_name(&v.path))
 }
 
 fn extract_command_exe(cmd: &str) -> Option<&str> {
