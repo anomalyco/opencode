@@ -165,6 +165,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     };
     let narrow = measured && s.fixture_run.stage.is_none();
     if was_narrow != narrow {
+        composer::note_editor_scroll_narrow_flip(s);
         let reading = narrow.then(|| s.active_session_id()).flatten()
             .filter(|id| !s.timeline_fx.ends.due(id) && s.displayed_session(id) == Some(*id) && !s.settings_open())
             .and_then(|id| s.timeline_fx.ends.recall.place(id).map(|(key, y)| (id.to_owned(), key, y)));

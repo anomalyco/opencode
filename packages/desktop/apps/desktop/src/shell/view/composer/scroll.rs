@@ -6,9 +6,17 @@
 //! and switching across routes or layouts (Draft/Session, Settings, Home, narrow panels,
 //! wide/narrow, request docks, or the debug bar) prunes `ScrollState` immediately on commit.
 //!
+//! Entries are kept in a bounded (`MAX_SAVED`) vector evicted by recency of save (last departure).
 //! Sampling happens once on transition via [`Tx::read_scroll_offset`] so idle, typing, and
 //! scrolling stay zero-cost and preserve `PoseOnly` scrolling. Restoration uses
 //! [`Tx::scroll_to_instant`], which runs after caret-scroll on Frame 0 at the target's full height.
+//!
+//! Because `narrow.measure_viewport` runs inside `view::app()` (and `Tx` does not expose window
+//! size), a viewport resize across the narrow breakpoint remounts before the next poll runs.
+//! [`note_editor_scroll_narrow_flip`] clears the tracked mount when a layout changes path across
+//! that crossing so the newly mounted `0.0` viewport never overwrites a previously saved offset
+//! (restored on the next poll); an unsaved live scroll position right before a resize crossing
+//! cannot be captured pre-commit without a scroll listener.
 
 use std::cell::RefCell;
 
@@ -17,6 +25,7 @@ use opencode_kit::servers::ServerKey;
 use rune::tracked::Paused;
 use rune::{Tracked, Tx};
 
+use crate::servers::runtime::same_peer_key;
 use crate::{App, Route};
 
 const EDITOR_SCROLL_KEY: &str = "editor-scroll";
@@ -31,7 +40,8 @@ pub(crate) static EDITOR_SCROLL: Slot<RefCell<EditorScroll>> = Slot::new();
 struct Mounted {
     key: ScrollKey,
     /// Encodes the ancestor path around `"editor-scroll"`:
-    /// `0` wide session, `1` narrow session, `2` wide draft, `3` narrow draft, `| 4` debug bar.
+    /// `0` wide session, `1` narrow session, `2` draft (or wide draft on `wasm32`),
+    /// `3` narrow draft on `wasm32`, `| 4` debug bar.
     kind: u8,
 }
 
@@ -42,15 +52,23 @@ struct MountedRef<'a> {
     kind: u8,
 }
 
+fn same_key(a: &ScrollKey, b: &ScrollKey) -> bool {
+    a.1.as_str() == b.1.as_str() && same_peer_key(&a.0, &b.0)
+}
+
 impl MountedRef<'_> {
     fn matches_key(self, key: &ScrollKey) -> bool {
-        key.0 == *self.server && key.1.as_str() == self.id
+        key.1.as_str() == self.id && same_peer_key(&key.0, self.server)
     }
 }
 
 impl Mounted {
     fn matches(&self, other: MountedRef<'_>) -> bool {
         self.kind == other.kind && other.matches_key(&self.key)
+    }
+
+    fn changes_on_narrow(&self) -> bool {
+        cfg!(target_arch = "wasm32") || (self.kind & 2) == 0
     }
 
     fn from_ref(r: MountedRef<'_>) -> Self {
@@ -72,7 +90,7 @@ fn sanitize(y: f32) -> f32 {
 
 impl EditorScroll {
     fn get(&self, key: &ScrollKey) -> Option<f32> {
-        self.saved.iter().find(|(k, _)| k == key).map(|(_, y)| *y)
+        self.saved.iter().find(|(k, _)| same_key(k, key)).map(|(_, y)| *y)
     }
 
     fn set(&mut self, key: ScrollKey, y: f32) {
@@ -87,11 +105,11 @@ impl EditorScroll {
     }
 
     fn remove_key(&mut self, key: &ScrollKey) {
-        self.saved.retain(|(k, _)| k != key);
+        self.saved.retain(|(k, _)| !same_key(k, key));
     }
 
     fn remove_for(&mut self, server: &ServerKey, id: &str) {
-        self.saved.retain(|(k, _)| k.0 != *server || k.1.as_str() != id);
+        self.saved.retain(|(k, _)| k.1.as_str() != id || !same_peer_key(&k.0, server));
     }
 
     fn remove_id(&mut self, id: &str) {
@@ -124,7 +142,7 @@ fn current_mounted(s: &App) -> Option<MountedRef<'_>> {
                 .iter()
                 .find(|t| t.is_draft() && t.id.as_str() == id.as_str())
                 .map_or_else(|| s.checkout.active_untracked(), |t| &t.server);
-            (server, id.as_str(), 2 | u8::from(narrow))
+            (server, id.as_str(), 2 | u8::from(cfg!(target_arch = "wasm32") && narrow))
         }
         Route::Home | Route::Automations => return None,
     };
@@ -159,7 +177,6 @@ pub(crate) fn sync_editor_scroll(s: &App, tx: &mut Tx) {
         drop(st);
         tx.read_scroll_offset(EDITOR_SCROLL_KEY, move |s: &mut App, pos, tx| {
             tx.live_only();
-            tx.local_only();
             let sampled = pos.map(|p| sanitize(p.offset[1]));
             let live = current_mounted(s);
             let text_empty = Tracked::untracked(&s.composer).text.is_empty();
@@ -210,6 +227,21 @@ pub(crate) fn note_editor_scroll_commit(s: &App) {
     }
 }
 
+/// Clears the tracked mount when `view::app()` crosses the narrow breakpoint and remounts the
+/// current composer under a different ancestor path, preventing the next poll from overwriting a
+/// previously saved offset with the freshly mounted `0.0`.
+pub(crate) fn note_editor_scroll_narrow_flip(s: &App) {
+    let Some(slot) = s.kernel.slots.try_untracked(&EDITOR_SCROLL) else {
+        return;
+    };
+    if let Ok(mut st) = slot.try_borrow_mut()
+        && st.mounted.as_ref().is_some_and(Mounted::changes_on_narrow)
+    {
+        st.mounted = None;
+        st.discard_mounted = false;
+    }
+}
+
 /// Drops any saved scroll offset for `id` (for example, a disposed or promoted draft).
 pub(crate) fn forget_editor_scroll(s: &App, id: &str) {
     let Some(slot) = s.kernel.slots.try_untracked(&EDITOR_SCROLL) else {
@@ -233,7 +265,7 @@ pub(crate) fn forget_editor_scroll_for(s: &App, server: &ServerKey, id: &str) {
         return;
     };
     st.remove_for(server, id);
-    if st.mounted.as_ref().is_some_and(|m| m.key.0 == *server && m.key.1.as_str() == id) {
+    if st.mounted.as_ref().is_some_and(|m| m.key.1.as_str() == id && same_peer_key(&m.key.0, server)) {
         st.discard_mounted = true;
     }
 }
