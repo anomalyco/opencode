@@ -1,7 +1,7 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
-import type { Context } from "@opencode/plugin/effect/plugin"
+import type { Context as PluginContext } from "@opencode/plugin/effect/plugin"
 import { define } from "@opencode/plugin/effect/plugin"
-import { Deferred, Effect, Equal, Exit, Option, Schema, Semaphore } from "effect"
+import { Context, Deferred, Effect, Equal, Exit, Option, Schema, Semaphore } from "effect"
 import { HttpClientRequest } from "effect/http"
 import type { ServerResponse } from "node:http"
 import { App } from "../../app.js"
@@ -25,6 +25,8 @@ const agentName = "OpenCode"
 const issuer = "https://auth.openai.com"
 const tokenURL = `${issuer}/api/accounts/oauth/token`
 const revokeURL = `${issuer}/api/accounts/oauth/revoke`
+/** The token endpoint the plugin refreshes sign-ins against, read when it activates; tests point it at a local server. */
+export const TokenURL = Context.Reference<string>("@opencode/ChatGPTPlugin/TokenURL", { defaultValue: () => tokenURL })
 const resource = "https://api.openai.com/v1"
 const tokenSharingScope = "chatgpt.tokens.use.direct"
 const providerID = Provider.ID.openai
@@ -91,7 +93,7 @@ const decodeInvalidGrant = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.Literal("invalid_grant") })),
 )
 const decodeExpired = Schema.decodeUnknownOption(Schema.Array(Schema.String))
-const expiredClients = (storage: Context["storage"]) =>
+const expiredClients = (storage: PluginContext["storage"]) =>
   storage
     .get(expiredKey)
     .pipe(Effect.map((value) => Option.getOrElse(decodeExpired(value), (): readonly string[] => [])))
@@ -107,7 +109,7 @@ const decodeMetadata = Schema.decodeUnknownOption(
   }),
 )
 
-const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, storage: Context["storage"]) =>
+const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, storage: PluginContext["storage"]) =>
   ({
     integrationID,
     method: {
@@ -219,19 +221,22 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
           }),
         }
       }),
-    refresh: (value) =>
-      refresh(value, app).pipe(
-        Effect.tapError((error) =>
-          Effect.gen(function* () {
-            const clientID = Option.getOrUndefined(decodeMetadata(value.metadata))?.clientID
-            if (!(error instanceof SignInExpired) || !clientID) return
-            const expired = yield* expiredClients(storage)
-            if (!expired.includes(clientID)) yield* storage.set(expiredKey, [...expired, clientID])
-          }),
-        ),
-      ),
+    refresh: (value) => refreshSignIn(value, app, storage),
     revoke: (value) => revoke(value, app),
   }) satisfies IntegrationOAuthMethodRegistration
+
+// Refreshes a sign-in, remembering its client when OpenAI refuses the refresh token so signing in again reconnects it.
+const refreshSignIn = (value: Credential.OAuth, app: App.Info, storage: PluginContext["storage"], url = tokenURL) =>
+  refresh(value, app, url).pipe(
+    Effect.tapError((error) =>
+      Effect.gen(function* () {
+        const clientID = Option.getOrUndefined(decodeMetadata(value.metadata))?.clientID
+        if (!(error instanceof SignInExpired) || !clientID) return
+        const expired = yield* expiredClients(storage)
+        if (!expired.includes(clientID)) yield* storage.set(expiredKey, [...expired, clientID])
+      }),
+    ),
+  )
 
 export const ChatGPTPlugin = define({
   id: "opencode.provider.chatgpt",
@@ -287,6 +292,46 @@ export const ChatGPTPlugin = define({
           if (!chatgpt || !nonRetryableSharingCodes.some((code) => event.error.response?.body.includes(code))) return
           event.decision = { retry: false }
         }),
+      { providerID },
+    )
+    // OpenAI can revoke an access token before its stored expiry, such as after a plan change, so a 401 refreshes the
+    // sign-in and replays the request once instead of resending the rejected token until that expiry passes.
+    const refreshURL = yield* TokenURL
+    // The token the last forced refresh issued: a 401 for it means refreshing again would not help.
+    let forced: string | undefined
+    yield* ctx.session.hook(
+      "retry",
+      Effect.fn(function* (event) {
+        if (!chatgpt || source?.type !== "credential" || event.error.status !== 401 || event.attempt !== 2) return
+        const current = yield* credentials.get(Credential.ID.make(source.id))
+        if (current?.value.type !== "oauth" || current.value.methodID !== methodID) return
+        const rejected = current.value.access
+        if (!rejected || rejected === forced) return
+        const refreshed = yield* credentials
+          .refresh(current.id, {
+            stale: (value) => value.access === rejected,
+            // Runs under the credential's refresh lock, so only the version OpenAI refused is invalidated.
+            refresh: (value) =>
+              refreshSignIn(value, ctx.app, ctx.storage, refreshURL).pipe(
+                Effect.catch((error) =>
+                  error instanceof SignInExpired
+                    ? Effect.logWarning("chatgpt sign-in expired", { credentialID: current.id }).pipe(
+                        Effect.as(Credential.invalidated(value)),
+                      )
+                    : Effect.fail(error),
+                ),
+              ),
+          })
+          // A network or server failure leaves the credential as it was, so the usual retry decision stands.
+          .pipe(Effect.orElseSucceed(() => undefined))
+        if (!refreshed) return
+        if (Credential.isInvalidated(refreshed) || !refreshed.access) {
+          event.decision = { retry: false }
+          return
+        }
+        forced = refreshed.access
+        event.decision = { retry: true, delay: 0 }
+      }),
       { providerID },
     )
     yield* ctx.session.hook(

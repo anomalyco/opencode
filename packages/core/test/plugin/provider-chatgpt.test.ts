@@ -20,7 +20,7 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
-import { ChatGPTPlugin, refresh, revoke, verifyIDToken } from "@opencode/core/plugin/provider/chatgpt"
+import { ChatGPTPlugin, refresh, revoke, TokenURL, verifyIDToken } from "@opencode/core/plugin/provider/chatgpt"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Provider } from "@opencode/core/provider"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
@@ -376,6 +376,102 @@ describe("ChatGPTPlugin", () => {
       expect(event.decision).toEqual({ retry: true, delay: 1000 })
     }),
   )
+
+  describe("after OpenAI rejects an access token before its stored expiry", () => {
+    // A token endpoint that answers each refresh with the next reply and records the refresh tokens it was sent.
+    const tokenServer = (replies: Response[]) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const refreshes: string[] = []
+          const server = Bun.serve({
+            port: 0,
+            fetch: async (request) => {
+              refreshes.push(new URLSearchParams(await request.text()).get("refresh_token") ?? "")
+              return replies.shift() ?? new Response(null, { status: 500 })
+            },
+          })
+          return { server, refreshes, url: `http://localhost:${server.port}/token` }
+        }),
+        ({ server }) => Effect.sync(() => server.stop()),
+      )
+
+    const signedIn = Effect.fn(function* (url: string) {
+      const credentials = yield* Credential.Service
+      const created = yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+          access: "revoked-access",
+          refresh: "refresh-token",
+          expires: Date.now() + 60 * 60_000,
+          metadata: { clientID: "oaiapp_issued" },
+        }),
+      })
+      const plugin = yield* Plugin.Service
+      const host = yield* PluginHost.make(plugin, ChatGPTPlugin.id)
+      yield* ChatGPTPlugin.effect(host).pipe(
+        Effect.provideService(HttpClient.HttpClient, unavailableModels),
+        Effect.provideService(TokenURL, url),
+      )
+      const hooks = yield* PluginHooks.Service
+      const decide = (attempt = 2) =>
+        hooks
+          .trigger("session", "retry", {
+            sessionID: Session.ID.make("ses_revoked_token"),
+            agent: Agent.ID.make("build"),
+            model: Model.Ref.make({ providerID: Provider.ID.openai, id: Model.ID.make("gpt-5.5") }),
+            error: { type: "provider.auth", message: "Provided authentication token is expired.", status: 401 },
+            attempt,
+            decision: { retry: false },
+          })
+          .pipe(Effect.map((event) => event.decision))
+      const saved = credentials.get(created.id).pipe(Effect.map((credential) => credential?.value))
+      return { decide, saved }
+    })
+
+    it.live("refreshes the sign-in once and replays the request", () =>
+      Effect.gen(function* () {
+        const tokens = yield* tokenServer([
+          Response.json({ access_token: "new-access", refresh_token: "new-refresh", expires_in: 3600 }),
+        ])
+        const test = yield* signedIn(tokens.url)
+        expect(yield* test.decide()).toEqual({ retry: true, delay: 0 })
+        expect(tokens.refreshes).toEqual(["refresh-token"])
+        expect(yield* test.saved).toMatchObject({ access: "new-access", refresh: "new-refresh" })
+
+        // A 401 for the token the refresh just issued, or a later attempt of the same request, refreshes nothing.
+        expect(yield* test.decide()).toEqual({ retry: false })
+        expect(yield* test.decide(3)).toEqual({ retry: false })
+        expect(tokens.refreshes).toEqual(["refresh-token"])
+      }),
+    )
+
+    it.live("stops and asks to connect again when OpenAI refuses the refresh token", () =>
+      Effect.gen(function* () {
+        const tokens = yield* tokenServer([Response.json({ error: "invalid_grant" }, { status: 400 })])
+        const test = yield* signedIn(tokens.url)
+        expect(yield* test.decide()).toEqual({ retry: false })
+        const saved = required(yield* test.saved)
+        expect(Credential.isInvalidated(saved)).toBe(true)
+        expect(saved).toMatchObject({ access: "", refresh: "" })
+        // The refused client is remembered, so signing in again reconnects it instead of registering a new one.
+        expect((yield* authorize()).searchParams.get("client_id")).toBe("oaiapp_issued")
+
+        expect(yield* test.decide()).toEqual({ retry: false })
+        expect(tokens.refreshes).toEqual(["refresh-token"])
+      }),
+    )
+
+    it.live("keeps the usual decision when the token endpoint is unavailable", () =>
+      Effect.gen(function* () {
+        const tokens = yield* tokenServer([new Response("unavailable", { status: 503 })])
+        const test = yield* signedIn(tokens.url)
+        expect(yield* test.decide()).toEqual({ retry: false })
+        expect(yield* test.saved).toMatchObject({ access: "revoked-access", refresh: "refresh-token" })
+      }),
+    )
+  })
 
   it.effect("stops deterministic ChatGPT stream failures while retrying temporary unavailability", () =>
     Effect.gen(function* () {
