@@ -134,12 +134,29 @@ fn inspect_write_leaf(canon_root: &Path, target: &Path) -> Result<Option<PathBuf
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn validate_lookup_path(rel_path: &str, allow_empty: bool) -> Result<(), String> {
+    let trimmed = validate_rel_path(rel_path, allow_empty)?;
+    if !trimmed.is_empty() {
+        opencode_plugin_runtime::watcher::validate_raw_path(trimmed, false)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn plugin_primary_root(plugin_id: &str, temp: bool) -> Option<String> {
+    let dir = if temp {
+        app_meta::plugin_temp_dir(plugin_id)
+    } else {
+        app_meta::plugin_data_dir(plugin_id)
+    };
+    dir.filter(|d| !d.is_empty())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn plugin_roots(plugin_id: &str, temp: bool) -> Result<(String, Option<String>), String> {
-    let data = app_meta::plugin_data_dir(plugin_id).filter(|d| !d.is_empty());
-    let tmp = app_meta::plugin_temp_dir(plugin_id).filter(|d| !d.is_empty());
-    let (primary, other) = if temp { (tmp, data) } else { (data, tmp) };
-    let primary = primary.ok_or_else(|| "plugin storage directory unavailable".to_owned())?;
-    Ok((primary, other))
+    let primary = plugin_primary_root(plugin_id, temp)
+        .ok_or_else(|| "plugin storage directory unavailable".to_owned())?;
+    Ok((primary, plugin_primary_root(plugin_id, !temp)))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -188,19 +205,22 @@ pub(super) fn read_text(plugin_id: &str, rel_path: String, opts: Option<spec::Da
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if validate_rel_path(&rel_path, false).is_err() {
+        if validate_lookup_path(&rel_path, false).is_err() {
             done.resolve(None);
             return;
         }
         let temp = opts.as_ref().and_then(|o| o.temp) == Some(true);
-        let Ok((root, _)) = plugin_roots(plugin_id, temp) else {
+        let Some(root) = plugin_primary_root(plugin_id, temp) else {
             done.resolve(None);
             return;
         };
         crate::plugin_host::tasks::run(move || {
-            let text = std::fs::create_dir_all(&root)
+            if !Path::new(&root).exists() {
+                done.resolve(None);
+                return;
+            }
+            let text = read_bytes_confined_limit(&root, &rel_path, MAX_PLUGIN_DATA_BYTES)
                 .ok()
-                .and_then(|()| read_bytes_confined_limit(&root, &rel_path, MAX_PLUGIN_DATA_BYTES).ok())
                 .and_then(|b| String::from_utf8(b).ok());
             done.resolve(text);
         });
@@ -215,19 +235,22 @@ pub(super) fn read_bytes(plugin_id: &str, rel_path: String, opts: Option<spec::D
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if validate_rel_path(&rel_path, false).is_err() {
+        if validate_lookup_path(&rel_path, false).is_err() {
             done.resolve(None);
             return;
         }
         let temp = opts.as_ref().and_then(|o| o.temp) == Some(true);
-        let Ok((root, _)) = plugin_roots(plugin_id, temp) else {
+        let Some(root) = plugin_primary_root(plugin_id, temp) else {
             done.resolve(None);
             return;
         };
         crate::plugin_host::tasks::run(move || {
-            let res = std::fs::create_dir_all(&root)
+            if !Path::new(&root).exists() {
+                done.resolve(None);
+                return;
+            }
+            let res = read_bytes_confined_limit(&root, &rel_path, MAX_PLUGIN_DATA_BYTES)
                 .ok()
-                .and_then(|()| read_bytes_confined_limit(&root, &rel_path, MAX_PLUGIN_DATA_BYTES).ok())
                 .map(Bytes);
             done.resolve(res);
         });
@@ -352,19 +375,28 @@ pub(super) fn list_dir(plugin_id: &str, rel_path: Option<String>, opts: Option<s
     #[cfg(not(target_arch = "wasm32"))]
     {
         let rel = rel_path.unwrap_or_default();
-        if validate_rel_path(&rel, true).is_err() {
+        if validate_lookup_path(&rel, true).is_err() {
             done.resolve(None);
             return;
         }
         let temp = opts.as_ref().and_then(|o| o.temp) == Some(true);
-        let Ok((root, _)) = plugin_roots(plugin_id, temp) else {
+        let Some(root) = plugin_primary_root(plugin_id, temp) else {
             done.resolve(None);
             return;
         };
         crate::plugin_host::tasks::run(move || {
-            if std::fs::create_dir_all(&root).is_err()
-                || opencode_plugin_runtime::watcher::confine_path(&root, &rel, false).is_err()
-            {
+            match std::fs::symlink_metadata(&root) {
+                Ok(meta) if !is_symlink_or_reparse(&meta) && meta.is_dir() => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    done.resolve(Some(Vec::new()));
+                    return;
+                }
+                _ => {
+                    done.resolve(None);
+                    return;
+                }
+            }
+            if opencode_plugin_runtime::watcher::confine_path(&root, &rel, false).is_err() {
                 done.resolve(None);
                 return;
             }
@@ -381,12 +413,12 @@ pub(super) fn delete_file(plugin_id: &str, rel_path: String, opts: Option<spec::
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if validate_rel_path(&rel_path, false).is_err() {
+        if validate_lookup_path(&rel_path, false).is_err() {
             done.resolve(false);
             return;
         }
         let temp = opts.as_ref().and_then(|o| o.temp) == Some(true);
-        let Ok((root, _)) = plugin_roots(plugin_id, temp) else {
+        let Some(root) = plugin_primary_root(plugin_id, temp) else {
             done.resolve(false);
             return;
         };
