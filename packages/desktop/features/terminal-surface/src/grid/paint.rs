@@ -64,8 +64,7 @@ pub(super) fn render_cursor(
     let x = f32::from(snap.cursor.col) * cell_w;
     let y = f32::from(snap.cursor.row.saturating_sub(row_offset)) * cell_h;
     let cur_w = if snap.cursor.wide_tail { cell_w * 2.0 } else { cell_w };
-    let has_w = cur_w.is_finite() && cur_w > 0.0;
-    let has_h = cell_h.is_finite() && cell_h > 0.0;
+    let has_area = cur_w.is_finite() && cur_w > 0.0 && cell_h.is_finite() && cell_h > 0.0;
     let shape = if !focused || snap.cursor.shape == CursorShape::HollowBlock {
         if !focused || lit {
             Shape::with_capacity(1).with_fixed_arity().stroke_with(
@@ -81,33 +80,34 @@ pub(super) fn render_cursor(
                 p.text.alpha(0.75),
             )
         } else {
-            // Direct-ribbon stroke expansion emits 12 triangles (4 quads + 4 bevel joins) on
-            // non-degenerate cells; pad the off-phase to keep `12 <-> 12` instance arity.
-            let slots = if has_w && has_h && cur_w > 2.0 && cell_h > 2.0 { 12 } else { 1 };
+            // Direct-ribbon stroke expansion (`ribbon.rs:374-376`) emits 12 triangles (4 quads +
+            // 4 bevel joins) when inner clearance `dim - 2.0` exceeds `0.001 * (dim - 1.0)`.
+            let ribbon_ok = has_area
+                && cur_w - 2.0 > (cur_w - 1.0) * 1e-3
+                && cell_h - 2.0 > (cell_h - 1.0) * 1e-3;
+            let slots = if ribbon_ok { 12 } else { 1 };
             let mut hidden = Shape::with_capacity(slots);
             for _ in 0..slots {
                 hidden = hidden.hidden();
             }
             hidden
         }
-    } else if lit {
+    } else if lit && has_area {
         let color = snap.cursor_color.to_rune();
         let base = Shape::with_capacity(1).with_fixed_arity();
         match snap.cursor.shape {
-            CursorShape::Bar if has_h => {
-                base.segment([1.0, 0.0], [1.0, cell_h], 2.0, LineCap::Butt, color)
-            }
-            CursorShape::Underline if has_w && has_h => {
+            CursorShape::Bar => base.segment([1.0, 0.0], [1.0, cell_h], 2.0, LineCap::Butt, color),
+            CursorShape::Underline => {
                 let uy = (cell_h - 2.0).max(0.0);
                 let uh = cell_h.min(2.0);
                 let mid_y = uy + uh * 0.5;
                 base.segment([0.0, mid_y], [cur_w, mid_y], uh, LineCap::Butt, color)
             }
-            CursorShape::Block if has_w && has_h => {
+            CursorShape::Block => {
                 let mid_x = cur_w * 0.5;
                 base.segment([mid_x, 0.0], [mid_x, cell_h], cur_w, LineCap::Butt, color.alpha(0.42))
             }
-            _ => base.hidden(),
+            CursorShape::HollowBlock => base.hidden(),
         }
     } else {
         Shape::with_capacity(1).hidden()
