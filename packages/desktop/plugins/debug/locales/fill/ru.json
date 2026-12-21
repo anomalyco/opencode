@@ -1,0 +1,20 @@
+{
+  "console.clear": "Очистить",
+  "console.costs": "{{plugin}} · {{kb}} КБ · {{us}} мкс на отрисовку · попаданий в кеш: {{hits}}",
+  "console.errors.few": "{{count}} ошибки",
+  "console.errors.many": "{{count}} ошибок",
+  "console.errors.one": "{{count}} ошибка",
+  "console.errors.other": "{{count}} ошибки",
+  "console.label": "КОНСОЛЬ",
+  "console.lines.few": "{{count}} строки",
+  "console.lines.many": "{{count}} строк",
+  "console.lines.one": "{{count}} строка",
+  "console.lines.other": "{{count}} строки",
+  "console.placeholder": "Выражение или инструкция JavaScript. Нажмите Enter для запуска",
+  "console.stopped": "{{plugin}} · не запущен",
+  "console.summary": "{{lines}}, {{errors}}",
+  "console.target": "Выполнить в {{plugin}}",
+  "console.target.tip": "Плагин, в котором выполняются команды. Нажмите, чтобы выбрать следующий.",
+  "console.tip": "Консоль плагинов показывает вывод и ошибки всех плагинов и позволяет выполнять JavaScript в выбранном плагине",
+  "console.title": "Консоль плагинов"
+}

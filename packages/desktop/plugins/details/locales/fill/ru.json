@@ -1,0 +1,13 @@
+{
+  "automations": "Автоматизации",
+  "automations.all": "Все автоматизации",
+  "automations.next.days": "через {{count}} дн.",
+  "automations.next.hours": "через {{count}} ч",
+  "automations.next.minutes": "через {{count}} мин",
+  "automations.next.now": "сейчас",
+  "mcp.signIn.paste.label": "URL перенаправления",
+  "mcp.signIn.paste.placeholder": "http://127.0.0.1:…/callback?code=…",
+  "mcp.signIn.paste.required": "Вставьте URL из адресной строки браузера",
+  "readOnly": "Окно доступно только для чтения. Чтобы внести изменения, перезапустите приложение без --read-only.",
+  "tryAgain": "Повторить"
+}

@@ -478,9 +478,10 @@ fn running_body_frame(
         if let Some(now) = r.rendered_s {
             has_left = true;
             let secs = whole_s(now);
+            let seconds = |n: u64| opencode_i18n::t!("ui.message.duration.seconds", count = n);
             let label = match r.duration_s {
-                Some(total) => format!("{secs}s / {}s", whole_s(total)),
-                None => format!("{secs}s"),
+                Some(total) => format!("{} / {}", seconds(secs), seconds(whole_s(total))),
+                None => seconds(secs),
             };
             meta_left = meta_left.child(odometer(
                 format!("media-rendered-{call_id}"),
