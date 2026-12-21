@@ -67,6 +67,31 @@ fn providers_with_accounts(s: &mut App) {
     );
 }
 
+fn mcp_with_credential(s: &mut App) -> String {
+    use opencode_kit::integration::{Connection, Integration, McpServer, McpStatus, Method, MethodKind};
+    use opencode_kit::servers::ServerKey;
+    on(s, Page::Extensions);
+    let integration = Integration {
+        id: "mcp_test".into(),
+        name: "Test MCP".into(),
+        methods: vec![Method { kind: MethodKind::Oauth, id: Some("mcp_test".into()), label: Some("Test MCP".into()), form: vec![] }],
+        connections: vec![Connection { credential: true, id: "cred-mcp".into(), label: "Personal".into(), method: "oauth".into(), status: None, identity: None }],
+        source: Some("mcp".into()),
+        ..Default::default()
+    };
+    s.seed_catalogs(vec![integration], vec![]);
+    let dir = opencode_feature_settings::SettingsHost::active_session_directory(s).unwrap_or_default();
+    for key in [String::new(), dir.clone()] {
+        opencode_feature_mcp::McpHost::mcp_mut(s).insert_list(
+            &ServerKey::sidecar(),
+            key,
+            vec![McpServer { name: "test".into(), status: McpStatus::Connected, integration: Some("mcp_test".into()) }],
+            &mut rune::Tx::default(),
+        );
+    }
+    dir
+}
+
 /// The open session behind Settings, on `page`.
 fn on(s: &mut App, page: Page) {
     crate::open_scene(s);
@@ -165,6 +190,16 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-shortcut-recording", |s| {
         on(s, Page::Shortcuts);
         s.kernel.slots.get_mut(&super::SETTINGS_PAGES).shortcuts.capture = crate::settings::pages::shortcuts::Capture::Recording { id: "permissions.autoaccept".into(), prefix: Vec::new() };
+    }),
+    // An OAuth MCP with a stored credential: the row's ⋯ menu offers Sign out.
+    ("mcp-auth", |s| { mcp_with_credential(s); }),
+    ("mcp-options", |s| {
+        let dir = mcp_with_credential(s);
+        opencode_feature_mcp::view::open_options(s, &opencode_kit::servers::ServerKey::sidecar(), &dir, "test", &mut rune::Tx::default());
+    }),
+    ("mcp-sign-out", |s| {
+        let dir = mcp_with_credential(s);
+        opencode_feature_mcp::prompt_sign_out(s, opencode_kit::servers::ServerKey::sidecar(), &dir, "test");
     }),
     // Providers disconnect confirmation dialog.
     ("provider-disconnect", |s| {

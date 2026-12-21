@@ -257,7 +257,7 @@ pub(super) fn settle_dropped_mcp_toggle(s: &mut App, server: &ServerKey, toggle:
 /// or an expired connection generation.
 pub(super) fn settle_expired_mcp_job(s: &mut App, server: &ServerKey, job: &McpJob, tx: &mut Tx) {
     match job {
-        McpJob::Server { request: McpRequest::Toggle { toggle, .. }, .. }
+        McpJob::Server { request: McpRequest::Toggle { toggle, .. } | McpRequest::SignOut { toggle }, .. }
         | McpJob::Timer { reply: McpReply::ToggleTimedOut { toggle }, .. }
         | McpJob::Defer { reply: McpReply::ToggleSettled { toggle, .. } | McpReply::ToggleTimedOut { toggle } } => {
             settle_dropped_mcp_toggle(s, server, toggle, tx);
@@ -298,7 +298,7 @@ pub(super) fn settle_failed_nonmodal(s: &mut App, actions: Vec<PendingConnectAct
                 crate::status_toast::fail(s, title, detail);
             }
             PendingConnectAction::McpJob { server, job, .. } => match job {
-                McpJob::Server { request: McpRequest::Toggle { toggle, .. }, .. } => {
+                McpJob::Server { request: McpRequest::Toggle { toggle, .. } | McpRequest::SignOut { toggle }, .. } => {
                     settle_dropped_mcp_toggle(s, &server, &toggle, tx);
                     if toasted_toggles.insert((toggle.dir, toggle.name.clone())) {
                         toast_mcp_failure(s, &toggle.name, stale);

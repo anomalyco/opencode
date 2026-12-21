@@ -252,20 +252,11 @@ fn toolbar(s: &dyn SettingsHost, ops: &dyn WorktreesOps, p: &Pal, list: &[Worktr
     let all: Vec<Target> = list.iter().map(|w| w.target(s)).collect();
     let unused: Vec<Target> = list.iter().filter(|w| sessions_in(s, &w.dir).is_empty()).map(|w| w.target(s)).collect();
     let open = ops.menu_open("settings-workspaces-more");
-    let dots = row()
-        .key("settings-workspaces-more")
-        .role("button")
-        .label_static(t!("common.moreOptions"))
-        .size(20.0, 20.0)
-        .center()
-        .radius(4.0)
-        .focus_default(p)
-        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted));
+    let dots = popup::dots_menu_button_face(p, "settings-workspaces-more", t!("common.moreOptions"), 20.0, !busy && open);
     let dots = if busy {
         dots.disabled(true).opacity(0.5).hit().cursor(rune::Cursor::NotAllowed)
     } else {
-        let dots = if open { dots.fill(p.pressed) } else { dots.hover(p.hover) };
-        ops.wire_bulk_menu(dots.press(p.pressed), unused, all, active)
+        ops.wire_bulk_menu(dots, unused, all, active)
     };
     let count = text(opencode_i18n::plural!("settings.workspaces.count", list.len())).font(NAME).color(p.text);
     let filter_el = filter.and_then(|f| ops.project_menu(p, f));

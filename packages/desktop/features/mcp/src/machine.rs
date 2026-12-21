@@ -7,6 +7,8 @@ use super::{Detail, Dialog, Mcp, Toggle};
 pub(super) enum Event<'a> {
     /// A row's switch or sign-in button, or the error view's Disable or Try again.
     ToggleRequested { server: ServerKey, dir: &'a str, name: &'a str, enabled: bool, status: Option<&'a McpStatus> },
+    SignOutPrompted { server: ServerKey, dir: &'a str, name: &'a str },
+    SignOutConfirmed { server: ServerKey, dir: &'a str, name: &'a str, status: Option<&'a McpStatus> },
     /// The server started a browser sign-in; the toggle goes on to refresh the list.
     ToggleAuthorizing { toggle: &'a Toggle, integration: String, auth: Authorization },
     ToggleSucceeded { toggle: &'a Toggle },
@@ -24,11 +26,13 @@ pub(super) enum Event<'a> {
 
 pub(super) enum Effect {
     RunToggle(Toggle, bool),
+    RunSignOut(Toggle),
     OpenExternal(String),
     OpenSignIn { server: ServerKey, dir: String, name: String, integration: String, auth: Authorization },
     /// The keys move to the error view, or back to the search.
     Focus { search: bool },
     ToastFailed(String),
+    ToastSignedOut(String),
     ToastTimedOut(String),
 }
 
@@ -46,9 +50,23 @@ pub(super) fn step(mcp: &mut Mcp, event: Event<'_>) -> Vec<Effect> {
             if mcp.toggles.iter().any(|t| t.server == server && t.dir == dir && t.name == name) || status == Some(&McpStatus::Pending) {
                 return vec![];
             }
-            let toggle = Toggle { server, dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
+            let toggle = Toggle { sign_out: false, server, dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
             mcp.toggles.push(toggle.clone());
             vec![Effect::RunToggle(toggle, enabled)]
+        }
+        Event::SignOutPrompted { server, dir, name } => {
+            let Some(open) = mcp.open.as_mut().filter(|o| o.server == server && o.dir == dir) else { return vec![] };
+            open.detail = Detail::ConfirmSignOut { name: name.to_owned() };
+            vec![Effect::Focus { search: false }]
+        }
+        Event::SignOutConfirmed { server, dir, name, status } => {
+            let confirming = mcp.open.as_ref().is_some_and(|o| o.server == server && o.dir == dir && matches!(&o.detail, Detail::ConfirmSignOut { name: current } if current == name));
+            if !confirming || mcp.toggles.iter().any(|t| t.server == server && t.dir == dir && t.name == name) || status == Some(&McpStatus::Pending) {
+                return vec![];
+            }
+            let toggle = Toggle { sign_out: true, server, dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
+            mcp.toggles.push(toggle.clone());
+            vec![Effect::RunSignOut(toggle)]
         }
         Event::ToggleAuthorizing { toggle, integration, auth } => {
             // The browser takes over from the error view; the toggle still refreshes the list.
@@ -61,7 +79,11 @@ pub(super) fn step(mcp: &mut Mcp, event: Event<'_>) -> Vec<Effect> {
         }
         Event::ToggleSucceeded { toggle } => {
             mcp.toggles.retain(|t| t != toggle);
-            close_shown(mcp, toggle)
+            let mut effects = close_shown(mcp, toggle);
+            if toggle.sign_out {
+                effects.push(Effect::ToastSignedOut(toggle.name.clone()));
+            }
+            effects
         }
         Event::ToggleTimedOut { toggle } => {
             mcp.toggles.retain(|t| t != toggle);
@@ -94,7 +116,7 @@ pub(super) fn step(mcp: &mut Mcp, event: Event<'_>) -> Vec<Effect> {
             if focus { vec![Effect::Focus { search: false }] } else { vec![] }
         }
         Event::DetailDismissed => {
-            let Some(open) = mcp.open.as_mut().filter(|o| matches!(o.detail, Detail::Open { .. })) else { return vec![] };
+            let Some(open) = mcp.open.as_mut().filter(|o| matches!(o.detail, Detail::Open { .. } | Detail::ConfirmSignOut { .. })) else { return vec![] };
             open.detail = Detail::Closed;
             vec![Effect::Focus { search: true }]
         }
@@ -130,7 +152,7 @@ pub(super) fn step(mcp: &mut Mcp, event: Event<'_>) -> Vec<Effect> {
                     shown.clone_from(error);
                     vec![]
                 }
-                (Detail::Open { .. }, _) => vec![],
+                (Detail::ConfirmSignOut { .. } | Detail::Open { .. }, _) => vec![],
             }
         }
     }
@@ -144,7 +166,7 @@ fn detail_mut<'a>(mcp: &'a mut Mcp, server: &ServerKey, dir: &str) -> Option<&'a
 /// The error view of `toggle`'s server closes, and the keys go back to the search.
 fn close_shown(mcp: &mut Mcp, toggle: &Toggle) -> Vec<Effect> {
     let Some(d) = detail_mut(mcp, &toggle.server, &toggle.dir) else { return vec![] };
-    if !matches!(&*d, Detail::Open { name, .. } if *name == toggle.name) {
+    if !matches!(&*d, Detail::Open { name, .. } | Detail::ConfirmSignOut { name } if *name == toggle.name) {
         return vec![];
     }
     *d = Detail::Closed;
