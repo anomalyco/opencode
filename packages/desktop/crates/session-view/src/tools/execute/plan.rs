@@ -92,8 +92,10 @@ impl<'de> Deserialize<'de> for RawCall<'de> {
 }
 
 /// Minimal presence check for earlier (hidden) `toolCalls` entries: matches [`RawCall`]'s
-/// lenient string and last-key-wins rules (including escaped JSON strings) while skipping
-/// `status` and `input` via `IgnoredAny`.
+/// lenient string and last-key-wins rules (including escaped JSON strings), validates `status`
+/// via [`StrictIgnored`] (matching [`StrictLenientStr`] rejection without allocating), and skips
+/// `input` (backed by the same `ignore_value` scan as `&RawValue`) and unknown fields via
+/// `de::IgnoredAny`.
 struct HasTool(bool);
 
 impl<'de> Deserialize<'de> for HasTool {
@@ -109,10 +111,14 @@ impl<'de> Deserialize<'de> for HasTool {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut has = false;
                 while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
-                    if &*key == "tool" {
-                        has = map.next_value::<StrictLenientStr<'de>>()?.0.is_some();
-                    } else {
-                        map.next_value::<de::IgnoredAny>()?;
+                    match &*key {
+                        "tool" => has = map.next_value::<StrictLenientStr<'de>>()?.0.is_some(),
+                        "status" => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                        _ => {
+                            map.next_value::<de::IgnoredAny>()?;
+                        }
                     }
                 }
                 Ok(HasTool(has))
