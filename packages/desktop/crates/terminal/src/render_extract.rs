@@ -76,6 +76,12 @@ impl HyperlinkTable {
     }
 }
 
+/// Returns `true` if two hyperlink-bearing rows share a `RowId`, making shifted reuse ambiguous.
+fn has_duplicate_linked_id(rows: &[Arc<TerminalRow>]) -> bool {
+    let mut seen: rune_core::HashMap<u128, ()> = rune_core::HashMap::default();
+    rows.iter().filter(|r| r.has_hyperlinks).any(|r| seen.insert(r.id, ()).is_some())
+}
+
 /// O(1) lookup of a row with `id` in the previous viewport slice: probes `row_idx` in place,
 /// then `row_idx + scroll_delta` for scrolled viewports, latching `scroll_delta` lazily on the
 /// first shifted row hit so subsequent rows avoid HashMap probes even while a selection is active.
@@ -148,7 +154,7 @@ impl VtCore {
         let mut reuse_links: Vec<(u16, u16)> = Vec::new();
         let mut any_hyperlinks = false;
         let default_fg = Rgb::from_ffi(meta.colors.foreground);
-        let mut screen_rows = Vec::with_capacity(usize::from(meta.rows));
+        let mut screen_rows: Vec<Arc<TerminalRow>> = Vec::with_capacity(usize::from(meta.rows));
         let mut scroll_delta: Option<isize> = None;
 
         let mut rows = frame.rows_iter();
@@ -268,7 +274,11 @@ impl VtCore {
             row_idx += 1;
         }
         frame.clean();
-        let same_row_count = screen_rows.len() == self.last_viewport_rows.len();
+        let can_reuse_shifted = !hyperlinks_reusable
+            && screen_rows.len() == self.last_viewport_rows.len()
+            && !reuse_links.is_empty()
+            && !has_duplicate_linked_id(&self.last_viewport_rows)
+            && !has_duplicate_linked_id(&screen_rows);
         if hyperlinks_reusable
             && self
                 .last_viewport_rows
@@ -372,7 +382,7 @@ impl VtCore {
             cached.view.as_ref().map(Arc::clone)
         } else {
             let prev_view = self.last_hyperlinks.as_ref()
-                .filter(|_| same_row_count && !reuse_links.is_empty())
+                .filter(|_| can_reuse_shifted)
                 .and_then(|c| c.view.as_deref().filter(|v| !v.truncated));
             let view = self.extract_hyperlinks(&screen_rows, meta.rows, prev_view, &reuse_links);
             self.last_hyperlinks = Some(CachedHyperlinks {
@@ -442,7 +452,7 @@ impl VtCore {
     ) -> Option<Arc<HyperlinkView>> {
         let mut table = HyperlinkTable::default();
         // `u32::MAX` sentinel marks unmapped prior URI indices (`MAX_HYPERLINK_URIS << u32::MAX`).
-        let mut remap = prev.map_or_else(Vec::new, |p| vec![u32::MAX; p.uris.len()]);
+        let mut remap: Vec<u32> = prev.map_or_else(Vec::new, |p| vec![u32::MAX; p.uris.len()]);
         let mut spans: Vec<HyperlinkSpan> = Vec::new();
         let mut buf: Vec<u8> = Vec::new();
         let (mut reuse_pos, mut cached_pos) = (0usize, 0usize);
