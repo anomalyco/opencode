@@ -491,7 +491,7 @@ fn strip(
                 if vertical && super::sidebar::selection::handle_press(s, &format!("tab:{id}"), tx) {
                     return;
                 }
-                s.select_tab(id, tx);
+                s.select_tab_from_tablist(id, tx);
             })
             .on_close(|s: &mut App, id, tx| s.close_tab_animated(id, tx))
             .on_double_click(|s: &mut App, id, tx| {
