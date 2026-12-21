@@ -384,6 +384,7 @@
   "rune.menu.edit.findPrevious": "Find Previous",
   "rune.menu.file.closeAll": "Close All",
   "rune.message.quote": "Quote",
+  "rune.model.details.unsupported": "Not supported",
   "rune.model.favorited": "Favorited",
   "rune.navigation.age.days": "{{count}}d",
   "rune.navigation.age.hours": "{{count}}h",

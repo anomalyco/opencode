@@ -321,7 +321,7 @@ pub(super) fn list_section<S: PickerHost>(
 ) -> El {
     let pk = s.pickers();
     let numbers = s.picker_number_hints() && !pk.preset_menu.drag.engaged();
-    list_section_inner(
+    let list = list_section_inner(
         p,
         pk,
         query,
@@ -350,7 +350,11 @@ pub(super) fn list_section<S: PickerHost>(
                 s.pickers_mut().presets_store.note_speeds();
             })
         },
-    )
+    );
+    list.on_wheel(|s: &mut S, _, tx: &mut Tx| {
+        crate::presets::details::wheeled(s, tx);
+        false
+    })
 }
 
 fn note_banner(p: &Pal, key: &'static str, glyph: El, msg: String) -> El {

@@ -158,6 +158,7 @@ pub(super) fn clear_search(pk: &mut Pickers, tx: &mut Tx) {
     pk.search.set_selection(0, 0);
     pk.preset_menu.active.clear();
     pk.preset_menu.speed_menu.step(SpeedEvent::Close);
+    super::details::dismiss(pk);
     tx.scroll_to_y("model-presets-scroll", 0.0);
 }
 
@@ -276,6 +277,7 @@ fn handle_ops(s: &mut dyn ops::PresetOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         KeyAction::MoveHighlight(delta) => {
             ops::move_highlight(s, delta, tx);
+            super::details::keyed(s, tx);
             true
         }
         KeyAction::PickActive => {
