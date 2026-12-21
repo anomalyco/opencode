@@ -469,6 +469,12 @@ pub trait TimelineHost: Sized + 'static {
     fn assistive(&self) -> bool {
         true
     }
+    /// Whether the host window already wraps this timeline in a root `root_web_area` document
+    /// (`anomalyco/rune#11138`), so the timeline exposes `role("feed")` instead of a nested
+    /// `role("document")`.
+    fn inside_root_document(&self) -> bool {
+        false
+    }
     fn on_timeline_near_top(&mut self, _session: &str, _near_top: bool) -> bool { false }
     fn timeline_pose_layer_id(&self, p: &palette::Pal, session: &str) -> Option<rune::present::RetainedLayerId> {
         (!self.assistive()).then(|| timeline::pose_layer_id(1, session, p, scroller::device_scale()))

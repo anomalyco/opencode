@@ -363,6 +363,10 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     } else {
         root
     };
+    let zoomed = if root_document_active(s) {
+        let doc = el().key("app-document").role("root_web_area").label_static(opencode_i18n::t!("desktop.menu.app")).w_full().h_full().child(inner);
+        el().key("zoomed").role("pane").w_full().h_full().child(doc)
+    } else { el().key("zoomed").w_full().h_full().child(inner) };
     root
         // A text field's menu shows and flips Settings › General › Spellcheck, as Desktop's
         // context menu does (`spellcheck.ts`).
@@ -374,7 +378,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         .center()
         // Hovers land and leave at once, like Desktop.
         .hover_motion_within(INSTANT, INSTANT)
-        .child(crate::glitch::wrap(s, el().key("zoomed").w_full().h_full().child(inner)))
+        .child(crate::glitch::wrap(s, zoomed))
         // Stays outside `OverlayDispatcher` and `glitch::wrap(zoomed(inner))`: the developer knobs
         // panel must draw above the paused glitch scrubber and outside the zoomed shell subtree.
         .child(crate::knobs::layer(s, p.dark))
@@ -388,6 +392,11 @@ fn observe_browser_window_size(s: &mut App, w: f32, h: f32) -> bool {
         return false;
     }
     s.workspace_panes.browser.host.observe_window_size(w, h)
+}
+
+/// Whether this native window wraps app content in `pane` -> `root_web_area` for assistive tech.
+pub(crate) fn root_document_active(s: &App) -> bool {
+    cfg!(not(target_arch = "wasm32")) && rune::Tracked::untracked(&s.fixture_run.stage).is_none() && crate::speech::listening(s)
 }
 
 /// Whether the routed session's conversation timeline is currently drawn in [`shell`] (not

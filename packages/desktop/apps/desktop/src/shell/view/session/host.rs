@@ -57,6 +57,9 @@ impl session_view::TimelineHost for App {
     fn assistive(&self) -> bool {
         speech::listening(self)
     }
+    fn inside_root_document(&self) -> bool {
+        super::super::root_document_active(self)
+    }
     fn clock(&self) -> f64 {
         *self.clock
     }

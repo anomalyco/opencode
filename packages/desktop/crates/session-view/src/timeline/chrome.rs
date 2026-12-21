@@ -45,6 +45,7 @@ pub(super) fn timeline_stack_base(
     p: &Pal,
     fade_floor: f32,
     assistive: bool,
+    inside_root_document: bool,
     title: Option<&str>,
     busy: bool,
 ) -> El {
@@ -72,8 +73,10 @@ pub(super) fn timeline_stack_base(
         .selection_group(true);
     if assistive {
         // `caret_browsing(true)` marks this `selection_group` focusable during commit flatten;
-        // `role("document")` enables UIA `TextPattern` / `TextPattern2` over descendant text runs,
-        // and `landmark_entry()` lets F6 / Shift+F6 land here from the enclosing `main` landmark
+        // expose `role("feed")` when enclosed in a root `root_web_area` document so off-screen
+        // mounted rows stay exposed without nesting a second document (otherwise `role("document")`
+        // enables UIA `TextPattern` / `TextPattern2` over descendant text runs).
+        // `landmark_entry()` lets F6 / Shift+F6 land here from the enclosing `main` landmark
         // when `scope_memory` has no prior remembered focus in the region.
         // On `wasm32` keep `tab_index(-1)` so Tab skips it for pointer users while F6 and browse
         // mode still reach it; `focus_inset` paints only under keyboard focus modality.
@@ -84,7 +87,7 @@ pub(super) fn timeline_stack_base(
             None => base.label_static(fallback),
         };
         base.caret_browsing(true)
-            .role("document")
+            .role(if inside_root_document { "feed" } else { "document" })
             .busy(busy)
             .landmark_entry()
             .focus_inset(p)
@@ -533,6 +536,7 @@ pub(super) struct TimelinePrepHooks<'a> {
     pub(super) software_decorative_reduced: &'a dyn Fn() -> bool,
     pub(super) build_specs: &'a dyn Fn() -> std::rc::Rc<Projection>,
     pub(super) assistive: &'a dyn Fn() -> bool,
+    pub(super) inside_root_document: &'a dyn Fn() -> bool,
     pub(super) ends: &'a dyn Fn() -> &'a crate::jump::Ends,
     pub(super) more_above: &'a dyn Fn() -> bool,
     pub(super) has_partial_output: &'a dyn Fn() -> bool,
@@ -581,7 +585,8 @@ pub(super) fn prepare_timeline(
     let (session_id, scroll_key) = marks.session_and_scroll_keys(id);
     let session_title = assistive.then(h.session_title).flatten();
     let busy = assistive && (h.is_running)();
-    let stack_base = timeline_stack_base(p, fade_floor, assistive, session_title.as_deref(), busy);
+    let inside_root_document = assistive && (h.inside_root_document)();
+    let stack_base = timeline_stack_base(p, fade_floor, assistive, inside_root_document, session_title.as_deref(), busy);
     (TimelinePrep { sticky, word_fade, growth_spec, specs, eager, native_assistive, marks, more_above, session_id, scroll_key }, stack_base)
 }
 
