@@ -24,7 +24,7 @@ mod notices_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod prompt_folds_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod secret_split;
+mod question_row_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod working_split;
 pub(crate) mod split;
@@ -237,7 +237,7 @@ impl Feature<App> for TimelineExtrasFeature {
             builder.add_close("markdown_images.close", md_images_split::on_close);
             builder.add_setup("prompt_folds.waker", prompt_folds_split::setup_waker);
             builder.add_close("prompt_folds.close", prompt_folds_split::on_close);
-            builder.add_setup("secret_forms.waker", secret_split::setup_waker);
+            builder.add_setup("question_row.waker", question_row_split::setup_waker);
             builder.add_setup("stream_motion.waker", working_split::setup_waker);
         }
         builder.schedule(crate::tick::stage::DERIVE_TIMELINE, "timeline_extras.todos", sync);

@@ -397,7 +397,6 @@ fn question(action: &str, count: usize) -> String {
         "skill" => t!("rune.permission.skill"),
         "question" => t!("rune.permission.question"),
         "todowrite" => t!("rune.permission.todos"),
-        "request_secret" => t!("rune.permission.secret"),
         "task" | "subagent" => t!("rune.permission.task"),
         _ => return t!("rune.permission.tool", action = action),
     }.to_owned()

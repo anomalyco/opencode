@@ -9,7 +9,6 @@ fn composer_empty(host: &dyn SendFailedHost) -> bool {
     host.composer().text.is_empty()
         && !host.composer_has_attachments()
         && !host.composer_has_quotes()
-        && host.composer_secrets().is_empty()
 }
 
 /// Puts a prompt that never went back in the composer, when that's empty.
@@ -29,9 +28,6 @@ pub fn restore_draft(host: &mut dyn SendFailedHost, sent: Sent) {
             for quote in prompt.comments {
                 host.push_composer_quote(quote);
             }
-            if !prompt.secrets.is_empty() {
-                host.restore_composer_secrets(None, prompt.secrets);
-            }
         }
     }
 }
@@ -39,12 +35,10 @@ pub fn restore_draft(host: &mut dyn SendFailedHost, sent: Sent) {
 pub(crate) fn restore_rejection(host: &mut dyn SendFailedHost, id: &str) {
     let Some(s) = host.unsent().get(id).cloned() else { return };
     if !host.is_session_here(&s.session) {
-        // Its session's draft takes it back whole, files, quotes, and secrets too, when that's empty.
+        // Its session's draft takes it back whole, files and quotes too, when that's empty.
         host.remove_prompt_history(&s.draft);
-        let (quotes, secrets) = s.prompt.map(|p| (p.comments, p.secrets)).unwrap_or_default();
-        if host.restore_inactive_draft(&s.session, s.draft, s.files, s.paths, quotes) && !secrets.is_empty() {
-            host.restore_composer_secrets(Some(&s.session), secrets);
-        }
+        let quotes = s.prompt.map(|p| p.comments).unwrap_or_default();
+        host.restore_inactive_draft(&s.session, s.draft, s.files, s.paths, quotes);
         return;
     }
     if composer_empty(host) {
@@ -64,7 +58,7 @@ pub(super) fn matches_restored(host: &dyn SendFailedHost, s: &Sent) -> bool {
         && host.composer_files() == s.files.as_slice()
         && host.composer_paths() == s.paths.as_slice()
         && !host.composer_has_context_or_uploads()
-        && s.prompt.as_ref().is_some_and(|p| p.comments == host.composer_quotes() && p.secrets == host.composer_secrets())
+        && s.prompt.as_ref().is_some_and(|p| p.comments == host.composer_quotes())
 }
 
 /// Enter on the untouched restored draft is Retry, not a second independently retryable bubble.
@@ -117,9 +111,6 @@ pub(super) fn edit_in_composer(host: &mut dyn SendFailedHost, s: Sent) {
             if !host.composer_quotes().contains(&quote) {
                 host.push_composer_quote(quote);
             }
-        }
-        if !prompt.secrets.is_empty() {
-            host.restore_composer_secrets(None, prompt.secrets);
         }
     }
     if !opencode_ui::style::touch_controls() {

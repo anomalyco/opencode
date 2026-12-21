@@ -347,9 +347,6 @@ impl Feature<App> for SettingsFeature {
         builder.schedule(stage::REACT_STATUS, "settings.theme_picker", |s, now, tx| {
             split::poll_with(s, |m, s| (m.poll_theme_picker)(s, now, tx))
         });
-        builder.schedule(stage::REACT_STATUS, "settings.secrets", |s, _, tx| {
-            split::poll_with(s, |m, s| (m.poll_secrets)(s, tx))
-        });
         // Precaution: shares `SETTINGS_PAGES.project` with `settings.project`.
         builder.schedule(stage::REACT_STATUS, "settings.projects", |s, _, _| {
             split::poll_with(s, |m, s| (m.poll_projects)(s))

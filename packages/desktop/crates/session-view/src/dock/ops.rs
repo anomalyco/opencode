@@ -10,7 +10,7 @@ use rune_knobs::Knobs;
 
 use super::permission::{self, QueueState};
 use super::question::{self, Enter, Event, Form, InputModality, NextStep};
-use super::{BoundRequest, Dock, DockHost, DockKind, DockPendingStamp, knobs, secret};
+use super::{BoundRequest, Dock, DockHost, DockKind, DockPendingStamp, knobs};
 use crate::TimelineHost;
 use crate::composer::ComposerHost;
 
@@ -29,7 +29,6 @@ pub(super) trait DockOps: 'static {
     fn dock_reply_permission(&mut self, id: &str, decision: &str);
     fn dock_submit_form(&mut self, id: &str);
     fn dock_dismiss_form(&mut self, id: &str);
-    fn dock_save_secret(&mut self, req: secret::SaveRequest, tx: &mut Tx);
     fn dock_waiting(&self, id: &str) -> bool;
     fn dock_busy(&self, id: &str) -> bool;
     fn dock_refocus(&self) -> bool;
@@ -75,9 +74,6 @@ impl<S: DockHost> DockOps for S {
     }
     fn dock_dismiss_form(&mut self, id: &str) {
         <S as DockHost>::dock_dismiss_form(self, id);
-    }
-    fn dock_save_secret(&mut self, req: secret::SaveRequest, tx: &mut Tx) {
-        <S as DockHost>::dock_save_secret(self, req, tx);
     }
     fn dock_waiting(&self, id: &str) -> bool {
         <S as DockHost>::dock_waiting(self, id)
@@ -133,14 +129,12 @@ pub(super) fn bound_matches_context(bound: &BoundRequest, s: &dyn DockOps) -> bo
 
 #[inline(never)]
 pub(super) fn bare(s: &dyn DockOps) -> bool {
-    question::has_asking_ops(s) || secret::has_asking_ops(s) || perm_has_asked(s)
+    question::has_asking_ops(s) || perm_has_asked(s)
 }
 
 #[inline(never)]
 pub(super) fn shown(s: &dyn DockOps) -> Option<String> {
-    question::id_ops(s)
-        .or_else(|| secret::id_ops(s))
-        .or_else(|| perm_id(s))
+    question::id_ops(s).or_else(|| perm_id(s))
 }
 
 #[inline(never)]
@@ -161,7 +155,6 @@ pub(super) fn morph(s: &mut dyn DockOps, tx: &mut Tx) {
         let from_composer = s.composer_edit().focused;
         s.composer_edit_mut().focused = false;
         question_focus_on_morph(s, from_composer, tx);
-        secret::focus_on_morph_ops(s, tx);
     }
 }
 
@@ -284,12 +277,7 @@ fn perm_scan_active(s: &dyn DockOps, id: &str) -> Option<(usize, usize)> {
         seen += 1;
         match p {
             // Match `question::asking` so a waiting question hides permissions in one scan.
-            Pending::Form {
-                session,
-                fields,
-                secret: None,
-                ..
-            } if !fields.is_empty() && perm_in_scope(s, &mut child, session, id) => {
+            Pending::Form { session, fields, .. } if !fields.is_empty() && perm_in_scope(s, &mut child, session, id) => {
                 blocked = true;
                 return ControlFlow::Break(());
             }
@@ -379,7 +367,7 @@ pub(super) fn perm_matches_bound(s: &dyn DockOps, bound: &BoundRequest) -> bool 
     perm_with_active(s, &mut |p, _| {
         matched = p.id() == bound.id && p.session() == bound.session;
     });
-    matched && !secret::has_asking_ops(s)
+    matched
 }
 
 #[inline(never)]

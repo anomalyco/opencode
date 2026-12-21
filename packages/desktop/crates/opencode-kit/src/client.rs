@@ -42,7 +42,6 @@ mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 pub use preview::{PreviewAbort, PreviewHttpHead};
 pub mod rewrite;
-mod secrets;
 mod sse;
 #[cfg(not(target_arch = "wasm32"))]
 mod sse_reactor;

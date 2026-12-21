@@ -14,7 +14,6 @@ use crate::json::lenient::{
     StrictLenientU64, StrictSeq, StrictStringItem, lenient_arms, strict_drain_map,
     strict_drain_seq, strict_map,
 };
-use crate::model::{EnvSecretScope, SecretRequestMeta};
 
 struct NonEmptySeq(bool);
 
@@ -268,76 +267,9 @@ strict_map!('de, FormStateStatus, FormStateStatus(None), |map| {
     Ok(FormStateStatus(status))
 });
 
-struct ToolId(Option<String>);
-
-strict_map!('de, ToolId, ToolId(None), |map| {
-    let mut id = None;
-    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-        if &*k == "id" {
-            id = map.next_value::<StrictLenientString>()?.0;
-        } else {
-            map.next_value::<StrictIgnored>()?;
-        }
-    }
-    Ok(ToolId(id))
-});
-
 #[derive(Default)]
 struct FormMeta {
     kind: Option<String>,
-    name: Option<String>,
-    reason: Option<String>,
-    project_id: Option<String>,
-    default_scope: Option<String>,
-    call_id: Option<String>,
-}
-
-impl FormMeta {
-    fn into_secret_and_kind(self) -> (Option<SecretRequestMeta>, Option<String>) {
-        let secret = if self.kind.as_deref() == Some("env-secret") {
-            self.name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|name| {
-                    let reason = self
-                        .reason
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                    let project_id = self
-                        .project_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                    let default_scope = match self.default_scope.as_deref() {
-                        Some("global") => EnvSecretScope::Global,
-                        Some("project") => EnvSecretScope::Project,
-                        _ if project_id.is_some() => EnvSecretScope::Project,
-                        _ => EnvSecretScope::Global,
-                    };
-                    let call_id = self
-                        .call_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                    SecretRequestMeta {
-                        name: name.to_owned(),
-                        reason,
-                        project_id,
-                        default_scope,
-                        call_id,
-                    }
-                })
-        } else {
-            None
-        };
-        let kind = self.kind.filter(|k| !k.is_empty());
-        (secret, kind)
-    }
 }
 
 strict_map!('de, FormMeta, FormMeta::default(), |map| {
@@ -345,11 +277,6 @@ strict_map!('de, FormMeta, FormMeta::default(), |map| {
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
             "kind" => out.kind = map.next_value::<StrictLenientString>()?.0,
-            "name" => out.name = map.next_value::<StrictLenientString>()?.0,
-            "reason" => out.reason = map.next_value::<StrictLenientString>()?.0,
-            "projectID" => out.project_id = map.next_value::<StrictLenientString>()?.0,
-            "defaultScope" => out.default_scope = map.next_value::<StrictLenientString>()?.0,
-            "tool" => out.call_id = map.next_value::<ToolId>()?.0,
             _ => {
                 map.next_value::<StrictIgnored>()?;
             }
@@ -501,15 +428,13 @@ impl FormBody {
                 .or(self.directory)
                 .filter(|d| !d.is_empty())
         });
-        let (secret, kind) = self.meta.into_secret_and_kind();
         Some(Pending::Form {
             id: self.id,
             session: self.session,
             directory,
             title: self.title,
             fields: self.fields,
-            secret,
-            kind,
+            kind: self.meta.kind.filter(|k| !k.is_empty()),
         })
     }
 }
