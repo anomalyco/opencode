@@ -241,6 +241,9 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 }),
                 Phase::Up => t.drag.set(TextDrag::Idle),
             }
+            if t.edge_scroll.take().is_some() {
+                sync_edge_scroll_wake(pane, tx);
+            }
             let cmd = logo_held(mods);
             let key = (col, row, pack_mouse_state(button, mods.shift, mods.ctrl, mods.alt, cmd));
             let skip = matches!(d.phase, Phase::Move)
@@ -321,9 +324,6 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                     let prev_drag = t.drag.get();
                     let extending = prev_drag == TextDrag::Extending;
                     t.drag.set(TextDrag::Idle);
-                    if t.edge_scroll.take().is_some() {
-                        sync_edge_scroll_wake(pane, tx);
-                    }
                     // Ctrl+click (⌘-click on macOS) or Shift+click follows a link: the cell's OSC 8
                     // target, else an address (or a file reference with Ctrl/⌘) under the pointer.
                     // Shift routes web links to the system browser (`terminal-key-event.ts:44,51`).
@@ -352,6 +352,8 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 if prev_edge != next_edge {
                     sync_edge_scroll_wake(pane, tx);
                 }
+            } else if t.edge_scroll.take().is_some() {
+                sync_edge_scroll_wake(pane, tx);
             }
             if follow_link {
                 DragOutcome::FollowLink
@@ -594,6 +596,9 @@ fn handle_hover_change(
             return;
         };
         t.retained.last_mouse_cell.set(None);
+        if !t.drag.get().is_selecting() && t.edge_scroll.take().is_some() {
+            sync_edge_scroll_wake(pane, tx);
+        }
         let (pc, pr) = match t.hover.get() {
             HoverLink::None => {
                 tx.live_only();

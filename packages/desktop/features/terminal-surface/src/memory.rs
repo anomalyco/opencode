@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -18,8 +18,16 @@ use crate::{TerminalPane, TerminalSurfaceHost, TerminalTab, TerminalWorkspace, g
 /// Grace period a hidden terminal tab retains its shaped `GRID_ROWS` before automatic eviction.
 pub const HIDDEN_GRID_TRIM_DELAY: Duration = Duration::from_secs(10);
 
-/// Unique even ASCII `WakeKey` (`b"trm_gtrl"`, LSB `0`) for hidden `GRID_ROWS` trim timers.
-const TERM_GRID_TRIM_WAKE_KEY: WakeKey = WakeKey::new(0x7472_6d5f_6774_726c);
+/// Allocates unique even [`WakeKey`]s in `0x0300_...` (disjoint from `poll/state.rs`'s
+/// `0x0100_...`, `request_reads`'s `0x0200_...`, `0x646f_...`, `0xD1..=0xD3`, static ASCII keys,
+/// and `cold_pack`'s odd `| 1` keys) so multi-window and Storybook instances sharing a Rune
+/// runtime never overwrite or cancel each other's wakes regardless of `Tx` merge order.
+static NEXT_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0300_5445_524D_0000);
+
+#[inline]
+fn alloc_wake_key() -> WakeKey {
+    WakeKey::new(NEXT_WAKE_KEY.fetch_add(2, Ordering::Relaxed))
+}
 
 #[derive(Clone, Copy)]
 struct ArmedInstant {
@@ -27,73 +35,81 @@ struct ArmedInstant {
     due: f64,
 }
 
-thread_local! {
-    static GRID_TRIM_WAKES: RefCell<Vec<(Weak<AtomicBool>, ArmedInstant)>> = const { RefCell::new(Vec::new()) };
+struct ArmedEntry<T> {
+    dirty: Weak<AtomicBool>,
+    key: WakeKey,
+    value: T,
 }
 
-fn prune_window_wakes<T>(entries: &mut Vec<(Weak<AtomicBool>, T)>) {
-    entries.retain(|(w, _)| w.strong_count() > 0);
+thread_local! {
+    static GRID_TRIM_WAKES: RefCell<Vec<ArmedEntry<ArmedInstant>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn prune_window_wakes<T>(entries: &mut Vec<ArmedEntry<T>>) {
+    entries.retain(|e| e.dirty.strong_count() > 0);
     if entries.capacity() > 16 && entries.len() <= 4 {
         entries.shrink_to(8);
     }
 }
 
-fn take_window_wake<T>(entries: &mut Vec<(Weak<AtomicBool>, T)>, dirty: &Arc<AtomicBool>) -> bool {
+fn take_window_wake<T>(entries: &mut Vec<ArmedEntry<T>>, dirty: &Arc<AtomicBool>) -> Option<WakeKey> {
     if entries.is_empty() {
-        return false;
+        return None;
     }
     prune_window_wakes(entries);
     let ptr = Arc::as_ptr(dirty);
-    let Some(pos) = entries.iter().position(|(w, _)| std::ptr::eq(w.as_ptr(), ptr)) else {
-        return false;
-    };
-    entries.swap_remove(pos);
-    true
+    let pos = entries.iter().position(|e| std::ptr::eq(e.dirty.as_ptr(), ptr))?;
+    Some(entries.swap_remove(pos).key)
 }
 
-/// Per-window armed deadline tracker keyed by [`TerminalPane::dirty_flag`] (`Weak` keeps it
-/// leak-free and ABA-safe across closed windows without adding fields to `TerminalPane`).
-pub(crate) struct WindowWakes(RefCell<Vec<(Weak<AtomicBool>, f64)>>);
+/// Per-instance armed deadline tracker keyed by [`TerminalPane::dirty_flag`] (`Weak` keeps it
+/// leak-free and ABA-safe across closed instances without adding fields to `TerminalPane`).
+pub(crate) struct WindowWakes(RefCell<Vec<ArmedEntry<f64>>>);
 
 impl WindowWakes {
     pub(crate) const fn new() -> Self {
         Self(RefCell::new(Vec::new()))
     }
 
-    pub(crate) fn sync(&self, dirty: &Arc<AtomicBool>, key: WakeKey, due: Option<f64>, tx: &mut Tx) {
+    /// Reconciles `dirty`'s armed wake on `tx`. `_tag` is accepted for caller clarity; each newly
+    /// armed entry receives its own even [`WakeKey`] from `NEXT_WAKE_KEY` so separate instances
+    /// sharing a runtime (such as Storybook stages) never share a timer key.
+    pub(crate) fn sync(&self, dirty: &Arc<AtomicBool>, _tag: WakeKey, due: Option<f64>, tx: &mut Tx) {
         let clock = tx.clock();
         let Some(at) = due.filter(|d| clock.is_finite() && d.is_finite()) else {
-            if take_window_wake(&mut self.0.borrow_mut(), dirty) {
+            let key = take_window_wake(&mut self.0.borrow_mut(), dirty);
+            if let Some(key) = key {
                 tx.cancel_wake(key);
             }
             return;
         };
-        let already = {
+        let arm_key = {
             let mut entries = self.0.borrow_mut();
             prune_window_wakes(&mut entries);
             let ptr = Arc::as_ptr(dirty);
-            if let Some((_, prev)) = entries.iter_mut().find(|(w, _)| std::ptr::eq(w.as_ptr(), ptr)) {
-                if *prev > clock && prev.to_bits() == at.to_bits() {
-                    true
+            if let Some(entry) = entries.iter_mut().find(|e| std::ptr::eq(e.dirty.as_ptr(), ptr)) {
+                if entry.value > clock && entry.value.to_bits() == at.to_bits() {
+                    None
                 } else {
-                    *prev = at;
-                    false
+                    entry.value = at;
+                    Some(entry.key)
                 }
             } else {
-                entries.push((Arc::downgrade(dirty), at));
-                false
+                let key = alloc_wake_key();
+                entries.push(ArmedEntry { dirty: Arc::downgrade(dirty), key, value: at });
+                Some(key)
             }
         };
-        if !already {
+        if let Some(key) = arm_key {
             tx.wake_at_key(key, at);
         }
     }
 }
 
 fn disarm_grid_trim_wake(dirty: &Arc<AtomicBool>, tx: &mut Tx) {
-    let had = GRID_TRIM_WAKES.with(|cell| take_window_wake(&mut cell.borrow_mut(), dirty));
-    if had {
-        tx.cancel_wake(TERM_GRID_TRIM_WAKE_KEY);
+    let key = GRID_TRIM_WAKES.with(|cell| take_window_wake(&mut cell.borrow_mut(), dirty));
+    if let Some(key) = key {
+        tx.cancel_wake(key);
     }
 }
 
@@ -109,24 +125,29 @@ fn sync_grid_trim_wake(dirty: &Arc<AtomicBool>, trim_at: Option<Instant>, now: I
         disarm_grid_trim_wake(dirty, tx);
         return;
     }
-    let already = GRID_TRIM_WAKES.with(|cell| {
+    let arm_key = GRID_TRIM_WAKES.with(|cell| {
         let mut entries = cell.borrow_mut();
         prune_window_wakes(&mut entries);
         let ptr = Arc::as_ptr(dirty);
-        if let Some((_, prev)) = entries.iter_mut().find(|(w, _)| std::ptr::eq(w.as_ptr(), ptr)) {
-            if prev.trim_at == trim_at && prev.due > clock {
-                true
+        if let Some(entry) = entries.iter_mut().find(|e| std::ptr::eq(e.dirty.as_ptr(), ptr)) {
+            if entry.value.trim_at == trim_at && entry.value.due > clock {
+                None
             } else {
-                *prev = ArmedInstant { trim_at, due: at };
-                false
+                entry.value = ArmedInstant { trim_at, due: at };
+                Some(entry.key)
             }
         } else {
-            entries.push((Arc::downgrade(dirty), ArmedInstant { trim_at, due: at }));
-            false
+            let key = alloc_wake_key();
+            entries.push(ArmedEntry {
+                dirty: Arc::downgrade(dirty),
+                key,
+                value: ArmedInstant { trim_at, due: at },
+            });
+            Some(key)
         }
     });
-    if !already {
-        tx.wake_at_key(TERM_GRID_TRIM_WAKE_KEY, at);
+    if let Some(key) = arm_key {
+        tx.wake_at_key(key, at);
     }
 }
 
