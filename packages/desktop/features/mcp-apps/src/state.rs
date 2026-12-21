@@ -101,7 +101,7 @@ impl McpAppEntry {
 pub struct McpApps {
     pub(super) entries: FxHashMap<ViewKey, McpAppEntry>,
     pub(super) tab_to_key: FxHashMap<u64, ViewKey>,
-    pub(super) token_to_key: FxHashMap<String, ViewKey>,
+    pub(super) token_to_key: HashMap<String, ViewKey>,
     session_revs: HashMap<ServerKey, HashMap<String, u64>>,
     pub(super) panel_rev: u64,
     pub(super) opened_side_sessions: FxHashSet<(ServerKey, String)>,
@@ -126,7 +126,7 @@ impl Default for McpApps {
         Self {
             entries: FxHashMap::default(),
             tab_to_key: FxHashMap::default(),
-            token_to_key: FxHashMap::default(),
+            token_to_key: HashMap::new(),
             session_revs: HashMap::new(),
             panel_rev: 0,
             opened_side_sessions: FxHashSet::default(),
