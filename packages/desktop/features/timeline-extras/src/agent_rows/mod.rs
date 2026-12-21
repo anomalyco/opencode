@@ -46,20 +46,23 @@ pub trait AgentRowsHost: opencode_kernel::AppEnv {
     fn session_info(&self, id: &str) -> Option<&SessionInfo>;
     /// Loaded transcript for session `id`, if any.
     fn transcript(&self, id: &str) -> Option<&Transcript>;
-    /// Optional monotonic version advancing on any tool, step, message, cold-chunk, or unaccounted
-    /// transcript edit (invariant across pure streaming text/reasoning deltas).
-    fn transcript_summary_version(&self, _id: &str) -> Option<u64> { None }
     /// Set of currently running session IDs.
     fn running_sessions(&self) -> &HashSet<String>;
     fn child_job_running(&self, child: &str) -> bool;
     fn child_job_of(&self, parent: &str) -> Option<&str>;
     /// Whether the active session page (timeline + subagent bar) is currently visible on screen.
-    fn session_view_visible(&self) -> bool { true }
+    fn session_view_visible(&self) -> bool {
+        true
+    }
     /// Whether rendered timeline subagent rows show a live elapsed duration (default `true`).
-    fn shows_run_clock(&self) -> bool { true }
+    fn shows_run_clock(&self) -> bool {
+        true
+    }
     /// Non-rolling timer mode driven via `LiveText` without 1 Hz `Rebuild`s (`None` for
     /// `Rolling`, untiled rows, or assistive mode).
-    fn live_timer_mode(&self) -> Option<SubagentTimer> { None }
+    fn live_timer_mode(&self) -> Option<SubagentTimer> {
+        None
+    }
     /// Whether `session`'s last drawn row window holds a subagent row matching `is_running`
     /// (`(call_id, child_session_id, tool_status)`), or `None` when no live `Projection` is held.
     fn drawn_subagent_row_matching(
