@@ -236,9 +236,14 @@ struct CpuSlotsState {
 }
 
 impl CpuSlotsState {
-    fn remove_tab(&mut self, tab_id: u64) -> Option<TabCpuSlots> {
+    fn take_tab(&mut self, tab_id: u64) -> Option<TabCpuSlots> {
         let removed = self.tabs.remove(&tab_id)?;
         self.total_bytes = self.total_bytes.saturating_sub(removed.total_shm_bytes());
+        Some(removed)
+    }
+
+    fn remove_tab(&mut self, tab_id: u64) -> Option<TabCpuSlots> {
+        let removed = self.take_tab(tab_id)?;
         #[cfg(unix)]
         {
             self.pending_grant_fds
@@ -247,6 +252,36 @@ impl CpuSlotsState {
                 .remove(&(tab_id, removed.generation));
         }
         Some(removed)
+    }
+
+    fn release_tab(&mut self, tab_id: u64) -> Option<TabCpuSlots> {
+        let removed = self.remove_tab(tab_id)?;
+        if self.enabled {
+            send_reset(&self.tx, tab_id, removed.generation);
+        }
+        Some(removed)
+    }
+
+    fn try_release_tab(&mut self, tab_id: u64) -> Option<(TabCpuSlots, Vec<Vec<u8>>)> {
+        #[cfg(unix)]
+        {
+            let generation = self.tabs.get(&tab_id)?.generation;
+            let Ok(pending) = self.pending_grant_fds.try_lock() else {
+                return None;
+            };
+            if pending.contains_key(&(tab_id, generation)) {
+                return None;
+            }
+        }
+        let drained = match &mut self.tabs.get_mut(&tab_id)?.staging {
+            StagingBuffer::Bgra(double_bgra) => double_bgra.try_close_pool()?,
+            StagingBuffer::None | StagingBuffer::Rgba(_) => Vec::new(),
+        };
+        let removed = self.take_tab(tab_id)?;
+        if self.enabled {
+            send_reset(&self.tx, tab_id, removed.generation);
+        }
+        Some((removed, drained))
     }
 
     fn deny(&self, tab_id: u64, request_id: u64, reason: &str) {
@@ -611,15 +646,43 @@ impl SharedCpuSlots {
         self.fallback_pool.clear_if_active();
         let removed = {
             let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let removed = s.remove_tab(tab_id);
-            if let Some(ref tab) = removed
-                && s.enabled
-            {
-                send_reset(&s.tx, tab_id, tab.generation);
-            }
-            removed
+            s.release_tab(tab_id)
         };
         drop(removed);
+    }
+
+    /// Non-blocking [`Self::release_tab`] for UI-thread maintenance sweeps. Skips `tab_id` when
+    /// any lock is contended or a Unix `CpuShmGrant` is still queued for TX, and pre-closes any
+    /// `BgraPool` so dropping the removed tab and drained buffers outside the mutex cannot block.
+    pub(crate) fn try_release_tab(&self, tab_id: u64) -> bool {
+        let removed = {
+            let Ok(mut s) = self.state.try_lock() else {
+                return false;
+            };
+            s.try_release_tab(tab_id)
+        };
+        let released = removed.is_some();
+        drop(removed);
+        released
+    }
+
+    /// Drains idle recycled BGRA buffers across `fallback_pool` and every active tab's
+    /// `DoubleBgra` pool, and reclaims retained `DoubleBgra::history` capacity, deferring all
+    /// buffer drops until after the mutex guards are released. Non-blocking (`try_lock`) so the
+    /// UI thread never stalls on `rune-browser-rx`.
+    pub(crate) fn trim_idle_pools(&self) {
+        let mut bufs = Vec::new();
+        let mut histories = Vec::new();
+        self.fallback_pool.try_drain_idle(&mut bufs);
+        if let Ok(mut s) = self.state.try_lock() {
+            for tab in s.tabs.values_mut() {
+                if let StagingBuffer::Bgra(double_bgra) = &mut tab.staging {
+                    double_bgra.try_trim_idle(&mut bufs, &mut histories);
+                }
+            }
+        }
+        drop(histories);
+        drop(bufs);
     }
 
     /// Approximate Rust heap bytes retained by CPU OSR staging buffers (`DoubleBgra` baseline,

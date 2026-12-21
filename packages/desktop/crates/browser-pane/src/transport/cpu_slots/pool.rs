@@ -23,9 +23,10 @@ use super::{
     copy_bgra_subrects,
 };
 
-/// Maximum idle recycled BGRA buffers retained per pool (matches Rune's 3-slot byte-ring depth:
-/// 1 staging + 1 in the `NativeSurface` mailbox + 1 retained by the UI importer/submission).
-const MAX_POOLED_BUFFERS: usize = 3;
+/// Maximum idle recycled BGRA buffers retained per pool (1 idle buffer alongside the frame
+/// currently held in the `NativeSurface` mailbox gives zero-alloc steady state when the prior
+/// frame recycles synchronously on push; extra transient in-flight buffers drop on return).
+const MAX_POOLED_BUFFERS: usize = 1;
 /// Maximum total heap capacity (bytes) retained across idle buffers in one pool (64 MiB).
 const MAX_POOLED_BYTES: usize = CPU_SHM_MAX_SLOT_BYTES;
 /// Maximum ratio between a recycled buffer's capacity and the current frame byte length before
@@ -154,6 +155,7 @@ impl PlaneRecycler for WeakBgraRecycler {
 pub(super) struct BgraPool {
     inner: Arc<Mutex<BgraPoolInner>>,
     active: AtomicBool,
+    closed: bool,
 }
 
 impl BgraPool {
@@ -227,6 +229,38 @@ impl BgraPool {
         }
     }
 
+    /// Non-blocking [`Self::clear_if_active`] that appends evicted pixel buffers into `out` so the
+    /// caller can drop them after releasing both `self.inner` and any outer mutex guard.
+    pub(super) fn try_drain_idle(&self, out: &mut Vec<Vec<u8>>) {
+        if !self.active.load(Ordering::Acquire) {
+            return;
+        }
+        let drained = {
+            let Ok(mut inner) = self.inner.try_lock() else {
+                return;
+            };
+            self.active.store(false, Ordering::Release);
+            inner.reset(0)
+        };
+        out.extend(drained.into_iter().map(|entry| entry.buf));
+    }
+
+    /// Non-blocking pre-close for opportunistic tab eviction: marks `inner.closed`, clears idle
+    /// buffers, and records `self.closed` so [`Drop`] never acquires `self.inner.lock()`. Returns
+    /// `None` without mutating state when `self.inner` is contended (or poisoned).
+    pub(super) fn try_close(&mut self) -> Option<Vec<Vec<u8>>> {
+        let drained = {
+            let Ok(mut inner) = self.inner.try_lock() else {
+                return None;
+            };
+            inner.closed = true;
+            self.active.store(false, Ordering::Release);
+            inner.reset(0)
+        };
+        self.closed = true;
+        Some(drained.into_iter().map(|entry| entry.buf).collect())
+    }
+
     pub(super) fn estimated_bytes(&self) -> usize {
         if !self.active.load(Ordering::Relaxed) {
             return 0;
@@ -253,6 +287,9 @@ impl BgraPool {
 
 impl Drop for BgraPool {
     fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
         let drained = {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             inner.closed = true;
@@ -263,7 +300,7 @@ impl Drop for BgraPool {
     }
 }
 
-struct DeltaEntry {
+pub(super) struct DeltaEntry {
     prev_seq: u64,
     seq: u64,
     rects: Vec<[u32; 4]>,
@@ -285,6 +322,25 @@ impl DoubleBgra {
         self.baseline_seq = 0;
         self.history.clear();
         self.pool.clear();
+    }
+
+    /// Drains idle recycled BGRA buffers and any retained delta-history ring into caller-owned
+    /// vectors for off-lock deallocation while keeping `baseline` intact for the next frame.
+    pub(super) fn try_trim_idle(
+        &mut self,
+        bufs: &mut Vec<Vec<u8>>,
+        histories: &mut Vec<VecDeque<DeltaEntry>>,
+    ) {
+        self.pool.try_drain_idle(bufs);
+        if self.history.capacity() > 0 {
+            histories.push(std::mem::take(&mut self.history));
+        }
+    }
+
+    /// Non-blocking pre-close of `self.pool` so dropping this `DoubleBgra` cannot block on
+    /// `BgraPool::drop`. Returns `None` without mutating state when the pool is contended.
+    pub(super) fn try_close_pool(&mut self) -> Option<Vec<Vec<u8>>> {
+        self.pool.try_close()
     }
 
     #[allow(clippy::too_many_arguments)]
