@@ -244,6 +244,12 @@ pub(super) fn header_with_context(
     // onto `session-content-{target}`, while active-family `session.usage.updated` ticks splice
     // only this header and rebuild `session-header-ctx-{target}`.
     let ctx_snap = precomputed_ctx.or_else(|| info.map(|i| plugins::context_snapshot(s, &i.id, t)));
+    // Swapping equally wide panes changes which header reserves the session-list button.
+    // Cache that decision without subscribing the header to every divider movement.
+    let navigation_here = {
+        let _paused = rune::tracked::Paused::new();
+        !crate::panels::state::layout::reserves_navigation(s) || !s.side_open()
+    };
     let launch = info.is_some_and(|i| launching(s, i));
     let info_hash = info.map(|i| header_info_hash(s, i));
     // Keep `ctx_snap.stamp` on the outer region so usage-only ticks still wake the inner
@@ -253,7 +259,7 @@ pub(super) fn header_with_context(
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
         rune::text::font_epoch(),
-        (c.sidebar_header(), c.lights_end.to_bits(), s.narrow()),
+        (c.sidebar_header(), c.lights_end.to_bits(), s.narrow(), navigation_here),
         (session_view::style::touch_controls(), session_view::style::settled_software(), launch),
         opencode_kit::model::project_sandboxes_version(),
         s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
@@ -270,7 +276,7 @@ pub(super) fn header_with_context(
     let target = info.map_or("none", |i| i.id.as_str());
     with_prefixed_key("session-header-", target, |region_key| {
         rune::region_with(region_key, inputs, || {
-            let context = HeaderContext { toggle_in_strip, launch, plugins: ctx_snap, info_hash };
+            let context = HeaderContext { toggle_in_strip, navigation_here, launch, plugins: ctx_snap, info_hash };
             col().w_full().child(header_in_with_toggle(s, p, info, t, "", context))
         })
     })
@@ -286,6 +292,7 @@ pub(super) fn header_with_context(
 pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, scope: &str) -> El {
     let context = HeaderContext {
         toggle_in_strip: crate::panels::view::toggle_in_strip(s),
+        navigation_here: true,
         launch: false,
         plugins: None,
         info_hash: None,
@@ -295,6 +302,7 @@ pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<
 
 struct HeaderContext {
     toggle_in_strip: bool,
+    navigation_here: bool,
     launch: bool,
     plugins: Option<plugins::ContextSnapshot>,
     info_hash: Option<u64>,
@@ -308,7 +316,7 @@ fn header_in_with_toggle(
     scope: &str,
     context: HeaderContext,
 ) -> El {
-    let HeaderContext { toggle_in_strip, launch, plugins: precomputed_ctx, info_hash } = context;
+    let HeaderContext { toggle_in_strip, navigation_here, launch, plugins: precomputed_ctx, info_hash } = context;
     let reserve_side = !toggle_in_strip && s.fixture_run.stage.is_none();
     let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
     let status_el = crate::session_state::status(s, p);
@@ -318,7 +326,8 @@ fn header_in_with_toggle(
     let proj = dir.filter(|d| !opencode_kit::path::is_scratch(d)).map(|d| super::project_or_dir(project, d));
     let worktree = info.filter(|i| i.parent.is_none()).and(dir).and_then(|d| super::location::worktree_name(s, project, d));
     let actions_ctx = header_actions_ctx(s, reserve_side, inset_end, status_el.is_some(), find_el.is_some());
-    let fit = fit(s, info, proj.as_deref().unwrap_or_default(), worktree.as_deref(), actions_ctx, scope);
+    let toggle = if navigation_here { sidebar::collapsed_width(s) } else { 0.0 };
+    let fit = fit(s, info, proj.as_deref().unwrap_or_default(), worktree.as_deref(), actions_ctx, scope, toggle);
     let compact = fit.compact();
 
     let build_crumbs = || {
@@ -449,7 +458,7 @@ fn header_in_with_toggle(
         } else {
             crate::panels::view::SIDE_SPRING
         })
-        .child(collapsed_slot(s))
+        .children(navigation_here.then(|| collapsed_slot(s)))
         .child(crumbs)
         .child(actions)
         .children(scope.is_empty().then(|| el().key(ANCHOR).size(0.0, 28.0).pin(None, Some(10.0), Some(inset_end), None)));
@@ -556,6 +565,7 @@ fn with_session_scoped<R>(
 
 /// The header's fit for the width its pieces had at the last layout (`fit.ts`): the routed
 /// header keeps its machine's state per window and session; a copy on a stage starts full.
+/// `toggle` is the final width reserved for Navigation, independent of the animation.
 fn fit(
     s: &App,
     info: Option<&SessionInfo>,
@@ -563,6 +573,7 @@ fn fit(
     worktree: Option<&str>,
     actions_ctx: u64,
     scope: &str,
+    toggle: f32,
 ) -> HeaderFit {
     let Some(info) = info else { return HeaderFit::Full };
     let is_subagent = info.parent.is_some();
@@ -629,8 +640,6 @@ fn fit(
         // of candidate. Reconstruct location + title_box from the header's fixed
         // insets, toggle, action margin and actions, not two moving child widths.
         let hdr_key = header_key(scope);
-        // Fit against the destination, not every tick of the live spacer.
-        let toggle = sidebar::collapsed_width(s);
         let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
         let saved = match state { HeaderFit::Compact { saved, .. } => saved, _ => 0.0 };
         let reserved = 10.0 + inset_end + toggle + 6.0 + actions + title_w + saved;

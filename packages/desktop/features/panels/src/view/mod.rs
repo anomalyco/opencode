@@ -4,6 +4,7 @@
 mod pane;
 mod region;
 mod strip;
+mod view_menu;
 
 use opencode_ui::focus::FocusExt;
 use opencode_ui::keymap::Bind;
@@ -13,13 +14,15 @@ use rune::{Anim, Cursor, Drag, El, Icon, Phase, Spring, Tx, el, icon};
 use crate::SessionPane;
 use crate::host::PanelsHost;
 use crate::resize::{DragAxis, DragDirection, ResizeEvent, StepOutcome, split_drag, step_resize_drag};
-use crate::state::{SPLIT_MIN_H, press_side_toggle, session_side_mut, side_open};
+use crate::state::{SPLIT_MIN_H, layout, session_side_mut, side_open};
 use crate::width::{SESSION_MIN_W, chat_width, chat_width_max, session_row_available, side_slot_width, side_width, split_ratio};
 
 pub use crate::dock::{bottom_dock, bottom_dock_active, bottom_reserve_height};
 pub use crate::menus::context_menus;
 pub use region::{header_slot_width, side_region, story_card};
 pub use strip::TAB_UI;
+pub use view_menu::view_key;
+pub(crate) use view_menu::menu;
 
 pub(crate) use pane::{pane_box, pane_shows_new_tab_view};
 pub(crate) use region::{SLOT_EPS, apply_slot_height, arm_pending_slots, side_needs_bucket_commits, visible_side_panes};
@@ -58,17 +61,11 @@ fn split_handle<H: PanelsHost + 'static>(col_h: f32, split_h: f32, anchor_h: f32
         .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| on_split_resize_drag(s, col_h, split_h, d, tx))
 }
 
-/// Persistent top-end side-panel toggle button (`SessionReviewToggle` in `packages/app/src/session/screen.tsx`,
-/// mirroring `sidebar_toggle`): one mounted button rides `SIDE_SPRING` across its reserved slots in
-/// the session header and the open side strip (`side-toggle-slot`) without unmounting or clipping
-/// inside `side-region-clip` while its glyph cross-fades `LAYOUT_RIGHT` <-> `LAYOUT_RIGHT_FULL`.
-/// While the open strip owns the toggle (`toggle_in_strip`), `side-toggle-slot` holds the Tab stop
-/// right after the strip's `+` (`opencode#65213`, `UP-131`) and `side-toggle` draws its focus ring.
+/// Keep the persistent toggle in `host` above the trailing strip's clip during
+/// motion. A leading strip instead draws the button in its own slot so it
+/// follows the divider during live resizes. Both use palette `p`.
 pub fn side_toggle<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<El> {
-    Some(
-        side_toggle_shell(host, p)?
-            .on_press(|s: &mut H, tx: &mut Tx| press_side_toggle(s, tx)),
-    )
+    Some(view_menu::trigger(host, side_toggle_shell(host, p)?))
 }
 
 /// Whether the floating top-end `side-toggle` chrome button is shown: active session header in a
@@ -95,6 +92,8 @@ pub fn toggle_in_strip(host: &dyn PanelsHost) -> bool {
     side_open(host) && toggle_in_strip_when_open(host)
 }
 
+/// Draw the floating toggle for `host` in palette `p`. The slot in the tab
+/// strip still owns the keyboard stop after the add button (opencode#65213).
 fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     // A narrow window has none (`screen.tsx:456`).
     if !side_toggle_shown(host) {
@@ -103,10 +102,13 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     let open = side_open(host);
     let laid_w = host.side().laid_w.get();
     let in_strip = open && !crate::width::side_bar_hidden(host) && session_row_available(host, laid_w) > 0.0;
+    let edge = layout::edge(host);
+    let leading = edge != layout::Edge::default();
+    if leading && in_strip { return None; }
     // On the session header's and strip's centre line, 12 pt inside the card's end edge (`8 + 12 = 20`).
     // When the side region is open without a tab bar (sole-tab compact strip), slide inward on
     // `SIDE_SPRING` along the chat panel's end edge.
-    let side_offset = if open && !in_strip {
+    let side_offset = if open && !in_strip && !leading {
         side_slot_width(side_width(host, laid_w))
     } else {
         0.0
@@ -117,13 +119,14 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
         .key("side-toggle")
         .pin(None, Some(host.panel_chrome().top + 10.0), Some(20.0 + side_offset), None)
         .motion(if sw { Spring::NONE } else { SIDE_SPRING })
-        .help(opencode_i18n::t!("command.review.toggle"))
-        .help_keys(Bind::SideToggle.keycaps())
         .size(28.0, 28.0)
         .radius(6.0)
         .center()
         .hover(p.hover)
         .press(p.pressed);
+    if !host.panel_docking() && in_strip {
+        toggle = toggle.help(opencode_i18n::t!("command.review.toggle")).help_keys(Bind::SideToggle.keycaps());
+    }
     toggle = if in_strip {
         toggle
             .focusable(false)
@@ -135,27 +138,29 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
                 opencode_ui::focus::color(p),
             )
     } else {
-        toggle
-            .role("button")
-            // `SessionHeaderActions`: "Toggle review" and its keybind in the tooltip under it.
-            .label_static(opencode_i18n::t!("command.review.toggle"))
-            .expanded(open)
-            .focus_inset(p)
+        view_menu::button(host, toggle, open).focus_inset(p)
+    };
+    // Only the original review glyph follows the language. A docking choice
+    // already names a physical edge, so mirroring it again would reverse it.
+    let glyph = |filled| {
+        if host.panel_docking() {
+            icon(view_menu::panel_icon(edge, filled), 16.0)
+        } else {
+            icon(if filled { &LAYOUT_RIGHT_FULL } else { &LAYOUT_RIGHT }, 16.0).mirror_in_rtl()
+        }
     };
     Some(
         toggle
             .child(
-                icon(&LAYOUT_RIGHT_FULL, 16.0)
+                glyph(true)
                     .color(p.icon_muted)
-                    .mirror_in_rtl()
                     .absolute(6.0, 6.0)
                     .opacity(if open { 1.0 } else { 0.0 })
                     .opacity_motion(icon_fade),
             )
             .child(
-                icon(&LAYOUT_RIGHT, 16.0)
+                glyph(false)
                     .color(p.icon_muted)
-                    .mirror_in_rtl()
                     .absolute(6.0, 6.0)
                     .opacity(if open { 0.0 } else { 1.0 })
                     .opacity_motion(icon_fade),
@@ -163,7 +168,7 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     )
 }
 
-/// The chat panel's `ResizeHandle` (`screen.tsx`): 8 wide across the gap after the chat panel.
+/// The chat panel's `ResizeHandle` (`screen.tsx`): 8 wide across the gap between the panes.
 /// A drag sets the session's chat width, 1:1 with the pointer, between `SESSION_MIN_W` and what
 /// leaves the side region `SIDE_PANE_MIN_W`; the side region takes the rest. A double press
 /// does nothing, as Desktop's handle ignores one.
@@ -195,7 +200,11 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
     if side_w <= 0.0 {
         return estimate;
     }
-    let exact_x = (zoomed_w - side_w - 16.0).max(0.0);
+    let exact_x = if layout::first(host) {
+        host.sidebar_shown_w() + side_w + 8.0
+    } else {
+        (zoomed_w - side_w - 16.0).max(0.0)
+    };
     // Hold the invisible captured handle's laid-out `x` steady while a horizontal drag runs via
     // `El::live_width` + `Tx::live_only()` so debug `live_only` verification sees matching rects;
     // lands on the exact new edge on `Phase::Up`.
@@ -311,11 +320,11 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
             }
         }
     }
-    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+    let left = layout::edge(host) == layout::Edge::Left;
     let event = match d.phase {
         Phase::Down => ResizeEvent::Down { size: chat, min: lo_w, max: hi_w, stored, clicks: d.clicks },
-        // The chat grows toward the side region: right, or left in a right-to-left window.
-        Phase::Move => ResizeEvent::Move { position: d.dx, direction: DragDirection::from_reversed(rtl) },
+        // Pointer distances are physical, regardless of reading direction.
+        Phase::Move => ResizeEvent::Move { position: d.dx, direction: DragDirection::from_reversed(left) },
         Phase::Up => ResizeEvent::Up { cancelled: d.cancelled() },
     };
     let outcome = step_resize_drag(

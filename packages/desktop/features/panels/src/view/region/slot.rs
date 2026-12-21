@@ -242,9 +242,13 @@ pub(super) fn prepare_slot(
     };
 
     rune::Tracked::token(&motion.settled).record();
+    // A leading panel also moves the conversation's text origin. Let it reach
+    // the final subpixel position before the header is cached at rest.
+    let leading = Rc::ptr_eq(motion, &host.side_untracked().live_size.side_motion)
+        && crate::state::layout::first(host);
     let binding = slot
         .smooth_with(SIDE_SPRING.completion(token))
-        .rest_within(0.25);
+        .rest_within(if leading { 0.01 } else { 0.25 });
     let mut node = match axis {
         SlotAxis::Width => node.live_width(binding),
         SlotAxis::Height => node.live_height(binding),

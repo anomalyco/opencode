@@ -623,6 +623,9 @@ fn run(s: &mut App, id: &str, chord: Option<Chord>, tx: &mut Tx) {
 
 /// The command's title for the hint (`command.title(id)`), its id when it has none here.
 fn title(s: &App, id: &str) -> String {
+    if id == Bind::SideToggle.id() && let Some(command) = s.kernel.commands.get("side") {
+        return command.title_for(s).to_owned();
+    }
     if let Some(bind) = Bind::by_id(id) {
         return bind.binding().title();
     }

@@ -2,10 +2,10 @@
 
 use std::cell::RefCell;
 
-use opencode_kernel::{KernelBuilder, Slot};
+use opencode_kernel::{CommandEntry, KernelBuilder, Slot};
 
 use crate::App;
-use super::{CloseTabGuardEvent, SIDE, SessionPane, SideFocusEvent};
+use super::{CloseTabGuardEvent, SIDE, SessionPane, SideFocusEvent, SideMenu, state::layout};
 
 static SIDE_REOPENING: Slot<RefCell<Option<String>>> = Slot::new();
 
@@ -56,6 +56,13 @@ fn point_in_panel_regions(s: &App, at: [f32; 2]) -> bool {
 /// (matching Desktop's capture-phase `pointerdown` in `closed-tabs.ts:146-153,186-195`).
 pub(crate) fn on_window_press(s: &mut App, at: [f32; 2]) -> bool {
     let mut changed = disarm_close_guard(s);
+    let side = s.kernel.slots.untracked(&SIDE);
+    if matches!(side.menu, SideMenu::View { .. })
+        && !side.drawn_rects.menu.get().is_some_and(|r| point_in_rect(r, at))
+    {
+        s.kernel.slots.get_mut(&SIDE).menu.close();
+        changed = true;
+    }
     if s.narrow() {
         return changed | sync_main_focus(s);
     }
@@ -133,6 +140,17 @@ pub(super) fn on_panel_focused(app: &mut App, plugin: &str, session: &str, tab: 
 
 pub(super) fn register(builder: &mut KernelBuilder<App>) {
     builder.register_slot(&SIDE_REOPENING);
+    builder.add_command(
+        CommandEntry::<App>::from_key(
+            "side.swap",
+            opencode_i18n::key!("rune.panel.view.swap"),
+            crate::commands::order::SIDE_SWAP,
+            |s, tx| layout::swap(s, tx),
+        )
+        .keybind("ctrl+alt+s")
+        .section("session")
+        .when(|s| s.in_root_session() && layout::can_swap(s)),
+    );
     // A shortcut from the composer that moved the keyboard into the side region (its command
     // may run a frame later) leaves the selected tab's label muted (`FocusMode::Quiet`).
     // Known: `egg.poll` (in `INGEST_LOCAL`) and `notifications.poll` can focus the composer;

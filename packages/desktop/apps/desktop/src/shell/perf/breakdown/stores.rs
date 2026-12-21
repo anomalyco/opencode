@@ -401,7 +401,7 @@ fn side_panel_bytes(side: &crate::panels::SideState) -> usize {
     if let EmptySpan::Within { session } = &side.empty_span {
         total = total.saturating_add(session.capacity());
     }
-    if let SideMenu::Tab { key, .. } = &side.menu {
+    if let SideMenu::Tab { key, .. } | SideMenu::View { session: key, .. } = &side.menu {
         total = total.saturating_add(key.capacity());
     }
     for e in &side.adding {

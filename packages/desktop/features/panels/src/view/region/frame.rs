@@ -405,6 +405,7 @@ pub(super) fn prepare_open_side_body<'a>(
             }),
         };
     let mut h = DefaultHasher::new();
+    super::super::view_menu::strip_stamp(host).hash(&mut h);
     (
         (p.theme, p.generation, p.dark),
         (
@@ -469,12 +470,16 @@ pub(super) fn finish_side_region(
     // Its heavy body mounts only if this session has shown it; another session's pane never pays
     // for it here. `layer_top` aligns vertically with `<main>`, while `paint_contained_self`
     // locks horizontal snapping to the panel's own left edge during resizes and `SIDE_SPRING` slides.
+    // Mirror the outer inset and the shadow across the gap next to the conversation.
+    let leading = crate::state::layout::first(host);
+    let inset = side_slot_width(prep.w) - prep.w;
+    let (start, end) = if leading { (inset, SIDE_BLEED) } else { (SIDE_BLEED, inset) };
     let column = col()
         .key("side-column")
         .pin(
-            Some(SIDE_BLEED),
+            Some(start),
             Some(prep.layer_top),
-            prep.follow_sidebar.then_some(prep.slot_w - prep.w),
+            prep.follow_sidebar.then_some(end),
             Some(prep.col_bottom - (prep.layer_top - prep.top)),
         )
         .paint_contained_self();
@@ -533,7 +538,8 @@ pub(super) fn finish_side_region(
     }
     let clip = col()
         .key("side-region-clip")
-        .pin(Some(-SIDE_BLEED), Some(0.0), Some(0.0), Some(0.0))
+        .pin(Some(if leading { 0.0 } else { -SIDE_BLEED }), Some(0.0),
+             Some(if leading { -SIDE_BLEED } else { 0.0 }), Some(0.0))
         .clip_soft(0.0)
         .child(col_area)
         .child(bottom_spacer);

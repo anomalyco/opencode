@@ -256,7 +256,12 @@ pub(crate) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
         .map(|b| {
             seen.insert(b.id);
             let default_bindings = keybind_bindings(b.bind.default_keybind());
-            make_entry(b.id.to_owned(), b.title(), b.section, default_bindings, overrides::bindings(b.id), platform)
+            // The side panel command keeps its original review.toggle binding in both modes.
+            let title = match b.bind {
+                Bind::SideToggle => catalog.iter().find(|c| c.id == "side").map_or_else(|| b.title(), |c| c.title.clone()),
+                _ => b.title(),
+            };
+            make_entry(b.id.to_owned(), title, b.section, default_bindings, overrides::bindings(b.id), platform)
         })
         .collect();
     for c in catalog {

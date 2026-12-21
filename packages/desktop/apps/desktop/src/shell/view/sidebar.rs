@@ -22,8 +22,8 @@ pub(crate) mod selection;
 
 pub(crate) use dock::{dock_arming, docked_flight, end_poll, toggle_dock};
 pub use peek_chrome::{PEEK_DELAY, PEEK_IN, PEEK_OUT, PEEK_SHADOW, PEEK_SHADOW_BLUR};
-pub(crate) use peek_chrome::{collapsed_slot, peek, peek_held, track_peek};
-pub(super) use peek_chrome::{collapsed_width, sidebar_toggle, toggle_button};
+pub(crate) use peek_chrome::{collapsed_slot, collapsed_width, peek, peek_held, track_peek};
+pub(super) use peek_chrome::{sidebar_toggle, toggle_button};
 
 // ---------------------------------------------------------------------------------------------
 // Sidebar: Desktop's vertical tabs (`shell.tsx`, `titlebar.tsx`, `tab-strip.tsx`). Top tabs have

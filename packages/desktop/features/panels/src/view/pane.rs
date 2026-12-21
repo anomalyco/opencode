@@ -310,6 +310,16 @@ fn pane_box_inner(host: &dyn PanelsHost, ops: &dyn PaneBoxOps, p: &Pal, args: Pa
             pane_size.0
         }
     };
+    // Compact panels have no room for the session-list button beside their tabs.
+    // Report the remaining content height to the panel provider as well.
+    let clearance = if side_pane && reserve_toggle && (compact_bar || hide_bar)
+        && crate::state::layout::reserves_navigation(host) && host.navigation_width() > 0.0
+    {
+        48.0
+    } else {
+        0.0
+    };
+    let pane_size = (pane_size.0, (pane_size.1 - clearance).max(0.0));
     let bar = (!hide_bar).then(|| {
         let active = pane_active.as_deref();
         let focused = is_pane_focused(host, pane, &entries, active);
@@ -365,7 +375,8 @@ fn pane_box_inner(host: &dyn PanelsHost, ops: &dyn PaneBoxOps, p: &Pal, args: Pa
 
     let slug = pane_slug(pane);
     let frame = ops.wire_background_press(
-        with_prefixed_key("pane-", slug, |k| col().key(k)).w_full().min_w(0.0).min_h(0.0),
+        with_prefixed_key("pane-", slug, |k| col().key(k)).w_full().min_w(0.0).min_h(0.0)
+            .children((clearance > 0.0).then(|| el().h(clearance))),
         pane,
     );
     // Keep `pane-panel-{slug}` mounted unconditionally so showing or hiding the tab bar, opening a
@@ -425,6 +436,9 @@ fn compute_bar_hash(
 ) -> u64 {
     let mut h = DefaultHasher::new();
     let side = host.side_untracked();
+    if reserve_toggle {
+        super::view_menu::strip_stamp(host).hash(&mut h);
+    }
     (
         (
             (p.theme, p.generation, p.dark),

@@ -7,6 +7,7 @@ use rustc_hash::FxHasher;
 use serde_json::{Value, json};
 
 use crate::{SESSION_PANES, SessionPane};
+use crate::state::layout::Edge;
 use crate::state::{SessionSideState, SideMenu, SideState, Visibility};
 use crate::tabs::{ClosedSideTab, SessionTabState, SessionTabs, session_tab_pane};
 use crate::width::CompactDrag;
@@ -54,6 +55,7 @@ impl SessionSideState {
     pub fn to_json(&self) -> Value {
         let closed: Vec<Value> = self.closed.iter().map(ClosedSideTab::to_json).collect();
         json!({
+            "placement": self.placement.map(|edge| match edge { Edge::Left => "left", Edge::Right => "right" }),
             "open": self.visibility.open(),
             "bottomOpen": self.bottom_open,
             "tabState": self.tab_state.to_json(),
@@ -75,6 +77,11 @@ impl SessionSideState {
         let mut tab_state = SessionTabState::from_json(&v["tabState"]);
         scrub_legacy_perf(&mut tab_state, &mut visibility);
         Self {
+            placement: match v["placement"].as_str() {
+                Some("left") => Some(Edge::Left),
+                Some("right") => Some(Edge::Right),
+                _ => None,
+            },
             visibility,
             bottom_open: v["bottomOpen"].as_bool().unwrap_or(true),
             tab_state,
@@ -98,6 +105,7 @@ impl SessionSideState {
 /// zero-allocation order (exhaustive destructuring forces compilation to fail if a field is added).
 fn hash_session_side_entry(session_key: &str, st: &SessionSideState, h: &mut impl Hasher) {
     let SessionSideState {
+        placement,
         visibility,
         bottom_open,
         tab_state: SessionTabState {
@@ -110,6 +118,7 @@ fn hash_session_side_entry(session_key: &str, st: &SessionSideState, h: &mut imp
         bottom_height,
     } = st;
     session_key.hash(h);
+    placement.hash(h);
     visibility.open().hash(h);
     bottom_open.hash(h);
     active.hash(h);

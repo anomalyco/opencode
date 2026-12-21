@@ -515,7 +515,8 @@ fn on_add_menu_hover(host: &mut dyn PanelsHost, pane: SessionPane, idx: usize, l
     on_launch_hover(host, launch, id, true, tx);
 }
 
-fn note_menu_drawn(host: &mut dyn PanelsHost, r: [f32; 4], tx: &mut Tx) {
+/// Save the drawn menu rectangle `r` in `host` for outside presses without rebuilding in `tx`.
+pub(crate) fn note_menu_drawn(host: &mut dyn PanelsHost, r: [f32; 4], tx: &mut Tx) {
     host.side_untracked().drawn_rects.menu.set(Some(r));
     tx.live_only();
 }
@@ -524,6 +525,11 @@ fn note_menu_drawn(host: &mut dyn PanelsHost, r: [f32; 4], tx: &mut Tx) {
 /// is built from (`popover::MENU`). Returns scrim and menu as siblings so the anchored menu keeps
 /// its overlay paint and hit-test rank above underlying panels.
 pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
+    // The header works before the browser loads the tab strip. Hovering it must
+    // leave the page interactive, including while the panel is closed.
+    if let SideMenu::View { session, .. } = &host.side().menu {
+        return crate::view::menu(host, p, session);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         context_menus_inner(host, host, p)
@@ -547,7 +553,7 @@ fn context_menus_inner(host: &dyn PanelsHost, ops: &dyn ContextMenuOps, p: &Pal)
     // to the right, each disabled when there's nothing it closes; tabs move between panes by
     // dragging.
     match &host.side().menu {
-        SideMenu::Closed => Vec::new(),
+        SideMenu::Closed | SideMenu::View { .. } => Vec::new(),
         SideMenu::Tab { key: target_key, x, y } => {
             let (tk, x, y) = (target_key.clone(), *x, *y);
             let meta = tab_menu_meta(host, target_key);

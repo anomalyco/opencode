@@ -17,7 +17,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_kernel::{CommandEntry, Feature, KernelBuilder, Slot};
+use opencode_kernel::{CommandEntry, CommandTitle, Feature, KernelBuilder, Slot};
 use opencode_ui::keymap::{Bind, Chord};
 use rune::{Drag, El, Ime, KeyEvent, Tx};
 use session_view::palette::Pal;
@@ -145,9 +145,11 @@ impl PanelsHost for App {
         dragging
     }
 
-    fn sidebar_flying(&self) -> bool {
-        crate::view::sidebar::docked_flight(self)
-    }
+    crate::kernel::forward_self_to!(crate::view::sidebar =>
+        fn sidebar_flying(&self) -> bool = docked_flight;
+        fn navigation_width(&self) -> f32 = collapsed_width;
+        fn navigation_slot(&self) -> El = collapsed_slot;
+    );
 
     fn needs_drag_bucket_commits(&self, pane: SessionPane) -> bool {
         crate::plugin_host::ui::panels::needs_drag_bucket_commits(self, pane)
@@ -184,6 +186,11 @@ impl PanelsHost for App {
 
     fn panel_header_window_drag(&self) -> bool {
         crate::view::chrome().sidebar_header()
+    }
+
+    /// Use the routed directory's feature flag, including in subagent views.
+    fn panel_docking(&self) -> bool {
+        self.active_session_id().is_some_and(|id| crate::session::meta::flags::flag(self, id, "panel_docking"))
     }
 
     fn composer_focused_untracked(&self) -> bool {
@@ -765,6 +772,11 @@ impl Feature<App> for PanelsFeature {
                 crate::commands::order::SIDE,
                 |s, tx| s.toggle_side_region(tx),
             )
+            .titled(|s| CommandTitle::Key(if s.panel_docking() {
+                opencode_i18n::key!("rune.panel.view.toggle")
+            } else {
+                opencode_i18n::key!("command.review.toggle")
+            }))
             .bind_id(Bind::SideToggle.id())
             .when(|s| s.in_root_session() && !s.narrow()),
         );

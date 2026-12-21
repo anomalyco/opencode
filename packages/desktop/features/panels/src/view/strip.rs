@@ -132,6 +132,7 @@ struct TabBarPrep {
     at: Rc<[StripScroll; 3]>,
     menu_open: bool,
     toggle_in_strip: bool,
+    reserve_navigation: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -158,6 +159,11 @@ fn prepare_tab_bar(
     let keys = pane_keys(pane);
     let controls = pane == SessionPane::Bottom || reserve_toggle;
     let room = pane_w - 24.0 - if controls { 36.0 } else { 0.0 } - 36.0;
+    // The width held after a tab closes is keyed by the full pane width.
+    // Only the space available to lay out the tabs shrinks for navigation.
+    let reserve_navigation = reserve_toggle && pane != SessionPane::Bottom
+        && crate::state::layout::reserves_navigation(host);
+    let room = if reserve_navigation { room - host.navigation_width() } else { room };
     let new_natural = new_tab_natural();
     let active_of =
         |e: &ResolvedEntry| shown_new_id.is_none() && pane_active == Some(e.key.as_str());
@@ -200,6 +206,7 @@ fn prepare_tab_bar(
         at,
         menu_open,
         toggle_in_strip,
+        reserve_navigation,
     }
 }
 
@@ -285,25 +292,6 @@ fn bottom_hide_button_face(p: &Pal) -> El {
     .help(opencode_i18n::t!("session.panel.bottom.hide"))
     .help_keys(Bind::BottomToggle.keycaps())
     .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted))
-}
-
-#[inline(never)]
-fn side_toggle_slot_face(in_strip: bool) -> El {
-    // Reserves space at the end of the top tab bar for the persistent floating `side-toggle` button (`size-7`).
-    // While open, this slot owns the button's Tab stop right after `+` (`opencode#65213`, `UP-131`)
-    // while `side-toggle` paints unclipped above it and draws its `focus_ring_for` keyboard ring.
-    let slot = el().key("side-toggle-slot").size(28.0, 28.0);
-    if in_strip {
-        slot.role("button")
-            .label_static(opencode_i18n::t!("command.review.toggle"))
-            .expanded(true)
-            .help(opencode_i18n::t!("command.review.toggle"))
-            .help_keys(opencode_ui::keymap::Bind::SideToggle.keycaps())
-            .radius(6.0)
-            .no_focus_ring()
-    } else {
-        slot
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -403,7 +391,8 @@ trait TabBarOps {
     fn wire_viewport(&self, vp: El, at: Rc<[StripScroll; 3]>, slot: usize, scroll_key: &'static str) -> El;
     fn wire_strip(&self, strip: El, pane: SessionPane) -> El;
     fn wire_add(&self, btn: El, pane: SessionPane) -> El;
-    fn wire_trailing(&self, btn: El, bottom: bool) -> El;
+    /// Build the last button in palette `p` for the `bottom` dock or the side panel.
+    fn trailing(&self, p: &Pal, bottom: bool) -> El;
 }
 
 impl<H: PanelsHost + 'static> TabBarOps for H {
@@ -426,9 +415,20 @@ impl<H: PanelsHost + 'static> TabBarOps for H {
         btn.on_press(move |s: &mut H, tx: &mut Tx| on_toggle_add_menu(s, pane, tx))
             .on_secondary_press(move |s: &mut H, _: PointerPress, tx: &mut Tx| on_open_add_menu(s, pane, tx))
     }
-    fn wire_trailing(&self, btn: El, bottom: bool) -> El {
-        if bottom { btn.on_press(|s: &mut H, tx: &mut Tx| toggle_bottom_region(s, tx)) }
-        else { btn.on_press(|s: &mut H, tx: &mut Tx| crate::state::press_side_toggle(s, tx)) }
+    /// Use palette `p` for the bottom hide button if `bottom`, or the side-panel menu.
+    fn trailing(&self, p: &Pal, bottom: bool) -> El {
+        if bottom {
+            bottom_hide_button_face(p).on_press(|s: &mut H, tx: &mut Tx| toggle_bottom_region(s, tx))
+        } else {
+            let slot = super::view_menu::button(self, el().key("side-toggle-slot").size(28.0, 28.0).radius(6.0), true);
+            if !crate::state::layout::first(self) {
+                // The floating button paints the ring, but the slot owns the Tab stop.
+                return slot.no_focus_ring().on_press(|s: &mut H, tx: &mut Tx| crate::state::press_side_toggle(s, tx));
+            }
+            let glyph = super::view_menu::panel_icon(crate::state::layout::edge(self), true);
+            super::view_menu::trigger(self, slot.center().focus_inset(p).hover(p.hover).press(p.pressed)
+                .child(icon(glyph, 16.0).color(p.icon_muted)))
+        }
     }
 }
 
@@ -489,12 +489,13 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
     let viewport = ops.wire_viewport(viewport, wheel_at, slot, scroll_key).child(list);
     // Leaving the strip releases any mouse-close tab width hold (`tab-strip-widths.ts:74`).
     let strip = ops.wire_strip(tab_strip_base(prep.keys), pane);
+    // The spacer includes its own gap and must stay outside the scrolling tab list.
+    let strip = strip.children(prep.reserve_navigation.then(|| host.navigation_slot().key("side-navigation-space").mr(-8.0)));
     let add_btn = ops.wire_add(add_tab_button_face(p, prep.keys, prep.menu_open), pane);
-    let trailing = if pane == SessionPane::Bottom {
-        Some(ops.wire_trailing(bottom_hide_button_face(p), true))
+    let trailing = if pane == SessionPane::Bottom || prep.toggle_in_strip {
+        Some(ops.trailing(p, pane == SessionPane::Bottom))
     } else if reserve_toggle {
-        let slot = side_toggle_slot_face(prep.toggle_in_strip);
-        Some(if prep.toggle_in_strip { ops.wire_trailing(slot, false) } else { slot })
+        Some(el().key("side-toggle-slot").size(28.0, 28.0))
     } else {
         None
     };

@@ -167,6 +167,7 @@ const ORDER: &[&str] = &[
     "home",
     "no-server",
     "session",
+    "panel-docking",
     "streaming",
     "busy",
     "busy-deliver",
@@ -228,6 +229,12 @@ rune_register::register!(SCENE_LIST: Scene = [
         *s.gestures.home_open = true;
     }),
     ("session", open_settled),
+    // The same session with the project's side-panel controls enabled.
+    ("panel-docking", |s| {
+        open_settled(s);
+        let dir = s.active_session_id().and_then(|id| s.session_untracked(id)).map(|info| info.directory.clone());
+        crate::session::meta::flags::set_fixture(s, dir, "panel_docking", true);
+    }),
     // The settled session with Experimental › Unified search off: the separate dialogs.
     ("search-off", |s| {
         open_settled(s);

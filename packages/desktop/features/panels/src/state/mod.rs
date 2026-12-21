@@ -4,6 +4,7 @@ mod actions;
 mod close_guard;
 pub mod flight;
 mod focus;
+pub mod layout;
 mod resolve;
 pub mod width_hold;
 
@@ -47,6 +48,8 @@ const MAX_CLOSED_SESSIONS: usize = 128;
 /// panes show, its strip, and the sizes the user dragged (none until they do).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionSideState {
+    /// An explicit physical edge. Unset sessions follow the current language's reading direction.
+    pub placement: Option<layout::Edge>,
     pub visibility: Visibility,
     pub bottom_open: bool,
     pub tab_state: SessionTabState,
@@ -62,6 +65,7 @@ pub struct SessionSideState {
 impl Default for SessionSideState {
     fn default() -> Self {
         Self {
+            placement: None,
             visibility: Visibility::Unseen,
             bottom_open: true,
             tab_state: SessionTabState::default(),
@@ -151,6 +155,8 @@ pub enum SideMenu {
     Tab { key: String, x: f32, y: f32 },
     /// `+` launcher dropdown menu anchored below the pane's `+` trigger.
     Add { pane: SessionPane, active: Option<usize> },
+    /// The docking controls belong to the session that opened them.
+    View { session: String, source: layout::MenuSource },
 }
 
 impl SideMenu {

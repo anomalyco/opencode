@@ -69,6 +69,16 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn sidebar_shown_w(&self) -> f32 {
         0.0
     }
+    /// Whether the routed project allows changing the side panel's edge.
+    fn panel_docking(&self) -> bool { false }
+    /// Space in points for the floating session-list button and any native window controls.
+    fn navigation_width(&self) -> f32 {
+        0.0
+    }
+    /// Reserve that space during the same animation as the session-list button.
+    fn navigation_slot(&self) -> El {
+        rune::el().w(self.navigation_width())
+    }
     /// Whether the left navigation sidebar's resize handle is actively dragging.
     fn sidebar_resizing(&self) -> bool {
         false

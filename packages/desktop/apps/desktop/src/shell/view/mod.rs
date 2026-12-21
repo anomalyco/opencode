@@ -272,6 +272,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let root = root
         .dir(ui_direction())
         .on_key_preview(|s: &mut App, ev, tx| {
+            if crate::panels::view::view_key(s, ev, tx) { return true; }
             let mut changed = crate::tabs::navigation::before_key(s, ev, tx) | crate::panels::sync_main_focus(s);
             if !matches!(ev.key, rune::Key::Modifier { .. }) && !crate::keymap::Bind::TabClose.matches_tx(ev, tx) {
                 changed |= crate::panels::disarm_close_guard(s);
@@ -592,32 +593,33 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         // under the sidebar and the page, a right-click lands on the row under the pointer
         // rather than on them, and its menu opens.
         .children(sidebar::peek(s))
-        .child(sidebar_region(s, p))
-        // `paint_contained` establishes its children's pixel grid. The painted frame is
-        // itself inside <main> (shell.tsx:304), not the element establishing containment.
-        // Keep its ring, shadow and clip on the same grid as the content they surround.
-        .child({
-            let mut bottom_spacer = el().key("main-bottom-spacer").w_full().h(bottom_reserve);
-            if bottom_reserve > 0.0 && s.kernel.slots.get(&crate::panels::SIDE).bottom_resize.dragging() {
-                let side = s.kernel.slots.untracked(&crate::panels::SIDE);
-                side.live_size.bottom_reserve_h.snap(bottom_reserve);
-                bottom_spacer = bottom_spacer.live_height(&side.live_size.bottom_reserve_h);
+        .child(sidebar_region(s, p));
+    // Keep the frame's ring, shadow and clip on the same pixel grid as its content.
+    let conversation = {
+        let mut bottom_spacer = el().key("main-bottom-spacer").w_full().h(bottom_reserve);
+        if bottom_reserve > 0.0 && s.kernel.slots.get(&crate::panels::SIDE).bottom_resize.dragging() {
+            let side = s.kernel.slots.untracked(&crate::panels::SIDE);
+            side.live_size.bottom_reserve_h.snap(bottom_reserve);
+            bottom_spacer = bottom_spacer.live_height(&side.live_size.bottom_reserve_h);
+        }
+        col().key("main-content").grow(1.0).min_w(0.0).h_full().paint_contained(main).child(panel).child(bottom_spacer)
+    };
+    // The floating toggle follows the other header controls in keyboard order.
+    let toggle = crate::panels::view::side_toggle(s, p).map(|toggle| {
+        let toggle = match s.active_session_id() {
+            Some(id) if !crate::panels::view::toggle_in_strip(s) => {
+                rune_kit::ScrollBar::scroll_bar_hover(toggle, &format!("scroll-{id}"))
             }
-            col().key("main-content").grow(1.0).min_w(0.0).h_full().paint_contained(main).child(panel).child(bottom_spacer)
-        })
-        // Toggle review is pinned at the header's trailing edge and painted via `paint_order(1)`;
-        // placing it after `main-content` keeps it out of Tab order ahead of left-side header
-        // controls while leaving layout, stacking, and scroll-bar hover targeting unchanged.
-        .children(crate::panels::view::side_toggle(s, p).map(|toggle| {
-            let toggle = match s.active_session_id() {
-                Some(id) if !crate::panels::view::toggle_in_strip(s) => {
-                    rune_kit::ScrollBar::scroll_bar_hover(toggle, &format!("scroll-{id}"))
-                }
-                _ => toggle,
-            };
-            toggle.paint_order(1).paint_contained(main)
-        }))
-        .child(crate::panels::view::side_region(s, p, win_w, bottom_reserve, main, cx));
+            _ => toggle,
+        };
+        toggle.paint_order(1).paint_contained(main)
+    });
+    let side = crate::panels::view::side_region(s, p, win_w, bottom_reserve, main, cx);
+    root = if crate::panels::state::layout::first(s) {
+        root.child(side).child(conversation).children(toggle)
+    } else {
+        root.child(conversation).children(toggle).child(side)
+    };
     let live_main_w = open && sidebar_dragging && measured_w > 0.0;
     if let Some(dock) = dock {
         // Keep pin/motion/paint_contained on a thin wrapper so `bottom-dock`'s `region_with`

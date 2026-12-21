@@ -388,6 +388,7 @@ impl SettingsHost for App {
     fn commands_catalog(&self) -> Vec<CommandItem> {
         self.catalog()
             .into_iter()
+            .filter(|c| c.id != "side.swap" || crate::panels::PanelsHost::panel_docking(self))
             .map(|c| CommandItem {
                 id: c.id,
                 title: c.title.to_owned(),
@@ -401,7 +402,8 @@ impl SettingsHost for App {
     }
 
     fn commands_catalog_version(&self) -> u64 {
-        crate::plugin_host::contrib::epoch()
+        // A directory change can change the available commands without reloading any plugins.
+        (crate::plugin_host::contrib::epoch() << 1) | u64::from(crate::panels::PanelsHost::panel_docking(self))
     }
 
     fn has_command(&self, id: &str) -> bool {

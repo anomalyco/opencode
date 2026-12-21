@@ -58,6 +58,7 @@ pub const SESSION_UNARCHIVE: u16 = 247;
 pub const SESSION_DELETE: u16 = 250;
 pub const COPY_PROJECT: u16 = 260;
 pub const SIDE: u16 = 270;
+pub const SIDE_SWAP: u16 = 275;
 pub const SESSION_JUMP_TO_MESSAGE: u16 = 280;
 pub const MESSAGE_PREVIOUS: u16 = 290;
 pub const MESSAGE_NEXT: u16 = 300;
