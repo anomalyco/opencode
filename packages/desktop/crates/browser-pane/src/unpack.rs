@@ -117,7 +117,7 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
     use windows::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_FLAGS, ACE_HEADER, ACL, CONTAINER_INHERIT_ACE,
         DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetLengthSid, INHERIT_ONLY_ACE, INHERITED_ACE,
-        IsValidSid, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID,
+        IsValidSid, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID,
     };
     use windows::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
@@ -134,6 +134,7 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
     const ACCESS_DENIED_ACE_TYPE: u8 = 1;
     const FILE_PERSISTENT_ACLS: u32 = 0x0000_0008;
     const MAX_DEPTH: usize = 4;
+    const BLOCKED_ACL_MSG: &str = "sandbox permissions remain blocked after ACL update for ";
     const REPARSE_MSG: &str = "refusing to set sandbox ACL on reparse point ";
     const SID_HEADER_BYTES: usize = 8;
 
@@ -261,42 +262,53 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
             std::fs::remove_file(&tmp).ok();
             return Err(e);
         }
-        let remove_res = match std::fs::remove_file(path) {
+        let set_attrs = |h: HANDLE, attrs: u32| -> bool {
+            let basic = FILE_BASIC_INFO { FileAttributes: attrs, ..Default::default() };
+            // SAFETY: `h` is an open non-reparse file handle with `FILE_WRITE_ATTRIBUTES`.
+            unsafe {
+                SetFileInformationByHandle(
+                    h,
+                    FileBasicInfo,
+                    (&raw const basic).cast(),
+                    size_of::<FILE_BASIC_INFO>() as u32,
+                )
+            }
+            .is_ok()
+        };
+        let rename_res = match std::fs::rename(&tmp, path) {
             Ok(()) => Ok(()),
             Err(e)
                 if e.kind() == ErrorKind::PermissionDenied
                     && (info.dwFileAttributes & FILE_ATTRIBUTE_READONLY.0) != 0 =>
             {
-                if let Ok((attr_handle, attr_info)) = open_no_reparse_info(
+                match open_no_reparse_info(
                     path,
                     (FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES).0,
                     Some(false),
                 ) {
-                    let cleared = attr_info.dwFileAttributes & !FILE_ATTRIBUTE_READONLY.0;
-                    let basic = FILE_BASIC_INFO {
-                        FileAttributes: if cleared == 0 { FILE_ATTRIBUTE_NORMAL.0 } else { cleared },
-                        ..Default::default()
-                    };
-                    // SAFETY: `attr_handle.0` is an open non-reparse file handle with `FILE_WRITE_ATTRIBUTES`.
-                    unsafe {
-                        SetFileInformationByHandle(
-                            attr_handle.0,
-                            FileBasicInfo,
-                            (&raw const basic).cast(),
-                            size_of::<FILE_BASIC_INFO>() as u32,
-                        )
-                        .ok();
+                    Ok((attr_handle, attr_info))
+                        if (attr_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) == 0
+                            && attr_info.nNumberOfLinks > 1 =>
+                    {
+                        let orig_attrs = attr_info.dwFileAttributes;
+                        let cleared = orig_attrs & !FILE_ATTRIBUTE_READONLY.0;
+                        let next_attrs = if cleared == 0 { FILE_ATTRIBUTE_NORMAL.0 } else { cleared };
+                        if (orig_attrs & FILE_ATTRIBUTE_READONLY.0) != 0 && set_attrs(attr_handle.0, next_attrs) {
+                            let retry = std::fs::rename(&tmp, path);
+                            // Restore the shared MFT record's original attributes via the retained handle.
+                            set_attrs(attr_handle.0, orig_attrs);
+                            retry
+                        } else {
+                            Err(e)
+                        }
                     }
+                    Ok(_) => Err(e),
+                    Err(open_err) => Err(if open_err.to_string().starts_with(REPARSE_MSG) { open_err } else { e }),
                 }
-                std::fs::remove_file(path)
             }
             Err(e) => Err(e),
         };
-        if let Err(e) = remove_res {
-            std::fs::remove_file(&tmp).ok();
-            return Err(e);
-        }
-        if let Err(e) = std::fs::rename(&tmp, path) {
+        if let Err(e) = rename_res {
             std::fs::remove_file(&tmp).ok();
             return Err(e);
         }
@@ -425,11 +437,13 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
                 if hits_self {
                     self_bits |= mapped;
                 }
-                if hits_oi {
-                    oi_bits |= mapped;
-                }
-                if hits_ci {
-                    ci_bits |= mapped;
+                if !flags.contains(NO_PROPAGATE_INHERIT_ACE) {
+                    if hits_oi {
+                        oi_bits |= mapped;
+                    }
+                    if hits_ci {
+                        ci_bits |= mapped;
+                    }
                 }
             } else if (mapped & rx_mask) != 0 && (hits_self || (need_inherit && (hits_oi || hits_ci))) {
                 return false;
@@ -455,7 +469,7 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
     let root_effective_ok = missing_sids(ro_handle.0, true, false)?.is_empty();
     drop(ro_handle);
 
-    let grant_on_handle = |handle: HANDLE, is_dir: bool| -> std::io::Result<()> {
+    let grant_on_handle = |path: &Path, handle: HANDLE, is_dir: bool| -> std::io::Result<()> {
         let (old_dacl, _sd) = read_dacl(handle)?;
         let inherit = if is_dir { dir_inherit } else { Default::default() };
         let entries: Vec<EXPLICIT_ACCESS_W> = sids
@@ -485,7 +499,16 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
         let set_rc = unsafe {
             SetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, Some(new_dacl), None)
         };
-        if set_rc.0 == 0 { Ok(()) } else { Err(Error::from_raw_os_error(set_rc.0 as i32)) }
+        if set_rc.0 != 0 {
+            return Err(Error::from_raw_os_error(set_rc.0 as i32));
+        }
+        if !missing_sids(handle, is_dir, false)?.is_empty() {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                format!("{BLOCKED_ACL_MSG}{}", path.display()),
+            ));
+        }
+        Ok(())
     };
 
     // Apply handle-based ACL on `dir` and all descendants (never following reparse points).
@@ -518,10 +541,14 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
         };
         if needs_grant {
             let grant_res = open_no_reparse(&cur, (READ_CONTROL | WRITE_DAC).0, Some(is_dir))
-                .and_then(|(handle, _, _)| grant_on_handle(handle.0, is_dir));
+                .and_then(|(handle, _, _)| grant_on_handle(&cur, handle.0, is_dir));
             match grant_res {
                 Ok(()) => {}
-                Err(e) if depth == 0 && root_effective_ok && is_access_denied(&e) => {}
+                Err(e)
+                    if depth == 0
+                        && root_effective_ok
+                        && is_access_denied(&e)
+                        && !e.to_string().starts_with(BLOCKED_ACL_MSG) => {}
                 Err(e) if !is_dir && n_links > 1 && is_access_denied(&e) => {
                     if !unshare_hardlink(&cur, &mut seq)? {
                         return Err(e);
@@ -531,7 +558,7 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
                     drop(ro);
                     if still_missing {
                         let (handle, _, _) = open_no_reparse(&cur, (READ_CONTROL | WRITE_DAC).0, Some(false))?;
-                        grant_on_handle(handle.0, false)?;
+                        grant_on_handle(&cur, handle.0, false)?;
                     }
                 }
                 Err(e) => return Err(e),
