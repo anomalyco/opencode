@@ -199,7 +199,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     }),
     ("mcp-sign-out", |s| {
         let dir = mcp_with_credential(s);
-        opencode_feature_mcp::prompt_sign_out(s, opencode_kit::servers::ServerKey::sidecar(), &dir, "test");
+        opencode_feature_mcp::prompt_sign_out(s, opencode_kit::servers::ServerKey::sidecar(), &dir, "test", &mut rune::Tx::default());
     }),
     // Providers disconnect confirmation dialog.
     ("provider-disconnect", |s| {

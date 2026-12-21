@@ -28,8 +28,8 @@ use opencode_feature_connect::{
     open_accounts as connect_open_accounts, unpaid, usage_limit, view as connect_view, welcome,
 };
 use opencode_feature_mcp::{
-    McpReply, McpRequest, OVERLAY_ID as MCP_OVERLAY_ID,
-    apply_reply_on as mcp_apply_reply_on, close_dialog as mcp_close_dialog,
+    McpReply, McpRequest, OVERLAY_ID as MCP_OVERLAY_ID, SIGN_OUT_OVERLAY_ID as MCP_SIGN_OUT_OVERLAY_ID,
+    apply_reply_on as mcp_apply_reply_on, close_dialog as mcp_close_dialog, close_sign_out as mcp_close_sign_out,
     close_for_server as mcp_close_for_server_impl, execute_request as mcp_execute_request,
     key as mcp_key, open_dialog as mcp_open_dialog, sign_in as mcp_sign_in,
     toggle_dialog as mcp_toggle_dialog, view as mcp_view,
@@ -194,6 +194,7 @@ fn render_overlay_impl(s: &App, p: &Pal, cx: &Cx<App>, which: SplitOverlay) -> V
         SplitOverlay::Unpaid => unpaid::layer(s, p, cx),
         SplitOverlay::Mcp => mcp_view::layer(s, p, cx),
         SplitOverlay::McpSignIn => mcp_sign_in::layer(s, p, cx),
+        SplitOverlay::McpSignOut => mcp_view::sign_out_layer(s, p, cx),
     }
 }
 
@@ -205,6 +206,7 @@ fn dismiss_overlay_impl(s: &mut App, tx: &mut Tx, which: SplitOverlay) {
         SplitOverlay::Unpaid => unpaid::close(s, tx),
         SplitOverlay::Mcp => mcp_close_dialog(s, tx),
         SplitOverlay::McpSignIn => mcp_sign_in::close(s, tx),
+        SplitOverlay::McpSignOut => mcp_close_sign_out(s, tx),
     }
 }
 
@@ -264,6 +266,7 @@ fn has_direct_open(s: &App, which: SplitOverlay) -> bool {
         SplitOverlay::Unpaid => s.kernel.slots.get(&CONNECT).is_unpaid_open(),
         SplitOverlay::Mcp => s.kernel.slots.get(&MCP).open.is_some(),
         SplitOverlay::McpSignIn => s.kernel.slots.get(&MCP).sign_in.is_some(),
+        SplitOverlay::McpSignOut => s.kernel.slots.get(&MCP).sign_out.is_some(),
     }
 }
 
@@ -275,6 +278,7 @@ fn has_direct_open_untracked(s: &App, which: SplitOverlay) -> bool {
         SplitOverlay::Unpaid => s.kernel.slots.try_untracked(&CONNECT).is_some_and(Connect::is_unpaid_open),
         SplitOverlay::Mcp => s.kernel.slots.try_untracked(&MCP).is_some_and(|m| m.open.is_some()),
         SplitOverlay::McpSignIn => s.kernel.slots.try_untracked(&MCP).is_some_and(|m| m.sign_in.is_some()),
+        SplitOverlay::McpSignOut => s.kernel.slots.try_untracked(&MCP).is_some_and(|m| m.sign_out.is_some()),
     }
 }
 
@@ -285,7 +289,7 @@ pub(super) fn any_direct_open_untracked(s: &App) -> bool {
     let server_open = false;
     server_open
         || s.kernel.slots.try_untracked(&CONNECT).is_some_and(Connect::is_modal_open)
-        || s.kernel.slots.try_untracked(&MCP).is_some_and(|m| m.open.is_some() || m.sign_in.is_some())
+        || s.kernel.slots.try_untracked(&MCP).is_some_and(|m| m.open.is_some() || m.sign_in.is_some() || m.sign_out.is_some())
 }
 
 /// True when any Connect, MCP, or server modal is currently showing a lazy-loading placeholder.
@@ -596,15 +600,22 @@ pub(super) fn close_mcp_for_server(s: &mut App, server: &ServerKey, permanent: b
         (m.close_mcp_for_server)(s, server, permanent, tx);
         return;
     }
-    let (close_open, close_sign_in) = s.kernel.slots.try_untracked(&MCP).map_or((false, false), |mcp| {
+    let (close_open, close_sign_in, close_confirm) = s.kernel.slots.try_untracked(&MCP).map_or((false, false, false), |mcp| {
         (
             permanent && mcp.open.as_ref().is_some_and(|o| crate::servers::runtime::same_peer_key(&o.server, server)),
             mcp.sign_in.as_ref().is_some_and(|x| crate::servers::runtime::same_peer_key(&x.server, server)),
+            mcp.sign_out.as_ref().is_some_and(|x| crate::servers::runtime::same_peer_key(&x.server, server)),
         )
     });
+    if close_confirm {
+        s.kernel.slots.get_mut(&MCP).sign_out = None;
+        AppOverlays::on_overlay_closed(s, MCP_SIGN_OUT_OVERLAY_ID);
+    }
     if close_open {
         s.kernel.slots.get_mut(&MCP).open = None;
         AppOverlays::on_overlay_closed(s, MCP_OVERLAY_ID);
+    }
+    if close_confirm || close_open {
         auto_focus_after_mcp(s, tx);
     }
     if close_sign_in {
@@ -669,6 +680,7 @@ pub(crate) fn dismiss_overlay(s: &mut App, tx: &mut Tx, which: SplitOverlay) {
             }
             SplitOverlay::Mcp => s.kernel.slots.get_mut(&MCP).open = None,
             SplitOverlay::McpSignIn => s.kernel.slots.get_mut(&MCP).sign_in = None,
+            SplitOverlay::McpSignOut => s.kernel.slots.get_mut(&MCP).sign_out = None,
         }
     }
     if cleared || direct {
@@ -703,7 +715,7 @@ pub(crate) fn key_mcp(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape {
         let pending = s.kernel.slots.try_untracked(&CONNECT_SPLIT).and_then(|st| st.pending_modal.which());
-        for which in [SplitOverlay::McpSignIn, SplitOverlay::Mcp] {
+        for which in [SplitOverlay::McpSignOut, SplitOverlay::McpSignIn, SplitOverlay::Mcp] {
             if pending == Some(which) || has_direct_open_untracked(s, which) {
                 dismiss_overlay(s, tx, which);
                 return true;

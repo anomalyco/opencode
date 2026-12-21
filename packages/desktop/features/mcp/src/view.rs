@@ -100,13 +100,16 @@ pub fn layer<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
 }
 
 /// Builds the MCPs dialog modal sized for `win`.
+/// The MCP sign-out confirmation modal layer (`DialogSize::Normal`, centered).
+pub fn sign_out_layer<H: McpHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    let Some(target) = &s.mcp().sign_out else { return Vec::new() };
+    let card = sign_out_detail(s, p, &target.server, &target.dir, &target.name)
+        .modal_tx(true, |s: &mut H, tx| { crate::close_sign_out(s, tx); tx.animated(); });
+    widgets::sized_modal("mcp-sign-out", p, DialogSize::Normal, Fit::Content, ui::dialog_window(s, cx), card)
+}
+
 pub fn dialog<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, win: [f32; 2], hover_none: bool) -> Vec<El> {
     let Some(open) = &s.mcp().open else { return Vec::new() };
-    if let Detail::ConfirmSignOut { name } = &open.detail {
-        let card = sign_out_detail(s, p, &open.server, &open.dir, name)
-            .modal_tx(true, |s: &mut H, tx| { crate::close_dialog(s, tx); tx.animated(); });
-        return widgets::sized_modal("mcp", p, DialogSize::Normal, Fit::Content, win, card);
-    }
     let body = match &open.detail {
         Detail::Open { name, error, copied, .. } => detail(s, p, &open.server, &open.dir, name, error, copied.as_deref() == Some(error.as_str())),
         // `max-width: 639px`: each row stands at least 44 tall, 8 in above and below (`search-list.css:291-297`).
@@ -216,7 +219,7 @@ pub fn open_options<H: McpHost + PopupHost + 'static>(s: &mut H, server: &Server
     let (srv, dir, name) = (server.clone(), dir.to_owned(), name.to_owned());
     popup::open(s, menu, format!("mcp-options-{name}"), tx, move |s: &mut H, picked, tx| {
         if picked == Some("sign-out") {
-            crate::prompt_sign_out_from_ui(s, &srv, &dir, &name, tx);
+            crate::prompt_sign_out(s, srv.clone(), &dir, &name, tx);
         }
     });
 }
@@ -255,7 +258,7 @@ fn detail<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, n
 fn sign_out_detail<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, name: &str) -> El {
     let busy = crate::detail_busy(s, server, dir, name);
     let cancel = button(opencode_i18n::t!("common.cancel"), ButtonVariant::Ghost)
-        .on_press(|s: &mut H, tx: &mut Tx| crate::close_detail_from_ui(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| { crate::close_sign_out(s, tx); tx.animated(); })
         .build(&kit(p))
         .autofocus();
     let (srv, dir, confirm_name) = (server.clone(), dir.to_owned(), name.to_owned());

@@ -325,7 +325,6 @@ fn mcp_hub_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
                 .saturating_add(match &open.detail {
                     crate::mcp::Detail::Closed => 0,
                     crate::mcp::Detail::Opening { name, .. } => name.capacity(),
-                    crate::mcp::Detail::ConfirmSignOut { name } => name.capacity(),
                     crate::mcp::Detail::Open { name, error, copied, .. } => name
                         .capacity()
                         .saturating_add(error.capacity())
@@ -336,6 +335,9 @@ fn mcp_hub_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
             total = total
                 .saturating_add(sign_in.name().len())
                 .saturating_add(sign_in.attempt().len());
+        }
+        if let Some(sign_out) = &mcp.sign_out {
+            total = total.saturating_add(sign_out.dir.capacity()).saturating_add(sign_out.name.capacity());
         }
         for (server, dir, list) in mcp.iter_servers() {
             total = total.saturating_add(server.as_str().len());
