@@ -153,7 +153,9 @@ pub fn is_open<S: TimelineHost>(s: &S) -> bool { is_open_inner(s) }
 #[inline(never)]
 fn is_open_inner(s: &dyn ops::DetailsStateOps) -> bool {
     let Some(session) = s.active_session_id() else { return false };
-    let mut ids = s.expanded().iter().filter_map(|k| strip_key(k, session));
+    let expanded = s.expanded();
+    if !expanded.has_open_prefix_parts("execute-details:", session, ":") { return false; }
+    let mut ids = expanded.iter().filter_map(|k| strip_key(k, session));
     let Some(first) = ids.next() else { return false };
     let source = s.transcript_source_id();
     let version = s.transcript_version(session).filter(|_| source != 0);
@@ -178,11 +180,10 @@ fn on_key_inner(s: &mut dyn ops::DetailsStateOps, ev: &KeyEvent) -> bool {
     if ev.key != Key::Escape || ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd {
         return false;
     }
+    if !s.expanded().has_open_prefix_parts("execute-details:", "", "") { return false; }
     let open = is_open_inner(s);
-    if s.expanded().iter().any(|k| k.starts_with("execute-details:")) {
-        let sid = s.active_session_id().map(str::to_owned);
-        s.expanded_mut().retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:"));
-    }
+    let sid = s.active_session_id().map(str::to_owned);
+    s.expanded_mut().retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:"));
     open
 }
 
@@ -572,7 +573,9 @@ fn overlay_inner(s: &dyn ops::DetailsOps, p: &Pal, window_size: &dyn Fn() -> [f3
     };
     // Read `s.expanded()` and exit before `cx.layout_size`, font measurement, or `format!` while
     // the sheet is closed, keeping expansion reads intact for reactive hosts.
-    let mut ids = s.expanded().iter().filter_map(|k| strip_key(k, session));
+    let expanded = s.expanded();
+    if !expanded.has_open_prefix_parts("execute-details:", session, ":") { clear_details_cache(); return Vec::new(); }
+    let mut ids = expanded.iter().filter_map(|k| strip_key(k, session));
     let Some(first) = ids.next() else {
         clear_details_cache();
         return Vec::new();
