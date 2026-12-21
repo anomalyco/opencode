@@ -1,6 +1,6 @@
 //! Serial write-lane execution: dispatches `Write` requests onto `Server`, hands off long-running
-//! `/shell` and `/command` POSTs so subsequent writes are not starved, and boxes the rare dead-lane
-//! disconnect fallback so the router task stays compact.
+//! `/shell` and `/command` POSTs so subsequent writes are not starved, and boxes `handle_write`
+//! so both the session write lane and disconnect fallback share one poll state machine.
 
 #![forbid(unsafe_code)]
 
@@ -203,11 +203,10 @@ async fn handoff_exec(
     None
 }
 
-/// Cold disconnect-fallback wrapper boxing [`handle_write`] as a `Pin<Box<dyn Future>>` (via
-/// [`BoxFuture`], `+ Send + 'static` on native and `!Send`-compatible `+ 'static` on `wasm32`) so
-/// the `"opencode-write"` router task neither embeds `handle_write`'s future frame nor duplicates
-/// its direct `.await` expansion when a lane disconnects.
-#[cold]
+/// Boxes [`handle_write`] as a `Pin<Box<dyn Future>>` (via [`BoxFuture`], `+ Send + 'static` on
+/// native and `!Send`-compatible `+ 'static` on `wasm32`) so both the `"opencode-write-session"`
+/// lane and the `"opencode-write"` disconnect fallback share the single boxed `handle_write` poll
+/// state machine without embedding its future frame.
 #[inline(never)]
 pub(super) fn handle_write_boxed(
     w: Write,
@@ -218,7 +217,7 @@ pub(super) fn handle_write_boxed(
     Box::pin(handle_write(w, server, inbox_tx, wake))
 }
 
-pub(super) async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake: Waker) -> ControlFlow<()> {
+async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake: Waker) -> ControlFlow<()> {
     #[cfg(not(target_arch = "wasm32"))]
     let (mut gate, w) = match w {
         Write::Gated { gate, write } => (Some(gate), *write),
