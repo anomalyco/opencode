@@ -49,19 +49,14 @@ pub fn bump() {
     CONTRIB_EPOCH.set(CONTRIB_EPOCH.get().wrapping_add(1));
 }
 
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-thread_local! {
-    /// Set when [`sync`] sees plugin-contributed themes before `theme_catalog` installs the
-    /// variant resolver hook, so `theme_split` replays [`sync`] once the chunk lands.
-    static DEFERRED_THEMES: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Re-runs [`sync`] once after `theme_catalog` installs the variant resolver hook if an earlier
-/// sync deferred plugin-contributed themes.
+/// Re-runs [`sync`] once after `theme_catalog` installs the variant resolver hook when any listed
+/// plugin currently contributes themes.
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) fn flush_deferred_themes(app: &App) {
-    if DEFERRED_THEMES.get() && rune::Tracked::untracked(&app.plugins).boot.is_started() {
-        DEFERRED_THEMES.set(false);
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if plugins.boot.is_started()
+        && plugins.listed().any(|(_, p)| !p.half.contribs.borrow().themes.is_empty())
+    {
         sync(app);
     }
 }
@@ -82,11 +77,9 @@ fn ensure_theme_resolver(theme_n: usize) -> bool {
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn ensure_theme_resolver(theme_n: usize) -> bool {
     if theme_n > 0 && !opencode_plugin_runtime::theme::is_resolve_ready() {
-        DEFERRED_THEMES.set(true);
-        opencode_ui::themes::load();
+        opencode_ui::themes::request_chunk();
         return false;
     }
-    DEFERRED_THEMES.set(false);
     true
 }
 
