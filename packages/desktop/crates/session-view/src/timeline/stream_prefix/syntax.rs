@@ -450,12 +450,14 @@ pub(super) fn is_plain_quote_start(inner_rest: &str, next: Option<&str>) -> bool
 pub(super) fn scan_hints(s: &str) -> MarkdownHints {
     let b = s.as_bytes();
     let has_img = s.contains("![");
+    let has_fence = s.contains("```") || s.contains("~~~");
     MarkdownHints {
         has_pipe: b.contains(&b'|'),
         has_img,
         has_link: has_img || b.contains(&b'[') || s.contains("://") || s.contains("www."),
         has_ses_raw: s.contains("session-raw:"),
-        has_fence: s.contains("```") || s.contains("~~~"),
+        has_fence,
+        has_mermaid: has_fence && crate::style::may_have_mermaid_diagram(s),
     }
 }
 
@@ -481,6 +483,7 @@ pub(super) fn merge(all: &mut MarkdownHints, add: MarkdownHints) {
     all.has_link |= add.has_link;
     all.has_ses_raw |= add.has_ses_raw;
     all.has_fence |= add.has_fence;
+    all.has_mermaid |= add.has_mermaid;
 }
 
 pub(super) fn clean(raw: &str) -> &str {

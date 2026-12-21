@@ -8,9 +8,10 @@
 //! Escape or a click outside closes it.
 
 use std::cell::{Cell, RefCell};
+use std::fmt::Write;
 use std::rc::Rc;
 
-use opencode_kit::model::{Message, Part, ToolStatus};
+use opencode_kit::model::{InternedToolName, Message, Part, ToolPart, ToolStatus};
 use rune::{Cx, El, Key, KeyEvent, TextStyle, Tx};
 use serde_json::Value;
 
@@ -252,10 +253,42 @@ struct DetailsCacheKey {
     web_syntax_gen: u64,
 }
 
-/// Cached per-`(source, session, transcript_version, call_id, metrics, font_epoch, web_syntax_gen)`
-/// extraction of `find`, the result's layout and the zones' wrapped row geometry, so an open
-/// details overlay never rescans `t.messages`, decompresses `ColdStr` payloads, re-wraps text, or
-/// re-hashes syntax input on every frame.
+impl DetailsCacheKey {
+    fn matches_slot(&self, source: u64, session: &str, id: &str, m: &Metrics, web_syntax_gen: u64) -> bool {
+        self.source == source
+            && self.text_w_bits == m.text_w.to_bits() && self.ch_bits == m.ch.to_bits()
+            && self.gutter_ch_bits == m.gutter_ch.to_bits() && self.font_epoch == m.font_epoch
+            && self.web_syntax_gen == web_syntax_gen && self.session == session && self.call_id == id
+    }
+}
+
+/// Inline stamp of every [`ToolPart`] field read by [`build_details`] (zero decompression, no
+/// pinned `ToolPayload` `Arc`). `ToolSummary`'s precomputed seeded XXH3 hashes cover raw `input`
+/// and `(metadata, content_output, meta_output, error, ran)` on every rebuild, including `Running`.
+#[derive(Clone, PartialEq, Eq)]
+struct ToolContentStamp {
+    status: ToolStatus, name: InternedToolName,
+    input_hash: u64, metadata_hash: u64, output_len: usize,
+    ran: Option<i64>, error_len: Option<usize>, meta_error: Option<bool>,
+    has_content_output: bool, is_bg_placeholder: bool,
+}
+
+impl ToolContentStamp {
+    fn from_tool(tool: &ToolPart) -> Self {
+        let sum = tool.payload.summary();
+        Self {
+            status: tool.status.clone(), name: tool.name.clone(),
+            input_hash: sum.input.input_hash, metadata_hash: sum.metadata_hash,
+            output_len: tool.payload.output_len(&tool.status), ran: sum.ran(),
+            error_len: sum.error().map(str::len), meta_error: sum.meta_error,
+            has_content_output: tool.payload.has_content_output(), is_bg_placeholder: sum.is_bg_placeholder(),
+        }
+    }
+}
+
+/// Cached per-`(source, session, call_id, metrics, font_epoch, web_syntax_gen)` extraction of
+/// `build_details`, keyed first by `transcript_version` and validated on version bumps by
+/// [`ToolContentStamp`] so unrelated transcript deltas never decompress `ColdStr` or re-wrap text.
 struct PreparedDetails {
     details: Details,
     shown: Shown,
@@ -382,6 +415,7 @@ fn has_text(v: &Value) -> bool {
 
 struct DetailsCacheEntry {
     key: DetailsCacheKey,
+    stamp: Option<ToolContentStamp>,
     prepared: Option<Rc<PreparedDetails>>,
 }
 
@@ -472,53 +506,41 @@ struct Metrics {
 #[inline(never)]
 fn resolve_prepared(s: &dyn ops::DetailsOps, session: &str, id: &str, m: &Metrics) -> Option<Rc<PreparedDetails>> {
     ensure_details_rest_hook();
-    let (text_w_bits, ch_bits, gutter_ch_bits) = (m.text_w.to_bits(), m.ch.to_bits(), m.gutter_ch.to_bits());
-    let font_epoch = m.font_epoch;
     let web_syntax_gen = rune_kit::syntax::web_ready_generation();
-    let load = || {
-        let mut found = None;
-        s.visit_transcript(session, &mut |t| found = find(t, id));
-        found.map(|d| Rc::new(PreparedDetails::build(d, m.text_w, m.ch, m.gutter_ch)))
-    };
     let source = s.transcript_source_id();
     let Some(transcript_version) = s.transcript_version(session).filter(|_| source != 0) else {
-        return load();
+        let mut found = None;
+        s.visit_transcript(session, &mut |t| found = find_tool(t, id).map(|tool| build_details(id, tool)));
+        return found.map(|d| Rc::new(PreparedDetails::build(d, m.text_w, m.ch, m.gutter_ch)));
     };
-    let hit = DETAILS_CACHE.with(|cell| {
+    let mut hit = None;
+    let prev = DETAILS_CACHE.with(|cell| {
         let Ok(slot) = cell.try_borrow() else { return None };
-        let entry = slot.as_ref()?;
-        let matches = entry.key.source == source
-            && entry.key.transcript_version == transcript_version
-            && entry.key.session == session
-            && entry.key.call_id == id
-            && entry.key.text_w_bits == text_w_bits
-            && entry.key.ch_bits == ch_bits
-            && entry.key.gutter_ch_bits == gutter_ch_bits
-            && entry.key.font_epoch == font_epoch
-            && entry.key.web_syntax_gen == web_syntax_gen;
-        matches.then(|| entry.prepared.clone())
+        let e = slot.as_ref().filter(|e| e.key.matches_slot(source, session, id, m, web_syntax_gen))?;
+        if e.key.transcript_version == transcript_version { hit = Some(e.prepared.clone()); return None; }
+        e.stamp.clone().zip(e.prepared.clone())
     });
-    if let Some(cached) = hit {
-        return cached;
+    if let Some(cached) = hit { return cached; }
+    let (mut unchanged, mut loaded) = (false, None);
+    s.visit_transcript(session, &mut |t| {
+        let Some(tool) = find_tool(t, id) else { (unchanged, loaded) = (false, None); return };
+        let stamp = ToolContentStamp::from_tool(tool);
+        if prev.as_ref().is_some_and(|(old, _)| *old == stamp) { (unchanged, loaded) = (true, None); }
+        else { (unchanged, loaded) = (false, Some((stamp, build_details(id, tool)))); }
+    });
+    if unchanged && let Some((old_stamp, cached)) = prev {
+        DETAILS_CACHE.with(|cell| if let Ok(mut slot) = cell.try_borrow_mut() && let Some(e) = slot.as_mut()
+            && e.key.matches_slot(source, session, id, m, web_syntax_gen) && e.stamp.as_ref() == Some(&old_stamp)
+        { e.key.transcript_version = transcript_version; });
+        return Some(cached);
     }
-    let prepared = load();
-    DETAILS_CACHE.with(|cell| {
-        if let Ok(mut slot) = cell.try_borrow_mut() {
-            *slot = Some(DetailsCacheEntry {
-                key: DetailsCacheKey {
-                    source,
-                    session: session.to_owned(),
-                    transcript_version,
-                    call_id: id.to_owned(),
-                    text_w_bits,
-                    ch_bits,
-                    gutter_ch_bits,
-                    font_epoch,
-                    web_syntax_gen,
-                },
-                prepared: prepared.clone(),
-            });
-        }
+    let (stamp, prepared) = match loaded {
+        Some((stamp, d)) => (Some(stamp), Some(Rc::new(PreparedDetails::build(d, m.text_w, m.ch, m.gutter_ch)))),
+        None => (None, None),
+    };
+    DETAILS_CACHE.with(|cell| if let Ok(mut slot) = cell.try_borrow_mut() {
+        let key = DetailsCacheKey { source, session: session.to_owned(), transcript_version, call_id: id.to_owned(), text_w_bits: m.text_w.to_bits(), ch_bits: m.ch.to_bits(), gutter_ch_bits: m.gutter_ch.to_bits(), font_epoch: m.font_epoch, web_syntax_gen };
+        *slot = Some(DetailsCacheEntry { key, stamp, prepared: prepared.clone() });
     });
     prepared
 }
@@ -569,9 +591,17 @@ fn overlay_inner(s: &dyn ops::DetailsOps, p: &Pal, window_size: &dyn Fn() -> [f3
 
     let code_key = format!("execute-details-code:{session}:{id}");
     let calls_key = format!("execute-details-calls:{session}:{id}");
-    let call_prefix = format!("execute-details-call:{session}:{id}:");
+    let mut call_prefix = format!("execute-details-call:{session}:{id}:");
+    let prefix_len = call_prefix.len();
     let f = folds(&prep, s.expanded().contains(&code_key), s.expanded().contains(&calls_key));
-    let calls_natural = f.calls_open.then(|| calls::natural_h(&d.calls, &|n| s.expanded().contains(&format!("{call_prefix}{n}"))));
+    let calls_natural = f.calls_open.then(|| {
+        call_prefix.reserve(20);
+        let natural = calls::natural_h(&d.calls, &mut |n| {
+            call_prefix.truncate(prefix_len); write!(&mut call_prefix, "{n}").ok(); s.expanded().contains(&call_prefix)
+        });
+        call_prefix.truncate(prefix_len);
+        natural
+    });
     let h = heights(&prep, &size, &f, calls_natural);
 
     let close_btn = s.close_button(p);
@@ -671,30 +701,30 @@ fn assistant_parts_rev(t: &opencode_kit::model::Transcript) -> impl Iterator<Ite
         .flat_map(|parts| parts.iter().rev())
 }
 
-fn has_call(t: &opencode_kit::model::Transcript, id: &str) -> bool {
-    assistant_parts_rev(t).any(|part| matches!(part, Part::Tool(tool) if &*tool.id == id))
-}
-
-/// Call `id` of the transcript, as the dialog shows it.
-fn find(t: &opencode_kit::model::Transcript, id: &str) -> Option<Details> {
-    let norm = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+fn find_tool<'a>(t: &'a opencode_kit::model::Transcript, id: &str) -> Option<&'a ToolPart> {
     assistant_parts_rev(t).find_map(|part| match part {
-        Part::Tool(tool) if &*tool.id == id => {
-            let (status, payload) = (&tool.status, &tool.payload);
-            let c = Call::from_payload(id, &tool.name, status, payload);
-            let error = super::execute::error(&c).map(|e| Rc::<str>::from(norm(&e)));
-            let output = if *status != ToolStatus::Completed || error.is_some() {
-                String::new()
-            } else {
-                let t = norm(&super::plain::clean(&super::output(&c))).trim_end().to_owned();
-                if t.is_empty() || t == "undefined" { String::new() } else { t }
-            };
-            let code = Rc::<str>::from(norm(payload.input()["code"].as_str().unwrap_or("")).trim_end());
-            let calls = calls::parse(&payload.raw_metadata());
-            Some(Details { id: id.to_owned(), code, output, error, status: status.clone(), calls })
-        }
+        Part::Tool(tool) if &*tool.id == id => Some(tool.as_ref()),
         _ => None,
     })
+}
+
+fn has_call(t: &opencode_kit::model::Transcript, id: &str) -> bool { find_tool(t, id).is_some() }
+
+/// Call `id` of the transcript, as the dialog shows it.
+fn build_details(id: &str, tool: &ToolPart) -> Details {
+    let norm = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+    let (status, payload) = (&tool.status, &tool.payload);
+    let c = Call::from_payload(id, &tool.name, status, payload);
+    let error = super::execute::error(&c).map(|e| Rc::<str>::from(norm(&e)));
+    let output = if *status != ToolStatus::Completed || error.is_some() {
+        String::new()
+    } else {
+        let t = norm(&super::plain::clean(&super::output(&c))).trim_end().to_owned();
+        if t.is_empty() || t == "undefined" { String::new() } else { t }
+    };
+    let code = Rc::<str>::from(norm(payload.input()["code"].as_str().unwrap_or("")).trim_end());
+    let calls = calls::parse(&payload.raw_metadata());
+    Details { id: id.to_owned(), code, output, error, status: status.clone(), calls }
 }
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod split_bridge {
