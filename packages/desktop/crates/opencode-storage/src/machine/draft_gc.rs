@@ -165,7 +165,7 @@ pub(crate) use scan::{KeyStr, StrictSkip, extract_doc_blob_refs, extract_outbox_
 #[cfg(target_arch = "wasm32")]
 mod scan {
     use std::borrow::Cow;
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::fmt;
     use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
@@ -194,34 +194,36 @@ mod scan {
     }
 
     fn has_blob_hint(raw: &str) -> bool { raw.contains("blob") || raw.contains("\\u") || raw.contains("\\U") }
-    fn push_uri_prefix(s: &str, out: &mut Vec<String>) {
-        if let Some(id) = s.strip_prefix("blob:").filter(|id| !id.is_empty()) { out.push(id.to_owned()); }
+    fn push_uri_prefix(s: &str, out: &mut Vec<Option<String>>) {
+        if let Some(id) = s.strip_prefix("blob:").filter(|id| !id.is_empty()) { out.push(Some(id.to_owned())); }
     }
 
     #[derive(Clone, Copy)]
     enum Scan { Any, Blob, Id, Ids, Outbox, Nested(usize) }
     #[derive(Default)]
-    struct ScanCtx { staged: Vec<String>, nested: [Option<String>; 2] }
+    struct ScanCtx { staged: Vec<Option<String>>, nested: [Option<String>; 2] }
     struct ScanSeed<'a>(&'a mut ScanCtx, Scan);
 
     fn scan_map<'de, A: MapAccess<'de>>(mut map: A, ctx: &mut ScanCtx, mode: Scan) -> Result<(), A::Error> {
         let (is_blob, is_outbox) = (matches!(mode, Scan::Blob), matches!(mode, Scan::Outbox));
-        let (mut blob, mut id, mut ids, mut prompt, mut draft) = (None, None, None, None, None);
+        let mut emitted: HashMap<String, (usize, usize)> = HashMap::new();
         while let Some(KeyStr(k)) = map.next_key::<KeyStr<'de>>()? {
-            let (sub_mode, slot, nest) = match &*k {
-                "blob" => (Scan::Blob, &mut blob, None),
-                "id" if is_blob => (Scan::Id, &mut id, None),
-                "ids" if is_blob => (Scan::Ids, &mut ids, None),
-                "prompt_json" if is_outbox => (Scan::Nested(0), &mut prompt, Some(0)),
-                "draft_json" if is_outbox => (Scan::Nested(1), &mut draft, Some(1)),
-                _ => { map.next_value_seed(ScanSeed(&mut *ctx, Scan::Any))?; continue; }
+            if !emitted.is_empty() && let Some((a, b)) = emitted.remove(&*k) {
+                for slot in &mut ctx.staged[a..b] { *slot = None; }
+            }
+            let (sub_mode, nest) = match &*k {
+                "blob" => (Scan::Blob, None),
+                "id" if is_blob => (Scan::Id, None),
+                "ids" if is_blob => (Scan::Ids, None),
+                "prompt_json" if is_outbox => (Scan::Nested(0), Some(0)),
+                "draft_json" if is_outbox => (Scan::Nested(1), Some(1)),
+                _ => (Scan::Any, None),
             };
-            let mut sub = ScanCtx::default();
-            map.next_value_seed(ScanSeed(&mut sub, sub_mode))?;
-            if let Some(i) = nest { ctx.nested[i] = sub.nested[i].take(); }
-            *slot = Some(sub.staged);
+            if let Some(i) = nest { ctx.nested[i] = None; }
+            let start = ctx.staged.len();
+            map.next_value_seed(ScanSeed(&mut *ctx, sub_mode))?;
+            if ctx.staged.len() > start { emitted.insert(k.into_owned(), (start, ctx.staged.len())); }
         }
-        for refs in [blob, id, ids, prompt, draft].into_iter().flatten() { ctx.staged.extend(refs); }
         Ok(())
     }
 
@@ -233,7 +235,7 @@ mod scan {
         strict_scalars!('de, (), ());
         fn visit_str<E: de::Error>(self, s: &str) -> Result<(), E> {
             match self.1 {
-                Scan::Blob | Scan::Id if !s.is_empty() => self.0.staged.push(s.to_owned()),
+                Scan::Blob | Scan::Id if !s.is_empty() => self.0.staged.push(Some(s.to_owned())),
                 Scan::Nested(slot) => self.0.nested[slot] = has_blob_hint(s).then(|| s.to_owned()),
                 _ => {}
             }
@@ -264,7 +266,7 @@ mod scan {
         let mut ctx = ScanCtx::default();
         let mut de = serde_json::Deserializer::from_str(raw);
         if de.deserialize_any(ScanSeed(&mut ctx, mode)).is_ok() && de.end().is_ok() {
-            out.extend(ctx.staged);
+            out.extend(ctx.staged.into_iter().flatten());
             for inner in ctx.nested.into_iter().flatten() { extract_doc_blob_refs(&inner, out); }
         }
     }

@@ -8,7 +8,7 @@
 mod lock;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -122,22 +122,44 @@ fn outbox_json(row: &OutboxRow) -> String {
 /// last-write-wins duplicate keys, and strict validation (`1e999` / `\uD800`) on skipped fields.
 fn outbox_from(text: &str) -> Option<OutboxRow> {
     struct AttachmentItem(Option<OutboxAttachment>);
-    strict_map!('de, AttachmentItem, AttachmentItem(None), |map| {
-        let (mut name, mut mime, mut blob, mut media) = (None, None, Some(None), Some(None));
-        while let Some(KeyStr(k)) = map.next_key::<KeyStr<'de>>()? {
-            match &*k {
-                "name" => name = map.next_value::<StrictVal<'de>>()?.into_string(),
-                "mime" => mime = map.next_value::<StrictVal<'de>>()?.into_string(),
-                "blob" => blob = map.next_value::<StrictVal<'de>>()?.into_opt_string(),
-                "media" => media = map.next_value::<StrictVal<'de>>()?.into_opt_string(),
-                _ => { map.next_value::<StrictSkip>()?; }
+    impl<'de> serde::de::Deserialize<'de> for AttachmentItem {
+        fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            fn build(name: Option<String>, mime: Option<String>, blob: Option<Option<String>>, media: Option<Option<String>>) -> AttachmentItem {
+                AttachmentItem(match (name, mime, blob, media) {
+                    (Some(name), Some(mime), Some(blob), Some(media)) => Some(OutboxAttachment { name, mime, blob, media }),
+                    _ => None,
+                })
             }
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                crate::machine::draft_gc::strict_scalars!('de, AttachmentItem, AttachmentItem(None));
+                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<AttachmentItem, E> { Ok(AttachmentItem(None)) }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<AttachmentItem, A::Error> {
+                    let Some(name) = seq.next_element::<StrictVal<'de>>()? else { return Ok(AttachmentItem(None)); };
+                    let Some(mime) = seq.next_element::<StrictVal<'de>>()? else { return Ok(AttachmentItem(None)); };
+                    let Some(blob) = seq.next_element::<StrictVal<'de>>()? else { return Ok(AttachmentItem(None)); };
+                    let Some(media) = seq.next_element::<StrictVal<'de>>()? else { return Ok(AttachmentItem(None)); };
+                    let mut extra = false;
+                    while seq.next_element::<StrictSkip>()?.is_some() { extra = true; }
+                    Ok(if extra { AttachmentItem(None) } else { build(name.into_string(), mime.into_string(), blob.into_opt_string(), media.into_opt_string()) })
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<AttachmentItem, A::Error> {
+                    let (mut name, mut mime, mut blob, mut media) = (None, None, Some(None), Some(None));
+                    while let Some(KeyStr(k)) = map.next_key::<KeyStr<'de>>()? {
+                        match &*k {
+                            "name" => name = map.next_value::<StrictVal<'de>>()?.into_string(),
+                            "mime" => mime = map.next_value::<StrictVal<'de>>()?.into_string(),
+                            "blob" => blob = map.next_value::<StrictVal<'de>>()?.into_opt_string(),
+                            "media" => media = map.next_value::<StrictVal<'de>>()?.into_opt_string(),
+                            _ => { map.next_value::<StrictSkip>()?; }
+                        }
+                    }
+                    Ok(build(name, mime, blob, media))
+                }
+            }
+            d.deserialize_any(V)
         }
-        Ok(AttachmentItem(match (name, mime, blob, media) {
-            (Some(name), Some(mime), Some(blob), Some(media)) => Some(OutboxAttachment { name, mime, blob, media }),
-            _ => None,
-        }))
-    });
+    }
     struct LenientAttachments(Vec<OutboxAttachment>);
     strict_seq!('de, LenientAttachments, LenientAttachments(Vec::new()), |seq| {
         let mut list = Vec::new();
@@ -558,7 +580,7 @@ fn prompt_blob_ids(prompt: &str) -> Vec<String> {
     serde_json::from_str::<PromptBlobs>(prompt).map_or_else(|_| Vec::new(), |p| p.0)
 }
 
-fn build_outbox_entries(rows: Vec<(OutboxRow, HashSet<String>)>, loaded: &HashMap<String, Arc<[u8]>>) -> Vec<OutboxEntry> {
+fn build_outbox_entries(rows: Vec<(OutboxRow, BTreeSet<String>)>, loaded: &HashMap<String, Arc<[u8]>>) -> Vec<OutboxEntry> {
     rows.into_iter().map(|(row, wanted)| {
         let blobs = if loaded.is_empty() {
             Vec::new()
@@ -571,9 +593,9 @@ fn build_outbox_entries(rows: Vec<(OutboxRow, HashSet<String>)>, loaded: &HashMa
 
 fn with_blobs(web: &Rc<RefCell<Web>>, rows: Vec<OutboxRow>, done: super::OutboxRead) {
     let mut ids: Vec<String> = Vec::new();
-    let mut indexed: Vec<(OutboxRow, HashSet<String>)> = Vec::with_capacity(rows.len());
+    let mut indexed: Vec<(OutboxRow, BTreeSet<String>)> = Vec::with_capacity(rows.len());
     for row in rows {
-        let mut wanted: HashSet<String> = row.attachments.iter().filter_map(|a| a.blob.clone()).collect();
+        let mut wanted: BTreeSet<String> = row.attachments.iter().filter_map(|a| a.blob.clone()).collect();
         if let Some(prompt) = row.prompt_json.as_deref() { wanted.extend(prompt_blob_ids(prompt)); }
         ids.extend(wanted.iter().cloned());
         indexed.push((row, wanted));
