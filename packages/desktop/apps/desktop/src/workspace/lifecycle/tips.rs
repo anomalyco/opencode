@@ -97,6 +97,7 @@ impl Feature<App> for TipsFeature {
         {
             table_split::register(builder);
             builder.add_setup("attachment_media.waker", media_split::setup_waker);
+            builder.add_setup("popup_menus.waker", crate::popup::split::setup_waker);
         }
         // Known: reads `reconnect::down` via `is_connected()`.
         builder
