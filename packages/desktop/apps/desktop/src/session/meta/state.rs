@@ -11,10 +11,9 @@
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::servers::ServerKey;
-use rustc_hash::FxHashMap;
 
 use rune::machine::Effects;
-use rune::{El, Tx};
+use rune::{El, Tx, WakeKey};
 
 use crate::palette::Pal;
 use crate::reconnect::ServerId;
@@ -24,8 +23,10 @@ use crate::{App, Route};
 /// How long a session nothing knows yet may wait for its server before the tab says it can't
 /// reach it (`SESSION_RESOLUTION_TIMEOUT_MS`).
 pub const TIMEOUT: f64 = 30.0;
-
 const INDEX_THRESHOLD: usize = 8;
+/// Unique even ASCII `WakeKey` (`b"meta_rer"`, LSB `0`) for session resolution timeout wakes.
+const META_RES_WAKE_KEY: WakeKey = WakeKey::new(0x6d65_7461_5f72_6572);
+static ARMED_WAKE: opencode_kernel::Slot<Option<f64>> = opencode_kernel::Slot::new_untracked_mut();
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Resolution {
@@ -97,11 +98,10 @@ struct Entry {
     parent: Option<Box<str>>,
 }
 
-/// Every open session's resolution, by server then session. Nested (not a `(server, session)`
-/// tuple key) so `get` and `forget` look up by borrowed `&str` without allocating, and a
-/// server's sessions are one map probe away. Server and session ids are trusted internal keys.
+/// Every open session's resolution, by server then session. Nested so `get` and `forget` look
+/// up by borrowed `&str` without allocating; SipHash guards server-supplied session keys.
 #[derive(Default)]
-pub struct States(FxHashMap<ServerId, FxHashMap<String, Entry>>);
+pub struct States(HashMap<ServerId, HashMap<String, Entry>>);
 
 impl States {
     pub fn get(&self, server: &str, id: &str) -> Option<Resolution> {
@@ -171,7 +171,7 @@ impl States {
                 .saturating_mul(size_of::<(K, V)>().saturating_add(1))
                 .saturating_add(16)
         }
-        let mut total = map_bytes::<ServerId, FxHashMap<String, Entry>>(self.0.capacity());
+        let mut total = map_bytes::<ServerId, HashMap<String, Entry>>(self.0.capacity());
         for (srv, inner) in &self.0 {
             total = total
                 .saturating_add(srv.capacity())
@@ -486,29 +486,34 @@ fn direct_parent_on(s: &App, srv: &ServerKey, id: &str) -> Option<String> {
     off_checkout_ancestors(s, srv, id).into_iter().nth(1)
 }
 
+fn wake_armed(s: &App) -> bool { s.kernel.slots.try_untracked(&ARMED_WAKE).is_some_and(Option::is_some) }
+fn run_effects(effects: Effects<ResolutionEffect>, mut tx: Option<&mut Tx>) -> (bool, bool) {
+    effects.into_iter().fold((false, false), |(changed, wake), effect| match effect {
+        ResolutionEffect::WakeAt(_) => (changed, true),
+        ResolutionEffect::Repaint => { if let Some(tx) = tx.as_deref_mut() { tx.instant(); } (true, wake) }
+    })
+}
+fn sync_wake(s: &mut App, tx: &mut Tx) {
+    let (now, clock) = (*s.clock, tx.clock());
+    let due = (now.is_finite() && clock.is_finite()).then(|| {
+        let (states, active) = (rune::Tracked::untracked(&s.services.session_states), s.checkout.active_untracked());
+        s.checkout.keys_untracked_ref().filter_map(|k| states.0.get(k.as_str())?.values().filter_map(|e| match e.resolution {
+            Resolution::Resolving { since } => Some(since + TIMEOUT).filter(|d| d.is_finite()),
+            _ => None,
+        }).reduce(f64::min).filter(|&d| k == active || d > now)).reduce(f64::min)
+    }).flatten();
+    if let Some(at) = due {
+        if s.kernel.slots.try_untracked(&ARMED_WAKE).copied().flatten().is_some_and(|p| p > clock && p > now && p.to_bits() == at.to_bits()) { return; }
+        *s.kernel.slots.get_or_default_mut_untracked(&ARMED_WAKE) = Some(at);
+        tx.wake_at_key(META_RES_WAKE_KEY, at);
+    } else if s.kernel.slots.try_get_mut_untracked(&ARMED_WAKE).and_then(Option::take).is_some() { tx.cancel_wake(META_RES_WAKE_KEY); }
+}
 fn run_opt(s: &mut App, effects: Effects<ResolutionEffect>, mut tx: Option<&mut Tx>) -> bool {
-    let mut changed = false;
-    for effect in effects {
-        match effect {
-            ResolutionEffect::WakeAt(at) => {
-                if let Some(tx) = tx.as_deref_mut() {
-                    tx.wake_after(std::time::Duration::from_secs_f64((at - *s.clock).max(0.0)));
-                }
-            }
-            ResolutionEffect::Repaint => {
-                if let Some(tx) = tx.as_deref_mut() {
-                    tx.instant();
-                }
-                changed = true;
-            }
-        }
-    }
+    let (changed, wake) = run_effects(effects, tx.as_deref_mut());
+    if let Some(tx) = tx && (wake || (changed && wake_armed(s))) { sync_wake(s, tx); }
     changed
 }
-
-fn run(s: &mut App, effects: Effects<ResolutionEffect>, tx: &mut Tx) -> bool {
-    run_opt(s, effects, Some(tx))
-}
+fn run(s: &mut App, effects: Effects<ResolutionEffect>, tx: &mut Tx) -> bool { run_opt(s, effects, Some(tx)) }
 
 /// The tab of `id` opened.
 pub fn opened(s: &mut App, id: &str, tx: &mut Tx) {
@@ -605,33 +610,31 @@ pub fn missing_on_server(
 
 /// The server came back: what didn't resolve tries again.
 pub fn reconnected(s: &mut App, tx: &mut Tx) {
-    let (srv, now) = (server(s), *s.clock);
+    let (srv, now, mut sync) = (server(s), *s.clock, false);
     let ids: Vec<String> = s.services.session_states.retrying(&srv).cloned().collect();
     for id in ids {
-        let effects = s.services.session_states.apply(&srv, &id, None, ResolutionEvent::Reconnected { now });
-        run(s, effects, tx);
+        let (changed, wake) = run_effects(s.services.session_states.apply(&srv, &id, None, ResolutionEvent::Reconnected { now }), Some(&mut *tx));
+        sync |= changed || wake;
         s.reload_session(&id);
     }
+    if sync { sync_wake(s, tx); }
 }
 
 /// `poll`: a resolving session its info or page reached is ready; one that waited too long can't
 /// be reached.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let key = s.checkout.active_untracked().as_str();
-    let now = *s.clock;
+    let (key, now) = (s.checkout.active_untracked().as_str(), *s.clock);
     let due = rune::Tracked::untracked(&s.services.session_states)
         .due_transitions(key, now, |id| s.session_untracked(id).is_some() && !is_unconfirmed_stub(s, id));
-    if due.is_empty() {
-        return false;
-    }
-    let srv = server(s);
-    let mut changed = false;
+    if due.is_empty() { if wake_armed(s) { sync_wake(s, tx); } return false; }
+    let (srv, mut changed, mut sync) = (server(s), false, false);
     for (id, known) in due {
         let parent = known.then(|| direct_parent(s, &srv, &id)).flatten();
         let event = if known { ResolutionEvent::Known } else { ResolutionEvent::Tick { now } };
-        let effects = s.services.session_states.apply(&srv, &id, parent.as_deref(), event);
-        changed |= run(s, effects, tx);
+        let (c, w) = run_effects(s.services.session_states.apply(&srv, &id, parent.as_deref(), event), Some(&mut *tx));
+        changed |= c; sync |= w;
     }
+    if sync || wake_armed(s) { sync_wake(s, tx); }
     changed
 }
 
