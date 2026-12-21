@@ -435,7 +435,7 @@ mod brush_web {
     const URL: &str = "assets/anomaly-brush.svg.body";
     /// Leaves room for the `<svg viewBox="0 0 110 110">...</svg>` wrapper within `LIMITS.max_svg_bytes`.
     const MAX_BYTES: u64 = (256 * 1024 - 64) as u64;
-    /// Restricted sanitizer limits sized for `anomaly-brush.svg.body` (~92.5 KiB, 5 paths, max 2,411 cmds).
+    /// Restricted sanitizer limits sized for `anomaly-brush.svg.body` (~73.0 KiB, 5 paths, max 2,411 cmds, 0.01 viewBox precision).
     const LIMITS: SvgLimits = SvgLimits {
         max_svg_bytes: 256 * 1024,
         max_output_bytes: 256 * 1024,

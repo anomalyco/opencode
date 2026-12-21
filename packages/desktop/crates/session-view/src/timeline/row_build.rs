@@ -139,7 +139,7 @@ impl RowSpec {
         let Message::User { id, text, .. } = &t.messages[message] else { return None };
         if s.user_glow_or_menu(id) || !model::user_comments(id).is_empty() { return None; }
         let scan = crate::user_markdown::scan_prose(text);
-        if ctx.fold_user && !scan.is_active() && text.may_have_session_id() { return None; }
+        if ctx.fold_user && !scan.is_active() && text.len() <= crate::user_markdown::MAX_USER_MARKDOWN_BYTES && text.may_have_session_id() { return None; }
         let mentions_h = s.user_mentions_hash(id, text);
         let expanded = s.expanded();
         let prompt_state = expanded.get_prefixed(crate::fold::KEY_PREFIX, id);

@@ -378,7 +378,9 @@ const CONNECTION_SETTINGS: Record<string, { package: string; keys: ReadonlyArray
 }
 
 const foreignConnectionKeys = (model: RuntimeInfo, specifier: string) => {
-  const connection = CONNECTION_SETTINGS[model.providerID]
+  // A provider declared with `canonical` copies its canonical provider's settings, so it takes the same exclusions.
+  const id = model.canonical ?? model.providerID
+  const connection = Object.hasOwn(CONNECTION_SETTINGS, id) ? CONNECTION_SETTINGS[id] : undefined
   return connection === undefined || specifier.startsWith(connection.package) ? [] : connection.keys
 }
 

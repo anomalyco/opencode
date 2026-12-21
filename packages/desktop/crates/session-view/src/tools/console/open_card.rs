@@ -1,10 +1,11 @@
-//! Expanded and large-output console card rendering, syntax highlighting (`HIGHLIGHT_CACHE`),
+//! Expanded console card and large-output excerpt rendering, syntax highlighting (`HIGHLIGHT_CACHE`),
 //! `script_console`, `output_view_opt`, and copy-button `section` chrome.
 //!
 //! Inherits `#![forbid(unsafe_code)]` from `session_view`'s crate root. On split `wasm32`
-//! (`all(target_arch = "wasm32", rune_wasm_split)`), `tools::console` dispatches here exclusively
-//! through `tools::log::split_bridge` so unloaded Frame-0 builds retain zero static edges into
-//! these helpers or `HIGHLIGHT_CACHE`.
+//! (`all(target_arch = "wasm32", rune_wasm_split)`), `tools::console` reaches this module through
+//! `tools::log::split_bridge` (`OpenCardHooks`), and `shell_notice` reaches `output_view_opt` and
+//! `section` behind its existing lazy `console_logs_install_shell_notice` installer, so unloaded
+//! Frame-0 builds retain zero static edges into these helpers or `HIGHLIGHT_CACHE`.
 
 use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -13,11 +14,10 @@ use std::sync::Arc;
 
 use rune::{Color, El, GrowthSpec, Span, Tx, col, el, row, text};
 
-use super::super::{details, diff, execute, plain, raw_output};
+use super::super::{details, diff, execute, plain};
 use super::{
-    Call, CommandFold, ConsoleFold, Ctx, Display, OpenConsoleArgs, Part, Phase, RING,
-    ScriptConsoleArgs, VIRTUAL_CHUNK_BYTES, console_shell, exceeds_inline_console, log, output,
-    section_text, shell_notice, with_call,
+    CommandFold, ConsoleFold, OpenConsoleArgs, Part, RING, ScriptConsoleArgs, VIRTUAL_CHUNK_BYTES,
+    console_shell, exceeds_inline_console, log, section_text, shell_notice, with_call,
 };
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -28,60 +28,14 @@ const MAX_JSON_FORMAT_BYTES: usize = 256 * 1024;
 const MAX_SYNTAX_BYTES: usize = 64 * 1024;
 const VIRTUAL_CHUNK_LINES: usize = 4;
 
-pub(in crate::tools) fn large_output_shell<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    cx: Ctx<'_>,
-    c: &Call<'_>,
-    d: Display,
-    out_len: usize,
-) -> El {
-    // Size and the recovery action are useful even while shut. Opening this card changes
-    // only its two actual excerpts, never mounts another scrolling console or its chrome.
-    let partial = c.summary().truncated || d.phase != Phase::Completed;
-    let (session, id) = (cx.session.to_owned(), c.id.to_owned());
-    let action = large_output_action_face(p, partial).on_press(move |s: &mut S, tx: &mut Tx| {
-        if partial {
-            if let Some(value) = raw_output(s, &session, &id) {
-                tx.copy(value);
-            }
-        } else {
-            s.save_tool_output(&session, &id, tx)
-        }
-    });
-    let excerpt = d
-        .mounted()
-        .then(|| {
-            large_output_excerpt(p, s.knobs(), &shell_notice::current_output(s, Some(cx.session), c), d.shutting)
-        })
-        .flatten();
-    large_output_card(p, out_len, partial, action, excerpt)
-}
-
 #[inline(never)]
-fn large_output_action_face(p: &Pal, partial: bool) -> El {
-    let save = if partial { format!("{} · {}", opencode_i18n::t!("ui.message.copy"), opencode_i18n::t!("plugin.file.view.preview")) } else { opencode_i18n::t!("rune.scale.save").into() };
-    row().key(if partial { "copy-preview" } else { "save-raw" }).role("button").label(save.clone())
-        .focusable(true).focus_default(p).px(8.0).min_h(28.0).center().radius(6.0).fill(p.layer2).hover(p.hover)
-        .child(text(save).font(crate::style::UI_MED).color(p.text))
-}
-
-#[inline(never)]
-fn large_output_excerpt(p: &Pal, knobs: &rune_knobs::Knobs, out: &str, shutting: bool) -> Option<El> {
+pub(in crate::tools) fn large_output_excerpt(p: &Pal, knobs: &rune_knobs::Knobs, out: &str, shutting: bool) -> Option<El> {
     let log::Excerpt::Ends { first, last, .. } = log::Excerpt::new(out) else { return None };
     let (head, tail) = (plain::clean(first), plain::clean(last));
     let excerpt = readable(p, rune::el::text_fmt(format_args!("{head}\n…\n{tail}")).font(TOOL_CODE).color(p.muted).wrap_anywhere()).key("excerpt").w_full().pt(4.0);
     // The size and its action stay; only the excerpt folds away, with top padding inside
     // the slot so a zero-height closing wrapper leaves no flex gap behind.
     Some(crate::disclosure::body_slot(crate::disclosure::reveal(knobs, excerpt), shutting))
-}
-
-#[inline(never)]
-fn large_output_card(p: &Pal, out_len: usize, partial: bool, action: El, excerpt: Option<El>) -> El {
-    let measure = format!("{}{} B", if partial { "≥ " } else { "" }, opencode_i18n::integer(out_len as i64));
-    let label = opencode_i18n::t!("rune.scale.tooLarge", size = measure);
-    let summary = row().key("size").w_full().gap(8.0).center_y().child(text(label).font(crate::style::UI).color(p.muted).wrap()).child(action);
-    col().key("large-output").w_full().padding(12.0).fill(p.bg_base).child(summary).children(excerpt)
 }
 
 const HIGHLIGHT_CACHE_CAP: usize = 4;
@@ -339,17 +293,6 @@ pub(in crate::tools) fn open_console<S: TimelineHost>(s: &S, p: &Pal, args: Open
     output_console(s, p, args.session, args.id, (args.out, args.shared), stack, fold)
 }
 
-pub(in crate::tools) fn job_output<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    cx: Ctx<'_>,
-    c: &Call<'_>,
-    d: Display,
-) -> El {
-    let stack = col().key("bash-body").w_full();
-    output_console(s, p, cx.session, c.id, (&output(c), c.payload.output_arc(c.status)), stack, ConsoleFold::Job(d))
-}
-
 fn output_console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, (out, shared): (&str, Option<Arc<str>>), mut stack: El, fold: ConsoleFold) -> El {
     if !out.is_empty() {
         // A line break that ends the output opens no empty line, as in a `pre`.
@@ -358,7 +301,7 @@ fn output_console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, (out
         let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| plain::clean(&shell_notice::current_output(s, Some(&sess), &c)).into_owned());
         let rule = matches!(fold, ConsoleFold::Command(_));
         let result = section(s, p, id, Part { name: "result", fill: p.layer1, label: opencode_i18n::t!("ui.message.copyOutput"), rule }, words, copy);
-        stack = stack.child(if matches!(fold, ConsoleFold::Job(_)) { result.fill(Color::TRANSPARENT) } else { result });
+        stack = stack.child(result);
     }
     console_shell(p, stack, fold, false)
 }

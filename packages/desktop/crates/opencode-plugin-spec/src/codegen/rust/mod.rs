@@ -9,7 +9,8 @@ mod types;
 
 pub use bindings::{runtime_files, validate_field_decode, validate_handle_type, validate_service_bindings};
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::Out;
 use super::model::{Contract, TypeDef, TypeKind};
@@ -31,7 +32,7 @@ pub fn files(c: &Contract) -> Result<Vec<(String, String)>, String> {
         ("specs.rs".to_owned(), records(c, "Contribution specs and the records nested in them.", &spec_types, false)?),
         ("data.rs".to_owned(), records(c, "Data the host and plugins pass each other (part 1).", data_a, true)?),
         ("data_ext.rs".to_owned(), records(c, "Data the host and plugins pass each other (part 2).", data_b, true)?),
-        ("nodes.rs".to_owned(), nodes(c)),
+        ("nodes.rs".to_owned(), nodes(c)?),
         ("registry.rs".to_owned(), registry(c)),
         ("services.rs".to_owned(), service_meta::service_meta(c)?),
         ("manifest.rs".to_owned(), manifest(c)?),
@@ -206,10 +207,11 @@ fn records(c: &Contract, doc: &str, list: &[&TypeDef], exhaustive: bool) -> Resu
     Ok(o.finish())
 }
 
-fn nodes(c: &Contract) -> String {
+fn nodes(c: &Contract) -> Result<String, String> {
     let mut o = Out::default();
     head(&mut o, "The `ui.*` node vocabulary and each node's props, for decoding props tables by key.");
-    o.line("use crate::{PropSpec, PropType, PropsSpec, string_enum};");
+    o.line("use crate::props::PackedProps;");
+    o.line("use crate::{PropsSpec, string_enum};");
     o.blank();
     o.line("string_enum! {");
     o.line("    /// A `ui.*` node constructor.");
@@ -270,19 +272,139 @@ fn nodes(c: &Contract) -> String {
         }
     }
     emitted.sort_unstable();
-    for p in emitted {
-        let Some(t) = c.type_def(p) else { continue };
-        let base = t.extends.first().map(|b| format!("Some(&{})", upper(b))).unwrap_or_else(|| "None".to_owned());
-        o.blank();
-        o.line(&format!("/// `{p}`."));
-        o.line(&format!("pub static {}: PropsSpec = PropsSpec::new(\"{p}\", {base}, &[", upper(p)));
-        for f in &t.fields {
-            let required = !f.ty.trim_end().ends_with('?');
-            o.line(&format!("    PropSpec::new(\"{}\", {}, {required}),", f.name, types::prop(c, &f.ty)));
-        }
-        o.line("]);");
+    let defs: Vec<&TypeDef> = emitted.into_iter().filter_map(|p| c.type_def(p)).collect();
+    if defs.len() >= usize::from(u8::MAX) {
+        return Err("node props table exceeds 254 entries".to_owned());
     }
-    o.finish()
+    let index: HashMap<&str, u8> = defs.iter().enumerate().map(|(i, t)| (t.name.as_str(), i as u8)).collect();
+    let mut pool = String::new();
+    let mut pool_map: HashMap<String, (u16, u8)> = HashMap::new();
+    let mut ty_off: Vec<u16> = Vec::new();
+    let mut ty_len: Vec<u8> = Vec::new();
+    let mut ty_map: HashMap<(u16, u8), u8> = HashMap::new();
+    let mut prop_name_off: Vec<u16> = Vec::new();
+    let mut prop_name_len: Vec<u8> = Vec::new();
+    let mut prop_tag_req: Vec<u8> = Vec::new();
+    let mut prop_ty_idx: Vec<u8> = Vec::new();
+    let mut spec_name_off: Vec<u16> = Vec::new();
+    let mut spec_name_len: Vec<u8> = Vec::new();
+    let mut spec_base: Vec<u8> = Vec::new();
+    let mut spec_start: Vec<u16> = Vec::new();
+    for t in &defs {
+        let (off, len) = intern_str(&mut pool, &mut pool_map, &t.name)?;
+        spec_name_off.push(off);
+        spec_name_len.push(len);
+        let base = match t.extends.first() {
+            Some(b) => *index.get(b.as_str()).ok_or_else(|| format!("missing base props `{b}` for `{}`", t.name))?,
+            None => u8::MAX,
+        };
+        spec_base.push(base);
+        spec_start.push(u16::try_from(prop_name_off.len()).map_err(|_| "node props count exceeds u16::MAX".to_owned())?);
+        for f in &t.fields {
+            let (poff, plen) = intern_str(&mut pool, &mut pool_map, &f.name)?;
+            let expr = types::prop(c, &f.ty);
+            let (tag, ty_arg) = encode_prop_type(&expr)?;
+            let required = !f.ty.trim_end().ends_with('?');
+            let ty_idx = match ty_arg {
+                Some(arg) => {
+                    let pos = intern_str(&mut pool, &mut pool_map, arg)?;
+                    match ty_map.entry(pos) {
+                        Entry::Occupied(entry) => *entry.get(),
+                        Entry::Vacant(entry) => {
+                            let idx = u8::try_from(ty_off.len()).map_err(|_| "node prop type-arg table exceeds 254 entries".to_owned())?;
+                            if idx == u8::MAX {
+                                return Err("node prop type-arg table exceeds 254 entries".to_owned());
+                            }
+                            ty_off.push(pos.0);
+                            ty_len.push(pos.1);
+                            *entry.insert(idx)
+                        }
+                    }
+                }
+                None => u8::MAX,
+            };
+            prop_name_off.push(poff);
+            prop_name_len.push(plen);
+            prop_tag_req.push(tag | if required { 0x80 } else { 0 });
+            prop_ty_idx.push(ty_idx);
+        }
+    }
+    spec_start.push(u16::try_from(prop_name_off.len()).map_err(|_| "node props count exceeds u16::MAX".to_owned())?);
+    o.blank();
+    o.line("static PACKED_PROPS: PackedProps = PackedProps {");
+    o.line(&format!("    pool: {pool:?},"));
+    emit_num_array(&mut o, "prop_name_off", &prop_name_off);
+    emit_num_array(&mut o, "prop_name_len", &prop_name_len);
+    emit_num_array(&mut o, "prop_tag_req", &prop_tag_req);
+    emit_num_array(&mut o, "prop_ty_idx", &prop_ty_idx);
+    emit_num_array(&mut o, "ty_off", &ty_off);
+    emit_num_array(&mut o, "ty_len", &ty_len);
+    emit_num_array(&mut o, "spec_name_off", &spec_name_off);
+    emit_num_array(&mut o, "spec_name_len", &spec_name_len);
+    emit_num_array(&mut o, "spec_base", &spec_base);
+    emit_num_array(&mut o, "spec_start", &spec_start);
+    o.line("    unpacked: std::sync::OnceLock::new(),");
+    o.line("};");
+    for (i, t) in defs.iter().enumerate() {
+        o.blank();
+        o.line(&format!("/// `{}`.", t.name));
+        o.line(&format!("pub static {}: PropsSpec = PropsSpec::packed(&PACKED_PROPS, {i});", upper(&t.name)));
+    }
+    Ok(o.finish())
+}
+
+fn intern_str(pool: &mut String, map: &mut HashMap<String, (u16, u8)>, s: &str) -> Result<(u16, u8), String> {
+    if let Some(&pos) = map.get(s) {
+        return Ok(pos);
+    }
+    let off = u16::try_from(pool.len()).map_err(|_| "node props string pool exceeds u16::MAX".to_owned())?;
+    let len = u8::try_from(s.len()).map_err(|_| format!("node prop string `{s}` exceeds u8::MAX"))?;
+    pool.push_str(s);
+    map.insert(s.to_owned(), (off, len));
+    Ok((off, len))
+}
+
+fn encode_prop_type(expr: &str) -> Result<(u8, Option<&str>), String> {
+    for (prefix, tag) in [
+        ("PropType::Enum(\"", 7),
+        ("PropType::Handle(\"", 12),
+        ("PropType::Record(\"", 13),
+        ("PropType::List(\"", 14),
+    ] {
+        if let Some(arg) = expr.strip_prefix(prefix).and_then(|s| s.strip_suffix("\")")) {
+            return Ok((tag, Some(arg)));
+        }
+    }
+    let tag = match expr {
+        "PropType::Number" => 0,
+        "PropType::Integer" => 1,
+        "PropType::String" => 2,
+        "PropType::Bool" => 3,
+        "PropType::Color" => 4,
+        "PropType::Size" => 5,
+        "PropType::MemoVersion" => 6,
+        "PropType::Handler" => 8,
+        "PropType::Function" => 9,
+        "PropType::Node" => 10,
+        "PropType::Nodes" => 11,
+        "PropType::Map" => 15,
+        "PropType::Any" => 16,
+        other => return Err(format!("unknown PropType expression `{other}`")),
+    };
+    Ok((tag, None))
+}
+
+fn emit_num_array(o: &mut Out, name: &str, items: &[impl std::fmt::Display]) {
+    if items.is_empty() {
+        o.line(&format!("    {name}: &[],"));
+        return;
+    }
+    o.line(&format!("    {name}: &["));
+    for chunk in items.chunks(20) {
+        let row: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        o.line(&format!("        {},", row.join(", ")));
+    }
+    o.line("    ],");
 }
 
 fn unique_order<'a>(iter: impl Iterator<Item = &'a str>) -> Vec<&'a str> {

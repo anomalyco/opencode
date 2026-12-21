@@ -8,6 +8,8 @@
 //! from starving interactive foreground actions or general plugin work. A browser has no threads:
 //! there the work runs on `rune::task`'s fibers.
 
+use opencode_kit::async_task::BoxFuture;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::any::Any;
@@ -480,8 +482,7 @@ pub fn log(line: String) {
 pub fn run(job: impl FnOnce() + Send + 'static) {
     #[cfg(target_arch = "wasm32")]
     if rune::task::spawn_background("plugin-job", job).is_err() {
-        use std::io::Write as _;
-        writeln!(std::io::stderr(), "plugin job dropped: no worker").ok();
+        report_dropped_job();
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -497,8 +498,7 @@ pub fn run(job: impl FnOnce() + Send + 'static) {
 pub fn run_foreground(job: impl FnOnce() + Send + 'static) {
     #[cfg(target_arch = "wasm32")]
     if rune::task::spawn("plugin-job-fg", job).is_err() {
-        use std::io::Write as _;
-        writeln!(std::io::stderr(), "plugin job dropped: no worker").ok();
+        report_dropped_job();
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -520,47 +520,89 @@ pub fn run_health(job: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// Async counterpart of [`run`]: executes `fut` on the 8 MiB `plugin-worker` pool natively via
-/// `block_on_fast`, or via `spawn_async_background` on `wasm32` (omitting `+ Send` for `JsFuture`).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn run_async<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
-    native::run(Box::new(move || opencode_kit::async_task::block_on_fast(fut)));
+#[cfg(target_arch = "wasm32")]
+#[cold]
+#[inline(never)]
+fn report_dropped_job() {
+    use std::io::Write as _;
+    writeln!(std::io::stderr(), "plugin job dropped: no worker").ok();
 }
 
-/// Async counterpart of [`run`] on `wasm32` (runs on `spawn_async_background`, no `+ Send`).
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn async_job(fut: BoxFuture<'static, ()>) -> native::Job {
+    Box::new(move || opencode_kit::async_task::block_on_fast(fut))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn run_async_boxed(fut: BoxFuture<'static, ()>) {
+    native::run(async_job(fut));
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn run_async_boxed(fut: BoxFuture<'static, ()>) {
+    if opencode_kit::async_task::spawn_boxed_background("plugin-job", fut).is_err() {
+        report_dropped_job();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn run_foreground_async_boxed(fut: BoxFuture<'static, ()>) {
+    native::run_foreground(async_job(fut));
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn run_foreground_async_boxed(fut: BoxFuture<'static, ()>) {
+    if opencode_kit::async_task::spawn_boxed("plugin-job-fg", fut).is_err() {
+        report_dropped_job();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn run_health_async_boxed(fut: BoxFuture<'static, ()>) {
+    native::run_health(async_job(fut));
+}
+
+/// Async counterpart of [`run`]: executes `fut` on the 8 MiB `plugin-worker` pool natively via
+/// `block_on_fast`, or via `spawn_boxed_background` on `wasm32` (omitting `+ Send` for `JsFuture`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_async<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
+    run_async_boxed(Box::pin(fut));
+}
+
+/// Async counterpart of [`run`] on `wasm32` (runs on `spawn_boxed_background`, no `+ Send`).
 #[cfg(target_arch = "wasm32")]
 pub fn run_async<F: std::future::Future<Output = ()> + 'static>(fut: F) {
-    if opencode_kit::async_task::spawn_async_background("plugin-job", fut).is_err() {
-        use std::io::Write as _;
-        writeln!(std::io::stderr(), "plugin job dropped: no worker").ok();
-    }
+    run_async_boxed(Box::pin(fut));
 }
 
 /// Async counterpart of [`run_foreground`]: executes `fut` on the 8 MiB `plugin-fg` pool natively
-/// via `block_on_fast`, or via `spawn_async` on `wasm32`.
+/// via `block_on_fast`, or via `spawn_boxed` on `wasm32`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_foreground_async<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
-    native::run_foreground(Box::new(move || opencode_kit::async_task::block_on_fast(fut)));
+    run_foreground_async_boxed(Box::pin(fut));
 }
 
-/// Async counterpart of [`run_foreground`] on `wasm32` (runs on `spawn_async`, no `+ Send`).
+/// Async counterpart of [`run_foreground`] on `wasm32` (runs on `spawn_boxed`, no `+ Send`).
 #[cfg(target_arch = "wasm32")]
 pub fn run_foreground_async<F: std::future::Future<Output = ()> + 'static>(fut: F) {
-    if opencode_kit::async_task::spawn_async("plugin-job-fg", fut).is_err() {
-        use std::io::Write as _;
-        writeln!(std::io::stderr(), "plugin job dropped: no worker").ok();
-    }
+    run_foreground_async_boxed(Box::pin(fut));
 }
 
 /// Async counterpart of [`run_health`]: executes `fut` on the 8 MiB `health-probe` pool natively
 /// via `block_on_fast`, or delegates to [`run_async`] on `wasm32`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_health_async<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
-    native::run_health(Box::new(move || opencode_kit::async_task::block_on_fast(fut)));
+    run_health_async_boxed(Box::pin(fut));
 }
 
 /// Async counterpart of [`run_health`] on `wasm32` (delegates to [`run_async`]).
 #[cfg(target_arch = "wasm32")]
 pub fn run_health_async<F: std::future::Future<Output = ()> + 'static>(fut: F) {
-    run_async(fut);
+    run_async_boxed(Box::pin(fut));
 }

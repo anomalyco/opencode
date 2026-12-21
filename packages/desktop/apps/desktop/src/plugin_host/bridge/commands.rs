@@ -15,6 +15,7 @@ use rustc_hash::FxHashMap;
 use crate::plugin_host::{LiveVm, runtime::engine};
 
 mod key;
+pub(crate) use key::{is_slash_only_spec, slash_only_ids};
 pub use key::{key, panel_key, takes_chord};
 
 mod menus;
@@ -74,6 +75,7 @@ pub struct Cmd {
     pub order: Option<i64>,
     pub section: Option<Section>,
     pub hidden: bool,
+    pub slash_only: bool,
     /// `follows`: the command whose keybind it shares.
     pub follows: Option<&'static str>,
     /// Among the palette's opening rows (`featured`, `palette.ts:160-165`).
@@ -85,11 +87,10 @@ pub struct Cmd {
 
 /// Every plugin command, offered here or not.
 pub fn all(app: &App) -> Vec<Cmd> {
-    let listed: Vec<_> = app
-        .plugins
-        .listed()
-        .flat_map(|(i, p)| p.half.contribs.borrow().commands.iter().map(|c| (i, c.key, c.spec.clone(), c.f("enabled").cloned(), c.f("hidden").cloned())).collect::<Vec<_>>())
-        .collect();
+    let mut listed = Vec::new();
+    for (i, p) in app.plugins.listed() {
+        listed.extend(p.half.contribs.borrow().commands.iter().map(|c| (i, c.key, c.spec.clone(), c.f("enabled").cloned(), c.f("hidden").cloned())));
+    }
     #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
     let mut out: Vec<Cmd> = listed
         .into_iter()
@@ -103,6 +104,7 @@ pub fn all(app: &App) -> Vec<Cmd> {
             order: s.order,
             section: s.section.map(section),
             hidden: flag(app, i, key, "hidden", hidden.as_ref(), s.hidden, false),
+            slash_only: is_slash_only_spec(&s, hidden.is_some()),
             follows: s.follows.as_deref().map(intern),
             featured: s.featured == Some(true),
             editable: s.editable == Some(true),
@@ -145,6 +147,31 @@ pub use super::command_flags::section;
 /// Whether a command is offered now.
 pub fn offered(app: &App, c: &Cmd) -> bool {
     c.enabled && (!c.needs_session || app.active_session_id().is_some())
+}
+
+/// Whether plugin command `id` is offered now, matching `all(app)` without building other commands.
+fn is_command_offered(app: &App, id: &str) -> bool {
+    let (has_session, mut candidates) = (app.active_session_id().is_some(), Vec::new());
+    #[cfg(target_arch = "wasm32")] let mut owned_by_listed = false;
+    for (i, p) in app.plugins.listed() {
+        for c in &p.half.contribs.borrow().commands {
+            if c.key != id { continue; }
+            #[cfg(target_arch = "wasm32")] { owned_by_listed = true; }
+            if c.spec.requires_session == Some(true) && !has_session { continue; }
+            match (c.f("enabled"), p.tier == Tier::Bundled && matches!(p.life, Life::Dormant)) {
+                (None, false) => if c.spec.enabled != Some(false) { return true; },
+                (f, _) => candidates.push((i, c.key, c.spec.enabled, f.cloned())),
+            }
+        }
+    }
+    // All `contribs` borrows are dropped before evaluating `enabled` flags.
+    for (i, key, enabled, f) in candidates { if flag(app, i, key, "enabled", f.as_ref(), enabled, true) { return true; } }
+    #[cfg(target_arch = "wasm32")] if !owned_by_listed && app.plugins.list.iter().any(|p| matches!(p.life, Life::Loading)) {
+        let mut loading = Vec::new();
+        crate::plugin_host::runtime::psbc_web::extend_loading_commands(app, &mut loading);
+        return loading.iter().any(|c| c.id == id && offered(app, c));
+    }
+    false
 }
 
 /// Outcome of dispatching a plugin command or slash command.
@@ -193,9 +220,7 @@ pub(in crate::plugin_host) fn run_with_on_ran(
     crate::plugin_host::runtime::boot::adopt_later_for_command(app, id);
     dormant::wake_owners(app, |c| c.commands.iter().any(|c| c.key == id));
     #[cfg(target_arch = "wasm32")] if crate::plugin_host::runtime::psbc_web::queue_command_if_loading(app, wake_owner, id, input, restore_input, &mut on_ran) { return SlashRun::Queued; }
-    if !all(app).iter().any(|c| c.id == id && offered(app, c)) {
-        return SlashRun::NotHandled;
-    }
+    if !is_command_offered(app, id) { return SlashRun::NotHandled; }
     let Some((i, f)) = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().commands.iter().find(|c| c.key == id)?.f("run")?.clone()))) else {
         return SlashRun::NotHandled;
     };
@@ -730,12 +755,14 @@ pub fn slash_commands(app: &App) -> Vec<SlashCommand> {
 
 /// The plugins' commands with their optional palette order: the ones offered now (`only_offered`),
 /// or every one, as Settings › Shortcuts lists them. Hidden ones come too, marked: the palette
-/// leaves them out.
+/// leaves them out, and Settings › Shortcuts skips statically hidden argument-taking slash-only
+/// commands with no default binding.
 pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::commands::Command)> {
     all(app)
         .into_iter()
         .filter(|c| !only_offered || offered(app, c))
         .map(|c| {
+            let slash_only = c.slash_only && c.keybind.is_none() && c.follows.is_none();
             (c.order, crate::commands::Command {
                 id: c.id,
                 title: c.title,
@@ -747,6 +774,7 @@ pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::comma
                 keybind: c.keybind,
                 section: c.section,
                 hidden: c.hidden,
+                slash_only,
                 follows: c.follows,
                 featured: c.featured,
                 run: crate::commands::Run::Plugin(c.id),

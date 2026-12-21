@@ -215,9 +215,6 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) split_pane_dep_version: fn(&App, &str) -> u64,
     pub(crate) split_pane_clear_plugin: fn(&mut App, &str),
     pub(crate) trim_code_node_cache: fn(bool) -> bool,
-    pub(crate) prompt_view: fn(&App, &Pal, &Cx<App>) -> Vec<El>,
-    pub(crate) prompt_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
-    pub(crate) prompt_dismiss: fn(&mut App, &mut Tx),
     pub(crate) console_eval: fn(&App, &str, &str) -> Result<String, String>,
     pub(crate) i18n_clear_vm: fn(&dyn LiveVm),
     pub(crate) collect_garbage: fn(&App),
@@ -284,9 +281,6 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
         split_pane_dep_version: ui::split_pane::dep_version_impl,
         split_pane_clear_plugin: ui::split_pane::clear_plugin,
         trim_code_node_cache: ui::code_node::trim_cache,
-        prompt_view: ui::prompt_dialog::view_impl,
-        prompt_key: ui::prompt_dialog::key_impl,
-        prompt_dismiss: ui::prompt_dialog::dismiss_impl,
         console_eval: console::eval_impl,
         i18n_clear_vm: |vm| {
             if let Some(s) = as_script(vm) {
@@ -335,10 +329,16 @@ pub(crate) fn ready_any() -> Option<PsychoscriptEngine> {
     READY_ENGINE.get()
 }
 
-/// True when the engine chunk loader has an active request or in-flight/retrying download.
+#[inline]
+fn engine_needs_poll(app: &App) -> bool {
+    app.kernel.slots.try_untracked(&PSYCHOSCRIPT_ENGINE).is_some_and(EngineSplit::needs_poll)
+}
+
+/// True when the engine chunk loader or lazy `plugin_prompt` split has an active request or
+/// in-flight/retrying download.
 #[inline]
 pub(crate) fn needs_poll(app: &App) -> bool {
-    app.kernel.slots.try_untracked(&PSYCHOSCRIPT_ENGINE).is_some_and(EngineSplit::needs_poll)
+    engine_needs_poll(app) || ui::prompt_dialog::needs_poll()
 }
 
 /// True while the engine chunk is settled in `EnginePhase::Failed` (automatic background wakes
@@ -476,8 +476,9 @@ fn format_load_error(err: Option<&LazyError<SplitError>>) -> String {
 /// Polls `PSYCHOSCRIPT_ENGINE`, starting a deferred load/retry with the real `Tx` and notifying
 /// `Life::Loading` plugins when the chunk becomes ready or permanently fails.
 pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    if !needs_poll(app) {
-        return false;
+    let prompt_changed = ui::prompt_dialog::poll(app, tx);
+    if !engine_needs_poll(app) {
+        return prompt_changed;
     }
     let settings_open = app.settings_open();
     let (changed, is_ready, became_ready, pending_inspector, failed) = {
@@ -527,6 +528,9 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
         poll_state::mark_dirty(app);
     }
     if is_ready {
+        if became_ready && let Some(waker) = rune::Tracked::untracked(&app.waker).clone() {
+            ui::prompt_dialog::setup_waker(app, waker);
+        }
         #[cfg(target_arch = "wasm32")]
         if became_ready {
             super::psbc_web::on_engine_ready(app, tx);
@@ -542,7 +546,7 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         let _ = (err, stale, explicit);
     }
-    changed || became_ready || opened_inspector || failed.is_some()
+    prompt_changed || changed || became_ready || opened_inspector || failed.is_some()
 }
 
 /// Reloads the browser page via the active web-update hook or `window.location.reload()`.

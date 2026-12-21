@@ -392,6 +392,7 @@ impl SettingsHost for App {
                 keybind: c.keybind,
                 has_keys: c.keys.is_some(),
                 follows: c.follows,
+                slash_only: c.slash_only,
             })
             .collect()
     }

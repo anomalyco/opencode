@@ -394,6 +394,7 @@ pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {
                 order: s.order,
                 section: s.section.map(command_flags::section),
                 hidden: eval_flag("hidden", cmd.has_hidden_fn, s.hidden, false),
+                slash_only: crate::plugin_host::commands::is_slash_only_spec(s, cmd.has_hidden_fn),
                 follows: s.follows.as_deref().map(intern),
                 featured: s.featured == Some(true),
                 editable: s.editable == Some(true),

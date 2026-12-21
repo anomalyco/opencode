@@ -17,6 +17,12 @@ use crate::keymap::Bind;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[path = "theme_split.rs"]
 mod theme_split;
+#[cfg(target_arch = "wasm32")]
+#[path = "shortcuts_split.rs"]
+mod shortcuts_split;
+#[cfg(target_arch = "wasm32")]
+#[path = "worktrees_split.rs"]
+mod worktrees_split;
 
 impl App {
     pub fn settings_open(&self) -> bool {
@@ -37,6 +43,11 @@ impl App {
             super::split::on_screen_opened_direct(self);
         } else {
             super::split::on_screen_closed_direct(self);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            {
+                worktrees_split::on_settings_closed(self);
+                shortcuts_split::on_settings_closed(self);
+            }
         }
     }
 
@@ -329,7 +340,12 @@ impl Feature<App> for SettingsFeature {
                 .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SettingsOverlay::ProviderRemoval)),
         );
         use crate::tick::stage;
-        builder.schedule(stage::INGEST_LOCAL, "settings.split", |s, _, tx| split::poll(s, tx));
+        builder.schedule(stage::INGEST_LOCAL, "settings.split", |s, _, tx| {
+            let changed = split::poll(s, tx);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            let changed = changed | shortcuts_split::poll_if_pending(s, tx);
+            changed
+        });
         builder.schedule(stage::INGEST_LOCAL, "settings.search", |s, _, tx| {
             split::poll_with(s, |m, s| (m.poll_search_and_models)(s, tx))
         }).after("settings.split");
@@ -340,7 +356,10 @@ impl Feature<App> for SettingsFeature {
             })
         });
         builder.schedule(stage::DERIVE_TIMELINE, "settings.worktrees", |s, _, tx| {
-            split::poll_with(s, |m, s| (m.poll_worktrees)(s, tx))
+            let changed = split::poll_with(s, |m, s| (m.poll_worktrees)(s, tx));
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            let changed = changed | worktrees_split::poll_if_pending(s, tx);
+            changed
         });
         builder.schedule(stage::REACT_STATUS, "settings.project", |s, _, tx| {
             split::poll_with(s, |m, s| (m.poll_project)(s, tx))
@@ -357,8 +376,19 @@ impl Feature<App> for SettingsFeature {
         }).after("settings.project");
         #[cfg(target_arch = "wasm32")]
         {
+            #[cfg(not(rune_wasm_split))]
+            {
+                builder.add_setup("settings_worktrees.eager", |_, _| worktrees_split::install_eager());
+                builder.add_setup("settings_shortcuts.eager", |_, _| shortcuts_split::install_eager());
+            }
             #[cfg(rune_wasm_split)]
-            builder.add_setup("theme_catalog.waker", theme_split::setup_waker);
+            {
+                builder.add_setup("theme_catalog.waker", theme_split::setup_waker);
+                builder.add_setup("settings_worktrees.waker", worktrees_split::setup_waker);
+                builder.add_close("settings_worktrees.close", worktrees_split::on_close);
+                builder.add_setup("settings_shortcuts.waker", shortcuts_split::setup_waker);
+                builder.add_close("settings_shortcuts.close", shortcuts_split::on_close);
+            }
             builder.add_setup("settings.themes_waker", |_, w| {
                 opencode_ui::themes::register_waker(w);
             });

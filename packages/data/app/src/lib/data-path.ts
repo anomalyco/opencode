@@ -29,7 +29,7 @@ export function parsePath(path: string) {
   const last = segments.at(-1) ?? ""
   if (last === ogSegment) {
     const target = parseTarget(segments.slice(0, -1), false)
-    if (target?.kind !== "lab" && target?.kind !== "model") return undefined
+    if (target?.kind !== "lab" && target?.kind !== "model" && target?.kind !== "compare") return undefined
     return { target, extension: `/${ogSegment}`, format: "og" as const }
   }
   const extension = (Object.keys(extensionFormats) as (keyof typeof extensionFormats)[]).find(

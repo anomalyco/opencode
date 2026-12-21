@@ -9,6 +9,17 @@ use terminal::SelectionOp;
 use crate::{ContextMenuEntry, ContextMenuSpec, TerminalSurfaceHost, find, input, ops};
 
 pub fn open(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: PointerPress, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::menu_open(host, wk, tid, press, tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        open_impl(host, wk, tid, press, tx);
+    }
+}
+
+pub(crate) fn open_impl(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: PointerPress, tx: &mut Tx) {
     tx.instant();
     let Some((selected, alt_screen)) = ops::terminal_tab_mut(host, wk, tid)
         .map(|t| (t.session.selected_text(), t.session.peek().alt_screen))

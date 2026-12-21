@@ -409,6 +409,14 @@ impl Sessions {
             .ok_or_else(|| Failure::SessionNotFound { session_id: session_id.to_owned() })
     }
 
+    /// Returns the cancellation token for `attached` while it remains attached.
+    pub fn scope(&self, attached: &Arc<Attached>) -> Option<CancellationToken> {
+        lock(&self.entries)
+            .get(&attached.id)
+            .filter(|entry| Arc::ptr_eq(&entry.attached, attached))
+            .map(|entry| entry.scope.clone())
+    }
+
     /// Runs `work` until it ends or the session detaches.
     pub fn fork(
         &self,
