@@ -56,14 +56,6 @@ export const Current = Context.Reference<Run | undefined>("@opencode/CodeModeJob
 
 export const RunID = CodeModeJobRun.RunID
 
-const textOf = (content: ReadonlyArray<Tool.Content>) =>
-  content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-
-const truncate = Effect.fnUntraced(function* (output: ToolOutput.Interface, text: string) {
-  const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
-  return textOf(bounded.content)
-})
-
 // A result's files cannot reach the model as text, so each is saved and named in the output, where every later
 // reader of it (a notice, or `wait` returning the result inline) passes the paths on.
 const saveFiles = (output: ToolOutput.Interface, content: ReadonlyArray<Tool.Content>) =>
@@ -112,8 +104,8 @@ const finish = (
         yield* restore(CodeModeTool.parkSaved(id))
         return yield* Effect.fail(new Error("Interrupted by server restart."))
       }
-      const text = Exit.isFailure(bounded) ? Cause.pretty(bounded.cause) : textOf(bounded.value.content)
-      const body = single ? text : yield* truncate(output, text)
+      const text = Exit.isFailure(bounded) ? Cause.pretty(bounded.cause) : ToolOutput.textOf(bounded.value.content)
+      const body = single ? text : yield* ToolOutput.truncateText(output, text)
       const paths = Exit.isSuccess(bounded) ? yield* saveFiles(output, bounded.value.content) : []
       const reported = paths.length === 0 ? body : `${body}\n${paths.join("\n")}`
       if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(reported))

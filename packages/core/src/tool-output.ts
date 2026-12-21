@@ -38,6 +38,14 @@ export interface Interface extends State.Transformable<Editor> {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ToolOutput") {}
 
+export const textOf = (content: ReadonlyArray<Tool.Content>) =>
+  content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+
+export const truncateText = Effect.fnUntraced(function* (output: Interface, text: string) {
+  const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
+  return textOf(bounded.content)
+})
+
 class Cleanup extends Context.Service<Cleanup, { readonly wake: () => void }>()("@opencode/ToolOutputCleanup") {}
 
 const listToolOutputs = (fs: FSUtil.Interface, directory: string) =>
