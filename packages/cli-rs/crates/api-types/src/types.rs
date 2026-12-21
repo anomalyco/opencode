@@ -697,20 +697,15 @@ pub type MoneyUSD = f64;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct TokenUsageInfoCache {
-    #[serde(serialize_with = "crate::ser::number")]
-    pub read: f64,
-    #[serde(serialize_with = "crate::ser::number")]
-    pub write: f64,
+    pub read: i64,
+    pub write: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct TokenUsageInfo {
-    #[serde(serialize_with = "crate::ser::number")]
-    pub input: f64,
-    #[serde(serialize_with = "crate::ser::number")]
-    pub output: f64,
-    #[serde(serialize_with = "crate::ser::number")]
-    pub reasoning: f64,
+    pub input: i64,
+    pub output: i64,
+    pub reasoning: i64,
     pub cache: TokenUsageInfoCache,
 }
 
@@ -2527,11 +2522,11 @@ pub struct FormIntegerField {
     pub when: Option<Vec<FormWhen>>,
     pub r#type: tag::Integer,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub minimum: Option<SessionMessageShellExit>,
+    pub minimum: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub maximum: Option<SessionMessageShellExit>,
+    pub maximum: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default: Option<SessionMessageShellExit>,
+    pub default: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -2717,24 +2712,6 @@ impl FormField {
             Self::String(value) => value.custom,
             Self::Multiselect(value) => value.custom,
             Self::Number(_) | Self::Integer(_) | Self::Boolean(_) | Self::External(_) | Self::Unknown(_) => None,
-        }
-    }
-
-    /// The `minimum` field, of the members that have it.
-    pub fn minimum(&self) -> Option<&SessionMessageShellExit> {
-        match self {
-            Self::Number(value) => value.minimum.as_ref(),
-            Self::Integer(value) => value.minimum.as_ref(),
-            Self::String(_) | Self::Boolean(_) | Self::Multiselect(_) | Self::External(_) | Self::Unknown(_) => None,
-        }
-    }
-
-    /// The `maximum` field, of the members that have it.
-    pub fn maximum(&self) -> Option<&SessionMessageShellExit> {
-        match self {
-            Self::Number(value) => value.maximum.as_ref(),
-            Self::Integer(value) => value.maximum.as_ref(),
-            Self::String(_) | Self::Boolean(_) | Self::Multiselect(_) | Self::External(_) | Self::Unknown(_) => None,
         }
     }
 }

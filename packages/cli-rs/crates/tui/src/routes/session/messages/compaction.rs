@@ -297,8 +297,8 @@ fn rule(cx: &Context<'_>) -> (View, View, View) {
 }
 
 fn usage(tokens: &TokenUsageInfo) -> Option<String> {
-    let input = tokens.input + tokens.cache.read + tokens.cache.write;
-    let output = tokens.output + tokens.reasoning;
+    let input = (tokens.input + tokens.cache.read + tokens.cache.write) as f64;
+    let output = (tokens.output + tokens.reasoning) as f64;
     (input + output > 0.0).then(|| format!("{} in · {} out", number(input), number(output)))
 }
 

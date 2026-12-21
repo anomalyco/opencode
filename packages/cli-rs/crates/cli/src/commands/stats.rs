@@ -328,16 +328,16 @@ fn render_activity(stats: &SessionStatsInfo, options: &RenderOptions, palette: &
 
 fn render_cost(stats: &SessionStatsInfo) -> Vec<String> {
     let tokens = &stats.tokens;
-    let input = tokens.input + tokens.cache.read + tokens.cache.write;
-    let cached = if input == 0.0 { 0.0 } else { tokens.cache.read / input * 100.0 };
+    let input = (tokens.input + tokens.cache.read + tokens.cache.write) as f64;
+    let cached = if input == 0.0 { 0.0 } else { tokens.cache.read as f64 / input * 100.0 };
     vec![
         "COST & TOKENS".to_owned(),
         row("cost", &format!("${}", to_fixed(stats.cost, 2))),
-        row("input", &format_number(tokens.input)),
-        row("output", &format_number(tokens.output)),
-        row("reasoning", &format_number(tokens.reasoning)),
-        row("cache read", &format_number(tokens.cache.read)),
-        row("cache write", &format_number(tokens.cache.write)),
+        row("input", &format_number(tokens.input as f64)),
+        row("output", &format_number(tokens.output as f64)),
+        row("reasoning", &format_number(tokens.reasoning as f64)),
+        row("cache read", &format_number(tokens.cache.read as f64)),
+        row("cache write", &format_number(tokens.cache.write as f64)),
         row("cached input", &format_percent(cached)),
     ]
 }
@@ -443,7 +443,7 @@ fn render_tools(stats: &SessionStatsInfo, limit: usize, width: usize) -> Vec<Str
 
 // `TokenUsage.total`.
 fn total(tokens: &opencode_api::generated::types::TokenUsageInfo) -> f64 {
-    tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
+    (tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write) as f64
 }
 
 fn row(label: &str, value: &str) -> String {

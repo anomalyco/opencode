@@ -412,18 +412,19 @@ describe("SessionStats", () => {
         .run()
         .pipe(Effect.orDie)
       const created = Date.UTC(2026, 0, 2, 10)
+      const negative = messageRow(sessionID, 2, assistant("msg_stats_negative", created + 1_000, []))
       yield* db
         .insert(SessionMessageTable)
         .values([
           messageRow(sessionID, 1, assistant("msg_stats_valid", created, [])),
-          messageRow(
-            sessionID,
-            2,
-            SessionMessage.Assistant.make({
-              ...assistant("msg_stats_negative", created + 1_000, []),
+          {
+            ...negative,
+            // Predates TokenUsage.Info rejecting negatives; stats still clamps the stored counters.
+            data: {
+              ...negative.data,
               tokens: { input: 100, output: -1, reasoning: 2, cache: { read: -3, write: 0 } },
-            }),
-          ),
+            },
+          },
         ])
         .run()
         .pipe(Effect.orDie)

@@ -56,6 +56,10 @@ pub fn number(value: &Option<SessionMessageShellExit>) -> Option<f64> {
     }
 }
 
+pub fn integer(value: Option<i64>) -> Option<f64> {
+    value.map(|value| value as f64)
+}
+
 /// `formInitialValues`: the defaults, and the custom text of a string default that is not an option.
 pub fn initial_values(fields: &[FormField]) -> (IndexMap<String, FormValue>, HashMap<String, String>) {
     let answers = fields
@@ -64,7 +68,7 @@ pub fn initial_values(fields: &[FormField]) -> (IndexMap<String, FormValue>, Has
             let value = match field {
                 FormField::String(field) => field.default.clone().map(FormValue::String),
                 FormField::Number(field) => number(&field.default).map(FormValue::Number),
-                FormField::Integer(field) => number(&field.default).map(FormValue::Number),
+                FormField::Integer(field) => integer(field.default).map(FormValue::Number),
                 FormField::Boolean(field) => field.default.map(FormValue::Bool),
                 FormField::Multiselect(field) => field.default.clone().map(FormValue::Array),
                 FormField::External(_) | FormField::Unknown(_) => None,
@@ -211,7 +215,7 @@ pub fn validate(field: &FormField, value: Option<&FormValue>) -> Option<String> 
             }
             let (minimum, maximum) = match field {
                 FormField::Number(field) => (number(&field.minimum), number(&field.maximum)),
-                FormField::Integer(field) => (number(&field.minimum), number(&field.maximum)),
+                FormField::Integer(field) => (integer(field.minimum), integer(field.maximum)),
                 _ => (None, None),
             };
             if matches!(field, FormField::Integer(_)) && value.fract() != 0.0 {

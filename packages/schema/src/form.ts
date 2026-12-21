@@ -76,9 +76,9 @@ export interface NumberField extends Schema.Schema.Type<typeof NumberField> {}
 export const IntegerField = Schema.Struct({
   ...FieldBase,
   type: Schema.Literal("integer"),
-  minimum: Schema.Number.pipe(optional),
-  maximum: Schema.Number.pipe(optional),
-  default: Schema.Number.pipe(optional),
+  minimum: Schema.Int.pipe(optional),
+  maximum: Schema.Int.pipe(optional),
+  default: Schema.Int.pipe(optional),
 }).annotate({ identifier: "Form.IntegerField" })
 export interface IntegerField extends Schema.Schema.Type<typeof IntegerField> {}
 
