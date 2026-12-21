@@ -2,7 +2,7 @@
 //! (`features/composer-input`).
 
 pub use opencode_feature_composer_input::suggestions::{
-    Suggest, SuggestionsHost, machine, mention_trigger, popover,
+    ComposerEdit, Suggest, SuggestionsHost, Target, machine, mention_trigger, popover,
 };
 
 use rune::{KeyEvent, TextEdit, Tx};
@@ -36,12 +36,26 @@ impl SuggestionsHost for App {
         self.kernel.slots.get_mut(&SUGGEST)
     }
 
-    fn composer(&self) -> &TextEdit {
-        &self.composer
+    fn composer(&self) -> ComposerEdit<'_> {
+        match self.kernel.slots.get(&SUGGEST).target {
+            Target::Main => ComposerEdit::Direct(&self.composer),
+            Target::Embedded { editor, .. } => {
+                let store = rune::Tracked::untracked(&self.plugins).editors.borrow();
+                match std::cell::Ref::filter_map(store, |s| s.get("btw", editor)) {
+                    Ok(edit) => ComposerEdit::Stored(edit),
+                    // A stale list must not read the main draft before the next
+                    // focus check dismisses it.
+                    Err(_) => ComposerEdit::Detached(Box::new(TextEdit::new(""))),
+                }
+            }
+        }
     }
 
     fn composer_mut(&mut self) -> &mut TextEdit {
-        &mut self.composer
+        match self.kernel.slots.get(&SUGGEST).target {
+            Target::Main => &mut self.composer,
+            Target::Embedded { editor, .. } => crate::plugin_host::editors::get_mut(self, "btw", editor),
+        }
     }
 
     fn prompts(&self) -> &PromptHistory {
@@ -49,7 +63,7 @@ impl SuggestionsHost for App {
     }
 
     fn shell_mode(&self) -> bool {
-        self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()
+        self.kernel.slots.get(&SUGGEST).target == Target::Main && self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()
     }
 
     fn has_composer(&self) -> bool {
@@ -89,7 +103,7 @@ impl SuggestionsHost for App {
     }
 
     fn is_directory_command(&self, name: &str) -> bool {
-        self.kernel.commands.iter().any(|c| {
+        self.kernel.slots.get(&SUGGEST).target == Target::Main && self.kernel.commands.iter().any(|c| {
             c.complete == Some(opencode_kernel::SlashComplete::Directory)
                 && c.slash == Some(name)
                 && c.is_enabled(self)
@@ -113,8 +127,9 @@ impl SuggestionsHost for App {
         crate::mentions::directory::close(self);
     }
 
-    fn pick_mention(&mut self, key: &str) {
+    fn pick_mention(&mut self, key: &str, tx: &mut Tx) {
         App::pick_mention(self, key);
+        self.suggestion_edited(tx);
     }
 
     fn pick_command(&mut self, id: &str, menu: bool, tx: &mut Tx) {
@@ -141,6 +156,56 @@ impl SuggestionsHost for App {
 }
 
 impl App {
+    /// Transfer the one open suggestion list to `target`. Searches and
+    /// keyboard selection from the previous field cannot cross this boundary.
+    pub(crate) fn target_suggestions(&mut self, target: Target) {
+        if self.kernel.slots.untracked(&SUGGEST).target != target {
+            self.suggest_drop();
+            if target != Target::Main {
+                self.kernel.slots.get_mut(&SUGGEST).target = target;
+            }
+        }
+    }
+
+    /// Return the suggestion list owned by editor `scope` (`None` for the
+    /// main composer), including when the open list has no selected option.
+    pub(crate) fn suggestion_popup(&self, scope: Option<&str>) -> Option<&'static str> {
+        let suggest = self.kernel.slots.get(&SUGGEST);
+        if suggest.target.scope() != scope || suggest.search.focused {
+            return None;
+        }
+        if self.mention_query().is_some() {
+            Some("mentions")
+        } else if suggest.state.directory().is_some()
+            && !crate::mentions::directory::paths(self).is_empty()
+        {
+            Some("directory")
+        } else if suggest.state.commands().is_some() {
+            Some("commands")
+        } else {
+            None
+        }
+    }
+
+    /// Only the editor identified by `scope` (or the main input for `None`)
+    /// announces the highlighted option to assistive technology.
+    pub(crate) fn suggestion_option(&self, scope: Option<&str>) -> Option<String> {
+        let list = self.kernel.slots.get(&SUGGEST);
+        if list.target.scope() != scope || list.search.focused { return None; }
+        self.mention_active()
+            .map(|k| format!("mention-{k}"))
+            .or_else(|| self.directory_active().map(|id| format!("directory-{id}")))
+            .or_else(|| self.slash_active().map(|id| format!("command-{id}")))
+    }
+
+    /// Notify the plugin of edits made by the list rather than the keyboard
+    /// during `tx`, so the side draft survives tab changes and reloads.
+    pub(crate) fn suggestion_edited(&mut self, tx: &mut Tx) {
+        if let Target::Embedded { editor, .. } = self.kernel.slots.get(&SUGGEST).target {
+            crate::plugin_host::input_changed(self, "btw", editor, tx);
+        }
+    }
+
     pub fn suggest(&mut self, event: machine::Event<'_>, tx: &mut Tx) -> bool {
         crate::model_prefs::ensure_prompt_history(self);
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -195,6 +260,7 @@ impl App {
     }
 
     pub fn history_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.kernel.slots.untracked(&SUGGEST).target != Target::Main { return false; }
         crate::model_prefs::ensure_prompt_history(self);
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { (crate::attachments::split::eager_module().history_key)(self, ev, tx) }
@@ -207,6 +273,7 @@ impl App {
     }
 
     pub fn open_commands(&mut self, tx: &mut Tx) {
+        self.target_suggestions(Target::Main);
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         (crate::attachments::split::eager_module().open_commands)(self, tx);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -218,6 +285,7 @@ impl App {
     }
 
     pub fn open_context(&mut self, tx: &mut Tx) {
+        self.target_suggestions(Target::Main);
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         (crate::attachments::split::eager_module().open_context)(self, tx);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -262,6 +330,9 @@ impl App {
                 SuggestionsHost::close_mention_search(self);
                 SuggestionsHost::close_directory_search(self);
             }
+        }
+        if self.kernel.slots.untracked(&SUGGEST).target != Target::Main {
+            self.kernel.slots.get_mut(&SUGGEST).target = Target::Main;
         }
     }
 

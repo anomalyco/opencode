@@ -34,6 +34,7 @@ pub fn upsert_sessions(into: &mut Vec<SessionInfo>, incoming: Vec<SessionInfo>) 
 
 /// One popover's keys and wording.
 pub struct Spec {
+    pub anchor: String,
     /// The popover's key; its list and scroll are `<key>-list` and `<key>-scroll`.
     pub key: &'static str,
     pub label: &'static str,
@@ -62,6 +63,7 @@ pub(crate) fn popup_with<'a, H: MentionsHost + 'static>(
     pick: impl Fn(&mut H, &str, &mut Tx) + 'static,
 ) -> El {
     let spec = ComposerPopupSpec {
+        anchor: spec.anchor,
         key: spec.key,
         label: spec.label,
         empty: spec.empty,

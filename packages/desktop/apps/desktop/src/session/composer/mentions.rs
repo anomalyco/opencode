@@ -13,6 +13,7 @@
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+mod files;
 mod split;
 
 use std::borrow::Cow;
@@ -444,8 +445,17 @@ impl MentionsHost for App {
     fn mentions_mut(&mut self) -> &mut Mentions { self.kernel.slots.get_mut(&MENTIONS) }
     fn session_refs(&self) -> &refs::Lookups { self.kernel.slots.get(&SESSION_REFS) }
     fn session_refs_mut(&mut self) -> &mut refs::Lookups { self.kernel.slots.get_mut(&SESSION_REFS) }
-    fn composer(&self) -> &TextEdit { &self.composer }
-    fn composer_mut(&mut self) -> &mut TextEdit { &mut self.composer }
+    fn composer(&self) -> crate::suggestions::ComposerEdit<'_> {
+        crate::suggestions::SuggestionsHost::composer(self)
+    }
+
+    fn mention_scope(&self) -> Option<&str> {
+        self.kernel.slots.get(&crate::suggestions::SUGGEST).target.scope()
+    }
+
+    fn composer_mut(&mut self) -> &mut TextEdit {
+        crate::suggestions::SuggestionsHost::composer_mut(self)
+    }
     fn server_key(&self) -> ServerKey { crate::servers::runtime::active(self).clone() }
     fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { crate::servers::runtime::same_peer_key(a, b) }
     fn active_directory(&self) -> String { self.composer_directory() }
@@ -490,6 +500,16 @@ impl MentionsHost for App {
             0u8.hash(&mut h);
         }
         let attach = self.composer_ext.attach.queue_tracked();
+        if let crate::suggestions::Target::Embedded { scope, editor } =
+            &self.kernel.slots.untracked(&crate::suggestions::SUGGEST).target
+        {
+            let mut files = DefaultHasher::new();
+            scope.hash(&mut files);
+            self.kernel.slots.untracked(&crate::restore::RESTORE).parked_drafts_version().hash(&mut files);
+            self.kernel.slots.untracked(&crate::queue::QUEUE_OPS).parked_drafts_rev().hash(&mut files);
+            rune::Tracked::version(attach).hash(&mut files);
+            return (h.finish().max(1), files.finish(), crate::plugin_host::editors::version_in(self, "btw", *editor));
+        }
         // `Tracked::version` does not record a reactive read; dereference `attach` so adding the
         // first attachment wakes cache-hit views, and `self.composer` only while attachments exist
         // (when `attachment_mention_labels` depends on composer pills).
@@ -533,22 +553,7 @@ impl MentionsHost for App {
     fn auto_focus_composer(&self, tx: &Tx) -> bool { crate::auto_focus_composer(tx) }
 
     fn mention_attachments(&self) -> Vec<AttachedItem> {
-        let attach = &self.composer_ext.attach;
-        let mut out = Vec::with_capacity(attach.files.len() + attach.paths.len());
-        for f in &attach.files {
-            let preview = attach.store.image_sized(f, 32.0).filter(|img| img.error().is_none()).map(|img| img.pixels().clone());
-            out.push(AttachedItem {
-                id: opencode_kit::prompt::inline_attachment_key(f),
-                filename: f.name.clone(), detail: String::new(), mime: f.mime.clone(), preview,
-            });
-        }
-        for p in &attach.paths {
-            out.push(AttachedItem {
-                id: opencode_kit::prompt::path_attachment_key(&p.path),
-                filename: p.name.clone(), detail: p.path.clone(), mime: p.mime.clone(), preview: None,
-            });
-        }
-        out
+        files::items(self, self.mention_scope())
     }
 
     fn mention_query(&self) -> Option<&str> {

@@ -6,11 +6,12 @@ use std::rc::Rc;
 
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{ComposerPopupRowRef, ComposerRowTrailRef};
+use opencode_ui::popover::ComposerPlacement;
 use opencode_ui::style::SESSION as SPEECH_BUBBLE;
 use rune::{Color, Cx, El, Tx, icon};
 use rune_theme_opencode::icons as ic;
 
-use crate::list::{self, Spec, popup_with};
+use crate::list::{Spec, popup_with};
 use crate::{AttachedItem, Item, Kind, MentionsHost, attachment, index};
 
 /// A row's mark (`editor.tsx:1916-1943`): 16 pt attachment preview/icon, `comment` (session) and
@@ -34,8 +35,7 @@ fn row_icon(
 
 fn prepare_view(
     host: &dyn MentionsHost,
-    width: f32,
-    boundary: Option<f32>,
+    placement: ComposerPlacement,
 ) -> (Spec, Rc<[Item]>, Vec<AttachedItem>) {
     let items = index::mention_items_shared(host);
     let att_count = items.iter().take_while(|i| i.kind == Kind::Attachment).count();
@@ -46,8 +46,9 @@ fn prepare_view(
         key: "mentions",
         label: opencode_i18n::t!("rune.composer.mentions"),
         empty: opencode_i18n::t!("ui.promptInput.noMatchingItems"),
-        width,
-        boundary,
+        anchor: placement.anchor,
+        width: placement.width,
+        boundary: placement.boundary,
         search: None,
         section,
     };
@@ -58,10 +59,8 @@ fn prepare_view(
 /// description. It appears and goes at once.
 pub fn view<H: MentionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El> {
     s.mention_query()?;
-    let width = cx
-        .layout_with("composer", |r| if r[2].is_finite() && r[2] > 0.0 { r[2].round().to_bits() } else { 0 })
-        .map_or(0.0, f32::from_bits);
-    let (spec, items, attachments) = prepare_view(s, width, list::boundary(cx));
+    let placement = ComposerPlacement::read(cx, s.mention_scope());
+    let (spec, items, attachments) = prepare_view(s, placement);
     let items_ref = items.as_ref();
     let active = s.mention_active();
     let attached_map: HashMap<&str, &AttachedItem> =

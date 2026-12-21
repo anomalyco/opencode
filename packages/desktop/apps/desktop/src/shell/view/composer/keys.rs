@@ -55,6 +55,7 @@ impl App {
     }
 
     pub(super) fn composer_on_key_inner(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        self.target_suggestions(crate::suggestions::Target::Main);
         crate::tab_hints::key_down(self, ev, tx);
         if crate::keys::field_overlay_key(self, ev, tx)
             || (!crate::key_sequence::is_pending(self)

@@ -135,7 +135,11 @@ impl SlashHost for App {
     }
 
     fn slash_composer_mut(&mut self) -> &mut TextEdit {
-        &mut self.composer
+        crate::suggestions::SuggestionsHost::composer_mut(self)
+    }
+
+    fn slash_edited(&mut self, tx: &mut Tx) {
+        self.suggestion_edited(tx);
     }
 
     fn slash_server_key(&self) -> opencode_kit::servers::ServerKey {

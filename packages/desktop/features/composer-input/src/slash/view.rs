@@ -13,7 +13,7 @@ use session_view::palette::Pal;
 
 use super::{Item, SlashHost, resolve_matches};
 use crate::suggestions::machine::Popover;
-use crate::suggestions::popover::{boundary, pick_suggestion, suggest_search};
+use crate::suggestions::popover::{pick_suggestion, suggest_search};
 use crate::suggestions::{SuggestionsHost, suggest_pointed};
 
 fn on_pointed(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
@@ -43,16 +43,7 @@ pub fn commands_view<H: SlashHost + SuggestionsHost + 'static>(
     let query = list_state.query.as_str();
     let active = list_state.active.id();
     let has_search = matches!(state, Popover::CommandMenu(_));
-    let width = cx
-        .layout_with("composer", |r| {
-            if r[2].is_finite() && r[2] > 0.0 {
-                r[2].round().to_bits()
-            } else {
-                0
-            }
-        })
-        .map_or(0.0, f32::from_bits);
-    let timeline_h = boundary(cx);
+    let placement = opencode_ui::popover::ComposerPlacement::read(cx, s.slash_suggest().target.scope());
     let (list, indices) = resolve_matches(s, query)?;
     let list_ref = list.as_ref();
     let indices_ref = indices.as_deref();
@@ -72,8 +63,9 @@ pub fn commands_view<H: SlashHost + SuggestionsHost + 'static>(
         key: "commands",
         label,
         empty: opencode_i18n::t!("ui.promptInput.noMatchingItems"),
-        width,
-        boundary: timeline_h,
+        anchor: placement.anchor,
+        width: placement.width,
+        boundary: placement.boundary,
         search,
         section: None,
         style: ComposerPopupStyle::ListSurface,

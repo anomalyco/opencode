@@ -119,7 +119,9 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
 
     fn session_refs(&self) -> &refs::Lookups;
     fn session_refs_mut(&mut self) -> &mut refs::Lookups;
-    fn composer(&self) -> &TextEdit;
+    fn composer(&self) -> opencode_ui::popover::ComposerEdit<'_>;
+    /// Return the owning embedded editor's scope, or none for the main editor.
+    fn mention_scope(&self) -> Option<&str> { None }
     fn composer_mut(&mut self) -> &mut TextEdit;
 
     /// The composer's directory: the active session's, or where a new draft starts.

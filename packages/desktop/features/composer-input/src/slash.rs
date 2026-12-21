@@ -388,6 +388,9 @@ pub trait SlashHost {
     /// Active composer editor (write), cleared or filled with `/name ` when a command is picked.
     fn slash_composer_mut(&mut self) -> &mut TextEdit;
 
+    /// Notify a stored draft of a programmatic edit during transaction `tx`.
+    fn slash_edited(&mut self, _tx: &mut Tx) {}
+
     /// Active server key that cached slash commands belong to.
     fn slash_server_key(&self) -> ServerKey {
         ServerKey::sidecar()
@@ -398,6 +401,8 @@ pub trait SlashHost {
     fn slash_is_live(&self) -> bool {
         self.slash_live_server().is_some()
     }
+    /// Whether this editor offers the server command identified by `name`.
+    fn allows_server_command(&self, _name: &str) -> bool { true }
     /// Whether the active view has a live composer ready to prefetch `/api/command` for its folder.
     fn slash_prefetch_ready(&self) -> bool {
         false
@@ -450,7 +455,8 @@ pub fn slash_query(host: &dyn SlashHost) -> Option<String> {
 pub fn slash_list(host: &dyn SlashHost) -> Vec<Item> {
     let server_key = host.slash_server_key();
     let dir = host.slash_directory();
-    let server = host.slash().active_commands(host.slash_is_live(), &server_key, &dir).iter().map(|c| Item {
+    let commands = host.slash().active_commands(host.slash_is_live(), &server_key, &dir);
+    let server = commands.iter().filter(|c| host.allows_server_command(&c.name)).map(|c| Item {
         id: c.name.clone(),
         name: c.name.clone(),
         title: c.name.clone(),
@@ -591,6 +597,7 @@ pub fn pick_command(host: &mut dyn SlashHost, id: &str, menu: bool, tx: &mut Tx)
             let len = composer.text.len();
             composer.set_selection(0, len);
             composer.insert("");
+            host.slash_edited(tx);
         }
         host.run_builtin_command(command, tx);
         return;
@@ -623,6 +630,7 @@ pub fn pick_command(host: &mut dyn SlashHost, id: &str, menu: bool, tx: &mut Tx)
             c.set_marks(shifted_marks);
         }
     });
+    host.slash_edited(tx);
 }
 
 /// A sent `/name` naming an app command and no server one runs it, and the draft clears; a
@@ -643,6 +651,7 @@ pub fn run_slash(host: &mut dyn SlashHost, text: &str, tx: &mut Tx) -> bool {
         let len = composer.text.len();
         composer.set_selection(0, len);
         composer.insert("");
+        host.slash_edited(tx);
         host.run_slash_command(command, words, tx);
         return true;
     }
@@ -752,6 +761,7 @@ pub fn poll_commands(host: &mut dyn SlashHost, tx: &mut Tx) -> bool {
 /// A `/name args` draft naming a known command: the name and the arguments.
 pub fn slash_command(host: &dyn SlashHost, text: &str) -> Option<(String, String)> {
     let (name, args) = parse_slash(text)?;
+    if !host.allows_server_command(name) { return None; }
     let server_key = host.slash_server_key();
     let dir = host.slash_directory();
     host.slash()

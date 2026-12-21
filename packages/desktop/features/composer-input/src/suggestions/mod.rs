@@ -20,9 +20,30 @@ use machine::{Effect, Event, Pick, Popover, Saved};
 
 pub use history::{history_ids, history_rows};
 pub use popover::{boundary, max_height, suggest_search};
+pub use opencode_ui::popover::ComposerEdit;
+
+/// Only one list can own the keyboard. The scope identifies the draft and
+/// the editor index identifies its field, which may be reused by another tab.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub enum Target {
+    #[default]
+    Main,
+    Embedded { scope: std::rc::Rc<str>, editor: usize },
+}
+
+impl Target {
+    /// Return the embedded draft key, if the list belongs to a second editor.
+    pub fn scope(&self) -> Option<&str> {
+        match self {
+            Self::Main => None,
+            Self::Embedded { scope, .. } => Some(scope),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Suggest {
+    pub target: Target,
     pub state: Popover,
     /// The search field of the commands menu and of the history list.
     pub search: TextEdit,
@@ -37,7 +58,7 @@ pub trait SuggestionsHost {
     fn suggest_mut(&mut self) -> &mut Suggest;
 
     /// Active composer editor (read).
-    fn composer(&self) -> &TextEdit;
+    fn composer(&self) -> ComposerEdit<'_>;
     /// Active composer editor (write).
     fn composer_mut(&mut self) -> &mut TextEdit;
 
@@ -106,8 +127,8 @@ pub trait SuggestionsHost {
     fn close_directory_search(&mut self) {}
 
     /// Inserts the picked `@` mention pill for `key`.
-    fn pick_mention(&mut self, key: &str) {
-        let _ = key;
+    fn pick_mention(&mut self, key: &str, tx: &mut Tx) {
+        let _ = (key, tx);
     }
     /// Runs or inserts the picked `/` command `id` (`menu`: chosen from the commands menu).
     fn pick_command(&mut self, id: &str, menu: bool, tx: &mut Tx) {
@@ -224,7 +245,7 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
             }
         }
         Effect::SetText(text) => put_end(&Entry { text, pills: Vec::new() }, host.composer_mut()),
-        Effect::Mention(key) => host.pick_mention(&key),
+        Effect::Mention(key) => host.pick_mention(&key, tx),
         Effect::Command { id, menu } => {
             host.pick_command(&id, menu, tx);
             if !host.suggest().state.is_open() && directory_argument(&host.composer().text, host).is_some() {
@@ -579,7 +600,7 @@ fn history_key_in(
     let entries = host.prompts().entries(host.shell_mode()).len();
     let draft = {
         let composer = host.composer();
-        Saved { entry: Entry::of(composer), caret }
+        Saved { entry: Entry::of(&composer), caret }
     };
     let stepped = suggest(host, Event::HistoryStep { up, len, caret, entries, draft }, tx);
     if stepped {
@@ -610,8 +631,10 @@ fn open_history(host: &dyn SuggestionsHost, tx: &mut Tx, schedule: fn(&mut Tx)) 
 
 #[inline(never)]
 fn apply_open_history(host: &mut dyn SuggestionsHost, rect: Option<[f32; 4]>, tx: &mut Tx) {
-    let composer = host.composer();
-    let saved = Saved { entry: Entry::of(composer), caret: composer.focus };
+    let saved = {
+        let composer = host.composer();
+        Saved { entry: Entry::of(&composer), caret: composer.focus }
+    };
     let height = rect.map(|r| r[3].round()).filter(|h| h.is_finite() && *h > 0.0);
     let s = host.suggest_mut();
     s.search = TextEdit::new("");

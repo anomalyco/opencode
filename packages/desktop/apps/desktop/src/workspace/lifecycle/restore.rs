@@ -708,7 +708,7 @@ impl App {
         if !self.window.is_settings() { persist::poll_restore_side(self, now); split::note_flushed(self, now); }
     }
     pub(crate) fn composer_holds(&self, key: &str) -> bool { composer_holds(self, key) }
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Read the files of a secondary draft by its window-local `key`.
     pub(crate) fn draft_parked(&self, key: &str) -> Option<Parked> { draft_parked(self, key) }
     pub(crate) fn park_draft(&mut self, key: String, text: String, parked: Parked) { park_draft(self, key, text, parked); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
     pub(crate) fn draft_has_content(&self, key: &str) -> bool { draft_has_content(self, key) }

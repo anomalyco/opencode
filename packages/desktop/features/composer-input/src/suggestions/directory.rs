@@ -28,6 +28,7 @@ pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<
         .map_or(0.0, f32::from_bits);
     let paths_ref = paths.as_slice();
     let spec = ComposerPopupSpec {
+        anchor: "composer".into(),
         key: "directory",
         label: opencode_i18n::t!("rune.composer.directories"),
         empty: opencode_i18n::t!("ui.promptInput.noMatchingItems"),

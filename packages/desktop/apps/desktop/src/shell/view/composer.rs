@@ -299,30 +299,10 @@ impl ComposerHost for App {
     fn composer_active_option(&self) -> Option<String> {
         // When the commands popover's own search input is active, that combobox carries `active_descendant`
         // (`suggestionsOpen` in `packages/app/src/composer/editor/editor.tsx:121-122`, `opencode#67958`).
-        if self.kernel.slots.get(&crate::suggestions::SUGGEST).search.focused {
-            return None;
-        }
-        self.mention_active()
-            .map(|k| format!("mention-{k}"))
-            .or_else(|| self.directory_active().map(|id| format!("directory-{id}")))
-            .or_else(|| self.slash_active().map(|id| format!("command-{id}")))
+        self.suggestion_option(None)
     }
     fn composer_active_popup(&self) -> Option<&'static str> {
-        let suggest = self.kernel.slots.get(&crate::suggestions::SUGGEST);
-        if suggest.search.focused {
-            return None;
-        }
-        if self.mention_query().is_some() {
-            Some("mentions")
-        } else if suggest.state.directory().is_some()
-            && !crate::mentions::directory::paths(self).is_empty()
-        {
-            Some("directory")
-        } else if suggest.state.commands().is_some() {
-            Some("commands")
-        } else {
-            None
-        }
+        self.suggestion_popup(None)
     }
     fn composer_edit(&self) -> &TextEdit {
         rune::Tracked::untracked(&self.composer)
@@ -346,9 +326,11 @@ impl ComposerHost for App {
         *self.kernel.slots.get(&crate::attachments::ALT_HELD)
     }
     fn composer_active_attachment(&self) -> Option<String> {
+        if self.kernel.slots.untracked(&crate::suggestions::SUGGEST).target.scope().is_some() { return None; }
         crate::mentions::active(self).and_then(|id| id.strip_prefix("attachment:").map(str::to_owned))
     }
     fn composer_mention_attachment(&mut self, key: &str, tx: &mut Tx) {
+        self.target_suggestions(crate::suggestions::Target::Main);
         let pairs = composer_attachment_pairs(self);
         let labels = crate::mentions::attachment_mention_labels(&pairs, &self.composer);
         let Some(label) = labels.get(key) else { return };
@@ -552,10 +534,8 @@ impl ComposerHost for App {
         let queued = matches!(rune::Tracked::untracked(&self.route), Route::Session { id, .. } if self.inbox_for(id).is_some_and(|i| i.queued().next().is_some()));
         if self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
             t!("prompt.placeholder.shell", example = "git status")
-        } else if self.composer_busy() || queued {
-            t!("ui.promptInput.placeholder.followUp", slash = "/", at = "@")
         } else {
-            t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
+            session_view::composer::prompt_placeholder(self.composer_busy() || queued)
         }
     }
     fn composer_ghost_text(&self) -> Option<(&str, &str)> {
@@ -610,6 +590,7 @@ impl ComposerHost for App {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
+        self.target_suggestions(crate::suggestions::Target::Main);
         // A commit can arrive before the sequence's focus poll ever sees the preedit.
         if tx.input_cause() == Some(rune::InputCause::ImeCommit) {
             crate::key_sequence::cancel(self, tx);

@@ -649,7 +649,7 @@ fn attached_entries(host: &dyn MentionsHost) -> Vec<(String, String, String)> {
         return Vec::new();
     }
     let pairs: Vec<(String, String)> = raw.iter().map(|a| (a.id.clone(), a.filename.clone())).collect();
-    let labels = crate::attachment_mention_labels(&pairs, host.composer());
+    let labels = crate::attachment_mention_labels(&pairs, &host.composer());
     raw.into_iter()
         .map(|a| {
             let label = labels.get(&a.id).cloned().unwrap_or(a.filename);

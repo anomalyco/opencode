@@ -79,6 +79,7 @@ impl App {
     }
 
     pub(crate) fn submit_mode_from(&mut self, mode: SubmitMode, origin: PromptOrigin<'_>, tx: &mut Tx) {
+        self.target_suggestions(crate::suggestions::Target::Main);
         // Finish before capturing a draft or confirming a queue edit. Dictation
         // resumes here with the original delivery mode and optional preview.
         if matches!(origin, PromptOrigin::Editor | PromptOrigin::Deferred)
@@ -201,6 +202,7 @@ impl App {
     }
 
     fn send_prompt(&mut self, mode: SubmitMode, origin: PromptOrigin<'_>, tx: &mut Tx) {
+        self.target_suggestions(crate::suggestions::Target::Main);
         let clear_draft = !matches!(origin, PromptOrigin::Comment(_));
         let alternate = mode == SubmitMode::Alternate;
         // Held, not dropped, while the session still opens (`submit.rs`).

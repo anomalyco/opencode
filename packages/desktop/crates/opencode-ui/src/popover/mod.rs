@@ -480,6 +480,9 @@ const COMPOSER_SECTION_SEP_H: f32 = 9.0;
 /// Row-count threshold above which [`composer_popup_with`] windows offscreen rows behind spacers.
 const COMPOSER_WINDOW_THRESHOLD: usize = 24;
 
+mod composer;
+pub use composer::{ComposerEdit, ComposerPlacement};
+
 /// The timeline's height over the composer, which the popover keeps some of in view
 /// (`editor.tsx:1271-1279`); none without one.
 pub fn composer_boundary<S: 'static>(cx: &rune::Cx<S>) -> Option<f32> {
@@ -545,6 +548,8 @@ pub enum ComposerPopupStyle {
 
 /// One composer suggestion popover's keys, wording, and optional chrome.
 pub struct ComposerPopupSpec {
+    /// The same editor card whose width was measured for this list.
+    pub anchor: String,
     /// The popover's key; its list and scroll are `<key>-list` and `<key>-scroll`.
     pub key: &'static str,
     pub label: &'static str,
@@ -676,7 +681,7 @@ fn composer_popup_inner(
         let top_inset = crate::style::safe_area()[0];
         let kb_inset = crate::style::keyboard_inset();
         if (top_inset > 0.0 || kb_inset > 0.0)
-            && let Some(room) = rune::memo::window_layout_with("composer", move |r| (r[1] - 8.0 - (top_inset + 8.0)).max(0.0))
+            && let Some(room) = rune::memo::window_layout_with(&spec.anchor, move |r| (r[1] - 8.0 - (top_inset + 8.0)).max(0.0))
         {
             h = h.min(room);
         }
@@ -750,7 +755,7 @@ fn composer_popup_inner(
         ComposerPopupStyle::ComposerRaised => col().elevate(p.raised).key(spec.key).radius(10.0).fill(crate::style::composer_fill(p)),
     };
     frame
-        .role("listbox").label(spec.label).above("composer", 8.0).w(spec.width).clip_soft(0.0).transition(Transition::none())
+        .role("listbox").label(spec.label).above(spec.anchor, 8.0).w(spec.width).clip_soft(0.0).transition(Transition::none())
         // A press anywhere on it leaves the composer focused: a blur would close the popover
         // under the pointer before its row's press landed (Kit's Scrawl, Nov 8).
         .preserve_focus_on_press(true)
