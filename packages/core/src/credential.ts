@@ -33,6 +33,21 @@ export const Event = Credential.Event
 export const expiring = (value: OAuth, now: number, margin: Duration.Input = Duration.minutes(5)) =>
   value.expires !== 0 && value.expires <= now + Duration.toMillis(margin)
 
+/**
+ * The credential a refused refresh leaves: still selected, so no other account takes over, but unusable until a new
+ * sign-in replaces it.
+ */
+export const invalidated = (credential: OAuth): OAuth => ({
+  ...credential,
+  access: "",
+  refresh: "",
+  expires: 0,
+  metadata: { ...credential.metadata, rejected: true },
+})
+
+/** Whether a refused refresh left this credential unusable; see {@link invalidated}. */
+export const isInvalidated = (value: Value) => value.type === "oauth" && value.metadata?.rejected === true
+
 export class Info extends Schema.Class<Info>("Credential.Info")({
   id: ID,
   integrationID: Integration.ID,
