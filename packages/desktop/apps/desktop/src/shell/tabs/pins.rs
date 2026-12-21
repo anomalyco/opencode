@@ -240,7 +240,11 @@ pub fn visible_uids(s: &App) -> Vec<String> {
 
 pub fn open_pin(s: &mut App, r: &PinRef, tx: &mut Tx) {
     crate::servers::runtime::switch(s, &r.server);
-    s.open(&r.session_id, tx);
+    if tx.by_keys() && tx.focus_within("sidebar-sections") {
+        s.open_from_tablist(&r.session_id, tx);
+    } else {
+        s.open(&r.session_id, tx);
+    }
 }
 
 /// A middle click on a pinned session (`pinned-area.tsx`'s `close`, opencode#66265): unpins it
