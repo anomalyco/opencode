@@ -28,6 +28,15 @@ fn hash_table_bytes<K, V>(cap: usize) -> usize {
 }
 
 #[inline]
+fn next_vec_cap<T>(len: usize, cap: usize) -> usize {
+    if len < cap {
+        return cap;
+    }
+    let min = if size_of::<T>() == 1 { 8 } else if size_of::<T>() <= 1024 { 4 } else { 1 };
+    cap.saturating_mul(2).max(min)
+}
+
+#[inline]
 fn owned_bytes(map_cap: usize, key_bytes: usize, vec_bytes: usize, pending_cap: usize) -> usize {
     size_of::<AgentCallIndex>()
         .saturating_add(hash_table_bytes::<Box<str>, Vec<CallLoc>>(map_cap))
@@ -193,7 +202,7 @@ impl AgentCalls {
                 }
                 has_empty_id |= t.id.is_empty();
                 if t.status == ToolStatus::Pending {
-                    let next_pcap = pending.capacity().max(pending.len().saturating_add(1));
+                    let next_pcap = next_vec_cap::<(CallLoc, Option<NonZeroU64>)>(pending.len(), pending.capacity());
                     if owned_bytes(by_child.capacity(), key_bytes, vec_bytes, next_pcap) > MAX_AGENT_CALL_INDEX_BYTES {
                         return Self::OverBudget;
                     }
@@ -203,7 +212,7 @@ impl AgentCalls {
                     let map_cap = by_child.capacity();
                     if let Some(list) = by_child.get_mut(child) {
                         let before = list.capacity();
-                        let next_lcap = before.max(list.len().saturating_add(1));
+                        let next_lcap = next_vec_cap::<CallLoc>(list.len(), before);
                         let next_vecs = vec_bytes.saturating_add(
                             next_lcap.saturating_sub(before).saturating_mul(size_of::<CallLoc>()),
                         );
@@ -215,7 +224,7 @@ impl AgentCalls {
                             list.capacity().saturating_sub(before).saturating_mul(size_of::<CallLoc>()),
                         );
                     } else {
-                        let next_cap = map_cap.max(by_child.len().saturating_add(1));
+                        let next_cap = if by_child.len() < map_cap { map_cap } else { map_cap.saturating_mul(2).max(3) };
                         let next_keys = key_bytes.saturating_add(child.len());
                         let next_vecs = vec_bytes.saturating_add(size_of::<CallLoc>());
                         if owned_bytes(next_cap, next_keys, next_vecs, pending.capacity()) > MAX_AGENT_CALL_INDEX_BYTES {
