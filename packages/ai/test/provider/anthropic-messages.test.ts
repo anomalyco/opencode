@@ -1,6 +1,6 @@
 import { internal } from "../../src/api-internal.js"
 import { describe, expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
 import {
   ai,
@@ -2027,6 +2027,79 @@ describe("Anthropic Messages route", () => {
         reason: "content-filter",
         raw: "refusal",
       })
+    }),
+  )
+
+  it.effect(
+    "fails with a retryable provider error on schema_enforcement_failed without finalizing open tool calls",
+    () =>
+      Effect.gen(function* () {
+        const body = sseEvents(
+          { type: "message_start", message: { usage: { input_tokens: 5 } } },
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "tool_use", id: "call_open", name: "lookup", input: {} },
+          },
+          { type: "message_delta", delta: { stop_reason: "schema_enforcement_failed" }, usage: { output_tokens: 2 } },
+          { type: "message_stop" },
+        )
+        const seen: Array<string> = []
+        const failure = yield* ai.stream(request).pipe(
+          Stream.tap((event) => Effect.sync(() => seen.push(event.type))),
+          Stream.runDrain,
+          Effect.provide(fixedResponse(body)),
+          Effect.flip,
+        )
+
+        expect(failure).toBeInstanceOf(AIError)
+        expect(failure.isRetryable).toBe(true)
+        expect(failure.reason).toMatchObject({
+          _tag: "Provider",
+          problem: "incomplete-stream",
+          code: "schema_enforcement_failed",
+        })
+        expect(seen).not.toContain("tool-call")
+        expect(seen).not.toContain("tool-input-error")
+      }),
+  )
+
+  it.effect("discards unclosed tool calls on max_tokens and refusal stops while keeping signatures", () =>
+    Effect.gen(function* () {
+      for (const [stopReason, expected] of [
+        ["max_tokens", "length"],
+        ["refusal", "content-filter"],
+      ] as const) {
+        const body = sseEvents(
+          { type: "message_start", message: { usage: { input_tokens: 5 } } },
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "thinking", thinking: "", signature: "" },
+          },
+          { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "" } },
+          { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig_empty" } },
+          { type: "content_block_stop", index: 0 },
+          {
+            type: "content_block_start",
+            index: 1,
+            content_block: { type: "tool_use", id: "call_cut", name: "lookup", input: {} },
+          },
+          { type: "message_delta", delta: { stop_reason: stopReason }, usage: { output_tokens: 3 } },
+          { type: "message_stop" },
+        )
+        const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
+        expect(response.finish).toEqual({ reason: expected, raw: stopReason })
+        expect(response.events.some((event) => event.type === "tool-call" || event.type === "tool-input-error")).toBe(
+          false,
+        )
+        const compiled = yield* compileRequest(
+          ai.request({ model: request.model, messages: [response.message], cache: "none" }),
+        )
+        expect(compiled.body.messages).toEqual([
+          { role: "assistant", content: [{ type: "thinking", thinking: "", signature: "sig_empty" }] },
+        ])
+      }
     }),
   )
 

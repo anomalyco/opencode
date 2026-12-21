@@ -23,10 +23,11 @@ use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, CacheHint,
     CacheMessagesPolicy, CachePolicy, CachePolicyObject, Capabilities, Client, CompactionPart,
     Compatibility, FinishReason, HttpOptions, HttpRequest, HttpResponse, MediaAsset, MediaPart,
-    Message, Model, ModelDefinition, NativeMetadata, Provider, ProviderProblem, ReasoningEffort,
-    ReasoningPart, Request, StreamEvent, SystemPart, TextPart, Timeout, TimeoutConfig,
-    TimeoutScope, ToolCallPart, ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart,
-    ToolResultPart, ToolResultValue, ToolUpdateKind, Transport, TransportError, UsageCostSource,
+    Message, Model, ModelDefinition, NativeMetadata, Provider, ProviderProblem,
+    ReasoningCapabilities, ReasoningDefault, ReasoningEffort, ReasoningPart, Request, StreamEvent,
+    SystemPart, TextPart, Timeout, TimeoutConfig, TimeoutScope, ToolCallPart, ToolChanges,
+    ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue,
+    ToolUpdateKind, Transport, TransportError, UsageCostSource,
 };
 use serde_json::{Value, json};
 
@@ -1323,6 +1324,66 @@ async fn maps_finish_reasons_refusal_details_nullable_usage_and_streamed_tools()
         assert_eq!(r.finish.detail.as_deref(), expected_detail);
     }
 
+    // schema_enforcement_failed fails with retryable Provider(IncompleteStream) and never emits unclosed tool calls
+    let schema_fail_body = sse_events(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_open", "name": "lookup", "input": {} } }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "schema_enforcement_failed" }, "usage": { "output_tokens": 2 } }),
+        json!({ "type": "message_stop" }),
+    ]);
+    let (client, _) = client_with_sse(schema_fail_body);
+    let mut stream = client.stream(base_request()).await.unwrap();
+    let mut saw_tool_call = false;
+    let mut err = None;
+    while let Some(item) = futures_util::StreamExt::next(&mut stream).await {
+        match item {
+            Ok(StreamEvent::ToolCall(_) | StreamEvent::ToolInputError(_)) => saw_tool_call = true,
+            Ok(_) => {}
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+    }
+    let err = err.expect("expected schema_enforcement_failed error");
+    assert!(err.is_retryable());
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            ..
+        }
+    ));
+    assert_eq!(err.code(), Some("schema_enforcement_failed"));
+    assert!(!saw_tool_call);
+
+    // Unclosed tool calls are discarded on max_tokens and refusal stops while keeping empty thinking signatures
+    for (raw, expected) in [
+        ("max_tokens", FinishReason::Length),
+        ("refusal", FinishReason::ContentFilter),
+    ] {
+        let body = sse_events(&[
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "", "signature": "" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "signature_delta", "signature": "sig_empty" } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "call_cut", "name": "lookup", "input": {} } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": raw }, "usage": { "output_tokens": 3 } }),
+            json!({ "type": "message_stop" }),
+        ]);
+        let (client, _) = client_with_sse(body);
+        let r = client.generate(base_request()).await.unwrap();
+        assert_eq!(r.finish.reason, expected);
+        assert!(
+            !r.message
+                .content
+                .iter()
+                .any(|p| matches!(p, AssistantContentPart::ToolCall(_)))
+        );
+        assert_eq!(r.message.content.len(), 1);
+    }
+
     // model_context_window_exceeded -> Length, pause_turn -> Stop
     for (raw, expected) in [
         ("model_context_window_exceeded", FinishReason::Length),
@@ -1728,6 +1789,10 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         ("anthropic/claude-fable-5.1", true),
         ("claude-fable-5-1@default", true),
         ("claude-fable-5-1@20260901", true),
+        ("claude-opus-5-6", true),
+        ("claude-sonnet-5-6", true),
+        ("claude-opus-5-6@default", true),
+        ("anthropic/claude-opus-5.6", true),
         ("claude-sonnet-6", true),
         ("claude-opus-5-20260901", false),
         ("claude-opus-4-8", false),
@@ -1802,6 +1867,35 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
             compiled.http_request.headers["anthropic-beta"],
             expected_beta
         );
+    }
+
+    // thinking-display-titles-2026-12-01 is emitted only when display is "titles"
+    for (id, display, expected) in [
+        (
+            "claude-opus-5-6",
+            "titles",
+            "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01,thinking-display-titles-2026-12-01",
+        ),
+        (
+            "claude-opus-5-6",
+            "summarized",
+            "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01",
+        ),
+        (
+            "claude-opus-4-8",
+            "titles",
+            "interleaved-thinking-2025-05-14,thinking-display-titles-2026-12-01",
+        ),
+    ] {
+        let compiled = client
+            .compile_request(
+                &Request::prompt(anthropic_model(id), "Hello").provider_options(
+                    AnthropicOptions::new()
+                        .thinking(AnthropicThinking::adaptive().display(display)),
+                ),
+            )
+            .unwrap();
+        assert_eq!(compiled.http_request.headers["anthropic-beta"], expected);
     }
 }
 
@@ -2016,6 +2110,65 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
         .unwrap();
     assert_eq!(bt.body["messages"].as_array().unwrap().len(), 2);
     assert_eq!(bt.body["output_config"], json!({ "effort": "low" }));
+
+    // Switching back to default effort uses each model's default (medium on Opus/Haiku 5.5+ and Sonnet 5.6+)
+    for (model, expected) in [
+        (anthropic_model("claude-opus-5"), "high"),
+        (anthropic_model("claude-sonnet-5-5"), "high"),
+        (anthropic_model("claude-fable-5-2"), "high"),
+        (anthropic_model("claude-opus-5-5"), "medium"),
+        (anthropic_model("claude-opus-5-6"), "medium"),
+        (anthropic_model("claude-sonnet-5-6"), "medium"),
+        (anthropic_model("claude-haiku-5-5"), "medium"),
+        (
+            anthropic::Anthropic::from_env()
+                .api_key("test")
+                .model_with(
+                    "claude-opus-5-6",
+                    ModelDefinition::default().capabilities(Capabilities {
+                        reasoning: Some(ReasoningCapabilities {
+                            default: Some(ReasoningDefault {
+                                kind: Some("effort".into()),
+                                value: Some(json!("xhigh")),
+                            }),
+                            ..ReasoningCapabilities::default()
+                        }),
+                        ..Capabilities::default()
+                    }),
+                )
+                .unwrap(),
+            "xhigh",
+        ),
+    ] {
+        let reset = client
+            .compile_request(
+                &Request::messages(
+                    model,
+                    [
+                        Message::user("One."),
+                        Message::effort(Some(ReasoningEffort::Low), None),
+                        Message::user("Two."),
+                        Message::effort(None, Some(ReasoningEffort::Low)),
+                        Message::user("Three."),
+                    ],
+                )
+                .cache(CachePolicy::None),
+            )
+            .unwrap();
+        let system_msgs: Vec<&Value> = reset.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .collect();
+        assert_eq!(
+            system_msgs,
+            vec![
+                &json!({ "role": "system", "content": [], "output_config": { "effort": "low" } }),
+                &json!({ "role": "system", "content": [], "output_config": { "effort": expected } }),
+            ]
+        );
+    }
 
     // Model ID support matrix + capability override
     for (id, supported) in [

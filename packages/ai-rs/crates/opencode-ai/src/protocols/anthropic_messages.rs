@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::api::{Api, CompiledRequest, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure};
 use crate::client::RunOptions;
-use crate::error::{AiError, AiErrorReason, HttpContext, Result};
+use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_threads::{self, ThreadObserver};
 use crate::protocols::prepare::{
     adds_tools, effort_update, fit_thinking_budget, parse_partial_json, reported_billing,
@@ -55,6 +55,7 @@ const MIN_THINKING_BUDGET: u64 = 1_024;
 const DEFAULT_EFFORT: &str = "high";
 const ANTHROPIC_BREAKPOINT_CAP: usize = 4;
 pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+pub const THINKING_TITLES_BETA: &str = "thinking-display-titles-2026-12-01";
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 const SSE_EVENTS: &[&str] = &[
@@ -527,6 +528,28 @@ pub fn supports_thinking_block_binding(request: &Request) -> bool {
         .is_some_and(|v| v.major > 5 || (v.major == 5 && v.minor >= 1))
 }
 
+fn default_claude_effort(request: &Request) -> &str {
+    if let Some(configured) = request
+        .model
+        .capabilities()
+        .reasoning
+        .as_ref()
+        .and_then(|r| r.default.as_ref())
+        && configured.kind.as_deref() == Some("effort")
+        && let Some(value) = configured.value.as_ref().and_then(Value::as_str)
+    {
+        return value;
+    }
+    let Some(v) = claude_version(request.model.id()) else {
+        return DEFAULT_EFFORT;
+    };
+    match v.family.as_str() {
+        "opus" | "haiku" if v.major > 5 || (v.major == 5 && v.minor >= 5) => "medium",
+        "sonnet" if v.major > 5 || (v.major == 5 && v.minor >= 6) => "medium",
+        _ => DEFAULT_EFFORT,
+    }
+}
+
 fn supports_native_system_updates(request: &Request) -> bool {
     if let Some(override_val) = request.model.capabilities().system_updates {
         return override_val;
@@ -819,8 +842,13 @@ fn required_beta_headers(body: &Map<String, Value>) -> Vec<&'static str> {
             .get("type")
             .and_then(Value::as_str)
             .is_some_and(|t| matches!(t, "disabled" | "between_tools"));
-        if !is_off && thinking.get("block_binding").is_some_and(|v| !v.is_null()) {
-            betas.push(THINKING_BINDING_BETA);
+        if !is_off {
+            if thinking.get("block_binding").is_some_and(|v| !v.is_null()) {
+                betas.push(THINKING_BINDING_BETA);
+            }
+            if thinking.get("display").and_then(Value::as_str) == Some("titles") {
+                betas.push(THINKING_TITLES_BETA);
+            }
         }
     }
 
@@ -2001,8 +2029,8 @@ fn lower_messages(
                     let effort = update
                         .effort
                         .as_ref()
-                        .map(|e| e.as_str())
-                        .unwrap_or(DEFAULT_EFFORT);
+                        .map(crate::schema::options::ReasoningEffort::as_str)
+                        .unwrap_or_else(|| default_claude_effort(request));
                     messages.push(json!({
                         "role": "system",
                         "content": [],
@@ -2618,7 +2646,8 @@ impl ParserState {
                             d.explanation.as_deref().filter(|s| !s.is_empty()),
                         )
                     }),
-                );
+                    raw_str,
+                )?;
                 Ok(Vec::new())
             }
             "message_stop" => {
@@ -3072,7 +3101,7 @@ impl ParserState {
                 let Some(delta) = obj.get("delta").and_then(Value::as_object) else {
                     return Err(self.invalid_event_raw(raw_str));
                 };
-                self.on_message_delta(obj, delta, raw);
+                self.on_message_delta(obj, delta, raw, raw_str)?;
                 Ok(Vec::new())
             }
             "message_stop" => {
@@ -3158,10 +3187,23 @@ impl ParserState {
         stop_reason: Option<&str>,
         stop_sequence: Option<&str>,
         stop_details: Option<(Option<&str>, Option<&str>)>,
-    ) {
+        raw_str: &str,
+    ) -> Result<()> {
         let Some(stop_reason) = stop_reason else {
-            return;
+            return Ok(());
         };
+        if stop_reason == "schema_enforcement_failed" {
+            return Err(AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
+                "Anthropic Messages stopped with schema_enforcement_failed",
+            )
+            .with_body(Some(raw_str.to_owned()))
+            .with_http(Some(self.http_ctx.clone()))
+            .with_code(Some("schema_enforcement_failed".to_owned())));
+        }
         let native = match stop_sequence {
             Some(seq) => {
                 let mut m = Map::new();
@@ -3184,6 +3226,7 @@ impl ParserState {
             finish = finish.with_detail(d);
         }
         self.pending_finish = Some(PendingFinish { finish, native });
+        Ok(())
     }
 
     fn on_message_delta(
@@ -3191,7 +3234,8 @@ impl ParserState {
         obj: &Map<String, Value>,
         delta: &Map<String, Value>,
         raw: &Value,
-    ) {
+        raw_str: &str,
+    ) -> Result<()> {
         if let Some(usage_val) = obj.get("usage")
             && let Some(mapped) = map_usage(usage_val, &self.metadata_key, Some(raw))
         {
@@ -3214,7 +3258,8 @@ impl ParserState {
             delta.get("stop_reason").and_then(Value::as_str),
             delta.get("stop_sequence").and_then(Value::as_str),
             stop_details,
-        );
+            raw_str,
+        )
     }
 
     fn on_message_stop(&mut self) -> Result<Vec<StreamEvent>> {
@@ -3233,9 +3278,19 @@ impl ParserState {
         let mut reasoning_ends = Vec::new();
         let mut text_ends = Vec::new();
 
+        let incomplete = self.pending_finish.as_ref().is_some_and(|pf| {
+            matches!(
+                pf.finish.reason,
+                FinishReason::Length | FinishReason::ContentFilter | FinishReason::Error
+            )
+        });
         for (_, block) in remaining {
             match block {
-                OpenBlock::Tool(tool) => tool_events.extend(self.finish_tool(tool)?),
+                OpenBlock::Tool(tool) => {
+                    if !incomplete {
+                        tool_events.extend(self.finish_tool(tool)?);
+                    }
+                }
                 OpenBlock::Reasoning { id, signature } => {
                     let native = signature.map(|sig| {
                         let mut m = Map::new();
@@ -3383,6 +3438,7 @@ fn map_finish_reason(reason: &str) -> FinishReason {
         "max_tokens" | "model_context_window_exceeded" => FinishReason::Length,
         "tool_use" => FinishReason::ToolCalls,
         "refusal" => FinishReason::ContentFilter,
+        "schema_enforcement_failed" => FinishReason::Error,
         _ => FinishReason::Unknown,
     }
 }

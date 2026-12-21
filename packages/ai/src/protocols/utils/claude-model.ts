@@ -1,6 +1,7 @@
 import type { LLMRequest } from "../../schema/index.js"
 
 export const THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
+export const THINKING_TITLES_BETA = "thinking-display-titles-2026-12-01"
 
 // Accept gateway namespaces and Vertex suffixes without treating a snapshot date as a minor version.
 export const claudeVersion = (id: string) => {
@@ -18,3 +19,15 @@ export const claudeAtLeast = (id: string, major: number, minor = 0) => {
 
 export const supportsThinkingBlockBinding = (model: LLMRequest["model"]) =>
   model.capabilities?.reasoning?.blockBinding ?? claudeAtLeast(model.id, 5, 1)
+
+export const defaultClaudeEffort = (model: LLMRequest["model"]) => {
+  const configured = model.capabilities?.reasoning?.default
+  if (configured?.type === "effort") return configured.value
+  const version = claudeVersion(model.id)
+  if (version === undefined) return "high"
+  if (version.family === "opus" || version.family === "haiku")
+    return version.major > 5 || (version.major === 5 && version.minor >= 5) ? "medium" : "high"
+  if (version.family === "sonnet")
+    return version.major > 5 || (version.major === 5 && version.minor >= 6) ? "medium" : "high"
+  return "high"
+}

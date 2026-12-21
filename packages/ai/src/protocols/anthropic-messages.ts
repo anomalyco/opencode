@@ -30,7 +30,13 @@ import { classifyProviderFailure } from "../provider-error.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
 import { addsTools, toolsUpdate, type ToolUpdateEncoding } from "../tool-updates.js"
 import * as Cache from "./utils/cache.js"
-import { claudeVersion, supportsThinkingBlockBinding, THINKING_BINDING_BETA } from "./utils/claude-model.js"
+import {
+  claudeVersion,
+  defaultClaudeEffort,
+  supportsThinkingBlockBinding,
+  THINKING_BINDING_BETA,
+  THINKING_TITLES_BETA,
+} from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
 
@@ -39,7 +45,6 @@ export const DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
 export const PATH = "/messages"
 export const DEFAULT_MAX_TOKENS = 32_000
 const MIN_THINKING_BUDGET = 1_024
-const DEFAULT_EFFORT = "high"
 
 const SSE_EVENTS = new Set([
   "message",
@@ -225,7 +230,7 @@ const AnthropicThinkingBlockBinding = Schema.Struct({
 })
 
 const AnthropicThinkingFields = {
-  display: Schema.optional(knownString<"summarized" | "omitted">()),
+  display: Schema.optional(knownString<"summarized" | "omitted" | "titles" | "updates">()),
   block_binding: Schema.optional(AnthropicThinkingBlockBinding),
 }
 const AnthropicThinkingEnabled = Schema.Struct({
@@ -782,7 +787,11 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
       const update = effortUpdate(message)
       if (update) {
         // Accepted at any position, so the text-update placement rules do not apply.
-        messages.push({ role: "system", content: [], output_config: { effort: update.effort ?? DEFAULT_EFFORT } })
+        messages.push({
+          role: "system",
+          content: [],
+          output_config: { effort: update.effort ?? defaultClaudeEffort(request.model) },
+        })
         continue
       }
       // Held like text updates, so one between a tool call and its result lands after the result. Planning keeps a
@@ -1011,6 +1020,7 @@ const mapFinishReason = (reason: string | null | undefined): FinishReason => {
   if (reason === "max_tokens" || reason === "model_context_window_exceeded") return "length"
   if (reason === "tool_use") return "tool-calls"
   if (reason === "refusal") return "content-filter"
+  if (reason === "schema_enforcement_failed") return "error"
   return "unknown"
 }
 
@@ -1360,7 +1370,14 @@ const onMessageDelta = (
 const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
   if (Object.keys(state.compactions).length)
     return yield* ProviderShared.eventError(ADAPTER, "Response ended with an incomplete compaction block")
-  const result = yield* ToolStream.finishAll(ADAPTER, state.tools)
+  // Discard tool calls left open without `content_block_stop` on an early stop so truncated inputs never execute.
+  const incomplete =
+    state.pendingFinish?.reason === "length" ||
+    state.pendingFinish?.reason === "content-filter" ||
+    state.pendingFinish?.reason === "error"
+  const result = incomplete
+    ? { tools: ToolStream.empty<number>(), events: NO_EVENTS }
+    : yield* ToolStream.finishAll(ADAPTER, state.tools)
   const events: StreamEvent[] = []
   const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
   events.push(...result.events)
@@ -1472,6 +1489,18 @@ const step = (state: ParserState, event: AnthropicEvent) => {
   if (event.type === "message_delta") {
     const decoded = decodeAnthropicStreamDelta(event.delta)
     if (Option.isNone(decoded)) return invalidStreamEvent(event)
+    if (decoded.value.stop_reason === "schema_enforcement_failed") {
+      return Effect.fail(
+        new AIError({
+          reason: new AIError.Provider({
+            message: "Anthropic Messages stopped with schema_enforcement_failed",
+            body: ProviderShared.encodeJson(event),
+            code: "schema_enforcement_failed",
+            problem: "incomplete-stream",
+          }),
+        }),
+      )
+    }
     return Effect.succeed(onMessageDelta(state, { ...event, delta: decoded.value }))
   }
   if (event.type === "message_stop") return onMessageStop(state)
@@ -1565,7 +1594,10 @@ function requiredBetaHeaders(
   if (body.speed !== undefined) betas.push("fast-mode-2026-02-01")
 
   const thinking = body.thinking
-  if (thinking && !isThinkingOff(thinking) && thinking.block_binding) betas.push(THINKING_BINDING_BETA)
+  if (thinking && !isThinkingOff(thinking)) {
+    if (thinking.block_binding) betas.push(THINKING_BINDING_BETA)
+    if (thinking.display === "titles") betas.push(THINKING_TITLES_BETA)
+  }
   return betas
 }
 
