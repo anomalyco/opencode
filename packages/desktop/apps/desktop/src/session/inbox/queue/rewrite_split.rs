@@ -14,7 +14,7 @@
 pub(super) fn install_eager() { opencode_feature_inbox::queue::rewrite_bridge::install(); }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub(super) use imp::{cancel_for_server, cancel_for_sessions, on_close, on_inbox_event, poll_if_pending, prune_first_for_session, setup_waker, spawn_restore, spawn_rewrite};
+pub(super) use imp::{cancel_for_server, cancel_for_sessions, flush_for_hide, on_close, on_inbox_event, poll_if_pending, prune_first_for_session, setup_waker, spawn_restore, spawn_rewrite};
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
@@ -60,7 +60,7 @@ mod imp {
         mode: HookMode::Retryable {
             surface: SURFACE_NAME, stale_toast: StaleToast::Once, on_retry_pending: None,
             on_failed: Some(|s, tx, _| {
-                let rec = recover_unwithdraws(s, rewrite_bridge::take_unwithdraws_if(|_| true));
+                let rec = recover_unwithdraws(s, rewrite_bridge::take_unwithdraws_if(|_| true), false);
                 rewrite_bridge::cancel_all_pending(); clear_origins();
                 let _reset = rewrite_bridge::take_driver_reset();
                 reset_unsettled_driver(s); tx.cancel_wake(INBOX_REWRITE_WAKE_KEY);
@@ -118,7 +118,19 @@ mod imp {
             CapturedOrigin::Foreground { .. } => false,
         }).unwrap_or(false)
     }
-    fn prune_stale_pending(s: &App) {
+    fn server_configured(s: &App, server: &ServerKey) -> bool {
+        s.live() && crate::servers::registry::list(s).iter().any(|e| same_peer_key(&e.key(), server))
+    }
+    fn same_server_origin(id: u64, server: &ServerKey) -> bool {
+        with_origin(id, |o| matches!(o, CapturedOrigin::Server { origin, .. } if same_peer_key(&origin.server, server))).unwrap_or(false)
+    }
+    fn prune_stale_pending(s: &mut App, tx: &mut Tx) {
+        if s.live() {
+            let dead = rewrite_bridge::take_unwithdraws_if(|u| {
+                with_origin(u.origin_id, |o| matches!(o, CapturedOrigin::Server { origin, .. } if !origin.token_alive() && server_configured(s, &origin.server))).unwrap_or(false)
+            });
+            if recover_unwithdraws(s, dead, true) { tx.instant(); }
+        }
         let active = s.checkout.active_untracked();
         let _changed = rewrite_bridge::retain_pending(
             |f| keep_server_entry(s, active, f.origin_id, &f.session, Some(f)),
@@ -144,7 +156,7 @@ mod imp {
     }
     fn sync_pending(s: &mut App, tx: &mut Tx) -> bool {
         if rewrite_bridge::take_driver_reset() { reset_unsettled_driver(s); tx.cancel_wake(INBOX_REWRITE_WAKE_KEY); }
-        prune_stale_pending(s);
+        prune_stale_pending(s, tx);
         if !rewrite_bridge::has_pending() { cancel_and_reset(s, Some(tx)); return false; }
         true
     }
@@ -167,18 +179,35 @@ mod imp {
         with_server_or_active(s, &origin.server, |s| if origin.matches_checkout_session(s, sid, session_known, session_dir.as_deref()) { ran = f(s); });
         ran
     }
-    fn restore_removed_to_draft(s: &mut App, session: &str, removed: Removed) {
-        if !drafts::composer_holds_session(s, session) { drafts::merge_parked_draft(s, session, removed.text, removed.files, Vec::new()); return; }
+    fn restore_removed_for_server(s: &mut App, server: &ServerKey, session: &str, removed: Removed) {
+        if !(crate::restore::composer_holds(s, session) && drafts::owns_session_draft_for(s, server, session)) {
+            drafts::merge_parked_draft_for(s, server.clone(), session, removed.text, removed.files, Vec::new());
+            return;
+        }
         let merged = machine::merged_text(&s.composer.text, &removed.text);
         let caret = merged.len();
         s.composer.replace_text(merged); s.composer.set_caret(caret);
         if !opencode_ui::style::touch_controls() { s.composer.focused = true; }
         s.composer_ext.attach.files.extend(removed.files);
     }
-    fn recover_unwithdraws(s: &mut App, items: Vec<PendingUnwithdraw>) -> bool {
-        items.into_iter().fold(false, |acc, PendingUnwithdraw { origin_id, session, removed }| {
-            acc | run_on_server(s, origin_id, &session, |s| { restore_removed_to_draft(s, &session, removed); true })
-        })
+    fn recover_one_unwithdraw(s: &mut App, u: PendingUnwithdraw, allow_dead: bool) -> bool {
+        let Some(CapturedOrigin::Server { origin, session_known, session_dir }) = take_origin(u.origin_id) else { return false };
+        if !allow_dead {
+            let mut keep = None;
+            if origin.token_alive() {
+                with_server_or_active(s, &origin.server, |s| {
+                    if origin.matches_checkout(s) {
+                        keep = Some(origin.matches_checkout_session(s, &u.session, session_known, session_dir.as_deref()));
+                    }
+                });
+            }
+            if !keep.unwrap_or_else(|| server_configured(s, &origin.server)) { return false; }
+        }
+        restore_removed_for_server(s, &origin.server, &u.session, u.removed);
+        true
+    }
+    fn recover_unwithdraws(s: &mut App, items: Vec<PendingUnwithdraw>, allow_dead: bool) -> bool {
+        items.into_iter().fold(false, |acc, u| acc | recover_one_unwithdraw(s, u, allow_dead))
     }
 
     #[inline(never)]
@@ -211,11 +240,14 @@ mod imp {
     fn cancel_matching(s: &mut App, server: &ServerKey, ids: Option<&[String]>) {
         if rewrite_bridge::is_ready() || !rewrite_bridge::has_pending() { return; }
         let active = same_peer_key(s.checkout.active_untracked(), server);
-        let keep = |id: u64, sid: &str| ids.is_some_and(|l| !l.iter().any(|x| x.as_str() == sid)) || with_origin(id, |o| match o {
+        let keep_sid = |sid: &str| ids.is_some_and(|l| !l.iter().any(|x| x.as_str() == sid));
+        let keep = |id: u64, sid: &str| keep_sid(sid) || with_origin(id, |o| match o {
             CapturedOrigin::Foreground { origin, .. } => !(origin.belongs_to_server(server) || (active && origin.server.is_none())),
             CapturedOrigin::Server { origin, .. } => !origin.belongs_to_server(server),
         }).unwrap_or(false);
-        let _changed = rewrite_bridge::retain_pending(|f| keep(f.origin_id, &f.session), |u| keep(u.origin_id, &u.session), |a| keep(a.origin_id(), a.session()));
+        let keep_u = |u: &PendingUnwithdraw| keep_sid(&u.session)
+            || with_origin(u.origin_id, |o| matches!(o, CapturedOrigin::Server { origin, .. } if !same_peer_key(&origin.server, server))).unwrap_or(false);
+        let _changed = rewrite_bridge::retain_pending(|f| keep(f.origin_id, &f.session), keep_u, |a| keep(a.origin_id(), a.session()));
         if !rewrite_bridge::has_pending() { cancel_and_reset(s, None); }
     }
     fn prune_first_matching(s: &mut App, sid: &str, mut keep_item: impl FnMut(&App, &PendingFirst) -> bool) {
@@ -244,16 +276,25 @@ mod imp {
         if !rewrite_bridge::is_ready() && rewrite_bridge::has_pending_first() { prune_first_matching(s, sid, |s, f| first_still_valid(s, &f.session, &f.id, f.was_queued)); }
     }
     pub(in super::super) fn cancel_for_server(s: &mut App, server: &ServerKey) {
-        if !rewrite_bridge::is_ready() && s.live() && crate::servers::registry::list(s).iter().any(|e| same_peer_key(&e.key(), server)) {
-            let taken = rewrite_bridge::take_unwithdraws_if(|u| with_origin(u.origin_id, |o| matches!(o, CapturedOrigin::Server { origin, .. } if origin.belongs_to_server(server))).unwrap_or(false));
+        if !rewrite_bridge::is_ready() && server_configured(s, server) {
+            let taken = rewrite_bridge::take_unwithdraws_if(|u| same_server_origin(u.origin_id, server));
             let drained = !taken.is_empty();
-            let _rec = recover_unwithdraws(s, taken);
+            let _rec = recover_unwithdraws(s, taken, true);
             if drained && !rewrite_bridge::has_pending() { cancel_and_reset(s, None); return; }
         }
         cancel_matching(s, server, None);
     }
     pub(in super::super) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String]) { cancel_matching(s, server, Some(ids)); }
-    pub(in super::super) fn on_close(s: &mut App) { let _rec = recover_unwithdraws(s, rewrite_bridge::take_unwithdraws_if(|_| true)); SPEC.on_close(s); clear_origins(); if rewrite_bridge::take_driver_reset() { reset_unsettled_driver(s); } }
+    /// Recovers buffered `unwithdraw` entries before a forced draft flush (`pagehide` / hide)
+    /// without marking `HookSplitLocal` closed so BFCache restore or tab unhide can still load.
+    pub(in super::super) fn flush_for_hide(s: &mut App) {
+        if rewrite_bridge::is_ready() || !rewrite_bridge::has_pending() { return; }
+        let taken = rewrite_bridge::take_unwithdraws_if(|_| true);
+        if taken.is_empty() { return; }
+        let _rec = recover_unwithdraws(s, taken, false);
+        if !rewrite_bridge::has_pending() { cancel_and_reset(s, None); }
+    }
+    pub(in super::super) fn on_close(s: &mut App) { let _rec = recover_unwithdraws(s, rewrite_bridge::take_unwithdraws_if(|_| true), false); SPEC.on_close(s); clear_origins(); if rewrite_bridge::take_driver_reset() { reset_unsettled_driver(s); } }
     pub(in super::super) fn spawn_restore(s: &App, key: ServerKey, task: RestoreTask, apply: ApplyReplyFn) { if let Some(e) = EXEC_HOOKS.get() { (e.spawn_restore)(s, key, task, apply); } }
     pub(in super::super) fn spawn_rewrite(s: &App, key: ServerKey, task: RewriteTask, apply: ApplyReplyFn) { if let Some(e) = EXEC_HOOKS.get() { (e.spawn_rewrite)(s, key, task, apply); } }
 }

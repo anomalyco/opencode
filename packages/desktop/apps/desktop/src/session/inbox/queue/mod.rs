@@ -109,6 +109,8 @@ pub(super) fn park_edit(host: &mut App, session: &str) { split::park_edit(host, 
 pub(super) fn resume_edit(host: &mut App, session: &str) { split::resume_edit(host, session); }
 pub(super) fn leave_edit(host: &mut App, session: &str) { split::leave_edit(host, session); }
 pub(super) fn leave_edits(host: &mut App) { split::leave_edits(host); }
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn flush_pending_rewrite_undo(s: &mut App) { rewrite_split::flush_for_hide(s); }
 
 pub(super) fn composer_draft(host: &App) -> machine::Draft {
     let composer = QueueHost::composer(host);
