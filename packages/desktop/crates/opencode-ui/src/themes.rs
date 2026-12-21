@@ -541,10 +541,10 @@ pub fn set_raised_contrast(on: bool) {
 
 static BASE_THEME: OnceLock<Option<Value>> = OnceLock::new();
 
-/// Cached parsed `assets/theme.json` (`palette::THEME`) so resolving themes never re-parses the
-/// base JSON or round-trips `Value -> String -> Value`.
+/// Cached `assets/theme.json` value reconstructed lazily from `palette::default_oc2` so resolving
+/// non-default themes never embeds or re-parses a separate JSON copy.
 pub(crate) fn base_theme_value() -> Option<&'static Value> {
-    BASE_THEME.get_or_init(|| serde_json::from_str(crate::palette::THEME).ok()).as_ref()
+    BASE_THEME.get_or_init(|| Some(crate::palette::default_oc2::base_value())).as_ref()
 }
 
 fn overlay_base(i: usize, base: &Map<String, Value>, mode: Option<bool>) -> Option<Value> {
@@ -592,15 +592,8 @@ pub(crate) fn value_for_mode(i: usize, dark: bool) -> Option<Value> {
 /// `base` (the default theme's JSON) with theme `i`'s tokens laid over both modes (the default's
 /// are its code colours alone), or None when `base` has no modes to lay them over.
 pub fn json(i: usize, base: &str) -> Option<String> {
-    let merged = if std::ptr::eq(base.as_ptr(), crate::palette::THEME.as_ptr())
-        && base.len() == crate::palette::THEME.len()
-    {
-        overlay_base(i, base_theme_value()?.as_object()?, None)?
-    } else {
-        let parsed: Value = serde_json::from_str(base).ok()?;
-        overlay_base(i, parsed.as_object()?, None)?
-    };
-    Some(merged.to_string())
+    let parsed: Value = serde_json::from_str(base).ok()?;
+    Some(overlay_base(i, parsed.as_object()?, None)?.to_string())
 }
 
 

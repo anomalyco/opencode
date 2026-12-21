@@ -66,6 +66,53 @@ pub fn on_loaded(wake: impl Fn() + Send + Sync + 'static) {
     drop(prev);
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn locale_url(id: &str) -> String {
+    format!("i18n/{id}.json?k={KEYS_HASH_HEX}")
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn warn_load_failure(id: &str, why: &str) {
+    web_sys::console::warn_1(
+        &format!("opencode: the {id} messages didn't load ({why}); the page stays in English")
+            .into(),
+    );
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_locale_load(
+    index: usize,
+    id: &str,
+    fetched: Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>,
+) {
+    let loaded = fetched
+        .map_err(|e| format!("{e:?}"))
+        .and_then(|v| v.as_string().ok_or_else(|| "an empty answer".to_owned()))
+        .and_then(|json| {
+            if CATALOG.present(index) {
+                return Ok(None);
+            }
+            load_locale_json(index, &json).map(Some)
+        });
+    match loaded {
+        Ok(added) => {
+            if let Some(bytes) = added {
+                LOADED_BYTES.fetch_add(bytes, Ordering::Relaxed);
+            }
+            if WANTED.load(Ordering::SeqCst) == index && I18N.set_locale(index) {
+                let wake = WAKER
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if let Some(wake) = wake {
+                    wake();
+                }
+            }
+        }
+        Err(why) => warn_load_failure(id, &why),
+    }
+}
+
 /// Returns `true` when `index` is ready in `CATALOG` right now; otherwise starts an asynchronous
 /// `fetch` that activates `index` and wakes the window when it lands (if still the newest pick).
 pub(crate) fn load_or_spawn(index: usize, id: &str) -> bool {
@@ -80,40 +127,17 @@ pub(crate) fn load_or_spawn(index: usize, id: &str) -> bool {
                 return true;
             }
             Err(why) => {
-                web_sys::console::warn_1(&format!("opencode: the {id} messages didn't load ({why}); the page stays in English").into());
+                warn_load_failure(id, &why);
                 return false;
             }
         }
     }
     let id = id.to_owned();
-    let url = format!("i18n/{id}.json?k={KEYS_HASH_HEX}");
+    let url = locale_url(&id);
     wasm_bindgen_futures::spawn_local(async move {
-        let loaded = fetch_locale_text(&url)
-            .await
-            .map_err(|e| format!("{e:?}"))
-            .and_then(|v| v.as_string().ok_or_else(|| "an empty answer".to_owned()))
-            .and_then(|json| {
-                if CATALOG.present(index) {
-                    return Ok(None);
-                }
-                load_locale_json(index, &json).map(Some)
-            });
-        match loaded {
-            Ok(added) => {
-                if let Some(bytes) = added {
-                    LOADED_BYTES.fetch_add(bytes, Ordering::Relaxed);
-                }
-                if WANTED.load(Ordering::SeqCst) == index && I18N.set_locale(index) {
-                    let wake = WAKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-                    if let Some(wake) = wake {
-                        wake();
-                    }
-                }
-            }
-            Err(why) => {
-                web_sys::console::warn_1(&format!("opencode: the {id} messages didn't load ({why}); the page stays in English").into());
-            }
-        }
+        let fetched = fetch_locale_text(&url).await;
+        drop(url);
+        finish_locale_load(index, &id, fetched);
     });
     false
 }

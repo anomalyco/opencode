@@ -312,34 +312,53 @@ fn save(list: &[Server]) {
     (adapter::server_env().save_server_list)(list);
 }
 
-/// `checkServerHealth`: `/api/info` with Basic auth (`username` defaulting to `"opencode"`, and
-/// `password`), if any. Healthy only on OpenCode's own answer: a sign-in page a captive portal
-/// redirects to isn't a server. Blocks: off the app's thread only.
-pub async fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout: Duration) -> Health {
-    use opencode_kit::servers::probe::{RequestError, info};
-    let mut http = opencode_kit::servers::HttpBase {
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn build_check_http(url: &str, username: Option<&str>, password: Option<String>) -> opencode_kit::servers::HttpBase {
+    opencode_kit::servers::HttpBase {
         url: url.to_owned(),
         username: username.map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned),
-        password: password.map(str::to_owned),
-    };
-    let res = info(&http, timeout).await;
+        password,
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn expose_secret_password(password: Option<&machine::SecretString>) -> Option<String> {
+    password.map(|s| s.expose_secret(str::to_owned))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_check(
+    mut http: opencode_kit::servers::HttpBase,
+    res: Result<opencode_kit::servers::probe::ServerInfo, opencode_kit::servers::probe::RequestError>,
+) -> Health {
     if let Some(pw) = http.password.as_mut() {
         machine::wipe_string(pw);
     }
     match res {
         Ok(_) => Health::Healthy,
-        Err(RequestError::Status(401 | 403)) => Health::Unauthorized,
+        Err(opencode_kit::servers::probe::RequestError::Status(401 | 403)) => Health::Unauthorized,
         Err(_) => Health::Unreachable,
     }
 }
 
+/// `checkServerHealth`: `/api/info` with Basic auth (`username` defaulting to `"opencode"`, and
+/// `password`), if any. Healthy only on OpenCode's own answer: a sign-in page a captive portal
+/// redirects to isn't a server. Blocks: off the app's thread only.
+pub async fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout: Duration) -> Health {
+    let http = build_check_http(url, username, password.map(str::to_owned));
+    let res = opencode_kit::servers::probe::info(&http, timeout).await;
+    finish_check(http, res)
+}
+
 pub(super) async fn check_secret(url: &str, username: Option<&str>, password: Option<&machine::SecretString>, timeout: Duration) -> Health {
-    let mut pw = password.map(|s| s.expose_secret(str::to_owned));
-    let health = check(url, username, pw.as_deref(), timeout).await;
-    if let Some(p) = pw.as_mut() {
-        machine::wipe_string(p);
+    match expose_secret_password(password) {
+        None => check(url, username, None, timeout).await,
+        Some(pw) => {
+            let http = build_check_http(url, username, Some(pw));
+            let res = opencode_kit::servers::probe::info(&http, timeout).await;
+            finish_check(http, res)
+        }
     }
-    health
 }
 
 /// `servers.add`: by address, replacing the one saved there; `servers::health` picks up the

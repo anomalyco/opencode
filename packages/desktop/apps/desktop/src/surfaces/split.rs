@@ -1,5 +1,8 @@
 //! Shared helpers for lazy WebAssembly code-splitting surface boundaries (`#[rune::split]`).
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod hook_driver;
+
 use std::collections::VecDeque;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

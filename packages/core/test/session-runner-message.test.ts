@@ -1907,27 +1907,30 @@ Earlier work
     ])
   })
 
-  test("maps OpenAI persistent variant switches to disabled effort updates", () => {
-    const highRef = Model.Ref.make({
-      id: Model.ID.make("gpt-6.3-astra"),
-      providerID: Provider.ID.make("openai"),
-      variant: Model.VariantID.make("high"),
-    })
-    const persistentRef = Model.Ref.make({
-      id: Model.ID.make("gpt-6.3-astra"),
-      providerID: Provider.ID.make("openai"),
-      variant: Model.VariantID.make("persistent"),
-    })
-    const switched = SessionMessage.ModelSelected.make({
-      id: id("model-switched-persistent"),
-      type: "model-switched",
-      model: persistentRef,
-      previous: highRef,
-      time: { created },
-    })
+  test.each([Provider.ID.openai, Provider.ID.opencode])(
+    "maps %s persistent variant switches to disabled effort updates",
+    (providerID) => {
+      const highRef = Model.Ref.make({
+        id: Model.ID.make("gpt-6.3-astra"),
+        providerID,
+        variant: Model.VariantID.make("high"),
+      })
+      const persistentRef = Model.Ref.make({
+        id: Model.ID.make("gpt-6.3-astra"),
+        providerID,
+        variant: Model.VariantID.make("persistent"),
+      })
+      const switched = SessionMessage.ModelSelected.make({
+        id: id("model-switched-persistent"),
+        type: "model-switched",
+        model: persistentRef,
+        previous: highRef,
+        time: { created },
+      })
 
-    expect(toLLMMessages([switched], persistentRef, "openai")).toEqual([
-      Message.effort({ effort: "disabled", previous: "high" }),
-    ])
-  })
+      expect(toLLMMessages([switched], persistentRef, "openai")).toEqual([
+        Message.effort({ effort: "disabled", previous: "high" }),
+      ])
+    },
+  )
 })
