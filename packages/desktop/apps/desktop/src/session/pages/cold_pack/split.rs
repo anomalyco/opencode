@@ -228,7 +228,9 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
             settle(s, tx);
             (module.install_hooks)();
             Tracked::untracked(&s.pages).cold_pack_probe.set(ColdPackProbe::Unknown);
-            if s.checkout.keys_untracked_ref().nth(1).is_some() { crate::tick::note_bg_server_stream_backlog(s, tx); }
+            let mut has_parked = false;
+            s.checkout.for_each_parked(|_, pages, _, _| { has_parked = true; pages.cold_pack_probe.set(ColdPackProbe::Unknown); });
+            if has_parked { crate::tick::note_bg_server_stream_backlog(s, tx); }
             tx.wake_after(Duration::ZERO);
             wake_app(s);
             true
