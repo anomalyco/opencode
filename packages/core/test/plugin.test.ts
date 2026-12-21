@@ -283,6 +283,41 @@ it.effect("reports a failed plugin without blocking a healthy plugin", () =>
   }),
 )
 
+for (const scenario of [
+  { name: "a Promise", effect: async () => ({}) },
+  { name: "undefined", effect: () => undefined },
+]) {
+  it.effect(`reports a plugin whose effect returns ${scenario.name} without blocking a healthy plugin`, () =>
+    Effect.gen(function* () {
+      const plugins = yield* Plugin.Service
+      const commands = yield* Command.Service
+      yield* plugins.activate([
+        {
+          id: "broken",
+          revision: "1",
+          // @ts-expect-error untyped JavaScript plugins can return anything from effect
+          effect: scenario.effect,
+        },
+        {
+          id: "greeting",
+          revision: "1",
+          effect: (ctx) =>
+            ctx.command
+              .transform((editor) => editor.add({ name: "greet", execute: () => Effect.void }))
+              .pipe(Effect.asVoid),
+        },
+      ])
+      yield* plugins.awaitActivation
+
+      expect((yield* plugins.list()).find((plugin) => plugin.id === "broken")?.state).toMatchObject({
+        status: "failed",
+        error: expect.stringContaining('Plugin broken: "effect" must return an Effect. Use "setup"'),
+      })
+      expect(yield* commands.get("greet")).toBeDefined()
+    }),
+  )
+}
+
 it.effect("disables a plugin whose transform fails after setup without publishing its partial edits", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service

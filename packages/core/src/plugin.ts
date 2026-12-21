@@ -88,7 +88,15 @@ const layer = Layer.effect(
         })
       })
       const host = makeHost(plugin.id)
-      const exit = yield* Effect.suspend(() => plugin.effect(host)).pipe(
+      const exit = yield* Effect.suspend(() => {
+        const result = plugin.effect(host)
+        if (Effect.isEffect(result)) return result
+        // Untyped plugins can return anything. Running a non-Effect ends the fiber without unwinding it, which would
+        // leave the activation lock and readiness hold taken forever.
+        return Effect.fail(
+          new Error(`Plugin ${plugin.id}: "effect" must return an Effect. Use "setup" for a plain or async function.`),
+        )
+      }).pipe(
         grouped,
         inherit,
         Effect.updateContext((context: Context.Context<never>) =>
