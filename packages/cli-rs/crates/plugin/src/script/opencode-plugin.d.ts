@@ -1503,7 +1503,6 @@ declare module "opencode:plugin" {
       rich_media?: boolean
       mcp_apps?: boolean
       no_project?: boolean
-      freeze_panel_tabs?: boolean
       sidebar_multi_select?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {

@@ -611,14 +611,14 @@ struct TabMenuMeta {
 }
 
 /// The Freeze or Unfreeze row for tab `key`'s menu, also offered by panels with their own
-/// tab menu (such as terminals). A saved tab can always be unfrozen, even with the flag off.
+/// tab menu (such as terminals).
 pub fn freeze_label(host: &dyn PanelsHost, key: &str) -> Option<&'static str> {
     let reg = resolve_side_region(host)?;
     let entry = reg.entry(key)?;
     if entry.frozen {
         return Some(opencode_i18n::t!("rune.tabs.unfreeze"));
     }
-    (!entry.tab.pinned && !entry.tab.transient && host.can_freeze_tabs(&reg.session_id))
+    (!entry.tab.pinned && !entry.tab.transient)
         .then(|| opencode_i18n::t!("rune.tabs.freeze"))
 }
 
