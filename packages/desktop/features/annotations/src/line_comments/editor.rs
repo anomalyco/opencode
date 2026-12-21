@@ -58,13 +58,18 @@ fn earliest_loading_due(host: &dyn LineCommentsHost, now: f64) -> Option<f64> {
     earliest
 }
 
-// Non-`Tx` session/server pruning helpers in `peers.rs` cannot cancel directly; any armed wake
-// they orphan is replaced by the next `wake_at_key` or drains once as a no-op.
-fn sync_mention_wake(host: &dyn LineCommentsHost, tx: &mut Tx) {
-    match earliest_loading_due(host, tx.clock()) {
+fn apply_mention_wake(due: Option<f64>, tx: &mut Tx) {
+    match due {
         Some(due) => tx.wake_at_key(LINE_COMMENT_MENTION_WAKE_KEY, due),
         None => tx.cancel_wake(LINE_COMMENT_MENTION_WAKE_KEY),
     }
+}
+
+// Non-`Tx` session/server pruning helpers in `peers.rs` cannot cancel directly; any armed wake
+// they orphan is resynced on the next `poll` scan while another mode remains open, replaced by
+// the next `wake_at_key`, or drains once as a no-op.
+fn sync_mention_wake(host: &dyn LineCommentsHost, tx: &mut Tx) {
+    apply_mention_wake(earliest_loading_due(host, tx.clock()), tx);
 }
 
 /// Undo on a closed comment box's toast: it opens again where it stood, its words in it and
@@ -419,16 +424,22 @@ pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
             if lc.field_seq == seq {
                 lc.poll.set_mention_scan(next);
             }
+            // Rune drains any keyed wake at `<= now` before calling `poll`, so an elapsed
+            // inactive-server draft or a draft pruned without `Tx` can consume the shared key
+            // while a later draft is still pending; unconditionally re-arm the earliest
+            // strictly-future deadline (`> now + 1e-9`), or cancel when none remains.
+            apply_mention_wake(earliest_future.filter(|_| now.is_finite()), tx);
         } else {
             for spot in spots {
                 if !host.spot_on_active_server(&spot) {
                     continue;
                 }
                 let attempt = host.line_comments_untracked().mode(&spot).draft().map(|d| d.field.attempt).unwrap_or_default();
-                line_comment_field(host, &spot, FieldEvent::Failed { attempt }, tx);
+                step_line_comment_field(host, &spot, FieldEvent::Failed { attempt }, tx, false);
                 changed = true;
             }
             host.line_comments_untracked().poll.invalidate_mention();
+            sync_mention_wake(host, tx);
         }
     }
     changed | host::reveal(host, tx)
