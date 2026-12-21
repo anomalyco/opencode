@@ -6,8 +6,11 @@
 //! `HookSplitDriver` (`HookMode::Retryable`, `StaleToast::Once`). Because `on_drag` receives
 //! `&mut App` and `&mut Tx` after `tick::setup` populates `App::waker`, the first `Phase::Down`
 //! drives `HookSplitSpec::poll` directly, lazily attaching its coalesced `App::deliverer()` waker
-//! via `ensure_waker` with no scheduled poll system or `setup` hook. On native desktop and unsplit
-//! `wasm32`, every entrypoint dispatches synchronously.
+//! via `ensure_waker` with no scheduled poll system or `setup` hook. Because `HookSplitDriver`'s
+//! inner `SplitSlot` is private, `drive_poll` gates `HookSplitSpec::poll` on a live pending drag
+//! so cancelled drags never trigger automatic retry fetches or failure toasts; the next
+//! `Phase::Down` resumes polling (completing immediately if an in-flight load already resolved).
+//! On native desktop and unsplit `wasm32`, every entrypoint dispatches synchronously.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -111,7 +114,9 @@ mod imp {
         }
         (module.on_drag)(s, &pending.item, DragInput { phase: Phase::Down, pointer: pending.origin, cancelled: false }, tx);
         if let Some(pointer) = pending.last_move {
-            (module.on_drag)(s, &pending.item, DragInput { phase: Phase::Move, pointer, cancelled: false }, tx);
+            tx.chain_step(|tx| {
+                (module.on_drag)(s, &pending.item, DragInput { phase: Phase::Move, pointer, cancelled: false }, tx);
+            });
         }
     }
 
@@ -124,9 +129,43 @@ mod imp {
     }
 
     fn load_boxed() -> HookFuture { Box::pin(loader::load_plugin_dnd_module()) }
-    fn drive_poll(s: &mut App, tx: &mut Tx) -> bool { SPEC.poll(s, tx) }
     fn take_pending(s: &mut App) -> Option<PendingDrag> { s.kernel.slots.try_get_mut_untracked(&PENDING).and_then(Option::take) }
     fn has_request() -> bool { matches!(STATE.get(), BridgeState::Requested { .. }) }
+
+    fn rollback_requested() {
+        if let BridgeState::Requested { retry } = STATE.get() {
+            STATE.set(if retry { BridgeState::Failed { stale: false } } else { BridgeState::Idle });
+        }
+    }
+
+    fn cancel_pending(s: &mut App, tx: &mut Tx) -> bool {
+        let cleared = take_pending(s).is_some();
+        rollback_requested();
+        if cleared { tx.cancel_wake(WAKE_KEY); }
+        cleared
+    }
+
+    fn has_live_pending(s: &mut App) -> bool {
+        let Some(pending) = s.kernel.slots.try_untracked(&PENDING).and_then(Option::as_ref) else {
+            rollback_requested();
+            return false;
+        };
+        if engine::ready(s).is_some() && Tracked::untracked(&s.plugins).find(pending.item.plugin.as_ref()).is_some() {
+            return true;
+        }
+        drop(take_pending(s));
+        rollback_requested();
+        false
+    }
+
+    fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
+        if MODULE.get().is_some() || !has_live_pending(s) {
+            tx.cancel_wake(WAKE_KEY);
+            tx.live_only();
+            return false;
+        }
+        SPEC.poll(s, tx)
+    }
 
     fn take_requests() -> (bool, bool) {
         match STATE.get() {
@@ -174,7 +213,7 @@ mod imp {
                 tx.live_only();
             }
             Phase::Up => {
-                drop(take_pending(app));
+                cancel_pending(app, tx);
                 tx.live_only();
             }
         }
@@ -182,17 +221,18 @@ mod imp {
 
     pub(in super::super) fn on_key(app: &mut App, tx: &mut Tx) -> bool {
         if let Some(m) = MODULE.get() { return (m.on_key)(app, tx); }
-        if take_pending(app).is_some() { tx.cancel_pointer(); }
+        if cancel_pending(app, tx) { tx.cancel_pointer(); }
         false
     }
 
     pub(in super::super) fn clear_plugin(app: &mut App, plugin: &str) {
         if let Some(m) = MODULE.get() { (m.clear_plugin)(app, plugin); return; }
-        if let Some(slot) = app.kernel.slots.try_get_mut_untracked(&PENDING)
-            && slot.as_ref().is_some_and(|p| p.item.plugin.as_ref() == plugin)
-        {
-            *slot = None;
-        }
+        let matched = app.kernel.slots.try_get_mut_untracked(&PENDING).is_some_and(|slot| {
+            let same = slot.as_ref().is_some_and(|p| p.item.plugin.as_ref() == plugin);
+            if same { *slot = None; }
+            same
+        });
+        if matched { rollback_requested(); }
     }
 }
 

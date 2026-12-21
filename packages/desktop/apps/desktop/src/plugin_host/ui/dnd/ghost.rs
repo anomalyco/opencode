@@ -17,9 +17,7 @@ static DRAG_GRIP_ICON: Icon = Icon {
 
 /// Renders the drop-zone placement indicator and subtle live-offset drag ghost in `PLUGIN_TOP`.
 pub(crate) fn overlay(app: &App, p: &Pal) -> Vec<El> {
-    let Some(rt) = app.kernel.slots.try_get(&DRAG) else {
-        return Vec::new();
-    };
+    let rt = app.kernel.slots.get(&DRAG);
     let state = rt.state.borrow();
     let DragState::Dragging(drag) = &*state else {
         return Vec::new();
