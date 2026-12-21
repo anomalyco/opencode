@@ -197,7 +197,8 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
             .elevate(p.floating)
             .on_press(|_: &mut App| {})
             .child(content);
-        if role == "dialog" {
+        // Scoped to the bundled `goal` pill so third-party `renderMenu` popovers stay unaffected without expanding the plugin spec.
+        if role == "dialog" && key == "goal.goal" {
             card = card.described_by("pill-summary");
         }
         return wrap_popover_modal(app, vec![scrim, crate::popover::place(&app.diag.knobs, card, anchor, rune::Side::Top, rune::Align::Start, 8.0)]);
