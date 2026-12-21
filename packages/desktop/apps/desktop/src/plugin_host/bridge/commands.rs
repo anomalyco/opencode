@@ -729,8 +729,8 @@ pub fn slash_commands(app: &App) -> Vec<SlashCommand> {
 }
 
 /// The plugins' commands with their optional palette order: the ones offered now (`only_offered`),
-/// or every one, as Settings › Shortcuts lists them. Hidden ones come too, marked: the palette
-/// leaves them out.
+/// or every one, as Settings › Shortcuts indexes them. Hidden ones come too, marked: the palette
+/// leaves them out, and Settings › Shortcuts skips them unless they have an overridden default.
 pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::commands::Command)> {
     all(app)
         .into_iter()

@@ -43,7 +43,8 @@ pub struct Command {
     pub keybind: Option<rune::Keybind>,
     /// Its Settings › Shortcuts group, when it names one.
     pub section: Option<Section>,
-    /// Kept out of the palette; its keys and Settings › Shortcuts still have it.
+    /// Kept out of the palette and Settings › Shortcuts (unless it carries a default binding
+    /// that the user customized, or is listed via a static [`Bind`]); its keys still work.
     pub hidden: bool,
     /// The command whose keybind it shares (a plugin's `follows`): Settings > Shortcuts lists that
     /// one, not this one, unless the user bound this one itself.

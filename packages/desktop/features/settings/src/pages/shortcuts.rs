@@ -18,7 +18,7 @@ pub use self::conflicts::{ConflictCheck, ConflictTarget};
 pub use self::machine::{Capture, Effect, Event, State};
 pub use self::render::view;
 pub(crate) use self::cache::cached_entries as cached_shortcut_entries;
-use self::cache::{default_bindings_for, entries};
+use self::cache::{cached_entries, default_bindings_for, has_default_binding};
 use self::conflicts::{has_leader_modifier, is_default_spec};
 use self::machine::capture_button_key;
 use crate::change_settings;
@@ -338,8 +338,8 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             let mut strokes = prefix.to_vec();
             strokes.push(chord);
             let Ok(candidate) = KeySequence::from_chords(strokes) else { return true };
-            let list = entries(s);
-            let result = conflicts::check(&list, &id, &candidate);
+            let cached = cached_entries(s);
+            let result = conflicts::check(&cached.entries, &cached.hidden, &id, &candidate);
             Event::Stroke { chord, conflicts: result }
         }
     };
@@ -352,13 +352,21 @@ pub fn run_bound(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if types_plain_text_in_field(ev, tx) {
         return false;
     }
-    let Some((id, _)) = overrides::commands().into_iter().find(|(_, k)| k.matches_tx(ev, tx)) else {
-        return false;
-    };
-    if !s.has_command(&id) {
-        return false;
+    let mut catalog = None;
+    for (id, k) in overrides::commands() {
+        if !k.matches_tx(ev, tx) {
+            continue;
+        }
+        let items = catalog.get_or_insert_with(|| s.commands_catalog());
+        if items.iter().any(|c| c.id == id.as_str() && c.hidden && !has_default_binding(c)) {
+            continue;
+        }
+        if !s.has_command(&id) {
+            return false;
+        }
+        tx.instant();
+        s.run_command(&id, tx);
+        return true;
     }
-    tx.instant();
-    s.run_command(&id, tx);
-    true
+    false
 }
