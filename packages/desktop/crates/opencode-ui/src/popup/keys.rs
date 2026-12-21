@@ -15,6 +15,19 @@ pub fn key<S: PopupHost + 'static>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> boo
 
 #[inline(never)]
 fn key_ops(s: &mut dyn PopupOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // While `popup_menus` is still downloading, allow only Escape to cancel the pending menu and
+    // swallow other keys without navigating or choosing in an invisible list (or leaking beneath
+    // the loading scrim).
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !super::split::is_ready() {
+        if !s.is_open() {
+            return false;
+        }
+        if ev.key == Key::Escape {
+            s.close(None, focus::Reason::Keys, tx);
+        }
+        return true;
+    }
     // A search field takes the keys while the menu is open; an editing field only while it has focus.
     let (has_search, has_field) = s.shown().map_or((false, false), |m| (m.has_search, m.has_field));
     let nav_step = crate::popover::nav_step_tx(ev, false, tx);
