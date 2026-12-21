@@ -25,7 +25,8 @@ pub use input::{
     open_browser_element_comment, open_browser_page_note, poll, reveal_browser_note_href,
 };
 use input::{
-    on_action_press, on_backdrop_press, on_edit_draft, on_input_change, on_input_key, step_field,
+    close_browser_overlay_tx, on_action_press, on_backdrop_press, on_edit_draft, on_input_change,
+    on_input_key, step_field,
 };
 
 const GAP: f32 = 8.0;
@@ -68,6 +69,9 @@ pub struct BrowserOverlay {
     pub(super) describe: super::comment_describe::PendingDescribe,
     seq: Seq,
     mention_fetch: opencode_kit::async_task::AsyncLatest<(Attempt, Option<Vec<String>>)>,
+    /// Deadline armed under `BROWSER_COMMENT_MENTION_WAKE_KEY`; kept in a `Cell` so polls do not
+    /// bump `Tracked<BrowserPane>` or re-arm identical deadlines.
+    mention_wake: Cell<Option<f64>>,
     spare: TextEdit,
     pane_size: Cell<[f32; 2]>,
 }
@@ -212,7 +216,7 @@ mod ops {
     use rune::{El, Tx};
 
     use super::{
-        BrowserSurfaceHost, close_browser_overlay, on_action_press, on_edit_draft, on_input_change,
+        BrowserSurfaceHost, close_browser_overlay_tx, on_action_press, on_edit_draft, on_input_change,
         on_input_key, overlay_backdrop, overlay_card, record_editor_layout, step_field,
     };
 
@@ -267,7 +271,7 @@ mod ops {
         fn cancel_btn(&self, k: &rune_kit::Kit, label: &str) -> El {
             opencode_ui::widgets::button(label, rune_kit::ButtonVariant::Ghost)
                 .size(rune_kit::ButtonSize::Small)
-                .on_press(|app: &mut H| close_browser_overlay(app))
+                .on_press(|app: &mut H, tx: &mut Tx| close_browser_overlay_tx(app, tx))
                 .build(k)
         }
         #[allow(deprecated)]
@@ -474,7 +478,7 @@ fn overlay_backdrop<H: BrowserSurfaceHost + 'static>(key: &'static str, spotligh
                 ov.set_pane_size(w, h);
             }
         })
-        .on_press(|app: &mut H| on_backdrop_press(app))
+        .on_press(|app: &mut H, tx: &mut Tx| on_backdrop_press(app, tx))
         .children(spotlight)
         .child(card)
 }
