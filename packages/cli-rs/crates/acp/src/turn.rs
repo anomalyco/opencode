@@ -353,9 +353,6 @@ impl Turns {
         let mut joined = result.clone();
         let work = async {
             self.submit(attached, prepared).await?;
-            if prepared.command.is_some() {
-                return Ok(Terminal::Succeeded);
-            }
             join(&mut joined).await
         };
         tokio::select! {
