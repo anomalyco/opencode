@@ -7,10 +7,12 @@
 mod reveal;
 mod row;
 
+use std::any::TypeId;
 use std::cell::Cell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_kit::model::{self, InboxItem, PromptComment};
+use opencode_kit::model::{self, Inbox, InboxItem, PromptComment};
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::Bind;
 use opencode_ui::odometer::odometer_reduced;
@@ -33,6 +35,7 @@ pub(super) fn fits(n: usize) -> bool { n as f32 * ROW_H <= MAX_LIST_H }
 
 /// How far the tray runs under the composer card (`-mb-3`, `queue-panel.tsx:93`).
 const TUCK: f32 = 12.0;
+const PANEL_KEY: &str = "queue";
 
 /// Preview shown in place of missing prompt text for a queued prompt carrying quotes or plugin
 /// notes (`QueuePreview`, `packages/app/src/session/composer/queue-machine.ts:39-41`, `opencode#67544`).
@@ -188,6 +191,7 @@ struct VirtualQueueList {
 }
 
 trait QueuePanelOps {
+    fn host_type(&self) -> TypeId;
     fn virtual_list(&self, list: El, spec: VirtualQueueList) -> El;
     fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], st: RowState) -> El;
 }
@@ -195,6 +199,10 @@ trait QueuePanelOps {
 const _: Option<&dyn QueuePanelOps> = None;
 
 impl<H: QueueHost + 'static> QueuePanelOps for H {
+    fn host_type(&self) -> TypeId {
+        TypeId::of::<H>()
+    }
+
     fn virtual_list(&self, list: El, spec: VirtualQueueList) -> El {
         let VirtualQueueList { pal, session, busy, keys, rows, ids } = spec;
         let n = rows.len();
@@ -218,8 +226,129 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
     panel_inner(host, p, session, busy, host)
 }
 
+struct PanelInputs<'a> {
+    host_type: TypeId,
+    session: &'a str,
+    busy: bool,
+    dock_shown: bool,
+    reduced_motion: bool,
+    reveals_empty: bool,
+    metrics: (u64, u64),
+    bypass_epoch: u64,
+}
+
+#[inline]
+fn f32_bits(v: f32) -> u32 {
+    if v.is_nan() { f32::NAN.to_bits() } else if v == 0.0 { 0 } else { v.to_bits() }
+}
+
+fn panel_bypass_epoch() -> Option<u64> {
+    PANEL_BYPASS_EPOCH.try_with(Cell::get).ok()
+}
+
+fn bump_panel_bypass_epoch() {
+    PANEL_BYPASS_EPOCH.try_with(|c| c.set(c.get().wrapping_add(1))).ok();
+}
+
+fn hash_inbox(inbox: Option<&Inbox>, dock_shown: bool, h: &mut DefaultHasher) {
+    let Some(inbox) = inbox else {
+        0u8.hash(h);
+        return;
+    };
+    (1u8, inbox.created_rev(), inbox.revision(), inbox.synced).hash(h);
+    if dock_shown {
+        return;
+    }
+    // Hash queued items too because `Inbox::merge_listed` updates `items` without bumping `revision()`.
+    let mut count = 0usize;
+    for item in inbox.queued() {
+        (item.id.as_str(), item.text.as_str(), item.files.len()).hash(h);
+        count += 1;
+    }
+    count.hash(h);
+}
+
+fn panel_version(inputs: &PanelInputs<'_>, p: &Pal, inbox: Option<&Inbox>) -> u64 {
+    let mut h = DefaultHasher::new();
+    // Hash untrusted strings (`session`, queued item ids/text) with SipHash (`DefaultHasher`).
+    (
+        inputs.host_type,
+        inputs.session,
+        inputs.busy,
+        inputs.dock_shown,
+        inputs.reduced_motion,
+        inputs.reveals_empty,
+        inputs.bypass_epoch,
+        model::prompt_extras_generation(),
+    )
+        .hash(&mut h);
+    (p.generation, p.theme, p.dark, p.forced, p.readable).hash(&mut h);
+    (
+        opencode_ui::style::settled_software(),
+        opencode_ui::themes::raised_contrast(),
+        opencode_ui::readability::stamp(),
+        rune::theme::blends_srgb(),
+        opencode_ui::style::hover_none(),
+        opencode_ui::keymap::overrides::version(),
+    )
+        .hash(&mut h);
+    (
+        inputs.metrics,
+        rune::text::font_epoch(),
+        rune::text::system_fonts_enabled(),
+        f32_bits(opencode_ui::scroller::device_scale()),
+        f32_bits(opencode_ui::style::dock_w()),
+    )
+        .hash(&mut h);
+    // `locale()` records the reactive i18n read outside `rune::memo` (which pauses tracking).
+    (opencode_i18n::locale().id(), opencode_i18n::I18N.locale_revision(), opencode_i18n::direction() as u8)
+        .hash(&mut h);
+    hash_inbox(inbox, inputs.dock_shown, &mut h);
+    h.finish()
+}
+
 #[inline(never)]
 fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &dyn QueuePanelOps) -> El {
+    // Keep all reactive `Tracked` reads outside `rune::memo` (which pauses tracking) so
+    // enclosing `region_with` scopes stay subscribed on cache hits.
+    let dock_shown = host.dock_shown();
+    let inbox = host.inboxes().get(session);
+    let ops_active = host.queue_ops().get(session).is_some_and(|q| !q.is_prunable());
+    let drag_active = host.queue_drag().active(session);
+    let card_flying = host.queue_card().is_flying();
+    let reduced_motion = host.reduced_motion();
+    let reveals_empty = host.queue_reveals().is_empty();
+    let cache_key = if ops_active || drag_active || card_flying {
+        None
+    } else {
+        rune::text::metrics_stamp().zip(panel_bypass_epoch())
+    };
+    let Some((metrics, bypass_epoch)) = cache_key else {
+        bump_panel_bypass_epoch();
+        return build_panel(host, p, session, busy, ops).key(PANEL_KEY);
+    };
+    let ver = panel_version(
+        &PanelInputs {
+            host_type: ops.host_type(),
+            session,
+            busy,
+            dock_shown,
+            reduced_motion,
+            reveals_empty,
+            metrics,
+            bypass_epoch,
+        },
+        p,
+        inbox,
+    );
+    // Omit `.key(...)` inside `build_panel`: `rune::memo` assigns `PANEL_KEY` without debug
+    // `memo_key_replaced` warnings, and Rune's virtualizer remounts scrolled rows on its own.
+    rune::memo(PANEL_KEY, ver, || build_panel(host, p, session, busy, ops))
+}
+
+/// Builds the unkeyed queue tray root; any new input read inside must be included in `panel_version`.
+#[inline(never)]
+fn build_panel(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &dyn QueuePanelOps) -> El {
     let rows = shown_rows(host, session);
     let queue_ops = host.queue_ops().get(session);
     let reveals = host.queue_reveals();
@@ -246,7 +375,7 @@ fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
         .opacity(if rows.is_empty() { 0.0 } else { 1.0 })
         .opacity_motion(fade)
         .inert().a11y_hidden();
-    let shell = col().key("queue").w_full().max_w(opencode_ui::style::dock_w()).radius(10.0).clip_soft(0.0).child(surface);
+    let shell = col().w_full().max_w(opencode_ui::style::dock_w()).radius(10.0).clip_soft(0.0).child(surface);
     if rows.is_empty() {
         return retire(shell).h(0.0);
     }
@@ -310,6 +439,8 @@ type HintWordCache = ((u64, u64), &'static str, [Option<f32>; 2]);
 
 thread_local! {
     static HINT_WORD_W: Cell<Option<HintWordCache>> = const { Cell::new(None) };
+    /// Bumped on uncached `panel` builds so exiting a bypass never revives a cold pre-bypass memo.
+    static PANEL_BYPASS_EPOCH: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Returns the localized alternate-delivery word (`"Queue"` / `"Steer"`) and its `UI_MED` width,
