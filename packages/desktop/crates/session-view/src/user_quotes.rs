@@ -52,6 +52,11 @@ thread_local! {
 fn clear_quote_brackets_on_rest() { QUOTE_BRACKETS.try_with(StampCache::clear).ok(); }
 fn clear_quote_lines_on_rest() { LINES.try_with(StampCache::clear).ok(); }
 
+pub(crate) fn cache_bytes() -> usize {
+    QUOTE_BRACKETS.try_with(|c| c.estimated_bytes(|_| 0)).unwrap_or(0)
+        .saturating_add(LINES.try_with(|c| c.estimated_bytes(|_| 0)).unwrap_or(0))
+}
+
 #[derive(Clone, Copy)]
 struct QuoteCtx<'a> { frame: Option<&'static str>, session: &'a str, id: &'a str, pending: bool }
 
