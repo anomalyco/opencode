@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use serde_json::Value;
 use session_view::focus::FocusExt;
 use session_view::palette::Pal;
 use session_view::style::UI;
+use session_view::virtual_key::format_index_key;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -393,13 +395,10 @@ impl Ticks {
 /// frame from `at`, the host's clock. From halfway through, a clip over its struck words opens
 /// left to right at the same pace.
 struct Fill {
-    from: Status,
-    start: f64,
-    end_at: f64,
-    secs: f32,
-    bounce: f32,
-    strike: Tween<[f32; 4]>,
+    from: Status, start: f64, end_at: f64, secs: f32, bounce: f32,
+    strike: Tween<[f32; 4]>, strike_cache: RefCell<Option<StrikeCache>>,
 }
+struct StrikeCache { wrap_bits: u32, stamp: (u64, u64), content_hash: u64, ranges: Box<[(usize, usize)]> }
 
 impl Fill {
     fn new(from: Status, content: &str, wrap: f32, now: f64, secs: f32, bounce: f32) -> Self {
@@ -415,13 +414,28 @@ impl Fill {
         let pop = rune::Spring::try_new(secs, bounce).unwrap_or(rune::Spring::NONE);
         let settle = pop.settling_duration_from(1.0, KICK, 1.0, 0.002);
         Fill {
-            from,
-            start: now,
-            end_at: now + f64::from(close) + f64::from(settle) + 1e-4,
-            secs,
-            bounce,
+            from, start: now, end_at: now + f64::from(close) + f64::from(settle) + 1e-4, secs, bounce,
             strike: Tween::linear([0.0, 0.0, from_w, TALLEST], [0.0, 0.0, to_w, TALLEST], strike),
+            strike_cache: RefCell::new(None),
         }
+    }
+
+    /// Cached per-line strike spans; bypasses on `None` or mid-call `metrics_stamp` changes.
+    fn strikes(&self, words: &str, wrap: f32, color: rune::Color) -> Vec<(usize, usize, Option<rune::Color>)> {
+        let colored = |rs: &[(usize, usize)]| rs.iter().map(|&(s, e)| (s, e, Some(color))).collect::<Vec<_>>();
+        let Some(stamp) = rune::text::metrics_stamp() else { return colored(&strike_spans(words, wrap)) };
+        let (mut h, wrap_bits) = (DefaultHasher::new(), wrap.to_bits());
+        words.hash(&mut h);
+        let content_hash = h.finish();
+        if let Some(hit) = self.strike_cache.borrow().as_ref().and_then(|c| {
+            (c.wrap_bits == wrap_bits && c.stamp == stamp && c.content_hash == content_hash).then(|| colored(&c.ranges))
+        }) { return hit; }
+        let ranges = strike_spans(words, wrap);
+        let out = colored(&ranges);
+        if rune::text::metrics_stamp() == Some(stamp) {
+            *self.strike_cache.borrow_mut() = Some(StrikeCache { wrap_bits, stamp, content_hash, ranges: ranges.into_boxed_slice() });
+        }
+        out
     }
 
     /// How far round the fill has swept (0 to 1) and its radius at `at`; `None` once settled.
@@ -597,32 +611,31 @@ struct PanelContent {
 }
 
 fn build_panel_content(host: &dyn TodosHost, p: &Pal, id: &str) -> Option<PanelContent> {
-    if !host.todo_open() {
-        return None;
-    }
+    if !host.todo_open() { return None; }
     let todos = shown_todos_rc(host, id);
-    if todos.is_empty() {
-        return None;
-    }
+    if todos.is_empty() { return None; }
     let (scope, ticks) = (host.server_scope(), host.todo_ticks());
     let same_ticks = ticks.scope == scope && ticks.session == id;
     let width = panel_width(&todos);
     let wrap = width - 2.0 * (PAD + 0.5 + 6.0) - 16.0 - 8.0;
+    let mut env = DefaultHasher::new();
+    (p.theme, p.generation, p.dark, p.forced, p.readable, rune::text::font_epoch(), wrap.to_bits()).hash(&mut env);
+    let mut key_buf = [0u8; 32];
     let mut list = col().key("todo-list").transition(rune::Transition::none()).w_full().padding(PAD);
     for (k, t) in todos.iter().enumerate() {
-        let color = match t.status {
-            Status::InProgress => p.text,
-            Status::Pending => p.muted,
-            Status::Completed | Status::Cancelled => p.faint,
-        };
+        let color = match t.status { Status::InProgress => p.text, Status::Pending => p.muted, Status::Completed | Status::Cancelled => p.faint };
         let fill = same_ticks.then(|| ticks.growing.get(&k)).flatten();
-        list = list.child(
-            row().key(format!("todo-{k}")).transition(rune::Transition::none()).w_full().px(6.0).py(4.0).gap(8.0)
-                .radius(session_view::popover::LIST.row_radius)
-                .fill(session_view::popover::lit(p, t.status == Status::InProgress))
-                .child(el().h(ROW.line_height).center().transition(rune::Transition::none()).child(glyph(p, t.status, ticks.now, fill)))
-                .child(words(t, color, wrap, fill)),
-        );
+        let make = || row().transition(rune::Transition::none()).w_full().px(6.0).py(4.0).gap(8.0)
+            .radius(session_view::popover::LIST.row_radius)
+            .fill(session_view::popover::lit(p, t.status == Status::InProgress))
+            .child(el().h(ROW.line_height).center().transition(rune::Transition::none()).child(glyph(p, t.status, ticks.now, fill)))
+            .child(words(t, color, wrap, fill));
+        let key = format_index_key(b"todo-", k, &mut key_buf);
+        list = list.child(if fill.is_some() { make().key(key) } else {
+            let mut h = env.clone();
+            (t.status as u8, t.content.as_str()).hash(&mut h);
+            rune::memo(key, h.finish(), make)
+        });
     }
     Some(PanelContent { list, width, label: label(&todos) })
 }
@@ -683,39 +696,40 @@ fn default_chip(knobs: &Knobs, p: &Pal, key: &str, label: String, open: bool) ->
 fn words(t: &Todo, color: rune::Color, wrap: f32, fill: Option<&Fill>) -> El {
     let words = || text(t.content.clone()).dir(rune::Direction::Auto).font(ROW).wrap().w_full();
     let own = words().key("text").color(color);
-    let own = if t.finished() && fill.is_none() { own.strikes(strikes(&t.content, wrap, None)) } else { own };
+    let own = if t.finished() && fill.is_none() { own.strikes(strike_spans(&t.content, wrap).into_iter().map(|(s, e)| (s, e, None))) } else { own };
     el().key("words").grow(1.0).shrink().min_w(0.0).transition(rune::Transition::none()).instant_changes().child(own).children(fill.map(|fill| {
         el().key("strike").transition(rune::Transition::none()).absolute(0.0, 0.0).w_full().h_full().clip_soft(0.0).live_rect(&fill.strike)
-            .child(words().color(rune::Color::TRANSPARENT).strikes(strikes(&t.content, wrap, Some(color))))
+            .child(words().color(rune::Color::TRANSPARENT).strikes(fill.strikes(&t.content, wrap, color)))
     }))
 }
 
-/// One strike per line the words wrap to at `wrap`, each from its line's first word to its last.
-fn strikes(words: &str, wrap: f32, color: Option<rune::Color>) -> Vec<(usize, usize, Option<rune::Color>)> {
-    if rune::text::measure(words, &[], ROW, None).0 <= wrap {
-        return vec![(0, words.len(), color)];
+/// One strike range per line `words` wraps to at `wrap`, from each line's first word to its last.
+fn strike_spans(words: &str, wrap: f32) -> Vec<(usize, usize)> {
+    if rune::text::measure(words, &[], ROW, None).0 <= wrap { return vec![(0, words.len())]; }
+    let (mut spans, mut at) = (Vec::new(), 0);
+    for chunk in words.split_inclusive(char::is_whitespace) {
+        let word = chunk.trim_end();
+        if !word.is_empty() { spans.push((at, at + word.len())); }
+        at += chunk.len();
     }
+    let Some(&first) = spans.first() else { return Vec::new() };
+    let last = spans.len() - 1;
+    if last == 0 { return vec![first]; }
     let lines = |end: usize| (rune::text::measure(&words[..end], &[], ROW, Some(wrap)).1 / ROW.line_height).round();
-    let mut out = Vec::new();
-    let (mut start, mut end, mut line) = (None::<usize>, 0, 1.0);
-    for (at, word) in words.split_inclusive(char::is_whitespace).scan(0, |at, w| {
-        let here = *at;
-        *at += w.len();
-        Some((here, w.trim_end()))
-    }) {
-        if word.is_empty() {
-            continue;
+    let total = lines(spans[last].1);
+    if total.is_nan() || total <= 1.0 { return vec![(first.0, spans[last].1)]; }
+    let (mut out, mut i, mut cur) = (Vec::new(), 0, 1.0_f32);
+    loop {
+        if i >= last || cur >= total { out.push((spans[i].0, spans[last].1)); return out; }
+        let (mut lo, mut hi, mut next_line) = (i + usize::from(i > 0 || cur > 1.0), last, total);
+        while lo < hi {
+            let mid = lo.midpoint(hi);
+            let n = lines(spans[mid].1);
+            if n > cur { (hi, next_line) = (mid, n); } else { lo = mid + 1; }
         }
-        let n = lines(at + word.len());
-        if n > line {
-            out.extend(start.map(|s| (s, end, color)));
-            (start, line) = (None, n);
-        }
-        start.get_or_insert(at);
-        end = at + word.len();
+        if lo > i { out.push((spans[i].0, spans[lo - 1].1)); }
+        (i, cur) = (lo, next_line);
     }
-    out.extend(start.map(|s| (s, end, color)));
-    out
 }
 
 /// Desktop's 16 pt status glyph: a ring, half filled in progress, filled when done, struck
