@@ -18,6 +18,7 @@ const INSTRUCTIONS =
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");
     const Sessions = ctx.GetService("Sessions");
+    const Tabs = ctx.GetService("Tabs");
     const Server = ctx.GetService("Server");
     const Layout = ctx.GetService("Layout");
     const System = ctx.GetService("System");
@@ -27,8 +28,19 @@ module.exports = plugin.defineWindow((ctx) => {
     const state = machine.new();
     // Window-half redraw signal: bumps only this plugin half's epoch without invalidating unrelated plugins.
     const changed = ctx.CreateSignal();
+    let refreshQueued = false;
     function refresh() {
         changed.Fire();
+    }
+    function scheduleRefresh() {
+        if (refreshQueued) {
+            return;
+        }
+        refreshQueued = true;
+        task.defer(() => {
+            refreshQueued = false;
+            refresh();
+        });
     }
     // Ids handed out by this window, so two asks in one millisecond differ.
     let counter = 0;
@@ -65,7 +77,7 @@ module.exports = plugin.defineWindow((ctx) => {
     function saved(session) {
         const v = chats.Get(session);
         const list = v && typeof v === "object" && Array.isArray(v.chats) ? v.chats : [];
-        if (session) {
+        if (session && list.length <= MAX_OWNERS) {
             for (const c of list) {
                 if (c && c.id) {
                     rememberOwner(c.id, session);
@@ -76,8 +88,9 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     // Anchors a side question to the open tab's root session when asked inside a subagent so the
-    // shared side strip keeps listing it across parent/subagent navigation.
-    function stripSession(sid) {
+    // shared side strip keeps listing it across parent/subagent navigation. Falls back to
+    // `Tabs.List()` when an open root tab or intermediate ancestor is not yet loaded in `Sessions`.
+    function stripSession(sid, serverId) {
         if (!sid) {
             return sid;
         }
@@ -104,12 +117,52 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             cur = parent;
         }
-        return hasOwn.call(open, cur) ? cur : sid;
+        if (hasOwn.call(open, cur)) {
+            return cur;
+        }
+        const tabs = Tabs.List();
+        if (Array.isArray(tabs)) {
+            let activeSid = "";
+            let matchedCur = "";
+            for (const t of tabs) {
+                const tabSid = t && t.sessionId ? t.sessionId : "";
+                if (!tabSid || (serverId && t.server && t.server !== serverId)) {
+                    continue;
+                }
+                if (tabSid === sid) {
+                    return sid;
+                }
+                if (tabSid === cur && !matchedCur) {
+                    matchedCur = tabSid;
+                }
+                if (t.active && !activeSid) {
+                    activeSid = tabSid;
+                }
+            }
+            if (matchedCur) {
+                return matchedCur;
+            }
+            if (activeSid) {
+                return activeSid;
+            }
+        }
+        return sid;
+    }
+
+    function recordColdOwner(id, sid, deferRefresh) {
+        rememberOwner(id, sid);
+        // The host caches the initial `list` dep set (`Dep::Session*` / `Dep::Tabs`). Schedule one
+        // coalesced redraw so `list` re-evaluates from `owners` + `Dep::Store` alone and restores
+        // `PANEL_TABS_STAMP` / `PANELS_POLL_CLEAN` fast-key coverage.
+        if (deferRefresh) {
+            scheduleRefresh();
+        }
+        return sid;
     }
 
     // Resolves the session owning chat `id`. Steady-state calls hit `owners` or `saved(session)`
     // (`Dep::Store` only) so the host's `PANEL_TABS_STAMP` / `PANELS_POLL_CLEAN` fast keys stay on.
-    function owner(session, id) {
+    function owner(session, id, deferRefresh) {
         if (!session || !id) {
             return session;
         }
@@ -123,8 +176,12 @@ module.exports = plugin.defineWindow((ctx) => {
         const checked = Object.create(null);
         checked[session] = true;
         let cur = session;
+        let serverId = "";
         for (let i = 0; i < MAX_PARENT_HOPS && cur; i++) {
             const info = Sessions.Get(cur);
+            if (!serverId && info && info.serverId) {
+                serverId = info.serverId;
+            }
             const parent = info && info.parentId ? info.parentId : "";
             if (!parent || hasOwn.call(checked, parent)) {
                 break;
@@ -132,8 +189,7 @@ module.exports = plugin.defineWindow((ctx) => {
             checked[parent] = true;
             cur = parent;
             if (machine.tab(state, saved(cur), cur, id) != null) {
-                rememberOwner(id, cur);
-                return cur;
+                return recordColdOwner(id, cur, deferRefresh);
             }
         }
         const open = Sessions.Open();
@@ -145,8 +201,37 @@ module.exports = plugin.defineWindow((ctx) => {
                 }
                 checked[openId] = true;
                 if (machine.tab(state, saved(openId), openId, id) != null) {
-                    rememberOwner(id, openId);
-                    return openId;
+                    return recordColdOwner(id, openId, deferRefresh);
+                }
+            }
+        }
+        const tabs = Tabs.List();
+        if (Array.isArray(tabs)) {
+            const rest = [];
+            for (const t of tabs) {
+                const tabSid = t && t.sessionId ? t.sessionId : "";
+                if (!tabSid || hasOwn.call(checked, tabSid)) {
+                    continue;
+                }
+                if (serverId && t.server && t.server !== serverId) {
+                    continue;
+                }
+                if (t.active) {
+                    checked[tabSid] = true;
+                    if (machine.tab(state, saved(tabSid), tabSid, id) != null) {
+                        return recordColdOwner(id, tabSid, deferRefresh);
+                    }
+                } else {
+                    rest.push(tabSid);
+                }
+            }
+            for (const tabSid of rest) {
+                if (hasOwn.call(checked, tabSid)) {
+                    continue;
+                }
+                checked[tabSid] = true;
+                if (machine.tab(state, saved(tabSid), tabSid, id) != null) {
+                    return recordColdOwner(id, tabSid, deferRefresh);
                 }
             }
         }
@@ -344,7 +429,7 @@ module.exports = plugin.defineWindow((ctx) => {
             if (session == null) {
                 return null;
             }
-            const strip = stripSession(session.id);
+            const strip = stripSession(session.id, session.serverId || "");
             const now = System.Now();
             counter += 1;
             const id = `${now.toString(16)}${counter.toString(16).padStart(4, "0")}`;
@@ -369,7 +454,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const bySession = Object.create(null);
             const tabs = [];
             for (const id of open) {
-                const sid = owner(session, id);
+                const sid = owner(session, id, true);
                 if (!sid) {
                     continue;
                 }
@@ -389,7 +474,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const key = `${sid}\n${id}`;
             if (unread[key] && Layout.PanelState(id, sid) === "visible") {
                 delete unread[key];
-                task.defer(refresh);
+                scheduleRefresh();
             }
             return getPanel().render(env, view, props);
         },
