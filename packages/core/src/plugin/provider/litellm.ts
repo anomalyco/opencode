@@ -420,7 +420,12 @@ export const LiteLLMPlugin = define({
                 ),
               ]
             : []
-          if (reasoning && item.defaultEffort !== undefined)
+          // The default only sticks when it names a variant that is offered, the generic ladder included.
+          if (
+            reasoning &&
+            item.defaultEffort !== undefined &&
+            model.variants.some((variant) => variant.id === item.defaultEffort)
+          )
             model.settings = { ...model.settings, reasoningEffort: item.defaultEffort }
         })
       }

@@ -933,6 +933,9 @@ describe("LiteLLMPlugin", () => {
             declared("empty", { reasoning_effort_levels: [] }),
             declared("filtered", { reasoning_effort_levels: ["default", "low"] }),
             declared("defaultOnly", { default_reasoning_effort: "high" }),
+            declared("xhighDefault", { default_reasoning_effort: "xhigh" }),
+            declared("defaultDefault", { default_reasoning_effort: "default" }),
+            declared("unreported", { supports_reasoning: undefined, reasoning_effort_levels: ["low", "high"] }),
             declared("plain", {}),
           ],
         }
@@ -965,6 +968,14 @@ describe("LiteLLMPlugin", () => {
           variants: [{ id: "low" }, { id: "medium" }, { id: "high" }],
           settings: { reasoningEffort: "high" },
         })
+        // A default without declared levels must still name an offered variant; `default` names none.
+        expect((yield* discoveredModel("xhighDefault"))?.settings?.reasoningEffort).toBeUndefined()
+        expect((yield* discoveredModel("defaultDefault"))?.settings?.reasoningEffort).toBeUndefined()
+        // Declared efforts imply reasoning support; `supports_reasoning` need not say so.
+        expect((yield* discoveredModel("unreported"))?.variants.map((variant): string => variant.id)).toEqual([
+          "low",
+          "high",
+        ])
         expect((yield* discoveredModel("plain"))?.variants.map((variant): string => variant.id)).toEqual([
           "low",
           "medium",

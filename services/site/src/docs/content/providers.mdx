@@ -1069,12 +1069,12 @@ Reasoning efforts come from the model's metadata. OpenCode offers exactly the `r
 deployments declare, in that order, so a proxy advertising `off`, `low`, `high`, `xhigh` gets those four rather than a
 generic `low`, `medium` and `high`.
 
-- When the deployments of one model name disagree, only the levels all of them declare are offered. Metadata that only
-  some deployments carry is ignored.
+- When the deployments of one model name disagree, only the levels all of them declare are offered. If only some
+  deployments declare levels, the model offers no effort variants at all, not the generic low, medium and high.
 - An empty list offers no effort variants. No metadata at all keeps the generic low, medium and high.
 - The model takes `default_reasoning_effort` as its default effort only when every deployment names the same effort
-  among the offered ones. The per-deployment `reasoning_effort` in `litellm_params` is not part of this endpoint's
-  answer.
+  among the offered ones, the generic ladder included. The per-deployment `reasoning_effort` in `litellm_params` is
+  not part of this endpoint's answer.
 - A selected variant, or `settings.reasoningEffort` under the model in config, overrides that default.
 - The separate `reasoning_modes` metadata is a different dimension and never becomes an effort choice.
 
