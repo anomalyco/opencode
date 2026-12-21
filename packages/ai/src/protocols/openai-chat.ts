@@ -29,6 +29,7 @@ import { resolveParallelToolCalls } from "./open-responses.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
+import { MistralToolID } from "./utils/mistral-tool-id.js"
 import { OpenAIFreeform } from "./openai-freeform.js"
 
 const ADAPTER = "openai-chat"
@@ -694,16 +695,13 @@ const lowerMessages = Effect.fnUntraced(function* (
   const reasoningField = request.model.compatibility?.reasoningField
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))
   const nativeMidTurnSystem = request.model.capabilities?.systemUpdates === true
+  const normalizeMistralID = mistral ? MistralToolID.normalizer(request) : undefined
   const lowering = {
     ...options,
     metadataKey: request.model.api.metadataKey ?? request.model.provider,
     requireAssistantContent: request.model.compatibility?.requireAssistantContent,
     toolCallID: (id: string) => {
-      if (mistral)
-        return id
-          .replace(/[^a-zA-Z0-9]/g, "")
-          .slice(0, 9)
-          .padEnd(9, "0")
+      if (normalizeMistralID) return normalizeMistralID(id)
       if (modelID.includes("claude")) return id.replace(/[^a-zA-Z0-9_-]/g, "_")
       if (request.model.provider === "openai" || request.model.provider === "azure" || modelID.startsWith("openai/"))
         return id.slice(0, 40)
