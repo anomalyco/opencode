@@ -279,6 +279,13 @@ impl App {
         self.apply_default_destination();
     }
 
+    /// The open draft follows a changed Worktree setting, from its project's main checkout.
+    pub(crate) fn sync_draft_worktree(&mut self) {
+        if !matches!(&*self.route, Route::Draft(_)) { return; }
+        let Some(dir) = self.draft_project().map(|p| p.directory.clone()) else { return };
+        self.set_draft_project(dir);
+    }
+
     fn restore_checkout(&mut self) {
         let Route::Draft(draft) = &*self.route else { return };
         let Some(project) = self.draft_project() else { return };
