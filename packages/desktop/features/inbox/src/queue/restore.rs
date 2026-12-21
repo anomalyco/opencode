@@ -74,6 +74,14 @@ pub struct RestoreTask {
 
 /// Undo on a removed prompt's toast.
 pub fn unwithdraw(host: &mut dyn QueueHost, session: &str, removed: Removed) {
+    #[cfg(target_arch = "wasm32")]
+    super::rewrite_bridge::unwithdraw(host, session, removed);
+    #[cfg(not(target_arch = "wasm32"))]
+    unwithdraw_impl(host, session, removed);
+}
+
+#[inline(never)]
+pub(super) fn unwithdraw_impl(host: &mut dyn QueueHost, session: &str, removed: Removed) {
     if !host.queue_can_wait(session) {
         return to_composer(host, session, removed, opencode_i18n::t!("rune.queue.restoredToComposer"), "");
     }

@@ -11,6 +11,8 @@
 #![deny(unsafe_code)]
 
 mod drafts;
+#[cfg(target_arch = "wasm32")]
+mod rewrite_split;
 // Keep `queue*` scenes registered without `stories` for `pgo-train-macos.sh` (`--scene queue`).
 #[cfg(not(target_arch = "wasm32"))]
 mod scenes;
@@ -29,9 +31,10 @@ pub use opencode_feature_inbox::queue::{
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+use opencode_feature_inbox::queue::{execute_restore, execute_rewrite};
 use opencode_feature_inbox::queue::{
-    EditWire, Offered, QueueJob, QueueReply, Removed, RowReveals, apply_reply, drag,
-    execute_restore, execute_rewrite, run,
+    EditWire, Offered, QueueJob, QueueReply, Removed, RowReveals, apply_reply, drag, run,
 };
 use opencode_feature_inbox::send_failed::SendFailedHost;
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, Slot};
@@ -366,12 +369,18 @@ impl QueueHost for App {
             QueueJob::DeferFailed { session, attempt, now } => self.later(Box::new(move |app: &mut App, tx| {
                 crate::servers::runtime::with_server(app, &key, |app| apply_reply(app, QueueReply::DeferredFailed { session, attempt, now }, tx));
             })),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            QueueJob::Restore(task) => rewrite_split::spawn_restore(self, key, task, |app, reply, tx| apply_reply(app, reply, tx)),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            QueueJob::Rewrite(task) => rewrite_split::spawn_rewrite(self, key, task, |app, reply, tx| apply_reply(app, reply, tx)),
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             QueueJob::Restore(task) => self.job_async(move |srv| async move {
                 let reply = execute_restore(&srv, task).await;
                 Box::new(move |app: &mut App, tx: &mut Tx| {
                     crate::servers::runtime::with_server(app, &key, |app| apply_reply(app, reply, tx));
                 }) as crate::jobs::Apply
             }),
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             QueueJob::Rewrite(task) => {
                 let deliver = self.deliverer();
                 self.job_async(move |srv| async move {
@@ -393,6 +402,8 @@ impl QueueHost for App {
     fn submit_alternate(&mut self, tx: &mut Tx) { self.submit(true, tx); }
     fn send_failed(&self) -> Option<&dyn SendFailedHost> { Some(self) }
     fn send_failed_mut(&mut self) -> Option<&mut dyn SendFailedHost> { Some(self) }
+    #[cfg(target_arch = "wasm32")]
+    fn host_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
 }
 
 impl App {
@@ -458,6 +469,8 @@ impl App {
     pub(crate) fn forget_server_queues(&mut self, server: &ServerKey) {
         use crate::servers::runtime::same_peer_key;
         split::cancel_for_server(self, server);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        rewrite_split::cancel_for_server(self, server);
         crate::undo::prune_unqueued_for_server(self, server);
         if same_peer_key(server, self.checkout.active_untracked()) && crate::windows::peer::is_unjoined(self) {
             self.clear_inbox_list_reads();
@@ -504,6 +517,8 @@ impl App {
         if ids.is_empty() { return; }
         let server = self.checkout.active_untracked().clone();
         split::cancel_for_sessions(self, &server, ids);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        rewrite_split::cancel_for_sessions(self, &server, ids);
         for id in ids {
             if self.kernel.slots.try_untracked(&QUEUE_OPS).is_some_and(|ops| ops.for_server(&server).get(id.as_str()).and_then(machine::Queue::editing).is_some()) { leave_edit(self, id); }
             let run_key = self.kernel.slots.try_untracked(&QUEUE_RUNS)
@@ -561,6 +576,16 @@ impl Feature<App> for InboxFeature {
             )
             .after("escape.opening"),
         );
+        #[cfg(target_arch = "wasm32")]
+        {
+            #[cfg(not(rune_wasm_split))]
+            builder.add_setup("inbox_rewrite.eager", |_, _| rewrite_split::install_eager());
+            #[cfg(rune_wasm_split)]
+            {
+                builder.add_setup("inbox_rewrite.waker", rewrite_split::setup_waker);
+                builder.add_close("inbox_rewrite.close", rewrite_split::on_close);
+            }
+        }
         builder.add_setup("inbox.waker", |s, w| {
             rune::split::set_stale_build_waker(w.clone());
             split::set_waker(s, w);
@@ -569,7 +594,12 @@ impl Feature<App> for InboxFeature {
         // `inbox.sends` is already in `FAST_EXIT_KNOWN_UNFLAGGED` and drives the split loader on
         // the active server before draining outbox mail (wakeups also route through `deliverer()`).
         builder
-            .schedule(crate::tick::stage::INGEST_PAGES, "inbox.sends", |s, _, tx| split::poll_sends_tick(s, tx))
+            .schedule(crate::tick::stage::INGEST_PAGES, "inbox.sends", |s, _, tx| {
+                let changed = split::poll_sends_tick(s, tx);
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                let changed = changed | rewrite_split::poll_if_pending(s, tx);
+                changed
+            })
             .after("app.output_errors")
             .per_server(|s, _, _| { s.poll_sends(); false });
         // Known: `inbox.sends` (`take_mail`/receipts) unblocks `pump_outbox`.
