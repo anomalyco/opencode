@@ -64,7 +64,9 @@ fn toggle_terminal_mark(s: &mut dyn SettingsHost, id: &'static str) {
 }
 
 fn pick_worktree(host: &mut dyn SettingsHost, id: &str, _: &mut Tx) {
-    change_settings(host, |x| x.worktree = Worktree::parse(Some(id)));
+    let picked = Worktree::parse(Some(id));
+    if host.settings().worktree == picked { return; }
+    change_settings(host, |x| x.worktree = picked);
     host.sync_draft_worktree();
 }
 
