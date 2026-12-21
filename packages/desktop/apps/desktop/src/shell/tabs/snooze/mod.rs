@@ -684,7 +684,7 @@ pub fn menu_lines(s: &App, uid: &str) -> Vec<Line> {
     if !on(s) || s.tab(uid).is_none_or(Tab::is_draft) {
         return Vec::new();
     }
-    vec![Line::Sub { id: "snooze".into(), title: opencode_i18n::t!("rune.tabs.snooze").into(), menu: submenu(s) }]
+    vec![Line::Sub { id: "snooze".into(), title: opencode_i18n::t!("rune.tabs.snooze").into(), enabled: true, menu: submenu(s) }]
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
