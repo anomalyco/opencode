@@ -17,7 +17,7 @@ use opencode_servers::tabs::ClosedTab;
 use serde_json::{Value, json};
 
 pub use self::drafts::{
-    draft_document_of, draft_documents, draft_tab_key, flush_pending_active_draft,
+    draft_document_of, draft_documents, draft_tab_key, finish_secondary, flush_pending_active_draft,
     prepare_shown_draft_for_handoff,
 };
 use self::drafts::{drafts_now, sync_active_draft, sync_all_drafts, sync_all_drafts_stamped};
@@ -499,26 +499,27 @@ enum DebouncedOutcome {
     Flush(RestoreVersions),
 }
 
+/// Process draft files in `host` at time `now` before scheduling writes with
+/// `tx`. Return the write decision for `versions` and whether an editor changed.
+/// A storage wake runs the scheduler but does not itself redraw an idle window.
 fn prepare_debounced_restore(
     host: &mut dyn RestoreHost,
     now: f64,
     tx: &mut rune::Tx,
     mut versions: Option<RestoreVersions>,
-) -> DebouncedOutcome {
+) -> (DebouncedOutcome, bool) {
     let persists = host.persists();
-    let mut polled_blobs = false;
-    if persists
-        && (host.restore().blobs.has_arrived() || host.restore().blobs.has_deferred_queue_edit())
-    {
-        if draft_doc::poll_draft_files(host) {
-            host.restore().note_parked_drafts_changed();
-        }
-        polled_blobs = true;
+    let r = host.restore();
+    let files_changed = versions.is_some_and(|v| r.versions.get()
+        .is_none_or(|p| p.attach != v.attach || p.parked_drafts != v.parked_drafts));
+    let mut redraw = false;
+    if persists && (has_pending_restore_blobs(r) || files_changed) {
+        redraw = draft_doc::poll_draft_files(host);
         versions = host.restore_versions();
     }
     let Some(mut v) = versions else {
         poll_restore(host);
-        return DebouncedOutcome::Done(None);
+        return (DebouncedOutcome::Done(None), redraw);
     };
     sync_exit_route_if_changed(host, v.route);
     if !persists {
@@ -526,16 +527,10 @@ fn prepare_debounced_restore(
         r.versions.set(Some(v));
         r.last_seen_route.set(Some(v.route));
         mark_debounce_flushed(r);
-        return DebouncedOutcome::Done(Some(v));
+        return (DebouncedOutcome::Done(Some(v)), redraw);
     }
     note_hot_versions(host, v);
     let mut persisted = host.restore().versions.get();
-    if !polled_blobs && persisted.is_none_or(|p| p.attach != v.attach || p.parked_drafts != v.parked_drafts) {
-        if draft_doc::poll_draft_files(host) {
-            host.restore().note_parked_drafts_changed();
-        }
-        v = host.restore_versions().unwrap_or(v);
-    }
     flush_drafts_debounced(host, &mut v, &mut persisted, now, tx);
     let debounce_current = if host.restore().draft_debounce.get().is_pending()
         && let Some(p) = persisted
@@ -552,25 +547,29 @@ fn prepare_debounced_restore(
         busy: host.persist_frame_busy(),
         now,
     };
-    match step_cell(&host.restore().debounce, event, PersistDebounce::step) {
+    let outcome = match step_cell(&host.restore().debounce, event, PersistDebounce::step) {
         PersistDebounceEffect::Skip => DebouncedOutcome::Done(Some(v)),
         PersistDebounceEffect::WakeAt(at) => { host.restore().undo.persist_wake.arm_at(tx, RESTORE_PERSIST_WAKE_KEY, at); DebouncedOutcome::Done(Some(v)) }
         PersistDebounceEffect::FlushNow => DebouncedOutcome::Flush(v),
-    }
+    };
+    (outcome, redraw)
 }
 
+/// Apply due writes for `host` at `now` using `tx` for timers. Return the
+/// refreshed `versions` and the visible change independently of write timing.
 fn poll_restore_debounced_with(
     host: &mut dyn RestoreHost,
     now: f64,
     tx: &mut rune::Tx,
     versions: Option<RestoreVersions>,
-) -> Option<RestoreVersions> {
-    let out = match prepare_debounced_restore(host, now, tx, versions) {
+) -> (Option<RestoreVersions>, bool) {
+    let (outcome, redraw) = prepare_debounced_restore(host, now, tx, versions);
+    let versions = match outcome {
         DebouncedOutcome::Done(v) => v,
         DebouncedOutcome::Flush(v) => { poll_restore_versioned(host, v, false); host.restore_versions() }
     };
     wake::sync_persist(host.restore(), tx);
-    out
+    (versions, redraw)
 }
 
 fn persist_tick_is_clean(host: &dyn RestoreHost, versions: Option<RestoreVersions>) -> bool {
@@ -597,12 +596,13 @@ pub fn poll_persist_tick(
     is_settings: bool,
 ) -> bool {
     let mut versions = host.restore_versions();
+    let mut redraw = false;
     if !is_settings {
         if persist_tick_is_clean(host, versions) { wake::sync_persist(host.restore(), tx); }
-        else { versions = poll_restore_debounced_with(host, now, tx, versions); }
+        else { (versions, redraw) = poll_restore_debounced_with(host, now, tx, versions); }
     }
     crate::preview::poll_preview_with(host, false, versions);
-    crate::copies::poll_copies(host, tx)
+    crate::copies::poll_copies(host, tx) || redraw
 }
 
 /// Returns `true` when any draft attachment blob read has arrived or a deferred queue-edit
@@ -646,10 +646,13 @@ pub fn poll_persist_tick_side(
     is_settings: bool,
 ) -> bool {
     let mut versions = host.restore_versions();
+    let mut redraw = false;
     let aborted_side = !is_settings && host.has_aborted_side_writes();
     if !is_settings {
         if !persist_tick_is_clean(host.as_restore_host(), versions) || aborted_side {
-            versions = match prepare_debounced_restore(host.as_restore_host_mut(), now, tx, versions) {
+            let (outcome, changed) = prepare_debounced_restore(host.as_restore_host_mut(), now, tx, versions);
+            redraw = changed;
+            versions = match outcome {
                 DebouncedOutcome::Done(Some(v)) if aborted_side && !host.side_resizing() => { poll_restore_versioned_side(host, v, false); host.restore_versions() }
                 DebouncedOutcome::Done(v) => v,
                 DebouncedOutcome::Flush(v) => { poll_restore_versioned_side(host, v, false); host.restore_versions() }
@@ -658,14 +661,14 @@ pub fn poll_persist_tick_side(
         wake::sync_persist(host.restore(), tx);
     }
     crate::preview::poll_preview_with_side(host, false, versions);
-    crate::copies::poll_copies(host.as_restore_host_mut(), tx)
+    crate::copies::poll_copies(host.as_restore_host_mut(), tx) || redraw
 }
 
 /// Immediate or forced persistence using [`RestoreSideHost`]'s native `SideState` boundary.
 pub fn poll_restore_side(host: &mut dyn RestoreSideHost, now: bool) {
     mark_debounce_flushed(host.restore());
-    if host.persists() && draft_doc::poll_draft_files(host.as_restore_host_mut()) {
-        host.restore().note_parked_drafts_changed();
+    if host.persists() {
+        draft_doc::poll_draft_files(host.as_restore_host_mut());
     }
     if let Some(v) = host.restore_versions() {
         return poll_restore_versioned_side(host, v, now);
@@ -712,8 +715,8 @@ pub fn save_on_quit_with(host: &mut dyn RestoreHost, flush_snapshots: fn(&mut dy
 
 fn poll_restore_mode(host: &mut dyn RestoreHost, now: bool) {
     mark_debounce_flushed(host.restore());
-    if host.persists() && draft_doc::poll_draft_files(host) {
-        host.restore().note_parked_drafts_changed();
+    if host.persists() {
+        draft_doc::poll_draft_files(host);
     }
     if let Some(v) = host.restore_versions() {
         return poll_restore_versioned(host, v, now);

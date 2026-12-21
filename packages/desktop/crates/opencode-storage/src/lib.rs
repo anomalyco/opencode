@@ -399,6 +399,15 @@ impl Storage {
         self.send(Cmd::CommitSoon);
     }
 
+    /// Persist the request identity and draft changes at a submission boundary.
+    /// The browser normally batches these in two stores with different timers.
+    pub fn checkpoint_drafts(&self) {
+        #[cfg(target_arch = "wasm32")]
+        self.inner.backend.checkpoint_drafts();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.commit_soon();
+    }
+
     /// Whether the document key index is ready (always `true` on native and in-memory storage;
     /// on `wasm32`, `true` once IndexedDB `index_documents` finishes or IDB fails permanently).
     pub fn docs_index_ready(&self) -> bool {

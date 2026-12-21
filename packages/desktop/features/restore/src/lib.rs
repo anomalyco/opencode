@@ -571,7 +571,7 @@ fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
             .collect();
         let work = !orphans.is_empty()
             || r.drafts.iter().any(|(k, d)| shown != Some(k.as_str()) && d.can_trim())
-            || r.parked.iter().any(|(k, p)| shown != Some(k.as_str()) && p.has_dehydratable())
+            || r.parked.iter().any(|(k, p)| shown != Some(k.as_str()) && p.has_dehydratable() && !r.secondary.contains(k))
             || r.edits.iter().any(|(k, e)| shown != Some(k.as_str()) && e.history_len() == (0, 0))
             || r.has_collection_slack();
         (work, orphans)
@@ -582,7 +582,7 @@ fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
     let mut ran_codec = false;
     {
         let r = host.restore_mut();
-        let Restore { drafts, parked, edits, draft_owners, blobs, undo, written, shown, .. } = r;
+        let Restore { drafts, parked, edits, draft_owners, blobs, undo, written, shown, secondary, .. } = r;
         let shown = shown.as_deref();
         for (k, d) in drafts.iter_mut() {
             if shown != Some(k.as_str()) {
@@ -590,7 +590,7 @@ fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
             }
         }
         for (k, p) in parked.iter_mut() {
-            if shown != Some(k.as_str()) {
+            if shown != Some(k.as_str()) && !secondary.contains(k) {
                 p.dehydrate_confirmed();
             }
             p.shrink_slack();

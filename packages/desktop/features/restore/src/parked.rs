@@ -23,7 +23,7 @@ use rune::{Mark, MarkRange, TextEdit};
 
 mod staging;
 
-pub use staging::{DraftPromotion, promote_draft_state, prune_promoted_sessions, resolve_promoted_draft};
+pub use staging::{replace_secondary, DraftPromotion, promote_draft_state, prune_promoted_sessions, resolve_promoted_draft};
 
 pub(crate) use staging::{
     all_parked_inlines, has_any_staged, has_staged_attachments, merged_inactive_parked,
@@ -734,7 +734,10 @@ pub fn drop_shown_draft(host: &mut dyn RestoreHost) {
     composer.focused = focused;
 }
 
+/// Validate draft `key` against its owner in `host` without redirecting the transfer.
+/// `same_server` indicates whether `server` is active in this window.
 fn can_park_attachment(host: &dyn RestoreHost, server: &ServerKey, key: &str, same_server: bool) -> bool {
+    let Some(key) = host.attachment_owner(server, key) else { return false };
     if host.tabs().iter().any(|t| t.id == key && host.same_peer_key(&t.server, server)) {
         return true;
     }

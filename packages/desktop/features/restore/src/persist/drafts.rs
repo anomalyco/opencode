@@ -196,6 +196,28 @@ fn clear_persisted_draft(host: &mut dyn RestoreHost, tab: &TabKey) {
     undo::forget_undo(host, tab);
 }
 
+/// Retire the consumed attachments of secondary draft `key` on `server` in
+/// `host`. `remaining` holds any paths the command did not consume. Save this
+/// document with the editor's receipt even if a different draft is now shown.
+pub fn finish_secondary(host: &mut dyn RestoreHost, server: ServerKey, key: String, remaining: crate::Parked) {
+    parked::replace_secondary(host, server.clone(), key.clone(), remaining);
+    if !host.persists() { return; }
+    let r = host.restore();
+    let parts = r.parked.get(&key).map(draft_doc::Parts::of);
+    let value = draft_doc::encode("", false, parts, &r.blobs, None, None);
+    let tab = TabKey::session(server, key);
+    // A subsequent identical attachment selection must be saved again.
+    r.drafts_stamp.set(None);
+    if let Some(draft) = value {
+        r.written.borrow_mut().drafts.insert(tab.encode(), digest_str(&draft));
+        doc::save_window_draft(host, &tab, Some(draft));
+    } else {
+        r.written.borrow_mut().drafts.remove(&tab.encode());
+        clear_persisted_draft(host, &tab);
+    }
+    host.with_storage(Box::new(opencode_storage::Storage::checkpoint_drafts));
+}
+
 pub(super) fn sync_all_drafts(host: &mut dyn RestoreHost) {
     let drafts = drafts_now(host);
     let gone: Vec<String> = host.restore().written.borrow().drafts.keys().filter(|k| !drafts.contains_key(*k)).cloned().collect();

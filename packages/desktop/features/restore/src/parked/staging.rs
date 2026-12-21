@@ -388,3 +388,15 @@ pub fn prune_promoted_sessions(host: &mut dyn RestoreHost, server: &ServerKey, i
         host.restore().note_parked_drafts_changed();
     }
 }
+
+/// Replace the attachments of a secondary editor `key` on `server` in `host`.
+/// `parked` already includes completed transfers from `draft_parked`. Consume
+/// the staging entries so a removed or submitted file cannot reappear.
+pub fn replace_secondary(host: &mut dyn RestoreHost, server: ServerKey, key: String, parked: Parked) {
+    let _ = take_parked_uploads(host.window_id(), &server, &key);
+    let _ = take_parked_inlines(host.window_id(), &server, &key);
+    // The replacement already includes any saved file stubs the editor retained.
+    host.restore_mut().cancel_draft_blobs(&key);
+    super::park_draft_for(host, key, String::new(), parked, Some(server));
+    host.restore().note_parked_drafts_changed();
+}

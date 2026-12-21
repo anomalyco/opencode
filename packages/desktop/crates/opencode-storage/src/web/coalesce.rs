@@ -123,7 +123,7 @@ fn json_val_wire_len(v: &JsonValue) -> usize {
 
 /// Synchronously snapshots all currently buffered or in-flight `Cmd::Doc` entries into
 /// `localStorage` so closing or freezing the tab mid-IDB-transaction never loses typed drafts.
-fn snapshot_draft_journal(web: &Rc<RefCell<Web>>) {
+pub(super) fn snapshot_draft_journal(web: &Rc<RefCell<Web>>) {
     let (ls, pending): (Option<web_sys::Storage>, Vec<(String, Option<Arc<str>>)>) = {
         let w = web.borrow();
         let mut entries = Vec::new();

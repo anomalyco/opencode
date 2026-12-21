@@ -233,6 +233,8 @@ pub struct Restore {
     pub parked: HashMap<String, Parked>,
     /// Which draft the host's composer holds.
     pub shown: Option<String>,
+    /// Secondary editors keep their attachments in `parked` while on screen.
+    pub(crate) secondary: std::collections::BTreeSet<String>,
     /// Display-only owning server for [`Self::shown`] when on a session route.
     pub(crate) shown_server: Option<ServerKey>,
     /// Draft key shown empty before [`Self::hydration`] finished, eligible to populate once its
@@ -507,7 +509,7 @@ impl Restore {
             || self
                 .parked
                 .iter()
-                .any(|(k, p)| shown != Some(k.as_str()) && p.has_dehydratable())
+                .any(|(k, p)| shown != Some(k.as_str()) && p.has_dehydratable() && !self.secondary.contains(k))
             || self
                 .edits
                 .iter()
@@ -640,6 +642,7 @@ impl Restore {
                     .saturating_mul(size_of::<String>() + size_of::<ServerKey>() + 1),
             );
         for k in self.draft_owners.keys() { total = total.saturating_add(k.capacity()); }
+        for k in &self.secondary { total = total.saturating_add(size_of::<String>() + k.capacity()); }
         for ((_, id), bytes) in &self.boot_previews {
             total = total
                 .saturating_add(id.capacity())

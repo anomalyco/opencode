@@ -261,6 +261,9 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn current_server(&self) -> ServerKey { self.active_server() }
     /// Whether `a` and `b` resolve to the same server peer (alias-aware on `wasm32`).
     fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { a == b }
+    /// Resolve attachment `key` to its owning tab or session on `server`.
+    /// Hosts with embedded editors can reject keys belonging to a different server.
+    fn attachment_owner<'a>(&self, _server: &ServerKey, key: &'a str) -> Option<&'a str> { Some(key) }
     /// Canonical peer key for in-memory map indexing (collapses `wasm32` sidecar aliases to `"sidecar"`).
     fn normalize_peer_key(&self, k: &ServerKey) -> ServerKey { k.clone() }
     /// Whether the app's own local sidecar server is still in its waiting launch phase.

@@ -27,6 +27,10 @@ use serde_json::Value;
 use crate::state::{map_has_slack, set_has_slack, shrink_map_2x, shrink_set_2x};
 use crate::{ContextFile, DehydratedFile, Parked, ParkedFile, RestoreHost};
 
+mod read;
+use read::{Destination, dispatch_blob_reads};
+pub use read::{mount_secondary, unmount_secondary};
+
 /// Why a durable attachment stub is currently retained in `Blobs::unhydrated`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UnhydratedKind {
@@ -77,7 +81,7 @@ pub struct Blobs {
 
 enum Arrival {
     Stored { at: usize, bytes: Weak<[u8]>, id: String },
-    Read { draft: String, slot: usize, meta: DehydratedFile, retried: bool, bytes: Option<Vec<u8>> },
+    Read { draft: String, target: Destination, meta: DehydratedFile, bytes: Option<Vec<u8>> },
 }
 
 fn address(bytes: &Arc<[u8]>) -> usize {
@@ -574,52 +578,6 @@ pub fn decode(d: &Value) -> Decoded {
     Decoded { text, shell: d["mode"].as_str() == Some("shell"), parked }
 }
 
-fn dispatch_blob_reads(
-    host: &mut dyn RestoreHost,
-    key: &str,
-    files: Vec<(usize, DehydratedFile)>,
-    retried: bool,
-) {
-    if files.is_empty() {
-        return;
-    }
-    let (arrived, has_arrived) = {
-        let blobs = &mut host.restore_mut().blobs;
-        blobs.promoted.remove(key);
-        blobs.pending.entry(key.to_owned()).or_default().extend(
-            files.iter().map(|(slot, meta)| BlobStub {
-                slot: *slot,
-                meta: meta.clone(),
-                kind: UnhydratedKind::ReadMiss { retried },
-            }),
-        );
-        blobs.revision += 1;
-        (blobs.arrived.clone(), blobs.has_arrived.clone())
-    };
-    let wake = host.waker();
-    let key = key.to_owned();
-    host.with_storage(Box::new(move |s| {
-        for (slot, meta) in files {
-            let (arrived, has_arrived, wake, draft) =
-                (arrived.clone(), has_arrived.clone(), wake.clone(), key.clone());
-            let id = meta.blob_id.clone();
-            s.documents().get_blob(
-                &id,
-                Box::new(move |bytes| {
-                    arrived
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(Arrival::Read { draft, slot, meta, retried, bytes });
-                    has_arrived.store(true, Ordering::Release);
-                    if let Some(w) = wake {
-                        w();
-                    }
-                }),
-            );
-        }
-    }));
-}
-
 /// Starts async SQLite blob reads for `files` at their original attachment slots.
 pub fn hydrate_draft_files(host: &mut dyn RestoreHost, key: &str, files: Vec<(usize, DehydratedFile)>) {
     dispatch_blob_reads(host, key, files, false);
@@ -710,17 +668,23 @@ pub fn poll_draft_files(host: &mut dyn RestoreHost) -> bool {
     }
     let mut shown = false;
     for a in arrived {
-        host.restore_mut().blobs.revision += 1;
         match a {
             Arrival::Stored { at, bytes, id } => {
                 let blobs = &mut host.restore_mut().blobs;
+                blobs.revision += 1;
                 blobs.asked.remove(&at);
                 // Speculative `put_blob` enqueue is NOT confirmed durable on disk (`confirmed = false`).
                 blobs.insert_id(at, bytes, id, false);
             }
-            Arrival::Read { mut draft, slot, mut meta, retried, bytes } => {
+            Arrival::Read { draft, target: Destination::Preview, meta, bytes } => {
+                if let Some(bytes) = bytes {
+                    shown |= read::preview(host.restore_mut(), &draft, meta, bytes);
+                }
+            }
+            Arrival::Read { mut draft, target: Destination::Composer { slot, retried }, mut meta, bytes } => {
                 let still_pending = {
                     let blobs = &mut host.restore_mut().blobs;
+                    blobs.revision += 1;
                     if let Some(mapped) = blobs.promoted.get(&draft).cloned() { draft = mapped; }
                     let matched = if let Some(list) = blobs.pending.get_mut(&draft)
                         && let Some(pos) = list.iter().position(|e| e.slot == slot && e.meta == meta)
@@ -793,5 +757,8 @@ pub fn poll_draft_files(host: &mut dyn RestoreHost) -> bool {
             }
         }
     }
+    // A preview keeps the same stored reference. Only a visible change
+    // needs to invalidate the editor, once for the entire batch.
+    if shown { host.restore().note_parked_drafts_changed(); }
     shown
 }

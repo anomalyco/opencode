@@ -315,6 +315,15 @@ impl Backend {
         }
     }
 
+    /// Journal pending documents before publishing the corresponding editor
+    /// state. A browser exit can interrupt the IndexedDB transaction.
+    pub(crate) fn checkpoint_drafts(&self) {
+        let Some(web) = &self.web else { return };
+        coalesce::snapshot_draft_journal(web);
+        state_event(web, WriteBehindEvent::FlushRequested);
+        docs_event(web, WriteBehindEvent::FlushRequested);
+    }
+
     pub(crate) fn flush(&self, reason: FlushReason, _deadline: std::time::Duration) -> FlushReport {
         if matches!(reason, FlushReason::Close | FlushReason::Quit) {
             crate::outbox::web::release_all_leases();
