@@ -58,6 +58,7 @@ export const Plugin = {
             fileWrite.write(input, context).pipe(
               Effect.map((written) => ({
                 output: `${written.existed ? "Wrote" : "Created"} file successfully: ${written.resource}`,
+                metadata: { files: [written.diff] },
               })),
               Effect.mapError((error) => new ToolFailure({ message: `Unable to write ${input.path}`, error })),
             ),

@@ -22,6 +22,11 @@ export interface Written extends FileMutation.TextWriteResult {
   readonly formatted?: string
 }
 
+export interface WholeWritten extends Written {
+  /** The change the write made to the file, after formatting. */
+  readonly diff: FileDiff.Info
+}
+
 export interface Interface {
   /** Resolve a file to write and obtain external-directory approval. */
   readonly target: (
@@ -44,7 +49,7 @@ export interface Interface {
     input: WriteInput,
     context: FileAccess.Invocation,
   ) => Effect.Effect<
-    Written,
+    WholeWritten,
     Environment.NotFound | Environment.WrongKind | Environment.Failed | Permission.Error | SessionErrors.NotFoundError
   >
 }
@@ -92,12 +97,17 @@ const layer = Layer.effect(
       const resolved = yield* target(input.path, context)
       return yield* Effect.gen(function* () {
         const current = yield* FileMutation.readOptionalText(resolved.environment.files, resolved.absolute)
-        yield* authorize(
-          resolved,
-          context,
-          fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
-        )
-        return yield* commit(resolved, input.content)
+        const before = current?.text ?? ""
+        const status = current ? "modified" : "added"
+        const preview = fileDiff(resolved.resource, before, Bom.split(input.content).text, status)
+        // Permission hooks may change the preview they are shown; the result keeps its own copy.
+        yield* authorize(resolved, context, { ...preview })
+        const written: Written = yield* commit(resolved, input.content)
+        const diff =
+          written.formatted === undefined && written.resource === resolved.resource
+            ? preview
+            : fileDiff(written.resource, before, written.formatted ?? Bom.split(input.content).text, status)
+        return { ...written, diff } satisfies WholeWritten
       }).pipe(fileMutation.withLock([resolved]))
     })
 

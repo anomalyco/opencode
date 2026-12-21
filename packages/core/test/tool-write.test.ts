@@ -127,6 +127,17 @@ describe("WriteTool", () => {
             status: "completed",
             output: "Created file successfully: src/new.txt",
             content: [{ type: "text", text: "Created file successfully: src/new.txt" }],
+            metadata: {
+              files: [
+                {
+                  file: "src/new.txt",
+                  status: "added",
+                  additions: 1,
+                  deletions: 0,
+                  patch: expect.stringContaining("+created"),
+                },
+              ],
+            },
           })
           expect(yield* Effect.promise(() => fs.readFile(path.join(tmp.path, "src", "new.txt"), "utf8"))).toBe(
             "created",
@@ -166,6 +177,17 @@ describe("WriteTool", () => {
         Effect.gen(function* () {
           expect(yield* executeTool(registry, call({ path: "formatted.txt", content: "format me" }))).toMatchObject({
             status: "completed",
+            metadata: {
+              files: [
+                {
+                  file: "formatted.txt",
+                  status: "added",
+                  additions: 1,
+                  deletions: 0,
+                  patch: expect.stringContaining("+FORMAT ME"),
+                },
+              ],
+            },
           })
           expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("FORMAT ME")
         }),
@@ -188,6 +210,17 @@ describe("WriteTool", () => {
               status: "completed",
               output: "Wrote file successfully: existing.txt",
               content: [{ type: "text", text: "Wrote file successfully: existing.txt" }],
+              metadata: {
+                files: [
+                  {
+                    file: "existing.txt",
+                    status: "modified",
+                    additions: 1,
+                    deletions: 1,
+                    patch: expect.stringMatching(/-before[\s\S]*\+after/),
+                  },
+                ],
+              },
             })
             expect(fixture.assertions[0]?.metadata).toMatchObject({
               files: [
