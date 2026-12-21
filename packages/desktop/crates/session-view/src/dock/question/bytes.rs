@@ -38,6 +38,7 @@ impl Dock {
                 &*self.arrival_guard.borrow(),
                 ArrivalGuard::Guarding { form: cur, .. } | ArrivalGuard::Ready { form: cur } if cur == form
             )
+            || self.confirm.is_for(form)
             || self.rendered.borrow().as_ref().is_some_and(|r| r.bound.id == form)
     }
 
@@ -90,6 +91,14 @@ impl Dock {
                     total = total.saturating_add(form.capacity());
                 }
             }
+        }
+        if let super::confirm::ConfirmState::Pending { bound, value, .. } = &self.confirm {
+            total = total
+                .saturating_add(bound.id.capacity())
+                .saturating_add(bound.session.capacity())
+                .saturating_add(bound.server.as_ref().map_or(0, String::capacity))
+                .saturating_add(bound.active_session.as_ref().map_or(0, String::capacity))
+                .saturating_add(value.capacity());
         }
         total
     }

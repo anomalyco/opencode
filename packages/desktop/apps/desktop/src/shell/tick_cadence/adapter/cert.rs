@@ -365,6 +365,12 @@ pub(super) fn capture_cert_key(
 #[inline]
 pub(super) fn cert_queues_clean(s: &App, tx: &Tx, skip_mask: u64) -> bool {
     let sl = &s.kernel.slots;
+    if sl
+        .try_untracked(&crate::question::QUESTION)
+        .is_some_and(|d| d.confirm_armed())
+    {
+        return false;
+    }
     if (skip_mask & SKIP_PLUGINS_QUIET) != 0 {
         let focused_pill = tx
             .focused()
