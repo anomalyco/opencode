@@ -1,0 +1,198 @@
+{
+  "version": 1,
+  "headerLen": 5,
+  "maxPayload": 65514,
+  "valid": [
+    {
+      "name": "settings",
+      "kind": "Settings",
+      "channelID": 0,
+      "settings": {
+        "version": 1,
+        "controlCredit": 524288,
+        "maxBulkPayload": 65514,
+        "channels": [
+          "bulk-read",
+          "bulk-write"
+        ]
+      },
+      "hex": "10000000007b2276657273696f6e223a312c22636f6e74726f6c437265646974223a3532343238382c226d617842756c6b5061796c6f6164223a36353531342c226368616e6e656c73223a5b2262756c6b2d72656164222c2262756c6b2d7772697465225d7d"
+    },
+    {
+      "name": "open-bulk-read",
+      "kind": "Open",
+      "channelID": 3,
+      "open": {
+        "kind": "bulk-read",
+        "path": "/work/data.bin",
+        "range": {
+          "offset": 0,
+          "length": 1048576
+        },
+        "initialCredit": 4194304
+      },
+      "hex": "20000000037b226b696e64223a2262756c6b2d72656164222c2270617468223a222f776f726b2f646174612e62696e222c2272616e6765223a7b226f6666736574223a302c226c656e677468223a313034383537367d2c22696e697469616c437265646974223a343139343330347d"
+    },
+    {
+      "name": "open-bulk-write",
+      "kind": "Open",
+      "channelID": 5,
+      "open": {
+        "kind": "bulk-write",
+        "path": "/work/out.bin",
+        "mode": "write",
+        "initialCredit": 4096
+      },
+      "hex": "20000000057b226b696e64223a2262756c6b2d7772697465222c2270617468223a222f776f726b2f6f75742e62696e222c226d6f6465223a227772697465222c22696e697469616c437265646974223a343039367d"
+    },
+    {
+      "name": "open-ack-ok",
+      "kind": "OpenAck",
+      "channelID": 3,
+      "ack": {
+        "ok": true,
+        "initialCredit": 0,
+        "info": {
+          "type": "file",
+          "size": 1024,
+          "mtimeMs": 1700000000000
+        }
+      },
+      "hex": "30000000037b226f6b223a747275652c22696e697469616c437265646974223a302c22696e666f223a7b2274797065223a2266696c65222c2273697a65223a313032342c226d74696d654d73223a313730303030303030303030307d7d"
+    },
+    {
+      "name": "open-ack-err",
+      "kind": "OpenAck",
+      "channelID": 3,
+      "ack": {
+        "ok": false,
+        "code": 4,
+        "message": "not found",
+        "fsError": {
+          "kind": "not_found",
+          "message": "missing"
+        }
+      },
+      "hex": "30000000037b226f6b223a66616c73652c22636f6465223a342c226d657373616765223a226e6f7420666f756e64222c2266734572726f72223a7b226b696e64223a226e6f745f666f756e64222c226d657373616765223a226d697373696e67227d7d"
+    },
+    {
+      "name": "data-control-msg-end",
+      "kind": "Data",
+      "channelID": 1,
+      "fin": false,
+      "msgEnd": true,
+      "payloadHex": "7b2274797065223a226673227d",
+      "hex": "42000000017b2274797065223a226673227d"
+    },
+    {
+      "name": "data-bulk-fin-empty",
+      "kind": "Data",
+      "channelID": 3,
+      "fin": true,
+      "msgEnd": false,
+      "payloadHex": "",
+      "hex": "4100000003"
+    },
+    {
+      "name": "data-bulk-fin-msg-end",
+      "kind": "Data",
+      "channelID": 5,
+      "fin": true,
+      "msgEnd": true,
+      "payloadHex": "7b226f6b223a747275657d",
+      "hex": "43000000057b226f6b223a747275657d"
+    },
+    {
+      "name": "window-update",
+      "kind": "WindowUpdate",
+      "channelID": 3,
+      "increment": 2097152,
+      "hex": "500000000300200000"
+    },
+    {
+      "name": "reset-with-reason",
+      "kind": "Reset",
+      "channelID": 7,
+      "code": 0,
+      "reason": "cancelled",
+      "hex": "60000000070063616e63656c6c6564"
+    },
+    {
+      "name": "reset-no-reason",
+      "kind": "Reset",
+      "channelID": 7,
+      "code": 4,
+      "hex": "600000000704"
+    },
+    {
+      "name": "goaway",
+      "kind": "GoAway",
+      "lastChannelID": 9,
+      "code": 6,
+      "reason": "link superseded",
+      "hex": "700000000000000009066c696e6b2073757065727365646564"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "truncated-header",
+      "hex": "10000000"
+    },
+    {
+      "name": "legacy-v3-final-tag",
+      "hex": "00000000017b7d"
+    },
+    {
+      "name": "legacy-v3-more-tag",
+      "hex": "01000000017b7d"
+    },
+    {
+      "name": "unknown-kind-8",
+      "hex": "8000000001"
+    },
+    {
+      "name": "settings-nonzero-channel",
+      "hex": "10000000017b7d"
+    },
+    {
+      "name": "settings-nonzero-flags",
+      "hex": "11000000007b7d"
+    },
+    {
+      "name": "data-channel-0",
+      "hex": "4000000000"
+    },
+    {
+      "name": "data-control-fin-forbidden",
+      "hex": "4100000001"
+    },
+    {
+      "name": "data-unknown-flag",
+      "hex": "4400000003"
+    },
+    {
+      "name": "window-update-zero-increment",
+      "hex": "500000000100000000"
+    },
+    {
+      "name": "window-update-short-payload",
+      "hex": "50000000010001"
+    },
+    {
+      "name": "reset-control-channel-forbidden",
+      "hex": "600000000100"
+    },
+    {
+      "name": "reset-invalid-code",
+      "hex": "6000000003ff"
+    },
+    {
+      "name": "goaway-nonzero-channel",
+      "hex": "70000000010000000006"
+    },
+    {
+      "name": "goaway-short-payload",
+      "hex": "700000000000000001"
+    }
+  ]
+}

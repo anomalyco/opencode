@@ -2,14 +2,15 @@ import { Effect, Schema } from "effect"
 import { toStandardJsonSchema } from "@valibot/to-json-schema"
 import * as v from "valibot"
 import { z } from "zod"
-import { ai, type ExecutableTool, LanguageModel, type Tool, tool, ToolRuntime } from "../src/effect.js"
-import { toDefinitions } from "../src/tool.js"
+import { ai, type ExecutableTool, tool, ToolRuntime } from "../src/effect.js"
+import { toDefinitions, type PromiseExecutableTool, type PromiseTool } from "../src/tool.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
 import { PromiseAPI } from "./lib/promise-api.js"
+import { languageModel } from "./lib/model.js"
 
 const request = ai.request({
-  model: LanguageModel.make({
+  model: languageModel({
     id: "gpt-4o-mini",
     provider: "openai",
     api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", auth: Auth.bearer("fixture") }),
@@ -109,9 +110,9 @@ const sum = {
   output: Schema.Number,
   toModelOutput: ({ output }: { readonly output: number }) => [{ type: "text" as const, text: String(output) }],
 }
-const declared: Tool<typeof sum.input, typeof Schema.Number> = PromiseAPI.tool(sum)
+const declared: PromiseTool<typeof sum.input, typeof Schema.Number> = PromiseAPI.tool(sum)
 const effectSum: ExecutableTool = tool({ ...sum, execute: ({ a, b }) => Effect.succeed(a + b) })
-const promiseSum: ExecutableTool = PromiseAPI.tool({ ...sum, execute: async ({ a, b }) => a + b })
+const promiseSum: PromiseExecutableTool = PromiseAPI.tool({ ...sum, execute: async ({ a, b }) => a + b })
 toDefinitions([
   declared,
   effectSum,

@@ -48,9 +48,17 @@ export const Cost = Model.Cost
 export const Type = Model.Type
 export type Type = Model.Type
 
+export const RealtimeAuth = Model.RealtimeAuth
+export type RealtimeAuth = Model.RealtimeAuth
+
+export const Realtime = Model.Realtime
+export type Realtime = Model.Realtime
+
 export const Ref = Model.Ref
 export type Ref = typeof Ref.Type
 
+export const Promotion = Model.Promotion
+export type Promotion = Model.Promotion
 export const Info = Model.Info
 export type Info = Model.Info
 
@@ -275,6 +283,14 @@ const layer = Layer.effect(
             byProvider.get(providerID)?.forEach((model, id, models) => {
               if (!model.cost.some((cost) => cost.input > 0)) models.delete(id)
             })
+        // A model's speeds ("gpt-5.5-fast") are offered only while the model is: whatever disabled or removed the
+        // model, such as a workspace's settings, did not name its speeds.
+        byProvider.forEach((models) =>
+          models.forEach((model, id) => {
+            const base = model.experimental?.speed?.base
+            if (base && model.enabled && !models.get(base)?.enabled) models.set(id, { ...model, enabled: false })
+          }),
+        )
         // Non-chat models (image, decision…) only show up when listed by type, so nothing that
         // picks or resolves a session model can reach them.
         const other = new Map<Model.Type, Info[]>()
@@ -409,6 +425,14 @@ export function supportsText(model: Pick<Info, "capabilities">) {
     (model.capabilities.input.length === 0 || model.capabilities.input.some((item) => item.startsWith("text"))) &&
     (model.capabilities.output.length === 0 || model.capabilities.output.some((item) => item.startsWith("text")))
   )
+}
+
+export function supportsAudio(model: Pick<Info, "capabilities">) {
+  return model.capabilities.input.some((item) => item.startsWith("audio"))
+}
+
+export function supportsImage(model: Pick<Info, "capabilities">) {
+  return model.capabilities.input.some((item) => item.startsWith("image"))
 }
 
 export function compatibility(input: unknown): Compatibility | undefined {

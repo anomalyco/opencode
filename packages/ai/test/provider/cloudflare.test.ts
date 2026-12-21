@@ -141,6 +141,36 @@ describe("Cloudflare", () => {
     }),
   )
 
+  it.effect("sends per-request apiKey in cf-aig-authorization on native gateway endpoints", () =>
+    Effect.gen(function* () {
+      const provider = CloudflareAIGateway.cloudflareAIGateway({
+        accountId: "test-account",
+        gatewayApiKey: "k1",
+      })
+      const requests: Array<Request> = []
+      const capture = dynamicResponse((input) =>
+        Effect.gen(function* () {
+          requests.push(yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie))
+          return input.respond("", { status: 400 })
+        }),
+      )
+      yield* ai
+        .generate(ai.request({ model: provider.model("gpt-5", { api: "responses" }), prompt: "Hi", apiKey: "k2" }))
+        .pipe(Effect.provide(capture), Effect.ignore)
+      yield* ai
+        .generate(
+          ai.request({ model: provider.model("claude-sonnet-4-6", { api: "messages" }), prompt: "Hi", apiKey: "k2" }),
+        )
+        .pipe(Effect.provide(capture), Effect.ignore)
+
+      expect(requests).toHaveLength(2)
+      requests.forEach((request) => {
+        expect(request.headers.get("cf-aig-authorization")).toBe("Bearer k2")
+        expect(request.headers.get("authorization")).toBeNull()
+      })
+    }),
+  )
+
   it.effect("sends the default gateway ID to the REST API", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
@@ -272,6 +302,12 @@ describe("Cloudflare", () => {
           }),
         ).pipe(Effect.map((prepared) => (prepared.body.messages as Array<{ content: unknown }>)[1]?.content))
 
+      const packaged = CloudflareAIGateway.model("workers-ai/@cf/openai/gpt-oss-120b", {
+        accountId: "test-account",
+        apiKey: "test-token",
+      })
+      expect(packaged.compatibility?.requireAssistantContent).toBe(true)
+      expect(yield* content(packaged)).toBe("")
       expect(yield* content(workers.model("@cf/qwen/qwen3.8-27b"))).toBe("")
       expect(yield* content(gateway.model("workers-ai/@cf/openai/gpt-oss-120b"))).toBe("")
       expect(yield* content(gateway.model("xai/grok-4.6"))).toBeNull()

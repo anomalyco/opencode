@@ -572,6 +572,7 @@ pub(super) mod tests {
                 pick(rng, &[AutomationOutcome::Failed, AutomationOutcome::Fired, AutomationOutcome::Late]).clone()
             }),
             last_output: pick(rng, &[None, Some("Prompted ses_x"), Some("Exit code: 1\nboom")]).map(str::to_owned),
+            timeout: None,
             running: None,
             state: None,
             time: BlobImageTime::default(),

@@ -444,8 +444,8 @@ anchors, a key layer, an overlay menu and host dialogs. It also uses:
 
 - **Settings.** `Read::setting` and `Host::set_setting` read and save the host's named settings (`abi::SETTINGS`: the
   `diffs.*` keys of the TUI config). A value the setting does not take is not saved. Over the ABI: `setting` and
-  `set-setting`. `Read::setting` also answers `experimental.<id>` (whether the host's experiment `id` is on) and
-  `session.footer_cost` (whether the quiet footer shows the session's cost); `set_setting` refuses both. For the
+  `set-setting`. `Read::setting` also answers `session.footer_cost` (whether the prompt footer shows the session's
+  cost); `set_setting` refuses it. For the
   built-in footer it also answers `session.context_ring` (how this terminal can draw the context ring) and
   `session.context_ring.image.<percent>.<#rrggbbaa>` (the id of a ring image it has sent to the terminal, answered to
   the built-in footer only; reading it sends the image, a stopgap until an image node can ask the host for a one-cell
@@ -584,7 +584,8 @@ runtimes) and `@opentui/core` get the layer's, also from a package's own `node_m
 - `ui.dialog.show` is a dialog surface whose scroll boxes scroll and inputs are fields.
 - `data` and the small reads (`ui.router.current`, `keymap.pending`, tabs, the model) are pushed snapshots.
 - The verbs (`keymap.dispatch`, `ui.toast`, dialogs, navigation, storage writes) are effects, and `client` is the
-  generated client over the host's `fetch`.
+  generated client over the host's `fetch`. The pipe preserves the status and JSON error body alongside the ABI's
+  error text so the generated client can throw the declared error for that operation.
 - `markdown.registerCodeBlockRenderer` is a fence claim.
 
 What does not map warns once in a toast and does nothing, or throws in the render that used it

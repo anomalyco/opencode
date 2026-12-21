@@ -121,7 +121,7 @@ fn the_location_opens_the_working_directory_dialog() {
     let (x, y) = find(&app, "/project");
     app.click(x + 2, y);
     let dialog = wait_for(&app, "Working directory");
-    for row in ["Copy path", "Open folder", "in system file manager", "Workspaces", "to another working directory"] {
+    for row in ["Copy path", "Reveal folder", "in system file manager", "Workspaces", "to another working directory"] {
         assert!(dialog.contains(row), "{row}: {dialog}");
     }
     app.press("return");

@@ -7,7 +7,7 @@ use opencode_api::client::Client;
 use opencode_local::service_config::Info;
 use opencode_service::delegate;
 use opencode_service::ts_command::TsCommand;
-use opencode_ui::qr;
+use opencode_tui_ui::qr;
 use opencode_util::{bail, err, error};
 
 use super::Context;

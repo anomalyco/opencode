@@ -7,6 +7,7 @@ import type { SessionMessageInfo } from "@opencode/client"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 import { waitForHighlightedFrame } from "./fixture/frame"
+import { until } from "./fixture/turn"
 
 const session = {
   id: "ses_shell_output",
@@ -99,13 +100,8 @@ test("an expanded background shell keeps its 1 MiB tail on a whole character", a
 })
 
 async function waitForText(root: Renderable, matches: (text: string) => boolean) {
-  const deadline = Date.now() + 5_000
-  while (Date.now() < deadline) {
-    const found = texts(root).find(matches)
-    if (found !== undefined) return found
-    await Bun.sleep(10)
-  }
-  throw new Error("Timed out waiting for shell output")
+  await until(() => texts(root).some(matches))
+  return texts(root).find(matches)!
 }
 
 function texts(node: Renderable): string[] {

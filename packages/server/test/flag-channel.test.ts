@@ -8,16 +8,16 @@ import { Flag } from "@opencode/core/flag"
 import { Image } from "@opencode/core/image"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Session } from "@opencode/core/session"
-import { SessionBlob } from "@opencode/core/session/blob"
+import { BlobStore } from "@opencode/core/blob-store"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { BlobTable, SessionMessageTable } from "@opencode/core/session/sql"
+import { BlobV2Table } from "@opencode/core/blob-store/sql"
+import { SessionMessageTable } from "@opencode/core/session/sql"
 import { SessionStored } from "@opencode/core/session/stored"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer } from "effect"
 import { HttpServer } from "effect/http"
-import { LanguageModel } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { tempGlobalLayer } from "../../core/test/fixture/global"
@@ -25,17 +25,18 @@ import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { imagePassthrough } from "../../core/test/lib/image"
 import { createEmbeddedRoutes } from "../src/routes"
+import { languageModel } from "../../ai/test/lib/model"
 
 const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-const pngHash = SessionBlob.hashBytes(Buffer.from(pngBase64, "base64"))
+const pngHash = BlobStore.Bytes.of(Buffer.from(pngBase64, "base64")).hash
 
 const runChannel = (channel: "dev" | "latest") =>
   Effect.gen(function* () {
     const dir = yield* tmpdirScoped(`opencode-flag-channel-${channel}-`)
     const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
-    const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+    const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.layer()))
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({
+      languageModel({
         id: "flag-channel-model",
         provider: "test",
         api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -97,7 +98,7 @@ const runChannel = (channel: "dev" | "latest") =>
     })
     yield* sessions.wait(session.id)
 
-    const blobs = yield* db.select({ hash: BlobTable.hash }).from(BlobTable).all().pipe(Effect.orDie)
+    const blobs = yield* db.select({ hash: BlobV2Table.hash }).from(BlobV2Table).all().pipe(Effect.orDie)
     const rows = yield* db.select().from(SessionMessageTable).all().pipe(Effect.orDie)
     const userRow = rows.find((row) => row.id === admitted.id)
 

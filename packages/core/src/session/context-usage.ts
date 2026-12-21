@@ -39,13 +39,14 @@ import { SessionMessage } from "./message.js"
 import { SessionRecentText } from "./recent-text.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionSchema } from "./schema.js"
-import { BlobTable, InstructionBlobTable, InstructionStateTable, SessionMessageTable, SessionTable } from "./sql.js"
+import type { BlobStore } from "../blob-store.js"
+import { SessionBlob } from "./blob.js"
+import { InstructionBlobTable, InstructionStateTable, SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionStored } from "./stored.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
 
 type Db = Database.Interface["db"]
 type RawDraft = Omit<SCU.RawPart, "index" | "offsetTokens">
-type BlobMeta = { bytes: number; width: number | null; height: number | null; mime: string }
 type Slice = SCU.PromptPart & { wire: string; category: SCU.BucketID; ref: SCU.ItemRef }
 type ResolvedPrompt = { source: SCU.PromptSource; system: Slice[]; tools: SCU.PromptPart[] }
 type WireExtra = { gid?: string; dir?: "in" | "out"; isCm?: boolean; media?: { bytes: number; dim?: SCU.MediaDim } }
@@ -54,6 +55,7 @@ type StepEvent = {
   kind: "step"
   seq: number
   messageID: SessionMessage.ID
+  modelKey: string
   prompt: number
   input: number
   output: number
@@ -87,7 +89,7 @@ const isToolFileRef = Schema.is(SessionStored.ToolFileRef)
 const isMessageID = Schema.is(SessionMessage.ID)
 const decodeModelJson = Schema.decodeUnknownOption(Schema.fromJsonString(Model.Ref))
 const decodeNativeWindow = Schema.decodeUnknownOption(SessionHistory.NativeWindow)
-const decodeCodeMode = Schema.decodeUnknownOption(Schema.toCodecJson(CodeModeCatalog.Summary))
+const decodeCodeMode = Schema.decodeUnknownOption(Schema.toCodecJson(CodeModeCatalog.Catalog))
 const FALLBACK_MODEL: Model.Ref = { providerID: Provider.ID.make("unknown"), id: Model.ID.make("unknown") }
 
 const nonNeg = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0)
@@ -158,7 +160,8 @@ const resolvePrompt = Effect.fnUntraced(function* (
   const loc = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
   const mounted = Boolean(sc && loc && loc.directory === directory && loc.workspaceID === workspaceID)
   const catalog = Option.getOrUndefined(yield* Effect.serviceOption(Model.Service))
-  const modelName = (model && catalog ? (yield* catalog.get(model.providerID, model.id))?.name : undefined) ?? model?.id
+  const info = model && catalog ? yield* catalog.get(model.providerID, model.id) : undefined
+  const modelName = info?.name ?? model?.id
   const sel = mounted ? yield* sc!.select(sessionID).pipe(Effect.orElseSucceed(() => undefined)) : undefined
 
   let values = rawValues
@@ -181,7 +184,10 @@ const resolvePrompt = Effect.fnUntraced(function* (
       ? ["execute"]
       : []
   const rawBase = sel?.agent.info.system ?? SessionSystemPrompt.make(toolNames)
-  const baseText = sel?.agent.info.system || !model ? rawBase : OptimizePlugin.apply(rawBase, model.id, toolNames)
+  const baseText =
+    sel?.agent.info.system || !model
+      ? rawBase
+      : OptimizePlugin.apply(rawBase, { id: model.id, name: modelName, family: info?.family }, toolNames)
   const baseSrc = sel?.agent.info.system
     ? `agent/${sel.agent.id}`
     : baseText !== rawBase
@@ -274,26 +280,14 @@ const loadInstructionBlobs = Effect.fnUntraced(function* (db: Db, initial: Instr
 })
 
 const loadToolBlobMeta = Effect.fnUntraced(function* (db: Db, msgs: readonly SessionMessage.MediaInfo[]) {
-  const hashes = new Set<string>()
+  const hashes = new Set<BlobStore.Hash>()
   for (const m of msgs) {
     if (m.type !== "assistant") continue
     for (const p of m.content)
       if (p.type === "tool" && (p.state.status === "completed" || p.state.status === "error"))
         for (const c of p.state.content ?? []) if (isToolFileRef(c)) hashes.add(SessionStored.refHash(c.uri))
   }
-  const meta = new Map<string, BlobMeta>()
-  const cols = {
-    hash: BlobTable.hash,
-    bytes: BlobTable.bytes,
-    width: BlobTable.width,
-    height: BlobTable.height,
-    mime: BlobTable.mime,
-  }
-  for (const batch of DatabaseBatch.batches([...hashes], 1)) {
-    const rows = yield* db.select(cols).from(BlobTable).where(inArray(BlobTable.hash, batch)).all().pipe(Effect.orDie)
-    for (const { hash, ...rest } of rows) meta.set(hash, rest)
-  }
-  return meta as ReadonlyMap<string, BlobMeta>
+  return yield* SessionBlob.loadMeta(db, hashes, { referencedOnly: false })
 })
 
 const hydrateRecentText = Effect.fnUntraced(function* (
@@ -351,7 +345,7 @@ const makePut =
 function projectMessages(
   entries: ReadonlyArray<{ seq: number; message: SessionMessage.MediaInfo }>,
   targetModel: Model.Ref,
-  toolBlobs: ReadonlyMap<string, BlobMeta>,
+  toolBlobs: ReadonlyMap<string, SessionBlob.Meta>,
   paths: GlobalPaths,
 ): EpochItem[] {
   const items: EpochItem[] = []
@@ -366,6 +360,7 @@ function projectMessages(
           kind: "step",
           seq,
           messageID: m.id,
+          modelKey: `${m.model.providerID}/${m.model.id}`,
           prompt,
           input: nonNeg(t.input),
           output: nonNeg(t.output),
@@ -649,6 +644,7 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
   const dims: SCU.MediaDim[] = []
   let top = { tok: -1, label: "" }
   let prevPrompt: number | undefined
+  let prevModelKey: string | undefined
   let lastStep: StepEvent | undefined
   let totIn = 0
   let totCr = 0
@@ -699,7 +695,8 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
       if (ev.part.tokens > 0) pendingEvs.push(ev)
       continue
     }
-    const isFirst = prevPrompt === undefined
+    const modelChanged = prevModelKey !== undefined && prevModelKey !== ev.modelKey
+    const isFirst = prevPrompt === undefined || modelChanged
     const delta = isFirst ? ev.prompt : ev.prompt - prevPrompt!
     // When a provider drops prior-turn thinking on a new user turn, prompt tokens drop sharply.
     if (!isFirst && delta < 0) {
@@ -733,7 +730,7 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
     for (const [cat, tok] of pending) if (tok > best) [primary, best] = [cat, tok]
     if (!primary && isFirst && prompt.system.length > 0) primary = "baseline"
     const label = (top.label || (isFirst ? "initial request" : "continuation")).slice(0, 64)
-    const { kind: _k, ...nums } = ev
+    const { kind: _k, modelKey: _m, ...nums } = ev
     steps.push({
       ...nums,
       delta,
@@ -743,8 +740,9 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
     totIn += ev.input
     totCr += ev.cacheRead
     totCw += ev.cacheWrite
-    if (steps.length > 1 && ev.prompt > 0 && ev.cacheRead / ev.prompt < 0.5) misses += 1
+    if (steps.length > 1 && !modelChanged && ev.prompt > 0 && ev.cacheRead / ev.prompt < 0.5) misses += 1
     prevPrompt = ev.prompt
+    prevModelKey = ev.modelKey
     lastStep = ev
     pending.clear()
     pendingEvs = []
@@ -764,11 +762,13 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
       items: b.items
         .toSorted((a, c) => c.tokens - a.tokens)
         .slice(0, topItems)
-        .map(({ inTok, outTok, ...r }): SCU.BucketItem => ({
-          ...r,
-          ...(id === "codemode" && inTok > 0 ? { inTok } : {}),
-          ...(id === "codemode" && outTok > 0 ? { outTok } : {}),
-        })),
+        .map(
+          ({ inTok, outTok, ...r }): SCU.BucketItem => ({
+            ...r,
+            ...(id === "codemode" && inTok > 0 ? { inTok } : {}),
+            ...(id === "codemode" && outTok > 0 ? { outTok } : {}),
+          }),
+        ),
     }))
     .toSorted((a, b) => b.tokens - a.tokens)
 

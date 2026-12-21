@@ -221,6 +221,8 @@ declare module "opencode:plugin" {
     cost: number
     shells?: number
     scripts?: number
+    images?: number
+    videos?: number
   }
 
   /** A Markdown code fence. */
@@ -1168,6 +1170,7 @@ declare module "opencode:plugin" {
     lastRunAt?: number
     lastOutcome?: AutomationOutcome
     lastOutput?: string
+    timeout?: AutomationDuration
     running?: boolean
     state?: unknown
     time: {
@@ -1377,6 +1380,27 @@ declare module "opencode:plugin" {
     extensions?: string[]
   }
 
+  export type ConfigIdentityCommandEncoded = {
+    type: "command"
+    name: string
+    command: string[]
+  }
+
+  export type ConfigIdentityOidcEncoded = {
+    type: "oidc"
+    name: string
+    issuer: string
+    client_id: string
+    client_secret?: string
+    scope?: string
+    token?: ConfigIdentityToken
+    callback_port?: number
+    redirect_uri?: string
+  }
+
+  /** Which token to send: "access" (default), the access token, or "id", the OpenID Connect ID token, for gateways that validate ID tokens. */
+  export type ConfigIdentityToken = "access" | "id"
+
   export type ConfigInfoEncoded = {
     $schema?: string
     shell?: string
@@ -1446,33 +1470,46 @@ declare module "opencode:plugin" {
     worktree?: ConfigWorktree
     warming?: boolean | ConfigWarmingEncoded
     providers?: Record<string, ConfigProviderEncoded>
+    identities?: Record<string, ConfigIdentityOidcEncoded | ConfigIdentityCommandEncoded>
     experimental?: {
       portable_shell_scanner?: boolean
       codemode_vm?: boolean
+      session_tools?: boolean
       all_flags?: boolean
       todo?: boolean
       media_blob?: boolean
+      session_asset?: boolean
       artifacts?: boolean
       console_watches?: boolean
+      model_promotions?: boolean
+      model_speeds?: boolean
       full_codemode?: boolean
+      codemode_wait?: boolean
+      subagent_join?: boolean
       codemode_repl?: boolean
+      codemode_shell_timeout?: boolean
       codemode_agents?: boolean
       machines?: boolean
       home_memory?: boolean
       project_overlay?: boolean
       opencode_api?: boolean
-      mcp_skills?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
-      google_ai_plan?: boolean
+      portkey?: boolean
+      bifrost?: boolean
+      identity_status?: boolean
       browser_stream_tunnel?: boolean
       rich_media?: boolean
+      mcp_apps?: boolean
+      no_project?: boolean
+      sidebar_multi_select?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
           model: string
           variant?: string
         }
+        duration?: number
       }
       part_rows?: boolean
       image_generate?: boolean | {
@@ -1531,6 +1568,7 @@ declare module "opencode:plugin" {
     releaseDate?: string
     compatibility?: ModelCompatibility
     package?: string
+    realtime?: ModelRealtime
     settings?: ConfigModelSettings
     headers?: Record<string, string>
     body?: Record<string, unknown>
@@ -1573,6 +1611,9 @@ declare module "opencode:plugin" {
     options?: Record<string, unknown>
   }
 
+  /** How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`. */
+  export type ConfigProviderDiscoveryFormat = "openai" | "openrouter" | "litellm"
+
   export type ConfigProviderEncoded = {
     canonical?: ProviderID
     name?: string
@@ -1582,6 +1623,11 @@ declare module "opencode:plugin" {
     settings?: ConfigProviderSettings
     headers?: Record<string, string>
     body?: Record<string, unknown>
+    identity?: string
+    discovery?: {
+      format: ConfigProviderDiscoveryFormat
+      path?: string
+    }
     models?: Record<string, ConfigModelEncoded>
   }
 
@@ -1628,6 +1674,9 @@ declare module "opencode:plugin" {
     label: string
     method: "key" | "oauth" | "external"
     status?: ConnectionStatus
+    experimental?: {
+      identity?: string
+    }
   }
 
   export type ConnectionEnvInfo = {
@@ -2081,6 +2130,7 @@ declare module "opencode:plugin" {
     cost?: MoneyUSD
     tokens?: GenerateUsage
     native?: GenerateNative
+    warnings?: string[]
   }
 
   /** Provider-specific data the shared fields do not cover */
@@ -2124,6 +2174,23 @@ declare module "opencode:plugin" {
       label: string
       description?: string
     }>
+  }
+
+  export type GenerateTranscriptionResult = {
+    text: string
+    language?: string
+    duration?: number
+    segments?: GenerateTranscriptionTiming[]
+    words?: GenerateTranscriptionTiming[]
+    cost?: MoneyUSD
+    tokens?: GenerateUsage
+    native?: GenerateNative
+  }
+
+  export type GenerateTranscriptionTiming = {
+    text: string
+    startSeconds: number
+    endSeconds: number
   }
 
   /** Token counts, when the provider reports them */
@@ -2192,6 +2259,7 @@ declare module "opencode:plugin" {
     instructions: string
     mode: "auto" | "code"
     paste?: true
+    notice?: string
     time: {
       created: number | "Infinity" | "-Infinity" | "NaN"
       expires: number | "Infinity" | "-Infinity" | "NaN"
@@ -2290,6 +2358,9 @@ declare module "opencode:plugin" {
     metadata?: Record<string, unknown>
     methods: IntegrationMethod[]
     connections: ConnectionInfo[]
+    experimental?: {
+      status?: ConnectionStatus
+    }
   }
 
   export type IntegrationKeyMethod = {
@@ -2318,6 +2389,7 @@ declare module "opencode:plugin" {
     status: JobStatus
     title?: string
     time: JobTime
+    progress?: JobProgress
   }
 
   export type JobImage = {
@@ -2327,11 +2399,21 @@ declare module "opencode:plugin" {
     status: JobStatus
     title?: string
     time: JobTime
+    progress?: JobProgress
     path: string
     model: string
   }
 
   export type JobInfo = JobShell | JobSubagent | JobImage | JobVideo | JobCodeMode
+
+  export type JobProgress = {
+    progress?: number
+    total?: number
+    message?: string
+    phase?: string
+    etaSeconds?: number
+    previews?: string[]
+  }
 
   export type JobShell = {
     kind: "shell"
@@ -2340,8 +2422,10 @@ declare module "opencode:plugin" {
     status: JobStatus
     title?: string
     time: JobTime
+    progress?: JobProgress
     shellID: string
     command: string
+    persistent?: boolean
   }
 
   export type JobStatus = "running" | "completed" | "error" | "cancelled"
@@ -2353,6 +2437,7 @@ declare module "opencode:plugin" {
     status: JobStatus
     title?: string
     time: JobTime
+    progress?: JobProgress
     childSessionID: SessionID
     agent: string
     description: string
@@ -2370,6 +2455,7 @@ declare module "opencode:plugin" {
     status: JobStatus
     title?: string
     time: JobTime
+    progress?: JobProgress
     path: string
   }
 
@@ -2465,6 +2551,13 @@ declare module "opencode:plugin" {
 
   export type MachineVersion = string
 
+  export type McpAppCallResult = {
+    isError: boolean
+    content: Array<Record<string, unknown>>
+    structuredContent?: unknown
+    _meta?: Record<string, unknown>
+  }
+
   export type McpLocalConfigEncoded = {
     type: "local"
     command: string[]
@@ -2498,6 +2591,7 @@ declare module "opencode:plugin" {
     url: string
     headers?: Record<string, string>
     oauth?: McpOAuthConfigEncoded | false
+    identity?: string
     disabled?: boolean
     codemode?: boolean
     timeout?: {
@@ -2520,6 +2614,26 @@ declare module "opencode:plugin" {
   export type McpResourceCatalog = {
     resources: McpResource[]
     templates: McpResourceTemplate[]
+  }
+
+  export type McpResourceContent = {
+    server: string
+    uri: string
+    contents: McpResourceContentPart[]
+  }
+
+  export type McpResourceContentPart = {
+    type: "text"
+    uri: string
+    text: string
+    mimeType?: string
+    _meta?: Record<string, unknown>
+  } | {
+    type: "blob"
+    uri: string
+    blob: string
+    mimeType?: string
+    _meta?: Record<string, unknown>
   }
 
   export type McpResourceTemplate = {
@@ -2616,11 +2730,17 @@ declare module "opencode:plugin" {
     name: string
     compatibility?: ModelCompatibility
     package?: string
+    realtime?: ModelRealtime
     settings?: ModelSettings
     headers?: Record<string, string>
     body?: Record<string, unknown>
     capabilities: ModelCapabilities
     variants: ModelVariant[]
+    experimental?: {
+      speed?: ModelSpeed
+      promotion?: ModelPromotion
+      defaultVariant?: string
+    }
     time: {
       released: number
     }
@@ -2638,6 +2758,19 @@ declare module "opencode:plugin" {
 
   export type ModelMediaInput = "assets" | "state" | "root"
 
+  export type ModelPromotion = {
+    factor: number
+    until: string
+  }
+
+  export type ModelRealtime = {
+    protocol: string
+    transports?: Array<"webrtc" | "websocket">
+    auth?: ModelRealtimeAuth
+  }
+
+  export type ModelRealtimeAuth = "ephemeral" | "none" | "direct"
+
   export type ModelReasoningField = "reasoning" | "reasoning_content" | "reasoning_text" | string
 
   export type ModelRef = {
@@ -2648,7 +2781,13 @@ declare module "opencode:plugin" {
 
   export type ModelSettings = Record<string, unknown>
 
-  export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | string
+  export type ModelSpeed = {
+    base: string
+    id: string
+    faster: boolean
+  }
+
+  export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | "speech" | string
 
   export type ModelUpdated = _Event1<"model.updated", unknown>
 
@@ -2815,9 +2954,17 @@ declare module "opencode:plugin" {
   }
 
   export type PluginGuiBundle = {
-    code: string
+    directory: string
+    manifest: string
     revision: string
     options: Record<string, unknown>
+    files?: PluginGuiFile[]
+    filesError?: string
+  }
+
+  export type PluginGuiFile = {
+    path: string
+    content: string
   }
 
   export type PluginID = string
@@ -2973,6 +3120,9 @@ declare module "opencode:plugin" {
     settings?: ProviderSettings
     headers?: Record<string, string>
     body?: Record<string, unknown>
+    experimental?: {
+      identity?: string
+    }
   }
 
   export type ProviderRequest = {
@@ -3117,6 +3267,70 @@ declare module "opencode:plugin" {
     sessionID: SessionID
   }>
 
+  export type SessionAssetAdded = _Event1<"session.asset.added", {
+    sessionID: SessionID
+    asset: SessionAssetInfo
+  }>
+
+  export type SessionAssetCounts = {
+    image: number
+    video: number
+    audio: number
+    document: number
+  }
+
+  export type SessionAssetInfo = {
+    id: string
+    sessionID: SessionID
+    messageID: SessionMessageID
+    callID?: string
+    source: SessionAssetSource
+    type: SessionAssetType
+    mime: string
+    name?: string
+    key: string
+    blobID?: BlobID
+    path?: string
+    environmentID?: string
+    bytes?: number
+    size?: BlobSize
+    durationMs?: number
+    text?: string
+    time: SessionAssetTime
+  }
+
+  /** Opaque pagination cursor returned as cursor.next in the previous response. */
+  export type SessionAssetListCursor = string
+
+  export type SessionAssetListResponse = {
+    data: SessionAssetInfo[]
+    cursor: {
+      next?: SessionAssetListCursor | null
+    }
+    counts?: SessionAssetCounts | null
+  }
+
+  export type SessionAssetRemoved = _Event1<"session.asset.removed", {
+    sessionID: SessionID
+    assetID: string
+  }>
+
+  /** Where it came from: a user attachment (inline, or sent as a path), a tool's output (a file it returned, or a document the read tool read), an image or video generation, a file a finished reply names, or a file the write tool wrote. */
+  export type SessionAssetSource = "user" | "tool" | "generated" | "reply" | "written"
+
+  export type SessionAssetTime = {
+    created: number
+    updated: number
+  }
+
+  /** document is a PDF, office, iWork, OpenDocument, EPUB, RTF or ZIP file. Text files, as Markdown, plain text and code, are not assets. */
+  export type SessionAssetType = "image" | "video" | "audio" | "document"
+
+  export type SessionAssetUpdated = _Event1<"session.asset.updated", {
+    sessionID: SessionID
+    asset: SessionAssetInfo
+  }>
+
   export type SessionCompactionDelta = _Event1<"session.compaction.delta", {
     sessionID: SessionID
     text: string
@@ -3126,6 +3340,7 @@ declare module "opencode:plugin" {
     sessionID: SessionID
     reason: "auto" | "manual"
     model?: ModelRef
+    credentialID?: CredentialID
     native?: SessionMessageNative
     text: string
     cost?: MoneyUSD
@@ -3524,6 +3739,7 @@ declare module "opencode:plugin" {
     type: "assistant"
     agent: AgentID
     model: ModelRef
+    credentialID?: CredentialID
     content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
     snapshot?: {
       start?: SnapshotID
@@ -3587,6 +3803,7 @@ declare module "opencode:plugin" {
     status: "completed"
     reason: "auto" | "manual"
     model?: ModelRef
+    credentialID?: CredentialID
     native?: SessionMessageNative
     summary: string
     cost?: MoneyUSD
@@ -3967,6 +4184,7 @@ declare module "opencode:plugin" {
     assistantMessageID: SessionMessageID
     agent: AgentID
     model: ModelRef
+    credentialID?: CredentialID
     snapshot?: SnapshotID
     started: number
   }>
@@ -4248,7 +4466,7 @@ declare module "opencode:plugin" {
   }>
 
   export type TuiSessionSelect = _Event1<"tui.session.select", {
-    sessionID: SessionID & unknown
+    sessionID: SessionID
   }>
 
   export type TuiToastShow = _Event1<"tui.toast.show", {
@@ -4302,7 +4520,7 @@ declare module "opencode:plugin" {
     resetsAt: number
   }
 
-  export type V2Event = LocationShutdown | ModelsDevRefreshed | CredentialUpdated | CredentialSwitched | IntegrationUpdated | ProviderUpdated | ModelUpdated | AgentUpdated | SessionCreated | SessionAgentSelected | SessionModelSelected | SessionMoved | SessionRenamed | SessionMetadataUpdated | SessionPermissions | SessionViewed | SessionArchived | SessionUnarchived | SessionUsageUpdated | SessionDeleted | SessionForked | SessionInboxDelivered | SessionInboxEnqueued | SessionInboxCancelled | SessionInboxDeliveryChanged | SessionExecutionStarted | SessionExecutionSucceeded | SessionExecutionFailed | SessionExecutionInterrupted | SessionInstructionsUpdated | SessionSynthetic | SessionSkillActivated | SessionShellStarted | SessionShellEnded | SessionStepStarted | SessionStepFirstToken | SessionStepStreamed | SessionStepEnded | SessionStepFailed | SessionTextStarted | SessionTextDelta | SessionTextEnded | SessionReasoningStarted | SessionReasoningDelta | SessionReasoningEnded | SessionToolInputStarted | SessionToolInputDelta | SessionToolInputEnded | SessionToolCalled | SessionToolDurable | SessionToolProgress | SessionToolSuccess | SessionToolFailed | SessionRetryScheduled | SessionCompactionStarted | SessionCompactionDelta | SessionCompactionEnded | SessionCompactionFailed | SessionRevertStaged | SessionRevertCleared | SessionRevertCommitted | FilesystemChanged | ReferenceUpdated | PermissionAsked | PermissionReplied | PluginUpdated | ProjectUpdated | WorktreeUpdated | WorktreeResolved | CommandUpdated | ConfigUpdated | SkillUpdated | PtyCreated | PtyUpdated | PtyExited | PtyDeleted | PersistentPtyAdded | PersistentPtyRemoved | PersistentPtyUpdated | ShellCreated | ShellExited | ShellDeleted | ExperimentalJobUpdated | FormCreated | FormReplied | FormCancelled | WebsearchUpdated | ExperimentalPushUpdated | ArtifactUpdated | SessionStatusUpdated | SessionIdle | TuiPromptAppend | TuiCommandExecute | TuiToastShow | TuiSessionSelect | InstallationUpdated | InstallationUpdateAvailable | VcsBranchUpdated | McpStatusChanged | McpResourcesChanged | ExperimentalMcpEvent | ExperimentalSpaceResync | ExperimentalSpaceUpdated | ExperimentalSpaceDeleted | V2EventRpc | V2EventServerConnected
+  export type V2Event = LocationShutdown | ModelsDevRefreshed | CredentialUpdated | CredentialSwitched | IntegrationUpdated | ProviderUpdated | ModelUpdated | AgentUpdated | SessionCreated | SessionAgentSelected | SessionModelSelected | SessionMoved | SessionRenamed | SessionMetadataUpdated | SessionPermissions | SessionViewed | SessionArchived | SessionUnarchived | SessionUsageUpdated | SessionDeleted | SessionForked | SessionInboxDelivered | SessionInboxEnqueued | SessionInboxCancelled | SessionInboxDeliveryChanged | SessionExecutionStarted | SessionExecutionSucceeded | SessionExecutionFailed | SessionExecutionInterrupted | SessionInstructionsUpdated | SessionSynthetic | SessionSkillActivated | SessionShellStarted | SessionShellEnded | SessionStepStarted | SessionStepFirstToken | SessionStepStreamed | SessionStepEnded | SessionStepFailed | SessionTextStarted | SessionTextDelta | SessionTextEnded | SessionReasoningStarted | SessionReasoningDelta | SessionReasoningEnded | SessionToolInputStarted | SessionToolInputDelta | SessionToolInputEnded | SessionToolCalled | SessionToolDurable | SessionToolProgress | SessionToolSuccess | SessionToolFailed | SessionRetryScheduled | SessionCompactionStarted | SessionCompactionDelta | SessionCompactionEnded | SessionCompactionFailed | SessionRevertStaged | SessionRevertCleared | SessionRevertCommitted | FilesystemChanged | ReferenceUpdated | PermissionAsked | PermissionReplied | PluginUpdated | ProjectUpdated | WorktreeUpdated | WorktreeResolved | CommandUpdated | ConfigUpdated | SkillUpdated | PtyCreated | PtyUpdated | PtyExited | PtyDeleted | PersistentPtyAdded | PersistentPtyRemoved | PersistentPtyUpdated | ShellCreated | ShellExited | ShellDeleted | ExperimentalJobUpdated | FormCreated | FormReplied | FormCancelled | WebsearchUpdated | ExperimentalPushUpdated | ArtifactUpdated | SessionAssetAdded | SessionAssetUpdated | SessionAssetRemoved | SessionStatusUpdated | SessionIdle | TuiPromptAppend | TuiCommandExecute | TuiToastShow | TuiSessionSelect | InstallationUpdated | InstallationUpdateAvailable | VcsBranchUpdated | McpStatusChanged | McpResourcesChanged | ExperimentalMcpEvent | ExperimentalSpaceResync | ExperimentalSpaceUpdated | ExperimentalSpaceDeleted | V2EventRpc | V2EventServerConnected
 
   export type V2EventRpc = {
     id: EventID
@@ -4447,6 +4665,12 @@ declare module "opencode:plugin" {
     session(id: string): Session | undefined
     sessions(): Session[]
     family(id: string): Family
+    /**
+     * The loaded messages of session `id`, oldest first. They hold no provider replay state: no `native` (a
+     * completed compaction's is `{ messages: true }` when the provider kept a window), `snapshot`, `rawFinish` or
+     * running tool `data`. A user file the server keeps as a blob (`experimental.media_blob`) holds its
+     * `media:<hash>` ref in `data`; `experimental.media.get` reads its bytes.
+     */
     messages(id: string): SessionMessageInfo[]
     /** The inbox items of session `id` the server has not delivered yet, oldest first; empty while its inbox is not loaded. */
     pending(id: string): SessionInboxInfo[]
@@ -4754,7 +4978,7 @@ declare module "opencode:plugin" {
     }
     event: {
       subscribe: (input?: {
-        types?: Array<("location.shutdown" | "models-dev.refreshed" | "credential.updated" | "credential.switched" | "integration.updated" | "provider.updated" | "model.updated" | "agent.updated" | "session.created" | "session.agent.selected" | "session.model.selected" | "session.moved" | "session.renamed" | "session.metadata.updated" | "session.permissions" | "session.viewed" | "session.archived" | "session.unarchived" | "session.usage.updated" | "session.deleted" | "session.forked" | "session.inbox.delivered" | "session.inbox.enqueued" | "session.inbox.cancelled" | "session.inbox.delivery.changed" | "session.execution.started" | "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" | "session.instructions.updated" | "session.synthetic" | "session.skill.activated" | "session.shell.started" | "session.shell.ended" | "session.step.started" | "session.step.first-token" | "session.step.streamed" | "session.step.ended" | "session.step.failed" | "session.text.started" | "session.text.delta" | "session.text.ended" | "session.reasoning.started" | "session.reasoning.delta" | "session.reasoning.ended" | "session.tool.input.started" | "session.tool.input.delta" | "session.tool.input.ended" | "session.tool.called" | "session.tool.durable" | "session.tool.progress" | "session.tool.success" | "session.tool.failed" | "session.retry.scheduled" | "session.compaction.started" | "session.compaction.delta" | "session.compaction.ended" | "session.compaction.failed" | "session.revert.staged" | "session.revert.cleared" | "session.revert.committed" | "filesystem.changed" | "reference.updated" | "permission.asked" | "permission.replied" | "plugin.updated" | "project.updated" | "worktree.updated" | "worktree.resolved" | "command.updated" | "config.updated" | "skill.updated" | "pty.created" | "pty.updated" | "pty.exited" | "pty.deleted" | "persistent-pty.added" | "persistent-pty.removed" | "persistent-pty.updated" | "shell.created" | "shell.exited" | "shell.deleted" | "experimental.job.updated" | "form.created" | "form.replied" | "form.cancelled" | "websearch.updated" | "experimental.push.updated" | "artifact.updated" | "session.status" | "session.idle" | "tui.prompt.append" | "tui.command.execute" | "tui.toast.show" | "tui.session.select" | "installation.updated" | "installation.update-available" | "vcs.branch.updated" | "mcp.status.changed" | "mcp.resources.changed" | "experimental.mcp.event") | string>
+        types?: Array<("location.shutdown" | "models-dev.refreshed" | "credential.updated" | "credential.switched" | "integration.updated" | "provider.updated" | "model.updated" | "agent.updated" | "session.created" | "session.agent.selected" | "session.model.selected" | "session.moved" | "session.renamed" | "session.metadata.updated" | "session.permissions" | "session.viewed" | "session.archived" | "session.unarchived" | "session.usage.updated" | "session.deleted" | "session.forked" | "session.inbox.delivered" | "session.inbox.enqueued" | "session.inbox.cancelled" | "session.inbox.delivery.changed" | "session.execution.started" | "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" | "session.instructions.updated" | "session.synthetic" | "session.skill.activated" | "session.shell.started" | "session.shell.ended" | "session.step.started" | "session.step.first-token" | "session.step.streamed" | "session.step.ended" | "session.step.failed" | "session.text.started" | "session.text.delta" | "session.text.ended" | "session.reasoning.started" | "session.reasoning.delta" | "session.reasoning.ended" | "session.tool.input.started" | "session.tool.input.delta" | "session.tool.input.ended" | "session.tool.called" | "session.tool.durable" | "session.tool.progress" | "session.tool.success" | "session.tool.failed" | "session.retry.scheduled" | "session.compaction.started" | "session.compaction.delta" | "session.compaction.ended" | "session.compaction.failed" | "session.revert.staged" | "session.revert.cleared" | "session.revert.committed" | "filesystem.changed" | "reference.updated" | "permission.asked" | "permission.replied" | "plugin.updated" | "project.updated" | "worktree.updated" | "worktree.resolved" | "command.updated" | "config.updated" | "skill.updated" | "pty.created" | "pty.updated" | "pty.exited" | "pty.deleted" | "persistent-pty.added" | "persistent-pty.removed" | "persistent-pty.updated" | "shell.created" | "shell.exited" | "shell.deleted" | "experimental.job.updated" | "form.created" | "form.replied" | "form.cancelled" | "websearch.updated" | "experimental.push.updated" | "artifact.updated" | "session.asset.added" | "session.asset.updated" | "session.asset.removed" | "session.status" | "session.idle" | "tui.prompt.append" | "tui.command.execute" | "tui.toast.show" | "tui.session.select" | "installation.updated" | "installation.update-available" | "vcs.branch.updated" | "mcp.status.changed" | "mcp.resources.changed" | "experimental.mcp.event") | string>
       }) => Promise<void>
     }
     experimental: {
@@ -4821,6 +5045,8 @@ declare module "opencode:plugin" {
           trigger: AutomationTrigger
           action: AutomationActionInput
           expires?: string
+          timeout?: string
+          state?: unknown
         }) => Promise<AutomationInfo>
         delete: (input: {
           automationID: string
@@ -4840,6 +5066,15 @@ declare module "opencode:plugin" {
         }) => Promise<AutomationInfo>
         run: (input: {
           automationID: string
+        }) => Promise<AutomationInfo>
+        update: (input: {
+          automationID: string
+          name?: string
+          trigger?: AutomationTrigger
+          action?: AutomationActionInput
+          expires?: string | false
+          timeout?: string | false
+          state?: unknown
         }) => Promise<AutomationInfo>
       }
       blob: {
@@ -4875,10 +5110,11 @@ declare module "opencode:plugin" {
       config: {
         update: (input?: {
           shell?: string | null
-          agents?: {
-            title?: {
-              model?: ConfigModelShort | null
-            }
+          agents?: Record<string, {
+            model?: ConfigModelShort | null
+          }>
+          experimental?: {
+            mcp_apps?: boolean | null
           }
         }) => Promise<void>
       }
@@ -4922,12 +5158,29 @@ declare module "opencode:plugin" {
           aspect?: GenerateImageAspect
           resolution?: GenerateImageResolution
         }) => Promise<GenerateImageResult>
+        speech: (input: {
+          model: ModelRef
+          text: string
+          voice?: string
+          format?: string
+          speed?: number
+          language?: string
+          instructions?: string
+        }) => Promise<string>
         text: (input: {
           prompt: string
           model?: ModelRef | null
         }) => Promise<{
           text: string
         }>
+        transcription: (input: {
+          model: ModelRef
+          audio: GenerateFile
+          images?: GenerateImageFile[]
+          language?: string
+          prompt?: string
+          timestamps?: "segment" | "word"
+        }) => Promise<GenerateTranscriptionResult>
         video: {
           create: (input: {
             model: ModelRef
@@ -4956,6 +5209,7 @@ declare module "opencode:plugin" {
       job: {
         cancel: (input: {
           id: string
+          quiet?: boolean
         }) => Promise<void>
         list: (input?: {
           sessionID?: string
@@ -4963,6 +5217,9 @@ declare module "opencode:plugin" {
           status?: "running" | "completed" | "error" | "cancelled"
           descendants?: boolean
         }) => Promise<JobInfo[]>
+      }
+      location: {
+        scratch: (input?: {}) => Promise<LocationPublicRef>
       }
       machine: {
         add: (input: {
@@ -4998,6 +5255,27 @@ declare module "opencode:plugin" {
           location?: { directory?: string }
           config: McpLocalConfigEncoded | McpRemoteConfigEncoded
         }) => Promise<void>
+        app: {
+          call: (input: {
+            server: string
+            location?: { directory?: string }
+            sessionID: SessionID
+            name: unknown
+            arguments?: Record<string, unknown> | null
+          }) => Promise<{
+            location: LocationPublicRef
+            data: McpAppCallResult
+          }>
+          resource: (input: {
+            server: string
+            location?: { directory?: string }
+            sessionID: SessionID
+            uri: string
+          }) => Promise<{
+            location: LocationPublicRef
+            data: McpResourceContent
+          }>
+        }
         client: {
           token: (input: {
             location?: { directory?: string }
@@ -5141,6 +5419,17 @@ declare module "opencode:plugin" {
         }
       }
       session: {
+        asset: (input: {
+          sessionID: string
+          type?: Array<"image" | "video" | "audio" | "document">
+          order?: "asc" | "desc"
+          counts?: boolean
+          source?: "user" | "tool" | "generated" | "reply" | "written"
+          messageID?: string
+          distinct?: boolean
+          limit?: number
+          cursor?: string
+        }) => Promise<SessionAssetListResponse>
         contextRaw: (input: {
           sessionID: string
           includePrompt?: boolean
@@ -5412,7 +5701,7 @@ declare module "opencode:plugin" {
       }>
       list: (input?: {
         location?: { directory?: string }
-        types?: Array<("chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription") | string>
+        types?: Array<("chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | "speech") | string>
       }) => Promise<{
         location: LocationPublicRef
         data: ModelInfo[]
@@ -5478,6 +5767,8 @@ declare module "opencode:plugin" {
       gui: (input: {
         location?: { directory?: string }
         id: string
+        include?: "files"
+        revision?: string
       }) => Promise<{
         location: LocationPublicRef
         data: PluginGuiBundle
@@ -5670,6 +5961,8 @@ declare module "opencode:plugin" {
       generate: (input: {
         sessionID: string
         prompt: string
+        files?: PromptInputFileAttachment[]
+        skills?: PromptInputSkillAttachment[]
       }) => Promise<{
         text: string
         tokens: TokenUsageInfo

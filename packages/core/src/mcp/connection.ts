@@ -59,6 +59,8 @@ export interface Spec {
   readonly clientInfo?: { readonly name: string; readonly version: string }
   /** Lists the server's MCP Skills when it offers them. */
   readonly skills?: boolean
+  /** Declares MCP Apps, so the server attaches its views to its tools. */
+  readonly apps?: boolean
 }
 
 export interface Input {

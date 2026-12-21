@@ -47,7 +47,8 @@ async fn every_event_folds_as_in_typescript() {
         assert!(!matches!(event, V2Event::Unknown(_)), "{name}: the event decodes as unknown");
         let actual = fold(&fixture["routes"], &case["event"], case["state"] == "loaded").await;
         for (field, expected, actual) in fields(&case["expected"], &actual) {
-            if expected == actual {
+            // TS leaves a list out until it is read.
+            if expected == actual || (expected == "<absent>" && actual == json!([])) {
                 continue;
             }
             let key = (name.clone(), field.clone());
@@ -97,8 +98,6 @@ async fn fold(routes: &Value, event: &Value, loaded: bool) -> Value {
         futures_util::future::join_all([
             data.session_sync(&session, false),
             data.message_sync(&session),
-            data.permission_sync(&session),
-            data.form_sync("ses_a", None),
             data.pending_sync(&session),
             data.location_sync(None),
             data.catalog_sync(Catalog::Config, None),
@@ -126,7 +125,7 @@ async fn fold(routes: &Value, event: &Value, loaded: bool) -> Value {
 }
 
 /// Lets spawned reads run until no request and no change happens for a while.
-async fn quiet(data: &Data, requests: &Log<String>) {
+pub async fn quiet(data: &Data, requests: &Log<String>) {
     let mut last = (usize::MAX, u64::MAX);
     let mut turns = 0;
     while turns < 50 {
@@ -146,12 +145,10 @@ fn observe(state: &State) -> Value {
             .into()
     };
     let location = Location::new(DIRECTORY);
-    let mut forms = each(&|id| {
-        state.forms(&id.0, None).map(|forms| json!(forms.iter().map(|form| form_json(form)).collect::<Vec<_>>()))
-    });
-    if let Some(global) = state.forms(opencode_store::forms::GLOBAL, Some(&location)) {
-        forms["global"] = json!(global.iter().map(|form| form_json(form)).collect::<Vec<_>>());
-    }
+    // TS keeps the location of a global form only.
+    let mut forms = each(&|id| Some(state.forms(&id.0, None).into_iter().map(|form| json!(form.info)).collect()));
+    let global = state.forms(opencode_store::forms::GLOBAL, Some(&location)).into_iter();
+    forms["global"] = global.map(|form| with_location(json!(form.info), &form.location)).collect();
     json!({
         "sessions": state.sessions().into_iter().map(|info| (info.id.0.clone(), json!(info))).collect::<Map<_, _>>(),
         "missing": SESSIONS.iter().filter(|id| state.is_missing(&SessionID((**id).into()))).collect::<Vec<_>>(),
@@ -163,7 +160,7 @@ fn observe(state: &State) -> Value {
         "messages": each(&|id| Some(json!(state.messages(id)))),
         "more": each(&|id| Some(json!(state.has_more_messages(id)))),
         "pending": each(&|id| Some(json!(state.pending(id)))),
-        "permissions": each(&|id| state.permissions(id).map(|list| json!(list))),
+        "permissions": each(&|id| Some(json!(state.permissions(id)))),
         "forms": forms,
         "projects": state.projects().into_iter().map(|project| (project.id.0.clone(), json!(project))).collect::<Map<_, _>>(),
         "location": location_json(state, &location),
@@ -209,13 +206,6 @@ fn with_location(mut value: Value, location: &Location) -> Value {
 
 fn shell_json(shell: &Shell) -> Value {
     with_location(json!(shell.info), &shell.location)
-}
-
-fn form_json(form: &opencode_store::Form) -> Value {
-    match &form.location {
-        Some(location) => with_location(json!(form.info), location),
-        None => json!(form.info),
-    }
 }
 
 /// The compared fields: each key of an object field (`messages.ses_a`), or the whole field.

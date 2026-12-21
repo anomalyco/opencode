@@ -387,7 +387,7 @@ export const toModelContent = (
 ) => {
   if (output.type === "media")
     return [
-      { type: "text", text: `${mediaKind(output.mime)} read successfully` },
+      { type: "text", text: `${mediaKind(output.mime)} read successfully: ${path} [${output.mime}]` },
       {
         type: "file",
         uri: `data:${output.mime};base64,${Buffer.from(output.bytes).toString("base64")}`,

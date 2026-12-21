@@ -11,9 +11,9 @@ use opencode_plugin::abi::{self, v2};
 use opencode_plugin::node::{self, Act};
 use opencode_plugin::reconcile::{self, Env, Refused, Tree, Work};
 use opencode_plugin::{Host, SlotMount};
-use opencode_ui::dialog::DialogKeymap;
-use opencode_ui::keymap::{Keybinds, Options};
-use opencode_ui::theme::{Catalog, Theme, ThemeMode};
+use opencode_tui_ui::dialog::DialogKeymap;
+use opencode_tui_ui::keymap::{Keybinds, Options};
+use opencode_tui_ui::theme::{Catalog, Theme, ThemeMode};
 use opentui::prelude::*;
 use opentui::testing::{Capture, TestApp};
 
@@ -239,12 +239,12 @@ impl Twin<'_> {
                 Some(view.as_any())
             }
             v2::Node::Diff { content: v2::Source::Text(patch), view, filetype, .. } => {
-                let syntax = opencode_ui::code::syntax_theme(&self.theme);
+                let syntax = opencode_tui_ui::code::syntax_theme(&self.theme);
                 let view = match view {
                     v2::DiffView::Unified => opentui::widget::DiffView::Unified,
                     v2::DiffView::Split => opentui::widget::DiffView::Split,
                 };
-                let patch = opencode_ui::diff::view(
+                let patch = opencode_tui_ui::diff::view(
                     app,
                     &self.theme,
                     &syntax,

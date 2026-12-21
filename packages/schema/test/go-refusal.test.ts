@@ -42,6 +42,21 @@ describe("GoRefusal.decode", () => {
     })
   })
 
+  test("reads an empty balance's source and its add balance action", () => {
+    expect(
+      GoRefusal.decode(
+        body({
+          workspace: "wrk_go",
+          source: "go_balance",
+          action: { kind: "add_balance", url: "https://opencode.ai/console/wrk_go/billing?credits=1" },
+        }),
+      ),
+    ).toMatchObject({
+      source: "go_balance",
+      action: { kind: "add_balance", url: "https://opencode.ai/console/wrk_go/billing?credits=1" },
+    })
+  })
+
   test("drops an unknown or malformed field and keeps the rest", () => {
     expect(
       GoRefusal.decode(

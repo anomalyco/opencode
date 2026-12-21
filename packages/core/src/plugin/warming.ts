@@ -26,7 +26,7 @@ type Decision = Data.TaggedEnum<{
   Warm: { readonly settings: Settings }
   /** Neither the top-level `warming` nor the model's `cache.warming` turns it on. */
   Off: {}
-  /** `"auto"` timing on a cache that lasts longer than `duration`, so no ping is needed before the window closes. */
+  /** `"auto"` timing on a cache that lasts at least `duration`, so no ping is needed before the window closes. */
   CacheOutlivesWindow: {}
   /** An explicit interval that isn't positive and shorter than a finite `duration`. */
   InvalidInterval: { readonly interval: Duration.Duration; readonly duration: Duration.Duration }
@@ -63,11 +63,11 @@ export const Plugin = define({
       // "auto" pings at 90% of the cache's lifetime, so it lands before the cache expires.
       const interval =
         settings.interval === "auto" ? (ttl ? Duration.times(ttl, 0.9) : fallbackInterval) : settings.interval
-      // A cache that outlives the window, such as "1h" with the 30-minute default, needs no keep-alive.
+      // The full TTL can cover the window even when the 90% interval falls inside it.
       if (
         settings.interval === "auto" &&
         Duration.isFinite(duration) &&
-        Duration.isGreaterThanOrEqualTo(interval, duration)
+        Duration.isGreaterThanOrEqualTo(ttl ?? interval, duration)
       )
         return Decision.CacheOutlivesWindow()
       const valid =

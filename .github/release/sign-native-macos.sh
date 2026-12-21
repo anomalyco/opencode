@@ -2,8 +2,8 @@
 # sign-native-macos.sh <out dir> <archive>...: signs opencode-native in each macOS archive with the Developer ID in
 # build.keychain and hardened runtime, notarizes it and the published opencode beside it, which OpenCode signs but does
 # not notarize, and repacks the archives. A bare executable cannot carry a stapled ticket, so macOS asks Apple for it
-# the first time. Dry runs sign ad-hoc and skip notarization, which reads APPLE_NOTARY_KEY (the .p8 contents),
-# APPLE_NOTARY_KEY_ID and APPLE_NOTARY_ISSUER_ID.
+# the first time, as the verify job does. Dry runs sign ad-hoc and skip notarization, which reads APPLE_NOTARY_KEY (the
+# .p8 contents), APPLE_NOTARY_KEY_ID and APPLE_NOTARY_ISSUER_ID.
 . "$(dirname "$0")/lib.sh"
 
 out=$1
@@ -41,7 +41,6 @@ if ! dry_run; then
     xcrun notarytool log "$(jq -r .id "$work.json")" "${notary[@]}" || true
     die "Notarization was not accepted"
   fi
-  for bin in "$work"/*/opencode-native "$work"/*/opencode; do codesign --verify --strict --check-notarization -R=notarized --verbose=2 "$bin"; done
 fi
 
 for archive in "$@"; do

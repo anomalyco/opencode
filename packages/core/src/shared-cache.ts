@@ -1,6 +1,6 @@
 export * as SharedCache from "./shared-cache.js"
 
-import { Cause, Clock, Context, Duration, Effect, Exit, Fiber, FiberSet, Layer, Schedule } from "effect"
+import { Cause, Clock, Context, Duration, Effect, Exit, Fiber, FiberSet, Layer, Option, Schedule } from "effect"
 import { HttpClientError } from "effect/http"
 import { Hash } from "@opencode/util/hash"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -19,13 +19,18 @@ export interface Input<A, E> {
   readonly interval?: Duration.Input
   /** Skips the age check, but still joins a running load. */
   readonly force?: boolean
+  /**
+   * Whether a failure keeps the last good value instead of replacing it, such as an outage but not a revoked key.
+   * Defaults to every failure.
+   */
+  readonly keep?: (error: E) => boolean
 }
 
 export interface Interface {
   /**
    * Returns the last result for `key` while it is fresh, otherwise joins the running load or starts one, so loads
-   * never overlap per key. A load retries `transient` failures 3 times. A failure keeps the last good value, or
-   * without one is returned, until the next interval. Interrupts and defects are never kept. Entries nobody asked
+   * never overlap per key. A load retries `transient` failures 3 times. A failure `keep` accepts keeps the last good
+   * value; otherwise, or without one, the failure is returned until the next interval. Interrupts and defects are never kept. Entries nobody asked
    * for in 24 hours, or in two of their intervals if longer, are dropped.
    */
   readonly get: <A, E>(input: Input<A, E>) => Effect.Effect<A, E>
@@ -59,7 +64,12 @@ const layer = Layer.effect(
     const run = yield* FiberSet.makeRuntime<never, unknown, unknown>()
     const entries = new Map<string, Entry>()
 
-    const start = Effect.fnUntraced(function* (key: string, entry: Entry, load: Effect.Effect<unknown, unknown>) {
+    const start = Effect.fnUntraced(function* <E>(
+      key: string,
+      entry: Entry,
+      load: Effect.Effect<unknown, E>,
+      keep: (error: E) => boolean,
+    ) {
       const exit = yield* Effect.exit(
         Effect.retry(load, { schedule: Schedule.exponential("1 second"), times: 3, while: transient }),
       )
@@ -69,7 +79,9 @@ const layer = Layer.effect(
       if (Exit.isFailure(exit)) yield* Effect.logWarning("failed to load shared value", { key, cause: exit.cause })
       if (Exit.isFailure(exit) && Cause.hasDies(exit.cause)) return yield* exit
       const previous = entry.last?.exit
-      entry.last = { exit: Exit.isFailure(exit) && previous && Exit.isSuccess(previous) ? previous : exit, time }
+      const kept =
+        Exit.isFailure(exit) && previous && Exit.isSuccess(previous) && Option.exists(Cause.findErrorOption(exit.cause), keep)
+      entry.last = { exit: kept ? previous : exit, time }
       return yield* entry.last.exit
     })
 
@@ -88,7 +100,7 @@ const layer = Layer.effect(
       // Yield first so `entry.loading` is set before a synchronous load can finish and clear it.
       entry.loading ??= run(
         Effect.yieldNow.pipe(
-          Effect.andThen(start(input.key, entry, input.load)),
+          Effect.andThen(start(input.key, entry, input.load, input.keep ?? (() => true))),
           Effect.ensuring(
             Effect.sync(() => {
               entry.loading = undefined

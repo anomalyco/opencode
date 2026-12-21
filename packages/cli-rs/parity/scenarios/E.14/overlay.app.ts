@@ -16,7 +16,8 @@ export default defineApp({
   steps: [
     { checkpoint: "closed", until: "Shown over the session." },
     { keys: ["ctrl+x", "b"] },
-    { checkpoint: "overlay", until: "Narrow sidebar" },
+    // The sidebar is 36 columns where the room leaves no more (Q01-quiet-chrome); TypeScript's is 42.
+    { checkpoint: "overlay", until: "Narrow sidebar", deviation: [{ file: "Q01-quiet-chrome", cells: 495 }] },
     { keys: ["escape"] },
     { checkpoint: "escaped" },
   ],

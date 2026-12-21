@@ -22,7 +22,7 @@
   {"path":"/api/session/ses_a/inbox","json":{"data":[]}}
  ],
  "steps": [
-  {"checkpoint":"session","until":"Done.","fixture":"P.1/app-session/session"}
+  {"checkpoint":"session","until":"Done.","masks":[{"x":0,"y":27,"width":100,"height":1,"reason":"the footer differs by design (Q01-quiet-chrome)"}],"fixture":"P.1/app-session/session"}
  ],
  "requests": {
   "writes": [],

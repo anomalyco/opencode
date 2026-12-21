@@ -24,16 +24,9 @@ describe("Cloudflare Workers AI Images", () => {
         baseURL: "https://gateway.ai.cloudflare.com/v1/a/g/workers-ai/v1",
         apiKey: "test",
       })
-      const error = yield* ai.image
-        .generate({
-          model: gateway.image("@cf/black-forest-labs/flux-1-schnell", { api: "cloudflare-workers-ai-images" }),
-          prompt: "test",
-        })
-        .pipe(Effect.provide(AI.layer.pipe(Layer.provide(fixedResponse("{}")))), Effect.flip)
-      expect(error.reason).toMatchObject({
-        _tag: "InvalidRequest",
-        message: "CloudflareWorkersAI needs accountId or a baseURL ending in /ai/v1 to derive the Run API base",
-      })
+      expect(() =>
+        gateway.image("@cf/black-forest-labs/flux-1-schnell", { api: "cloudflare-workers-ai-images" }),
+      ).toThrow("CloudflareWorkersAI needs accountId or a baseURL ending in /ai/v1 to derive the Run API base")
     }),
   )
 
@@ -96,7 +89,7 @@ describe("Cloudflare Workers AI Images", () => {
         ),
       ),
       Effect.flip,
-      Effect.map((error) => expect(error.reason._tag).toBe("InvalidProviderOutput")),
+      Effect.map((error) => expect(error.reason._tag).toBe("InvalidOutput")),
     ),
   )
 
@@ -165,7 +158,7 @@ describe("Cloudflare Workers AI Images", () => {
         ],
         (request) => ai.image.generate(request).pipe(Effect.flip),
       )
-      expect(errors.map((error) => error.reason._tag)).toEqual(["UnsupportedOperation", "UnsupportedOperation"])
+      expect(errors.map((error) => error.reason._tag)).toEqual(["Unsupported", "Unsupported"])
     }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(fixedResponse("unused"))))),
   )
 })

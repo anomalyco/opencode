@@ -1,7 +1,6 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
-import { EmbeddingRoute } from "../route/embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { GeminiEmbedContent } from "./utils/gemini-embed-content.js"
@@ -38,21 +37,20 @@ const BatchResponse = Schema.Struct({
   usageMetadata: Schema.optional(GeminiEmbedContent.UsageMetadata),
 })
 
-const decodeBatch = MediaProtocol.identity({ id: ID, name: NAME, provider: "google" }).decodeJson(BatchResponse)
+const route = MediaProtocol.identity({ id: ID, name: NAME, provider: "google" })
+const decodeBatch = route.decodeJson(BatchResponse)
 
 /** Gemini API `batchEmbedContents`: one request per value, so every value gets its own vector. */
-export const protocol = EmbeddingRoute.protocol({
-  id: ID,
-  name: NAME,
+export const protocol: Api.Embedding["protocol"] = MediaProtocol.inline(route, {
   body: {
     from: Effect.fn("GoogleEmbedContent.fromRequest")(function* (request: EmbeddingRequest) {
       const contents = yield* Effect.forEach(request.values, (value) => GeminiEmbedContent.content(NAME, value))
       const fields = GeminiEmbedContent.config(request)
-      return (
+      return MediaProtocol.json(
         mergeJsonRecords(
           { requests: contents.map((item) => ({ model: `models/${request.model.id}`, content: item, ...fields })) },
           request.http?.body,
-        ) ?? {}
+        ) ?? {},
       )
     }),
   },
@@ -63,7 +61,7 @@ export const protocol = EmbeddingRoute.protocol({
         embeddings: output.value.embeddings.map((item) => item.values),
         usage: GeminiEmbedContent.usage(output.value.usageMetadata),
         native: {
-          [context.metadataKey]:
+          [MediaProtocol.metadataKey(context.request.model)]:
             output.value.usageMetadata === undefined ? {} : { usageMetadata: output.value.usageMetadata },
         },
       })

@@ -1,6 +1,7 @@
 {
   lib,
   stdenvNoCC,
+  stdenv,
   callPackage,
   bun,
   nodejs,
@@ -55,7 +56,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     runHook preBuild
 
     cd ./packages/cli
-    bun --bun ./script/build.ts --single --skip-install --skip-ripgrep
+    # Headless CLI build until a dedicated Nix derivation builds packages/desktop/apps/web.
+    bun --bun ./script/build.ts --single --skip-install --skip-ripgrep --skip-web-ui
 
     runHook postBuild
   '';
@@ -76,7 +78,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
           ++ lib.optional stdenvNoCC.hostPlatform.isDarwin sysctl
         )
       } ${lib.optionalString stdenvNoCC.hostPlatform.isLinux ''
-        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ wayland ]}
+        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ wayland stdenv.cc.cc ]}
       ''}
 
     ln -s opencode $out/bin/opencode2

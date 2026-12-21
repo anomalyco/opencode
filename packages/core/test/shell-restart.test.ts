@@ -4,12 +4,14 @@ import { describe, expect } from "bun:test"
 import path from "path"
 import { Context, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import type { ChildProcess } from "effect/process"
-import { AI, LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { AI } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Flag } from "@opencode/core/flag"
+import { Job } from "@opencode/core/job"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -23,6 +25,7 @@ import { Session } from "@opencode/core/session"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Shell } from "@opencode/core/shell"
+import { Tool, CallID, durablePhases } from "@opencode/core/tool"
 import { Environment } from "@opencode/core/environment/index"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -33,6 +36,8 @@ import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { noToolCalls, toolIdentity } from "./lib/tool"
+import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(tempGlobalLayer)
 const idleCommand = process.platform === "win32" ? "Start-Sleep -Seconds 60" : "sleep 60"
@@ -43,10 +48,10 @@ const model = SessionRunnerModel.node.replace(
     resolve: () =>
       Effect.succeed(
         SessionRunnerModel.resolved(
-          LanguageModel.make({
+          languageModel({
             id: "restart",
             provider: "test",
-            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
           }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -74,36 +79,39 @@ const world = Effect.gen(function* () {
     repos: path.join(data, "repos"),
   })
   const database = yield* Layer.build(Database.layer())
-  const llm = yield* Layer.build(TestLLM.testLayer({ fallback: TestLLM.text("Done", "done") }))
+  const llm = yield* Layer.build(TestLLM.layer({ fallback: TestLLM.text("Done", "done") }))
   const project = (yield* tmpdirScoped()).path
   // Every command the servers spawn instead of handing to the daemon.
   const spawns: ChildProcess.Command[] = []
   // A server: the whole app on the shared pieces, torn down when its scope closes. The daemon comes first, as in the
   // server's routes, so it is released after the sessions and jobs.
-  const server = (scope: Scope.Scope) =>
-    Layer.buildWithScope(
-      AppNodeBuilder.build(
-        LayerNode.group([
-          PersistentPty.node,
-          Shell.daemonNode,
-          Session.node,
-          LocationServiceMap.node,
-          SessionRestart.node,
-        ]),
-        [
-          Global.node.replace(global),
-          Database.node.replace(Layer.succeedContext(database)),
-          LayerNodePlatform.aiClient.replace(Layer.succeedContext(Context.pick(AI.Service)(llm))),
-          PersistentPty.node.replace(PersistentPty.configured(daemon.options)),
-          Environment.node.replace(recordingEnvironmentLayer(spawns)),
-          Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
-          Watcher.node.replace(Watcher.configured({ enabled: false })),
-          offlineModels,
-          model,
-        ],
-      ),
+  const server = (scope: Scope.Scope, flags?: string) => {
+    const app = AppNodeBuilder.build(
+      LayerNode.group([
+        Job.node,
+        PersistentPty.node,
+        Shell.daemonNode,
+        Session.node,
+        LocationServiceMap.node,
+        SessionRestart.node,
+      ]),
+      [
+        Global.node.replace(global),
+        Database.node.replace(Layer.succeedContext(database)),
+        LayerNodePlatform.aiClient.replace(Layer.succeedContext(Context.pick(AI.Service)(llm))),
+        PersistentPty.node.replace(PersistentPty.configured(daemon.options)),
+        Environment.node.replace(recordingEnvironmentLayer(spawns)),
+        Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+        Watcher.node.replace(Watcher.configured({ enabled: false })),
+        offlineModels,
+        model,
+      ],
+    )
+    return Layer.buildWithScope(
+      flags === undefined ? app : Layer.provide(app, Layer.succeed(Flag.Overrides, flags)),
       scope,
     )
+  }
   const shellSpawns = () => spawns.filter((spawn) => JSON.stringify(spawn).includes(idleCommand))
   return { daemon, llm: Context.get(llm, TestLLM.Test), project, server, shellSpawns }
 })
@@ -272,4 +280,172 @@ describe("shell commands across a graceful restart", () => {
           yield* resumed.wait(session.id)
         }),
     )
+
+  it.live("keeps a running Code Mode persistent shell after its execute call completed across a graceful restart", () =>
+    Effect.gen(function* () {
+      const { daemon, llm, project, server } = yield* world
+      const persistentCommand = process.platform === "win32" ? "Start-Sleep -Seconds 120" : "sleep 120"
+      let persistentStarted = false
+      let firstFinished = false
+      let holdStarted = false
+      yield* llm.serve((request) => {
+        if (!request.tools.some((tool) => tool.name === "execute" || tool.name === "shell"))
+          return TestLLM.text("Done", "done")
+        const body = JSON.stringify(request.messages)
+        if (body.includes("hold turn")) {
+          if (!holdStarted) {
+            holdStarted = true
+            return TestLLM.toolCall("call-holding-shell", "execute", {
+              code: "return await tools.shell(" + JSON.stringify({ command: idleCommand }) + ")",
+            })
+          }
+          return TestLLM.text("Done", "done")
+        }
+        if (body.includes("start persistent")) {
+          if (!persistentStarted) {
+            persistentStarted = true
+            return TestLLM.toolCall("call-persistent-codemode", "execute", {
+              code:
+                "return await tools.shell(" +
+                JSON.stringify({ command: persistentCommand, persistent: true }) +
+                ")",
+            })
+          }
+          firstFinished = true
+          return TestLLM.text("Done", "done")
+        }
+        return TestLLM.text("Done", "done")
+      })
+
+      const first = yield* Scope.make()
+      const one = yield* server(first, "full_codemode,subagent_join")
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* sessions.create({
+        location: { directory: AbsolutePath.make(project) },
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+      })
+      const services = Context.get(one, LocationServiceMap.Service).get(session.location)
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
+      yield* sessions.prompt({ sessionID: session.id, text: "start persistent" })
+      yield* until(() => firstFinished)
+      yield* sessions.wait(session.id)
+      yield* until(() =>
+        daemon.processes.some(
+          (item) =>
+            item.mode === "pipe" &&
+            item.lifecycle.status === "running" &&
+            item.pipe?.metadata.command === persistentCommand,
+        ),
+      )
+      const persistentProcess = daemon.processes.find(
+        (item) => item.mode === "pipe" && item.pipe?.metadata.command === persistentCommand,
+      )!
+      const shellID = String(persistentProcess.pipe?.metadata.id)
+      expect(yield* shellCall(sessions, session.id)).toContainEqual(
+        expect.objectContaining({ id: "call-persistent-codemode", state: expect.objectContaining({ status: "completed" }) }),
+      )
+      expect((yield* Context.get(one, Job.Service).get(shellID))?.status).toBe("running")
+
+      // A later suspended turn puts the session through the Code Mode shell sweep on the next boot.
+      yield* sessions.prompt({ sessionID: session.id, text: "hold turn" })
+      yield* until(() =>
+        daemon.processes.some(
+          (item) =>
+            item.mode === "pipe" &&
+            item.lifecycle.status === "running" &&
+            item.pipe?.metadata.command === idleCommand,
+        ),
+      )
+      expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(first, Exit.void)
+      expect(persistentProcess.lifecycle.status).toBe("running")
+
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const two = yield* server(second, "full_codemode,subagent_join")
+      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+      const restartedJobs = Context.get(two, Job.Service)
+      for (let attempt = 0; attempt < 1_000; attempt++) {
+        if ((yield* restartedJobs.get(shellID))?.status === "running") break
+        yield* Effect.sleep(5)
+      }
+      expect(yield* restartedJobs.get(shellID)).toMatchObject({
+        status: "running",
+        metadata: { persistent: true },
+      })
+      expect(persistentProcess.lifecycle.status).toBe("running")
+      expect(
+        daemon.requests.some((request) => request.op === "signal" && request.id === persistentProcess.id),
+      ).toBe(false)
+      yield* restartedJobs.cancel(shellID, { quiet: true })
+    }))
+
+  it.live("reattaches a persistent shell through reconnect with a fresh Job.Service instead of orphaning it", () =>
+    Effect.gen(function* () {
+      const { daemon, project, server } = yield* world
+      const first = yield* Scope.make()
+      const one = yield* server(first, "subagent_join")
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* sessions.create({
+        location: { directory: AbsolutePath.make(project) },
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+      })
+      const services = Context.get(one, LocationServiceMap.Service).get(session.location)
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
+      const shellTool = yield* Tool.Service.use((tools) => tools.list()).pipe(
+        Effect.provide(services),
+        Effect.map((tools) => tools.find((tool) => tool.id === "shell")!),
+      )
+      const phases = durablePhases(shellTool.execute)!
+      const context: Tool.Context = {
+        sessionID: session.id,
+        agent: toolIdentity.agent,
+        messageID: toolIdentity.messageID,
+        id: CallID.make("call-persistent-reconnect"),
+        progress: () => Effect.void,
+        tool: noToolCalls,
+      }
+      const data = yield* phases.start({ command: idleCommand, persistent: true }, context)
+      const shellID = String((data as { shellID: string }).shellID)
+      expect((yield* Context.get(one, Job.Service).backgroundJobs).find((job) => job.id === shellID)).toMatchObject({
+        kind: "shell",
+        persistent: true,
+      })
+      expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(first, Exit.void)
+      const command = daemon.processes.find(
+        (item) => item.mode === "pipe" && item.pipe?.metadata.id === shellID,
+      )!
+      expect(command.lifecycle.status).toBe("running")
+
+      // A fresh server and Job.Service, with no restart sweep: wait must reconnect and register the job.
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const two = yield* server(second, "subagent_join")
+      const services2 = Context.get(two, LocationServiceMap.Service).get(session.location)
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services2))
+      const shellTool2 = yield* Tool.Service.use((tools) => tools.list()).pipe(
+        Effect.provide(services2),
+        Effect.map((tools) => tools.find((tool) => tool.id === "shell")!),
+      )
+      const stages2 = durablePhases(shellTool2.execute)!
+      const result = yield* stages2.wait(data, context)
+      expect(result.output).toMatchObject({
+        shellID,
+        pid: expect.any(Number),
+        fullOutputPath: expect.any(String),
+      })
+      const restartedJobs = Context.get(two, Job.Service)
+      expect((yield* restartedJobs.get(shellID))?.status).toBe("running")
+      expect((yield* restartedJobs.backgroundJobs).find((job) => job.id === shellID)).toMatchObject({
+        kind: "shell",
+        persistent: true,
+      })
+      expect((yield* restartedJobs.pendingBackground).filter((item) => item.id === shellID)).toMatchObject([
+        { id: shellID, recovery: { kind: "shell", persistent: true } },
+      ])
+      yield* restartedJobs.cancel(shellID, { quiet: true })
+    }))
 })

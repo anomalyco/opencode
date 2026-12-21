@@ -2,8 +2,10 @@ export * as VcsPatch from "./patch.js"
 
 import { formatPatch, structuredPatch } from "diff"
 
-// Effectively "full file" context; adapters use it when no context is requested.
-export const PATCH_CONTEXT_LINES = 2_147_483_647
+// Effectively "full file" context; adapters use it when no context is requested. Git doubles this
+// value when merging nearby hunks, in a C `long` that is 32-bit on Windows: from 2^30 up it
+// overflows and git emits the whole file once per change, so stay well below that.
+export const PATCH_CONTEXT_LINES = 1_000_000
 export const MAX_PATCH_BYTES = 10_000_000
 export const MAX_TOTAL_PATCH_BYTES = 10_000_000
 

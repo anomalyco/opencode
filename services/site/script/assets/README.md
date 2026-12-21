@@ -95,32 +95,19 @@ The SDK has no UI. Two options:
 
 The site's `sdkSnippet` shows the v2 `@opencode/sdk` API (`OpenCode.create()`); render that.
 
-### Web: Playwright against `packages/app` (not automated yet)
+### Desktop & Web: OpenCode (Rune) in `packages/desktop` (not automated yet)
 
-`packages/app` already has the pieces: `e2e/utils/mock-server.ts`, `mock-api.ts` and `session-fixture.ts` answer every API call and push schema-validated session events. The `real-ui` recording (`$TMPDIR/opencode/product-videos/real-ui/drive/`) shows that this works with `page.clock` (fake clock) for deterministic frames.
+*(The earlier SolidJS/Vite `packages/app` + Electron Playwright capture proposals are retired following the OpenCode (Rune) monorepo import in `#70567`.)*
 
-Plan: a Playwright spec in `script/assets/web.spec.ts` that starts the app's Vite server from the release tag, opens a fixture session ("SAVE10 discount support"), plays the same scripted events, and takes:
+Both the native desktop client (`packages/desktop/apps/desktop`) and the WebGPU browser client (`packages/desktop/apps/web`) are now rendered by the same Rust/Rune codebase:
 
-```ts
-await page.emulateMedia({ colorScheme: mode })
-await page.setViewportSize({ width: 1600, height: 1000 }) // context: { deviceScaleFactor: 2 }
-await page.clock.install({ time: new Date("2026-01-01T12:00:00Z") })
-await page.screenshot({ path: `web/web-session-${mode}@2x.png`, animations: "disabled" })
-```
-
-Blockers: the mock server lives in `packages/app/e2e` and is not exported. The product team must keep it stable or publish it as a fixture. The app's theme preference must be settable before load (local storage key or query parameter).
-
-### Desktop: Electron with Playwright (not automated yet)
-
-`playwright._electron.launch({ executablePath, args: [...], env: isolatedEnv })` against a packaged build of the release, with a demo workspace (the same `my-app` fixture) and the stub model. Use `electronApp.firstWindow()`, set the window to 1600×1000 with `BrowserWindow.setContentSize` through `electronApp.evaluate`, and use `page.screenshot()` at device scale factor 2 (macOS Retina, or `--force-device-scale-factor=2`).
+- **Native Desktop (`opencode-desktop`):** already includes built-in headless offscreen PNG capture (`--snap`), deterministic fixture data (`--fixture`), scripted input replay (`--script`), and 143 built-in stories — avoiding Electron's `WebContentsView` capture limitations. Run commands with `packages/desktop` as the working directory (`cd packages/desktop`).
+- **WebGPU Browser (`apps/web`):** builds to `packages/desktop/target/web` via `cd packages/desktop && pwsh scripts/web.ps1 -NoServe` and renders the same Rune UI over WebGPU in Chromium.
 
 Blockers:
 
-- `page.screenshot()` cannot see native `WebContentsView`s (for example the in-app browser pane). Either skip those beats or use `webContents.capturePage()` in the main process and compose the two images.
-- The desktop app needs a flag or an environment variable for an isolated user-data folder, a theme mode and no first-run onboarding. Check `packages/desktop/src` for existing flags; if there are none, the product team must add them.
-- Packaged builds are signed and notarized. CI needs a macOS runner and the release artifact.
-
-Until then, the web capture with the desktop window chrome (vertical tabs, titlebar) is a good fallback, as `real-ui` did.
+- Define a deterministic marketing fixture/story and theme/DPI capture preset in `packages/desktop` that matches the `my-app` / `SAVE10` scenario at 1600×1000 2× in light and dark modes.
+- Wire a CI capture runner (GPU-capable or offscreen software renderer) that runs `opencode-desktop --snap` (or serves the Rune WebGPU build) and writes the manifest alongside the terminal assets.
 
 ### Mobile: iOS Simulator (not automated yet)
 
@@ -229,13 +216,12 @@ Show it under the Screenshots title on /brand, next to "Download all" on /press,
 | -------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
 | Terminal | Yes. `capture-assets.ts`, light and dark, 2×, about 1 minute | A frozen clock for byte-stable files (optional)                                                                                 |
 | SDK      | Yes, after a small port of the existing nvim tape            | A decision on the SDK snippet (v1 vs v2 API)                                                                                    |
-| Web      | Mostly. The e2e mock server and the fake clock already work  | A stable, exported fixture server. A theme setting before load                                                                  |
-| Desktop  | Partly. Playwright can drive Electron                        | Flags for isolated user data, theme and no onboarding. A capture path for native views. A macOS CI runner with the signed build |
+| Web      | Not automated yet (now Rune WebGPU in `packages/desktop/apps/web`) | Shared deterministic fixture preset and WebGPU capture runner (or reuse native Rune `--snap` output)                           |
+| Desktop  | Partly. `opencode-desktop` already supports `--snap`, `--fixture`, and `--script` | Deterministic marketing fixture/story at 1600×1000 2× (light/dark) and a CI capture runner                                       |
 | Mobile   | Manual. Simulator scripts exist in a scratch folder          | A UI-test screenshot target and a demo-server launch argument in opencode-ios. Toolchain match (Swift 6.4)                      |
 
 ## 5. Requests for the product team
 
 1. **CLI: a capture mode.** An environment variable, for example `OPENCODE_CAPTURE=1`, that freezes `Date.now()` and run timings, hides the version in the corner (or makes it explicit), and skips first-run cards. Then the files are byte-stable and the manifest hash shows real UI changes.
-2. **Desktop: launch flags** for user-data folder, theme mode and onboarding.
-3. **App: export the e2e mock server** as a fixture package.
-4. **iOS: a `ScreenshotTests` target** that uses a launch argument for the demo server URL.
+2. **Desktop & Web (`packages/desktop`): marketing capture preset.** A deterministic fixture/story with explicit light/dark theme and 2× 1600×1000 PNG output via `opencode-desktop --snap` (shared by desktop and web screenshots).
+3. **iOS: a `ScreenshotTests` target** that uses a launch argument for the demo server URL.

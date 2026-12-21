@@ -53,7 +53,7 @@ impl Fences {
             "/api/session" => (200, json!({ "data": [], "cursor": {} })),
             "/api/session/ses_f" => (200, json!({ "data": session })),
             "/api/session/ses_f/message" => (200, json!({ "data": messages, "cursor": {} })),
-            "/api/session/ses_f/permission" | "/api/session/ses_f/inbox" => (200, json!({ "data": [] })),
+            "/api/session/ses_f/inbox" => (200, json!({ "data": [] })),
             _ => support::not_found(),
         });
         let mut info = json!({ "animations": false });

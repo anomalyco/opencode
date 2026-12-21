@@ -1,9 +1,9 @@
 import { Effect } from "effect"
 import { Api } from "../api.js"
+import { MediaProtocol } from "../route/media-protocol.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { SystemOne } from "../protocols/system-one.js"
 import { Provider } from "../provider.js"
-import { DecisionRoute } from "../route/decision.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
 export interface BasetenDecisionOptions {
@@ -13,16 +13,16 @@ export interface BasetenDecisionOptions {
 
 // Baseten reads media only as parts in a user message inside `state.messages`, not in any of the System One
 // placements models.dev describes, so its decision protocol fixes that placement.
-const decisionProtocol = DecisionRoute.protocol({
+const decisionProtocol: Api.Decision["protocol"] = {
   ...SystemOne.protocol,
   id: "baseten-system-one",
   body: {
     from: (request) =>
       SystemOne.encodeBody(request, "state.messages").pipe(
-        Effect.map((body) => ({ ...body, model: request.model.id })),
+        Effect.map((body) => MediaProtocol.json({ ...body, model: request.model.id })),
       ),
   },
-})
+}
 
 export const baseten = Provider.make({
   id: "baseten",

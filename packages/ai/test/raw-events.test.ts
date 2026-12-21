@@ -1,14 +1,15 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { ai, LanguageModel, Message } from "../src/effect.js"
+import { ai, Message } from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { it } from "./lib/effect.js"
 import { fixedResponse } from "./lib/http.js"
 import { protocolStream } from "./lib/response.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "claude-sonnet-4-5",
   provider: "anthropic",
   api: AnthropicMessages.api.with({

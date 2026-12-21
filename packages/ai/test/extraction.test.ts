@@ -193,7 +193,7 @@ describe("Extraction", () => {
   it.effect("fails when a requested field has no answer", () =>
     Extraction.generate({ model, input: "Nothing here.", fields: { total: { type: "number" } } }).pipe(
       Effect.flip,
-      Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidProviderOutput"))),
+      Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidOutput"))),
       Effect.provide(
         dynamicResponse((input) =>
           Effect.succeed(json(input, { result: { model: "clairic", answers: {}, usage: { input_tokens: 1 } } })),
@@ -205,7 +205,7 @@ describe("Extraction", () => {
   it.effect("fails when an answer value does not match its field", () =>
     Extraction.generate({ model, input: "Total: lots.", fields: { total: { type: "number" } } }).pipe(
       Effect.flip,
-      Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidProviderOutput"))),
+      Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidOutput"))),
       Effect.provide(
         dynamicResponse((input) =>
           Effect.succeed(

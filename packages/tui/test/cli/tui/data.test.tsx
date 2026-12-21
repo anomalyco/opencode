@@ -5,7 +5,7 @@ import type { OpenCodeEvent } from "@opencode/client"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Event } from "@opencode/schema/event"
 import { Expected } from "../../../../core/test/lib/session-message"
-import { createEffect, onMount, type ParentProps } from "solid-js"
+import { createEffect, createMemo, onMount, type ParentProps } from "solid-js"
 import { ConfigProvider } from "../../../src/config"
 import { ClientProvider, useClient } from "../../../src/context/client"
 import { DataProvider as DataProviderBase, useData } from "../../../src/context/data"
@@ -25,6 +25,7 @@ import { createApi, createEventStream, createFetch, directory, json, worktree } 
 import { emptyThemeSource, tmpdir } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { until } from "../../fixture/turn"
 
 const formFields = [{ key: "authorization", type: "external", url: "https://example.com" }] satisfies [
   {
@@ -34,13 +35,7 @@ const formFields = [{ key: "authorization", type: "external", url: "https://exam
   },
 ]
 
-async function wait(fn: () => boolean, timeout = 2000) {
-  const start = Date.now()
-  while (!fn()) {
-    if (Date.now() - start > timeout) throw new Error("timed out waiting for condition")
-    await Bun.sleep(10)
-  }
-}
+const wait = until
 
 function emitEvent(events: ReturnType<typeof createEventStream>, event: OpenCodeEvent) {
   events.emit({ ...event, location: { directory } })
@@ -826,11 +821,11 @@ test("reconnects the event stream and resyncs active data", async () => {
     expect(client.connection.attempt()).toBe(1)
     expect(client.connection.error()).toBe("Event stream disconnected")
 
-    await wait(() => requests.active === 2 && client.connection.status() === "connected", 4000)
+    await wait(() => requests.active === 2 && client.connection.status() === "connected")
     resolveActive(json({ data: { "session-new": { type: "running" } } }))
     void data.session.message.sync("session-stale")
 
-    await wait(() => data.location.model.list()?.[0]?.id === "model-2", 4000)
+    await wait(() => data.location.model.list()?.[0]?.id === "model-2")
     await wait(() => data.session.status("session-stale") === "idle")
     await wait(() => requests.message === 2)
     expect(data.session.message.get("session-stale", "message-stale")?.id).toBe("message-stale")
@@ -1194,7 +1189,7 @@ test("loads older pages until the oldest exploration group is complete before re
     await wait(() => answer() !== undefined)
     const mounted = answer()
     older.resolve()
-    await wait(() => synced.length > 0, 4000)
+    await wait(() => synced.length > 0)
     expect(pages).toEqual(["32-52", "12-32", "0-12"])
     // Sync is reported only once the group's true first read is loaded.
     expect(synced[0]).toMatchObject({ type: "message", messageID: "msg_000" })
@@ -2433,6 +2428,63 @@ test("reconciles active session permissions when the event stream reconnects", a
   }
 })
 
+test("syncing a family's permissions and forms wakes its readers only for sessions with something pending", async () => {
+  const children = Array.from({ length: 50 }, (_, index) => `ses_child_${index}`)
+  const pending: Record<string, unknown[]> = {
+    "/api/session/ses_child_7/permission": [
+      { id: "per_waiting", sessionID: "ses_child_7", action: "bash", resources: ["ls"] },
+    ],
+    "/api/session/ses_child_9/form": [
+      { id: "frm_waiting", sessionID: "ses_child_9", title: "Input requested", fields: formFields },
+    ],
+  }
+  const fetch = createFetch((url) => {
+    if (!/^\/api\/session\/ses_child_\d+\/(permission|form)$/.test(url.pathname)) return
+    return json({ data: pending[url.pathname] ?? [] })
+  }, createEventStream())
+  let data!: ReturnType<typeof useData>
+  let attention!: () => string[]
+  let runs = 0
+
+  function Probe() {
+    data = useData()
+    attention = createMemo(() => {
+      runs++
+      return children.flatMap((id) =>
+        [...(data.session.permission.list(id) ?? []), ...(data.session.form.list(id) ?? [])].map((item) => item.id),
+      )
+    })
+    return <box />
+  }
+
+  const app = await testRender(() => (
+    <TestTuiContexts>
+      <ClientProvider api={createApi(fetch.fetch)}>
+        <ProjectProvider>
+          <DataProvider>
+            <Probe />
+          </DataProvider>
+        </ProjectProvider>
+      </ClientProvider>
+    </TestTuiContexts>
+  ))
+
+  try {
+    await Promise.all(children.flatMap((id) => [data.session.permission.sync(id), data.session.form.sync(id)]))
+    expect(attention()).toEqual(["per_waiting", "frm_waiting"])
+    expect(runs).toBe(3)
+
+    // A request answered elsewhere still clears on the next read.
+    delete pending["/api/session/ses_child_7/permission"]
+    children.forEach((id) => data.session.permission.invalidate(id))
+    await Promise.all(children.map((id) => data.session.permission.sync(id)))
+    expect(attention()).toEqual(["frm_waiting"])
+    expect(runs).toBe(4)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("dismisses a permission that expired before its reply", async () => {
   const events = createEventStream()
   const request = { id: "per_stale", sessionID: "ses_active", action: "read", resources: ["old.txt"] }
@@ -2761,7 +2813,7 @@ test("resyncs global forms only for the active location after reconnect", async 
 
     events.disconnect()
 
-    await wait(() => data.session.form.list("global", home)?.[0]?.id === "frm_default_2", 4000)
+    await wait(() => data.session.form.list("global", home)?.[0]?.id === "frm_default_2")
     expect(data.session.form.list("global", other)?.[0]?.id).toBe("frm_other_1")
     expect(requests).toHaveLength(1)
     expect(requests.map((url) => url.searchParams.get("location[directory]") ?? directory)).toEqual([home.directory])

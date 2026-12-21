@@ -3,8 +3,16 @@ import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Statu
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
-import { AIError, NativeMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
-import { AI } from "./ai.js"
+import {
+  AIError,
+  NativeMetadata,
+  NativeOptions,
+  Usage,
+  type OpenString,
+  type BaseRequest,
+  type NativeOptionsOf,
+} from "./schema/index.js"
+import { AIService } from "./ai-service.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -53,9 +61,7 @@ export type VideoRequest<Model extends VideoModel = VideoModel> = Omit<
   typeof VideoRequestSchema.Type,
   "model" | "native" | "resolution"
 > &
-  BaseRequest<Model, VideoModelOptions<Model>> & { readonly resolution?: VideoResolution }
-
-export type VideoModelOptions<Model> = Model extends VideoModel<infer Options> ? Options : never
+  BaseRequest<Model, NativeOptionsOf<Model>> & { readonly resolution?: VideoResolution }
 
 /** Input accepted by `ai.video.request`, `generate`, `stream` and `start`; a `VideoRequest` is also a valid input. */
 export type VideoRequestInput<Model extends VideoModel = VideoModel> = Omit<
@@ -66,7 +72,8 @@ export type VideoRequestInput<Model extends VideoModel = VideoModel> = Omit<
   readonly start?: Media.ImageAsset | Media.Data
   readonly end?: Media.ImageAsset | Media.Data
   readonly references?: ReadonlyArray<Media.Input>
-  readonly native?: NoInfer<VideoModelOptions<Model>>
+  /** Provider options. Keys the API types map to its own fields; any other key is sent as written. */
+  readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
 // ---------------------------------------------------------------------------
@@ -121,10 +128,10 @@ const requestEffect = (input: VideoRequestInput) => parseRequest(() => request(i
 export function generate<const Model extends VideoModel>(
   input: VideoRequestInput<Model>,
   options?: AwaitOptions,
-): Effect.Effect<VideoResponse, AIError, AI.Service>
+): Effect.Effect<VideoResponse, AIError, AIService>
 export function generate(input: VideoRequestInput, options?: AwaitOptions) {
   return requestEffect(input).pipe(
-    Effect.flatMap((request) => AI.Service.use((ai) => ai.video.generate(request, options))),
+    Effect.flatMap((request) => AIService.use((ai) => ai.video.generate(request, options))),
   )
 }
 
@@ -132,11 +139,11 @@ export function generate(input: VideoRequestInput, options?: AwaitOptions) {
 export function stream<const Model extends VideoModel>(
   input: VideoRequestInput<Model>,
   options?: AwaitOptions,
-): Stream.Stream<VideoEvent, AIError, AI.Service>
+): Stream.Stream<VideoEvent, AIError, AIService>
 export function stream(input: VideoRequestInput, options?: AwaitOptions) {
   return Stream.unwrap(
     requestEffect(input).pipe(
-      Effect.flatMap((request) => AI.Service.useSync((ai) => ai.video.stream(request, options))),
+      Effect.flatMap((request) => AIService.useSync((ai) => ai.video.stream(request, options))),
     ),
   )
 }
@@ -144,9 +151,9 @@ export function stream(input: VideoRequestInput, options?: AwaitOptions) {
 /** Submit a generation and return at once; nothing polls. */
 export function start<const Model extends VideoModel>(
   input: VideoRequestInput<Model>,
-): Effect.Effect<VideoJob, AIError, AI.Service>
+): Effect.Effect<VideoJob, AIError, AIService>
 export function start(input: VideoRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.video.start(request))))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.video.start(request))))
 }
 
 /** One status read for a job ID. */
@@ -154,18 +161,18 @@ export const status = (
   model: VideoModel,
   id: string,
   options?: JobOptions,
-): Effect.Effect<VideoStatus, AIError, AI.Service> => AI.Service.use((ai) => ai.video.status(model, id, options))
+): Effect.Effect<VideoStatus, AIError, AIService> => AIService.use((ai) => ai.video.status(model, id, options))
 
 /** The finished result; fails while the job is still running, or with the provider's reason when it failed. */
 export const result = (
   model: VideoModel,
   id: string,
   options?: JobOptions,
-): Effect.Effect<VideoResponse, AIError, AI.Service> => AI.Service.use((ai) => ai.video.result(model, id, options))
+): Effect.Effect<VideoResponse, AIError, AIService> => AIService.use((ai) => ai.video.result(model, id, options))
 
-/** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
-export const cancel = (model: VideoModel, id: string, options?: JobOptions): Effect.Effect<void, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.video.cancel(model, id, options))
+/** Ask the provider to stop the job; fails with `Unsupported` when the provider has no cancel call. */
+export const cancel = (model: VideoModel, id: string, options?: JobOptions): Effect.Effect<void, AIError, AIService> =>
+  AIService.use((ai) => ai.video.cancel(model, id, options))
 
 export const Video = {
   request,

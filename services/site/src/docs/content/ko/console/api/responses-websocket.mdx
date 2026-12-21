@@ -1,0 +1,213 @@
+---
+title: "Responses WebSocket"
+description: "OpenCode Models 또는 Go에서 WebSocket 하나로 OpenAI Responses 턴을 실행하고, previous_response_id로 이어가며, 실행 중인 응답을 중단하세요."
+---
+
+Responses WebSocket은 턴마다 새 HTTP 요청을 보내는 대신 대화 하나에 연결 하나를 열어 둡니다. 각 턴은 일반 Responses 요청이므로 모델 라우팅, 프로토콜 변환, 결제, 사용량이 [OpenAI Responses](/console/api/inference#openai-responses) 엔드포인트와 동일하게 동작합니다. 대화 컨텍스트는 연결이 닫힌 뒤 저장되지 않습니다.
+
+직접 만든 클라이언트에서 [OpenCode Models](/console/models)의 유료 모델이나 [Go](/console/go) 구독과 함께 사용하세요. 무료 채팅 모델은 OpenCode 안에서만 사용할 수 있습니다.
+
+## 엔드포인트
+
+| 모델            | URL                                                  |
+| --------------- | ---------------------------------------------------- |
+| OpenCode Models | `wss://opencode.ai/inference/openai/v1/responses`    |
+| Go              | `wss://opencode.ai/inference/go/openai/v1/responses` |
+
+두 엔드포인트는 같은 프레임과 헤더를 받습니다. Go 모델은 Go URL에서 사용하세요. Go 모델 ID는 [Go 엔드포인트](/console/go#endpoints)를 참고하세요.
+
+전체 프레임은 `previous_response_id`를 생략하거나 `null`로 설정하며 새 컨텍스트를 시작합니다. 연결의 첫 프레임은 전체 프레임이어야 하고, 전체 프레임에는 `model`이 필요합니다. 델타는 `previous_response_id`를 포함하고 연결에서 마지막으로 완료된 응답을 이어갑니다. 둘 다 `response.create` 프레임입니다.
+
+## 인증
+
+베어러 토큰으로 [개인 API 키](/console/api#personal-api-keys) 또는 [서비스 계정 키](/console/api#service-accounts)를 보내고, 대화에 사용할 고정 세션 ID를 함께 보내세요.
+
+```text
+Authorization: Bearer oc_sk_...
+x-opencode-session: conversation-1
+```
+
+게이트웨이는 세션 ID를 사용해 대화의 라우팅과 프롬프트 캐시 친화성을 안정적으로 유지합니다. 세션 ID는 대화 컨텍스트가 아닙니다. 세션 ID를 재사용해도 새 연결은 체크포인트 없이 시작합니다. 대화를 유지하려면 다시 연결한 뒤 이전 입력을 포함한 전체 프레임을 보내세요.
+
+핸드셰이크는 두 헤더가 모두 있는지 확인합니다. 키가 없으면 HTTP `401`, 세션이 없으면 `400`, 용량이 없으면 `503`을 반환합니다. 키가 있지만 유효하지 않으면 핸드셰이크는 통과하고, 첫 턴에서 상태 `401`의 `error` 이벤트를 반환한 뒤 연결을 닫습니다.
+
+## 연결하고 턴 보내기
+
+`ws`를 설치하고 예제를 `example.mjs`로 저장한 뒤 API 키로 실행하세요. 이 예제는 턴 하나만 보내고, 그 턴이 끝나면 소켓을 닫습니다.
+
+```bash
+npm install ws
+```
+
+```js
+import WebSocket from "ws"
+
+const apiKey = process.env.OPENCODE_API_KEY
+if (!apiKey) throw new Error("Set OPENCODE_API_KEY before running this example.")
+
+const socket = new WebSocket("wss://opencode.ai/inference/openai/v1/responses", {
+  headers: {
+    Authorization: `Bearer ${apiKey}`,
+    "x-opencode-session": "conversation-1",
+  },
+})
+
+socket.on("open", () => {
+  socket.send(
+    JSON.stringify({
+      type: "response.create",
+      model: "gpt-6.1-sol",
+      instructions: "Answer in one sentence.",
+      input: "Say hi",
+    }),
+  )
+})
+
+socket.on("message", (data) => {
+  const event = JSON.parse(data.toString())
+
+  if (event.type === "keepalive") return
+  if (event.type === "response.output_text.delta") process.stdout.write(event.delta)
+  if (event.type === "response.completed") {
+    console.log()
+    console.log(event.response.id)
+    socket.close()
+  }
+  if (event.type === "response.incomplete") {
+    console.error(event.response.incomplete_details?.reason)
+    socket.close()
+  }
+  if (event.type === "error" || event.type === "response.failed") {
+    console.error(event)
+    socket.close()
+  }
+})
+
+socket.on("error", (error) => console.error(error))
+```
+
+```bash
+OPENCODE_API_KEY=oc_sk_... node example.mjs
+```
+
+같은 연결에서 계속하려면 다음 섹션을 사용하세요.
+
+<Callout>
+  브라우저 `WebSocket`은 `Authorization`이나 `x-opencode-session`을 설정할 수 없습니다. 핸드셰이크 헤더를 설정할 수 있는
+  Node와 `ws`, Bun 또는 다른 클라이언트를 사용하세요.
+</Callout>
+
+모델 턴은 `response.create` 프레임입니다. `type` 옆에 `model`, `input`, `instructions`, `tools` 같은 Responses 요청 필드를 포함하세요. 다른 프레임 타입은 `response.interrupt` 하나뿐입니다.
+
+모든 Responses 메시지는 스트림의 JSON 이벤트 하나입니다. `response.created`는 응답 ID를, `response.output_text.delta`는 텍스트를, `response.completed`는 사용량과 비용이 담긴 최종 응답을 전달합니다. 턴은 종료 이벤트로 끝나며 `[DONE]`은 전송되지 않습니다.
+
+소켓은 항상 스트리밍하며 대화를 저장하지 않으므로 `stream`, `store`, `background`, `stream_options`는 동작을 바꾸지 않습니다.
+
+`response.completed`의 `usage`에는 HTTP 응답과 같은 비용 필드가 있습니다. [비용](/console/api/inference#cost)을 참고하세요.
+
+## 대화 이어가기
+
+이전 응답이 완료된 뒤 델타를 보내세요. 델타의 입력은 이전 입력과 완료된 응답 출력을 담고 있는 연결의 체크포인트에 추가됩니다. 위 예제의 `response.completed` 핸들러에서 `socket.close()`를 지우고 방금 받은 ID로 다음 턴을 보내세요.
+
+```js
+const responseID = event.response.id
+
+socket.send(
+  JSON.stringify({
+    type: "response.create",
+    previous_response_id: responseID,
+    input: "And in one word?",
+  }),
+)
+```
+
+`previous_response_id`는 이 연결에서 마지막으로 완료된 응답을 가리켜야 합니다. ID는 `response.created` 또는 `response.completed`의 `response.id`이며, `resp_ws_...` 같은 형식입니다.
+
+- `previous_response_id`가 없는 전체 프레임은 새 컨텍스트를 시작합니다. 전체 턴이 실패해도 이전 체크포인트는 그대로 사용할 수 있습니다.
+- 델타는 모델을 바꿀 수 없습니다. `previous_response_not_found`를 반환하고 `param`을 `model`로 설정하며 연결은 열린 상태로 둡니다.
+- 다른 필드는 체크포인트에서 상속됩니다. `client_metadata`는 턴 단위이며 절대 상속되지 않습니다. 바뀌는 값만 보내세요. `text`나 `reasoning` 같은 중첩 객체는 객체 전체를 교체하므로 완전한 객체를 보내세요. 도구를 비우려면 `"tools": []`를 보내세요.
+- 오래된 ID, 다른 연결의 ID, 다른 응답의 ID는 `previous_response_not_found`를 반환하고 연결은 열린 상태로 둡니다. 처음부터 시작하려면 전체 프레임을 보내세요.
+- 새 소켓은 `previous_response_id`를 절대 받지 않습니다. 항상 전체 프레임으로 시작하세요.
+- 완료된 응답만 다음 체크포인트가 됩니다. 실패하거나 중단된 턴은 이전 체크포인트를 그대로 둡니다.
+
+## 응답 중단
+
+응답이 실행 중일 때 `response.interrupt` 프레임을 보내세요. `response.created`의 `response.id`를 사용합니다.
+
+```json
+{
+  "type": "response.interrupt",
+  "response_id": "resp_ws_..."
+}
+```
+
+`response.created`를 내보냈고 아직 종료 이벤트에 도달하지 않은 응답에 대한 첫 중단은 `response.interrupt.accepted`를 받고, 이어서 `incomplete_details.reason`이 `interrupted`로 설정된 `response.incomplete`를 받습니다. 반복된 중단과 종료 이벤트 이후의 중단은 `response.interrupt.accepted`만 받습니다. `response.created` 이전에는 accepted 이벤트가 `"response_id": null`을 담을 수 있습니다.
+
+중단은 전달을 멈추고 턴을 정산하지만, 업스트림에서 즉시 취소를 보장하지는 않습니다.
+
+`response_id`를 생략하면 프레임은 진행 중인 응답을 대상으로 합니다. 진행 중인 턴이 있을 때 다른 `response_id`를 보내면 `previous_response_not_found`를 반환하고 연결은 열린 상태로 둡니다. 진행 중인 턴이 없으면 턴을 시작하지 않고 프레임을 수락합니다.
+
+## 연결 유지
+
+서버는 턴 중에 다른 이벤트가 없으면 25초 뒤 `{"type":"keepalive"}`를 보냅니다. 이 이벤트는 무시하세요. `sequence_number`가 없고 응답이나 사용량을 바꾸지 않습니다.
+
+다음 턴을 보내기 전에 `response.completed`, `response.failed`, `response.incomplete`를 기다리세요. 종료 이벤트 이전에 보낸 프레임은 `response_in_progress` 코드의 `error` 이벤트를 받고 대기열에 들어가지 않습니다.
+
+| 한도                         | 값      |
+| ---------------------------- | ------- |
+| 첫 프레임                    | 30초    |
+| 유휴 연결                    | 3분     |
+| Keepalive                    | 25초    |
+| 연결당 컨텍스트              | 32 MiB  |
+| 턴당 출력                    | 8 MiB   |
+| 최대 수신 프레임             | 32 MiB  |
+| 종료 이벤트 이후 프레임 대기 | 256 KiB |
+
+종료 이벤트 이후에도 게이트웨이는 아직 그 턴을 마무리하는 중일 수 있습니다. 다음 프레임은 슬롯 하나에서 대기하며 최대 256 KiB여야 합니다. 256 KiB를 넘고 32 MiB 이하인 프레임은 `websocket_connection_limit_reached`를 받고 대기열에 들어가지 않습니다. 잠시 기다렸다가 다시 보내거나, 전체 프레임으로 다시 연결하세요. 32 MiB를 넘는 프레임은 코드 `1009`로 닫힙니다. 마무리 중인 턴이 없어도 32 MiB 수신 한도는 그대로 적용됩니다.
+
+유휴 연결은 코드 `1000`으로 닫힙니다. 소켓을 닫으면 컨텍스트가 버려집니다. `GET /responses/{id}` 경로가 없고, 이어서 재개할 저장된 대화도 없습니다.
+
+## 오류
+
+연결 수준 오류는 `code`, `message`, `param`, `status`가 있는 `error` 이벤트이며, 같은 `code`, `message`, `param`을 담은 중첩 `error` 객체가 함께 옵니다. 예를 들어 응답이 실행 중일 때 보낸 프레임은 이 이벤트를 반환합니다.
+
+```json
+{
+  "type": "error",
+  "sequence_number": 0,
+  "code": "response_in_progress",
+  "message": "A response is already in progress on this connection.",
+  "param": null,
+  "status": 400,
+  "error": {
+    "type": "invalid_request_error",
+    "code": "response_in_progress",
+    "message": "A response is already in progress on this connection.",
+    "param": null
+  }
+}
+```
+
+스트림이 시작된 뒤 발생한 제공자 실패는 `response.failed`입니다.
+
+| 발생한 상황                                | 받는 응답                                                            |
+| ------------------------------------------ | -------------------------------------------------------------------- |
+| 연결 시 키 없음                            | HTTP `401`                                                           |
+| 연결 시 세션 없음                          | HTTP `400`                                                           |
+| 연결 시 용량 없음                          | HTTP `503`                                                           |
+| 유효하지 않은 키                           | 상태 `401`의 `error` 이벤트 후 연결 종료                             |
+| 제공자가 `401` 또는 `403` 반환             | 해당 상태의 `error` 이벤트 후 연결 종료                              |
+| 종료 이벤트 이전의 프레임                  | `response_in_progress` 코드의 `error`                                |
+| 오래되었거나 잘못된 `previous_response_id` | `previous_response_not_found` 코드의 `error`                         |
+| 델타에서 모델 변경                         | `param`이 `model`로 설정된 `previous_response_not_found`             |
+| 잘못된 JSON 또는 프레임 타입               | `error` 후 `1008`로 닫힘                                             |
+| 30초 안에 첫 프레임 없음                   | `websocket_connection_limit_reached` 코드의 `error` 후 `1008`로 닫힘 |
+| 32 MiB를 넘는 프레임                       | `1009`로 닫힘                                                        |
+| 컨텍스트나 출력이 예산 초과                | `1009`로 닫힘                                                        |
+| 공유 용량 소진                             | `1009`로 닫힘                                                        |
+| 3분 동안 유휴                              | `1000`으로 닫힘                                                      |
+| 제공자가 스트림 중간에 실패                | `response.failed`                                                    |
+
+연결은 추론 게이트웨이의 용량을 공유합니다. 이 연결이 자체 한도 아래에 있어도 연결 시 `503`이나 턴 중 `1009`가 공유 용량 때문에 발생할 수 있습니다.
+
+그 밖의 스트림 이전 거부는 연결과 이전 체크포인트를 유지합니다. 실패하거나 중단된 턴은 출력을 확정하지 않습니다.

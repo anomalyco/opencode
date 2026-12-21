@@ -63,7 +63,7 @@ describe("Azure OpenAI recorded", () => {
   recorded.effect("messages streams text", () =>
     Effect.gen(function* () {
       const response = yield* generateResponse(
-        ai.request({ model: messagesModel, prompt: "Reply with exactly one word: hola" }),
+        ai.request({ model: messagesModel, cache: "none", prompt: "Reply with exactly one word: hola" }),
       )
 
       expect(response.text.toLowerCase()).toContain("hola")
@@ -75,6 +75,7 @@ describe("Azure OpenAI recorded", () => {
       const response = yield* generateResponse(
         ai.request({
           model: messagesModel,
+          cache: "none",
           prompt: "What is the weather in Paris? Use the lookup_weather tool.",
           tools: [lookupWeather],
         }),

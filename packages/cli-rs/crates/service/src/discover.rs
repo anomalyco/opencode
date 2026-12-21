@@ -114,11 +114,30 @@ impl Owner {
     }
 }
 
-/// Whether process `pid` runs the executable `command` starts. `false` when either is unknown, or when `command` passes
-/// leading arguments to an interpreter, which runs other programs too.
+/// Whether process `pid` runs the executable `command` starts. `false` when either is unknown, when `command` passes
+/// leading arguments to an interpreter, which runs other programs too, or when the file at that path has been replaced
+/// since the process started it (an upgrade).
 pub fn runs(command: &TsCommand, pid: u32) -> bool {
     command.args.is_empty()
-        && resolve(&command.program).is_some_and(|executable| process_executable(pid) == Some(executable))
+        && resolve(&command.program).is_some_and(|executable| {
+            process_executable(pid).as_ref() == Some(&executable) && same_file(pid, &executable)
+        })
+}
+
+// Whether process `pid` still runs the file at `executable`: Linux's `/proc/<pid>/exe` keeps the path of a replaced
+// file, and opens the file the process runs.
+#[cfg(target_os = "linux")]
+fn same_file(pid: u32, executable: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(running), Ok(file)) = (std::fs::metadata(format!("/proc/{pid}/exe")), std::fs::metadata(executable)) else {
+        return false;
+    };
+    (running.dev(), running.ino()) == (file.dev(), file.ino())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn same_file(_: u32, _: &Path) -> bool {
+    true
 }
 
 /// Whether a service of version `running` is older than the server binary's `bundled`. Builds without a release number,

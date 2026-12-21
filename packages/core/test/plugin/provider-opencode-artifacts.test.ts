@@ -330,7 +330,9 @@ describe("OpencodePlugin artifacts", () => {
           database.db.update(ArtifactTable).set({ destination }).where(eq(ArtifactTable.id, created.id)).run()
         yield* pin(null)
         console.state.gone = true
-        expect(yield* artifacts.update(created.id, { files }).pipe(Effect.flip)).toBeInstanceOf(Artifact.InvalidError)
+        const refused = yield* artifacts.update(created.id, { files }).pipe(Effect.flip)
+        expect(refused).toBeInstanceOf(Artifact.InvalidError)
+        expect(refused.message).toContain(`couldn't confirm artifact ${created.id}`)
         expect(yield* artifacts.remove(created.id).pipe(Effect.flip)).toBeInstanceOf(Artifact.InvalidError)
         expect(console.state.deleted).toEqual([])
         expect((yield* artifacts.info(created.id)).id).toBe(created.id)

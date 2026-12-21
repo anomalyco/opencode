@@ -272,11 +272,11 @@ fn hides_onboarding_for_a_connected_integration_or_configured_provider() {
     assert!(keyless.contains("Getting started"), "{keyless}");
 }
 
-// Quiet, the toggle keeps the sidebar's shown state in `layout`; a later change of `session.sidebar` must still win.
+// The toggle keeps the sidebar's shown state in `layout`; a later change of `session.sidebar` must still win.
 #[test]
-fn quiet_the_last_toggle_or_sidebar_setting_wins() {
+fn the_last_toggle_or_sidebar_setting_wins() {
     use opencode_tui::dialogs::settings;
-    let config = json!({ "animations": false, "experimental": { "quiet-chrome": true } });
+    let config = json!({ "animations": false });
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),
         ..support::deps(Arc::new(Fake::new(|seen| support::base(seen, DIRECTORY))))
@@ -309,7 +309,7 @@ fn quiet_the_last_toggle_or_sidebar_setting_wins() {
 // the focus and the pointer was last seen on it, less than a second ago.
 #[test]
 fn an_edge_bar_shows_only_under_a_pointer_that_is_still_there() {
-    let config = json!({ "animations": false, "experimental": { "quiet-chrome": true } });
+    let config = json!({ "animations": false });
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),
         ..support::deps(Arc::new(Fake::new(|seen| support::base(seen, DIRECTORY))))

@@ -2,7 +2,7 @@ import { internal } from "../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect, Layer, Stream } from "effect"
 import { Api } from "../src/api.js"
-import { AI, ai, AIError, LanguageModel, ProviderConfigurationError, UnsupportedOperationError } from "../src/effect.js"
+import { AI, ai, AIError } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIImages } from "../src/protocols/openai-images.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
@@ -10,15 +10,18 @@ import { SystemOne } from "../src/protocols/system-one.js"
 import { XAIResponses } from "../src/protocols/xai-responses.js"
 import { Provider } from "../src/provider.js"
 import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
+import { Anthropic } from "../src/providers/anthropic.js"
+import { AnthropicCompatible } from "../src/providers/anthropic-compatible.js"
 import { Google } from "../src/providers/google.js"
+import { Secret } from "../src/secret.js"
 import { GoogleVertex } from "../src/providers/google-vertex.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"
-import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
+import { inProcessEnv } from "./lib/env.js"
 import { dynamicResponse, observe, type Call } from "./lib/http.js"
 
-const local = Provider.make({
+const localInput = {
   id: "local",
   baseURL: "https://local.test/v1",
   auth: Provider.apiKey("LOCAL_API_KEY"),
@@ -27,7 +30,18 @@ const local = Provider.make({
     image: OpenAIImages.api,
     decision: SystemOne.api,
   },
-})
+} as const
+
+const local = Provider.make(localInput)
+
+const thrown = (make: () => unknown) => {
+  try {
+    make()
+  } catch (error) {
+    return error
+  }
+  throw new Error("expected a throw")
+}
 
 const withEnv = (env: Record<string, string>) => Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env })))
 
@@ -66,6 +80,36 @@ describe("Provider.make", () => {
     }),
   )
 
+  it.effect("rejects duplicate API names eagerly when defining a provider", () =>
+    Effect.sync(() => {
+      const sameKind = thrown(() =>
+        Provider.make({ id: "dup", apis: { language: [OpenAIChat.api, OpenAIChat.api] } }),
+      )
+      expect(sameKind).toBeInstanceOf(AIError)
+      expect((sameKind as AIError).reason).toBeInstanceOf(AIError.ProviderConfiguration)
+      expect((sameKind as AIError).message).toBe('dup defines duplicate API name "chat-completions"')
+
+      const crossKind = thrown(() =>
+        Provider.make({
+          id: "dup",
+          apis: {
+            language: Api.make({
+              name: "shared",
+              kind: "language",
+              stream: () => Stream.make({ type: "finish", reason: "stop" } as const),
+            }),
+            image: OpenAIImages.api,
+            // Force a same-name second API of another kind to prove uniqueness holds across kinds too.
+            decision: { ...SystemOne.api, name: "shared" },
+          },
+        }),
+      )
+      expect(crossKind).toBeInstanceOf(AIError)
+      expect((crossKind as AIError).reason).toBeInstanceOf(AIError.ProviderConfiguration)
+      expect((crossKind as AIError).message).toBe('dup defines duplicate API name "shared"')
+    }),
+  )
+
   it.effect("fails with an AIError instead of building a model on another kind's API", () =>
     Effect.sync(() => {
       // Untyped callers, such as JavaScript or config, can still name an API of another kind.
@@ -78,7 +122,7 @@ describe("Provider.make", () => {
         }
       })()
       expect(error).toBeInstanceOf(AIError)
-      expect((error as AIError).reason).toBeInstanceOf(UnsupportedOperationError)
+      expect((error as AIError).reason).toBeInstanceOf(AIError.Unsupported)
       expect((error as AIError).message).toBe("local serves no language API named openai-images")
     }),
   )
@@ -109,6 +153,21 @@ describe("Provider.make", () => {
     Effect.sync(() => {
       const model = Provider.entrypoint(local)("m", { user: "someone", providerOptions: { query: { v: "2" } } })
       expect(model.options).toMatchObject({ native: { user: "someone", query: { v: "2" } } })
+      const named = Provider.entrypoint(local)("m", { provider: "console-local" })
+      expect(String(named.provider)).toBe("local")
+      expect(named.options?.native).toBeUndefined()
+      const image = local({ provider: "console-local" } as Provider.Settings).image("m")
+      expect(String(image.provider)).toBe("local")
+      expect(image.native).toBeUndefined()
+      const routed = Provider.entrypoint(local)("m", { provider: { order: ["fast"] } })
+      expect(routed.options?.native).toEqual({ provider: { order: ["fast"] } })
+      const generic = Provider.make({ ...localInput, idFromSettings: true })({
+        provider: "console-local",
+      } as Provider.Settings)
+      expect(String(generic.id)).toBe("console-local")
+      expect(generic.model("m").api.metadataKey).toBe("console-local")
+      expect(generic.model("m").options?.native).toBeUndefined()
+      expect(String(generic.image("m").provider)).toBe("console-local")
     }),
   )
 
@@ -154,13 +213,12 @@ describe("Provider.make", () => {
 })
 
 describe("cloud providers", () => {
-  it.effect("read the region when a request is sent", () =>
+  it.effect("read the region when the model is made", () =>
     Effect.gen(function* () {
-      const model = AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("m")
-      expect(typeof model.api.baseURL).not.toBe("string")
-      const resolved = yield* Api.resolveBaseURL(model).pipe(withEnv({ AWS_REGION: "eu-west-3" }))
-      expect(resolved.baseURL).toBe("https://bedrock-runtime.eu-west-3.amazonaws.com")
-      expect((yield* Api.resolveBaseURL(model).pipe(withEnv({}))).baseURL).toBe(
+      const model = (env: Record<string, string | undefined>) =>
+        inProcessEnv(env, () => AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("m"))
+      expect(model({ AWS_REGION: "eu-west-3" }).api.baseURL).toBe("https://bedrock-runtime.eu-west-3.amazonaws.com")
+      expect(model({ AWS_REGION: undefined, AWS_DEFAULT_REGION: undefined }).api.baseURL).toBe(
         "https://bedrock-runtime.us-east-1.amazonaws.com",
       )
       expect(AmazonBedrock.amazonBedrock({ apiKey: "k", region: "ap-south-1" }).model("m").api.baseURL).toBe(
@@ -169,17 +227,14 @@ describe("cloud providers", () => {
     }),
   )
 
-  it.effect("surface bad settings as typed errors, not throws", () =>
+  it.effect("throw bad settings as typed errors when the model is made", () =>
     Effect.gen(function* () {
-      const model = AmazonBedrock.amazonBedrock({ apiKey: "k", auth: "sigv4" }).model("m", { api: "responses" })
-      const error = yield* Api.resolveBaseURL(model).pipe(Effect.flip)
-      expect(error).toBeInstanceOf(ProviderConfigurationError)
-      expect(error.message).toBe("Amazon Bedrock Mantle SigV4 auth does not accept apiKey")
-      const request = yield* compileRequest(ai.request({ model, prompt: "hi" })).pipe(Effect.flip)
-      expect(request.reason).toMatchObject({
-        _tag: "InvalidRequest",
-        message: "Amazon Bedrock Mantle SigV4 auth does not accept apiKey",
-      })
+      const error = thrown(() =>
+        AmazonBedrock.amazonBedrock({ apiKey: "k", auth: "sigv4" }).model("m", { api: "responses" }),
+      )
+      expect(error).toBeInstanceOf(AIError)
+      expect(error).toMatchObject({ reason: { _tag: "ProviderConfiguration", provider: "amazon-bedrock" } })
+      expect(error).toMatchObject({ message: "Amazon Bedrock Mantle SigV4 auth does not accept apiKey" })
     }),
   )
 
@@ -199,17 +254,46 @@ describe("cloud providers", () => {
 
   it.effect("read Google Vertex's project and location from the environment", () =>
     Effect.gen(function* () {
-      const model = GoogleVertex.googleVertex({ accessToken: "t" }).model("gemini-3.5-flash")
-      const resolved = yield* Api.resolveBaseURL(model).pipe(
-        withEnv({ GOOGLE_CLOUD_PROJECT: "env-project", GOOGLE_CLOUD_LOCATION: "us-east5" }),
+      const model = inProcessEnv({ GOOGLE_CLOUD_PROJECT: "env-project", GOOGLE_CLOUD_LOCATION: "us-east5" }, () =>
+        GoogleVertex.googleVertex({ accessToken: "t" }).model("gemini-3.5-flash"),
       )
-      expect(resolved.baseURL).toBe(
+      expect(model.api.baseURL).toBe(
         "https://us-east5-aiplatform.googleapis.com/v1beta1/projects/env-project/locations/us-east5/publishers/google",
       )
-      const tuned = yield* Api.resolveBaseURL(
-        GoogleVertex.googleVertex({ accessToken: "t", project: "p", location: "global" }).model("endpoints/42"),
+      const tuned = GoogleVertex.googleVertex({ accessToken: "t", project: "p", location: "global" }).model(
+        "endpoints/42",
       )
-      expect(tuned.baseURL).toBe("https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global")
+      expect(tuned.api.baseURL).toBe("https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global")
+    }),
+  )
+
+  it.effect("accepts Secret for Bedrock apiKey, Anthropic authToken, and Vertex accessToken", () =>
+    Effect.gen(function* () {
+      const bedrock = AmazonBedrock.amazonBedrock({ apiKey: Secret.make("bedrock-key"), region: "us-east-1" }).model(
+        "anthropic.claude-sonnet-4-6",
+      )
+      const anthropic = Anthropic.anthropic({ authToken: Secret.make("anthropic-token") }).model("claude-sonnet-4-6")
+      const anthropicCompat = AnthropicCompatible.anthropicCompatible({
+        baseURL: "https://anthropic.test/v1",
+        authToken: Secret.make("compat-token"),
+      }).model("claude-sonnet-4-6")
+      const vertex = GoogleVertex.googleVertex({
+        accessToken: Secret.make("vertex-token"),
+        project: "p",
+        location: "us-central1",
+      }).model("gemini-2.5-flash")
+
+      const [bedrockCalls, anthropicCalls, compatCalls, vertexCalls] = yield* Effect.all([
+        sent(ai.generate(ai.request({ model: bedrock, prompt: "hi" }))),
+        sent(ai.generate(ai.request({ model: anthropic, prompt: "hi" }))),
+        sent(ai.generate(ai.request({ model: anthropicCompat, prompt: "hi" }))),
+        sent(ai.generate(ai.request({ model: vertex, prompt: "hi" }))),
+      ])
+
+      expect(bedrockCalls[0]?.headers.get("authorization")).toBe("Bearer bedrock-key")
+      expect(anthropicCalls[0]?.headers.get("authorization")).toBe("Bearer anthropic-token")
+      expect(compatCalls[0]?.headers.get("authorization")).toBe("Bearer compat-token")
+      expect(vertexCalls[0]?.headers.get("authorization")).toBe("Bearer vertex-token")
     }),
   )
 })
