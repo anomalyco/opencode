@@ -215,10 +215,80 @@ fn full_scene(s: &mut App) {
     }
 }
 
+/// Windows › Tab into sections: a tab dragged in from another window over this list. The rows
+/// past its landing slot open a gap, in the Lumen section over a member row and among the loose
+/// tabs; under Group by Project the gap is in the tab's own project's group. A arrives over a
+/// row, L leaves the list, D lets go into the gap, and R replays the path and drops.
+const INCOMING_VARIANTS: &[(&str, usize)] = &[("Plain sections", 0), ("Group by Project", 1)];
+
+const INCOMING_KEYS: &[Trigger] = &[
+    replay(arrive_incoming),
+    Trigger { key: 'a', label: "Arrive over a row", run: |s, tx| arrive_at(s, 3, false, tx) },
+    Trigger { key: 'l', label: "Leave the list", run: |s, tx| { s.tab_incoming(None, tx); } },
+    Trigger { key: 'd', label: "Let go", run: let_go },
+];
+
+/// (seconds, tab index in `setup`'s tabs, just below its row's middle) along the replay path.
+const INCOMING_PATH: &[(f64, usize, bool)] = &[(0.3, 3, false), (0.7, 3, true), (1.1, 1, false), (1.5, 1, true), (1.9, 5, false)];
+
+fn setup_incoming(s: &mut App) {
+    setup(s);
+    s.settings.new_navigation.manual_group_by = if *s.fixture_run.variant == 1 {
+        crate::settings::new_navigation::ManualGroupBy::Project
+    } else {
+        crate::settings::new_navigation::ManualGroupBy::None
+    };
+}
+
+/// The tab that comes in: the fixture's first root session not already among these tabs.
+fn from_another_window(s: &App) -> Option<crate::tabs::Tab> {
+    s.sessions
+        .iter()
+        .filter(|x| x.parent.is_none())
+        .map(|x| crate::tabs::Tab::session(x.id.clone(), x.title.clone(), x.directory.clone()))
+        .find(|t| !s.tabs.iter().any(|x| x.id == t.id))
+}
+
+/// A point over `target`'s row (just above or below its middle), in the window points
+/// `tab_incoming` takes.
+fn incoming_point(s: &App, target: &str, below: bool) -> Option<[f32; 2]> {
+    let r = sec::items_window_box(s)?;
+    let style = super::look::section_style(s);
+    let pill = sec::model::measure(&sec::shown_items(s), style).tab(target)?.pill;
+    let mid = (pill[0] + pill[1]) * 0.5 + if below { 4.0 } else { -4.0 };
+    let zoom = s.effective_zoom();
+    Some([(r[0] + 8.0) * zoom, (r[1] + mid) * zoom])
+}
+
+fn arrive_at(s: &mut App, index: usize, below: bool, tx: &mut rune::Tx) {
+    let target = uid(s, index);
+    let (Some(tab), Some(point)) = (from_another_window(s), incoming_point(s, &target, below)) else { return };
+    s.tab_incoming(Some((&tab, point)), tx);
+}
+
+fn arrive_incoming(s: &mut App, play: &mut rune::Play<'_, App>) {
+    setup_incoming(s);
+    s.tab_incoming(None, play);
+    for &(at, index, below) in INCOMING_PATH {
+        play.after(at, move |s, tx| arrive_at(s, index, below, tx));
+    }
+    play.after(2.4, let_go);
+}
+
+fn let_go(s: &mut App, tx: &mut rune::Play<'_, App>) {
+    let Some(tab) = from_another_window(s) else { return };
+    let at = match &sec::state(s).drag {
+        drag::DragState::Incoming { at, .. } => Some(at.map(|v| v * s.effective_zoom())),
+        _ => None,
+    };
+    s.receive_tab(tab, (None, None), at, tx);
+}
+
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("sidebar-sections", full_scene),
 ]);
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
     Story { path: "Shell/Whisper sections", scene: |s| { setup(s); stage(s, view); }, knobs: &[], keys: KEYS, variants: VARIANTS },
+    Story { path: "Windows/Tab into sections", scene: |s| { setup_incoming(s); stage(s, view); }, knobs: &[], keys: INCOMING_KEYS, variants: INCOMING_VARIANTS },
 ]);

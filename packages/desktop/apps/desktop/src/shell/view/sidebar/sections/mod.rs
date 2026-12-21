@@ -64,10 +64,10 @@ pub(crate) fn row_slot(s: &App, row: El, virtual_band: bool) -> El {
 
 /// A section's block, in either sort: its header over its rows' group, gliding on `GLIDE`.
 /// `rows` is `None` while folded, so the group wipes shut as one and the blocks below glide up.
-/// When `rail` is `Some(color)`, rows indent to the leading-icon header's text spine with a 1 pt
-/// vertical guide rail centered under the 16 pt icon. When `virtual_band` is active, the block
-/// mounts whole and retires immediately without holding flex layout, while user-toggled folds on a
-/// mounted block keep `fold`.
+/// When `rail` is `Some((color, shift))`, rows indent to the leading-icon header's text spine with
+/// a 1 pt vertical guide rail centered under the 16 pt icon, moved with its header by a drag's gap.
+/// When `virtual_band` is active, the block mounts whole and retires immediately without holding
+/// flex layout, while user-toggled folds on a mounted block keep `fold`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn section_block(
     s: &App,
@@ -77,7 +77,7 @@ pub(crate) fn section_block(
     rows: Option<Vec<El>>,
     created: bool,
     rows_top: f32,
-    rail: Option<Color>,
+    rail: Option<(Color, f32)>,
     virtual_band: bool,
 ) -> El {
     let reduced_motion = *s.appearance_state.reduced_motion;
@@ -93,7 +93,7 @@ pub(crate) fn section_block(
         .key(format!("sec-rows-{id}"))
         .w_full()
         .pt(rows_top);
-    if let Some(color) = rail {
+    if let Some((color, shift)) = rail {
         group = group
             .pl(super::section_head::GROUP_INDENT)
             .child(
@@ -101,6 +101,8 @@ pub(crate) fn section_block(
                     .pin(Some(super::section_head::PAD_START + 7.5), Some(4.0), None, Some(5.0 + rows_top))
                     .w(1.0)
                     .fill(color)
+                    .offset(0.0, shift)
+                    .motion(GLIDE)
                     .a11y_hidden(),
             );
     }
@@ -308,7 +310,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     flush_rows(&mut rows_out, &mut row_run);
                     rows = Some(rows_out);
                 }
-                let rail = grouped.then_some(p.border_muted);
+                let rail = grouped.then(|| (p.border_muted, st.drag.head_shift(&section.id)));
                 let mut block = section_block(s, &section.id, above, Some(header), rows, created, REACH, rail, virtual_band);
                 // Vertical spacing matches `model::measure` so overlay drag stays locked.
                 if after > 0.0 {

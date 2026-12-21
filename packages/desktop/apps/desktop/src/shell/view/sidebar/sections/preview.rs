@@ -105,6 +105,30 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                 );
             }
         }
+        DragState::Incoming { uid, items, end, grouping, at, drop, .. } => {
+            // The arriving tab is not held here (or is, with no landing): its card copy rides in
+            // `Live`, keyed by the uid the machine holds, centred on the pointer like a local
+            // drag's lead card.
+            let live = s.kernel.slots.untracked(&sec::LIVE);
+            let stored = live.incoming_tab.borrow();
+            let Some(tab) = stored.as_ref().filter(|t| t.uid_str() == uid.as_str()) else { return Vec::new() };
+            let bare = incoming_bare(items, uid, drop.as_ref(), !grouping.groups.is_empty());
+            let row_h = (*end).row_h(uid, bare);
+            let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, true, None, bare);
+            cards.push(
+                with_prefixed_key("sec-preview-tab-", uid, |k| el().key(k))
+                    .absolute(x, 0.0)
+                    .unmirrored()
+                    .w(items_w)
+                    .h(row_h)
+                    .opacity(1.0)
+                    .opacity_motion(Spring::NONE)
+                    .offset(0.0, origin_y + (at[1] - items_y) - row_h * 0.5)
+                    .offset_motion(rune::Anim::INSTANT)
+                    .motion_intent(rune::MotionIntent::CUT)
+                    .child(card),
+            );
+        }
         DragState::DraggingSection { id, items, end, dy, .. } => {
             let before = model::measure(items, *end);
             let Some(span) = before.block_span(id) else { return Vec::new() };
@@ -248,4 +272,23 @@ fn bare(items: &[Item], uid: &str, drop: Option<&Drop>) -> bool {
         None => holder(uid),
     };
     grouped && target.is_none_or(model::is_group)
+}
+
+/// `bare` for a tab from another window: as [`bare`] where its drop lands it, except that with
+/// no drop (or a bare-list drop) it is not among `items` to ask — it lands in its own project's
+/// group whenever Group by Project groups this list (`grouping_on`, built counting it), even
+/// when that group does not exist here yet.
+fn incoming_bare(items: &[Item], uid: &str, drop: Option<&Drop>, grouping_on: bool) -> bool {
+    let holder = |u: &str| {
+        items.iter().find_map(|it| match it {
+            Item::Section(s) if s.members.iter().any(|m| m == u) => Some(s.id.as_str()),
+            _ => None,
+        })
+    };
+    match drop {
+        Some(Drop::Into { id, .. }) => model::is_group(id),
+        Some(Drop::Before(u) | Drop::After(u)) => holder(u).is_some_and(model::is_group),
+        Some(Drop::BeforeSection(_) | Drop::End) => grouping_on,
+        None => holder(uid).map_or(grouping_on, model::is_group),
+    }
 }

@@ -234,11 +234,21 @@ pub(super) fn settings_window() -> Option<(WindowHandle, AppHandle<App>)> {
     Some((handle, app))
 }
 
-/// Snapshot of live saved windows (excluding `skip`) paired with their `AppHandle<App>` for tab tear-out.
+/// A live saved window paired with its `AppHandle<App>` for tab tear-out hit testing: `strip`
+/// is its drop hit rect in window points, resolved when the snapshot is taken.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn saved_window_targets(
-    skip: &[&str],
-) -> Vec<(String, WindowHandle, AppHandle<App>, Option<[f32; 4]>, u64)> {
+pub(super) struct WindowTarget {
+    pub(super) id: String,
+    pub(super) handle: WindowHandle,
+    pub(super) app: AppHandle<App>,
+    pub(super) strip: Option<[f32; 4]>,
+    pub(super) focused: u64,
+    pub(super) visible: bool,
+}
+
+/// Snapshot of live saved windows (excluding `skip`) for tab tear-out.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn saved_window_targets(skip: &[&str]) -> Vec<WindowTarget> {
     let entries = registry::saved_window_entries(skip);
     OPEN_APPS.with(|a| {
         let a = a.borrow();
@@ -246,7 +256,7 @@ pub(super) fn saved_window_targets(
             .into_iter()
             .filter_map(|e| {
                 let app = a.iter().find(|(k, _)| *k == e.id).map(|(_, app)| app.clone())?;
-                Some((e.id, e.handle, app, e.strip, e.focused))
+                Some(WindowTarget { id: e.id, handle: e.handle, app, strip: e.strip, focused: e.focused, visible: e.visible })
             })
             .collect()
     })
@@ -503,9 +513,35 @@ impl App {
     pub(crate) fn strip_laid_out(&mut self, rect: [f32; 4]) {
         let zoom = self.effective_zoom();
         let strip = Some(rect.map(|v| v * zoom));
-        self.window.strip = strip;
+        // Runs on scroll frames too: only notify when the rect actually changed.
+        if Tracked::untracked(&self.window).strip != strip {
+            self.window.strip = strip;
+        }
+        // Cross-window drops hit the whole visible sidebar list (including the empty area below
+        // the rows); the content rect above stays what `torn_frame` positions previews from.
+        // `scroll_rect` is in view points, so the registry multiplies it by `zoom` (window
+        // points) when it resolves the rect at hit-test time; sampled only when the sections
+        // are on, so switching to top tabs or the narrow layout never leaves it stale. The
+        // list stays mounted while its sidebar is closed, so its live rect cannot say whether
+        // it is on screen: judged like the sections preview's surface (docked open or
+        // hover-peek open), and off screen the window offers no strip hit at all, only its
+        // body. Layout fires as the sidebar slides and again as it reopens, re-registering.
+        let hit = if crate::tabs::sections::on(self) {
+            let on_screen = !Tracked::untracked(&self.window).is_settings()
+                && (self.fixture_run.stage.is_some()
+                    || *Tracked::untracked(&self.sidebar_open)
+                    || self.peek_state_untracked().open());
+            if on_screen {
+                let rect = self.kernel.slots.untracked(&crate::tabs::sections::LIVE).scroll_rect.clone();
+                registry::StripHit::Live { rect, zoom, fallback: strip }
+            } else {
+                registry::StripHit::Fixed(None)
+            }
+        } else {
+            registry::StripHit::Fixed(strip)
+        };
         let id = Tracked::untracked(&self.window).id.clone();
-        registry::set_strip(&id, strip);
+        registry::set_strip_hit(&id, hit);
     }
 
     /// Whether another window of the app is open (a torn-out tab's window still following the

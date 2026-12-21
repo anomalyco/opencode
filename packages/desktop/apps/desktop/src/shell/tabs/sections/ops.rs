@@ -7,9 +7,9 @@ use std::time::Duration;
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use rune::{Drag, Phase, PointerButton, Tx};
-use rune_kit::shell::{TabTearMove, TabTearOut};
 
 use super::model::{self, Doc, Drop, Item, Section};
+use super::tear_drag::{abort, cancel_tab_tear, handle_tab_tear, torn_out};
 use super::{FIELD, LIVE, SCROLL_KEY, arrange_tabs, drag, items_window_box, listed_uids, naming, select, shown, state, state_mut, sync_seen, update, visible_uids};
 use crate::App;
 use crate::tabs::undo_history::UndoSnapshot;
@@ -257,9 +257,13 @@ pub fn header_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
     let (now, reduced_motion, was_active) = (tx.clock(), *s.appearance_state.reduced_motion, state(s).drag.is_active());
     let style = crate::view::sidebar::sections::look::section_style(s);
     let event = match d.phase {
-        Phase::Down if in_end_slot(d) => drag::Event::Ignore,
+        Phase::Down if in_end_slot(d) => {
+            clear_incoming_tab(s);
+            drag::Event::Ignore
+        }
         Phase::Down => {
             reset_auto_scroll(s);
+            clear_incoming_tab(s);
             drag::Event::DownSection {
                 id: id.to_owned(),
                 items: shown_items(s),
@@ -306,23 +310,69 @@ fn reset_auto_scroll(s: &App) {
     s.kernel.slots.untracked(&LIVE).last_auto_scroll_at.set(None);
 }
 
+/// The tab dragged in from another window, kept in `Live` for its floating card (the runtime
+/// machine holds only its uid): stored once per arriving tab, cleared whenever the incoming
+/// drag ends. Native only, like the incoming drag itself.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn set_incoming_tab(s: &App, tab: &Tab) {
+    let live = s.kernel.slots.untracked(&LIVE);
+    let mut slot = live.incoming_tab.borrow_mut();
+    if slot.as_ref().is_none_or(|t| !t.uid_eq(tab.uid_str())) {
+        *slot = Some(tab.clone());
+    }
+}
+
+/// Clears the incoming tab's card copy (see `set_incoming_tab`): no-op when none is stored.
+pub(crate) fn clear_incoming_tab(s: &App) {
+    let live = s.kernel.slots.untracked(&LIVE);
+    let mut slot = live.incoming_tab.borrow_mut();
+    if slot.is_some() {
+        *slot = None;
+    }
+}
+
+/// Clears any non-idle drag or tear-out state when the window loses focus.
+pub fn window_left(s: &mut App, tx: &mut Tx) {
+    abort(s);
+    clear_incoming_tab(s);
+    reset_auto_scroll(s);
+    if !state(s).drag.is_idle() {
+        let was_gesture = state(s).drag.is_gesture();
+        state_mut(s).drag = drag::DragState::Idle;
+        if was_gesture {
+            tx.animated();
+        }
+    }
+}
+
+/// How often edge auto-scroll steps while a drag is held at the list's edge (120 Hz).
+pub(crate) const AUTO_SCROLL_FRAME: Duration = Duration::from_micros(8_333);
+
 /// Scrolls `sidebar-sections-scroll` smoothly when a dragged tab or section approaches or passes
 /// the top or bottom edge of the viewport, scheduling 120 Hz drag repeats while held there.
 fn auto_scroll(s: &App, d: &Drag, tx: &mut Tx) {
+    if auto_scroll_at(s, d.window_point(), tx) {
+        tx.drag_repeat_after(AUTO_SCROLL_FRAME);
+    }
+}
+
+/// One edge auto-scroll step for a pointer at window point `p` (a local drag's, or an incoming
+/// tab's held over this list): whether the list scrolled. The caller schedules the next step —
+/// a drag repeat for a local drag, a poll wake for an incoming tab, whose gesture (and its
+/// repeats) belong to the source window.
+pub(crate) fn auto_scroll_at(s: &App, p: [f32; 2], tx: &mut Tx) -> bool {
     const VELOCITY: f32 = 540.0;
     const TOLERANCE: f32 = 48.0;
-    const FRAME: Duration = Duration::from_micros(8_333);
 
     let live = s.kernel.slots.untracked(&LIVE);
     let (at, [x, y, w, h]) = (live.scroll_pos.get(), live.scroll_rect.get());
     if h <= 0.0 || at.max[1] <= 0.0 {
         live.last_auto_scroll_at.set(None);
-        return;
+        return false;
     }
-    let p = d.window_point();
     if !(x - TOLERANCE..=x + w + TOLERANCE).contains(&p[0]) {
         live.last_auto_scroll_at.set(None);
-        return;
+        return false;
     }
     let band = (h * 0.12).clamp(24.0, 44.0);
     let pos = p[1] - y;
@@ -335,11 +385,11 @@ fn auto_scroll(s: &App, d: &Drag, tx: &mut Tx) {
     };
     if rate == 0.0 {
         live.last_auto_scroll_at.set(None);
-        return;
+        return false;
     }
     let now = tx.clock();
     let dt = match live.last_auto_scroll_at.get() {
-        Some(prev) if now <= prev => return,
+        Some(prev) if now <= prev => return false,
         Some(prev) => (now - prev).clamp(1.0 / 240.0, 0.05) as f32,
         None => 1.0 / 120.0,
     };
@@ -350,8 +400,9 @@ fn auto_scroll(s: &App, d: &Drag, tx: &mut Tx) {
         moved.offset[1] = to;
         live.scroll_pos.set(moved);
         tx.scroll_to_instant(SCROLL_KEY, 0.0, to);
-        tx.drag_repeat_after(FRAME);
+        return true;
     }
+    false
 }
 
 fn same_entry(a: &Item, b: &Item) -> bool {
@@ -634,6 +685,7 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
     let reduced_motion = *s.appearance_state.reduced_motion;
     if d.phase == Phase::Down {
         reset_auto_scroll(s);
+        clear_incoming_tab(s);
         let mods = tx.mods();
         if mods.cmd || mods.shift {
             drag::step(&mut state_mut(s).drag, drag::Event::Ignore);
@@ -673,7 +725,10 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
                 drag::DragState::Idle
             };
             wake_if_landing(s, tx);
-        } else if torn_out(s) && drag::step(&mut state_mut(s).drag, drag::Event::Park) == drag::Effect::Redraw {
+        } else if torn_out(s)
+            && matches!(&state(s).drag, drag::DragState::Dragging { .. })
+            && drag::step(&mut state_mut(s).drag, drag::Event::Park) == drag::Effect::Redraw
+        {
             reset_auto_scroll(s);
             tx.animated();
         }
@@ -708,53 +763,6 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
         state_mut(s).drag = drag::DragState::Dropped { source: uid.to_owned(), settling: None, until: now };
     }
     wake_if_landing(s, tx);
-}
-
-/// Horizontal tear-out threshold out of a vertical strip (`tab_strip.rs:105`: 48 pt).
-const TEAR_DX: f32 = 48.0;
-
-fn torn_out(s: &App) -> bool {
-    s.kernel.slots.untracked(&LIVE).tearing.get()
-}
-
-/// Clears a stale horizontal tear-out (putting a torn-out preview window back).
-pub(super) fn cancel_tab_tear(s: &mut App) {
-    if torn_out(s) {
-        s.kernel.slots.untracked(&LIVE).tearing.set(false);
-        s.tear_back();
-    }
-}
-
-/// A tab dragged sideways out of the list tears out into its own window, as the vertical strip's.
-fn handle_tab_tear(s: &mut App, uid: &str, tab_index: usize, d: &Drag, tx: &mut Tx) -> bool {
-    if !s.can_tear() {
-        return false;
-    }
-    let was_tearing = torn_out(s);
-    let now_tearing = d.dx.abs() >= TEAR_DX;
-    match d.phase {
-        Phase::Down if was_tearing => {
-            cancel_tab_tear(s);
-            false
-        }
-        Phase::Move if now_tearing || was_tearing => {
-            s.kernel.slots.untracked(&LIVE).tearing.set(now_tearing);
-            let mv = TabTearMove { id: uid.to_owned(), index: tab_index, torn: now_tearing, grab: [16.0, 14.0], window_point: d.window_point(), screen_point: d.screen_point() };
-            s.tear_move(mv, tx);
-            true
-        }
-        Phase::Up if was_tearing => {
-            s.kernel.slots.untracked(&LIVE).tearing.set(false);
-            if d.cancelled() {
-                s.tear_back();
-            } else {
-                let out = TabTearOut { id: uid.to_owned(), index: tab_index, offset: [d.dx, d.dy], window_point: Some(d.window_point()), screen_point: d.screen_point() };
-                s.tear_release(out, tx);
-            }
-            true
-        }
-        _ => false,
-    }
 }
 
 /// `uids` land at `drop`: in a section, or anywhere in the list out of one.

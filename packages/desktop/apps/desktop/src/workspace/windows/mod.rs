@@ -183,6 +183,10 @@ pub struct Window {
     /// How it starts its life: open, or a torn-out tab's window following the pointer.
     #[cfg(not(target_arch = "wasm32"))]
     pub life: life::Life,
+    /// A torn-tab preview opened from a full-screen window on macOS: it joins that full-screen
+    /// Space as an auxiliary window while dragging instead of making a new Space.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub torn_auxiliary: bool,
     /// The last window, hidden in the macOS Dock or Windows system tray.
     pub hidden: bool,
     /// Its display scale before or outside `view` (from the opening display, `placement`, or web).
@@ -238,11 +242,36 @@ pub(crate) fn has_other_windows(exclude_id: &str) -> bool {
     registry::has_other_windows(exclude_id)
 }
 
+/// Updates whether the current window is currently visible on screen (for cross-window tear targets).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn set_window_visible(s: &crate::App, visible: bool) {
+    if s.window.id.is_empty() {
+        return;
+    }
+    adapter::ensure_env();
+    registry::set_window_visible(&s.window.id, visible);
+}
+
 /// Window `id` queued what it keeps for the quit; the last window to do so lands every window's
 /// rows in one transaction and waits for it.
 pub fn quit_saved(id: &str) {
     adapter::ensure_env();
     persistence::quit_saved(id);
+}
+
+/// A torn-tab preview over a full-screen window joins its Space as an auxiliary window.
+/// `tabbing_mode` defers ordering the window in until this collection behavior is applied.
+#[cfg(target_os = "macos")]
+pub(super) fn apply_torn_auxiliary(spec: rune::WindowSpec<crate::App>, torn: bool) -> rune::WindowSpec<crate::App> {
+    if torn {
+        spec.macos_window(
+            rune::MacWindowOptions::default()
+                .collection_behavior(1 << 8)
+                .tabbing_mode(rune::MacTabbingMode::Disallowed),
+        )
+    } else {
+        spec
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

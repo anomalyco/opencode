@@ -50,7 +50,12 @@ fn arrive(s: &mut App, tx: &mut Play<App>) {
     for &(at, share) in PATH {
         tx.after(at, move |s, tx| {
             let point = along(s, share);
-            s.tab_incoming(point, tx);
+            let tab = incoming(s);
+            let arriving = match (tab.as_ref(), point) {
+                (Some(tab), Some(at)) => Some((tab, at)),
+                _ => None,
+            };
+            s.tab_incoming(arriving, tx);
         });
     }
     tx.after(2.4, let_go);

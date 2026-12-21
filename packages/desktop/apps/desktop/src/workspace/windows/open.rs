@@ -553,6 +553,8 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     w.scale = display_scale(frame.as_ref()).unwrap_or(0.0);
     let wayland = super::placement::is_wayland_displays(&DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()));
     let (id, life, is_settings) = (w.id.clone(), w.life, w.is_settings());
+    #[cfg(target_os = "macos")]
+    let torn_auxiliary = w.torn_auxiliary;
     // What this window's view read from layout when it last rested or closed: its first view
     // is given the same rects, and runs once when the layout agrees with them.
     let layout = life.saved().then(|| (store::load_layout(&id), id.clone()));
@@ -787,6 +789,8 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
         spec.options.min_size = Some((420.0, 360.0));
     }
     spec = super::placement::apply_frame(spec, frame, wayland);
+    #[cfg(target_os = "macos")]
+    let spec = super::apply_torn_auxiliary(spec, torn_auxiliary);
     #[cfg(target_os = "linux")]
     if wayland {
         spec = spec.on_window_geometry(App::on_window_geometry);

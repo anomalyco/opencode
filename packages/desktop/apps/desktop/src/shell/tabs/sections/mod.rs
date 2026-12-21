@@ -6,9 +6,12 @@
 //! draft leaves its section, and a section left empty goes. A closed session stays in its section,
 //! which the Recent sidebar lists too (`sessions`).
 
+#[cfg(not(target_arch = "wasm32"))]
+mod incoming;
 mod old_groups;
 mod ops;
 pub mod sessions;
+mod tear_drag;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -24,9 +27,14 @@ pub use opencode_runtime::sections::{drag, model, naming, select};
 pub use ops::{
     clear_selection, close_tabs, closed_membership, delete, header_drag, header_press,
     move_to, on_tab_closed, press, put_back, remove_section, reopen_tab_index,
-    reorder_section, restore_closed, run_undo, session_count, tab_drag, toggle, undo_at, ungroup,
+    reorder_section, restore_closed, run_undo, session_count, tab_drag, toggle, undo_at, ungroup, window_left,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use incoming::{leave as incoming_leave, set as incoming_set, take_drop as take_incoming_drop};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use ops::land;
 pub(crate) use ops::{shown_items, viewport_bounds_from_items_y};
+pub(crate) use tear_drag::torn_out;
 
 use crate::App;
 use crate::tabs::Tab;
@@ -77,8 +85,11 @@ pub struct Live {
     /// it's in no section. A tab whose place changed outside a drag fades out and in rather than
     /// flying (`sections::list`).
     pub places: RefCell<HashMap<String, Box<str>>>,
-    /// Whether the dragged tab is out past the horizontal tear-out threshold.
-    tearing: Cell<bool>,
+    /// The sidebar row's horizontal tear-out state.
+    tearing: Cell<tear_drag::State>,
+    /// The tab dragged in from another window, for its floating card: present exactly while
+    /// `DragState::Incoming` for it is active (the overlay checks the uid too).
+    pub incoming_tab: RefCell<Option<Tab>>,
     rename_arm_deadline: Cell<Option<rune::time::Instant>>,
 }
 
@@ -93,7 +104,8 @@ impl Default for Live {
             focused_key: RefCell::new(None),
             banded: Cell::new(false),
             places: RefCell::new(HashMap::new()),
-            tearing: Cell::new(false),
+            tearing: Cell::new(tear_drag::State::In),
+            incoming_tab: RefCell::new(None),
             rename_arm_deadline: Cell::new(None),
         }
     }
@@ -147,6 +159,8 @@ impl Feature<App> for SidebarSectionsFeature {
             |s, _, tx| {
                 let now = tx.clock();
                 let reduced_motion = *s.appearance_state.reduced_motion;
+                tear_drag::abort(s);
+                ops::clear_incoming_tab(s);
                 s.kernel.slots.untracked(&LIVE).last_auto_scroll_at.set(None);
                 if drag::step(&mut state_mut(s).drag, drag::Event::Cancel { now, reduced_motion }) == drag::Effect::Redraw {
                     tx.animated();
@@ -423,12 +437,19 @@ fn lay_in(s: &App, shown: &[(usize, String)]) -> Laid {
 
 /// The Sidebar sorted by Manual's Group by Project, from each open tab's project; empty when off.
 pub(crate) fn grouping(s: &App) -> model::Grouping {
+    grouping_with(s, None)
+}
+
+/// [`grouping`] with `extra` (a tab from another window, over this list) counted as open, so
+/// its own project's group — existing or new — is the one it would land in. `project_of` reads
+/// the tab's session and folder, not this window's tabs, so it holds for a tab not held here.
+pub(crate) fn grouping_with(s: &App, extra: Option<&Tab>) -> model::Grouping {
     use crate::settings::new_navigation::ManualGroupBy;
     if !on(s) || s.settings.new_navigation.manual_group_by != ManualGroupBy::Project {
         return model::Grouping::default();
     }
     let mut g = model::Grouping { folded: state(s).folded.clone(), ..model::Grouping::default() };
-    for t in s.tabs.iter() {
+    for t in s.tabs.iter().chain(extra) {
         let (id, name) = match crate::view::tab_strip::project_of(s, t) {
             Some(pr) => (format!("{}{}\0{}", model::GROUP, t.server.as_str(), pr.id), pr.name.clone()),
             None => (model::GROUP.to_owned(), opencode_i18n::t!("navigation.section.noProject").to_owned()),
@@ -603,19 +624,6 @@ pub(crate) fn sync_seen(s: &mut App) {
     st.seen_tabs_ver.set(Some(tabs_ver));
 }
 
-/// Clears any non-idle drag or tear-out state when the window loses focus.
-pub fn window_left(s: &mut App, tx: &mut Tx) {
-    ops::cancel_tab_tear(s);
-    s.kernel.slots.untracked(&LIVE).last_auto_scroll_at.set(None);
-    if !s.kernel.slots.untracked(&SECTIONS).drag.is_idle() {
-        let was_gesture = s.kernel.slots.untracked(&SECTIONS).drag.is_gesture();
-        state_mut(s).drag = drag::DragState::Idle;
-        if was_gesture {
-            tx.animated();
-        }
-    }
-}
-
 fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let active = on(s);
     let named = active || in_recent(s);
@@ -643,6 +651,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
         if has_drag {
             state_mut(s).drag = drag::DragState::Idle;
+            ops::clear_incoming_tab(s);
             changed = true;
         }
     }
@@ -658,6 +667,10 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         } else {
             tx.wake_at(until);
         }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if incoming::poll_step(s, tx) {
+        changed = true;
     }
     let tabs_ver = rune::Tracked::version(&s.tabs);
     if s.kernel.slots.untracked(&SECTIONS).seen_tabs_ver.get() != Some(tabs_ver) {

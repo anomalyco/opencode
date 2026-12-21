@@ -770,6 +770,8 @@ fn hide_snapshot_due(s: &mut App, now: f64) -> bool {
 /// [`HIDE_SNAPSHOT_COOLDOWN_SECS`] and skipping forced mid-turn preview rewrites); `wasm32` also runs full rest.
 pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
     if let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) { tf.fast_exit.set(FastExitState::Uncertified); }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::windows::set_window_visible(s, shown);
     incoming::on_visibility(s, shown, tx);
     crate::servers::health::on_visibility(s, shown, tx);
     let scheduler = s.kernel.scheduler.clone();

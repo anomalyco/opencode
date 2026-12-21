@@ -91,6 +91,9 @@ pub enum DragState {
     },
     /// Pressed on section `spec.id`'s header.
     PendingSection { spec: SectionDragSpec, touch: bool },
+    /// A tab dragged in from another window is over this list: the rows past its landing slot
+    /// open a gap for `uid` until it leaves or is dropped.
+    Incoming { uid: String, items: Vec<Item>, end: SectionStyle, grouping: Rc<model::Grouping>, at: [f32; 2], raw_zone: Option<Drop>, drop: Option<Drop>, shifts: Shifts },
     /// Carrying section `id` (header + rows as one block) to index `to` among top-level items.
     DraggingSection {
         id: String,
@@ -125,6 +128,17 @@ pub enum Event {
     Press(Option<String>),
     /// Clock tick for clearing `Landed` back to `Idle` once the glide settles.
     Tick { now: f64 },
+    /// A tab from another window is over this list at view point `at` (content `y`): open or
+    /// move its incoming gap, unless `held` (this window already holds the tab, so a drop
+    /// would skip landing: card only, no gap).
+    Incoming { uid: String, items: Vec<Item>, end: SectionStyle, grouping: Rc<model::Grouping>, y: f32, at: [f32; 2], held: bool },
+    /// The poll wake an edge-held incoming tab armed fired and the list scrolled: recompute its
+    /// gap at content `y` from the pointer the `Incoming` state holds.
+    IncomingTick { y: f32 },
+    /// The incoming tab was dropped on this list: hand its card over to the landed row.
+    IncomingDrop { now: f64, reduced_motion: bool },
+    /// The tab from another window left this list: close the incoming gap.
+    IncomingLeave,
 }
 
 #[derive(Debug, PartialEq)]
@@ -294,6 +308,34 @@ pub fn step(state: &mut DragState, event: Event) -> Effect {
             | DragState::DraggingSection { .. },
             Event::Press(Some(_)),
         ) => Effect::Click,
+        (s, Event::Incoming { uid, items, end, grouping, y, at, held }) => {
+            let prev_raw = match &s {
+                DragState::Incoming { uid: old, raw_zone, .. } if *old == uid => raw_zone.clone(),
+                _ => None,
+            };
+            // Held here already: no landing will happen, so no gap; the card alone follows the pointer.
+            let next = if held {
+                DragState::Incoming { uid, items, end, grouping, at, raw_zone: None, drop: None, shifts: Shifts::default() }
+            } else {
+                incoming_state(uid, items, end, grouping, y, at, prev_raw)
+            };
+            let changed = next != s;
+            *state = next;
+            if changed { Effect::Redraw } else { Effect::None }
+        }
+        (DragState::Incoming { uid, items, end, grouping, at, raw_zone, drop, shifts }, Event::IncomingTick { y }) => {
+            *state = incoming_state(uid, items, end, grouping, y, at, raw_zone);
+            if state.drop() == drop.as_ref() && state.shifts() == Some(&shifts) { Effect::None } else { Effect::Redraw }
+        }
+        (DragState::Incoming { uid, .. }, Event::IncomingDrop { now, reduced_motion }) => {
+            *state = if reduced_motion {
+                DragState::Idle
+            } else {
+                DragState::Landed { settling: Settling::Tabs { lead: uid.clone(), uids: vec![uid] }, until: now + LAND_SETTLE }
+            };
+            Effect::Redraw
+        }
+        (DragState::Incoming { .. }, Event::IncomingLeave) => Effect::Redraw,
         (DragState::Landed { until, .. }, Event::Tick { now }) if now >= until => Effect::Redraw,
         (s @ DragState::Landed { .. }, Event::Tick { .. }) => {
             *state = s;
@@ -384,6 +426,44 @@ fn fits_group(items: &[Item], uids: &[String], drop: &Drop, g: &model::Grouping)
         Some(_) => true,
         None => uids.iter().all(|u| !holder(u).is_some_and(model::is_group)),
     }
+}
+
+fn incoming_state(uid: String, items: Vec<Item>, end: SectionStyle, grouping: Rc<model::Grouping>, y: f32, at: [f32; 2], prev_raw: Option<Drop>) -> DragState {
+    let before = model::measure(&items, end);
+    let carried = [uid.clone()];
+    let zone = |yy: f32| zone_at(&before, end, &carried, yy);
+    let next_raw = zone(y);
+    let raw_zone = match prev_raw {
+        Some(p) if next_raw.as_ref() != Some(&p) && (zone(y - HYST).as_ref() == Some(&p) || zone(y + HYST).as_ref() == Some(&p)) => Some(p),
+        _ => next_raw,
+    };
+    let land_into = |drop: &Drop| {
+        let mut after = items.clone();
+        model::land(&mut after, &carried, drop);
+        model::regroup(&mut after, &grouping);
+        after
+    };
+    let drop = raw_zone
+        .clone()
+        .filter(|d| fits_group(&items, &carried, d, &grouping))
+        .filter(|d| land_into(d) != items)
+        .or_else(|| {
+            let after = land_into(&Drop::End);
+            (after != items).then_some(Drop::End)
+        });
+    let mut shifts = drop.as_ref().map_or_else(Shifts::default, |d| {
+        let after = land_into(d);
+        tab_shifts(&before, &model::measure(&after, end), &carried, d)
+    });
+    // Landing past the last row shifts nothing; show the insertion line where the row will go.
+    if shifts.tabs.is_empty()
+        && shifts.heads.is_empty()
+        && let Some(d) = &drop
+        && let Some(pos) = model::measure(&land_into(d), end).tab(&uid)
+    {
+        shifts.end_line = Some(pos.pill[0] - REACH);
+    }
+    DragState::Incoming { uid, items, end, grouping, at, raw_zone, drop, shifts }
 }
 
 fn update_section_drag(spec: SectionDragSpec, raw_dy: f32, viewport: Option<[f32; 2]>, reduced_motion: bool, prev_raw: usize) -> DragState {
@@ -567,7 +647,7 @@ impl DragState {
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(self, DragState::Dragging { .. } | DragState::DraggingSection { .. })
+        matches!(self, DragState::Dragging { .. } | DragState::DraggingSection { .. } | DragState::Incoming { .. })
     }
 
     pub fn is_gesture(&self) -> bool {
@@ -591,7 +671,7 @@ impl DragState {
 
     /// Whether the shell overlay layer has an active or settling drag preview right now.
     pub fn shows_preview(&self) -> bool {
-        self.is_active() || self.settling().is_some()
+        matches!(self, DragState::Dragging { .. } | DragState::DraggingSection { .. } | DragState::Incoming { .. }) || self.settling().is_some()
     }
 
     /// Whether tab `uid` is currently represented by an active or settling drag preview.
@@ -616,7 +696,7 @@ impl DragState {
 
     pub fn drop(&self) -> Option<&Drop> {
         match self {
-            DragState::Dragging { drop, .. } => drop.as_ref(),
+            DragState::Dragging { drop, .. } | DragState::Incoming { drop, .. } => drop.as_ref(),
             _ => None,
         }
     }
@@ -626,6 +706,9 @@ impl DragState {
         match self {
             DragState::Dragging { uids, drop: Some(Drop::Before(u) | Drop::After(u)), .. } => {
                 members.contains(u) && uids.iter().any(|c| !members.contains(c))
+            }
+            DragState::Incoming { uid, drop: Some(Drop::Before(u) | Drop::After(u)), .. } => {
+                members.contains(u) && !members.iter().any(|m| m == uid)
             }
             _ => false,
         }
@@ -641,7 +724,7 @@ impl DragState {
 
     pub fn shifts(&self) -> Option<&Shifts> {
         match self {
-            DragState::Dragging { shifts, .. } | DragState::DraggingSection { shifts, .. } => Some(shifts),
+            DragState::Dragging { shifts, .. } | DragState::DraggingSection { shifts, .. } | DragState::Incoming { shifts, .. } => Some(shifts),
             _ => None,
         }
     }

@@ -89,8 +89,12 @@ pub struct ClosedWindowArchive {
 pub struct SavedWindowEntry {
     pub id: String,
     pub handle: WindowHandle,
+    /// Drop hit rect in window points, resolved when this snapshot is taken (the live sidebar
+    /// rect times zoom, falling back to the strip's content rect while it is still empty).
     pub strip: Option<[f32; 4]>,
     pub focused: u64,
+    /// Whether the window is currently visible on screen (not hidden, minimized, or on another Space).
+    pub visible: bool,
 }
 
 /// Updated `(server, session_id)` and active-server membership pushed into the window registry.

@@ -558,6 +558,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             let rows = (!rows.is_empty()).then_some(rows);
             let rail = matches!(section.heading, Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }))
                 .then_some(p.border_muted);
+            let rail = rail.map(|color| (color, 0.0));
             let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0, rail, virtual_band);
             blocks = blocks.child(match section.heading {
                 Some(SectionHeading::Project { .. }) => group_drag::block(block, &section.id, groups_drag),

@@ -70,13 +70,35 @@ pub fn initial_window_id() -> (String, bool) {
     }
 }
 
+/// Where a window's drop hit rect comes from: fixed, or the sidebar's live drawn rect (view
+/// points, times `zoom`) resolved at hit-test time; `fallback` while the live rect is empty.
+#[cfg(not(target_arch = "wasm32"))]
+pub enum StripHit {
+    Fixed(Option<[f32; 4]>),
+    Live { rect: rune::Live<[f32; 4]>, zoom: f32, fallback: Option<[f32; 4]> },
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl StripHit {
+    fn resolve(&self) -> Option<[f32; 4]> {
+        match self {
+            Self::Fixed(rect) => *rect,
+            Self::Live { rect, zoom, fallback } => {
+                let rect = rect.get();
+                (rect[2] > 0.0 && rect[3] > 0.0).then(|| rect.map(|v| v * zoom)).or(*fallback)
+            }
+        }
+    }
+}
+
 /// An open window's `App`-free metadata: its native handle, tab-strip rect, life, and shown sets.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct Open {
     pub(super) id: String,
     pub(super) handle: WindowHandle,
-    pub(super) strip: Option<[f32; 4]>,
+    pub(super) hit: StripHit,
     pub(super) life: life::Life,
+    /// Whether the window can currently be seen (`on_visibility`); snapshotted for tear targets.
+    pub(super) visible: bool,
     /// When it last came to the front (`FOCUSES`): of windows under one point, the latest is on top.
     pub(super) focused: u64,
     /// Whether this window currently holds OS focus (`on_focus`).
@@ -360,8 +382,9 @@ pub fn register(id: &str, handle: WindowHandle, mut life: life::Life) {
         o.push(Open {
             id: id.to_owned(),
             handle,
-            strip: None,
+            hit: StripHit::Fixed(None),
             life,
+            visible: true,
             focused: 0,
             #[cfg(target_os = "linux")]
             has_focus: false,
@@ -487,8 +510,9 @@ pub fn saved_window_entries(skip: &[&str]) -> Vec<SavedWindowEntry> {
             .map(|w| SavedWindowEntry {
                 id: w.id.clone(),
                 handle: w.handle.clone(),
-                strip: w.strip,
+                strip: w.hit.resolve(),
                 focused: w.focused,
+                visible: w.visible,
             })
             .collect()
     })
@@ -506,20 +530,26 @@ pub fn other_live_window_ids(exclude_id: &str) -> Vec<String> {
     })
 }
 
-/// Updates the cached tab-strip rect (in window points) for `id`.
+/// Updates whether window `id` is currently visible on screen.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn set_strip(id: &str, strip: Option<[f32; 4]>) {
-    OPEN.with(|o| o.borrow_mut().iter_mut().filter(|w| w.id == id).for_each(|w| w.strip = strip));
+pub fn set_window_visible(id: &str, visible: bool) {
+    OPEN.with(|o| o.borrow_mut().iter_mut().filter(|w| w.id == id).for_each(|w| w.visible = visible));
 }
 
-/// Window `id` came to the front.
+/// Updates where window `id`'s cross-window drop hit rect comes from.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_strip_hit(id: &str, hit: StripHit) {
+    OPEN.with(|o| if let Some(w) = o.borrow_mut().iter_mut().find(|w| w.id == id) { w.hit = hit; });
+}
+
+/// Window `id` came to the front, so it is on screen.
 #[cfg(not(target_arch = "wasm32"))]
 fn focused(id: &str) {
     let n = FOCUSES.with(|f| {
         f.set(f.get() + 1);
         f.get()
     });
-    OPEN.with(|o| o.borrow_mut().iter_mut().filter(|w| w.id == id).for_each(|w| w.focused = n));
+    OPEN.with(|o| o.borrow_mut().iter_mut().filter(|w| w.id == id).for_each(|w| (w.focused, w.visible) = (n, true)));
 }
 
 /// Records whether window `id` currently holds OS focus (`on_focus`).
