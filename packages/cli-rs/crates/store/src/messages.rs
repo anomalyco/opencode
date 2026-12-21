@@ -2515,4 +2515,142 @@ mod tests {
             assert_eq!(transcript.position(*key), Some(position));
         }
     }
+
+    use crate::reads::{Read::Session, SessionRead};
+    use serde_json::json;
+    #[derive(Default)]
+    struct Fx(State, i64);
+    impl Fx {
+        fn send(&mut self, kind: &str, mut b: Value) -> V2Event {
+            self.1 += 1;
+            let (o, s) = (b.as_object_mut().unwrap(), self.1);
+            o.entry("sessionID").or_insert("s".into());
+            o.entry("assistantMessageID").or_insert("a".into());
+            let ver = 1 + i32::from(kind == "session.tool.success");
+            let d = (!kind.ends_with(".delta")).then(|| json!({"aggregateID":"s","seq":s,"version":ver}));
+            let raw = json!({"id":format!("e{s}"),"created":s,"type":kind,"durable":d,"data":b});
+            let ev: V2Event = serde_json::from_value(raw).unwrap();
+            self.0.apply(&ev, &mut vec![]);
+            ev
+        }
+        fn start(&mut self, id: &str, at: u64) -> V2Event {
+            let b = json!({"assistantMessageID":id,"started":at,"agent":"b","model":{"providerID":"d","id":"m"}});
+            self.send("session.step.started", b)
+        }
+        fn frag(&mut self, k: &str, op: &str, o: i64, t: &str) -> V2Event {
+            let f = if op == "delta" { "delta" } else { "text" };
+            let b = if op == "started" { json!({"ordinal":o}) } else { json!({"ordinal":o,f:t}) };
+            self.send(&format!("session.{k}.{op}"), b)
+        }
+        fn head<R>(&mut self, data: Vec<Value>, f: impl FnOnce(&mut Self) -> R) -> bool {
+            let tk = Ticket { key: self.0.read_key(Session("s", SessionRead::Messages)), token: self.0.token() };
+            let h = self.0.begin_messages(tk);
+            f(self);
+            let data = data.into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
+            let (mut out, p) = (vec![], HeadPages { data, next: None, previous: None, refreshed: HashMap::new() });
+            self.0.complete_messages(h, Ok(p), &mut out);
+            matches!(out[..], [Effect::Messages(_)])
+        }
+        fn row(&self, id: &str) -> Value {
+            serde_json::to_value(self.0.message(&SessionID::from("s"), id).unwrap()).unwrap()
+        }
+    }
+    #[test]
+    fn session_moved_survives_session_read() {
+        let (mut x, t) = (Fx::default(), json!({"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}));
+        let old: SessionInfo = serde_json::from_value(json!({"id":"s","parentID":null,"projectID":"p","cost":0,"subpath":"o","tokens":t,"time":{"created":0,"updated":0},"location":{"directory":"/old"}})).unwrap();
+        x.0.remember(old.clone());
+        let tk = Ticket { key: x.0.read_key(Session("s", SessionRead::Info)), token: x.0.token() };
+        let r = x.0.begin_session_read(tk);
+        x.send("session.moved", json!({"location":{"directory":"/new"},"projectID":"new"}));
+        x.0.complete_session_read(r, Ok((old, vec![])), false, &mut vec![]);
+        let c = x.0.session("s").unwrap();
+        assert!(c.location.directory.0 == "/new" && c.project_id.0 == "new" && c.subpath.is_none());
+        assert!(x.0.session_reads.is_empty());
+    }
+    #[test]
+    fn step_started_guard_and_retry_preserved_across_head_read() {
+        let (mut x, e) = (Fx::default(), json!({"type":"aborted","message":"x"}));
+        let (orig, rt) = (x.start("a", 1), json!({"attempt":2,"at":3,"error":e}));
+        x.send("session.retry.scheduled", rt.clone());
+        x.0.apply(&orig, &mut vec![]);
+        assert_eq!(x.row("a")["retry"]["attempt"], 2);
+        x.start("a", 3);
+        assert!(x.row("a")["retry"].is_null());
+        x.send("session.step.failed", json!({"error":e}));
+        x.0.apply(&orig, &mut vec![]);
+        x.send("session.retry.scheduled", rt);
+        assert!(!x.head(vec![x.row("a")], |x| x.send("session.execution.interrupted", json!({"reason":"user"}))));
+        assert!(x.row("a")["time"]["completed"].is_number() && x.row("a")["retry"].is_null());
+        x.start("b", 4);
+        assert!(!x.head(vec![x.row("b")], |x| x.start("c", 5)) && x.row("b")["time"]["completed"].is_number());
+    }
+    #[test]
+    fn fragment_ordinals_and_reloaded_streaming_state() {
+        let mut x = Fx::default();
+        x.start("a", 1);
+        let (s0, d0) = (x.frag("text", "started", 0, ""), x.frag("text", "delta", 0, "a"));
+        let e0 = x.frag("text", "ended", 0, "ab");
+        [&s0, &d0, &e0].into_iter().for_each(|e| x.0.apply(e, &mut vec![]));
+        assert!(x.head(vec![x.row("a")], |x| x.frag("reasoning", "started", 1, "")));
+        x.send("session.step.failed", json!({"error":{"type":"aborted","message":"x"}}));
+        x.frag("text", "delta", 0, "late");
+        assert_eq!(x.row("a")["content"], json!([{"type":"text","text":"ab"}]));
+        let mut x = Fx::default();
+        x.start("a", 1);
+        x.frag("text", "started", 0, "");
+        let snap = x.row("a");
+        x.frag("text", "delta", 0, "Hel");
+        assert!(!x.head(vec![snap], |_| {}));
+        x.frag("text", "delta", 0, "lo");
+        assert_eq!(x.row("a")["content"][0]["text"], "");
+        x.frag("text", "ended", 0, "Hello");
+        assert_eq!(x.row("a")["content"][0]["text"], "Hello");
+    }
+    #[test]
+    fn tool_called_and_success_replay_guards() {
+        let (mut x, ok) = (Fx::default(), |id| json!({"id":id,"executed":true,"content":[]}));
+        x.start("a", 1);
+        let ts = x.send("session.tool.input.started", json!({"id":"a","name":"r"}));
+        let tc = x.send("session.tool.called", json!({"id":"a","input":{},"executed":false}));
+        x.send("session.tool.success", ok("a"));
+        [&tc, &ts].into_iter().for_each(|v| x.0.apply(v, &mut vec![]));
+        assert!(x.head(vec![x.row("a")], |x| x.send("session.tool.success", ok("m"))));
+        x.send("session.tool.input.started", json!({"id":"b","name":"r"}));
+        assert!(x.head(vec![x.row("a")], |x| x.send("session.tool.success", ok("b"))));
+        let r = x.row("a");
+        assert!(r["content"][0]["state"]["status"] == "completed" && r["content"][1]["state"]["status"] == "streaming");
+        assert!(Fx::default().head(vec![], |x| x.frag("text", "started", 0, "")));
+    }
+    #[test]
+    fn merge_assistant_merges_sibling_tools_progress_and_text_prefix() {
+        use {PartChange::*, PartKey::*};
+        let asst = |xs| -> SessionMessageAssistant {
+            serde_json::from_value(json!({"id":"a","type":"assistant","agent":"b","model":{"providerID":"d","id":"m"},"time":{"created":1},"content":xs})).unwrap()
+        };
+        let tl = |id, st| json!({"type":"tool","id":id,"name":"r","time":{"created":1},"state":st});
+        let (ok, tx) = (json!({"status":"completed","input":{},"content":[]}), |t| json!({"type":"text","text":t}));
+        let run = |p| json!({"status":"running","input":{},"metadata":{"p":p}});
+        let sc = json!([tl("a", ok.clone()), tl("b", run(1)), tl("c", run(1)), tx("He"), tx("Hello"), tx("draft")]);
+        let lc = json!([tl("a", run(0)), tl("b", ok), tl("c", run(2)), tx("Hello"), tx("He"), tx("done")]);
+        let mut ch = HashMap::from([(Text(0), Updated), (Text(1), Updated), (Text(2), Ended)]);
+        ch.extend([(Tool("b".into()), Ended), (Tool("c".into()), Progress)]);
+        let c = serde_json::to_value(merge_assistant(asst(sc), &asst(lc), Some(&ch))).unwrap()["content"].take();
+        assert!(c[0]["state"]["status"] == "completed" && c[1]["state"]["status"] == "completed");
+        assert!(c[2]["state"]["metadata"]["p"] == 2 && c[3]["text"] == "Hello" && c[4]["text"] == "Hello");
+        assert_eq!(c[5]["text"], "done");
+    }
+    #[test]
+    fn compaction_seq_does_not_pin_unfollowed_or_missing() {
+        let (mut st, m) = (State::default(), SessionID::from("gone"));
+        for n in 0..256 {
+            let s = SessionID(format!("u{n}"));
+            st.sessions.get_or_insert(&s).unfollowed = true;
+            assert!(!st.seen_compaction(&s, 2));
+        }
+        st.take(&mut crate::changes::Dirty::default());
+        st.mark_deleted(&m);
+        assert!(st.sessions.iter().count() == 1 && !st.seen_compaction(&m, 2));
+        assert!(st.sessions.get(&m).unwrap().compaction_seq.is_none());
+    }
 }

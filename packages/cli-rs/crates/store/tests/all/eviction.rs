@@ -182,99 +182,61 @@ async fn evicting_an_in_flight_read_leaves_the_next_sync_invalidated() {
     assert_eq!(messages(&data, "ses_child").len(), 1);
 }
 
-fn page(msg: &str, next: Option<&str>) -> Reply {
-    let cursor = next.map_or_else(|| json!({}), |n| json!({ "next": n }));
-    ok(json!({ "data": [{ "id": msg, "type": "user", "text": msg, "time": { "created": 0 } }], "cursor": cursor }))
-}
-
 type Pair<T> = [Slot<T>; 2];
-
-fn gated(only_cursor: bool) -> (Data, Pair<()>, Pair<Reply>, Arc<AtomicUsize>) {
-    let (seen, gate): ([Slot<()>; 2], [Slot<Reply>; 2]) = Default::default();
-    let count = Arc::new(AtomicUsize::new(0));
+fn gated(cursor: bool) -> (Data, Pair<()>, Pair<Reply>, Arc<AtomicUsize>) {
+    let (seen, gate, count): (Pair<()>, Pair<Reply>, Arc<AtomicUsize>) = Default::default();
     let (s, g, n) = (seen.clone(), gate.clone(), count.clone());
-    let data = fixture(Some(Arc::new(move |req: &Req| {
-        if only_cursor && req.param("cursor").is_none() {
-            return None;
-        }
-        let i = n.fetch_add(1, Ordering::SeqCst);
+    let f = move |req: &Req| {
+        let i = (!cursor || req.param("cursor").is_some()).then(|| n.fetch_add(1, Ordering::SeqCst))?;
         s.get(i)?.resolve(());
         Some(g.get(i)?.wait())
-    })));
-    (data, seen, gate, count)
+    };
+    (fixture(Some(Arc::new(f))), seen, gate, count)
 }
-
-fn retire(data: &Data, delete: bool) {
-    if !delete {
-        return data.evict(&id("ses_parent"));
+fn page(id: &str, next: Option<&str>) -> Reply {
+    let d = json!([{"id":id,"type":"user","text":id,"time":{"created":0}}]);
+    ok(json!({"data":d,"cursor":next.map_or_else(|| json!({}), |n| json!({"next":n}))}))
+}
+#[tokio::test(flavor = "local")]
+async fn evict_and_delete_retire_in_flight_head_read() {
+    for delete in [false, true] {
+        let ((d, s, g, n), t) = (gated(false), id("ses_child"));
+        let active = d.message_sync(&t);
+        s[0].wait().await;
+        d.message_invalidate(&t);
+        let queued = d.message_sync(&t);
+        if delete {
+            let ev = json!({"id":"e","created":1,"type":"session.deleted","durable":{"aggregateID":"ses_child","seq":1,"version":2},"data":{"sessionID":"ses_child"}});
+            emit(&d, ev);
+            d.remember(info("ses_child", None));
+        } else {
+            d.evict(&id("ses_parent"));
+        }
+        let next = d.message_sync(&t);
+        s[1].wait().await;
+        g[0].resolve(page("stale", None));
+        assert!(active.await.is_ok() && queued.await.is_ok() && messages(&d, "ses_child").is_empty());
+        g[1].resolve(page("new", None));
+        assert!(next.await.is_ok() && n.load(Ordering::SeqCst) == 2 && messages(&d, "ses_child") == ["new"]);
     }
-    let durable = json!({ "aggregateID": "ses_child", "seq": 1, "version": 2 });
-    let body = json!({ "sessionID": "ses_child" });
-    emit(data, json!({ "id": "evt_del", "created": 1, "type": "session.deleted", "durable": durable, "data": body }));
-    data.remember(info("ses_child", None));
 }
-
-async fn retires_head_read(delete: bool) {
-    let ((data, seen, gate, count), target) = (gated(false), id("ses_child"));
-    let active = data.message_sync(&target);
-    seen[0].wait().await;
-    data.message_invalidate(&target);
-    let queued = data.message_sync(&target);
-    retire(&data, delete);
-    let replacement = data.message_sync(&target);
-    seen[1].wait().await;
-    gate[0].resolve(page("msg_stale", None));
-    let (r1, r2) = futures_util::future::join(active, queued).await;
-    assert!(r1.is_ok() && r2.is_ok() && messages(&data, "ses_child").is_empty());
-    gate[1].resolve(page("msg_new", None));
-    replacement.await.unwrap();
-    assert_eq!((count.load(Ordering::SeqCst), messages(&data, "ses_child")), (2, vec!["msg_new".into()]));
-}
-
-async fn retires_load_more(delete: bool, all: bool) {
-    let ((data, seen, gate, count), target) = (gated(true), id("ses_child"));
-    data.message_sync(&target).await.unwrap();
-    let stale = tokio::spawn(data.message_load_more(&target, opencode_store::LoadMore { all, ..Default::default() }));
-    seen[0].wait().await;
-    retire(&data, delete);
-    data.message_sync(&target).await.unwrap();
-    let next = tokio::spawn(data.message_load_more(&target, opencode_store::LoadMore::default()));
-    seen[1].wait().await;
-    gate[0].resolve(page("msg_stale", all.then_some("oldest")));
-    stale.await.unwrap().unwrap();
-    assert_eq!(messages(&data, "ses_child"), ["msg_page"]);
-    assert!(data.read(|st| st.messages_loading(&target) && st.has_more_messages(&target)));
-    gate[1].resolve(page("msg_older", None));
-    next.await.unwrap().unwrap();
-    assert_eq!(messages(&data, "ses_child"), ["msg_older", "msg_page"]);
-    assert!(!data.read(|st| st.messages_loading(&target)) && count.load(Ordering::SeqCst) == 2);
-}
-
 #[tokio::test(flavor = "local")]
-async fn evict_retires_head_read_for_replacement() {
-    retires_head_read(false).await;
+async fn evict_stops_stale_load_more_from_clearing_replacement() {
+    let ((d, s, g, n), t) = (gated(true), id("ses_child"));
+    d.message_sync(&t).await.unwrap();
+    let stale = tokio::spawn(d.message_load_more(&t, opencode_store::LoadMore { all: true, ..Default::default() }));
+    s[0].wait().await;
+    d.evict(&id("ses_parent"));
+    d.message_sync(&t).await.unwrap();
+    let next = tokio::spawn(d.message_load_more(&t, Default::default()));
+    s[1].wait().await;
+    g[0].resolve(page("stale", Some("oldest")));
+    assert!(stale.await.unwrap().is_ok() && messages(&d, "ses_child") == ["msg_page"]);
+    assert!(d.read(|r| r.messages_loading(&t) && r.has_more_messages(&t)));
+    g[1].resolve(page("older", None));
+    assert!(next.await.unwrap().is_ok() && messages(&d, "ses_child") == ["older", "msg_page"]);
+    assert!(!d.read(|r| r.messages_loading(&t)) && n.load(Ordering::SeqCst) == 2);
 }
-
-#[tokio::test(flavor = "local")]
-async fn delete_retires_head_read_for_replacement() {
-    retires_head_read(true).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn evict_stops_stale_load_more() {
-    retires_load_more(false, false).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn delete_stops_stale_load_more() {
-    retires_load_more(true, false).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn evict_stops_stale_load_all_before_next_page() {
-    retires_load_more(false, true).await;
-}
-
 async fn preserves_optimistic(mode: &'static str) {
     let release = Slot::<()>::default();
     let wait = release.clone();

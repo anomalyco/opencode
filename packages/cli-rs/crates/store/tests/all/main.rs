@@ -18,6 +18,5 @@ mod model;
 mod pending_status;
 mod reconnect;
 mod refresh;
-mod replay;
 mod review_fixes;
 mod target_oracle;
