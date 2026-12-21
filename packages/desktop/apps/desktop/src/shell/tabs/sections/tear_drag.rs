@@ -141,7 +141,7 @@ pub(crate) fn torn_out(s: &App) -> bool {
 /// Clears a stale horizontal tear-out (a new press or a resize): the preview closes and the state
 /// returns to resting.
 pub(super) fn cancel_tab_tear(s: &mut App) {
-    if matches!(advance(s, Event::Press), Effect::ClosePass | Effect::CloseSwallow) {
+    if advance(s, Event::Press) == Effect::ClosePass {
         s.tear_back();
     }
 }
@@ -149,9 +149,8 @@ pub(super) fn cancel_tab_tear(s: &mut App) {
 /// Escape or window blur: close the preview and swallow the rest of this gesture until a new
 /// press or release.
 pub(super) fn abort(s: &mut App) {
-    if matches!(advance(s, Event::Abort), Effect::CloseSwallow) {
-        s.tear_back();
-    }
+    let _ = advance(s, Event::Abort);
+    s.tear_back();
 }
 
 /// Whether window point `p` is inside this window's sidebar list (`LIVE.scroll_rect` drawn rect,

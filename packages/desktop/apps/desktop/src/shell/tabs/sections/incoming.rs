@@ -73,8 +73,10 @@ pub(crate) fn take_drop(s: &mut App, tx: &mut Tx) -> Option<Drop> {
 }
 
 /// Steps `event` on a clone of the drag and installs it only when it really changed, so a
-/// step that changes nothing never bumps the sections slot's Tracked version for its readers
-/// on every pointer move. Returns whether the step redrew.
+/// step that changes nothing does not bump the sections slot's Tracked version for its readers.
+/// `Incoming` holds the pointer position (its card follows the pointer), so nearly every pointer
+/// move does change it; a repeated position or an unchanged tick changes nothing. Returns whether
+/// the step redrew.
 fn apply(s: &mut App, event: drag::Event) -> bool {
     let mut next = state(s).drag.clone();
     let redraw = drag::step(&mut next, event) == drag::Effect::Redraw;

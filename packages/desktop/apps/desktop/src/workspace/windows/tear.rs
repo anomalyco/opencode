@@ -172,11 +172,7 @@ mod native {
                         return;
                     }
                     let Some((frame, _)) = self.torn_frame(point, [0.0, 0.0]) else { return };
-                    self.leave_session_queue_edit(&tab.id);
-                    let seed = Seed::from(self, vec![tab.clone()], tab.route());
-                    if open(self, seeded(seed), Some(frame), false).is_some() {
-                        self.tab_moved_out(&tab.uid(), tx);
-                    }
+                    self.open_moved_tab(tab, frame, tx);
                     return;
                 }
             };
@@ -210,17 +206,7 @@ mod native {
                     let was_over = out.over.is_some();
                     close_gap(out.over.take());
                     if out.auxiliary {
-                        // A preview over a full-screen source is an auxiliary window, not a
-                        // standalone one. Close it and open a normal window where it was dropped.
-                        let frame = self.replacement_frame(&out);
-                        let _ = out.handle.set_concealed(true);
-                        out.handle.close();
-                        let Some(frame) = frame else { return };
-                        self.leave_session_queue_edit(&out.tab.id);
-                        let seed = Seed::from(self, vec![out.tab.clone()], out.tab.route());
-                        if open(self, seeded(seed), Some(frame), false).is_some() {
-                            self.tab_moved_out(&out.tab.uid(), tx);
-                        }
+                        self.replace_auxiliary(&out, tx);
                     } else {
                         // The tab stays in a window of its own.
                         if was_over {
@@ -234,6 +220,26 @@ mod native {
                         }
                     }
                 }
+            }
+        }
+
+        /// A preview over a full-screen source is an auxiliary window, not a standalone one.
+        /// Close it and open a normal window where it was dropped.
+        fn replace_auxiliary(&mut self, out: &Out, tx: &mut Tx) {
+            let frame = self.replacement_frame(out);
+            let _ = out.handle.set_concealed(true);
+            out.handle.close();
+            let Some(frame) = frame else { return };
+            self.open_moved_tab(out.tab.clone(), frame, tx);
+        }
+
+        /// Moves `tab` into a new normal window at `frame`, leaving it here if the window does not
+        /// open.
+        fn open_moved_tab(&mut self, tab: Tab, frame: Frame, tx: &mut Tx) {
+            self.leave_session_queue_edit(&tab.id);
+            let seed = Seed::from(self, vec![tab.clone()], tab.route());
+            if open(self, seeded(seed), Some(frame), false).is_some() {
+                self.tab_moved_out(&tab.uid(), tx);
             }
         }
 

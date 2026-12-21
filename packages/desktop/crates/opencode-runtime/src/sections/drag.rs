@@ -437,32 +437,32 @@ fn incoming_state(uid: String, items: Vec<Item>, end: SectionStyle, grouping: Rc
         Some(p) if next_raw.as_ref() != Some(&p) && (zone(y - HYST).as_ref() == Some(&p) || zone(y + HYST).as_ref() == Some(&p)) => Some(p),
         _ => next_raw,
     };
-    let land_into = |drop: &Drop| {
+    let land_into = |drop: Drop| {
         let mut after = items.clone();
-        model::land(&mut after, &carried, drop);
+        model::land(&mut after, &carried, &drop);
         model::regroup(&mut after, &grouping);
-        after
+        (after != items).then_some((drop, after))
     };
-    let drop = raw_zone
+    let landed = raw_zone
         .clone()
         .filter(|d| fits_group(&items, &carried, d, &grouping))
-        .filter(|d| land_into(d) != items)
-        .or_else(|| {
-            let after = land_into(&Drop::End);
-            (after != items).then_some(Drop::End)
-        });
-    let mut shifts = drop.as_ref().map_or_else(Shifts::default, |d| {
-        let after = land_into(d);
-        tab_shifts(&before, &model::measure(&after, end), &carried, d)
-    });
-    // Landing past the last row shifts nothing; show the insertion line where the row will go.
-    if shifts.tabs.is_empty()
-        && shifts.heads.is_empty()
-        && let Some(d) = &drop
-        && let Some(pos) = model::measure(&land_into(d), end).tab(&uid)
-    {
-        shifts.end_line = Some(pos.pill[0] - REACH);
-    }
+        .and_then(land_into)
+        .or_else(|| land_into(Drop::End));
+    let (drop, shifts) = match landed {
+        Some((drop, after)) => {
+            let layout = model::measure(&after, end);
+            let mut shifts = tab_shifts(&before, &layout, &carried, &drop);
+            // Landing past the last row shifts nothing; show the insertion line where the row will go.
+            if shifts.tabs.is_empty()
+                && shifts.heads.is_empty()
+                && let Some(pos) = layout.tab(&uid)
+            {
+                shifts.end_line = Some(pos.pill[0] - REACH);
+            }
+            (Some(drop), shifts)
+        }
+        None => (None, Shifts::default()),
+    };
     DragState::Incoming { uid, items, end, grouping, at, raw_zone, drop, shifts }
 }
 

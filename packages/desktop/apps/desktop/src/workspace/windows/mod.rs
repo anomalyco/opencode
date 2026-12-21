@@ -259,6 +259,10 @@ pub fn quit_saved(id: &str) {
     persistence::quit_saved(id);
 }
 
+/// AppKit `NSWindowCollectionBehaviorFullScreenAuxiliary`.
+#[cfg(target_os = "macos")]
+const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+
 /// A torn-tab preview over a full-screen window joins its Space as an auxiliary window.
 /// `tabbing_mode` defers ordering the window in until this collection behavior is applied.
 #[cfg(target_os = "macos")]
@@ -266,7 +270,7 @@ pub(super) fn apply_torn_auxiliary(spec: rune::WindowSpec<crate::App>, torn: boo
     if torn {
         spec.macos_window(
             rune::MacWindowOptions::default()
-                .collection_behavior(1 << 8)
+                .collection_behavior(FULL_SCREEN_AUXILIARY)
                 .tabbing_mode(rune::MacTabbingMode::Disallowed),
         )
     } else {
