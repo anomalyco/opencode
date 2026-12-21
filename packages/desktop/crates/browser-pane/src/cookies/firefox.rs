@@ -117,7 +117,7 @@ fn file_identity(path: &Path, meta: &std::fs::Metadata) -> FileIdentity {
 }
 
 /// Enumerates Firefox-family profiles across `roots` in order, keeping only profiles with a
-/// `cookies.sqlite` file, deduplicating symlink/hardlink aliases by physical file identity, and
+/// regular (non-symlink) `cookies.sqlite` file, deduplicating aliases by physical file identity, and
 /// deterministically disambiguating duplicate profile IDs from distinct databases.
 pub fn firefox_profiles_in_roots(roots: &[PathBuf]) -> Vec<FirefoxProfileEntry> {
     let mut out = Vec::new();
@@ -133,10 +133,10 @@ pub fn firefox_profiles_in_roots(roots: &[PathBuf]) -> Vec<FirefoxProfileEntry> 
         };
         for mut entry in firefox_profiles(root, &ini) {
             let db = entry.directory.join("cookies.sqlite");
-            let Ok(meta) = std::fs::metadata(&db) else {
+            let Ok(meta) = std::fs::symlink_metadata(&db) else {
                 continue;
             };
-            if !meta.is_file() || !seen_files.insert(file_identity(&db, &meta)) {
+            if meta.file_type().is_symlink() || !meta.is_file() || !seen_files.insert(file_identity(&db, &meta)) {
                 continue;
             }
             if !seen_ids.insert(entry.id.clone()) {

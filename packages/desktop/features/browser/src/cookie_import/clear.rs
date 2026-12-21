@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use browser_pane::EngineStatus;
+use browser_pane::{BrowserHost, EngineStatus};
 use browser_pane::cookies::ProfileEvent;
 use browser_pane::cookies::database::SnapshotScratch;
 use browser_pane::protocol::WireCookie;
@@ -49,8 +49,10 @@ fn cookie_sites(cookies: &[WireCookie]) -> Vec<String> {
 
 /// Clears every site's cookies, sign-ins, stored data and cache, starting the engine if it is
 /// idle; `done` gets whether the engine did and found nothing left. One clear runs at a time.
-/// With no engine to run it (none in this build, not installed, or failed to start) it answers
-/// at once: done when the profile was never made on disk (nothing to clear), else failed.
+/// When the engine is neither running nor connecting and the profile was never made on disk
+/// (`Default/` absent), it answers `true` at once without downloading or starting the engine.
+/// Otherwise it wakes or recovers the engine first; if no engine can run it (unsupported, not
+/// installed, or an unrecovered failure), it answers `false` at once.
 pub fn start_profile_clear(app: &mut dyn BrowserSurfaceHost, done: Completer) {
     if app.browser().cookies.clear.is_some() {
         return done.complete(Data::Bool(false));
@@ -59,11 +61,15 @@ pub fn start_profile_clear(app: &mut dyn BrowserSurfaceHost, done: Completer) {
         return done.complete(Data::Bool(false));
     }
     preempt_electron_cookie_migration(app);
-    if !engine_up(&app.browser_mut().host) {
-        if let Some(cleared) = clear_without_engine(app) {
+    let host = &mut app.browser_mut().host;
+    if !engine_up(host) {
+        if !matches!(host.status(), EngineStatus::Connecting | EngineStatus::Ready) && profile_absent(host) {
+            return done.complete(Data::Bool(true));
+        }
+        host.prepare_for_maintenance(ANSWER_TIMEOUT);
+        if let Some(cleared) = clear_without_engine(host) {
             return done.complete(Data::Bool(cleared));
         }
-        app.browser_mut().host.prepare_for_maintenance(ANSWER_TIMEOUT);
     }
     app.browser_mut().cookies.clear = Some(ClearJob {
         done,
@@ -76,14 +82,17 @@ pub fn start_profile_clear(app: &mut dyn BrowserSurfaceHost, done: Completer) {
     });
 }
 
+fn profile_absent(host: &BrowserHost) -> bool {
+    host.engine_profile_dir().is_none_or(|p| !p.join("Default").exists())
+}
+
 /// When no engine can run the clear: `Some(true)` if the profile was never made on disk,
 /// `Some(false)` if it was, `None` when the engine can be started for it.
-fn clear_without_engine(app: &dyn BrowserSurfaceHost) -> Option<bool> {
-    let host = &app.browser().host;
-    if !matches!(host.status(), EngineStatus::NotInstalled | EngineStatus::Failed(_)) {
+fn clear_without_engine(host: &BrowserHost) -> Option<bool> {
+    if !matches!(host.status(), EngineStatus::NotInstalled | EngineStatus::Failed(_) | EngineStatus::Unsupported) {
         return None;
     }
-    Some(host.engine_profile_dir().is_none_or(|p| !p.join("Default").exists()))
+    Some(profile_absent(host))
 }
 
 pub(super) fn pump_clear(app: &mut dyn BrowserSurfaceHost) -> bool {
@@ -93,15 +102,15 @@ pub(super) fn pump_clear(app: &mut dyn BrowserSurfaceHost) -> bool {
     let Some(mut job) = app.browser_mut().cookies.clear.take() else { return false };
     let done = {
         let host = &mut app.browser_mut().host;
-        if job.listed.is_none()
-            && job.asked.is_none()
-            && job.checking.is_none()
-            && !engine_up(host)
-            && !job.woke_after_install
-            && host.status() == EngineStatus::Installed
-        {
-            job.woke_after_install = true;
-            host.prepare_for_maintenance(ANSWER_TIMEOUT);
+        if job.listed.is_none() && job.asked.is_none() && job.checking.is_none() && !engine_up(host) {
+            let status = host.status();
+            if matches!(status, EngineStatus::Downloading { .. } | EngineStatus::Verifying) {
+                job.deadline = Instant::now() + ANSWER_TIMEOUT;
+            } else if !job.woke_after_install && status == EngineStatus::Installed {
+                job.woke_after_install = true;
+                host.prepare_for_maintenance(ANSWER_TIMEOUT);
+                job.deadline = Instant::now() + ANSWER_TIMEOUT;
+            }
         }
         // The sites the profile has cookies for, so the engine can check none keeps stored data.
         if job.sites.is_none() && job.listed.is_none() && engine_up(host) {
@@ -181,8 +190,8 @@ pub(super) fn pump_clear(app: &mut dyn BrowserSurfaceHost) -> bool {
         },
         None if job.asked.is_none() && host.engine_caps_known() && !host.engine_cookies() => false,
         // No engine after all: done when the profile was never made on disk, as on a first click.
-        None if matches!(host.status(), EngineStatus::NotInstalled | EngineStatus::Failed(_)) => {
-            host.engine_profile_dir().is_none_or(|p| !p.join("Default").exists())
+        None if matches!(host.status(), EngineStatus::NotInstalled | EngineStatus::Failed(_) | EngineStatus::Unsupported) => {
+            profile_absent(host)
         }
         None if ((job.asked.is_some() || job.listed.is_some()) && !host.has_live_sidecar()) || Instant::now() >= job.deadline => false,
         None => {

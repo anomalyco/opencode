@@ -622,15 +622,15 @@ fn pump_import(app: &mut dyn BrowserSurfaceHost) -> bool {
             job.deadline = Instant::now() + ANSWER_TIMEOUT;
         }
     }
-    if !sent
-        && waiting.is_empty()
-        && !engine_up(host)
-        && !job.woke_after_install
-        && can_start
-        && host.status() == EngineStatus::Installed
-    {
-        job.woke_after_install = true;
-        host.prepare_for_maintenance(ANSWER_TIMEOUT);
+    if !sent && waiting.is_empty() && !engine_up(host) {
+        let status = host.status();
+        if matches!(status, EngineStatus::Downloading { .. } | EngineStatus::Verifying) {
+            job.deadline = Instant::now() + ANSWER_TIMEOUT;
+        } else if !job.woke_after_install && can_start && status == EngineStatus::Installed {
+            job.woke_after_install = true;
+            host.prepare_for_maintenance(ANSWER_TIMEOUT);
+            job.deadline = Instant::now() + ANSWER_TIMEOUT;
+        }
     }
     let mut drained_batches = false;
     if let Some(ref mut pending) = batches_opt

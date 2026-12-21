@@ -121,6 +121,9 @@ impl BrowserHost {
     /// clear), escalating a missing, paused, or background install to urgent and arming an idle
     /// shutdown hold when no live engine tab keeps it alive.
     pub fn prepare_for_maintenance(&mut self, hold: std::time::Duration) {
+        if matches!(self.status(), EngineStatus::Unsupported) {
+            return;
+        }
         if matches!(self.status(), EngineStatus::Failed(_)) {
             self.recover_transient_fault();
         }
