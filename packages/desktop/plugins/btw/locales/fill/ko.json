@@ -1,6 +1,6 @@
 {
-  "command.description": "대화에 추가하지 않고 한 번만 답변받기",
-  "command.title": "곁가지 질문하기",
+  "command.description": "이 대화와 관련된 별도 질문을 합니다",
+  "command.title": "별도 질문하기",
   "copy": "답변 복사",
   "error": "해당 질문에 답변할 수 없습니다",
   "error.empty": "모델이 텍스트 없이 응답했습니다.",
@@ -8,5 +8,21 @@
   "question.required": "/btw 뒤에 질문을 추가하세요",
   "retry": "재시도",
   "tab.title": "/btw",
-  "tab.unread": "새 답변"
+  "tab.unread": "새 답변",
+  "loadFailed": "별도 질문 목록을 새로 고칠 수 없습니다",
+  "intro": "메인 대화가 계속되는 동안 여기에서 질문하세요.",
+  "sideQuestion": "별도 질문",
+  "sideQuestions": "별도 질문 목록",
+  "untitled": "제목 없음",
+  "sideTitle": "별도 질문: {{title}}",
+  "delete.title": "이 별도 질문을 삭제할까요?",
+  "missing": "이 별도 질문은 더 이상 사용할 수 없습니다.",
+  "scopeChanged": "작업 공간, 작업 폴더 또는 권한이 변경되었습니다. 현재 설정을 사용하려면 새 별도 질문을 하세요.",
+  "historyChanged": "저장된 별도 질문이 변경되었습니다. 최신 메시지를 불러오려면 다시 여세요.",
+  "commandUncertain": "서버에서 명령을 확인하지 못했습니다. 다시 실행하기 전에 별도 질문을 확인하세요.",
+  "continue": "새 대화로 계속하기",
+  "current": "현재 작업 공간에서 계속하기",
+  "current.help": "두 대화 모두 이 폴더의 같은 파일을 사용합니다.",
+  "shared": "공유 작업 공간에서 계속하기",
+  "shared.help": "Git이 새 대화에 사용할 별도의 작업 사본을 만듭니다."
 }

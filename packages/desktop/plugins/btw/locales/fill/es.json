@@ -1,6 +1,6 @@
 {
-  "command.description": "Obtén una respuesta puntual sin añadirla a la conversación",
-  "command.title": "Hacer una pregunta aparte",
+  "command.description": "Hacer una pregunta paralela vinculada a esta conversación",
+  "command.title": "Hacer una pregunta paralela",
   "copy": "Copiar respuesta",
   "error": "No se pudo responder esa pregunta",
   "error.empty": "El modelo respondió sin texto.",
@@ -8,5 +8,21 @@
   "question.required": "Añade una pregunta después de /btw",
   "retry": "Reintentar",
   "tab.title": "/btw",
-  "tab.unread": "Nueva respuesta"
+  "tab.unread": "Nueva respuesta",
+  "loadFailed": "No se pudieron actualizar las preguntas paralelas",
+  "intro": "Haz una pregunta aquí mientras continúa la conversación principal.",
+  "sideQuestion": "Pregunta paralela",
+  "sideQuestions": "Preguntas paralelas",
+  "untitled": "Sin título",
+  "sideTitle": "Pregunta paralela: {{title}}",
+  "delete.title": "¿Eliminar esta pregunta paralela?",
+  "missing": "Esta pregunta paralela ya no está disponible.",
+  "scopeChanged": "El espacio de trabajo, la carpeta de trabajo o los permisos han cambiado. Haz otra pregunta paralela para usar la configuración actual.",
+  "historyChanged": "La pregunta paralela guardada ha cambiado. Vuelve a abrirla para cargar los mensajes actuales.",
+  "commandUncertain": "El servidor no confirmó el comando. Revisa la pregunta paralela antes de volver a ejecutarlo.",
+  "continue": "Continuar como nueva conversación",
+  "current": "Continuar en el espacio de trabajo actual",
+  "current.help": "Ambas conversaciones usan los mismos archivos de esta carpeta.",
+  "shared": "Continuar en el espacio de trabajo compartido",
+  "shared.help": "Git crea una copia de trabajo independiente para la nueva conversación."
 }

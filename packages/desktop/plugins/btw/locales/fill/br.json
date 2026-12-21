@@ -1,5 +1,5 @@
 {
-  "command.description": "Obtenha uma resposta rápida sem adicionar à conversa",
+  "command.description": "Fazer uma pergunta paralela vinculada a esta conversa",
   "command.title": "Fazer uma pergunta paralela",
   "copy": "Copiar resposta",
   "error": "Não foi possível responder a essa pergunta",
@@ -8,5 +8,21 @@
   "question.required": "Adicione uma pergunta após /btw",
   "retry": "Tentar novamente",
   "tab.title": "/btw",
-  "tab.unread": "Nova resposta"
+  "tab.unread": "Nova resposta",
+  "loadFailed": "Não foi possível atualizar as perguntas paralelas",
+  "intro": "Faça uma pergunta aqui enquanto a conversa principal continua.",
+  "sideQuestion": "Pergunta paralela",
+  "sideQuestions": "Perguntas paralelas",
+  "untitled": "Sem título",
+  "sideTitle": "Pergunta paralela: {{title}}",
+  "delete.title": "Excluir esta pergunta paralela?",
+  "missing": "Esta pergunta paralela não está mais disponível.",
+  "scopeChanged": "O espaço de trabalho, a pasta de trabalho ou as permissões mudaram. Faça outra pergunta paralela para usar as configurações atuais.",
+  "historyChanged": "A pergunta paralela salva mudou. Abra-a novamente para carregar as mensagens atuais.",
+  "commandUncertain": "O servidor não confirmou o comando. Verifique a pergunta paralela antes de executá-lo novamente.",
+  "continue": "Continuar como nova conversa",
+  "current": "Continuar no espaço de trabalho atual",
+  "current.help": "As duas conversas usam os mesmos arquivos desta pasta.",
+  "shared": "Continuar no espaço de trabalho compartilhado",
+  "shared.help": "O Git cria uma cópia de trabalho separada para a nova conversa."
 }

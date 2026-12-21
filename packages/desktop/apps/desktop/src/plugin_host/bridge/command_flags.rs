@@ -24,7 +24,7 @@ pub fn section(s: opencode_plugin_spec::CommandSection) -> Section {
 enum NativeFlag {
     AlwaysFalse,
     AlwaysTrue,
-    NotNarrow,
+    CanAskSideQuestion,
     NotMemoryLogActive,
     RoutedSessionInProject,
     ComposerOrLive,
@@ -53,8 +53,8 @@ fn lookup(plugin_id: &str, key: &str, flag: &str) -> Option<NativeFlag> {
                 | "browser.inspect",
             "enabled",
         ) => Some(NativeFlag::AlwaysFalse),
-        // `plugins/btw/init.js`: `enabled: () => !Layout.Narrow()`.
-        ("btw", "btw.ask", "enabled") => Some(NativeFlag::NotNarrow),
+        // Keep the one-shot command available only in wide layouts.
+        ("btw", "btw.ask", "enabled") => Some(NativeFlag::CanAskSideQuestion),
         // `plugins/debug/init.js`: `const [visible, closable] = barView(); return closable || !visible;`
         // simplifies to `!pinned` (`!memory_log_active()`).
         ("debug", "debug.toggle", "enabled") => Some(NativeFlag::NotMemoryLogActive),
@@ -101,6 +101,8 @@ pub(crate) fn handles_flag(plugin_id: &str, key: &str, flag: &str) -> bool {
 /// in Rust so `handles_panel_menu` and `evaluate_panel_menu` can never drift.
 #[derive(Clone, Copy)]
 enum LauncherMenuFlag {
+    NewSideQuestion,
+    SideQuestionHistory,
     SessionExists,
     SessionInProjectNotNarrow,
     SessionAndBrowserAvailable,
@@ -118,6 +120,8 @@ fn lookup_panel(plugin_id: &str, key: &str, flag: &str) -> Option<NativeFlag> {
 
 fn lookup_panel_menu(plugin_id: &str, key: &str, flag: &str) -> Option<LauncherMenuFlag> {
     match (plugin_id, key, flag) {
+        ("btw", "btw.new", "when") => Some(LauncherMenuFlag::NewSideQuestion),
+        ("btw", "btw.history", "when") => Some(LauncherMenuFlag::SideQuestionHistory),
         // `plugins/review/init.js`: `session != null && session.projectId != null && !Layout.Narrow()`.
         ("review", "review.open", "when") => Some(LauncherMenuFlag::SessionInProjectNotNarrow),
         // `plugins/review/init.js`: `Layout.PanelState("changes", sid) !== "closed"`.
@@ -154,7 +158,13 @@ fn eval_native(app: &App, flag: NativeFlag) -> bool {
     match flag {
         NativeFlag::AlwaysFalse => false,
         NativeFlag::AlwaysTrue => true,
-        NativeFlag::NotNarrow => !app.narrow(),
+        NativeFlag::CanAskSideQuestion => {
+            if app.active_session_id().is_some_and(|id| crate::plugin_host::native::side::enabled(app, id)) {
+                app.can_write()
+            } else {
+                !app.narrow()
+            }
+        }
         NativeFlag::NotMemoryLogActive => !crate::plugin_host::services::diag::memory_log_active(),
         NativeFlag::RoutedSessionInProject => app.active_session_id().is_some_and(|sid| session_in_project(app, sid)),
         NativeFlag::ComposerOrLive => app.has_composer() || app.live(),
@@ -212,6 +222,10 @@ pub(crate) fn evaluate_panel_menu(
 ) -> Option<bool> {
     Some(match lookup_panel_menu(plugin_id, key, flag)? {
         LauncherMenuFlag::SessionExists => app.session(session).is_some(),
+        LauncherMenuFlag::NewSideQuestion => app.can_write() && app.session(session).is_some()
+            && crate::plugin_host::native::side::enabled(app, session),
+        LauncherMenuFlag::SideQuestionHistory => app.session(session).is_some()
+            && crate::plugin_host::native::side::enabled(app, session),
         LauncherMenuFlag::SessionInProjectNotNarrow => session_in_project(app, session) && !app.narrow(),
         LauncherMenuFlag::SessionAndBrowserAvailable => app.session(session).is_some() && browser_available(app),
         LauncherMenuFlag::SessionAndTerminalAvailable => app.session(session).is_some() && !crate::flag("--read-only"),

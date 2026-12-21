@@ -1,5 +1,5 @@
 {
-  "command.description": "Eine einmalige Antwort erhalten, ohne sie der Unterhaltung hinzuzufügen",
+  "command.description": "Eine Nebenfrage zu dieser Unterhaltung stellen",
   "command.title": "Nebenfrage stellen",
   "copy": "Antwort kopieren",
   "error": "Diese Frage konnte nicht beantwortet werden",
@@ -8,5 +8,21 @@
   "question.required": "Fügen Sie nach /btw eine Frage hinzu",
   "retry": "Erneut versuchen",
   "tab.title": "/btw",
-  "tab.unread": "Neue Antwort"
+  "tab.unread": "Neue Antwort",
+  "loadFailed": "Nebenfragen konnten nicht aktualisiert werden",
+  "intro": "Stelle hier eine Frage, während die Hauptunterhaltung weiterläuft.",
+  "sideQuestion": "Nebenfrage",
+  "sideQuestions": "Nebenfragen",
+  "untitled": "Unbenannt",
+  "sideTitle": "Nebenfrage: {{title}}",
+  "delete.title": "Diese Nebenfrage löschen?",
+  "missing": "Diese Nebenfrage ist nicht mehr verfügbar.",
+  "scopeChanged": "Der Arbeitsbereich, der Arbeitsordner oder die Berechtigungen haben sich geändert. Stelle eine neue Nebenfrage, um die aktuellen Einstellungen zu verwenden.",
+  "historyChanged": "Die gespeicherte Nebenfrage hat sich geändert. Öffne sie erneut, um die aktuellen Nachrichten zu laden.",
+  "commandUncertain": "Der Server hat den Befehl nicht bestätigt. Prüfe die Nebenfrage, bevor du ihn erneut ausführst.",
+  "continue": "Als neue Unterhaltung fortsetzen",
+  "current": "Im aktuellen Arbeitsbereich fortsetzen",
+  "current.help": "Beide Unterhaltungen verwenden dieselben Dateien in diesem Ordner.",
+  "shared": "Im gemeinsamen Arbeitsbereich fortsetzen",
+  "shared.help": "Git erstellt eine eigene Arbeitskopie für die neue Unterhaltung."
 }

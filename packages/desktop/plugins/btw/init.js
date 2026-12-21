@@ -1,8 +1,6 @@
-// Desktop's built-in BTW plugin (`packages/gui-plugins/src/btw`): `/btw <question>` asks the
-// session's model a one-shot side question (`POST /api/session/:id/generate`), without adding
-// to the conversation, and shows it in a tab of its own: the question as a prompt, Working while
-// it runs, then the answer as a reply, or why it failed with Retry. Each tab's chat is kept in
-// the session's store until the tab closes.
+// The built-in /btw command normally generates one reply without adding to the conversation.
+// With side_questions enabled, new questions use independent sessions. Existing one-shot
+// tabs keep their original retry and close behavior when the setting changes.
 
 const plugin = require("@opencode/plugin");
 const machine = require("./machine");
@@ -180,6 +178,30 @@ module.exports = plugin.defineWindow((ctx) => {
         },
     };
 
+    // Original tabs use hexadecimal keys. A saved tab keeps its identity across
+    // restarts and can be restored before the server sends the directory flags.
+    const persistent = (id) => id?.startsWith("sq-");
+    const enabled = (id) => !!id && Sessions.SideQuestionsEnabled(id);
+    const threads = require("./threads")(ctx);
+    ctx.AddMenuItem({
+        menu: "session.panel",
+        id: "new",
+        title: I18n.T("sideQuestion"),
+        icon: "comment",
+        order: 40,
+        when: (session) => enabled(session) && Sessions.Get(session) != null && Server.CanWrite(),
+        run: (session) => threads.ask(session),
+    });
+    ctx.AddMenuItem({
+        menu: "session.panel",
+        id: "history",
+        title: I18n.T("sideQuestions"),
+        icon: "clock",
+        order: 41,
+        when: (session) => enabled(session) && Sessions.Get(session) != null,
+        run: (session) => threads.history(session),
+    });
+
     ctx.AddCommand({
         id: "ask",
         title: I18n.T("command.title"),
@@ -188,11 +210,12 @@ module.exports = plugin.defineWindow((ctx) => {
         section: "session",
         slash: { name: "btw", arguments: true },
         hidden: true,
-        // Offered only while a session is open in a desktop-width window.
         requiresSession: true,
-        enabled: () => !Layout.Narrow(),
+        enabled: () => enabled(Sessions.Routed()?.id) ? Server.CanWrite() : !Layout.Narrow(),
         run: (input) => {
             const question = (input || "").trim();
+            const origin = Sessions.Routed()?.id;
+            if (enabled(origin)) return threads.ask(origin, question);
             if (question === "") {
                 Toast.Info(I18n.T("question.required"));
                 return null;
@@ -229,9 +252,11 @@ module.exports = plugin.defineWindow((ctx) => {
                     tabs.push({ instance: id, title: question });
                 }
             }
-            return tabs;
+            const savedTabs = open.filter(persistent);
+            return savedTabs.length ? tabs.concat(threads.list(session, savedTabs)) : tabs;
         },
         render: (view, props) => {
+            if (persistent(props.instance)) return threads.render(view, props);
             // Shown on screen, the tab's answer is read (`renderer.tsx`: `btw.seen` while the panel
             // is visible).
             const id = props.instance ?? "";
@@ -242,8 +267,13 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             return getPanel().render(env, view, props);
         },
-        label: (view, props) => getPanel().label(env, view, props),
+        label: (view, props) => persistent(props.instance)
+            ? threads.label(view, props) : getPanel().label(env, view, props),
+        onFocus: (props) => {
+            if (persistent(props.instance)) threads.onFocus(props);
+        },
         onClose: (props) => {
+            if (persistent(props.instance)) return threads.onClose(props);
             if (props.instance) {
                 delete env.copied[props.instance];
                 delete unread[`${props.sessionId}\n${props.instance}`];

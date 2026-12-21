@@ -1,6 +1,6 @@
 {
-  "command.description": "获取一次性回答，不会添加到对话中",
-  "command.title": "问一个附带问题",
+  "command.description": "提出与当前对话关联的附带问题",
+  "command.title": "提出附带问题",
   "copy": "复制回答",
   "error": "无法回答该问题",
   "error.empty": "模型的回复中没有任何文本。",
@@ -8,5 +8,21 @@
   "question.required": "请在 /btw 后添加问题",
   "retry": "重试",
   "tab.title": "/btw",
-  "tab.unread": "新回答"
+  "tab.unread": "新回答",
+  "loadFailed": "无法刷新附带问题列表",
+  "intro": "主对话继续进行时，你可以在这里提问。",
+  "sideQuestion": "附带问题",
+  "sideQuestions": "附带问题列表",
+  "untitled": "未命名",
+  "sideTitle": "附带问题：{{title}}",
+  "delete.title": "删除此附带问题？",
+  "missing": "此附带问题已不可用。",
+  "scopeChanged": "工作区、工作文件夹或权限已更改。请提出新的附带问题以使用当前设置。",
+  "historyChanged": "已保存的附带问题已更改。请重新打开以加载最新消息。",
+  "commandUncertain": "服务器未确认该命令。请在重新执行前检查附带问题。",
+  "continue": "作为新对话继续",
+  "current": "在当前工作区中继续",
+  "current.help": "两个对话共用此文件夹中的同一组文件。",
+  "shared": "在共享工作区中继续",
+  "shared.help": "Git 会为新对话创建独立的工作副本。"
 }
