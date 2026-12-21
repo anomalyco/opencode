@@ -6,7 +6,7 @@ import { ascending } from "./identifier.js"
 import { Location } from "./location.js"
 import { statics } from "./schema.js"
 
-export const ID = Schema.String.check(Schema.isStartingWith("evt_")).pipe(
+export const ID = Schema.String.check(Schema.isPattern(/^evt_[A-Za-z0-9_-]+$/u)).pipe(
   Schema.brand("Event.ID"),
   Schema.annotate({ identifier: "Event.ID" }),
   statics((schema) => ({ create: () => schema.make("evt_" + ascending()) })),

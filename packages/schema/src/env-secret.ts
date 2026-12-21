@@ -8,7 +8,7 @@ import { NonNegativeInt, optional, statics } from "./schema.js"
 
 const NAME_PATTERN = /^[A-Z_][A-Z0-9_]*$/
 
-export const ID = Schema.String.check(Schema.isStartingWith("sec_")).pipe(
+export const ID = Schema.String.check(Schema.isPattern(/^sec_[A-Za-z0-9_-]+$/u)).pipe(
   Schema.brand("EnvSecret.ID"),
   Schema.annotate({ identifier: "EnvSecret.ID" }),
   statics((schema) => ({ create: () => schema.make("sec_" + ascending()) })),

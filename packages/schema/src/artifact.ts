@@ -6,7 +6,7 @@ import { ascending } from "./identifier.js"
 import { optional, statics } from "./schema.js"
 import { SessionID } from "./session-id.js"
 
-export const ID = Schema.String.check(Schema.isStartingWith("art_")).pipe(
+export const ID = Schema.String.check(Schema.isPattern(/^art_[A-Za-z0-9_-]+$/u)).pipe(
   Schema.brand("Artifact.ID"),
   Schema.annotate({ identifier: "Artifact.ID" }),
   statics((schema) => ({
