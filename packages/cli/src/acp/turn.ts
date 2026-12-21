@@ -242,7 +242,7 @@ export const make = Effect.fnUntraced(function* (input: {
   const followBackground = Effect.fnUntraced(function* (turn: Turn) {
     while (true) {
       const folded = yield* advance(turn)
-      if (folded.terminal && !ACPTranslate.pending(folded.state)) return yield* asksSettled(turn.subscription)
+      if (folded.terminal) yield* asksSettled(turn.subscription)
     }
   })
 
@@ -335,14 +335,15 @@ export const make = Effect.fnUntraced(function* (input: {
     const close = Scope.close(turn.subscription.scope, Exit.void)
     if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) return yield* close
     const state = yield* Ref.get(turn.state)
-    if (!ACPTranslate.pending(state)) {
+    if (Exit.isFailure(exit) && !ACPTranslate.pending(state)) {
       if (state.children.size > 0) backgrounds.set(attached, { state: turn.state })
       return yield* close
     }
     const responded = yield* ACPConnection.Responded
     const nextState = yield* Ref.make({ ...state, started: false })
     const cancelled = yield* Deferred.make<void>()
-    // Children and background shells outlive a cancelled turn, so their asks and the turns they wake reach the client.
+    // MCP events and job completions can wake an idle session repeatedly without a known child or shell.
+    // The next prompt replaces this listener in open(), and closing the session interrupts it.
     const background = Effect.withFiber((fiber) => {
       backgrounds.set(attached, { state: nextState, fiber })
       return Effect.exit(responded).pipe(

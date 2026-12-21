@@ -229,6 +229,33 @@ describe("acp turn events over the wire", () => {
     ])
   })
 
+  test("streams successive wakes after end_turn without a tracked child or shell", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id, text }) => turn(sessionID, id, textDelta(sessionID, id, text)),
+    })
+    const sessionID = acp.sessionId
+    expect((await acp.prompt(sessionID, "launch")).stopReason).toBe("end_turn")
+
+    // A pushed MCP event and a media completion both deliver new inbox items without another ACP prompt.
+    acp.server.send(
+      ...turn(sessionID, "msg_event", textDelta(sessionID, "msg_event_reply", "event reply")),
+      ...turn(sessionID, "msg_media", textDelta(sessionID, "msg_media_reply", "media reply")),
+    )
+    await acp.waitForUpdate(({ update }) => JSON.stringify(update).includes("media reply"))
+
+    expect((await acp.prompt(sessionID, "next")).stopReason).toBe("end_turn")
+    expect(
+      turnUpdates(acp.updates)
+        .map(({ update }) => update)
+        .filter((update) => update.sessionUpdate === "agent_message_chunk"),
+    ).toMatchObject([
+      { content: { text: "launch" } },
+      { content: { text: "event reply" } },
+      { content: { text: "media reply" } },
+      { content: { text: "next" } },
+    ])
+  })
+
   test("cancels unsupported session forms so execution can continue", async () => {
     await using acp = await startSession({
       onPrompt: ({ sessionID, id }) => [
