@@ -17,12 +17,15 @@
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub mod story;
 
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::servers::ServerKey;
 use opencode_servers::tabs as doc;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use rune::Tracked;
-use rune::{LocalTime, Tx};
+use rune::{LocalTime, Tx, WakeKey};
 use serde_json::{Value, json};
 
 use crate::App;
@@ -135,14 +138,30 @@ impl Shown<'_> {
     }
 }
 
+/// Per-instance even `WakeKey` allocator (`0x0700_0200_...`, step `+2`) for snoozed-tab timers.
+static NEXT_SNOOZE_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0200_0000_0000);
+
 /// The window's snoozed tabs, oldest first.
-#[derive(Default)]
 pub struct Snoozed {
     away: Vec<Away>,
     /// Entries of `rune.snoozedTabs` that don't decode (another build's entry, a damaged entry),
     /// kept verbatim so the next save writes them back.
     unread: Vec<Value>,
     wake: Wake,
+    wake_key: WakeKey,
+    wake_armed: Cell<bool>,
+}
+
+impl Default for Snoozed {
+    fn default() -> Self {
+        Self {
+            away: Vec::new(),
+            unread: Vec::new(),
+            wake: Wake::Idle,
+            wake_key: WakeKey::new(NEXT_SNOOZE_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+            wake_armed: Cell::new(false),
+        }
+    }
 }
 
 pub enum Event<'a> {
@@ -391,6 +410,16 @@ pub fn restore(s: &mut App) {
     }
 }
 
+fn cancel_if_disarmed(s: &App, tx: &mut Tx) {
+    if let Some(st) = s.kernel.slots.try_untracked(&SNOOZE)
+        && (st.away.is_empty() || st.wake == Wake::Idle)
+        && st.wake_armed.get()
+    {
+        st.wake_armed.set(false);
+        tx.cancel_wake(st.wake_key);
+    }
+}
+
 /// Brings back the tabs whose time came; `true` when one did.
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -402,10 +431,15 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let enabled = Tracked::untracked(&s.settings).snooze_tabs();
         let has = has_away(s);
         if !enabled && !has {
+            cancel_if_disarmed(s, tx);
             return lazy::on_snooze_idle(s, tx);
         }
         if let Some(m) = lazy::ready_module(s) {
-            return has && (m.snooze_poll)(s, tx);
+            if !has {
+                cancel_if_disarmed(s, tx);
+                return false;
+            }
+            return (m.snooze_poll)(s, tx);
         }
         lazy::drive_snooze(s, tx)
     }
@@ -413,6 +447,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
 pub(crate) fn poll_impl(s: &mut App, tx: &mut Tx) -> bool {
     if s.kernel.slots.untracked(&SNOOZE).away.is_empty() {
+        cancel_if_disarmed(s, tx);
         return false;
     }
     let (now_ms, clock, on) = (*s.now_ms, *s.clock, on(s));
@@ -423,6 +458,7 @@ pub(crate) fn poll_impl(s: &mut App, tx: &mut Tx) -> bool {
     let effects = s.kernel.slots.get_mut(&SNOOZE).step(Event::Tick { now_ms, clock, shown, on });
     let back = effects.iter().any(|e| matches!(e, Effect::Back(..)));
     run(s, effects, tx);
+    cancel_if_disarmed(s, tx);
     back
 }
 
@@ -431,7 +467,16 @@ fn run(s: &mut App, effects: Vec<Effect>, tx: &mut Tx) {
         match effect {
             Effect::Back(away, how) => back(s, away, how, tx),
             Effect::Save => save(s),
-            Effect::WakeAt(at) => tx.wake_at(at),
+            Effect::WakeAt(at) => {
+                let st = s.kernel.slots.untracked(&SNOOZE);
+                if at.is_finite() {
+                    st.wake_armed.set(true);
+                    tx.wake_at_key(st.wake_key, at);
+                } else if st.wake_armed.get() {
+                    st.wake_armed.set(false);
+                    tx.cancel_wake(st.wake_key);
+                }
+            }
         }
     }
 }
@@ -571,6 +616,13 @@ pub fn wake(s: &mut App, uid: &str, how: How, tx: &mut Tx) {
 pub(crate) fn wake_impl(s: &mut App, uid: &str, how: How, tx: &mut Tx) {
     let effects = s.kernel.slots.get_mut(&SNOOZE).step(Event::Wake { uid: uid.to_owned(), how });
     run(s, effects, tx);
+    if let Some(st) = s.kernel.slots.try_untracked(&SNOOZE)
+        && st.away.is_empty()
+        && st.wake_armed.get()
+    {
+        st.wake_armed.set(false);
+        tx.cancel_wake(st.wake_key);
+    }
 }
 
 /// `3:40 PM` today, `Dec 4, 9:00 AM` past it.
