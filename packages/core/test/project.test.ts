@@ -10,14 +10,21 @@ import { Database } from "@opencode/core/database/database"
 import { Project } from "@opencode/core/project"
 import { ProjectSchema } from "@opencode/core/project/schema"
 import { ProjectTable } from "@opencode/core/project/sql"
-import { AbsolutePath } from "@opencode/core/schema"
+import { AbsolutePath, RelativePath } from "@opencode/core/schema"
+import { Session } from "@opencode/schema/session"
+import { SessionTable } from "@opencode/core/session/sql"
+import { SessionStore } from "@opencode/core/session/store"
+import { Worktree } from "@opencode/schema/worktree"
+import { WorktreeTable } from "@opencode/core/worktree/sql"
+import { Workspace } from "@opencode/schema/workspace"
+import { eq } from "drizzle-orm"
 import { Hash } from "@opencode/util/hash"
 import { initGit } from "./fixture/git"
 import { countingSpawner } from "./fixture/spawn"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
-const it = testEffect(AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node])))
+const it = testEffect(AppNodeBuilder.build(LayerNode.group([Project.node, SessionStore.node, Database.node, Bus.node])))
 
 describe("Project.list", () => {
   it.effect("returns complete projects ordered by recent activity", () =>
@@ -119,6 +126,270 @@ describe("Project.update", () => {
         time: { created: 1, updated: expect.any(Number), active: 1 },
         sandboxes: [],
       })
+    }),
+  )
+
+  it.live("rejects nonexistent, non-directory, and relative canonical paths", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const dir = path.join(tmp.path, "repo")
+      const file = path.join(tmp.path, "not-a-dir")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(dir)
+        await Bun.write(file, "content")
+      })
+      const project = yield* Project.Service
+      const initial = yield* project.resolve(abs(dir))
+
+      for (const candidate of [abs(path.join(tmp.path, "missing")), abs(file), abs("relative/dir"), abs("")]) {
+        const error = yield* Effect.flip(project.update({ projectID: initial.id, canonical: candidate }))
+        expect(error._tag).toBe("Project.InvalidCanonicalError")
+      }
+
+      expect((yield* project.list()).find((item) => item.id === initial.id)?.canonical).toBe(initial.canonical)
+
+      const missingProject = yield* Effect.flip(
+        project.update({ projectID: Project.ID.make("missing"), canonical: abs(path.join(tmp.path, "missing")) }),
+      )
+      expect(missingProject._tag).toBe("Project.NotFoundError")
+    }),
+  )
+
+  it.live("rejects canonical paths already owned by another unarchived project", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const first = path.join(tmp.path, "first")
+      const second = path.join(tmp.path, "second")
+      const archived = path.join(tmp.path, "archived")
+      yield* Effect.promise(() => Promise.all([fs.mkdir(first), fs.mkdir(second), fs.mkdir(archived)]))
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      const p1 = yield* project.resolve(abs(first))
+      const p2 = yield* project.resolve(abs(second))
+      const pArchived = yield* project.resolve(abs(archived))
+      yield* db.update(ProjectTable).set({ time_archived: 1 }).where(eq(ProjectTable.id, pArchived.id)).run()
+
+      const conflict = yield* Effect.flip(project.update({ projectID: p1.id, canonical: abs(second) }))
+      expect(conflict).toMatchObject({ _tag: "Project.CanonicalConflictError", projectID: p2.id })
+      expect((yield* project.list()).find((item) => item.id === p1.id)?.canonical).toBe(p1.canonical)
+
+      const updated = yield* project.update({ projectID: p1.id, canonical: abs(archived) })
+      expect(updated.canonical).toBe(yield* real(archived))
+
+      const same = yield* project.update({ projectID: p1.id, canonical: abs(archived), name: "Kept" })
+      expect(same).toMatchObject({ id: p1.id, canonical: yield* real(archived), name: "Kept" })
+    }),
+  )
+
+  it.live("remaps matching worktrees and sessions in one transaction when canonical changes", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const oldDir = path.join(tmp.path, "old-name")
+      const newDir = path.join(tmp.path, "new-name")
+      const siblingDir = path.join(tmp.path, "old-name-2")
+      const externalWt = path.join(tmp.path, "external-wt")
+      const subDir = path.join(oldDir, "packages", "app")
+      const nestedWt = path.join(oldDir, ".worktrees", "feat")
+      yield* Effect.promise(async () => {
+        await Promise.all([fs.mkdir(oldDir), fs.mkdir(newDir), fs.mkdir(siblingDir)])
+        await initRepo(oldDir, { commit: true, remote: "git@github.com:owner/relocate.git" })
+        await fs.mkdir(subDir, { recursive: true })
+        await fs.mkdir(nestedWt, { recursive: true })
+        await $`git worktree add --detach ${externalWt} HEAD`.cwd(oldDir).quiet()
+      })
+
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      const initial = yield* project.resolve(abs(oldDir))
+      yield* project.resolve(abs(externalWt))
+      const oldReal = initial.canonical
+      const externalReal = yield* real(externalWt)
+      const siblingReal = yield* real(siblingDir)
+      const nestedReal = yield* real(nestedWt)
+      const gitStrategy = Worktree.StrategyID.make("git")
+
+      yield* db
+        .insert(WorktreeTable)
+        .values({ project_id: initial.id, directory: nestedReal, strategy: gitStrategy, time_created: 50 })
+        .run()
+
+      const ids = {
+        root: Session.ID.create(),
+        legacy: Session.ID.create(),
+        sub: Session.ID.create(),
+        nestedWt: Session.ID.create(),
+        external: Session.ID.create(),
+        sibling: Session.ID.create(),
+        remote: Session.ID.create(),
+      }
+      yield* db
+        .insert(SessionTable)
+        .values([
+          {
+            id: ids.root,
+            project_id: initial.id,
+            slug: "root",
+            directory: oldReal,
+            path: "",
+            version: "2",
+            time_created: 100,
+            time_updated: 100,
+          },
+          {
+            id: ids.legacy,
+            project_id: initial.id,
+            slug: "legacy",
+            directory: oldReal,
+            path: null,
+            version: "1",
+            time_created: 101,
+            time_updated: 101,
+          },
+          {
+            id: ids.sub,
+            project_id: initial.id,
+            slug: "sub",
+            directory: path.join(oldReal, "packages", "app"),
+            path: "packages/app",
+            version: "2",
+            time_created: 102,
+            time_updated: 102,
+          },
+          {
+            id: ids.nestedWt,
+            project_id: initial.id,
+            slug: "nested-wt",
+            directory: path.join(nestedReal, "sub"),
+            path: "sub",
+            version: "2",
+            time_created: 103,
+            time_updated: 103,
+          },
+          {
+            id: ids.external,
+            project_id: initial.id,
+            slug: "external",
+            directory: externalReal,
+            path: "",
+            version: "2",
+            time_created: 104,
+            time_updated: 104,
+          },
+          {
+            id: ids.sibling,
+            project_id: initial.id,
+            slug: "sibling",
+            directory: siblingReal,
+            path: "",
+            version: "2",
+            time_created: 105,
+            time_updated: 105,
+          },
+          {
+            id: ids.remote,
+            project_id: initial.id,
+            workspace_id: Workspace.ID.make("wrk_remote"),
+            slug: "remote",
+            directory: oldReal,
+            path: "",
+            version: "2",
+            time_created: 106,
+            time_updated: 106,
+          },
+        ])
+        .run()
+
+      const newReal = yield* real(newDir)
+
+      const projectEvents: Project.Info[] = []
+      const worktreeEvents: Project.ID[] = []
+      yield* bus.subscribe(ProjectSchema.Event.Updated).pipe(
+        Stream.runForEach((event) => Effect.sync(() => projectEvents.push(event.data))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* bus.subscribe(Worktree.Event.Updated).pipe(
+        Stream.runForEach((event) => Effect.sync(() => worktreeEvents.push(event.data.projectID))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+
+      const updated = yield* project.update({ projectID: initial.id, canonical: abs(newDir) })
+      yield* Effect.yieldNow
+
+      expect(updated.canonical).toBe(newReal)
+      expect(projectEvents).toHaveLength(1)
+      expect(worktreeEvents).toEqual([initial.id])
+
+      const worktrees = yield* db
+        .select({ directory: WorktreeTable.directory, strategy: WorktreeTable.strategy })
+        .from(WorktreeTable)
+        .where(eq(WorktreeTable.project_id, initial.id))
+        .all()
+      expect(worktrees).toEqual(
+        expect.arrayContaining([
+          { directory: newReal, strategy: null },
+          { directory: abs(path.join(newReal, ".worktrees", "feat")), strategy: gitStrategy },
+          { directory: externalReal, strategy: gitStrategy },
+        ]),
+      )
+      expect(worktrees).toHaveLength(3)
+
+      const atNewRoot = yield* store.list({ directory: newReal })
+      expect(atNewRoot.map((item) => item.id).toSorted()).toEqual([ids.legacy, ids.root].toSorted())
+      expect(yield* store.list({ directory: oldReal })).toEqual([expect.objectContaining({ id: ids.remote })])
+
+      const atNewSub = yield* store.list({ directory: abs(path.join(newReal, "packages", "app")) })
+      expect(atNewSub).toEqual([expect.objectContaining({ id: ids.sub, subpath: RelativePath.make("packages/app") })])
+
+      const nestedSession = yield* store.get(ids.nestedWt)
+      expect(nestedSession).toMatchObject({
+        location: { directory: abs(path.join(newReal, ".worktrees", "feat", "sub")) },
+        subpath: RelativePath.make("sub"),
+      })
+
+      expect((yield* store.get(ids.external))?.location.directory).toBe(externalReal)
+      expect((yield* store.get(ids.sibling))?.location.directory).toBe(siblingReal)
+
+      const rows = yield* db
+        .select({ id: SessionTable.id, updated: SessionTable.time_updated })
+        .from(SessionTable)
+        .where(eq(SessionTable.project_id, initial.id))
+        .all()
+      const timestamps = new Map(rows.map((row) => [row.id, row.updated]))
+      expect(timestamps.get(ids.root)).toBe(100)
+      expect(timestamps.get(ids.legacy)).toBe(101)
+      expect(timestamps.get(ids.sub)).toBe(102)
+      expect(timestamps.get(ids.nestedWt)).toBe(103)
+    }),
+  )
+
+  it.live("handles a pre-existing worktree row at the new canonical path without conflict", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const first = path.join(tmp.path, "first")
+      const second = path.join(tmp.path, "second")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(first)
+        await initRepo(first, { commit: true, remote: "git@github.com:owner/two-clones.git" })
+        await $`git clone --no-hardlinks ${first} ${second}`.quiet()
+        await $`git remote set-url origin git@github.com:owner/two-clones.git`.cwd(second).quiet()
+      })
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      const initial = yield* project.resolve(abs(first))
+      yield* project.resolve(abs(second))
+      const secondReal = yield* real(second)
+
+      const updated = yield* project.update({ projectID: initial.id, canonical: abs(second) })
+      expect(updated.canonical).toBe(secondReal)
+
+      const worktrees = yield* db
+        .select({ directory: WorktreeTable.directory })
+        .from(WorktreeTable)
+        .where(eq(WorktreeTable.project_id, initial.id))
+        .all()
+      expect(worktrees).toEqual([{ directory: secondReal }])
     }),
   )
 })

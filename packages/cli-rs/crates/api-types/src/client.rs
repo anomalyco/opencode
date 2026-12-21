@@ -1280,7 +1280,7 @@ pub fn project_list(input: &ProjectListInput) -> Call<ProjectListOutput> {
 
 /// `PATCH /api/project/:projectID` (`update`)
 pub fn project_update(input: &ProjectUpdateInput) -> Call<ProjectUpdateOutput> {
-    let mut call = Call::new("PATCH", String::new(), Reply::Json, 200, &[400, 401, 404]);
+    let mut call = Call::new("PATCH", String::new(), Reply::Json, 200, &[400, 401, 404, 409]);
     call.path = format!("/api/project/{}", call.param(&input.project_id));
     call.object();
     if let Some(value) = &input.canonical {
