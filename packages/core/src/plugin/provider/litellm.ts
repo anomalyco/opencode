@@ -409,7 +409,8 @@ export const LiteLLMPlugin = define({
           // LiteLLM forwards Claude's `cache_control` breakpoints to Anthropic, Bedrock and Vertex.
           if ((item.upstream ?? item.id).toLowerCase().includes("claude"))
             model.compatibility = { cacheFormat: "anthropic", ...model.compatibility }
-          const effort = known?.variants.length ? known.variants.map((variant) => variant.id) : undefined
+          const effort =
+            item.efforts ?? (known?.variants.length ? known.variants.map((variant) => variant.id) : undefined)
           const reasoning = item.reasoning ?? effort !== undefined
           model.variants = reasoning
             ? [
@@ -419,6 +420,13 @@ export const LiteLLMPlugin = define({
                 ),
               ]
             : []
+          // The default only sticks when it names a variant that is offered, the generic ladder included.
+          if (
+            reasoning &&
+            item.defaultEffort !== undefined &&
+            model.variants.some((variant) => variant.id === item.defaultEffort)
+          )
+            model.settings = { ...model.settings, reasoningEffort: item.defaultEffort }
         })
       }
     })

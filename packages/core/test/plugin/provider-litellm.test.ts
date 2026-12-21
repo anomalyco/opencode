@@ -911,4 +911,213 @@ describe("LiteLLMPlugin", () => {
       }),
     ),
   )
+
+  const declared = (name: string, extra: Record<string, unknown>) => ({
+    model_name: name,
+    litellm_params: { model: `openai/${name}` },
+    model_info: { mode: "chat", supports_reasoning: true, ...extra },
+  })
+
+  it.effect("offers exactly the reasoning efforts and default LiteLLM declares for a model", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.info = {
+          data: [
+            declared("exact", {
+              reasoning_effort_levels: ["off", "low", "high", "xhigh"],
+              default_reasoning_effort: "high",
+            }),
+            declared("ladder", { reasoning_effort_levels: ["low", "high", "max"] }),
+            declared("repeated", { reasoning_effort_levels: ["high", "low", "high"] }),
+            declared("empty", { reasoning_effort_levels: [] }),
+            declared("filtered", { reasoning_effort_levels: ["default", "low"] }),
+            declared("defaultOnly", { default_reasoning_effort: "high" }),
+            declared("xhighDefault", { default_reasoning_effort: "xhigh" }),
+            declared("defaultDefault", { default_reasoning_effort: "default" }),
+            declared("unreported", { supports_reasoning: undefined, reasoning_effort_levels: ["low", "high"] }),
+            declared("plain", {}),
+          ],
+        }
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* install()
+
+        const exact = yield* discoveredModel("exact")
+        expect(exact?.variants.map((variant): string => variant.id)).toEqual(["off", "low", "high", "xhigh"])
+        expect(exact?.variants.map((variant) => variant.settings)).toEqual([
+          { reasoningEffort: "off" },
+          { reasoningEffort: "low" },
+          { reasoningEffort: "high" },
+          { reasoningEffort: "xhigh" },
+        ])
+        expect(exact?.settings).toMatchObject({ reasoningEffort: "high" })
+
+        const ladder = yield* discoveredModel("ladder")
+        expect(ladder?.variants.map((variant): string => variant.id)).toEqual(["low", "high", "max"])
+        expect(ladder?.settings?.reasoningEffort).toBeUndefined()
+
+        expect((yield* discoveredModel("repeated"))?.variants.map((variant): string => variant.id)).toEqual([
+          "high",
+          "low",
+        ])
+        expect((yield* discoveredModel("empty"))?.variants).toEqual([])
+        // `default` names the provider's own effort, never a selectable one.
+        expect((yield* discoveredModel("filtered"))?.variants.map((variant): string => variant.id)).toEqual(["low"])
+        // A default without declared efforts still applies, over the generic variants.
+        expect(yield* discoveredModel("defaultOnly")).toMatchObject({
+          variants: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          settings: { reasoningEffort: "high" },
+        })
+        // A default without declared levels must still name an offered variant; `default` names none.
+        expect((yield* discoveredModel("xhighDefault"))?.settings?.reasoningEffort).toBeUndefined()
+        expect((yield* discoveredModel("defaultDefault"))?.settings?.reasoningEffort).toBeUndefined()
+        // Declared efforts imply reasoning support; `supports_reasoning` need not say so.
+        expect((yield* discoveredModel("unreported"))?.variants.map((variant): string => variant.id)).toEqual([
+          "low",
+          "high",
+        ])
+        expect((yield* discoveredModel("plain"))?.variants.map((variant): string => variant.id)).toEqual([
+          "low",
+          "medium",
+          "high",
+        ])
+      }),
+    ),
+  )
+
+  it.effect("offers only the efforts and default every deployment of a model declares", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.info = {
+          data: [
+            declared("shared", { reasoning_effort_levels: ["low", "high", "xhigh"] }),
+            declared("shared", { reasoning_effort_levels: ["low", "high"] }),
+            declared("disjoint", { reasoning_effort_levels: ["low"] }),
+            declared("disjoint", { reasoning_effort_levels: ["xhigh"] }),
+            declared("partial", { reasoning_effort_levels: ["low", "high"] }),
+            declared("partial", {}),
+            declared("agreed", { reasoning_effort_levels: ["low", "high"], default_reasoning_effort: "high" }),
+            declared("agreed", { reasoning_effort_levels: ["high", "low"], default_reasoning_effort: "high" }),
+            declared("conflicted", { reasoning_effort_levels: ["low", "high"], default_reasoning_effort: "high" }),
+            declared("conflicted", { reasoning_effort_levels: ["low", "high"], default_reasoning_effort: "low" }),
+            declared("offlist", { reasoning_effort_levels: ["low"], default_reasoning_effort: "xhigh" }),
+            declared("offlist", { reasoning_effort_levels: ["low"], default_reasoning_effort: "xhigh" }),
+          ],
+        }
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* install()
+
+        expect((yield* discoveredModel("shared"))?.variants.map((variant): string => variant.id)).toEqual([
+          "low",
+          "high",
+        ])
+        expect((yield* discoveredModel("disjoint"))?.variants).toEqual([])
+        expect((yield* discoveredModel("partial"))?.variants).toEqual([])
+        expect(yield* discoveredModel("agreed")).toMatchObject({
+          variants: [{ id: "low" }, { id: "high" }],
+          settings: { reasoningEffort: "high" },
+        })
+        expect((yield* discoveredModel("conflicted"))?.settings?.reasoningEffort).toBeUndefined()
+        expect((yield* discoveredModel("offlist"))?.settings?.reasoningEffort).toBeUndefined()
+      }),
+    ),
+  )
+
+  it.effect("lets a configured model's reasoning settings win over the discovered ones", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const models = yield* Model.Service
+        litellm.state.info = {
+          data: [
+            declared("exact", {
+              reasoning_effort_levels: ["off", "low", "high", "xhigh"],
+              default_reasoning_effort: "high",
+            }),
+          ],
+        }
+        yield* configure({
+          litellm: {
+            settings: { baseURL: litellm.origin, apiKey: "sk-key" },
+            models: { exact: { settings: { reasoningEffort: "low" } } },
+          },
+        })
+        yield* install()
+        yield* installConfig()
+
+        // The catalogue rebuilds after discovery, so wait for the settled model.
+        const settled = yield* eventually(
+          Effect.gen(function* () {
+            const model = yield* models.get(providerID, Model.ID.make("exact"))
+            return model && model.variants.length === 4 && model.settings?.reasoningEffort === "low" ? model : undefined
+          }),
+          (model) => model !== undefined,
+        )
+        expect(settled).toMatchObject({
+          settings: { reasoningEffort: "low" },
+          variants: [{ id: "off" }, { id: "low" }, { id: "high" }, { id: "xhigh" }],
+        })
+      }),
+    ),
+  )
+
+  it.effect("keeps declared efforts and partial metadata ahead of models.dev", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.info = {
+          data: [
+            {
+              model_name: "declared-gpt",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: {
+                mode: "chat",
+                supports_reasoning: true,
+                reasoning_effort_levels: ["off", "low"],
+                default_reasoning_effort: "off",
+              },
+            },
+            {
+              model_name: "partial-gpt",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: { mode: "chat", supports_reasoning: true },
+            },
+            {
+              model_name: "partial-gpt",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: { mode: "chat", supports_reasoning: true, reasoning_effort_levels: ["low", "high"] },
+            },
+            {
+              model_name: "default-gpt",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: { mode: "chat", default_reasoning_effort: "high" },
+            },
+            {
+              model_name: "rejected-default-gpt",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: { mode: "chat", default_reasoning_effort: "medium" },
+            },
+          ],
+        }
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* catalog()
+        yield* install()
+
+        // LiteLLM's declared levels win over the low/high efforts models.dev knows for this model.
+        expect(yield* discoveredModel("declared-gpt")).toMatchObject({
+          variants: [{ id: "off" }, { id: "low" }],
+          settings: { reasoningEffort: "off" },
+        })
+        // Partial metadata suppresses models.dev's efforts too, leaving no variants.
+        expect((yield* discoveredModel("partial-gpt"))?.variants).toEqual([])
+        // A default without declared levels applies only to an effort models.dev offers.
+        expect(yield* discoveredModel("default-gpt")).toMatchObject({
+          variants: [{ id: "low" }, { id: "high" }],
+          settings: { reasoningEffort: "high" },
+        })
+        expect((yield* discoveredModel("rejected-default-gpt"))?.settings?.reasoningEffort).toBeUndefined()
+      }),
+    ),
+  )
 })
