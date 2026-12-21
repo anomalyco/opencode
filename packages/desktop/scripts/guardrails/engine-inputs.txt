@@ -80,7 +80,7 @@ d771373a8d6f5f11c6450842287976e9c8455256 apps/browser-engine/src/find.rs
 47524c2adb3e5ce598f7bbca104d31b463817498 apps/browser-engine/src/handlers/display_load.rs
 717d448ace976f39c3473af9b45a2860c8abd93e apps/browser-engine/src/handlers/input.rs
 e16b039522f93f616310293d4854268c619fc81d apps/browser-engine/src/handlers/mod.rs
-c3c361a93dbce27b76c5e1526618eccd44c5d74a apps/browser-engine/src/handlers/render.rs
+612aa4033ffb0e4d5d4afa82924917f76c46ecd2 apps/browser-engine/src/handlers/render.rs
 a9bb9058448c91426009ebffd353ee3ffa2e1eb5 apps/browser-engine/src/handlers/request.rs
 985d4eff8953f039ccdb700e29939153f40779bf apps/browser-engine/src/helper/mod.rs
 399bf41c4babd7816b5d3151addc1fe72e8df98a apps/browser-engine/src/helper/notifications.rs
@@ -96,7 +96,7 @@ ab3769c801a88245c3324628d4aa00a25432ec3f apps/browser-engine/src/host_clipboard/
 34b5ee96852f365e1b9027a21c2535f2747f0bcd apps/browser-engine/src/linux_gpu.rs
 293e408f815d73eeb5225e3a25acf96863af2312 apps/browser-engine/src/linux_sandbox.rs
 99d9d01b3a5c96f5221f40659e50b2af2b11e959 apps/browser-engine/src/mac_app.rs
-b7c3c357fbbef4ef238f7947d768890e1b93f945 apps/browser-engine/src/mac_popup.rs
+b2d936f7656e0aac7dd3d2bd9bcc82e4dc68be03 apps/browser-engine/src/mac_popup.rs
 7c26320db9c589549ff346c4d6f86658c64f9a78 apps/browser-engine/src/mac_popup/ring.rs
 120c66b068b6d5525a1ee5f36615714097789d65 apps/browser-engine/src/mac_popup/surface.rs
 48af9cb0ab9b5c4a173d5fbbf6305f23f6a7047d apps/browser-engine/src/mach_tx.rs

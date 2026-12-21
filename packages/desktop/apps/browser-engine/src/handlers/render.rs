@@ -478,16 +478,27 @@ wrap_render_handler! {
                 };
                 match outcome {
                     crate::mac_popup::ViewPaintOutcome::Skip => {}
-                    crate::mac_popup::ViewPaintOutcome::ForwardRaw { width, height, invalidate_popup } => {
+                    crate::mac_popup::ViewPaintOutcome::ForwardRaw {
+                        width,
+                        height,
+                        invalidate_popup,
+                        unpublished_view_gen,
+                        dirty,
+                    } => {
                         if self.tab_id != 0 && width > 0 && height > 0 {
                             note_macos_tab_attempted_accel_frame(self.tab_id);
                         }
                         let port = self.mach_port.load(Ordering::Relaxed);
-                        let _ = unsafe {
+                        // SAFETY: `info.shared_texture_io_surface` is a live `IOSurfaceRef` during
+                        // `on_accelerated_paint` (or null, rejected by `send_surface`).
+                        let sent = unsafe {
                             mach_tx::send_surface(
                                 port, self.tab_id, id, width, height, info.shared_texture_io_surface,
                             )
                         };
+                        if !sent && (unpublished_view_gen.is_some() || dirty) {
+                            crate::mac_popup::on_raw_send_failed(&self.frames, unpublished_view_gen, dirty);
+                        }
                         if invalidate_popup {
                             crate::mac_popup::invalidate(_browser.as_deref(), false, true);
                         }

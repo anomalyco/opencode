@@ -243,7 +243,13 @@ enum MacPopupOutcome {
 
 pub(crate) enum ViewPaintOutcome {
     Skip,
-    ForwardRaw { width: u32, height: u32, invalidate_popup: bool },
+    ForwardRaw {
+        width: u32,
+        height: u32,
+        invalidate_popup: bool,
+        unpublished_view_gen: Option<u64>,
+        dirty: bool,
+    },
     PresentOwned(PresentedSurface),
 }
 
@@ -554,25 +560,26 @@ impl TabFrames {
             return ViewPaintOutcome::Skip;
         }
         let Some(p) = &mut self.popup else {
-            return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: false };
+            return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: false, unpublished_view_gen: None, dirty: false };
         };
         if !p.shown {
+            let dirty = p.slot_dirty;
             p.clear_surfaces();
             self.waiting_for_slot = false;
-            return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: false };
+            return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: false, unpublished_view_gen: None, dirty };
         }
         let (_, dropped_popup) = p.drop_stale_scale(scale);
         let raw = info.shared_texture_io_surface;
         if raw.is_null() || tex_w == 0 || tex_h == 0 || p.store_clean_view(raw, scale).is_none() {
+            let dirty = std::mem::replace(&mut p.slot_dirty, false);
             p.view = None;
             p.view_scale = None;
             p.view_gen = 0;
             p.view_unpublished = false;
-            p.slot_dirty = false;
             p.pending_present = false;
             p.ring.clear();
             self.waiting_for_slot = false;
-            return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: dropped_popup };
+            return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: dropped_popup, unpublished_view_gen: None, dirty };
         }
         if let (Some(popup), Some(rect), Some(view)) = (p.popup.as_ref(), p.rect, p.view.as_ref()) {
             let (pos_x, pos_y) = rect.to_device_origin(scale);
@@ -590,11 +597,12 @@ impl TabFrames {
                 }
             }
         }
-        p.slot_dirty = false;
+        let dirty = std::mem::replace(&mut p.slot_dirty, false);
         p.pending_present = false;
-        p.view_unpublished = false;
+        let unpublished_view_gen =
+            std::mem::replace(&mut p.view_unpublished, false).then_some(p.view_gen).filter(|&g| g != 0);
         self.waiting_for_slot = false;
-        ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: dropped_popup }
+        ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: dropped_popup, unpublished_view_gen, dirty }
     }
 }
 
@@ -647,6 +655,26 @@ fn send_presented_inner(
         }
     }
     sent
+}
+
+/// Restores flags cleared optimistically when [`ViewPaintOutcome::ForwardRaw`] fails to send,
+/// mirroring `PresentOwned` so a subsequent popup hide still presents the cached clean view.
+pub(crate) fn on_raw_send_failed(
+    frames: &Mutex<TabFrames>,
+    unpublished_view_gen: Option<u64>,
+    dirty: bool,
+) {
+    let mut guard = lock_frames(frames);
+    if let Some(p) = &mut guard.popup {
+        if dirty {
+            p.slot_dirty = true;
+        }
+        if let Some(gen_id) = unpublished_view_gen
+            && p.view_gen == gen_id
+        {
+            p.view_unpublished = true;
+        }
+    }
 }
 
 pub(crate) fn send_presented(
