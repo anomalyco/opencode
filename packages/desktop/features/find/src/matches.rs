@@ -139,9 +139,13 @@ impl<'a> PreparedFold<'a> {
             }
             Some(Self { body, wrap_w, bubble_lh, clear, markdown: true, wrap_code })
         } else {
-            let shown = match body {
-                Cow::Borrowed(b) => s.bubble_text(id, b),
-                Cow::Owned(o) => Cow::Owned(s.bubble_text(id, &o).into_owned()),
+            let shown = if session_view::user_markdown::skips_bubble_badges(body.len(), false) {
+                body
+            } else {
+                match body {
+                    Cow::Borrowed(b) => s.bubble_text(id, b),
+                    Cow::Owned(o) => Cow::Owned(s.bubble_text(id, &o).into_owned()),
+                }
             };
             if session_view::fold::plain_lines(&shown, wrap_w) <= session_view::fold::OVER {
                 return None;
