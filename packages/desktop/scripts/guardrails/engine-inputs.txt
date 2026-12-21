@@ -1,7 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-# same-revision: reveal_in_file_manager is desktop-only; browser-engine inputs and behavior are unchanged
-revision 74
+revision 75
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -35,9 +34,9 @@ efc6cc28eb94da52274181fa3968d39bd02847b3 apps/browser-engine/src/cpu_transport/m
 a441479d80642651f509a1c4bcd281371e823559 apps/browser-engine/src/d3d_frames/popup.rs
 af81503653746234651041ecc077c535cbb8c35e apps/browser-engine/src/d3d_frames/probe.rs
 28ee51e2c48eb44b7a02101aa0c1c8550891a537 apps/browser-engine/src/diagnostics.rs
-dc33d3286385c9b3c89c155fbf6edb9145c73723 apps/browser-engine/src/dmabuf_frames/cpu_upload.rs
-a79fe0c7779af73de8bf82ef2c88f4e99cbc9de7 apps/browser-engine/src/dmabuf_frames/egl.rs
-4071282ae7dead70aa794e5aabea9aba323b3002 apps/browser-engine/src/dmabuf_frames/mod.rs
+d6d56e00ea8abf335af540f87664364df9ff742c apps/browser-engine/src/dmabuf_frames/cpu_upload.rs
+42ed2c07d5961de8eb6002021aefdab392da40f0 apps/browser-engine/src/dmabuf_frames/egl.rs
+5d1d1241de1f3da7ef9b3f836e31ea895b3d58a8 apps/browser-engine/src/dmabuf_frames/mod.rs
 0b1c30c450bd4fd68e7abe66c816747b118fb77d apps/browser-engine/src/dmabuf_frames/sync.rs
 dc8a3d9729608faa2443dc268c685b014d321ea7 apps/browser-engine/src/dmabuf_frames/trace.rs
 b155b066d12a6b4aedb684371d55d0c803e07851 apps/browser-engine/src/dmabuf_frames/transport.rs
@@ -108,7 +107,7 @@ bb4694f308b410aa4e683b354bb14238774a6d51 apps/browser-engine/src/notification_ga
 993190da3c6c814c8b8b9ed91bfcf8fa671b2a3a apps/browser-engine/src/output.rs
 d5c00d956fe83dd35b5aba554eac7cacb5ff725a apps/browser-engine/src/passkeys.rs
 6ffc96f48ed50ee2f4ceecbf5459ce3b766c719f apps/browser-engine/src/permissions.rs
-78f17ec25682991b6ebadb515fcaf4d2d946acfc apps/browser-engine/src/popup_paint.rs
+099eec0b52ac352426f9ff8e684931836bf49b26 apps/browser-engine/src/popup_paint.rs
 0cebdcf546aa45f2054616253815d5b5ba9f232e apps/browser-engine/src/preview/context.rs
 b32dc5da8d84435a6747f16c9401afcfb2c7dcd8 apps/browser-engine/src/preview/handle_path.rs
 37271dfc19056184812949597c21bba74b2d3841 apps/browser-engine/src/preview/handler.rs
