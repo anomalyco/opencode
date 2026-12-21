@@ -4,11 +4,11 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use opencode_kit::model::{Inbox, Message, Notice, NoticeKind, ShellFinished, Transcript};
 use rune::{El, col, el, text};
-use rustc_hash::FxHashMap;
 
 use super::{
     Call, ConsoleFold, Part, RING, console_shell, exceeds_inline_console, follow, log, output,
@@ -41,7 +41,51 @@ struct IndexEntry {
     source: u64,
     session: Box<str>,
     version: u64,
-    by_shell: FxHashMap<Box<str>, Arc<ShellFinished>>,
+    structural_rev: u64,
+    cold_count: usize,
+    hot_len: usize,
+    first_id: Box<str>,
+    last_id: Box<str>,
+    // SipHash because `shell_id` keys come from untrusted wire notices.
+    by_shell: HashMap<Box<str>, Arc<ShellFinished>>,
+}
+
+impl IndexEntry {
+    fn new(source: u64, session: &str, version: u64, t: &Transcript) -> Self {
+        let mut by_shell = HashMap::new();
+        scan_range(&t.messages, &mut by_shell);
+        Self {
+            source, session: Box::from(session), version,
+            structural_rev: t.structural_rev(), cold_count: t.cold_message_count(),
+            hot_len: t.messages.len(),
+            first_id: Box::from(t.messages.first().map_or("", Message::id)),
+            last_id: Box::from(t.messages.last().map_or("", Message::id)),
+            by_shell,
+        }
+    }
+
+    fn sync(&mut self, version: u64, t: &Transcript) {
+        if self.version == version { return; }
+        let (rev, cold, len) = (t.structural_rev(), t.cold_message_count(), t.messages.len());
+        let same_prefix = self.structural_rev != 0
+            && rev == self.structural_rev && cold == self.cold_count && len >= self.hot_len
+            && (self.hot_len == 0
+                || (!self.first_id.is_empty() && !self.last_id.is_empty()
+                    && t.messages.first().is_some_and(|m| m.id() == &*self.first_id)
+                    && t.messages.get(self.hot_len - 1).is_some_and(|m| m.id() == &*self.last_id)));
+        let start = if same_prefix { self.hot_len } else {
+            self.by_shell.clear();
+            (self.structural_rev, self.cold_count) = (rev, cold);
+            0
+        };
+        if let Some(tail) = t.messages.get(start..) && !tail.is_empty() { scan_range(tail, &mut self.by_shell); }
+        self.version = version;
+        if start == 0 || self.hot_len != len {
+            self.hot_len = len;
+            sync_anchor(&mut self.first_id, t.messages.first().map_or("", Message::id));
+            sync_anchor(&mut self.last_id, t.messages.last().map_or("", Message::id));
+        }
+    }
 }
 
 thread_local! {
@@ -69,8 +113,7 @@ pub(super) fn cache_bytes() -> usize {
                 .saturating_add(
                     list.iter()
                         .map(|e| {
-                            e.session
-                                .len()
+                            e.session.len().saturating_add(e.first_id.len()).saturating_add(e.last_id.len())
                                 .saturating_add(
                                     e.by_shell.capacity().saturating_mul(
                                         std::mem::size_of::<(Box<str>, Arc<ShellFinished>)>(),
@@ -93,9 +136,10 @@ fn ensure_rest_hook() {
     });
 }
 
-fn build_index(t: &Transcript) -> FxHashMap<Box<str>, Arc<ShellFinished>> {
-    let mut map = FxHashMap::default();
-    for m in &t.messages {
+fn sync_anchor(slot: &mut Box<str>, next: &str) { if &**slot != next { *slot = Box::from(next); } }
+
+fn scan_range(messages: &[Message], map: &mut HashMap<Box<str>, Arc<ShellFinished>>) {
+    for m in messages {
         if let Message::Notice(Notice { kind: NoticeKind::Finished(fin), .. }) = m
             && !fin.subagent
             && let Some(id) = fin.shell.as_deref().filter(|id| !id.is_empty())
@@ -104,7 +148,32 @@ fn build_index(t: &Transcript) -> FxHashMap<Box<str>, Arc<ShellFinished>> {
             map.insert(Box::from(id), Arc::clone(sr));
         }
     }
-    map
+}
+
+fn find_in_messages(messages: &[Message], shell_id: &str) -> Option<Arc<ShellFinished>> {
+    messages.iter().rev().find_map(|m| match m {
+        Message::Notice(Notice { kind: NoticeKind::Finished(fin), .. })
+            if !fin.subagent && fin.shell.as_deref() == Some(shell_id) => fin.shell_result.clone(),
+        _ => None,
+    })
+}
+
+fn sync_and_lookup(
+    source: u64, session: &str, version: u64, shell_id: &str, t: &Transcript,
+) -> (Option<Arc<ShellFinished>>, bool) {
+    FINISHED_INDEX.with(|cell| {
+        let Ok(mut list) = cell.try_borrow_mut() else { return (find_in_messages(&t.messages, shell_id), false); };
+        if let Some(pos) = list.iter().position(|e| e.source == source && &*e.session == session) {
+            if pos > 0 { list[..=pos].rotate_right(1); }
+            list[0].sync(version, t);
+            return (list[0].by_shell.get(shell_id).cloned(), false);
+        }
+        let entry = IndexEntry::new(source, session, version, t);
+        let found = entry.by_shell.get(shell_id).cloned();
+        if list.len() >= MAX_INDEX_SESSIONS { list.pop(); }
+        list.insert(0, entry);
+        (found, true)
+    })
 }
 
 fn find_in_inbox(inbox: &Inbox, shell_id: &str) -> Option<Arc<ShellFinished>> {
@@ -117,7 +186,7 @@ fn find_in_inbox(inbox: &Inbox, shell_id: &str) -> Option<Arc<ShellFinished>> {
 }
 
 /// Returns the retained [`ShellFinished`] for `shell_id` in `session`'s transcript (via a bounded
-/// per-`(source, session, transcript_version)` TLS index) or waiting inbox.
+/// per-`(source, session)` TLS index updated incrementally on tail appends) or waiting inbox.
 pub(crate) fn lookup_finished<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -126,43 +195,25 @@ pub(crate) fn lookup_finished<S: TimelineHost>(
     if shell_id.is_empty() || session.is_empty() {
         return None;
     }
-    // Keyed on `transcript_version` because `TimelineHost` exposes no notice-only version
-    // guaranteed to advance across append, cold-chunk hydrate, merge_listed, and truncate.
+    // Same `transcript_version` hits without inspecting the transcript. When `version` advances
+    // (such as on streaming text deltas), `IndexEntry::sync` scans only `hot_len..` while
+    // `structural_rev`, `cold_count`, and the non-empty `[0]` / `[hot_len - 1]` IDs hold; any
+    // structural edit (`merge_from`, prepend, cold pack/unpack, revert, or in-place replacement)
+    // clears and rebuilds `by_shell` in place.
     let from_transcript = match s.transcript_version(session) {
         Some(version) => {
             let source = s.transcript_source_id();
             let hit = FINISHED_INDEX.with(|cell| {
                 let Ok(mut list) = cell.try_borrow_mut() else { return None };
-                let pos = list
-                    .iter()
-                    .position(|e| e.source == source && &*e.session == session && e.version == version)?;
-                if pos > 0 {
-                    let entry = list.remove(pos);
-                    list.insert(0, entry);
-                }
+                let pos = list.iter().position(|e| e.source == source && &*e.session == session && e.version == version)?;
+                if pos > 0 { list[..=pos].rotate_right(1); }
                 Some(list[0].by_shell.get(shell_id).cloned())
             });
             match hit {
                 Some(found) => found,
-                None => match s.with_transcript(session, build_index) {
-                    Some(map) => {
-                        let found = map.get(shell_id).cloned();
-                        ensure_rest_hook();
-                        FINISHED_INDEX.with(|cell| {
-                            let Ok(mut list) = cell.try_borrow_mut() else { return };
-                            if let Some(pos) = list
-                                .iter()
-                                .position(|e| e.source == source && &*e.session == session)
-                            {
-                                list.remove(pos);
-                            } else if list.len() >= MAX_INDEX_SESSIONS {
-                                list.pop();
-                            }
-                            list.insert(
-                                0,
-                                IndexEntry { source, session: Box::from(session), version, by_shell: map },
-                            );
-                        });
+                None => match s.with_transcript(session, |t| sync_and_lookup(source, session, version, shell_id, t)) {
+                    Some((found, inserted)) => {
+                        if inserted { ensure_rest_hook(); }
                         found
                     }
                     None => {
@@ -176,18 +227,7 @@ pub(crate) fn lookup_finished<S: TimelineHost>(
                 },
             }
         }
-        None => s
-            .with_transcript(session, |t| {
-                t.messages.iter().rev().find_map(|m| match m {
-                    Message::Notice(Notice { kind: NoticeKind::Finished(fin), .. })
-                        if !fin.subagent && fin.shell.as_deref() == Some(shell_id) =>
-                    {
-                        fin.shell_result.clone()
-                    }
-                    _ => None,
-                })
-            })
-            .flatten(),
+        None => s.with_transcript(session, |t| find_in_messages(&t.messages, shell_id)).flatten(),
     };
     from_transcript.or_else(|| s.inbox_for(session).and_then(|ib| find_in_inbox(ib, shell_id)))
 }
