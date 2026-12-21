@@ -269,7 +269,7 @@ map_visitor!('de, RawInputEntries<'de>, RawInputEntries(None), |map| {
 fn pretty_format_json(raw: &str) -> String {
     let push_nl = |out: &mut String, d: usize| { out.push('\n'); for _ in 0..d { out.push_str("  "); } };
     let (bytes, mut out) = (raw.as_bytes(), String::with_capacity(raw.len() + raw.len() / 4));
-    let (mut i, mut depth, mut after_open) = (0, 0, false);
+    let (mut i, mut depth, mut after_open) = (0usize, 0usize, false);
     while let Some(&b) = bytes.get(i) {
         if matches!(b, b' ' | b'\t' | b'\n' | b'\r') { i += 1; continue; }
         if matches!(b, b'}' | b']') {
