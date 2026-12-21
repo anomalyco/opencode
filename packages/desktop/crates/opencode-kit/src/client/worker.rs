@@ -11,7 +11,7 @@ use rune_core::Waker;
 use rune_core::machine::Effects;
 use crate::async_task::{AsyncQueue, async_queue};
 
-use self::writes::{handle_write, handle_write_boxed};
+use self::writes::handle_write_boxed;
 
 use super::{Incoming, Request, Server, Write, list};
 use crate::wire_error::{WireError, WireKind};
@@ -436,7 +436,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         queue: async_queue("opencode-write-session", move |(item, active)| {
                             let (s, i, wk) = (s.clone(), i.clone(), wk.clone());
                             async move {
-                                let flow = handle_write(item, s, i, wk).await;
+                                let flow = handle_write_boxed(item, s, i, wk).await;
                                 drop(active);
                                 flow
                             }
