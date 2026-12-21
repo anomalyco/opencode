@@ -14,7 +14,10 @@ const sizes = [
   [112, 30],
 ] as const
 
-async function setup(mono = false) {
+async function setup(
+  mono = false,
+  findFiles = async () => ["packages/tui/src/mini/footer.view.tsx", "packages/tui/src/mini/", "src/\u6587\u4ef6.ts"],
+) {
   const app = await createTestRenderer({
     width: 112,
     height: 30,
@@ -26,7 +29,7 @@ async function setup(mono = false) {
   const prompts: RunPrompt[] = []
   const footer = new RunFooter(app.renderer, {
     directory: () => "/project",
-    findFiles: async () => ["packages/tui/src/mini/footer.view.tsx", "packages/tui/src/mini/", "src/\u6587\u4ef6.ts"],
+    findFiles,
     agents: [{ id: "build", name: "Build", mode: "primary", hidden: false }],
     references: [],
     agent: "build",
@@ -362,6 +365,34 @@ test.each([false, true])("wrapped notices reserve space beside a six-line draft 
     expect(app.captureCharFrame()).toContain("Build")
     expect(app.renderer.currentFocusedEditor?.plainText).toBe(draft)
   } finally {
+    app.cleanup()
+  }
+})
+
+test("file mention autocomplete uses the latest line number without another search", async () => {
+  const pending = Promise.withResolvers<string[]>()
+  let slow = false
+  const app = await setup(false, () => (slow ? pending.promise : Promise.resolve(["notes.txt"])))
+  try {
+    await app.settle()
+    await app.mockInput.typeText("explain @notes.txt#1")
+    await app.settle()
+    expect(app.selected()).toBe("@notes.txt#1")
+
+    slow = true
+    await app.mockInput.typeText("2")
+    await app.settle()
+    expect(app.selected()).toBe("@notes.txt#12")
+    app.mockInput.pressEnter()
+    await app.settle()
+    app.mockInput.pressEnter()
+    await app.settle()
+    expect(app.prompts[0]?.parts[0]).toMatchObject({
+      filename: "notes.txt#12",
+      url: expect.stringMatching(/\?start=12&end=12$/),
+    })
+  } finally {
+    pending.resolve([])
     app.cleanup()
   }
 })
