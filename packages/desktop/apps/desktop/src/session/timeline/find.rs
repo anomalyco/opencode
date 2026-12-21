@@ -135,6 +135,10 @@ impl FindHost for App {
         self.timeline_fx.ends.recall.marks(session).visible()
     }
 
+    fn with_visible_timeline_rows(&self, session: &str, visit: &mut dyn FnMut(&[String])) {
+        self.timeline_fx.ends.recall.with_visible(session, visit);
+    }
+
     fn surrounding_timeline_rows(&self, session: &str, accept: &dyn Fn(&str) -> bool) -> (Option<String>, Option<String>) {
         let marks = self.timeline_fx.ends.recall.marks(session);
         let Some((rows, shown)) = marks.drawn_rows() else { return (None, None) };
@@ -203,6 +207,10 @@ impl FindHost for App {
 
     fn handle_input_fallback_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.switcher_key(ev, tx) || self.shortcut(ev, tx)
+    }
+
+    fn view_runs(&self) -> u64 {
+        App::view_runs(self)
     }
 }
 
