@@ -21,7 +21,7 @@ use opencode_feature_switcher::{
     FullTextRow, PaletteCommand, PaletteSetting, ProjectSwitcherHost, Scope, SessionMarks,
     SessionSearch, SharedRemoteSeed, Switcher, SwitcherHost, SwitcherPalette, merge_restore_origin,
 };
-use rustc_hash::FxHashMap;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -48,36 +48,65 @@ pub(super) fn init_caches(s: &mut App) {
 }
 static PALETTE_COMMANDS_CACHE: Slot<PaletteCommandsCache> = Slot::new();
 
-/// Exact O(1) stamp covering every host state input read by [`App::palette_commands`].
+/// Exact O(1) stamp covering built-in and static/dormant plugin inputs of [`App::palette_commands`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct PaletteCommandStamp {
-    route: u64,
-    sessions: (u64, u64),
-    projects: (u64, u64),
-    tabs: u64,
-    source: (u64, u64),
-    settings: u64,
-    layout: u64,
-    running: u64,
-    stops: u64,
-    queue_starts: u64,
-    inboxes: u64,
-    transcripts: u64,
-    background: u64,
-    reduced_motion: (u64, u64),
-    pickers_catalog: (u64, u64),
-    pickers_prefs_hash: u64,
-    checkout: u64,
+    route: u64, tabs: u64, settings: u64, layout: u64, running: u64, stops: u64,
+    queue_starts: u64, inboxes: u64, background: u64, pickers_prefs_hash: u64,
+    checkout: u64, plugins_hash: u64, keymap: u64,
+    sessions: (u64, u64), projects: (u64, u64), source: (u64, u64),
+    active_transcript: (u64, u64), reduced_motion: (u64, u64), pickers_catalog: (u64, u64),
     slots: [u64; 10],
-    plugins_hash: u64,
-    keymap: u64,
     locale: &'static str,
     flags: u8,
 }
 
+const MAX_PALETTE_SETTINGS_QUERIES: usize = 16;
+
+/// Exact O(1) stamp covering non-entity, non-shortcut inputs read by `settings::search::palette_settings`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PaletteSettingsStamp {
+    settings: u64, updater: u64, source: (u64, u64), slots: (u64, u64),
+    plugins: (u64, u64, u64), servers: (u64, u64, u64), locale: &'static str, flags: u8,
+}
+
+#[derive(Default)]
+struct PaletteSettingsCache {
+    stamp: Option<PaletteSettingsStamp>,
+    queries: Vec<(String, Vec<PaletteSetting>)>,
+}
+
+impl PaletteSettingsCache {
+    fn lookup(&self, stamp: &PaletteSettingsStamp, query: &str) -> Option<Vec<PaletteSetting>> {
+        if self.stamp.as_ref() != Some(stamp) { return None; }
+        self.queries.iter().find(|(q, _)| q.as_str() == query).map(|(_, rows)| rows.clone())
+    }
+
+    fn insert(&mut self, stamp: PaletteSettingsStamp, query: &str, rows: Vec<PaletteSetting>) {
+        if self.stamp != Some(stamp) {
+            self.stamp = Some(stamp);
+            self.queries.clear();
+        } else if let Some((_, slot)) = self.queries.iter_mut().find(|(q, _)| q.as_str() == query) {
+            *slot = rows;
+            return;
+        } else if self.queries.len() >= MAX_PALETTE_SETTINGS_QUERIES {
+            self.queries.remove(0);
+        }
+        self.queries.push((query.to_owned(), rows));
+    }
+
+    fn clear(&mut self) { self.stamp = None; self.queries.clear(); self.queries.shrink_to_fit(); }
+}
+
+struct CachedCommands {
+    stamp: PaletteCommandStamp, plugin_deps: u64, plugin_sig: u64,
+    builtins: Vec<(i64, PaletteCommand)>, merged: Arc<[PaletteCommand]>,
+}
+
 #[derive(Default)]
 struct PaletteCommandsCache {
-    entry: RefCell<Option<(PaletteCommandStamp, Arc<[PaletteCommand]>)>>,
+    entry: RefCell<Option<CachedCommands>>,
+    settings: RefCell<PaletteSettingsCache>,
 }
 
 #[inline]
@@ -100,88 +129,152 @@ fn palette_command_stamp(app: &App) -> PaletteCommandStamp {
     }
     let mut pl_h = DefaultHasher::new();
     (
-        Tracked::version(&app.plugins),
-        crate::plugin_host::epoch(),
-        crate::plugin_host::contrib::epoch(),
-        crate::plugin_host::services::store::generation(),
-        crate::plugin_host::console::version(),
-        crate::updater::revision_untracked(app),
-        crate::servers::version(),
-        crate::servers::runtime::version(),
-        crate::servers::health::version(),
-        Tracked::version(&app.workspace_panes.browser),
-        Tracked::version(&app.diag.debug),
-    )
-        .hash(&mut pl_h);
+        Tracked::version(&app.plugins), crate::plugin_host::epoch(), crate::plugin_host::contrib::epoch(),
+        crate::plugin_host::services::store::generation(), crate::plugin_host::console::version(),
+        crate::updater::revision_untracked(app), crate::servers::version(), crate::servers::runtime::version(),
+        crate::servers::health::version(), Tracked::version(&app.workspace_panes.browser), Tracked::version(&app.diag.debug),
+    ).hash(&mut pl_h);
     for (i, p) in Tracked::untracked(&app.plugins).running() {
         if !p.half.contribs.borrow().commands.is_empty() {
             (i, p.half.surface_version(p.adopted_script())).hash(&mut pl_h);
         }
     }
+    let active_id = app.active_session_id();
+    let active_transcript = active_id
+        .map_or((0, 0), |id| (Tracked::id(&app.transcripts), app.own_transcript_summary_version(id)));
+    // `session.retry.scheduled` is invariant in `own_transcript_summary_version`, yet `background::blocking` checks `Assistant::retry()`.
+    let active_retrying = active_id.is_some_and(|id| {
+        app.session_executing(id) && Tracked::untracked(&app.transcripts).get(id)
+            .is_some_and(|t| session_view::run_state::open_retry(t, app.session(id).and_then(SessionInfo::revert)).is_some())
+    });
     let open_root_exporting = app
         .open_root_session()
         .is_some_and(|id| app.exporting(crate::servers::runtime::active(app), &id));
     let flags = u8::from(Tracked::untracked(&app.window).is_settings())
         | (u8::from(app.narrow()) << 1)
         | (u8::from(open_root_exporting) << 2)
-        | (u8::from(crate::plugin_host::services::diag::memory_log_active()) << 3);
+        | (u8::from(crate::plugin_host::services::diag::memory_log_active()) << 3)
+        | (u8::from(active_retrying) << 4);
     PaletteCommandStamp {
-        route: Tracked::version(&app.route),
-        sessions: app.sessions_version(),
-        projects: app.projects_version(),
-        tabs: Tracked::version(&app.tabs),
-        source: (Tracked::id(&app.source), Tracked::version(&app.source)),
-        settings: Tracked::version(&app.settings),
-        layout: Tracked::version(&app.layout),
-        running: Tracked::version(&app.running),
-        stops: Tracked::version(&app.stops),
-        queue_starts: Tracked::version(&app.queue.starts),
-        inboxes: Tracked::version(&app.inboxes),
-        transcripts: Tracked::version(&app.transcripts),
+        route: Tracked::version(&app.route), tabs: Tracked::version(&app.tabs),
+        settings: Tracked::version(&app.settings), layout: Tracked::version(&app.layout),
+        running: Tracked::version(&app.running), stops: Tracked::version(&app.stops),
+        queue_starts: Tracked::version(&app.queue.starts), inboxes: Tracked::version(&app.inboxes),
         background: Tracked::version(&app.appearance_state.background),
-        reduced_motion: (
-            Tracked::version(&app.appearance_state.reduced_motion),
-            Tracked::version(&app.appearance_state.motion),
-        ),
-        pickers_catalog: (
-            Tracked::id(&app.composer_ext.pickers.catalog),
-            Tracked::version(&app.composer_ext.pickers.catalog),
-        ),
-        pickers_prefs_hash: pk_h.finish(),
-        checkout: app.checkout.version(),
+        pickers_prefs_hash: pk_h.finish(), checkout: app.checkout.version(),
+        plugins_hash: pl_h.finish(), keymap: crate::keymap::overrides::version(),
+        sessions: crate::session_viewed::sessions_version_excluding_viewed(app),
+        projects: app.projects_version(), source: (Tracked::id(&app.source), Tracked::version(&app.source)),
+        active_transcript,
+        reduced_motion: (Tracked::version(&app.appearance_state.reduced_motion), Tracked::version(&app.appearance_state.motion)),
+        pickers_catalog: (Tracked::id(&app.composer_ext.pickers.catalog), Tracked::version(&app.composer_ext.pickers.catalog)),
         slots: [
-            slot_ver(app, &crate::add_menu::ADD_MENU),
-            slot_ver(app, &crate::new_worktree::NEW_WORKTREE),
-            slot_ver(app, &crate::panels::SIDE),
-            slot_ver(app, &crate::settings::SETTINGS_SCREEN),
-            slot_ver(app, &crate::session::meta::flags::FLAGS),
-            slot_ver(app, &crate::egg::EGG),
-            slot_ver(app, &crate::files::FILES),
-            slot_ver(app, &crate::rewind::REWIND),
-            slot_ver(app, &crate::terminal::TERMINAL),
-            slot_ver(app, &crate::review::REVIEW),
+            slot_ver(app, &crate::add_menu::ADD_MENU), slot_ver(app, &crate::new_worktree::NEW_WORKTREE),
+            slot_ver(app, &crate::panels::SIDE), slot_ver(app, &crate::settings::SETTINGS_SCREEN),
+            slot_ver(app, &crate::session::meta::flags::FLAGS), slot_ver(app, &crate::egg::EGG),
+            slot_ver(app, &crate::files::FILES), slot_ver(app, &crate::rewind::REWIND),
+            slot_ver(app, &crate::terminal::TERMINAL), slot_ver(app, &crate::review::REVIEW),
         ],
-        plugins_hash: pl_h.finish(),
-        keymap: crate::keymap::overrides::version(),
-        locale: opencode_i18n::locale().id(),
-        flags,
+        locale: opencode_i18n::locale().id(), flags,
     }
 }
 
-fn build_palette_commands(app: &App) -> Arc<[PaletteCommand]> {
-    Arc::from(
-        App::palette_commands(app)
-            .into_iter()
-            .map(|c| PaletteCommand {
-                id: c.id,
-                title: c.title.into(),
-                description: c.description.into(),
-                hint: c.keys,
-                chord: c.keys.is_none().then(|| c.effective_chord()).flatten(),
-                featured: c.featured,
+fn palette_settings_stamp(app: &App) -> PaletteSettingsStamp {
+    let flags = u8::from(app.narrow()) | (u8::from(app.live() && crate::servers::local_server_disabled()) << 1);
+    PaletteSettingsStamp {
+        settings: Tracked::version(&app.settings), updater: crate::updater::revision_untracked(app),
+        source: (Tracked::id(&app.source), Tracked::version(&app.source)),
+        slots: (slot_ver(app, &crate::settings::SETTINGS_PAGES), slot_ver(app, &crate::session::meta::flags::FLAGS)),
+        plugins: (Tracked::version(&app.plugins), crate::plugin_host::epoch(), crate::plugin_host::contrib::epoch()),
+        servers: (crate::servers::version(), crate::servers::runtime::version(), crate::servers::health::version()),
+        locale: opencode_i18n::locale().id(), flags,
+    }
+}
+
+/// Stamps every running plugin command's recorded `cx::answer` dependencies (e.g. `Dep::TimelineTurns`).
+fn plugin_command_deps(app: &App) -> u64 {
+    let plugins = Tracked::untracked(&app.plugins);
+    let answers = plugins.command_answers.borrow();
+    let (mut h, mut key) = (DefaultHasher::new(), String::new());
+    for (i, p) in plugins.running() {
+        let Some(script) = p.adopted_script() else { continue };
+        let (cmds, entered) = (p.half.contribs.borrow(), script.is_entered());
+        for c in &cmds.commands {
+            for name in ["enabled", "hidden"] {
+                if c.f(name).is_none() { continue; }
+                if entered { (i, c.key, name, 2u8).hash(&mut h); continue; }
+                key.clear(); key.push_str("command:"); key.push_str(c.key); key.push(':'); key.push_str(name);
+                match answers.get(&key) {
+                    Some(a) => (i, c.key, name, 1u8, crate::plugin_host::cx::stamp(app, a.reads())).hash(&mut h),
+                    None => (i, c.key, name, 0u8).hash(&mut h),
+                }
+            }
+        }
+    }
+    h.finish()
+}
+
+fn build_builtin_commands(app: &App) -> Vec<(i64, PaletteCommand)> {
+    let mut out: Vec<(i64, usize, PaletteCommand)> = app.kernel.commands.iter_with_keybinds()
+        .filter(|(c, _)| !c.hidden && c.is_enabled(app)).enumerate().map(|(seq, (c, kb))| {
+            let hint = c.bind_id.and_then(Bind::by_id);
+            let chord = hint.is_none().then(|| crate::keymap::overrides::command(c.id).map_or_else(
+                || kb.and_then(|k| k.chords().first().copied()), |k| k.chords().first().copied(),
+            )).flatten();
+            (i64::from(c.order), seq, PaletteCommand {
+                id: c.id, title: c.title_for(app).into(),
+                description: c.description_text().unwrap_or("").into(), hint, chord, featured: false,
             })
-            .collect::<Vec<_>>(),
-    )
+        }).collect();
+    out.sort_unstable_by_key(|(order, seq, _)| (*order, *seq));
+    out.into_iter().map(|(order, _, cmd)| (order, cmd)).collect()
+}
+
+fn build_plugin_commands(app: &App) -> (u64, Vec<(i64, PaletteCommand)>) {
+    let (mut h, mut out) = (DefaultHasher::new(), Vec::new());
+    for (order, c) in crate::plugin_host::commands(app, true) {
+        if c.hidden { continue; }
+        let ord = order.unwrap_or(i64::MAX);
+        let chord = c.keys.is_none().then(|| c.effective_chord()).flatten();
+        (ord, c.id, c.title, c.description, c.keys, chord, c.featured).hash(&mut h);
+        out.push((ord, PaletteCommand {
+            id: c.id, title: c.title.into(), description: c.description.into(), hint: c.keys, chord, featured: c.featured,
+        }));
+    }
+    (h.finish(), out)
+}
+
+fn merge_palette_commands(builtins: &[(i64, PaletteCommand)], plugins: Vec<(i64, PaletteCommand)>) -> Arc<[PaletteCommand]> {
+    if plugins.is_empty() { return builtins.iter().map(|(_, c)| c.clone()).collect(); }
+    let mut all: Vec<(i64, bool, usize, PaletteCommand)> = Vec::with_capacity(builtins.len() + plugins.len());
+    all.extend(builtins.iter().enumerate().map(|(s, (o, c))| (*o, false, s, c.clone())));
+    all.extend(plugins.into_iter().enumerate().map(|(s, (o, c))| (o, true, s, c)));
+    all.sort_unstable_by_key(|(o, p, s, _)| (*o, *p, *s));
+    all.into_iter().map(|(_, _, _, c)| c).collect()
+}
+
+fn resolve_palette_commands(app: &App) -> (PaletteCommandStamp, u64, Arc<[PaletteCommand]>) {
+    let (stamp, plugin_deps) = (palette_command_stamp(app), plugin_command_deps(app));
+    let Some(cache) = app.kernel.slots.try_untracked(&PALETTE_COMMANDS_CACHE) else {
+        let (builtins, (sig, plugins)) = (build_builtin_commands(app), build_plugin_commands(app));
+        return (stamp, sig, merge_palette_commands(&builtins, plugins));
+    };
+    let hit = cache.entry.borrow().as_ref().and_then(|e| {
+        (e.stamp == stamp && e.plugin_deps == plugin_deps).then(|| (e.plugin_sig, Arc::clone(&e.merged)))
+    });
+    if let Some((sig, merged)) = hit { return (stamp, sig, merged); }
+    let (sig, plugins) = build_plugin_commands(app);
+    let next_deps = plugin_command_deps(app);
+    let same = cache.entry.borrow_mut().as_mut().filter(|e| e.stamp == stamp && e.plugin_sig == sig).map(|e| {
+        e.plugin_deps = next_deps;
+        Arc::clone(&e.merged)
+    });
+    if let Some(merged) = same { return (stamp, sig, merged); }
+    let prev = cache.entry.borrow_mut().take_if(|e| e.stamp == stamp).map(|e| e.builtins);
+    let builtins = prev.unwrap_or_else(|| build_builtin_commands(app));
+    let merged = merge_palette_commands(&builtins, plugins);
+    *cache.entry.borrow_mut() = Some(CachedCommands { stamp, plugin_deps: next_deps, plugin_sig: sig, builtins, merged: Arc::clone(&merged) });
+    (stamp, sig, merged)
 }
 
 /// Whether any session-search surface in this window is open or active (untracked read for quiet
@@ -236,11 +329,8 @@ impl SwitcherHost for App {
     }
 
     fn sessions_version(&self) -> (u64, u64) {
-        (
-            Tracked::id(&self.sessions),
-            Tracked::version(&self.sessions)
-                .wrapping_add(Tracked::version(&self.recent_page)),
-        )
+        let (id, ver) = crate::session_viewed::sessions_version_excluding_viewed(self);
+        (id, ver.wrapping_add(Tracked::version(&self.recent_page)))
     }
 
     fn projects_version(&self) -> (u64, u64) {
@@ -332,53 +422,38 @@ impl SwitcherHost for App {
         .unwrap_or(false)
     }
 
-    fn palette_commands(&self) -> Vec<PaletteCommand> {
-        self.palette_commands_arc().to_vec()
-    }
+    fn palette_commands(&self) -> Vec<PaletteCommand> { self.palette_commands_arc().to_vec() }
 
-    fn palette_commands_arc(&self) -> Arc<[PaletteCommand]> {
-        let stamp = palette_command_stamp(self);
-        if let Some(cache) = self.kernel.slots.try_untracked(&PALETTE_COMMANDS_CACHE) {
-            if let Some(hit) = cache
-                .entry
-                .borrow()
-                .as_ref()
-                .filter(|(prev, _)| *prev == stamp)
-                .map(|(_, cmds)| Arc::clone(cmds))
-            {
-                return hit;
-            }
-            let built = build_palette_commands(self);
-            *cache.entry.borrow_mut() = Some((stamp, Arc::clone(&built)));
-            return built;
-        }
-        build_palette_commands(self)
-    }
+    fn palette_commands_arc(&self) -> Arc<[PaletteCommand]> { resolve_palette_commands(self).2 }
 
     fn palette_data_rev(&self) -> Option<u64> {
-        let ft_rev = self
-            .kernel
-            .slots
-            .try_untracked(&crate::fulltext::FULLTEXT)
+        let ft_rev = self.kernel.slots.try_untracked(&crate::fulltext::FULLTEXT)
             .map_or(0, |ft| ft.displayed_rev(crate::fulltext::Surface::Palette));
+        let (cmd_stamp, plugin_sig, _) = resolve_palette_commands(self);
         let mut h = DefaultHasher::new();
         (
-            palette_command_stamp(self),
-            Tracked::version(&self.project_state.used),
-            Tracked::version(&self.project_state.closed),
-            ft_rev,
-            slot_ver(self, &crate::settings::SETTINGS_PAGES),
-            Tracked::version(&self.fixture_run.fixture),
-        )
-            .hash(&mut h);
+            cmd_stamp, plugin_sig, Tracked::version(&self.project_state.used), Tracked::version(&self.project_state.closed),
+            ft_rev, slot_ver(self, &crate::settings::SETTINGS_PAGES), Tracked::version(&self.fixture_run.fixture),
+        ).hash(&mut h);
         Some(h.finish())
     }
 
     fn palette_settings(&self, query: &str) -> Vec<PaletteSetting> {
-        crate::settings::search::palette_settings(self, query)
-            .into_iter()
-            .map(|e| PaletteSetting { id: e.id, title: e.title, where_: e.where_ })
-            .collect()
+        let trimmed = query.trim();
+        if trimmed.is_empty() { return Vec::new(); }
+        let stamp = palette_settings_stamp(self);
+        let build = || {
+            crate::settings::search::palette_settings(self, trimmed)
+                .into_iter()
+                .map(|e| PaletteSetting { id: e.id, title: e.title, where_: e.where_ })
+                .collect::<Vec<_>>()
+        };
+        let Some(cache) = self.kernel.slots.try_untracked(&PALETTE_COMMANDS_CACHE) else { return build() };
+        let hit = cache.settings.borrow().lookup(&stamp, trimmed);
+        if let Some(hit) = hit { return hit; }
+        let built = build();
+        cache.settings.borrow_mut().insert(stamp, trimmed, built.clone());
+        built
     }
 
     fn reveal_setting(&mut self, id: &str, tx: &mut Tx) {
@@ -451,6 +526,7 @@ impl SwitcherHost for App {
 
     fn after_switcher_close(&mut self, restore_composer: bool) {
         self.composer.focused = restore_composer && self.has_composer();
+        if let Some(cache) = self.kernel.slots.try_untracked(&PALETTE_COMMANDS_CACHE) { cache.settings.borrow_mut().clear(); }
     }
 
     fn open_session(&mut self, id: &str, find: Option<(&str, &str)>, tx: &mut Tx) {
@@ -578,7 +654,7 @@ impl App {
     pub(crate) fn merged_roots<'a>(&'a self, extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
         let sessions = &*self.sessions;
         let cap = sessions.iter().filter(|s| s.parent.is_none()).count().saturating_add(extra.len());
-        let mut by_id: FxHashMap<&'a str, &'a SessionInfo> = FxHashMap::with_capacity_and_hasher(cap, Default::default());
+        let mut by_id: HashMap<&'a str, &'a SessionInfo> = HashMap::with_capacity(cap);
         for s in sessions.iter().filter(|s| s.parent.is_none()).chain(extra) {
             if by_id.get(s.id.as_str()).is_none_or(|old| s.updated > old.updated) {
                 by_id.insert(s.id.as_str(), s);
