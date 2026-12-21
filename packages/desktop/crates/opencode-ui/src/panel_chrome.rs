@@ -137,9 +137,20 @@ fn filter_clear_shell(p: &Pal) -> El {
         .child(icon(&ic::CLOSE, 16.0).color(p.icon_muted))
 }
 
-fn filter_field_frame(p: &Pal, hovered_key: &str, focused: bool, input: El, clear: Option<El>) -> El {
+/// The whole 28 pt box focuses `input_key`, not just the 16 pt line of text inside it: a press
+/// on the magnifier or the padding lands on the frame, which the input itself never sees.
+fn filter_field_frame<S: 'static>(p: &Pal, hovered_key: &str, input_key: &str, focused: bool, input: El, clear: Option<El>) -> El {
+    let input_key = input_key.to_owned();
     let field = row()
         .key(hovered_key.to_owned())
+        // A press target only: not a control of its own in Tab order or the a11y tree.
+        .role("none")
+        .tab_index(-1)
+        .on_press(move |_: &mut S, tx: &mut Tx| {
+            if tx.focused() != Some(input_key.as_str()) {
+                tx.focus(input_key.clone(), false);
+            }
+        })
         .w_full()
         .h(28.0)
         .mt(3.0)
@@ -179,7 +190,7 @@ pub fn filter_field<S: 'static>(
         .on_submit(on_submit)
         .on_input_key(on_key);
     let clear_btn = (!edit.text.is_empty()).then(|| filter_clear_shell(p).on_press(clear));
-    filter_field_frame(p, hovered_key, edit.focused, input, clear_btn)
+    filter_field_frame::<S>(p, hovered_key, key, edit.focused, input, clear_btn)
 }
 
 /// Files' workspace tree (`@pierre/trees` as Desktop styles it): 12 at 500.
