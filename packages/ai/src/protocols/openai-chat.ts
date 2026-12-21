@@ -277,7 +277,7 @@ export const OpenAIChatChoice = Schema.StructWithRest(
 const OpenAIChatError = Schema.StructWithRest(
   Schema.Struct({
     code: optionalNull(Schema.Union([Schema.String, Schema.Number])),
-    message: Schema.String,
+    message: optionalNull(Schema.String),
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
@@ -286,7 +286,7 @@ export const OpenAIChatEvent = Schema.StructWithRest(
   Schema.Struct({
     choices: optionalNull(Schema.Array(OpenAIChatChoice)),
     usage: optionalNull(OpenAIChatUsage),
-    error: optionalNull(OpenAIChatError),
+    error: optionalNull(Schema.Union([Schema.String, OpenAIChatError])),
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
@@ -1225,12 +1225,13 @@ const reasoningMetadata = (
 
 const step = (state: ParserState, event: OpenAIChatEvent) =>
   Effect.gen(function* () {
-    if (event.error) {
+    const error = event.error
+    if (error != null) {
       const body = ProviderShared.encodeJson(event)
       return yield* new AIError({
         reason: classifyProviderFailure({
-          message: event.error.message,
-          status: typeof event.error.code === "number" ? event.error.code : undefined,
+          message: typeof error === "string" ? error : (error.message ?? "OpenAI Chat stream error"),
+          status: typeof error !== "string" && typeof error.code === "number" ? error.code : undefined,
           rawBody: body,
         }),
       })
