@@ -1,4 +1,4 @@
-import { Effect, Schema, SchemaGetter, Stream } from "effect"
+import { Effect, Option, Schema, SchemaGetter, Stream } from "effect"
 import { Api } from "../api.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
@@ -76,7 +76,8 @@ const transcriptFields = {
   words: Schema.optional(
     Schema.Array(Schema.Struct({ word: Schema.String, start: Schema.Number, end: Schema.Number })),
   ),
-  usage: Schema.optional(NativeUsage),
+  // OpenAI-compatible hosts send their own usage shapes (OpenRouter: `{ seconds, cost }`); `usage` ignores them.
+  usage: Schema.optional(Schema.Unknown),
 }
 
 const EVENT_TYPES = new Set(["transcript.text.delta", "transcript.text.segment", "transcript.text.done", "error"])
@@ -242,7 +243,10 @@ const step = (state: State, frame: Frame) =>
     ? onEvent(state, frame)
     : decodeTranscript(frame.document).pipe(Effect.map((transcript) => [{ ...state, transcript }, []] as const))
 
-const usage = (value: Transcript["usage"]) => {
+const decodeUsage = Schema.decodeUnknownOption(NativeUsage)
+
+const usage = (raw: Transcript["usage"]) => {
+  const value = Option.getOrUndefined(decodeUsage(raw))
   if (value === undefined) return undefined
   if (value.type === "duration")
     return new Usage({ audio: { input: { seconds: value.seconds } }, native: { openai: value } })

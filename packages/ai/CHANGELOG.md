@@ -56,6 +56,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **OpenAI Transcription:** a response whose `usage` is not OpenAI's shape, such as OpenRouter's `{ seconds, cost }`, no longer fails the transcript with "sent an invalid stream event"; that usage is ignored, as `opencode-ai` already does.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
 - Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
 - Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.

@@ -167,6 +167,28 @@ describe("Transcription", () => {
     }),
   )
 
+  it.effect("ignores usage in a shape other than OpenAI's, such as OpenRouter's", () =>
+    Effect.gen(function* () {
+      const response = yield* Transcription.generate({
+        model: openaiTranscription("openai/whisper-large-v3-turbo"),
+        audio,
+      }).pipe(
+        Effect.provide(
+          layer((input) =>
+            Effect.succeed(
+              input.respond(JSON.stringify({ text: "Hello there.", usage: { seconds: 1, cost: 0.0000075 } }), {
+                headers: { "content-type": "application/json" },
+              }),
+            ),
+          ),
+        ),
+      )
+
+      expect(response.text).toBe("Hello there.")
+      expect(response.usage).toBeUndefined()
+    }),
+  )
+
   it.effect("streams diarized segments and finishes with the accumulated segments", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
