@@ -634,24 +634,6 @@ impl BrowserHost {
         tab.title = title.to_owned();
         tab.can_go_back = true;
         self.tabs.push(tab);
-        if let Some(prev_id) = self.focused_tab.filter(|&prev| prev != id)
-            && !self.visible_tabs.contains(&prev_id)
-            && !self.unthrottled_tabs.contains(&prev_id)
-            && let Some(prev) = self.tabs.iter_mut().find(|t| t.id == prev_id && !t.has_engine_tab)
-        {
-            // Skip eager `prev.surface.release_cpu_frame()`: neither `focus_tab` nor
-            // `set_visible_tabs` regenerates the synthetic 640x360 preview frame when focus
-            // immediately returns (e.g. MCP apps / PDF tabs) or a second pane shows both mock tabs
-            // before `visible_tabs` syncs. Stepping to `Hidden { snapshot: Dropped }` matches
-            // `set_visible_tabs` so `release_inactive_cpu_frames` reclaims resting mock tabs.
-            crate::residency::step(
-                &mut prev.residency,
-                crate::residency::ResidencyEvent::BecameHidden {
-                    now: rune::time::Instant::now(),
-                    retain_snapshot: false,
-                },
-            );
-        }
         self.focused_tab = Some(id);
         self.set_mock_status(status);
         id

@@ -155,6 +155,7 @@ impl PlaneRecycler for WeakBgraRecycler {
 pub(super) struct BgraPool {
     inner: Arc<Mutex<BgraPoolInner>>,
     active: AtomicBool,
+    closed: bool,
 }
 
 impl BgraPool {
@@ -244,6 +245,22 @@ impl BgraPool {
         out.extend(drained.into_iter().map(|entry| entry.buf));
     }
 
+    /// Non-blocking pre-close for opportunistic tab eviction: marks `inner.closed`, clears idle
+    /// buffers, and records `self.closed` so [`Drop`] never acquires `self.inner.lock()`. Returns
+    /// `None` without mutating state when `self.inner` is contended (or poisoned).
+    pub(super) fn try_close(&mut self) -> Option<Vec<Vec<u8>>> {
+        let drained = {
+            let Ok(mut inner) = self.inner.try_lock() else {
+                return None;
+            };
+            inner.closed = true;
+            self.active.store(false, Ordering::Release);
+            inner.reset(0)
+        };
+        self.closed = true;
+        Some(drained.into_iter().map(|entry| entry.buf).collect())
+    }
+
     pub(super) fn estimated_bytes(&self) -> usize {
         if !self.active.load(Ordering::Relaxed) {
             return 0;
@@ -270,6 +287,9 @@ impl BgraPool {
 
 impl Drop for BgraPool {
     fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
         let drained = {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             inner.closed = true;
@@ -315,6 +335,12 @@ impl DoubleBgra {
         if self.history.capacity() > 0 {
             histories.push(std::mem::take(&mut self.history));
         }
+    }
+
+    /// Non-blocking pre-close of `self.pool` so dropping this `DoubleBgra` cannot block on
+    /// `BgraPool::drop`. Returns `None` without mutating state when the pool is contended.
+    pub(super) fn try_close_pool(&mut self) -> Option<Vec<Vec<u8>>> {
+        self.pool.try_close()
     }
 
     #[allow(clippy::too_many_arguments)]
