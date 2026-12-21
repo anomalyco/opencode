@@ -8,7 +8,7 @@ use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
 use rune_core::time::Instant;
-use serde::Deserialize;
+use serde_json::Value;
 
 use super::{Server, encode_component, message_id};
 use crate::async_task::BoxFuture;
@@ -105,18 +105,14 @@ impl Server {
         Box::pin(async move {
             // What Desktop's request rejects with (`destination.ts:60-64`): its status, or nothing more.
             let failed = |status: Option<u16>| UploadError::failed(status.map_or_else(|| "Upload failed".to_owned(), |n| format!("Upload failed with status {n}")));
-            let tmp = self
-                .get_json_with("/api/info", parse_info_tmp)
-                .await
-                .map_err(|e| match e.kind {
-                    WireKind::Status { status: status @ (401 | 403), .. } => UploadError::Unauthorized(status),
-                    WireKind::Redirected { status, .. } => UploadError::Redirected(status),
-                    WireKind::NotOpenCode { status, ref what } if (200..300).contains(&status) && what.contains("text/html") => UploadError::Redirected(status),
-                    _ => UploadError::failed(e.to_string()),
-                })?
-                .ok_or_else(|| UploadError::failed("GET /api/info: no paths.tmp"))?;
+            let info = self.get("/api/info").await.map_err(|e| match e.kind {
+                WireKind::Status { status: status @ (401 | 403), .. } => UploadError::Unauthorized(status),
+                WireKind::Redirected { status, .. } => UploadError::Redirected(status),
+                WireKind::NotOpenCode { status, ref what } if (200..300).contains(&status) && what.contains("text/html") => UploadError::Redirected(status),
+                _ => UploadError::failed(e.to_string()),
+            })?;
+            let tmp = info["paths"]["tmp"].as_str().ok_or_else(|| UploadError::failed("GET /api/info: no paths.tmp"))?;
             let target = format!("{}/uploads/{}/{name}", tmp.trim_end_matches('/'), message_id());
-            drop(tmp);
             let path = format!(
                 "/api/experimental/fs/write?location%5Bdirectory%5D={}&path={}",
                 encode_component(directory),
@@ -200,10 +196,8 @@ impl Server {
                 return Err(UploadError::Redirected(status));
             }
             let text = read_response_bounded(resp.body_mut(), reader.sent, reader.report)?;
-            let written = crate::json::from_str::<WriteResponse>(&text)
-                .map_err(|_| failed(None))?
-                .data
-                .path;
+            let v: Value = crate::json::from_str(&text).map_err(|_| failed(None))?;
+            let written = v["data"]["path"].as_str().map(str::to_owned).ok_or_else(|| failed(None))?;
             crate::servers::fs::invalidate_file(&self.base, directory, &target);
             if written != target {
                 crate::servers::fs::invalidate_file(&self.base, directory, &written);
@@ -211,35 +205,6 @@ impl Server {
             Ok(written)
         })
     }
-}
-
-#[derive(Deserialize)]
-struct InfoResponse {
-    #[serde(default)]
-    paths: Option<InfoPaths>,
-}
-
-#[derive(Deserialize)]
-struct InfoPaths {
-    #[serde(default)]
-    tmp: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct WriteResponse {
-    data: WriteResponseData,
-}
-
-#[derive(Deserialize)]
-struct WriteResponseData {
-    path: String,
-}
-
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn parse_info_tmp(bytes: &[u8]) -> Result<Option<String>, String> {
-    crate::json::from_slice::<Option<InfoResponse>>(bytes)
-        .map(|info| info.and_then(|i| i.paths).and_then(|p| p.tmp))
-        .map_err(|e| e.to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
