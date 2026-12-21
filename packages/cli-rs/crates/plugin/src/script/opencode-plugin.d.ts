@@ -1495,6 +1495,7 @@ declare module "opencode:plugin" {
       opencode_api?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
+      litellm_gateways?: boolean
       portkey?: boolean
       bifrost?: boolean
       browser_stream_tunnel?: boolean

@@ -1,3 +1,4 @@
+import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
@@ -7,18 +8,19 @@ import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { acceptsLiteLLMToken } from "@opencode/core/oauth/litellm"
 import { LiteLLMPlugin } from "@opencode/core/plugin/provider/litellm"
 import { Provider } from "@opencode/core/provider"
-import { Document, Info } from "@opencode/schema/config"
+import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Clock, Effect, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import captured from "../fixture/litellm.json"
 import { withEnv } from "../fixture/env"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
-import { chatHeaders, identityHeaders, pick } from "./chat-request"
+import { chatHeaders, chatRequest, identityHeaders, pick } from "./chat-request"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -126,12 +128,12 @@ const proxy = Effect.acquireRelease(
   ({ server }) => Effect.promise(() => server.stop(true)),
 )
 
-const configure = Effect.fn(function* (providers?: unknown) {
+const configure = Effect.fn(function* (providers: unknown = {}, gateways = false) {
   const config = yield* Config.Test
   yield* config.setEntries([
     new Document({
       type: "document",
-      info: decode(providers ? { providers } : {}),
+      info: decode({ providers, experimental: { litellm_gateways: gateways } }),
     }),
   ])
 })
@@ -203,21 +205,69 @@ const discoveredModel = (id: string) =>
     return yield* eventually(models.get(providerID, Model.ID.make(id)), (model) => model !== undefined)
   })
 
+describe("acceptsLiteLLMToken", () => {
+  const sign = {
+    baseURL: "https://proxy.example.com",
+    clientID: "client",
+    tokenEndpoint: "https://proxy.example.com/token",
+    revocationEndpoint: "https://proxy.example.com/revoke",
+    resource: "https://proxy.example.com",
+  }
+  const oauth = (metadata?: Record<string, unknown>) =>
+    Credential.OAuth.make({
+      type: "oauth",
+      methodID,
+      access: "token",
+      refresh: "refresh",
+      expires: 0,
+      ...(metadata === undefined ? {} : { metadata }),
+    })
+
+  test("only checks browser credentials belonging to a LiteLLM provider", () => {
+    const credential = oauth(sign)
+    expect(acceptsLiteLLMToken(credential, "https://other.example.com", { id: "other" })).toBe(true)
+    expect(acceptsLiteLLMToken(credential, "https://other.example.com", { id: "staging", canonical: "other" })).toBe(
+      true,
+    )
+    expect(
+      acceptsLiteLLMToken(credential, "https://proxy.example.com/v1", { id: "staging", canonical: "litellm" }),
+    ).toBe(true)
+    expect(acceptsLiteLLMToken(credential, "https://other.example.com", { id: "staging", canonical: "litellm" })).toBe(
+      false,
+    )
+  })
+
+  test("fails closed when a LiteLLM browser sign-in lacks decodable metadata", () => {
+    expect(acceptsLiteLLMToken(oauth(), "https://proxy.example.com", { id: providerID })).toBe(false)
+    expect(acceptsLiteLLMToken(oauth({ baseURL: sign.baseURL }), "https://proxy.example.com", { id: providerID })).toBe(
+      false,
+    )
+    expect(acceptsLiteLLMToken(oauth({ ...sign, clientID: 42 }), "https://proxy.example.com", { id: providerID })).toBe(
+      false,
+    )
+    expect(
+      acceptsLiteLLMToken(Credential.Key.make({ type: "key", key: "sk-key" }), "https://proxy.example.com", {
+        id: providerID,
+      }),
+    ).toBe(true)
+  })
+})
+
 // The browser: it follows the proxy's redirect back to OpenCode's loopback callback.
-const signIn = Effect.gen(function* () {
+const signIn = Effect.fn(function* (id = integrationID) {
   const integrations = yield* Integration.Service
-  const attempt = yield* integrations.oauth.connect({ integrationID, methodID })
+  const attempt = yield* integrations.oauth.connect({ integrationID: id, methodID })
   yield* Effect.promise(() => fetch(attempt.url, { headers: { Connection: "close" } }))
   return yield* eventually(
-    integrations.oauth.status({ integrationID, attemptID: attempt.attemptID }),
+    integrations.oauth.status({ integrationID: id, attemptID: attempt.attemptID }),
     (value) => value.status !== "pending",
   )
 })
 
 // Moves the stored sign-in to within the five minutes before expiry in which OpenCode renews it.
-const expireSoon = Effect.gen(function* () {
+const expireSoon = Effect.fn(function* (id = integrationID) {
   const credentials = yield* Credential.Service
-  const [stored] = yield* credentials.list(integrationID)
+  const [stored] = yield* credentials.list(id)
   if (stored?.value.type !== "oauth") throw new Error("Expected a sign-in")
   yield* credentials.update(stored.id, {
     value: Credential.OAuth.make({ ...stored.value, expires: (yield* Clock.currentTimeMillis) + 60_000 }),
@@ -824,6 +874,199 @@ describe("LiteLLMPlugin", () => {
     ),
   )
 
+  it.effect("only uses the default LiteLLM environment for the built-in gateway", () =>
+    withEnv({ ...unset, LITELLM_PROXY_API_KEY: "sk-key" }, () =>
+      Effect.gen(function* () {
+        const primary = yield* proxy
+        const other = yield* proxy
+        process.env.LITELLM_BASE_URL = primary.origin
+        const integrations = yield* Integration.Service
+        const bus = yield* Bus.Service
+        const settings = { staging: { canonical: "litellm", settings: { baseURL: other.origin } } }
+        yield* configure(settings)
+        yield* install()
+        yield* installConfig()
+        const id = Integration.ID.make("staging")
+        expect((yield* integrations.get(id))?.methods.map((m) => m.type)).toEqual(["key"])
+        yield* configure(settings, true)
+        yield* bus.publish(Event.Updated, {})
+        yield* eventually(integrations.get(id), (v) => !!v?.methods.some((m) => m.type === "oauth"))
+        yield* eventually(
+          Effect.sync(() => other.state.requests.length),
+          (n) => n > 0,
+        )
+        expect(other.state.requests.every((r) => !r.headers.has("authorization"))).toBe(true)
+        expect((yield* integrations.get(id))?.methods.some((m) => m.type === "env")).toBe(false)
+        yield* discoveredModel("claude-sonnet")
+        expect(primary.state.requests.some((r) => r.headers.get("authorization") === "Bearer sk-key")).toBe(true)
+      }),
+    ),
+  )
+
+  it.live("keeps named gateways' browser sessions, models and logout independent", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const staging = yield* proxy
+        const production = yield* proxy
+        const integrations = yield* Integration.Service
+        const credentials = yield* Credential.Service
+        const models = yield* Model.Service
+        const stage = Provider.ID.make("staging")
+        const prod = Provider.ID.make("production")
+        const shared = Model.ID.make("shared")
+        staging.state.generation = 10
+        staging.state.info = { data: [{ model_name: shared }, { model_name: "stage-only" }] }
+        production.state.info = { data: [{ model_name: shared }] }
+        yield* configure(
+          {
+            staging: { canonical: "litellm", settings: { baseURL: staging.origin } },
+            production: { canonical: "litellm", settings: { baseURL: production.origin } },
+          },
+          true,
+        )
+        yield* install()
+        yield* installConfig()
+        expect(yield* signIn(Integration.ID.make(stage))).toMatchObject({ status: "complete" })
+        yield* eventually(models.get(stage, shared), (model) => !!model)
+        expect(yield* models.get(prod, shared)).toBeUndefined()
+        expect(yield* signIn(Integration.ID.make(prod))).toMatchObject({ status: "complete" })
+        yield* eventually(models.get(prod, shared), (model) => !!model)
+        expect(yield* models.get(prod, Model.ID.make("stage-only"))).toBeUndefined()
+        const a = yield* chatRequest(stage, shared)
+        const b = yield* chatRequest(prod, shared)
+        expect(new URL(a.url).origin).toBe(staging.origin)
+        expect(a.headers.get("authorization")).toBe("Bearer sk-cli-11")
+        expect(new URL(b.url).origin).toBe(production.origin)
+        expect(b.headers.get("authorization")).toBe("Bearer sk-cli-1")
+
+        yield* expireSoon(Integration.ID.make(stage))
+        expect((yield* chatHeaders(stage, shared)).get("authorization")).toBe("Bearer sk-cli-12")
+        expect(staging.state.refreshes).toHaveLength(1)
+        expect(production.state.refreshes).toEqual([])
+
+        const [account] = yield* credentials.list(Integration.ID.make(stage))
+        if (!account) throw new Error("Expected a staging account")
+        yield* integrations.connection.remove(account.id)
+        yield* eventually(models.get(stage, shared), (model) => !model)
+        expect(staging.state.revoked).toHaveLength(1)
+        expect(production.state.revoked).toEqual([])
+        expect((yield* chatHeaders(prod, shared)).get("authorization")).toBe("Bearer sk-cli-1")
+        expect(staging.state.requests.some((r) => r.headers.get("authorization") === "Bearer sk-cli-1")).toBe(false)
+        expect(
+          production.state.requests.some((r) => /^Bearer sk-cli-1[12]$/.test(r.headers.get("authorization") ?? "")),
+        ).toBe(false)
+      }),
+    ),
+  )
+
+  it.live("reconciles named gateways on reload and rejects a sign-in issued by the previous proxy", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const first = yield* proxy
+        const next = yield* proxy
+        const bus = yield* Bus.Service
+        const integrations = yield* Integration.Service
+        const models = yield* Model.Service
+        const providers = yield* Provider.Service
+        const stage = Provider.ID.make("staging")
+        const id = Integration.ID.make(stage)
+        const model = Model.ID.make("claude-sonnet")
+        const config = (baseURL: string) => ({
+          staging: { canonical: "litellm", settings: { baseURL }, models: { pinned: {} } },
+        })
+        yield* configure()
+        yield* install()
+        yield* installConfig()
+        yield* configure(config(first.origin), true)
+        yield* bus.publish(Event.Updated, {})
+        yield* eventually(
+          integrations.get(id),
+          (value) => !!value?.methods.some((m) => m.type === "oauth" && m.id === methodID),
+        )
+        expect(yield* signIn(id)).toMatchObject({ status: "complete" })
+        yield* eventually(models.get(stage, model), (value) => !!value)
+        yield* configure(config(next.origin), true)
+        yield* bus.publish(Event.Updated, {})
+        yield* eventually(providers.get(stage), (p) => p?.settings?.baseURL === next.origin)
+        yield* eventually(models.get(stage, model), (value) => !value)
+        expect((yield* integrations.get(id))?.connections[0]?.status?.status).toBe("needs_auth")
+        expect(yield* Effect.flip(chatHeaders(stage, "pinned"))).toBeInstanceOf(Integration.AuthorizationError)
+        expect(next.state.requests.some((r) => r.headers.get("authorization") === "Bearer sk-cli-1")).toBe(false)
+        yield* configure()
+        yield* bus.publish(Event.Updated, {})
+        yield* eventually(integrations.get(id), (value) => !value)
+      }),
+    ),
+  )
+
+  it.live("accepts a LiteLLM sign-in when the configured baseURL uses a variable", () =>
+    withEnv({ ...unset, STAGING_URL: undefined }, () =>
+      Effect.gen(function* () {
+        const staging = yield* proxy
+        const models = yield* Model.Service
+        const providers = yield* Provider.Service
+        const bus = yield* Bus.Service
+        const stage = Provider.ID.make("staging")
+        const id = Integration.ID.make(stage)
+        const pinned = Model.ID.make("pinned")
+        const config = (baseURL: string) => ({
+          staging: { canonical: "litellm", settings: { baseURL }, models: { pinned: {} } },
+        })
+        yield* configure(config(staging.origin), true)
+        yield* install()
+        yield* installConfig()
+        expect(yield* signIn(id)).toMatchObject({ status: "complete" })
+        process.env.STAGING_URL = staging.origin
+        yield* configure(config("${STAGING_URL}"), true)
+        yield* bus.publish(Event.Updated, {})
+        yield* eventually(providers.get(stage), (provider) => provider?.settings?.baseURL === "${STAGING_URL}")
+        yield* eventually(models.get(stage, pinned), (model) => !!model)
+
+        const request = yield* chatRequest(stage, "pinned")
+        expect(new URL(request.url).origin).toBe(staging.origin)
+        expect(request.headers.get("authorization")).toBe("Bearer sk-cli-1")
+      }),
+    ),
+  )
+
+  it.live("fails closed when a LiteLLM browser sign-in has no decodable metadata", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const credentials = yield* Credential.Service
+        const integrations = yield* Integration.Service
+        const models = yield* Model.Service
+        yield* configure({
+          litellm: { settings: { baseURL: litellm.origin }, models: { pinned: {} } },
+        })
+        yield* credentials.create({
+          integrationID,
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID,
+            access: "sk-key",
+            refresh: "llm_srefresh_test",
+            expires: (yield* Clock.currentTimeMillis) + 3_600_000,
+            metadata: { baseURL: litellm.origin },
+          }),
+        })
+        yield* install()
+        yield* installConfig()
+        yield* eventually(models.get(providerID, Model.ID.make("pinned")), (model) => !!model)
+        const connection = yield* eventually(
+          integrations.get(integrationID).pipe(Effect.map((integration) => integration?.connections[0])),
+          (value) => value?.status?.status === "needs_auth",
+        )
+        expect(connection?.status).toEqual({
+          status: "needs_auth",
+          message: "Sign in to litellm for its configured LiteLLM proxy.",
+        })
+        expect(yield* Effect.flip(chatHeaders(providerID, "pinned"))).toBeInstanceOf(Integration.AuthorizationError)
+        expect(litellm.state.requests).toEqual([])
+      }),
+    ),
+  )
+
   it.live("signs in through the browser, renews once and revokes when removed", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
@@ -838,7 +1081,7 @@ describe("LiteLLMPlugin", () => {
           type: "oauth",
           label: "Sign in with LiteLLM",
         })
-        expect(yield* signIn).toMatchObject({ status: "complete" })
+        expect(yield* signIn()).toMatchObject({ status: "complete" })
         expect((yield* credentials.list(integrationID))[0]).toMatchObject({
           label: "alice@company.example · Payments",
           value: {
@@ -850,7 +1093,7 @@ describe("LiteLLMPlugin", () => {
 
         // A chat request and discovery can renew at once, and LiteLLM refuses a reused refresh token, so only one
         // renewal may reach it.
-        yield* expireSoon
+        yield* expireSoon()
         const connection = yield* integrations.connection.active(integrationID)
         if (!connection) throw new Error("Expected a connection")
         const renewed = yield* Effect.all(
@@ -878,7 +1121,7 @@ describe("LiteLLMPlugin", () => {
         ])
         expect(yield* eventually(modelIDs, (ids) => ids.length === 0)).toEqual([])
 
-        yield* signIn
+        yield* signIn()
         expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
       }),
     ),
@@ -891,11 +1134,11 @@ describe("LiteLLMPlugin", () => {
         const integrations = yield* Integration.Service
         yield* configure({ litellm: { settings: { baseURL: litellm.origin } } })
         yield* install()
-        yield* signIn
+        yield* signIn()
         yield* discoveredModel("claude-sonnet")
 
         litellm.state.refusal = "the user is no longer a member of the team this grant was issued for"
-        yield* expireSoon
+        yield* expireSoon()
         // The next background refresh of the model list is the first to need the renewed token.
         yield* TestClock.adjust("10 minutes")
         const connection = yield* eventually(
