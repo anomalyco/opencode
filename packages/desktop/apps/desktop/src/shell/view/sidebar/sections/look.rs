@@ -57,6 +57,57 @@ pub(super) fn wash(color: Color) -> El {
         .a11y_hidden()
 }
 
+/// Wraps a section tab pill (`role="tab"`) and its pinned trailing controls (`tail`, `acts`) as
+/// siblings inside a presentational hover-group box so close/action buttons never nest inside
+/// `role="tab"` while preserving exact geometry, fill, hover overlay, and focus-within reveal.
+pub(super) fn tab_body(
+    p: &Pal,
+    row_h: f32,
+    hover_bg: Color,
+    tab: El,
+    tail: Option<El>,
+    acts: Option<El>,
+) -> El {
+    el().key("body")
+        .role("none")
+        .w_full()
+        .h(row_h)
+        .radius(6.0)
+        .fill(p.bg_deep)
+        .hover(hover_bg)
+        .hover_group_focus()
+        .child(tab)
+        .children(tail)
+        .children(acts)
+}
+
+/// Places a row's [`tab_body`] inside its keyed, transition- and `matched`-wired slot, leaving
+/// `REACH` padding and any outer `marked_slot` muted-bell indicator outside the body wrapper.
+pub(super) fn tab_slot(
+    slot_key: &str,
+    uid: &str,
+    row_h: f32,
+    place: Place,
+    reduced_motion: bool,
+    virtual_band: bool,
+    body: El,
+) -> El {
+    let slot = super::apply_row_transition(
+        el().key(slot_key).w_full().h(row_h + super::REACH * 2.0).py(super::REACH).motion(super::GLIDE),
+        reduced_motion,
+        virtual_band,
+    );
+    // A layout switch flies a tab between the titlebar's strip and the sidebar. A tab that just
+    // moved within the list (into or out of a section) has no partner to fly from: it fades out
+    // where it was and in where it lands (`row_motion`).
+    let slot = if !place.moved {
+        opencode_ui::virtual_key::with_stack_key_parts(&[crate::view::tab_strip::MATCHED, "-", uid], |k| slot.matched(k))
+    } else {
+        slot
+    };
+    slot.child(body)
+}
+
 /// Two adjacent sections over loose tabs, and with `picks`, four of the loose tabs picked.
 #[cfg(not(target_arch = "wasm32"))]
 fn sections_scene(s: &mut App, picks: bool) {

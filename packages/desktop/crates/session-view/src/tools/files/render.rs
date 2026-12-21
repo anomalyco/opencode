@@ -13,7 +13,7 @@ use super::super::{
     write_file_disclosure_key,
 };
 use super::{
-    Entry, FileGroup, Item, Kind, RADIUS, RowShape, change_badge, diagnostics, file_trigger_face,
+    Entry, FileGroup, Item, Kind, RADIUS, RowShape, diagnostics, file_trigger_face,
     prefetch_lazy_patches, wrap_file_item,
 };
 use crate::disclosure::Disclosures;
@@ -378,7 +378,6 @@ fn file_item_inner(
     } else {
         0.0
     };
-    let change = change_badge(p, kind, counts);
     // Matches the contiguous keyed suffix of `trigger` inside `header` so Rune's sticky-header
     // hold (`fold_hidden_above`) and `recall::Marks::is_header_stuck` share one key.
     let sticky_key = format!("head/{row_key}");
@@ -400,7 +399,7 @@ fn file_item_inner(
     };
     let actions = target.and_then(|file| s.changed_file_actions(p, cx.session, file, &row_key));
     let trigger = s.attach_toggle(
-        file_trigger_face(p, shown, row_key, open, top, bottom, change, actions.is_some()),
+        file_trigger_face(p, shown, row_key, open, top, bottom, (kind, counts), actions.is_some()),
         toggle_args,
     );
     let views = diffs.map(|diffs| {

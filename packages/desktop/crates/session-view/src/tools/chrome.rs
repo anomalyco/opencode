@@ -188,14 +188,41 @@ pub(super) fn trigger_button_face(
                 .h(TOOL_CODE.line_px()),
         );
     }
+    let mut a11y_label = toggles.then(|| t.title.into_owned());
+    let push_part = |label: &mut Option<String>, part: &str| {
+        let part = part.trim();
+        if let Some(out) = label.as_mut() && !part.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(part);
+        }
+    };
     // Match official `basic-tool.css:107-110, 152-155` (`white-space: nowrap; overflow: hidden`)
     // by collapsing line breaks before `truncate_fade`, so multi-line inputs (such as MCP/plugin
     // tool args) cannot expand vertically out of this fixed 28 pt row and paint over neighbours.
-    if let Some(sub) = t
+    let sub = t
         .subtitle
         .map(plain::one_line_owned)
-        .filter(|x| !x.is_empty())
+        .filter(|x| !x.is_empty());
+    if let Some(sub_str) = sub.as_deref() {
+        push_part(&mut a11y_label, sub_str);
+    } else if t.console_command
+        && let Some(out) = a11y_label.as_mut()
+        && let Some(command) = c.summary().command()
     {
+        let (preview, more) = plain::one_line_prefix(command, 256);
+        if !preview.is_empty() {
+            if !out.is_empty() {
+                out.push_str(": ");
+            }
+            out.push_str(&preview);
+            if more {
+                out.push('\u{2026}');
+            }
+        }
+    }
+    if let Some(sub) = sub {
         // `basic-tool.css:111` sets `font-variant-numeric: tabular-nums` (inherited under
         // `message-part.css:1438`), which in Inter widens digits and operators (`=`, `/`, `*`).
         let font = if t.code {
@@ -235,6 +262,7 @@ pub(super) fn trigger_button_face(
         if a.is_empty() {
             continue;
         }
+        push_part(&mut a11y_label, &a);
         // `basic-tool.css:157`: `font-variant-numeric: tabular-nums` on tool arguments.
         words = words.child(
             readable(
@@ -253,6 +281,7 @@ pub(super) fn trigger_button_face(
         words = words.child(l);
     }
     if let Some(m) = t.matches {
+        push_part(&mut a11y_label, &m);
         let dot = el()
             .key("dot")
             .size(6.0, 6.0)
@@ -262,12 +291,17 @@ pub(super) fn trigger_button_face(
             .child(dot)
             .child(text(m).key("matches").font(UI).color(p.muted));
     }
-    let badge = codemode::repeat_badge(p, c.summary().repeat_count());
+    let repeat = c.summary().repeat_count();
+    let badge = codemode::repeat_badge(p, repeat);
     let decorated = t.tag.is_some() || badge.is_some();
-    if let Some((label, danger)) = t.tag {
-        words = words.child(crate::activity::tag(p, &label, danger));
+    if let Some((tag_label, danger)) = t.tag {
+        push_part(&mut a11y_label, &tag_label);
+        words = words.child(crate::activity::tag(p, &tag_label, danger));
     }
     if let Some(badge) = badge {
+        if a11y_label.is_some() && let Some(rep) = codemode::repeat_label(repeat) {
+            push_part(&mut a11y_label, &rep);
+        }
         words = words.child(badge);
     }
     let mut button = row()
@@ -283,7 +317,7 @@ pub(super) fn trigger_button_face(
         words = words.grow(1.0).h(TOOL_CODE.line_px());
     }
     button = button.child(words);
-    if toggles {
+    if let Some(label) = a11y_label {
         let glyph = if t.console_command && springing {
             let angle = if d.open() {
                 0.0
@@ -301,18 +335,6 @@ pub(super) fn trigger_button_face(
             .center()
             .frame_motion(INSTANT)
             .child(glyph);
-        let mut label = t.title.into_owned();
-        if t.console_command
-            && !d.open()
-            && let Some(command) = c.summary().command()
-        {
-            let (preview, more) = plain::one_line_prefix(command, 256);
-            label.push_str(": ");
-            label.push_str(&preview);
-            if more {
-                label.push('\u{2026}');
-            }
-        }
         button = button
             .child(a.group_opacity(
                 if d.open() || crate::style::hover_none() {
