@@ -350,12 +350,13 @@ impl Server {
         progress(Progress::Moved(moved.clone()));
         let mut replacements: Vec<String> = Vec::new();
         for (item, (old, id)) in plan.ordered.iter().zip(&moved) {
+            let admission = suffix_admission(item, old, replace);
             // A rewrite stopped by its bound withdraws what it sent, as a failed one does.
             if abort.load(Ordering::SeqCst) {
+                drop(admission);
                 self.withdraw_replacements(session, &replacements, progress).await;
                 return Err(aborted_error());
             }
-            let admission = suffix_admission(item, old, replace);
             // Recorded before sending: the server can admit a prompt whose response then fails.
             replacements.push(id.clone());
             let res = self.admit(session, id, &admission).await;
@@ -369,14 +370,14 @@ impl Server {
             self.withdraw_replacements(session, &replacements, progress).await;
             return Err(aborted_error());
         }
-        drop(replacements);
-        drop(moved);
         // Every copy is in, so the originals must go, however long that takes, or the queue
         // holds both.
         progress(Progress::Committed);
         if replace.is_some() {
             progress(Progress::Admitted);
         }
+        drop(replacements);
+        drop(moved);
         // An edit cancels last first: the strip shows each original until it goes, so its copies
         // never show out of order.
         let cancel_ids = suffix_cancel_ids(&plan.current, replace.is_some());
@@ -395,10 +396,10 @@ impl Server {
         }
         let pending = self.inbox_items(session).await?;
         validate_steer_edit(&pending, original, abort)?;
-        drop(pending);
         // A steered replacement can be delivered before a withdrawal reaches it, so the bound
         // waits for the admission and the edit returns only if it really did not go out.
         progress(Progress::Committed);
+        drop(pending);
         // An answer can be lost after the server admitted the steer: its receipt decides, so the
         // edit never both goes out and comes back to the composer.
         let body = with_delivery(admission, "steer");
