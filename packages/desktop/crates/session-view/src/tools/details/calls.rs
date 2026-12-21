@@ -72,61 +72,59 @@ impl NamedCall {
     }
 }
 
-struct MetaCalls<'a>(Option<&'a RawValue>);
-map_visitor!('de, MetaCalls<'de>, MetaCalls(None), |map| {
-    let mut tool_calls: Option<&'de RawValue> = None;
+// Stream `toolCalls` and each `input` map directly on the outer `serde_json` stream (last-wins on
+// duplicate keys, matching prior `map_visitor!` semantics). Lone surrogates or `1e999` inside
+// overridden or tool-less decoded fields therefore fail the enclosing decode instead of being
+// skipped as `RawValue`, and `toolCalls`/`input` share the outer recursion-depth budget.
+struct MetaCalls(Vec<NamedCall>);
+map_visitor!('de, MetaCalls, MetaCalls(Vec::new()), |map| {
+    let mut tool_calls = Vec::new();
     while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
-        if key.as_ref() == "toolCalls" { tool_calls = Some(map.next_value::<&'de RawValue>()?); }
+        if key.as_ref() == "toolCalls" { tool_calls = map.next_value::<OptCallList>()?.0; }
         else { map.next_value::<IgnoredAny>()?; }
     }
     Ok(MetaCalls(tool_calls))
 });
 
 #[derive(Default)]
-struct RawCall<'a> { tool: Option<Cow<'a, str>>, failed: bool, input: Option<&'a RawValue> }
+struct RawCall<'a> { tool: Option<Cow<'a, str>>, failed: bool, input: ParsedInput }
 map_visitor!('de, RawCall<'de>, RawCall::default(), |map| {
     let mut out = RawCall::default();
     while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
         match key.as_ref() {
             "tool" => out.tool = map.next_value::<LenientStr<'de>>()?.0,
             "status" => out.failed = map.next_value::<LenientStr<'de>>()?.0.as_deref() == Some("error"),
-            "input" => out.input = Some(map.next_value::<&'de RawValue>()?),
+            "input" => out.input = map.next_value::<ParsedInput>()?,
             _ => { map.next_value::<IgnoredAny>()?; }
         }
     }
     Ok(out)
 });
 
-struct CallList(Vec<NamedCall>);
-seq_visitor!('de, CallList, CallList(Vec::new()), |seq| {
-    let mut out: Vec<NamedCall> = Vec::new();
+struct OptCallList(Vec<NamedCall>);
+seq_visitor!('de, OptCallList, OptCallList(Vec::new()), |seq| {
+    let mut out = Vec::new();
     while let Some(raw) = seq.next_element::<RawCall<'de>>()? {
-        if let Some(call) = build_named_call(raw).map_err(de::Error::custom)? { out.push(call); }
+        if let Some(call) = build_named_call(raw) { out.push(call); }
     }
-    Ok(CallList(out))
-});
-
-type RawInputEntry<'a> = (Cow<'a, str>, &'a RawValue);
-struct RawInputEntries<'a>(Vec<RawInputEntry<'a>>);
-map_visitor!('de, RawInputEntries<'de>, RawInputEntries(Vec::new()), |map| {
-    let mut out: Vec<RawInputEntry<'de>> = Vec::new();
-    let mut index: Option<HashMap<Cow<'de, str>, usize>> = None;
-    while let Some((KeyStr(key), val)) = map.next_entry::<KeyStr<'de>, &'de RawValue>()? {
-        if let Some(by_key) = index.as_mut() {
-            if let Some(&pos) = by_key.get(&key) { out[pos].1 = val; }
-            else { let pos = out.len(); by_key.insert(key.clone(), pos); out.push((key, val)); }
-        } else if let Some(slot) = out.iter_mut().find(|(k, _)| *k == key) {
-            slot.1 = val;
-        } else {
-            out.push((key, val));
-            if out.len() > INPUT_INDEX_THRESHOLD { index = Some(out.iter().enumerate().map(|(i, (k, _))| (k.clone(), i)).collect()); }
-        }
-    }
-    Ok(RawInputEntries(out))
+    Ok(OptCallList(out))
 });
 
 #[derive(Default)]
 struct ParsedInput { title: Option<Box<str>>, summary: Option<Box<str>>, input: Box<[(Box<str>, InputVal)]>, hash: u64 }
+
+fn decode_input_val(raw_val: &RawValue) -> Result<InputVal, serde_json::Error> {
+    let raw = raw_val.get().trim();
+    let Some(rest) = raw.strip_prefix('"') else { return Ok(InputVal::Raw(Box::<str>::from(raw))) };
+    // `RawValue` already ran `serde_json`'s `ignore_str` (rejecting raw control bytes `< 0x20` and
+    // requiring a closing `"`), so an escape-free slice needs no second JSON parse.
+    let text = if let Some(inner) = rest.strip_suffix('"') && memchr::memchr(b'\\', inner.as_bytes()).is_none() {
+        Box::<str>::from(inner)
+    } else {
+        serde_json::from_str::<KeyStr<'_>>(raw)?.0.into_owned().into_boxed_str()
+    };
+    Ok(InputVal::Text(text))
+}
 
 fn bump_summary_used(used: &mut usize, any: &mut bool, key_len: usize, min_val: usize) {
     *used = used.saturating_add(if *any { 2 } else { 0 }).saturating_add(key_len).saturating_add(1).saturating_add(min_val);
@@ -143,35 +141,30 @@ fn preview_scalar(raw: &str) -> Result<Option<(Value, usize)>, serde_json::Error
     }
 }
 
-fn parse_input(raw_input: &str) -> Result<ParsedInput, serde_json::Error> {
-    let entries = serde_json::from_str::<RawInputEntries<'_>>(raw_input)?.0;
-    if entries.is_empty() { return Ok(ParsedInput::default()); }
+fn finish_input(shown: Vec<(Box<str>, InputVal)>) -> Result<ParsedInput, serde_json::Error> {
+    if shown.is_empty() { return Ok(ParsedInput::default()); }
     let (mut title, mut preview, mut summary_used, mut summary_any) = (None::<Box<str>>, Map::new(), 0usize, false);
-    let mut shown: Vec<(Box<str>, InputVal)> = Vec::with_capacity(entries.len());
     let mut ih = DefaultHasher::new();
-    for (key, raw_val) in entries {
-        let raw = raw_val.get().trim();
-        let val = if raw.starts_with('"') {
-            let text = serde_json::from_str::<KeyStr<'_>>(raw)?.0.into_owned();
-            if summary_used < CALL_ARGS_MAX_CHARS {
-                let (pref, _) = one_line_prefix(&text, CALL_ARG_VALUE_PREFILTER_CHARS);
-                if title.is_none() { title = Some(pref.char_indices().nth(200).map_or(pref.as_str(), |(i, _)| &pref[..i]).into()); }
-                bump_summary_used(&mut summary_used, &mut summary_any, key.len(), pref.chars().count().min(CALL_ARG_VALUE_MIN_CHARS));
-                preview.insert(key.as_ref().to_owned(), Value::String(pref));
-            } else if title.is_none() {
-                title = Some(one_line_prefix(&text, 200).0.into_boxed_str());
+    for (key, val) in &shown {
+        match val {
+            InputVal::Text(text) => {
+                if summary_used < CALL_ARGS_MAX_CHARS {
+                    let (pref, _) = one_line_prefix(text, CALL_ARG_VALUE_PREFILTER_CHARS);
+                    if title.is_none() { title = Some(pref.char_indices().nth(200).map_or(pref.as_str(), |(i, _)| &pref[..i]).into()); }
+                    bump_summary_used(&mut summary_used, &mut summary_any, key.len(), pref.chars().count().min(CALL_ARG_VALUE_MIN_CHARS));
+                    preview.insert(key.as_ref().to_owned(), Value::String(pref));
+                } else if title.is_none() {
+                    title = Some(one_line_prefix(text, 200).0.into_boxed_str());
+                }
             }
-            InputVal::Text(text.into_boxed_str())
-        } else {
-            if summary_used < CALL_ARGS_MAX_CHARS && let Some((sv, min_val)) = preview_scalar(raw)? {
-                bump_summary_used(&mut summary_used, &mut summary_any, key.len(), min_val);
-                preview.insert(key.as_ref().to_owned(), sv);
+            InputVal::Raw(raw) => {
+                if summary_used < CALL_ARGS_MAX_CHARS && let Some((sv, min_val)) = preview_scalar(raw)? {
+                    bump_summary_used(&mut summary_used, &mut summary_any, key.len(), min_val);
+                    preview.insert(key.as_ref().to_owned(), sv);
+                }
             }
-            InputVal::Raw(Box::<str>::from(raw))
-        };
-        let key_box = key.into_owned().into_boxed_str();
-        (&key_box, &val).hash(&mut ih);
-        shown.push((key_box, val));
+        }
+        (key, val).hash(&mut ih);
     }
     // Reuse `execute::call_args_summary` on the scalar-only preview map (stopped once
     // `CALL_ARGS_MAX_CHARS` is reached) so summary rules stay single-sourced and the crate-internal
@@ -180,28 +173,46 @@ fn parse_input(raw_input: &str) -> Result<ParsedInput, serde_json::Error> {
     Ok(ParsedInput { title, summary, input: shown.into_boxed_slice(), hash: ih.finish() })
 }
 
-fn build_named_call(raw: RawCall<'_>) -> Result<Option<NamedCall>, serde_json::Error> {
-    let Some(tool_cow) = raw.tool else { return Ok(None) };
-    let parsed = match raw.input.map(|rv| rv.get().trim()) {
-        Some(s) if s.starts_with('{') => parse_input(s)?,
-        _ => ParsedInput::default(),
-    };
-    let tool = tool_cow.into_owned().into_boxed_str();
+map_visitor!('de, ParsedInput, ParsedInput::default(), |map| {
+    let mut shown: Vec<(Box<str>, InputVal)> = Vec::new();
+    let mut index: Option<HashMap<Box<str>, usize>> = None;
+    while let Some((KeyStr(key), raw_val)) = map.next_entry::<KeyStr<'de>, &'de RawValue>()? {
+        let val = decode_input_val(raw_val).map_err(de::Error::custom)?;
+        if let Some(by_key) = index.as_mut() {
+            if let Some(&pos) = by_key.get(key.as_ref()) { shown[pos].1 = val; }
+            else {
+                let pos = shown.len();
+                let key_box = key.into_owned().into_boxed_str();
+                by_key.insert(key_box.clone(), pos);
+                shown.push((key_box, val));
+            }
+        } else if let Some(slot) = shown.iter_mut().find(|(k, _)| k.as_ref() == key.as_ref()) {
+            slot.1 = val;
+        } else {
+            shown.push((key.into_owned().into_boxed_str(), val));
+            if shown.len() > INPUT_INDEX_THRESHOLD {
+                index = Some(shown.iter().enumerate().map(|(i, (k, _))| (k.clone(), i)).collect());
+            }
+        }
+    }
+    finish_input(shown).map_err(de::Error::custom)
+});
+
+fn build_named_call(raw: RawCall<'_>) -> Option<NamedCall> {
+    let tool = raw.tool?.into_owned().into_boxed_str();
+    let parsed = raw.input;
     let mut h = DefaultHasher::new();
     (&tool, raw.failed, parsed.summary.as_deref(), !parsed.input.is_empty()).hash(&mut h);
-    Ok(Some(NamedCall {
+    Some(NamedCall {
         tool, summary: parsed.summary, title: parsed.title, failed: raw.failed,
         input: parsed.input, closed_hash: h.finish(), input_hash: parsed.hash,
         open_lines: AtomicU32::new(u32::MAX),
-    }))
+    })
 }
 
 pub(super) fn parse(raw_meta: &str) -> Vec<NamedCall> {
-    let Ok(MetaCalls(Some(raw_calls))) = serde_json::from_str::<MetaCalls<'_>>(raw_meta) else { return Vec::new() };
-    let raw_calls = raw_calls.get().trim();
-    if !raw_calls.starts_with('[') { return Vec::new(); }
-    let Ok(list) = serde_json::from_str::<CallList>(raw_calls) else { return Vec::new() };
-    list.0
+    let Ok(MetaCalls(calls)) = serde_json::from_str::<MetaCalls>(raw_meta) else { return Vec::new() };
+    calls
 }
 
 struct PrettySeed<'a, W> { w: &'a mut W, fmt: &'a mut PrettyFormatter<'static> }
