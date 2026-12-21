@@ -10,6 +10,7 @@ import {
   permissionAsked,
   shellNotice,
   startSession,
+  stepEnded,
   succeeded,
   textDelta,
   toolCalled,
@@ -253,6 +254,64 @@ describe("acp turn events over the wire", () => {
       { content: { text: "event reply" } },
       { content: { text: "media reply" } },
       { content: { text: "next" } },
+    ])
+  })
+
+  test("streams a wake that starts during admission of the next prompt", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch"
+          ? turn(sessionID, id)
+          : [
+              delivered(sessionID, "msg_wake"),
+              textDelta(sessionID, "msg_background", "background"),
+              ...turn(sessionID, id, textDelta(sessionID, "msg_next", "next")),
+            ],
+    })
+    const sessionID = acp.sessionId
+    await acp.prompt(sessionID, "launch")
+    expect((await acp.prompt(sessionID, "next")).stopReason).toBe("end_turn")
+    expect(turnUpdates(acp.updates).map(({ update }) => update)).toMatchObject([
+      { messageId: "msg_background", content: { text: "background" } },
+      { messageId: "msg_next", content: { text: "next" } },
+    ])
+  })
+
+  test("a slash command leaves an active wake streaming", async () => {
+    await using acp = await startSession()
+    const sessionID = acp.sessionId
+    await acp.prompt(sessionID, "launch")
+    acp.server.send(delivered(sessionID, "msg_wake"), textDelta(sessionID, "msg_reply", "before"))
+    await acp.waitForUpdate(({ update }) => update.sessionUpdate === "agent_message_chunk")
+    expect((await acp.prompt(sessionID, "/review")).stopReason).toBe("end_turn")
+    acp.server.send(textDelta(sessionID, "msg_reply", "after"), succeeded(sessionID))
+    await acp.prompt(sessionID, "next")
+    expect(turnUpdates(acp.updates).map(({ update }) => update)).toMatchObject([
+      { messageId: "msg_reply", content: { text: "before" } },
+      { messageId: "msg_reply", content: { text: "after" } },
+    ])
+  })
+
+  test("streams the rest of an active wake until the new prompt is delivered", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch"
+          ? turn(sessionID, id)
+          : [
+              textDelta(sessionID, "msg_wake_reply", "after"),
+              stepEnded(sessionID, "msg_wake_reply", { finish: "length" }),
+              ...turn(sessionID, id, textDelta(sessionID, "msg_next", "next")),
+            ],
+    })
+    const sessionID = acp.sessionId
+    await acp.prompt(sessionID, "launch")
+    acp.server.send(delivered(sessionID, "msg_wake"), textDelta(sessionID, "msg_wake_reply", "before"))
+    await acp.waitForUpdate(({ update }) => update.sessionUpdate === "agent_message_chunk")
+    expect(await acp.prompt(sessionID, "next")).toEqual({ stopReason: "end_turn", _meta: {} })
+    expect(turnUpdates(acp.updates).map(({ update }) => update)).toMatchObject([
+      { messageId: "msg_wake_reply", content: { text: "before" } },
+      { messageId: "msg_wake_reply", content: { text: "after" } },
+      { messageId: "msg_next", content: { text: "next" } },
     ])
   })
 
