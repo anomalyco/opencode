@@ -9,16 +9,14 @@ use rune_theme_opencode::icons as ic;
 
 use super::cache::{Entry, cached_entries, section_index};
 use super::conflicts::sequence_starts_with;
-use super::leader::leader_section;
 use super::row::build_shortcut_row;
 use super::{
     Capture, ConflictTarget, RECORD_KEYS_BUTTON_KEY, clear_search_record,
-    exit_search_record_to_text, reset_button_pressed, toggle_search_record,
+    exit_search_record_to_text, toggle_search_record,
 };
 use crate::host::SettingsHost;
 use crate::pages::{
-    self, filter_box, filter_clear_face, filter_field_with, ghost_button, header_beside,
-    tab_no_results,
+    self, filter_box, filter_clear_face, filter_field_with, header_beside, tab_no_results,
 };
 
 pub(super) const TITLE: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
@@ -276,7 +274,69 @@ fn finish_shortcuts_page(p: &Pal, head: El, cards: Vec<El>, query: &str) -> El {
     pages::page(p, "settings-shortcuts-page", head, body)
 }
 
-pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
+mod view_ops {
+    use opencode_i18n::t;
+    use opencode_ui::palette::Pal;
+    use rune::{El, TextEdit};
+
+    use super::super::leader::leader_section;
+    use super::super::{Capture, reset_button_pressed};
+    use super::{SearchFilter, SectionRows, build_section_card, search_field};
+    use crate::host::SettingsHost;
+    use crate::pages::ghost_button;
+
+    pub(super) trait ShortcutsViewOps: 'static {
+        fn reset_button(&self, p: &Pal, changed: bool) -> El;
+        fn search_field(&self, p: &Pal, edit: &TextEdit, capture: &Capture) -> El;
+        fn leader_section(&self, p: &Pal, filter: SearchFilter<'_>) -> Option<El>;
+        fn section_card(
+            &self,
+            p: &Pal,
+            title: &str,
+            rows: &SectionRows<'_>,
+            capture: &Capture,
+            revealed: Option<(&str, bool)>,
+        ) -> El;
+    }
+
+    const _: Option<&dyn ShortcutsViewOps> = None;
+
+    impl<H: SettingsHost + 'static> ShortcutsViewOps for H {
+        fn reset_button(&self, p: &Pal, changed: bool) -> El {
+            ghost_button::<H>(
+                p,
+                "settings-shortcuts-reset",
+                t!("settings.shortcuts.reset.button"),
+                None,
+                false,
+                changed,
+                reset_button_pressed,
+            )
+        }
+
+        fn search_field(&self, p: &Pal, edit: &TextEdit, capture: &Capture) -> El {
+            search_field::<H>(p, edit, capture)
+        }
+
+        fn leader_section(&self, p: &Pal, filter: SearchFilter<'_>) -> Option<El> {
+            leader_section::<H>(self, p, filter)
+        }
+
+        fn section_card(
+            &self,
+            p: &Pal,
+            title: &str,
+            rows: &SectionRows<'_>,
+            capture: &Capture,
+            revealed: Option<(&str, bool)>,
+        ) -> El {
+            build_section_card::<H>(p, title, rows, capture, revealed)
+        }
+    }
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn SettingsHost, ops: &dyn view_ops::ShortcutsViewOps, p: &Pal) -> El {
     let st = &s.settings_pages().shortcuts;
     let query = st.filter.text.trim().to_owned();
     let cached = cached_entries(s);
@@ -293,18 +353,10 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     let compact = crate::compact();
     let changed =
         cached.any_modified || overrides::has_any() || s.settings().terminal_leader_key().is_some();
-    let reset = ghost_button::<H>(
-        p,
-        "settings-shortcuts-reset",
-        t!("settings.shortcuts.reset.button"),
-        None,
-        false,
-        changed,
-        reset_button_pressed,
-    );
-    let head = shortcuts_head_frame(p, reset, search_field::<H>(p, &st.filter, capture));
+    let reset = ops.reset_button(p, changed);
+    let head = shortcuts_head_frame(p, reset, ops.search_field(p, &st.filter, capture));
     let mut cards = Vec::with_capacity(Section::ALL.len() + 1);
-    if let Some(leader_card) = leader_section::<H>(s, p, filter) {
+    if let Some(leader_card) = ops.leader_section(p, filter) {
         cards.push(leader_card);
     }
     for section in Section::ALL {
@@ -330,7 +382,7 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         );
         cards.push(with_prefixed_key("settings-shortcuts-section-", title, |key| {
             rune::memo(key, version, || {
-                build_section_card::<H>(p, title, &rows, capture, revealed_in_section)
+                ops.section_card(p, title, &rows, capture, revealed_in_section)
             })
         }));
     }
@@ -340,4 +392,9 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         SearchFilter::Chords(strokes) => label(strokes),
     };
     finish_shortcuts_page(p, head, cards, &empty_query)
+}
+
+#[inline]
+pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
+    view_inner(s, s, p)
 }

@@ -62,12 +62,13 @@ pub(in super::super) fn offload_all_preserved(
     }
 }
 
-/// Payload bytes stored in `captures` (matching `MAX_GLOBAL_IDLE_CAPTURE_BYTES` accounting).
+/// Retained payload heap capacity stored in `captures` (aligned with `captures_estimated_bytes`
+/// and `MAX_GLOBAL_IDLE_CAPTURE_BYTES` eviction accounting).
 pub(in super::super) fn payload_bytes(captures: &FxHashMap<u64, Vec<CapturedFile>>) -> usize {
     captures
         .values()
         .flat_map(|list| list.iter())
-        .fold(0usize, |acc, c| acc.saturating_add(c.bytes.len()))
+        .fold(0usize, |acc, c| acc.saturating_add(c.bytes.capacity()))
 }
 
 /// Estimated total heap bytes retained by `captures` for `BrowserRpcState::estimated_bytes()`.
@@ -193,7 +194,7 @@ pub(in super::super) fn stash_preserved(
             }
             continue;
         };
-        stash_bytes = stash_bytes.saturating_sub(file.bytes.len());
+        stash_bytes = stash_bytes.saturating_sub(file.bytes.capacity());
         dropped.push(file);
         if entry.captures.is_empty() {
             preserved.remove(&k);
@@ -338,7 +339,7 @@ pub(in super::super) fn prune_captures_to_budget(
             && let Some(entry) = preserved.get_mut(&key)
         {
             if let Some(file) = evict_oldest_from_map(&mut entry.captures, &mut entry.capture_lru, None) {
-                total = total.saturating_sub(file.bytes.len());
+                total = total.saturating_sub(file.bytes.capacity());
                 dropped.push(file);
                 if entry.captures.is_empty() {
                     preserved.remove(&key);
@@ -362,7 +363,7 @@ pub(in super::super) fn prune_captures_to_budget(
             att.capture_lru.clear();
             att.capture_lru.shrink_to_fit();
         }
-        total = total.saturating_sub(file.bytes.len());
+        total = total.saturating_sub(file.bytes.capacity());
         dropped.push(file);
     }
 
@@ -373,8 +374,10 @@ pub(in super::super) fn prune_captures_to_budget(
 
 /// Trims cold non-protected browser RPC captures (`att.captures` + `preserved_captures`) down to
 /// [`MAX_REST_IDLE_CAPTURE_BYTES`] (`4 MiB`) on `Maintenance` and `FullRest` sweeps, offloading
-/// dropped `Vec<u8>` buffers via `opencode_ui::drop_off_ui`. O(1) no-op when already under budget.
+/// dropped `Vec<u8>` buffers via `opencode_ui::drop_off_ui`, and releases any stale CPU frame
+/// buffers on already-dropped/frozen/hibernated tabs without dirtying `Tracked<BrowserPane>`.
 pub fn trim_cold_captures(app: &mut dyn BrowserRpcHost) {
+    let _ = app.browser_untracked().host.release_inactive_cpu_frames();
     let active_server = app.active_server().clone();
     let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
     let needs_trim = {

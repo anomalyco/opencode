@@ -155,6 +155,7 @@ pub struct Live {
     poll_cache: RefCell<Option<PollFastState>>,
     /// Per-running-tile `LiveText` handles keyed by `(scope, call_id)` (never bumps `AGENT_ROWS`).
     live_times: RefCell<HashMap<(String, String), calls::LiveTimerEntry>>,
+    tier_gen: Cell<u64>,
     /// Whole second last pushed into `live_times` (`None` while disarmed).
     live_sec: Cell<Option<i64>>,
     /// Last `Some(..)` drawn-running result per `(scope, session)` retained across projection swaps.
@@ -174,6 +175,9 @@ impl Live {
     #[inline]
     pub fn polled_ms(&self) -> Option<i64> { self.polled }
 
+    /// Monotonic `live_times` membership/tier generation (unchanged on 1 Hz text-only ticks).
+    #[inline] pub fn live_timer_tier_gen(&self) -> u64 { self.tier_gen.get() }
+    #[inline] pub(super) fn bump_tier_gen(&self) { self.tier_gen.set(self.tier_gen.get().wrapping_add(1)); }
     /// Monotonic handle ID and width tier of the active `LiveText` timer for `(scope, child)`.
     pub fn child_timer_tier_in(&self, scope: &str, child: &str) -> Option<(u64, Option<u8>)> {
         self.live_times.borrow().iter().find(|((s, _), e)| s == scope && e.child == child).map(|(_, e)| (e.id, e.tier))
@@ -349,7 +353,7 @@ impl Live {
     }
 
     fn drop_live_for_key(&self, key: &(String, String)) {
-        self.live_times.borrow_mut().retain(|(s, _), e| !(s == &key.0 && (e.child == key.1 || e.parent == key.1)));
+        calls::retain_live_times(self, |(s, _), e| !(s == &key.0 && (e.child == key.1 || e.parent == key.1)));
         self.last_drawn_running.borrow_mut().remove(key);
     }
 
@@ -407,7 +411,7 @@ impl Live {
         self.steps.retain(|(_, id), _| id != sid);
         self.began.retain(|(_, id), _| id != sid);
         self.ends.retain(|(_, id), _| id != sid);
-        self.live_times.borrow_mut().retain(|(_, call), e| call != sid && e.child != sid && e.parent != sid);
+        calls::retain_live_times(self, |(_, call), e| call != sid && e.child != sid && e.parent != sid);
         self.last_drawn_running.borrow_mut().retain(|(_, id), _| id != sid);
         let mut removed_ended = false;
         self.runs.retain(|(_, id), r| {
@@ -595,11 +599,9 @@ pub(super) fn quiet_cache(scope: String, poll_stamp: Option<[(u64, u64); 3]>, fa
 
 pub(super) fn disarm_clock(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
     let rows = host.agent_rows();
-    let was_armed = matches!(rows.wake.get(), ClockWake::Armed { .. });
-    rows.wake.set(ClockWake::Idle);
+    if matches!(rows.wake.replace(ClockWake::Idle), ClockWake::Armed { .. }) { tx.cancel_wake(AGENT_ROWS_WAKE_KEY); }
     rows.observed_sec.set(None);
     rows.live_sec.set(None);
-    if was_armed { tx.cancel_wake(AGENT_ROWS_WAKE_KEY); }
     if rows.polled.is_some() { host.agent_rows_mut().polled = None; }
 }
 
@@ -615,11 +617,13 @@ pub(super) fn arm_next_second(rows: &Live, tx: &mut Tx, now: i64, second: i64, n
     }
 }
 
-fn clear_and_disarm(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
+fn clear_and_disarm(host: &mut dyn AgentRowsHost, tx: &mut Tx, keep_observed: bool) {
     let rows = host.agent_rows();
     if rows.poll_cache.borrow().is_some() { *rows.poll_cache.borrow_mut() = None; }
-    if !matches!(rows.wake.get(), ClockWake::Idle) || rows.polled.is_some() || rows.observed_sec.get().is_some() || rows.live_sec.get().is_some() {
+    let keep = keep_observed.then(|| rows.observed_sec.get().or_else(|| rows.polled.map(|ms| ms.div_euclid(1000).saturating_sub(1)))).flatten();
+    if !matches!(rows.wake.get(), ClockWake::Idle) || rows.polled.is_some() || rows.observed_sec.get() != keep || rows.live_sec.get().is_some() {
         disarm_clock(host, tx);
+        if keep.is_some() { host.agent_rows().observed_sec.set(keep); }
     }
 }
 
@@ -628,7 +632,7 @@ fn clear_and_disarm(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
 /// true when [`run_clock`] advanced to a new whole second.
 pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
     if !host.active_route_matches_server() {
-        clear_and_disarm(host, tx);
+        clear_and_disarm(host, tx, false);
         return false;
     }
     let now_clock = tx.clock();
@@ -651,9 +655,10 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
         }
     }
     let Some(active_sid) = host.session_view_visible().then(|| host.active_session_id()).flatten() else {
-        clear_and_disarm(host, tx);
+        clear_and_disarm(host, tx, false);
         return false;
     };
+    if !tx.window_visible() { clear_and_disarm(host, tx, true); return false; }
     let rows_ref = host.agent_rows();
     if host.running_sessions().is_empty()
         && !((rows_ref.observed_sec.get().is_some() || rows_ref.polled.is_some() || rows_ref.has_live_timers())
@@ -661,7 +666,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
     {
         calls::prune_live_timers(host);
         calls::clear_drawn_scope(host.agent_rows(), host.server_scope());
-        clear_and_disarm(host, tx);
+        clear_and_disarm(host, tx, false);
         return false;
     }
     let live_mode = host.live_timer_mode();

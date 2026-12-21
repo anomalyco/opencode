@@ -418,7 +418,7 @@ pub fn block_edges(b: &Block, tiles: bool) -> Edges {
         }
         // Its 28 pt header sits 6 in like a trigger, and its open answers end 6 over its foot
         // (`question_row::answered`), so the rhythm measures from the words either way.
-        Block::Question { .. } | Block::Secret { .. } => part,
+        Block::Question { .. } => part,
     }
 }
 

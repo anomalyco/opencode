@@ -10,7 +10,7 @@ use opencode_kit::integration::{Authorization, McpServer};
 use opencode_kit::servers::ServerKey;
 use rune::machine::{Attempt, Seq};
 use rune::{Cx, El, Key, KeyEvent, Spring, TextEdit, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::{ButtonVariant, TextInput};
+use rune_kit::{Button, ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::dialog::DialogSize;
 use opencode_ui::palette::{Pal, kit};
@@ -497,8 +497,61 @@ pub fn layer<H: McpHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     dialog(s, p, win)
 }
 
+#[derive(Clone, Copy)]
+enum SignInAction {
+    Retry,
+    Submit,
+}
+
+fn run_sign_in_action(s: &mut dyn McpHost, action: SignInAction, tx: &mut Tx) {
+    match action {
+        SignInAction::Retry => retry(s, tx),
+        SignInAction::Submit => submit(s, tx),
+    }
+}
+
+trait SignInDialogOps {
+    fn wire_close(&self, el: El) -> El;
+    fn wire_open_browser(&self, btn: Button, url: String) -> Button;
+    fn wire_action_btn(&self, btn: Button, action: SignInAction) -> Button;
+    fn wire_paste_field(&self, field: TextInput) -> TextInput;
+    fn wire_modal(&self, card: El) -> El;
+}
+
+const _: Option<&dyn SignInDialogOps> = None;
+
+impl<H: McpHost + 'static> SignInDialogOps for H {
+    fn wire_close(&self, el: El) -> El {
+        el.on_press(|s: &mut H, tx: &mut Tx| close(s, tx))
+    }
+
+    fn wire_open_browser(&self, btn: Button, url: String) -> Button {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| open_browser(s, &url, tx))
+    }
+
+    fn wire_action_btn(&self, btn: Button, action: SignInAction) -> Button {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| run_sign_in_action(s, action, tx))
+    }
+
+    fn wire_paste_field(&self, field: TextInput) -> TextInput {
+        field
+            .on_edit_opt(|s: &mut H| s.mcp_mut().sign_in_field_mut())
+            .on_change(|s: &mut H, _: &mut Tx| paste_changed(s))
+            .on_submit(|s: &mut H, tx: &mut Tx| submit(s, tx))
+    }
+
+    fn wire_modal(&self, card: El) -> El {
+        card.modal_tx(true, |s: &mut H, tx| close(s, tx))
+    }
+}
+
 /// Builds the sign-in dialog modal sized for `win` (`DialogSize::Normal`).
 pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
+    dialog_inner(s, p, win, s)
+}
+
+#[inline(never)]
+fn dialog_inner(s: &dyn McpHost, p: &Pal, win: [f32; 2], ops: &dyn SignInDialogOps) -> Vec<El> {
     let Some(x) = &s.mcp().sign_in else { return Vec::new() };
     let failure = match &x.state {
         State::Failed(f) => Some(f),
@@ -509,18 +562,17 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
     let open_browser_btn = form || matches!(failure, Some(Failure::Expired | Failure::Auth(_)));
     let locked = matches!(x.state, State::Submitting { .. } | State::Waiting { accepted: true, .. });
 
-    let close_btn = close_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| close(s, tx));
+    let close_btn = ops.wire_close(close_button_shell(p));
     let open_btn = open_browser_btn.then(|| {
-        let url = x.url.clone();
-        button(t!("provider.connect.oauth.openBrowser"), ButtonVariant::Neutral)
-            .icon(&ic::ARROW_UP_RIGHT)
-            .on_press(move |s: &mut H, tx: &mut Tx| open_browser(s, &url, tx))
-            .build(&kit(p))
-            .key("mcp-sign-in-open-browser")
+        ops.wire_open_browser(
+            button(t!("provider.connect.oauth.openBrowser"), ButtonVariant::Neutral).icon(&ic::ARROW_UP_RIGHT),
+            x.url.clone(),
+        )
+        .build(&kit(p))
+        .key("mcp-sign-in-open-browser")
     });
     let retry_btn = can_retry.then(|| {
-        button(t!("common.retry"), ButtonVariant::Neutral)
-            .on_press(|s: &mut H, tx: &mut Tx| retry(s, tx))
+        ops.wire_action_btn(button(t!("common.retry"), ButtonVariant::Neutral), SignInAction::Retry)
             .build(&kit(p))
             .key("mcp-sign-in-retry")
     });
@@ -539,10 +591,7 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
             .selection_style(p.field_selection)
             .invalid(error.is_some());
         if !locked {
-            field = field
-                .on_edit_opt(|s: &mut H| s.mcp_mut().sign_in_field_mut())
-                .on_change(|s: &mut H, _: &mut Tx| paste_changed(s))
-                .on_submit(|s: &mut H, tx: &mut Tx| submit(s, tx));
+            field = ops.wire_paste_field(field);
         }
         if let Some(message) = &error {
             field = field.description(message);
@@ -551,16 +600,14 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
         if error.is_some() {
             field = field.described_by("mcp-sign-in-error");
         }
-        let submit_btn = button(t!("common.continue"), ButtonVariant::Contrast)
-            .disabled(locked)
-            .on_press(|s: &mut H, tx: &mut Tx| submit(s, tx))
+        let submit_btn = ops
+            .wire_action_btn(button(t!("common.continue"), ButtonVariant::Contrast).disabled(locked), SignInAction::Submit)
             .build(&kit(p))
             .key("mcp-sign-in-continue");
         PasteControls { field, submit_btn, error }
     });
 
-    let card = build_card(x, p, Controls { close_btn, open_btn, retry_btn, paste_controls })
-        .modal_tx(true, |s: &mut H, tx| close(s, tx));
+    let card = ops.wire_modal(build_card(x, p, Controls { close_btn, open_btn, retry_btn, paste_controls }));
     // `<Dialog size="normal">` (`providers/connect/mcp-sign-in.tsx`).
     ui::fixed_modal("mcp-sign-in", p, DialogSize::Normal, win, card)
 }

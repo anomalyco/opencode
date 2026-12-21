@@ -138,7 +138,6 @@ pub(in crate::plugin_host::runtime) struct PluginSummary {
 #[derive(Clone, Copy)]
 pub(in crate::plugin_host::runtime) enum FindPlugin<'a> {
     Id(&'a str),
-    #[cfg(not(target_arch = "wasm32"))]
     Package(&'a str),
     #[cfg(not(target_arch = "wasm32"))]
     Dir { id: &'a str, dir: &'a Path },
@@ -216,7 +215,7 @@ pub(in crate::plugin_host::runtime) enum HostQuery<'a> {
     IsActiveServer(&'a str),
     RecordMatchesActiveSettingsPage { id: &'a str, record: &'a Record },
     RouteOnNonReadyServerCover { id: &'a str, record: Option<&'a Record> },
-    LauncherNeeds(&'a Record),
+    LauncherNeeds { id: &'a str, bundled: bool, record: &'a Record },
     #[cfg(target_arch = "wasm32")] HasPsbcPackAt(usize),
     #[cfg(target_arch = "wasm32")] NeedsPsbcPackAt(usize),
 }
@@ -261,7 +260,7 @@ pub(in crate::plugin_host::runtime) enum HostAction<'a> {
     SetLifeDisabled(usize),
     SetLifeAwaitingTrust(usize),
     CancelRestart(&'a str),
-    #[cfg(not(target_arch = "wasm32"))] RemovePlugin(usize),
+    RemovePlugin(usize),
     #[cfg(not(target_arch = "wasm32"))] NotifyBrowserPluginChanged(&'a str),
     ClearPrecompiledAt(usize),
     RequestPackageReloadAt(usize),
@@ -299,7 +298,7 @@ pub(in crate::plugin_host::runtime) enum RoAction<'a> {
     ForgetServerSources(&'a str),
     #[cfg(not(target_arch = "wasm32"))] OnPackageTeardownCompleted,
     #[cfg(not(target_arch = "wasm32"))] BumpAndWakeAllWindows,
-    #[cfg(not(target_arch = "wasm32"))] ClearPrecompile(&'a str),
+    ClearPrecompile(&'a str),
     #[cfg(not(target_arch = "wasm32"))] CommitAppliedPackageVersion { id: &'a str, target_ver: u64 },
     #[cfg(not(target_arch = "wasm32"))] SettlePendingImageDecodes,
     #[cfg(feature = "alloc-sites")] PublishMemoryVms,
@@ -339,6 +338,7 @@ pub(super) struct StartInputs {
     pub(super) precompiled: Option<Compiled>,
     pub(super) options: Arc<Value>,
     pub(super) provenance: Option<String>,
+    pub(super) server: Option<Arc<str>>,
 }
 
 /// Parameters forwarded to `app_half::ensure` inside the `psychoscript` split chunk.
@@ -351,6 +351,7 @@ pub(super) struct AppHalfEnsure<'a> {
     pub(super) compiled: Option<Compiled>,
     pub(super) options: Arc<Value>,
     pub(super) provenance: Option<String>,
+    pub(super) server: Option<Arc<str>>,
 }
 
 /// Newly constructed and adopted window-half VM returned by [`PluginLifecycleVmHost::spawn_plugin_script`].
@@ -416,6 +417,7 @@ pub(in crate::plugin_host::runtime) trait PluginLifecycleHost {
     fn run_bool_ro(&self, action: RoBoolAction<'_>) -> bool;
     fn find_plugin_by(&self, query: FindPlugin<'_>) -> Option<usize>;
     fn plugin_id(&self, index: usize) -> &str;
+    #[cfg(not(target_arch = "wasm32"))] fn plugin_server(&self, id: &str) -> Option<String>;
     fn plugin_summary(&self, index: usize) -> Option<PluginSummary>;
     fn step_life(&mut self, index: usize, event: LifeEvent) -> StepLifeResult;
     fn stop_vm_engine(&mut self, index: usize, script: Box<dyn LiveVm>, sleeping: bool);

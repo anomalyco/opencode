@@ -9,7 +9,6 @@ use rune::Waker;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use rune_psychoscript::{Completer, Data};
 
-#[cfg(not(target_arch = "wasm32"))]
 use super::native::ProcCancel;
 
 /// Explicit state machine for TTS speech synthesis.
@@ -17,42 +16,32 @@ use super::native::ProcCancel;
 pub(super) enum SpeechState {
     #[default]
     Idle,
-    #[cfg(not(target_arch = "wasm32"))]
     Speaking { id: u64, plugin: String, vm: Option<u64>, cancel: ProcCancel },
 }
 
 pub(super) enum SpeechEvent {
-    #[cfg(not(target_arch = "wasm32"))]
     Start { id: u64, plugin: String, vm: Option<u64>, cancel: ProcCancel },
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     StopOwned { plugin: String },
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     StopAll,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     StopPlugin { plugin: String, keep_vm: Option<u64> },
-    #[cfg(not(target_arch = "wasm32"))]
     Finished { id: u64 },
 }
 
 pub(super) enum SpeechEffect {
     None,
-    #[cfg(not(target_arch = "wasm32"))]
     Cancel(ProcCancel),
 }
 
 pub(super) fn step_speech(state: &mut SpeechState, event: SpeechEvent) -> SpeechEffect {
     match (std::mem::take(state), event) {
-        #[cfg(not(target_arch = "wasm32"))]
         (SpeechState::Speaking { cancel: prev, .. }, SpeechEvent::Start { id, plugin, vm, cancel }) => {
             *state = SpeechState::Speaking { id, plugin, vm, cancel };
             SpeechEffect::Cancel(prev)
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (SpeechState::Idle, SpeechEvent::Start { id, plugin, vm, cancel }) => {
             *state = SpeechState::Speaking { id, plugin, vm, cancel };
             SpeechEffect::None
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (SpeechState::Speaking { id, plugin, vm, cancel }, SpeechEvent::StopOwned { plugin: target }) => {
             if plugin == target {
                 *state = SpeechState::Idle;
@@ -62,12 +51,10 @@ pub(super) fn step_speech(state: &mut SpeechState, event: SpeechEvent) -> Speech
                 SpeechEffect::None
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (SpeechState::Speaking { cancel, .. }, SpeechEvent::StopAll) => {
             *state = SpeechState::Idle;
             SpeechEffect::Cancel(cancel)
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (SpeechState::Speaking { id, plugin, vm, cancel }, SpeechEvent::StopPlugin { plugin: target, keep_vm }) => {
             if plugin == target && vm != keep_vm {
                 *state = SpeechState::Idle;
@@ -77,7 +64,6 @@ pub(super) fn step_speech(state: &mut SpeechState, event: SpeechEvent) -> Speech
                 SpeechEffect::None
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (SpeechState::Speaking { id, plugin, vm, cancel }, SpeechEvent::Finished { id: done_id }) => {
             if id == done_id {
                 *state = SpeechState::Idle;
@@ -100,7 +86,7 @@ pub(super) enum ActiveClip {
     Player { player: rune::Player, done: Option<Completer>, _temp: Option<opencode_kit::client::TempMediaFile> },
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "macos", target_os = "windows"))))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(super) enum ActiveClip {
     Subprocess { cancel: ProcCancel },
 }
@@ -110,13 +96,11 @@ pub(super) enum ActiveClip {
 pub(super) enum PlaybackState {
     #[default]
     Idle,
-    #[cfg(not(target_arch = "wasm32"))]
     Playing { id: u64, plugin: String, vm: Option<u64>, clip: ActiveClip },
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     Paused { id: u64, plugin: String, vm: Option<u64>, clip: ActiveClip },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct StartClip {
     pub(super) id: u64,
     pub(super) plugin: String,
@@ -132,7 +116,6 @@ pub(super) struct TempReadyPayload {
 }
 
 pub(super) enum PlaybackEvent {
-    #[cfg(not(target_arch = "wasm32"))]
     Start(Box<StartClip>),
     #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     PauseOwned { plugin: String },
@@ -140,17 +123,13 @@ pub(super) enum PlaybackEvent {
     ResumeOwned { plugin: String },
     #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     SetVolumeOwned { plugin: String, volume: f32 },
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     StopOwned { plugin: String },
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     StopAll,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     StopPlugin { plugin: String, keep_vm: Option<u64> },
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     TempReady(Box<TempReadyPayload>),
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     PlayerSettled { id: u64, ok: bool },
-    #[cfg(not(target_arch = "wasm32"))]
     Finished { id: u64 },
 }
 
@@ -159,7 +138,6 @@ const _: () = assert!(std::mem::size_of::<PlaybackEvent>() <= 48);
 
 pub(super) enum PlaybackEffect {
     None,
-    #[cfg(not(target_arch = "wasm32"))]
     CancelClip(ActiveClip),
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     Complete { done: Option<Completer>, ok: bool },
@@ -173,13 +151,12 @@ pub(super) fn step_playback(state: &mut PlaybackState, event: PlaybackEvent) -> 
             *state = PlaybackState::Playing { id, plugin, vm, clip };
             PlaybackEffect::CancelClip(prev)
         }
-        #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "macos", target_os = "windows"))))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         (PlaybackState::Playing { clip: prev, .. }, PlaybackEvent::Start(start)) => {
             let StartClip { id, plugin, vm, clip } = *start;
             *state = PlaybackState::Playing { id, plugin, vm, clip };
             PlaybackEffect::CancelClip(prev)
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (PlaybackState::Idle, PlaybackEvent::Start(start)) => {
             let StartClip { id, plugin, vm, clip } = *start;
             *state = PlaybackState::Playing { id, plugin, vm, clip };
@@ -247,7 +224,6 @@ pub(super) fn step_playback(state: &mut PlaybackState, event: PlaybackEvent) -> 
             }
             PlaybackEffect::None
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (PlaybackState::Playing { id, plugin, vm, clip }, PlaybackEvent::StopOwned { plugin: target }) => {
             if plugin == target {
                 *state = PlaybackState::Idle;
@@ -272,12 +248,11 @@ pub(super) fn step_playback(state: &mut PlaybackState, event: PlaybackEvent) -> 
             *state = PlaybackState::Idle;
             PlaybackEffect::CancelClip(clip)
         }
-        #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "macos", target_os = "windows"))))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         (PlaybackState::Playing { clip, .. }, PlaybackEvent::StopAll) => {
             *state = PlaybackState::Idle;
             PlaybackEffect::CancelClip(clip)
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (PlaybackState::Playing { id, plugin, vm, clip }, PlaybackEvent::StopPlugin { plugin: target, keep_vm }) => {
             if plugin == target && vm != keep_vm {
                 *state = PlaybackState::Idle;
@@ -346,7 +321,6 @@ pub(super) fn step_playback(state: &mut PlaybackState, event: PlaybackEvent) -> 
             *state = PlaybackState::Idle;
             PlaybackEffect::Complete { done, ok }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (PlaybackState::Playing { id, plugin, vm, clip }, PlaybackEvent::Finished { id: done_id }) => {
             if id == done_id {
                 *state = PlaybackState::Idle;
@@ -362,7 +336,6 @@ pub(super) fn step_playback(state: &mut PlaybackState, event: PlaybackEvent) -> 
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_playback_effect(effect: PlaybackEffect) {
     match effect {
         PlaybackEffect::None => {}
@@ -376,7 +349,6 @@ pub(super) fn run_playback_effect(effect: PlaybackEffect) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn cancel_clip(clip: ActiveClip) {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     match clip {
@@ -398,13 +370,11 @@ fn cancel_clip(clip: ActiveClip) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) enum MimeKind {
     Ext(&'static str),
     Pcm16 { sample_rate: u32, channels: u16 },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn parse_audio_mime(mime: &str) -> Option<MimeKind> {
     let mut parts = mime.split(';');
     let base = parts.next()?.trim().to_ascii_lowercase();

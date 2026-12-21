@@ -3,7 +3,6 @@
 
 mod answers;
 mod cpu_slots;
-#[cfg(not(target_os = "linux"))]
 mod line;
 mod mux;
 #[allow(unsafe_code)]
@@ -12,6 +11,9 @@ mod paint;
 mod proc;
 
 pub(crate) use cpu_slots::SharedCpuSlots;
+#[cfg(target_os = "linux")]
+pub(crate) use line::{FALLBACK_SHRINK_CAP, LARGE_LINE_BYTES, RX_READ_BUF_BYTES, RxBufGauge, RxBufShrink};
+pub(crate) use line::rx_buf_bytes;
 pub(crate) use mux::{AttachExisting, MuxBinding, MuxBindingSlot, try_attach_existing};
 pub(crate) use os_proc::SidecarId;
 pub(crate) use paint::{PaintEvent, paint_event};
@@ -38,7 +40,7 @@ use crate::protocol::{EngineMsg, HostMsg, PointerBtn};
 
 use answers::{Answers, expects_answer};
 #[cfg(not(target_os = "linux"))]
-use line::{BoundedLine, RxBufShrink, read_bounded_wire_line};
+use line::{BoundedLine, RX_READ_BUF_BYTES, RxBufGauge, RxBufShrink, read_bounded_wire_line};
 use paint::{WirePaint, WirePaintBytes, parse_cpu_frame_bytes, push_shared};
 
 #[cfg(unix)]
@@ -206,8 +208,8 @@ pub(crate) struct Link {
     pub preview_chunk_budget: Arc<crate::preview::PreviewChunkBudget>,
     /// True when the host window settled on software presentation (`SoftwareCpu` / `SoftwareGpu`).
     pub software_frames: bool,
-    /// Shared pure-CPU `Pixels` toggle inherited by surfaces recreated on `TabList` reconnect.
-    pub cpu_pixels_mode: Arc<std::sync::atomic::AtomicBool>,
+    /// Shared presentation mode (`frame::MODE_*`) inherited by surfaces recreated on `TabList` reconnect.
+    pub cpu_pixels_mode: Arc<std::sync::atomic::AtomicU8>,
     #[cfg(target_os = "linux")]
     pub dmabuf_pools: Arc<Mutex<Option<Arc<crate::dmabuf::SharedPools>>>>,
     pub cpu_slots: Arc<Mutex<Option<Arc<SharedCpuSlots>>>>,
@@ -259,6 +261,7 @@ impl Link {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_lost_effect(
     shared: &Mutex<SharedEngine>,
+    preview_chunk_budget: &crate::preview::PreviewChunkBudget,
     generation: u64,
     profile: Option<&Path>,
     waker: Option<&Waker>,
@@ -299,6 +302,7 @@ pub(super) fn apply_lost_effect(
         }
         _ => return (false, false),
     };
+    preview_chunk_budget.reset_generation(generation);
     if let Some(w) = waker {
         w();
     }
@@ -322,7 +326,7 @@ pub(super) fn lost(link: &Link, ended: Option<Ended>) -> bool {
     let ended_label = ended.map_or_else(|| "none".to_owned(), |e| e.to_string());
     let mut logged = false;
     let (applied, remove_sock) = apply_lost_effect(
-        &link.shared, link.generation, link.profile.as_deref(), link.waker.as_ref(),
+        &link.shared, &link.preview_chunk_budget, link.generation, link.profile.as_deref(), link.waker.as_ref(),
         &fault, ended, &ended_label, &link.stderr_suffix(), &mut logged,
     );
     if remove_sock && !mux::has_live_session(&link.mux_key) {
@@ -378,6 +382,7 @@ pub(super) fn host_request_id(msg: &HostMsg) -> Option<u64> {
 fn push_cpu_paint(
     paint: WirePaintBytes<'_>,
     surfaces: &Surfaces,
+    cpu_slots: &SharedCpuSlots,
     #[cfg(target_os = "linux")] frames: &mut crate::dmabuf::Frames,
     #[cfg(target_os = "linux")] pools: &crate::dmabuf::SharedPools,
 ) {
@@ -386,7 +391,7 @@ fn push_cpu_paint(
         let (tab_id, frame_id) = (paint.tab_id, paint.frame_id);
         frames.step(crate::dmabuf::Frames::Bgra);
         pools.settle(|p| p.forget(tab_id));
-        if paint.push(surfaces) {
+        if paint.push(surfaces, cpu_slots) {
             pools.settle(|p| {
                 p.ack_bgra(tab_id, frame_id);
                 None
@@ -395,7 +400,7 @@ fn push_cpu_paint(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = paint.push(surfaces);
+        let _ = paint.push(surfaces, cpu_slots);
     }
 }
 
@@ -682,24 +687,26 @@ pub(crate) fn wire_stream(
         #[cfg(target_os = "linux")]
         let mut reader = crate::fd_lines::FdLines::new(reader_stream);
         #[cfg(not(target_os = "linux"))]
-        let mut reader = BufReader::new(reader_stream);
+        let mut reader = BufReader::with_capacity(RX_READ_BUF_BYTES, reader_stream);
         #[cfg(target_os = "linux")]
         let mut frames = crate::dmabuf::Frames::None;
         #[cfg(not(target_os = "linux"))]
-        let (mut raw_buf, mut rx_shrink) = (Vec::<u8>::new(), RxBufShrink::default());
+        let (mut raw_buf, mut rx_shrink, mut rx_gauge) = (Vec::<u8>::new(), RxBufShrink::default(), RxBufGauge::default());
         loop {
             #[cfg(target_os = "linux")]
-            let (line_bytes, line_at) = {
-                let Ok((bytes, at)) = reader.read_line_bytes() else { break };
-                if bytes.is_empty() || !session.is_live() { break; }
-                (bytes, at)
+            let (line_bytes, line_at) = match reader.read_line_bytes() {
+                Ok((bytes, _)) if bytes.is_empty() || !session.is_live() => break,
+                Ok(pair) => pair,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) && session.is_live() => continue,
+                Err(_) => break,
             };
             #[cfg(not(target_os = "linux"))]
             let line_bytes: &[u8] = {
                 rx_shrink.prepare(&mut raw_buf, reader.get_ref());
+                rx_gauge.record(raw_buf.capacity());
                 match read_bounded_wire_line(&mut reader, &mut raw_buf) {
                     BoundedLine::Line if !session.is_live() => break,
-                    BoundedLine::Line => {}
+                    BoundedLine::Line => rx_gauge.record(raw_buf.capacity()),
                     BoundedLine::Oversized | BoundedLine::Timeout if !session.is_live() => break,
                     BoundedLine::Oversized | BoundedLine::Timeout => continue,
                     BoundedLine::Eof => break,
@@ -712,10 +719,10 @@ pub(crate) fn wire_stream(
             {
                 answers.heard(&rx_link);
                 let surfaces = session.surfaces_for_tab(paint.tab_id);
-                push_cpu_paint(paint, &surfaces, #[cfg(target_os = "linux")] &mut frames, #[cfg(target_os = "linux")] &pools);
+                push_cpu_paint(paint, &surfaces, &cpu_slots, #[cfg(target_os = "linux")] &mut frames, #[cfg(target_os = "linux")] &pools);
                 continue;
             }
-            let Ok(msg) = serde_json::from_slice::<EngineMsg>(line_bytes) else { continue };
+            let Ok(msg) = EngineMsg::from_json_slice(line_bytes) else { continue };
             answers.heard(&rx_link);
             #[cfg(target_os = "linux")]
             match msg {
@@ -726,6 +733,7 @@ pub(crate) fn wire_stream(
                     continue;
                 }
                 EngineMsg::DmabufFrame { tab_id, frame_id, pool, slot } => {
+                    cpu_slots.clear_fallback_pool();
                     frames.step(crate::dmabuf::Frames::Dmabuf);
                     let surface = session.surface_for_tab(tab_id);
                     let target = surface.as_ref().filter(|s| s.allows_gpu_frame());
@@ -739,6 +747,7 @@ pub(crate) fn wire_stream(
             }
             match msg {
                 EngineMsg::SharedFrame { tab_id, frame_id, width, height, texture, release_fence } => {
+                    cpu_slots.clear_fallback_pool();
                     paint_event(PaintEvent::Frame);
                     let surfaces = session.surfaces_for_tab(tab_id);
                     push_shared(&surfaces, tab_id, frame_id, width, height, texture, release_fence);
@@ -746,7 +755,7 @@ pub(crate) fn wire_stream(
                 EngineMsg::CpuFrame { tab_id, frame_id, width, height, bgra_b64, downscaled } => {
                     let paint = WirePaintBytes { tab_id, frame_id, width, height, bgra_b64: bgra_b64.as_bytes(), downscaled };
                     let surfaces = session.surfaces_for_tab(tab_id);
-                    push_cpu_paint(paint, &surfaces, #[cfg(target_os = "linux")] &mut frames, #[cfg(target_os = "linux")] &pools);
+                    push_cpu_paint(paint, &surfaces, &cpu_slots, #[cfg(target_os = "linux")] &mut frames, #[cfg(target_os = "linux")] &pools);
                 }
                 EngineMsg::CpuShmRequest { tab_id, request_id, width, height, format } => {
                     let surfaces = session.surfaces_for_tab(tab_id);

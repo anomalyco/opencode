@@ -10,6 +10,8 @@
 //!
 //! One machine for every window's offers: an offer lives exactly as long as its toast.
 
+use std::collections::HashSet;
+
 use opencode_kit::servers::ServerKey;
 pub use opencode_runtime::machines::composer_undo::SECS;
 pub(crate) use opencode_runtime::machines::composer_undo::By;
@@ -18,6 +20,9 @@ use rune::{KeyEvent, Tx};
 
 use crate::App;
 use crate::archive_trail::{self, Archived, Batch, TabWas};
+
+/// Minimum slice and probe count before building a SipHash set for pending-delete pruning.
+const INDEX_THRESHOLD: usize = 8;
 
 /// What an offer puts back.
 #[derive(Clone, Debug)]
@@ -277,8 +282,32 @@ pub(crate) fn prune_pending_deleted(
     gone: &[String],
     tab_matches: impl Fn(&crate::session_menu::DeletedTab) -> bool,
 ) -> bool {
-    let is_gone = |id: &str| gone.iter().any(|g| g == id);
-    let any = rune::Tracked::untracked(&s.composer_ext.undos).any_offer(|what| match what {
+    let undos = rune::Tracked::untracked(&s.composer_ext.undos);
+    if !undos.any_offer(|what| matches!(what, Undoable::Deleted { .. } | Undoable::DeletedMany(_))) {
+        return false;
+    }
+    let gone_set: Option<HashSet<&str>> = (gone.len() > INDEX_THRESHOLD && {
+        let mut checks = 0usize;
+        undos.any_offer(|what| match what {
+            Undoable::Deleted { server: srv, hidden, .. } if *srv == *server => {
+                checks = checks.saturating_add(1).saturating_add(hidden.len());
+                checks > INDEX_THRESHOLD
+            }
+            Undoable::DeletedMany(all) => all.iter().any(|entry| {
+                if entry.server == *server {
+                    checks = checks.saturating_add(1).saturating_add(entry.hidden.len());
+                }
+                checks > INDEX_THRESHOLD
+            }),
+            _ => false,
+        })
+    })
+    .then(|| gone.iter().map(String::as_str).collect());
+    let is_gone = |id: &str| match &gone_set {
+        Some(set) => set.contains(id),
+        None => gone.iter().any(|g| g == id),
+    };
+    let any = undos.any_offer(|what| match what {
         Undoable::Deleted { server: srv, session, hidden, tabs } => {
             tabs.iter().any(&tab_matches)
                 || (*srv == *server && (is_gone(session.as_str()) || hidden.iter().any(|h| is_gone(h.id.as_str()))))

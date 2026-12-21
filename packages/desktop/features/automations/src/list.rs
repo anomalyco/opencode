@@ -1,10 +1,13 @@
 //! Status groups in the workbench index. Search reveals matching completed rows.
 
+use std::any::TypeId;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_i18n::t;
-use opencode_kit::model::{AutomationAction, AutomationOutcome, AutomationStatus, AutomationTrigger};
+use opencode_kit::model::{AutomationAction, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTrigger};
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::BODY;
 use rune::{Color, Direction, El, Spring, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -19,9 +22,68 @@ const ROW_SUB: TextStyle = TextStyle::new(11.0, 440.0).lh(14.0).tracking(-0.02);
 
 const STATUSES: [AutomationStatus; 3] = [AutomationStatus::Active, AutomationStatus::Paused, AutomationStatus::Done];
 
+fn select_entry(s: &mut dyn AutomationsHost, target_key: &str, selected: bool, tx: &mut Tx) {
+    tx.instant();
+    if !selected {
+        tx.scroll_to_instant("automations-detail-scroll", 0.0, 0.0);
+        tx.scroll_to_instant("automations-result-scroll", 0.0, 0.0);
+    }
+    s.automations_mut().selected = Some(target_key.to_owned());
+}
+
+trait ListOps {
+    fn host_type_id(&self) -> TypeId;
+    fn done_toggle(&self, p: &Pal, open: bool, count: usize) -> El;
+    fn wire_row(&self, row: El, target_key: String, selected: bool) -> El;
+    fn scroll(&self, p: &Pal, viewport: El, content: El) -> El;
+}
+
+const _: Option<&dyn ListOps> = None;
+
+impl<H: AutomationsHost + 'static> ListOps for H {
+    fn host_type_id(&self) -> TypeId {
+        TypeId::of::<H>()
+    }
+
+    fn done_toggle(&self, p: &Pal, open: bool, count: usize) -> El {
+        done_toggle::<H>(p, open, count)
+    }
+
+    fn wire_row(&self, row: El, target_key: String, selected: bool) -> El {
+        row.on_press(move |s: &mut H, tx: &mut Tx| select_entry(s, &target_key, selected, tx))
+    }
+
+    fn scroll(&self, p: &Pal, viewport: El, content: El) -> El {
+        session_view::scroller::scroller("automations-list-scroll")
+            .bar(session_view::scroller::Bar::ScrollView)
+            .build::<H>(p, viewport, content)
+    }
+}
+
 pub(super) fn pane<H: AutomationsHost + 'static>(s: &H, p: &Pal, viewport: El, filtered: &[&Rc<Entry>], selected: Option<&Rc<Entry>>) -> El {
+    pane_inner(s, s, p, viewport, filtered, selected)
+}
+
+#[inline(never)]
+fn pane_inner(s: &dyn AutomationsHost, ops: &dyn ListOps, p: &Pal, viewport: El, filtered: &[&Rc<Entry>], selected: Option<&Rc<Entry>>) -> El {
     let st = s.automations();
     let has_query = !st.query.text.trim().is_empty();
+    let multi_server = st.servers.values().filter(|srv| !srv.rows.is_empty()).count() > 1;
+    let mut env_hasher = DefaultHasher::new();
+    (
+        ops.host_type_id(),
+        p.theme,
+        p.generation,
+        p.dark,
+        p.forced,
+        p.readable,
+        opencode_ui::readability::stamp(),
+        rune::text::font_epoch(),
+        opencode_i18n::I18N.locale(),
+        opencode_i18n::I18N.locale_revision(),
+        opencode_i18n::direction() as u8,
+    )
+        .hash(&mut env_hasher);
     let mut content = col().key("automations-list").w_full();
 
     if filtered.is_empty() {
@@ -48,7 +110,7 @@ pub(super) fn pane<H: AutomationsHost + 'static>(s: &H, p: &Pal, viewport: El, f
         };
         let mut section = col().key(group_key).w_full();
         if done {
-            section = section.child(done_toggle::<H>(p, open, count));
+            section = section.child(ops.done_toggle(p, open, count));
         } else if status != AutomationStatus::Active {
             let label = t!("automations.status.paused");
             section = section.child(
@@ -72,13 +134,20 @@ pub(super) fn pane<H: AutomationsHost + 'static>(s: &H, p: &Pal, viewport: El, f
             for entry in filtered.iter().copied().filter(|e| e.row.status == status) {
                 let is_selected = selected.is_some_and(|cur| cur.key == entry.key);
                 let running = super::source::is_running(s, entry);
-                section = section.child(list_row::<H>(p, entry, running, is_selected)).child(parts::rule(p));
+                let version = row_memo_version(&env_hasher, entry, running, is_selected);
+                let build = || list_row(p, entry, running, is_selected, ops);
+                let row_el = if multi_server {
+                    with_prefixed_key("auto-row-", &entry.key, |memo_key| rune::memo(memo_key, version, build))
+                } else {
+                    rune::memo(&entry.row_key, version, build)
+                };
+                section = section.child(row_el).child(parts::rule(p));
             }
         }
         content = content.child(section);
     }
 
-    session_view::scroller::scroller("automations-list-scroll").bar(session_view::scroller::Bar::ScrollView).build::<H>(p, viewport, content)
+    ops.scroll(p, viewport, content)
 }
 
 fn done_toggle<H: AutomationsHost + 'static>(p: &Pal, open: bool, count: usize) -> El {
@@ -119,19 +188,48 @@ pub(super) fn action_icon(action: &AutomationAction) -> &'static rune::Icon {
     }
 }
 
-fn row_dot(info: &opencode_kit::model::AutomationInfo) -> Option<(bool, &'static str)> {
+fn row_dot_kind(info: &AutomationInfo) -> Option<bool> {
     if info.last_outcome == Some(AutomationOutcome::Failed) && info.status != AutomationStatus::Done {
-        return Some((true, t!("automations.note.failed")));
+        return Some(true);
     }
     if info.status == AutomationStatus::Active && matches!(info.trigger, AutomationTrigger::Event { .. }) {
-        return Some((false, t!("automations.note.live")));
+        return Some(false);
     }
     None
 }
 
-fn list_row<H: AutomationsHost + 'static>(p: &Pal, entry: &Rc<Entry>, running: bool, selected: bool) -> El {
+fn row_dot(info: &AutomationInfo) -> Option<(bool, &'static str)> {
+    row_dot_kind(info).map(|danger| {
+        let tip = if danger { t!("automations.note.failed") } else { t!("automations.note.live") };
+        (danger, tip)
+    })
+}
+
+fn row_memo_version(env: &DefaultHasher, entry: &Entry, running: bool, selected: bool) -> u64 {
     let info = &entry.row;
-    let target = Rc::clone(entry);
+    let action_kind = match &info.action {
+        AutomationAction::Shell { .. } => 0u8,
+        AutomationAction::Code { .. } => 1u8,
+        AutomationAction::Prompt { .. } => 2u8,
+    };
+    let mut h = env.clone();
+    (
+        entry.key.as_str(),
+        &*entry.name,
+        info.name.as_str(),
+        &*entry.trigger,
+        action_kind,
+        row_dot_kind(info),
+        running,
+        selected,
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
+#[inline(never)]
+fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool, ops: &dyn ListOps) -> El {
+    let info = &entry.row;
     let dot = row_dot(info);
     let icon_color = if selected { p.icon } else { p.icon_muted };
     let ring = if selected { p.layer3 } else { p.bg_base };
@@ -171,8 +269,9 @@ fn list_row<H: AutomationsHost + 'static>(p: &Pal, entry: &Rc<Entry>, running: b
             None => info.name.clone(),
         }
     };
-    row()
-        .key(&entry.row_key)
+    // Omit `.key(...)`: `rune::memo` assigns the memo id (`entry.row_key` on one server, or
+    // `auto-row-{entry.key}` across multiple servers) as the root element's key.
+    let item = row()
         .role("button")
         .label(label)
         .focus_selected(selected)
@@ -184,15 +283,6 @@ fn list_row<H: AutomationsHost + 'static>(p: &Pal, entry: &Rc<Entry>, running: b
         .focus_inset(p)
         .hover_group()
         .fill(if selected { p.layer3 } else { Color::TRANSPARENT })
-        .hover(if selected { Color::TRANSPARENT } else { p.layer1 })
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            tx.instant();
-            if !selected {
-                tx.scroll_to_instant("automations-detail-scroll", 0.0, 0.0);
-                tx.scroll_to_instant("automations-result-scroll", 0.0, 0.0);
-            }
-            s.automations_mut().selected = Some(target.key.clone());
-        })
-        .child(glyph_box)
-        .child(lines)
+        .hover(if selected { Color::TRANSPARENT } else { p.layer1 });
+    ops.wire_row(item, entry.key.clone(), selected).child(glyph_box).child(lines)
 }

@@ -120,17 +120,23 @@ impl BrowserHost {
 
     pub(crate) fn clear_stale_fault(&self) {
         #[cfg(feature = "engine")]
-        if let EngineEffect::EndHung { kill_sidecar, sock, outbox } =
-            self.lock_shared().step(EngineEvent::ClearStaleFault)
         {
-            if let Some(sidecar) = kill_sidecar {
-                crate::transport::kill_sidecar(sidecar);
-            }
-            if let Some(tx) = outbox {
-                tx.send(HostMsg::Shutdown).ok();
-            }
-            if let Some(sock) = sock.or_else(|| self.engine_socket().ok()) {
-                std::fs::remove_file(sock).ok();
+            let (old_gen, effect) = {
+                let mut s = self.lock_shared();
+                let old_gen = s.generation;
+                (old_gen, s.step(EngineEvent::ClearStaleFault))
+            };
+            if let EngineEffect::EndHung { kill_sidecar, sock, outbox } = effect {
+                self.preview_chunk_budget.reset_generation(old_gen);
+                if let Some(sidecar) = kill_sidecar {
+                    crate::transport::kill_sidecar(sidecar);
+                }
+                if let Some(tx) = outbox {
+                    tx.send(HostMsg::Shutdown).ok();
+                }
+                if let Some(sock) = sock.or_else(|| self.engine_socket().ok()) {
+                    std::fs::remove_file(sock).ok();
+                }
             }
         }
     }

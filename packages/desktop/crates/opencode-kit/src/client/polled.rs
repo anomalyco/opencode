@@ -106,6 +106,16 @@ impl PollSource for SseTransport {
     }
 }
 
+impl sealed::Sealed for Arc<TcpStream> {}
+
+impl PollSource for Arc<TcpStream> {
+    type Source = TcpStream;
+
+    fn poll_source(&self) -> &Self::Source {
+        self
+    }
+}
+
 /// A WebSocket registered in a shared [`Poller`].
 pub(crate) type PolledWebSocket = PolledSocket<WebSocket<MaybeTlsStream<TcpStream>>, Arc<Poller>>;
 
@@ -131,16 +141,27 @@ impl<T: PollSource, P: Borrow<Poller>> PolledSocket<T, P> {
         for<'a> &'a T::Source: AsRawSource,
     {
         // SAFETY: `PollSource` is sealed to types with a stable OS handle
-        // (`WebSocket<MaybeTlsStream<TcpStream>>` and `SseTransport`). On `Ok(())`, `poller` and
-        // `inner` move into `Self`, which withholds `&mut T` while `self.poller` is `Some` and
-        // calls `poller.delete(inner.poll_source())` in `Drop` (before `self.inner` drops) or in
-        // `delete()`/`deregister_mut()`. If `Self` is leaked via `mem::forget`, `inner` is leaked
-        // with it and never dropped. On `Err`, nothing was registered in `poller`.
+        // (`WebSocket<MaybeTlsStream<TcpStream>>`, `SseTransport`, and `Arc<TcpStream>`). On
+        // `Ok(())`, `poller` and `inner` move into `Self`, which withholds `&mut T` while
+        // `self.poller` is `Some` and calls `poller.delete(inner.poll_source())` in `Drop` (before
+        // `self.inner` drops) or in `delete()`/`deregister_mut()`. If `Self` is leaked via
+        // `mem::forget`, `inner` is leaked with it (keeping any `Arc<TcpStream>` refcount >= 1)
+        // and never dropped. Callers must not pass a source already registered in the same
+        // `poller`; on `Err` other than `AlreadyExists`, best-effort `delete` runs before `inner`
+        // is returned to clear any partial backend entry inserted before a later failure.
         #[allow(unsafe_code)]
         let res = unsafe { poller.borrow().add(inner.poll_source(), interest) };
         match res {
             Ok(()) => Ok(Self { poller: Some(poller), inner }),
-            Err(err) => Err((inner, err)),
+            Err(err) => {
+                // `polling 3.11.0`'s `kqueue` and Windows IOCP backends insert into their internal
+                // source table before the subsequent fallible `modify` / `update_packet` call.
+                // Skip cleanup on `AlreadyExists` so an unrelated live registration is kept intact.
+                if err.kind() != io::ErrorKind::AlreadyExists {
+                    poller.borrow().delete(inner.poll_source()).ok();
+                }
+                Err((inner, err))
+            }
         }
     }
 
@@ -148,6 +169,15 @@ impl<T: PollSource, P: Borrow<Poller>> PolledSocket<T, P> {
     pub(crate) fn modify(&self, interest: Event) -> io::Result<()> {
         match &self.poller {
             Some(poller) => poller.borrow().modify(self.inner.poll_source(), interest),
+            None => Err(io::Error::new(io::ErrorKind::NotConnected, "source is not registered in poller")),
+        }
+    }
+
+    /// Wakes a blocked [`Poller::wait`] on the poller owning this source.
+    #[cfg(windows)]
+    pub(crate) fn notify_poller(&self) -> io::Result<()> {
+        match &self.poller {
+            Some(poller) => poller.borrow().notify(),
             None => Err(io::Error::new(io::ErrorKind::NotConnected, "source is not registered in poller")),
         }
     }

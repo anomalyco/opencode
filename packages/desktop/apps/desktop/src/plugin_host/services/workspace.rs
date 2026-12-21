@@ -186,15 +186,35 @@ fn ensure_confined_parent(canon_root: &Path, dir: &Path, create_dirs: bool) -> R
             if !to_create.starts_with(canon_root) {
                 return Err("parent directory escapes the active workspace".into());
             }
+            if !std::fs::metadata(&to_create).is_ok_and(|m| m.is_dir()) {
+                return Err("parent path is not a directory".into());
+            }
             for part in missing.into_iter().rev() {
                 to_create.push(part);
+                if !to_create.starts_with(canon_root) {
+                    return Err("parent directory escapes the active workspace".into());
+                }
+                if let Err(e) = std::fs::create_dir(&to_create)
+                    && e.kind() != std::io::ErrorKind::AlreadyExists
+                {
+                    return Err(io_fail("failed to create directories", &e));
+                }
+                let meta = std::fs::symlink_metadata(&to_create)
+                    .map_err(|e| io_fail("cannot inspect parent directory", &e))?;
+                if super::workspace_fs::is_symlink_or_reparse(&meta) {
+                    return Err("parent directory must not be a symlink".into());
+                }
+                if !meta.is_dir() {
+                    return Err("parent path is not a directory".into());
+                }
+                let canon = std::fs::canonicalize(&to_create)
+                    .map_err(|e| io_fail("cannot resolve parent directory", &e))?;
+                if !canon.starts_with(canon_root) {
+                    return Err("parent directory escapes the active workspace".into());
+                }
+                to_create = canon;
             }
-            if !to_create.starts_with(canon_root) {
-                return Err("parent directory escapes the active workspace".into());
-            }
-            std::fs::create_dir_all(&to_create).map_err(|e| io_fail("failed to create directories", &e))?;
-            let canon = std::fs::canonicalize(&to_create).map_err(|e| io_fail("cannot resolve parent directory", &e))?;
-            canon.starts_with(canon_root).then_some(canon).ok_or_else(|| "parent directory escapes the active workspace".into())
+            Ok(to_create)
         }
         Err(e) => Err(io_fail("cannot resolve parent directory", &e)),
     }
@@ -477,23 +497,13 @@ async fn try_live_find(
     query: &str,
     limit: usize,
 ) -> Option<Vec<String>> {
-    let url = format!(
-        "/api/fs/find?location%5Bdirectory%5D={}&query={}&type=file&limit={limit}",
-        opencode_search::query::percent_encode(directory),
-        opencode_search::query::percent_encode(query)
-    );
-    let v = server.get(&url).await.ok()?;
-    let arr = v["data"].as_array().or_else(|| v.as_array())?;
-    let mut seen = std::collections::HashSet::with_capacity(arr.len());
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        if item["type"].as_str() == Some("directory") {
-            continue;
-        }
-        let Some(raw) = item["path"].as_str().or_else(|| item.as_str()) else {
-            continue;
-        };
-        let norm = opencode_search::file_rank::normalize_path(raw);
+    let raw = opencode_kit::servers::fs::find_paths_opt(server, directory, query, true, Some(limit))
+        .await
+        .ok()??;
+    let mut seen = std::collections::HashSet::with_capacity(raw.len());
+    let mut out = Vec::with_capacity(raw.len());
+    for path in raw {
+        let norm = opencode_search::file_rank::normalize_path(&path);
         if !norm.is_empty() && !seen.contains(&norm) {
             seen.insert(norm.clone());
             out.push(norm);

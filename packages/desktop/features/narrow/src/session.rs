@@ -7,8 +7,7 @@ use opencode_i18n::t;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
-use opencode_ui::style::INSTANT;
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 
 use crate::host::{NarrowChrome, NarrowHost};
 use crate::machine::{CONVERSATION, MoreEvent};
@@ -279,66 +278,115 @@ fn panel(host: &dyn NarrowHost, p: &Pal, id: &str, view: &str, all: &[NarrowView
     host.render_narrow_panel(p, id, view, title, (width, height))
 }
 
+const BACK_MB: f32 = 8.0;
+const BACK_H_TOUCH: f32 = 44.0;
+const BACK_H_POINTER: f32 = 28.0;
+/// Minimum panel-viewport height (two 44 pt rows plus one 2 pt gap, matching `tabs::MIN_TABS_H`)
+/// required before keeping the nested Back row pinned; shorter viewports scroll Back and the
+/// panel together in a single viewport.
+const MIN_MORE_PANEL_H: f32 = 44.0 * 2.0 + 2.0;
+
 /// The More drawer's contents (`session-mobile-view-options`): a raised card of rows, 44 tall,
 /// `ps-3 pe-2 gap-2`, each view's icon in icon-muted, a check by the one showing; a drawer
 /// kind's row ends in a chevron and opens inside, where its panel draws instead of the card.
 pub fn more<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
+    let h = s.narrow_state().height();
+    more_for_height(s, p, if h > 0.0 { h } else { 800.0 / s.zoom().max(0.5) })
+}
+
+trait MoreOps {
+    fn wire_back(&self, el: El) -> El;
+    fn wire_row(&self, el: El, view: String, drawer: bool) -> El;
+}
+
+const _: Option<&dyn MoreOps> = None;
+
+impl<H: NarrowHost + 'static> MoreOps for H {
+    fn wire_back(&self, el: El) -> El {
+        el.on_press(|s: &mut H, tx: &mut Tx| more_back(s, tx))
+    }
+
+    fn wire_row(&self, el: El, view: String, drawer: bool) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| pick_more_row(s, &view, drawer, tx))
+    }
+}
+
+pub(crate) fn more_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, win_h: f32) -> El {
+    more_for_height_inner(s, p, win_h, s)
+}
+
+#[inline(never)]
+fn more_for_height_inner(s: &dyn NarrowHost, p: &Pal, win_h: f32, ops: &dyn MoreOps) -> El {
     let all = views(s);
     if let Some(view) = s.narrow_state().more.drawn_view() {
         let Some(id) = s.active_session_id() else {
             return el();
         };
+        let nested = s.narrow_state().more.nested();
+        let touch = opencode_ui::style::touch_controls();
         // A nested view the panel opened (`mobile-panel-drawer.tsx`): a ghost Back button named
         // after the panel's view (`mb-2 !justify-start`), then what the panel draws for it.
-        let back = s.narrow_state().more.nested().map(|_| {
+        let back = nested.map(|_| {
             let title = all.iter().find(|v| v.id == view).map(|v| v.title.clone()).unwrap_or_default();
             let mut button = opencode_ui::widgets::button(title, rune_kit::ButtonVariant::Ghost).icon(&ic::ARROW_LEFT).build(&kit(p));
-            if opencode_ui::style::touch_controls() {
-                button = button.h(44.0);
+            if touch {
+                button = button.h(BACK_H_TOUCH);
             }
-            row().key("narrow-more-back").w_full().mb(8.0).child(
-                button
-                    .key("narrow-more-back-button")
-                    .label_static(t!("common.goBack"))
-                    .on_press(|s: &mut H, tx: &mut Tx| more_back(s, tx)),
+            row().key("narrow-more-back").w_full().mb(BACK_MB).child(
+                ops.wire_back(button.key("narrow-more-back-button").label_static(t!("common.goBack"))),
             )
         });
+        let back_h = if touch { BACK_H_TOUCH } else { BACK_H_POINTER } + BACK_MB;
+        let sticky_back = nested.is_none() || opencode_ui::sheet::content_max_h(win_h) >= back_h + MIN_MORE_PANEL_H;
         let body_key = format!("narrow-more-{view}-body");
         let content_key = format!("narrow-more-{view}-content");
-        let height = rune::memo::layout_size(&content_key)
-            .filter(|[_, h]| h.is_finite() && *h > 0.0)
-            .or_else(|| {
-                rune::memo::layout_size(&body_key).filter(|[_, h]| h.is_finite() && *h > 0.0)
-            })
-            .map_or(600.0, |[_, h]| h);
-        let body = col().key(body_key).w_full().min_h(0.0);
-        // The drawer's hidden heading names the nested view (`MobileDrawerLabel`).
-        let body = match s.narrow_state().more.nested() {
-            Some(n) => body.role("group").label(n.title.clone()),
-            None => body,
+        let build = |scroll_key: &str| {
+            // Measure the clamped scroll viewport rather than `content` so scrolling or tall
+            // content changes do not churn `h_px` in plugin-panel memo keys.
+            let height = rune::memo::layout_size(scroll_key)
+                .filter(|[_, h]| h.is_finite() && *h > 0.0)
+                .or_else(|| rune::memo::layout_size(&body_key).filter(|[_, h]| h.is_finite() && *h > 0.0))
+                .map_or(600.0, |[_, h]| h);
+            let body = col().key(body_key).w_full().shrink().min_h(0.0);
+            // The drawer's hidden heading names the nested view (`MobileDrawerLabel`).
+            let body = match nested {
+                Some(n) => body.role("group").label(n.title.clone()),
+                None => body,
+            };
+            // Keep `content` at auto height (non-shrinking) inside the scroller so a plugin
+            // panel's `.h_full()` wrapper resolves to natural content height instead of
+            // collapsing against the clamped viewport.
+            let content = col()
+                .key(content_key)
+                .w_full()
+                .min_h(0.0)
+                .child(panel(s, p, id, view, &all, height));
+            let viewport = col().w_full().shrink().min_h(0.0);
+            // No bar, matching the narrow tabs drawer (`no-scrollbar`).
+            let scroller = opencode_ui::scroller::scroller(scroll_key);
+            match back {
+                Some(back_el) if !sticky_back => {
+                    // On ultra-short viewports (such as an open keyboard), scroll Back and the
+                    // panel together so the panel viewport does not collapse.
+                    let inner = col().w_full().child(back_el).child(content);
+                    body.child(scroller.hidden(viewport, inner))
+                }
+                other => body.children(other).child(scroller.hidden(viewport, content)),
+            }
         };
-        let content = col()
-            .key(content_key)
-            .w_full()
-            .min_h(0.0)
-            .child(panel(s, p, id, view, &all, height));
-        return body.children(back).child(content);
+        return match nested {
+            Some(n) => with_stack_key_parts(&["narrow-more-", view, "-nested-", n.title.as_str(), "-scroll"], build),
+            None => with_stack_key_parts(&["narrow-more-", view, "-scroll"], build),
+        };
     }
     let shown = crate::narrow_view(s).to_owned();
-    let mut card = col()
-        .key("narrow-more-options")
-        .w_full()
-        .gap(2.0)
-        .padding(2.0)
-        .radius(6.0)
-        .fill(if p.dark { p.layer1 } else { p.bg_base })
-        .elevate(p.raised);
+    let mut list = col().w_full().gap(2.0).padding(2.0);
     // The menu kind's rows, then the drawer kind's, each in order (`MobileViewTabs`).
     let rows = all.iter().filter(|v| v.kind == Kind::Menu).chain(all.iter().filter(|v| v.kind == Kind::Drawer));
     for v in rows {
         let current = shown == v.id;
         let (view, drawer) = (v.id.clone(), v.kind == Kind::Drawer);
-        let mut r = with_prefixed_key("narrow-more-", &v.id, |k| row().key(k))
+        let base = with_prefixed_key("narrow-more-", &v.id, |k| row().key(k))
             .role("button")
             .label(v.title.clone())
             .w_full()
@@ -349,9 +397,8 @@ pub fn more<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
             .gap(8.0)
             .center_y()
             .radius(4.0)
-            .hover(if current && !drawer { rune::Color::TRANSPARENT } else { p.hover })
-            .hover_motion(INSTANT, INSTANT)
-            .on_press(move |s: &mut H, tx: &mut Tx| pick_more_row(s, &view, drawer, tx))
+            .hover(if current && !drawer { rune::Color::TRANSPARENT } else { p.hover });
+        let mut r = ops.wire_row(base, view, drawer)
             .child(icon(&v.icon, 16.0).color(p.icon_muted))
             .child(text(v.title.clone()).font(MENU).color(p.text).truncate().grow(1.0).shrink().min_w(0.0));
         if current && !drawer {
@@ -360,7 +407,17 @@ pub fn more<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         if drawer {
             r = r.child(icon(&ic::CHEVRON_RIGHT, 16.0).color(p.icon_muted).ml(4.0));
         }
-        card = card.child(r);
+        list = list.child(r);
     }
-    card
+    // Keep the rounded clip on the inner scroll viewport: on the card it would clip `p.raised`'s
+    // outer shadow and ring. No bar, matching the narrow tabs drawer (`no-scrollbar`).
+    let viewport = col().w_full().shrink().min_h(0.0).clip_rounded(6.0);
+    col()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .radius(6.0)
+        .fill(if p.dark { p.layer1 } else { p.bg_base })
+        .elevate(p.raised)
+        .child(opencode_ui::scroller::scroller("narrow-more-options").hidden(viewport, list))
 }

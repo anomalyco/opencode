@@ -12,7 +12,8 @@ use opencode_runtime::composer_mode::Mode;
 use rustc_hash::{FxHashSet, FxHasher};
 
 use crate::draft_doc::{BlobStub, PartsFiles};
-use crate::state::{DraftText, fnv1a64};
+use crate::state::DraftText;
+use opencode_kit::model::content_hash_bytes;
 use crate::{ContextFile, Parked, ParkedFile, RestoreHost, RestoreRoute, draft_doc};
 
 struct HashWriter<'a, H>(&'a mut H);
@@ -291,7 +292,7 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
         parked_modes.iter().rev().find(|(mk, _)| mk.as_str() == k).is_some_and(|(_, m)| *m == Mode::Shell)
     };
     let mut acc = DraftStampAcc::new();
-    let empty_hash = fnv1a64(&[]);
+    let empty_hash = content_hash_bytes(&[]);
     let active_server = host.active_server();
     let staged_keys = crate::parked::parked_attachment_keys(host.window_id());
     let staged_ids: FxHashSet<&str> = staged_keys.iter().map(|(_, k)| k.as_str()).collect();
@@ -428,7 +429,7 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
                     explicit_server: Some(&active_server),
                     text_len: text.len(),
                     text_blank,
-                    text_hash: fnv1a64(text.as_bytes()),
+                    text_hash: content_hash_bytes(text.as_bytes()),
                     shell,
                     has_rich,
                     caret: Some(caret),
@@ -465,7 +466,7 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
                     explicit_server: Some(&active_server),
                     text_len: text.len(),
                     text_blank,
-                    text_hash: fnv1a64(text.as_bytes()),
+                    text_hash: content_hash_bytes(text.as_bytes()),
                     shell,
                     has_rich,
                     caret: Some(caret),

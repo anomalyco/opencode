@@ -458,7 +458,8 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let narrow = a.flag("narrow");
         let width = a.number("width").unwrap_or(0.0) as f32;
         if is_workspace {
-            if narrow { cx::read(Dep::Files(sid.clone())); } else { cx::read(Dep::FilesTree(sid.clone())); }
+            if narrow { cx::read(Dep::Files(sid.clone())); }
+            cx::read(Dep::FilesTreeView(sid.clone()));
         }
         let pick = a.press_later("onSelect").map(|press| {
             Rc::new(move |r: El, path: String| press.attach(r, vec![("path", Data::String(path))]))
@@ -484,7 +485,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 
 pub(crate) fn expand_workspace_impl(s: &mut App, sid: &str, path: &str, open: bool) {
     if s.kernel.slots.get(&crate::files::FILES).sessions.get(sid).is_some_and(|w| w.expanded_dirs.contains(path)) != open {
-        s.toggle_workspace_dir(path);
+        crate::files::ops::toggle_workspace_dir_in(s, sid, path);
     }
 }
 
@@ -512,6 +513,15 @@ pub(crate) fn view_impl(app: &App, p: &Pal, args: crate::files::split::FileTreeA
     }
 }
 
+fn queue_clear_deferred(app: &App, sid: &str, expected: &str) {
+    let (id, q) = (sid.to_owned(), expected.to_owned());
+    app.later(Box::new(move |s: &mut App, _: &mut Tx| {
+        if s.kernel.slots.try_untracked(&crate::files::FILES).is_some_and(|f| f.has_deferred_search(&id, &q)) {
+            s.kernel.slots.get_mut(&crate::files::FILES).clear_deferred_search_if(&id, &q);
+        }
+    }));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<HashMap<String, String>>, selected: Option<String>, filter: &str, pick: Option<crate::files::split::TreePickAttach>) -> El {
     if narrow {
@@ -522,10 +532,15 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
         return crate::files::narrow::view(app, p, sid, &project, width, Some(notes));
     }
     let ws = app.kernel.slots.get(&crate::files::FILES).session_or_empty(sid);
+    super::files::queue_tree_load_if_needed(app, sid);
     if !ws.tree_load.is_ready() {
         return crate::files::view::tree_status_view::<App>(p, sid, ws.tree_load);
     }
+    let deferred_q = app.kernel.slots.untracked(&crate::files::FILES).deferred_search_query(sid);
     if filter.is_empty() {
+        if let Some(expected) = deferred_q {
+            queue_clear_deferred(app, sid, expected);
+        }
         // Probe installed external apps off-thread as soon as the tree mounts, matching
         // Desktop's `PierreFileTree` (`pierre-tree.tsx:162` -> `open-in-app.tsx:86-89`), so
         // the first right-click already lists VS Code, PowerShell, etc.
@@ -568,9 +583,21 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
             || crate::files::view::workspace_tree_view_with_pick::<App>(p, sid, ws, selected.as_deref(), Some(kinds), pick),
         );
     }
-    if ws.search.asked() != Some(filter) {
-        let (id, q) = (sid.to_owned(), filter.to_owned());
-        app.later(Box::new(move |s: &mut App, _: &mut Tx| s.request_file_search(&id, &q)));
+    let trimmed = filter.trim();
+    if trimmed.is_empty() || ws.search.asked() == Some(trimmed) {
+        if let Some(expected) = deferred_q {
+            queue_clear_deferred(app, sid, expected);
+        }
+    } else if deferred_q != Some(trimmed) {
+        let (id, q) = (sid.to_owned(), trimmed.to_owned());
+        let route_driven = app.active_session_id() == Some(sid);
+        app.later(Box::new(move |s: &mut App, _: &mut Tx| {
+            if route_driven {
+                crate::files::ops::request_tree_file_search(s, &id, &q);
+            } else {
+                s.request_file_search(&id, &q);
+            }
+        }));
     }
     crate::files::view::filtered_files_view_with_pick(app, p, sid, selected.as_deref(), filter, Some(kinds), pick)
 }
@@ -726,7 +753,6 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
                 .radius(5.0)
                 .fill(if on { pal.row_active } else { Color::TRANSPARENT })
                 .hover(pal.hover)
-                .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
                 .role("option")
                 .checked(is_highlighted)
                 .child(icon(t.icon(), 16.0).color(if on { t.color(pal.dark) } else { pal.icon_muted }))

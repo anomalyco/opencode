@@ -7,6 +7,7 @@ use opencode_kit::model::{Model, ModelRef};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::actions::ops;
+use super::free::{free_row, is_free_model};
 use super::{
     Offer, OfferFilter, PRESET_SLOTS, Preset, account_name, account_of_str, offer_of, offer_query,
     provider_display_name, speed_for, speed_query,
@@ -49,6 +50,8 @@ pub struct PresetMenuState {
     pub active: String,
     pub tweak: FxHashMap<String, Preset>,
     pub(super) speed_menu: SpeedMenu,
+    /// Where a row last saw the pointer, in window points ([`super::details::row_pointed`]).
+    pub(super) pointer: std::cell::Cell<Option<[f32; 2]>>,
     /// The one list's Recent models (`super::list`), as they stood when the menu opened: a click
     /// applies a row with the menu open, and the rows must not move under the pointer.
     pub recent: Vec<String>,
@@ -60,6 +63,7 @@ impl PresetMenuState {
         self.active.clear();
         self.tweak.clear();
         self.speed_menu.step(SpeedEvent::Close);
+        self.pointer.set(None);
         self.recent.clear();
     }
 }
@@ -103,7 +107,6 @@ pub enum Entry<'a> {
     Heading {
         label: String,
     },
-    Moved,
     Found {
         speed: String,
         count: usize,
@@ -156,13 +159,6 @@ pub fn listed_models(pk: &Pickers) -> Vec<&Model> {
         .iter()
         .filter(|m| !m.is_speed() && pk.visible(m))
         .collect()
-}
-
-/// Whether any visible model offers non-standard speeds.
-pub fn catalog_offers_speeds(pk: &Pickers) -> bool {
-    listed_models(pk)
-        .iter()
-        .any(|m| !pk.speeds_for(&m.key).is_empty())
 }
 
 pub(super) fn current_model_inner<'a>(pk: &'a Pickers, sel: &ModelRef) -> Option<&'a Model> {
@@ -449,11 +445,8 @@ pub(super) fn group_rows<'a>(pk: &Pickers, rows: Vec<Row<'a>>) -> Vec<Entry<'a>>
     out
 }
 
-/// A search's hits, each with whether Desktop's own search finds it (`matchesModelSearch` in
-/// `providers/models/search.ts`: the query inside a name, an id or a provider). Those list alone.
-/// A model that only has the query's letters in order (`opencode_search::model_search`, a slip of
-/// the fingers) lists when nothing else does: this list keeps its providers' order, so it has no
-/// bottom to rank such a model to, and "glm" listed a Gemini among the GLMs.
+/// Keep direct matches, including reordered terms, ahead of loose matches.
+/// The menu groups by provider, so a loose match can otherwise put Gemini among the GLMs.
 fn keep_named<T>(hits: Vec<(T, bool)>) -> Vec<T> {
     let any_named = hits.iter().any(|(_, named)| *named);
     hits.into_iter()
@@ -589,25 +582,53 @@ pub(super) fn entries_inner<'a>(
     if !query.is_empty() {
         let (asked_offer, offer_text) = offer_query(query);
         if let Some(filter) = asked_offer {
+            let offer_search = search::Query::new(&offer_text);
+            let match_text = |m: &Model| {
+                if offer_text.is_empty() {
+                    Some(true)
+                } else {
+                    let fields = [m.name.as_ref(), m.id(), m.group.as_ref()];
+                    offer_search.score(&fields).map(search::named)
+                }
+            };
+            let offer_row = |model: &'a Model, speed: Option<String>| {
+                if filter == OfferFilter::Free {
+                    free_row(pk, agent, &valid, model, speed)
+                } else {
+                    catalog_row(model, speed)
+                }
+            };
             let offers = offers_list(pk, &valid);
-            let hits: Vec<Row<'_>> = keep_named(
-                offers
-                    .into_iter()
-                    .filter(|e| match filter {
-                        OfferFilter::Free => e.offer.free,
-                        OfferFilter::Discount => e.offer.until.is_some(),
-                        OfferFilter::Any => true,
-                    })
-                    .filter_map(|e| {
-                        let named = offer_text.is_empty()
-                            || search::named(search::score(
-                                &offer_text,
-                                &[e.model.name.as_ref(), e.model.id(), e.model.group.as_ref()],
-                            )?);
-                        Some((catalog_row(e.model, e.speed), named))
-                    })
-                    .collect(),
-            );
+            let mut seen: FxHashSet<&'a str> = FxHashSet::default();
+            let mut raw_hits: Vec<(Row<'a>, bool)> = offers
+                .into_iter()
+                .filter(|e| match filter {
+                    OfferFilter::Free => e.offer.free,
+                    OfferFilter::Discount => e.offer.until.is_some(),
+                    OfferFilter::Any => true,
+                })
+                .filter_map(|e| {
+                    if filter == OfferFilter::Free {
+                        seen.insert(e.model.key.as_ref());
+                    }
+                    match_text(e.model).map(|named| (offer_row(e.model, e.speed), named))
+                })
+                .collect();
+            if filter == OfferFilter::Free {
+                for model in pk.catalog.models.iter() {
+                    if model.is_speed()
+                        || !(pk.visible(model) || pk.discoverable_in_search(model))
+                        || !is_free_model(pk, model)
+                        || !seen.insert(model.key.as_ref())
+                    {
+                        continue;
+                    }
+                    if let Some(named) = match_text(model) {
+                        raw_hits.push((offer_row(model, None), named));
+                    }
+                }
+            }
+            let hits: Vec<Row<'_>> = keep_named(raw_hits);
             let count = hits.len();
             let ordered_models = by_provider(pk, &valid, hits.iter().map(|r| r.model).collect());
             let mut sorted_hits = Vec::with_capacity(hits.len());
@@ -627,6 +648,8 @@ pub(super) fn entries_inner<'a>(
         }
 
         let (asked_speeds, speed_text) = speed_query(query);
+        let query = search::Query::new(query);
+        let speed_search = asked_speeds.map(|ids| (ids, search::Query::new(&speed_text)));
         let matched: Vec<(&'a Model, Option<String>, bool)> = pk
             .catalog
             .models
@@ -634,18 +657,16 @@ pub(super) fn entries_inner<'a>(
             .filter(|m| !m.is_speed() && pk.visible(m))
             .filter_map(|model| {
                 let fields = [model.name.as_ref(), model.id(), model.group.as_ref()];
-                let whole = search::score(query, &fields).map(search::named);
+                let whole = query.score(&fields).map(search::named);
                 if whole == Some(true) {
                     return Some((model, None, true));
                 }
                 // The model at the speed asked for, when the rest of the query finds it.
-                let at_speed = asked_speeds
-                    .and_then(|ids| speed_for(ids, &pk.speeds_for(&model.key)))
-                    .and_then(|sp| {
-                        let named = speed_text.is_empty()
-                            || search::named(search::score(&speed_text, &fields)?);
-                        Some((model, Some(sp), named))
-                    });
+                let at_speed = speed_search.as_ref().and_then(|(ids, rest)| {
+                    let sp = speed_for(ids, &pk.speeds_for(&model.key))?;
+                    let named = speed_text.is_empty() || search::named(rest.score(&fields)?);
+                    Some((model, Some(sp), named))
+                });
                 match at_speed {
                     Some((m, sp, true)) => Some((m, sp, true)),
                     other => other.or_else(|| whole.map(|_| (model, None, false))),
@@ -659,16 +680,8 @@ pub(super) fn entries_inner<'a>(
             .iter()
             .filter(|m| pk.discoverable_in_search(m))
             .filter(|model| {
-                if has_named_visible {
-                    search::score(query, &[model.name.as_ref(), model.id()])
-                        .is_some_and(search::named)
-                } else {
-                    search::score(
-                        query,
-                        &[model.name.as_ref(), model.id(), model.group.as_ref()],
-                    )
-                    .is_some_and(search::named)
-                }
+                query.matches_named(&[model.name.as_ref(), model.id()])
+                    || (!has_named_visible && query.matches_named(&[model.group.as_ref()]))
             })
             .collect();
         let hidden_hits: Vec<Row<'a>> = by_provider(pk, &valid, hidden)

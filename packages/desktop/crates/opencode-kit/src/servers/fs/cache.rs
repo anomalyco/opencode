@@ -29,13 +29,13 @@ const SHRINK_MIN_CAP: usize = 16;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_WAIT: Duration = Duration::from_secs(300);
 
-type AuthKey = Option<(u64, u64, usize)>;
+pub(super) type AuthKey = Option<(u64, u64, usize)>;
 type LocKey = (String, AuthKey, String);
 type Entry = (Instant, u64);
 
 static AUTH_SEED: OnceLock<[RandomState; 2]> = OnceLock::new();
 
-fn auth_key(auth: Option<&str>) -> AuthKey {
+pub(super) fn auth_key(auth: Option<&str>) -> AuthKey {
     let raw = auth?.as_bytes();
     let [s0, s1] = AUTH_SEED.get_or_init(|| [RandomState::new(), RandomState::new()]);
     Some((s0.hash_one(raw), s1.hash_one(raw), raw.len()))
@@ -152,7 +152,7 @@ fn lock() -> MutexGuard<'static, State> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-fn shrink<K: Eq + Hash, V>(map: &mut FxHashMap<K, V>) {
+pub(super) fn shrink<K: Eq + Hash, V>(map: &mut FxHashMap<K, V>) {
     if map.is_empty() {
         if map.capacity() > 0 {
             map.shrink_to_fit();
@@ -754,7 +754,7 @@ fn strip_prefix<'a>(target: &'a str, prefix: &str) -> Option<&'a str> {
     }
 }
 
-fn is_prefix(prefix: &str, target: &str) -> bool {
+pub(super) fn is_prefix(prefix: &str, target: &str) -> bool {
     strip_prefix(target, prefix).is_some()
 }
 

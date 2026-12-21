@@ -4,7 +4,9 @@ pub(in crate::model) mod lenient;
 mod session_wire;
 mod wire;
 
-pub use wire::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_wire_page};
+pub use wire::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_fixture_reader, parse_wire_page};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use wire::{WIRE_PAGE_PARALLEL_MIN_BYTES, parse_wire_page_shared};
 
 use serde_json::Value;
 
@@ -127,10 +129,6 @@ pub fn parse_message(m: &Value) -> Option<Message> {
         "user" => {
             inbox::forget_inbox_payload(&id);
             super::attachment::record_user_files(&id, &m["files"]);
-            let secrets = super::parse_attached_secrets(&m["metadata"]);
-            if !secrets.is_empty() {
-                super::set_user_secrets(&id, secrets);
-            }
             let text = s(&m["text"]);
             // The mentions' offsets count from the user's own words (`request.ts`), which quotes
             // lead since opencode#66247.

@@ -110,7 +110,7 @@ fn service_tier_header(request: &Request) -> BTreeMap<String, String> {
 
 define_provider_handle! {
     /// Typed Google Vertex AI provider handle serving Gemini GenerateContent, Interactions,
-    /// OpenAI Chat/Responses, Anthropic Messages, Mistral, images, embeddings, speech, and
+    /// OpenAI Chat/Responses, Anthropic Messages, Mistral, images, decisions, embeddings, speech, and
     /// transcription.
     ///
     /// Model constructors return `Result<Model>` because Vertex resolves regional/project/Express
@@ -180,6 +180,22 @@ impl GoogleVertex {
     pub fn mistral(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
         self.inner
             .try_model_with(model_id, ModelDefinition::api("mistral-chat"))
+    }
+
+    /// Build a Vertex decision [`Model`].
+    #[cfg(feature = "decision")]
+    pub fn decision(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner.try_decision(model_id)
+    }
+
+    /// Build a Vertex decision [`Model`] with explicit overrides.
+    #[cfg(feature = "decision")]
+    pub fn decision_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_decision_with(model_id, definition)
     }
 
     /// Build a Vertex default image [`Model`].
@@ -596,6 +612,13 @@ impl GoogleVertexBuilder {
                     o.auth = Some(express_or_oauth_auth.clone());
                 });
             builder = builder.api(google_img_api).api(interactions_img_api);
+        }
+        #[cfg(feature = "decision")]
+        {
+            builder = builder.api(crate::protocols::google_decisions::api().with(|o| {
+                o.base_url_fn = Some(interactions_url);
+                o.auth = Some(express_or_oauth_auth.clone());
+            }));
         }
         #[cfg(feature = "embedding")]
         {

@@ -6,7 +6,7 @@
 use std::ops::ControlFlow;
 
 use opencode_kit::model::Pending;
-use rune::{Anim, Color, El, KeyEvent, Shadow, SpringPair, TextStyle, Transition, Tx, row, text};
+use rune::{Color, El, KeyEvent, Shadow, SpringPair, TextStyle, Transition, Tx, row, text};
 
 use crate::composer::ComposerHost;
 use crate::focus::FocusExt;
@@ -16,7 +16,6 @@ pub mod knobs;
 mod ops;
 pub mod permission;
 pub mod question;
-pub mod secret;
 
 pub use question::Dock;
 
@@ -78,8 +77,6 @@ pub trait DockHost: ComposerHost {
     /// Sends form `id`'s answer (`Dock::answer`).
     fn dock_submit_form(&mut self, id: &str);
     fn dock_dismiss_form(&mut self, id: &str);
-    /// Saves a write-only environment secret and replies to its waiting `env-secret` form.
-    fn dock_save_secret(&mut self, _req: secret::SaveRequest, _tx: &mut Tx) {}
     /// Whether request `id` still waits.
     fn dock_waiting(&self, id: &str) -> bool;
     /// Whether request `id`'s reply is on its way or taken (Desktop's `isPermissionResponding`,
@@ -113,7 +110,6 @@ pub trait DockHost: ComposerHost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DockKind {
     Question,
-    Secret,
     Permission,
 }
 
@@ -148,7 +144,7 @@ impl BoundRequest {
 
 /// The composer's face while a request waits: the question's form, else the permission.
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    let shown = question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p));
+    let shown = question::face(s, p).or_else(|| permission::face(s, p));
     if shown.is_none() {
         s.dock().clear_rendered();
     }
@@ -216,7 +212,6 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
         .center_y()
         .radius(6.0)
         .fill(fill)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .child(text(label.to_owned()).font(BUTTON).color(fg))
         .children(hint.map(|h| text(h.to_owned()).key("hint").font(BUTTON).color(fg).opacity(0.6)));
     // Disabled, as `button-v2` dims it: 0.4 for Submit and Contrast (`submit.css`), else 0.5.

@@ -2,7 +2,7 @@
 //!
 //! Open tabs keep their hot tail (`Transcript::messages`) uncompressed in RAM for `0.00 ms`
 //! instant tab switching. Older **complete turns** (cut strictly on `Message::User` boundaries)
-//! transition explicitly via [`Packing`] into `~64 KiB` compressed [`ColdChunk`]s (`zstd -1` on
+//! transition explicitly via [`Packing`] into `~64 KiB` compressed [`ColdChunk`]s (`zstd --fast=1` on
 //! native, `rune-deflate` fast deflate on `wasm32`, falling back to uncompressed bytes when a chunk does
 //! not shrink).
 //!
@@ -38,7 +38,7 @@ use self::codec::{encode_exact_prefix, encode_turns_prefix, hash_exact_prefix, p
 use super::preview::{R, W, compress_smaller};
 use super::{Message, Transcript};
 
-/// Uncompressed payload target per cold chunk (`~38–79 µs` p50 `zstd -1` decompress on native).
+/// Uncompressed payload target per cold chunk (`~38–79 µs` p50 `zstd --fast=1` decompress on native).
 pub const COLD_CHUNK_TARGET_BYTES: usize = 64 * 1024;
 /// Soft cap when appending a 2nd+ turn so single chunks stay sub-millisecond to unpack.
 const COLD_CHUNK_MAX_MULTI_BYTES: usize = COLD_CHUNK_TARGET_BYTES * 2;
@@ -187,7 +187,7 @@ impl PreparedColdPack {
     #[inline] pub fn last_id(&self) -> &str { &self.last_id }
     #[inline] pub fn raw_hash(&self) -> u64 { self.raw_hash }
 
-    /// Pure CPU compression (`zstd -1` on native, `rune-deflate` on `wasm32`) producing a live
+    /// Pure CPU compression (`zstd --fast=1` on native, `rune-deflate` on `wasm32`) producing a live
     /// [`ColdChunk`]; registers `user_ids` atomically with `ColdChunkInner` ownership.
     pub fn compress(mut self) -> ColdChunk { let p = compress_or_raw(std::mem::take(&mut self.raw)); self.finish(p) }
 
@@ -684,8 +684,17 @@ impl Transcript {
         use super::transcript::order;
         let chunks = self.cold.chunks();
         if chunks.is_empty() || fresh.is_empty() { return 0; }
-        let cold_all_stamped = chunks.iter().all(|c| !c.0.has_untimestamped && c.0.max_created > 0);
-        let cold_max_ts = if cold_all_stamped { chunks.iter().map(ColdChunk::max_created).max().unwrap_or(0) } else { 0 };
+        // Check stamp coverage and non-decreasing `max_created` in one pass so clock-skewed chunks
+        // fall back to the linear scan instead of breaking `partition_point`.
+        let (mut cold_all_stamped, mut cold_max_sorted, mut cold_max_ts) = (true, true, 0i64);
+        for c in chunks {
+            if c.0.has_untimestamped || c.0.max_created <= 0 {
+                cold_all_stamped = false;
+                cold_max_sorted = false;
+                break;
+            }
+            if c.0.max_created < cold_max_ts { cold_max_sorted = false; } else { cold_max_ts = c.0.max_created; }
+        }
         let hot_head_stamped = self.messages.first().and_then(order::own_created).is_some();
         let mut anchored_hot = false;
         let mut earliest: Option<usize> = None;
@@ -701,6 +710,7 @@ impl Transcript {
                     anchored_hot |= hot_head_stamped || self.messages.is_empty();
                 } else {
                     let idx = match m_ts {
+                        Some(ts) if cold_max_sorted => chunks.partition_point(|c| c.0.max_created < ts).min(chunks.len() - 1),
                         Some(ts) => chunks.iter().position(|c| c.0.has_untimestamped || c.0.max_created == 0 || ts <= c.0.max_created || (c.0.min_created > 0 && ts < c.0.min_created)).unwrap_or(chunks.len() - 1),
                         None => 0,
                     };

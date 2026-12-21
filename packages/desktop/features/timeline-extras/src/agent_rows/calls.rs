@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use opencode_kit::model::turn::subagent_call_child;
 use opencode_kit::model::{Assistant, Message, NoticeKind, Part, ToolPart, ToolStatus};
 
 static NEXT_LIVE_TIMER_ID: AtomicU64 = AtomicU64::new(1);
@@ -86,12 +87,7 @@ pub struct Window {
 }
 
 fn is_call_to(t: &ToolPart, child: &str) -> bool {
-    if !matches!(t.name.as_str(), "task" | "subagent") {
-        return false;
-    }
-    let summary = t.payload.summary();
-    !(t.status == ToolStatus::Error && summary.meta_session_id().is_none())
-        && summary.subagent_session() == Some(child)
+    subagent_call_child(t) == Some(child)
 }
 
 fn call_began(host: &dyn AgentRowsHost, scope: &str, t: &ToolPart) -> Option<i64> {
@@ -118,34 +114,20 @@ pub fn calls_to<'a>(host: &'a dyn AgentRowsHost, parent: &str, child: &str) -> V
 
 /// Call `call`'s window of `child`'s work, including the first call.
 pub fn window(host: &dyn AgentRowsHost, parent: &str, call: &str, child: &str) -> Option<Window> {
-    let scope = host.server_scope();
-    let finish = |k: usize, began: Option<i64>, next: Option<Option<i64>>| {
-        let from = if k == 0 {
-            began.or_else(|| host.session_info(child).map(|i| i.created).filter(|c| *c > 0))
-        } else {
-            began
-        };
-        Window { from, next }
+    let (scope, t) = (host.server_scope(), host.transcript(parent)?);
+    let (k, loc, next_loc) = t.subagent_call_window(call, child)?;
+    let tool_at = |(mi, pi): (usize, usize)| -> Option<&ToolPart> {
+        let Some(Message::Assistant(a)) = t.messages.get(mi) else { return None };
+        if let Some(Part::Tool(tool)) = a.parts.get(pi) { Some(tool.as_ref()) } else { None }
     };
-    let mut index = 0usize;
-    let mut found: Option<(usize, Option<i64>)> = None;
-    for m in host.transcript(parent).map_or(&[][..], |t| &t.messages[..]) {
-        let Message::Assistant(a) = m else { continue };
-        for p in &a.parts {
-            let Part::Tool(t) = p else { continue };
-            if !is_call_to(t, child) {
-                continue;
-            }
-            if let Some((k, began)) = found {
-                return Some(finish(k, began, Some(call_began(host, scope, t))));
-            }
-            if &*t.id == call {
-                found = Some((index, call_began(host, scope, t)));
-            }
-            index += 1;
-        }
-    }
-    found.map(|(k, began)| finish(k, began, None))
+    let began = call_began(host, scope, tool_at(loc)?);
+    let next = next_loc.map(|nl| tool_at(nl).and_then(|nt| call_began(host, scope, nt)));
+    let from = if k == 0 {
+        began.or_else(|| host.session_info(child).map(|i| i.created).filter(|c| *c > 0))
+    } else {
+        began
+    };
+    Some(Window { from, next })
 }
 
 /// How call `call` in `parent`, which started `child` or sent it more work, is going: only
@@ -355,20 +337,33 @@ fn coarse_bucket(ms: i64) -> i64 {
     if t < 60 { (t / 10) * 10 } else { (t / 60) * 60 }
 }
 
+pub(super) fn retain_live_times(
+    rows: &Live,
+    f: impl FnMut(&(String, String), &mut LiveTimerEntry) -> bool,
+) {
+    let mut map = rows.live_times.borrow_mut();
+    let before = map.len();
+    if before == 0 {
+        return;
+    }
+    map.retain(f);
+    if map.len() != before {
+        rows.bump_tier_gen();
+        super::shrink_map(&mut map);
+    }
+}
+
 fn remove_live_timer(rows: &Live, scope: &str, call: &str) {
     let mut map = rows.live_times.borrow_mut();
     if !map.is_empty() && remove_scoped(&mut map, scope, call).is_some() {
+        rows.bump_tier_gen();
         super::shrink_map(&mut map);
     }
 }
 
 pub(super) fn clear_live_timers_scope(rows: &Live, scope: &str) {
     rows.live_sec.set(None);
-    let mut map = rows.live_times.borrow_mut();
-    if !map.is_empty() {
-        map.retain(|(s, _), _| s != scope);
-        super::shrink_map(&mut map);
-    }
+    retain_live_times(rows, |(s, _), _| s != scope);
 }
 
 pub(super) fn clear_drawn_scope(rows: &Live, scope: &str) {
@@ -418,6 +413,9 @@ fn ensure_live_timer(
             return (elapsed >= 0).then(|| (entry.id, entry.text.clone()));
         }
         let changed = entry.start_ms != start_ms || entry.mode != mode || entry.last_sec != sec || entry.tier != tier;
+        if entry.child != child || entry.parent != parent || entry.tier != tier {
+            rows.bump_tier_gen();
+        }
         if entry.child != child { entry.child.clear(); entry.child.push_str(child); }
         if entry.parent != parent { entry.parent.clear(); entry.parent.push_str(parent); }
         entry.start_ms = start_ms;
@@ -447,6 +445,7 @@ fn ensure_live_timer(
         (scope.to_owned(), call.to_owned()),
         LiveTimerEntry { id, child: child.to_owned(), parent: parent.to_owned(), start_ms, mode, tier, last_sec: sec, text },
     );
+    rows.bump_tier_gen();
     handle
 }
 
@@ -557,7 +556,9 @@ pub(super) fn prune_live_timers(host: &dyn AgentRowsHost) {
     }
     if !dead.is_empty() {
         let mut map = rows.live_times.borrow_mut();
+        let before = map.len();
         for key in dead { map.remove(&key); }
+        if map.len() != before { rows.bump_tier_gen(); }
         super::shrink_map(&mut map);
     }
 }
@@ -589,6 +590,7 @@ fn update_live_timers(rows: &Live, scope: &str, parent: &str, second: i64, mode:
         entry.mode = mode;
         entry.last_sec = second;
     }
+    if tier_changed { rows.bump_tier_gen(); }
     tier_changed
 }
 

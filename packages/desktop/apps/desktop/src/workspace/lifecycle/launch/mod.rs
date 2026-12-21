@@ -4,7 +4,7 @@
 //! the prefetch start (`boot::connect`). Headless runs have no `on_ready`: they read the server
 //! before the first frame, as a snapshot needs, and connect from `setup`.
 
-mod boot;
+pub(crate) mod boot;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drive;
 #[cfg(target_os = "windows")]

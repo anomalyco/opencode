@@ -33,6 +33,13 @@ const HORIZONTAL_PULL: f32 = 0.3;
 /// Maximum number of resolved single-glyph offsets kept per thread before pruning stale stamps.
 const OPTICAL_CACHE_CAP: usize = 256;
 
+/// Maximum number of resolved multi-glyph badge offsets kept per thread before pruning stale stamps.
+const BADGE_CACHE_CAP: usize = 128;
+
+/// Longest UTF-8 badge label stored inline in [`BADGE_CACHE`] (covers `×N` and folded counts
+/// without allocating on lookup; longer labels measure uncached).
+const BADGE_LABEL_MAX: usize = 24;
+
 #[inline]
 fn canon_f32_bits(x: f32) -> u32 {
     if x == 0.0 {
@@ -103,6 +110,31 @@ struct OpticalKey {
     style: StyleKey,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct BadgeKey {
+    len: u8,
+    bytes: [u8; BADGE_LABEL_MAX],
+    scale_bits: u32,
+    style: StyleKey,
+}
+
+impl BadgeKey {
+    fn new(label: &str, scale: f32, style: TextStyle) -> Option<Self> {
+        let src = label.as_bytes();
+        if src.len() > BADGE_LABEL_MAX {
+            return None;
+        }
+        let mut bytes = [0u8; BADGE_LABEL_MAX];
+        bytes[..src.len()].copy_from_slice(src);
+        Some(Self {
+            len: src.len() as u8,
+            bytes,
+            scale_bits: canon_f32_bits(scale),
+            style: StyleKey::from(style),
+        })
+    }
+}
+
 thread_local! {
     /// Backing pixel scale text is laid out at this frame (`Cx::env().scale`).
     static SCALE: Cell<f32> = const { Cell::new(2.0) };
@@ -111,10 +143,18 @@ thread_local! {
     /// glyph, display scale, and canonicalized [`TextStyle`].
     static OPTICAL_CACHE: StampCache<OpticalKey, (f32, f32), OPTICAL_CACHE_CAP> =
         const { StampCache::new() };
+    /// Bounded cache of resolved multi-glyph [`badge_optical_offset`] shifts, shared by compact
+    /// badges (such as sidebar folded counts and Code Mode `×N` repeat badges).
+    static BADGE_CACHE: StampCache<BadgeKey, (f32, f32), BADGE_CACHE_CAP> =
+        const { StampCache::new() };
 }
 
 fn clear_optical_cache_on_rest() {
     OPTICAL_CACHE.try_with(StampCache::clear).ok();
+}
+
+fn clear_badge_cache_on_rest() {
+    BADGE_CACHE.try_with(StampCache::clear).ok();
 }
 
 /// Records the window's backing pixel scale for baseline-accurate optical glyph centering.
@@ -219,6 +259,53 @@ fn is_at_most_one_char(s: &str) -> bool {
     }
 }
 
+fn scaled_style(style: TextStyle, factor: f32) -> TextStyle {
+    let optical_size = match style.optical_size {
+        OpticalSize::Auto => OpticalSize::Fixed(style.size),
+        other => other,
+    };
+    TextStyle {
+        size: style.size * factor,
+        line_height: style.line_height * factor,
+        tracking: style.tracking * factor,
+        optical_size,
+        ..style
+    }
+}
+
+fn measure_badge_offset(label: &str, style: TextStyle, scale: f32) -> Option<(f32, f32)> {
+    let (w, h) = rune::text::measure(label, &[], style, None);
+    let f = scale / 8.0;
+    let at_scale = scaled_style(style, f);
+    let [cx, cy] = rune::text::ink(label, at_scale)
+        .map(|coarse| coarse.centre().map(|v| v / f))
+        .or_else(|| rune::text::ink(label, style).map(|fine| fine.centre()))?;
+    let snap = |v: f32| (v * scale).round() / scale;
+    Some((snap(snap(w) / 2.0 - cx), snap(snap(h) / 2.0 - cy)))
+}
+
+/// Optical `(dx, dy)` shift in points centering a multi-glyph badge label's rendered glyph ink
+/// inside its snapped laid-out text box at [`crate::scroller::device_scale`].
+///
+/// Unlike [`optical_offset`], this skips single-glyph punctuation clamping and horizontal
+/// centre-of-mass bias so compact badges such as `×N` and folded section counts sit centered on
+/// their full ink bounds. Labels up to 24 UTF-8 bytes are cached per thread under
+/// [`rune::text::metrics_stamp`] and released on thread rest.
+pub fn badge_optical_offset(label: &str, style: TextStyle) -> (f32, f32) {
+    let scale = crate::scroller::device_scale().max(1.0);
+    let Some(key) = BadgeKey::new(label, scale, style) else {
+        return measure_badge_offset(label, style, scale).unwrap_or((0.0, 0.0));
+    };
+    BADGE_CACHE
+        .try_with(|cache| {
+            cache.get_or_measure(key, clear_badge_cache_on_rest, || {
+                measure_badge_offset(label, style, scale).map(|off| (off, true))
+            })
+        })
+        .unwrap_or_else(|_| measure_badge_offset(label, style, scale))
+        .unwrap_or((0.0, 0.0))
+}
+
 fn measured_optical_offset(upper: &str, style: TextStyle, scale: f32) -> ((f32, f32), bool) {
     let ratio = style.size / 11.0;
     let Some(ink) = rune::text::ink(upper, style) else {
@@ -226,17 +313,7 @@ fn measured_optical_offset(upper: &str, style: TextStyle, scale: f32) -> ((f32, 
     };
     let (w, h) = rune::text::measure(upper, &[], style, None);
     let f = scale / 8.0;
-    let optical_size = match style.optical_size {
-        OpticalSize::Auto => OpticalSize::Fixed(style.size),
-        other => other,
-    };
-    let at_scale = TextStyle {
-        size: style.size * f,
-        line_height: style.line_height * f,
-        tracking: style.tracking * f,
-        optical_size,
-        ..style
-    };
+    let at_scale = scaled_style(style, f);
     let (baseline, both_ink_present) = match rune::text::ink(upper, at_scale) {
         Some(coarse) => (coarse.mass[1] / f - ink.mass[1], true),
         None => (0.0, false),

@@ -180,6 +180,12 @@ pub(crate) fn chrome() -> WindowChrome {
     CHROME.with(Cell::get)
 }
 
+/// Replaces the thread-local window chrome and returns the previous value so isolated
+/// `RetainedRegion` splices keep multi-window chrome state isolated.
+pub(crate) fn replace_chrome(next: WindowChrome) -> WindowChrome {
+    CHROME.with(|c| c.replace(next))
+}
+
 pub(crate) fn set_top_slot_h(h: f32) {
     CHROME.with(|c| {
         let mut next = c.get();

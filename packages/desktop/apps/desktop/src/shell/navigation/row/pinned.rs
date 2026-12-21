@@ -9,13 +9,14 @@ use rune::{Color, El, col, el, row, text};
 use super::super::row_actions::{
     ACTION_BTN, ActionRow, ROW_END_PAD, STATUS_OVERHANG, action_bar, actions_clear, visible_action_count,
 };
-use super::{AgeBucket, Design, LINE_GAP, Shown};
+use super::{AgeBucket, Design, LINE_GAP, Shown, slot_age_el, slot_age_width};
 use crate::App;
-use crate::view::UI;
-use crate::view::sidebar::section_head::{FADE, fade};
+use crate::view::sidebar::section_head::{self, FADE, fade};
 
 const ROW_H: f32 = 28.0;
 const SLOT_W: f32 = 20.0;
+/// How far a 16 pt icon centred in the status slot sits from the slot's end.
+const AGE_INSET: f32 = (SLOT_W - 16.0) * 0.5;
 const DRAFT_W: f32 = 16.0;
 const ROW_GAP: f32 = 8.0;
 const ROW_PR: f32 = 4.0;
@@ -35,6 +36,7 @@ pub(crate) struct PinActions<'a> {
     pub(crate) unread: bool,
     pub(crate) actions: &'a [RowAction],
     pub(crate) always_show: bool,
+    pub(crate) hover_none: bool,
 }
 
 /// One pinned row's details: its design under no project or server heading, what its second line
@@ -118,19 +120,34 @@ impl<'a> PinDetails<'a> {
             if count == 0 {
                 return None;
             }
-            Some((action_bar(p, &target, a.actions)?, count, a.always_show))
+            Some((action_bar(p, &target, a.actions)?, count, a.always_show, a.hover_none))
         });
-        let (bar_el, act_count, always_show) = built.map_or((None, 0, false), |(bar, count, always)| (Some(bar), count, always));
+        let (bar_el, act_count, always_show, hover_none) =
+            built.map_or((None, 0, false, false), |(bar, count, always, touch)| (Some(bar), count, always, touch));
         let hover_actions = act_count > 0 && !always_show;
+        let meta = if highlighted { p.muted } else { p.faint };
+        let age = self.age.map(AgeBucket::format);
+        // Time alone on row: with nothing else at the end the age takes the status slot, ending
+        // where a 16 pt icon centred in it would, as on Recent's rows.
+        let slot_age = self.design.slot_age(age.as_deref(), mark.is_some() || draft.is_some());
+        let age_w = slot_age.map_or(0.0, |a| slot_age_width(a).max(16.0) + AGE_INSET);
+        // On touch (`hover_none`), inline actions stay visible; keep the status mark beside them
+        // instead of hiding it, since inactive titles share `p.muted`.
+        let keep_status = hover_none && act_count > 0 && (mark.is_some() || slot_age.is_some());
+        let actions_in = if keep_status { (ACTIONS_END + actions_clear(act_count) - ROW_PR).max(0.0) } else { 0.0 };
         let trail = ROW_PR
             + if draft.is_some() { DRAFT_W + ROW_GAP } else { 0.0 }
-            + if mark.is_some() { SLOT_W + ROW_GAP } else { 0.0 };
-        let end_clear = if act_count > 0 { (ACTIONS_END + actions_clear(act_count) - trail).max(0.0) } else { 0.0 };
+            + if mark.is_some() { SLOT_W + ROW_GAP } else { 0.0 }
+            + if slot_age.is_some() { age_w + ROW_GAP } else { 0.0 };
+        let end_clear = if act_count > 0 && !keep_status { (ACTIONS_END + actions_clear(act_count) - trail).max(0.0) } else { 0.0 };
         let title_el = match title {
             PinTitle::Edit(field) => field,
             PinTitle::Text(label_text, ink) => {
+                let font = section_head::row_font(p, highlighted);
                 let make_label = || {
-                    text(label_text.to_owned()).font(UI).color(ink).grow(1.0).shrink().min_w(0.0).dir(rune::Direction::Auto)
+                    let t = text(label_text.to_owned()).font(font).color(ink);
+                    let t = if !highlighted { t.group_color(p.text) } else { t };
+                    t.grow(1.0).shrink().min_w(0.0).dir(rune::Direction::Auto)
                 };
                 if end_clear > 0.0 {
                     let layer = |key: &'static str, clear: f32| {
@@ -138,7 +155,7 @@ impl<'a> PinDetails<'a> {
                         if clear > 0.0 {
                             lane.clip_fade_x_linear(0.0, FADE).child(make_label().truncate_fade_width(0.0).mr(-clear))
                         } else {
-                            lane.child(fade(make_label(), UI))
+                            lane.child(fade(make_label(), font))
                         }
                     };
                     let space = el().key("space").grow(1.0).shrink().min_w(0.0).h(16.0);
@@ -150,17 +167,23 @@ impl<'a> PinDetails<'a> {
                             .child(layer("hovered", end_clear).a11y_hidden().group_opacity(0.0, 1.0))
                     }
                 } else {
-                    fade(make_label(), UI)
+                    fade(make_label(), font)
                 }
             }
         };
-        let draft = draft.map(|d| fade_for_actions(d, always_show, hover_actions));
+        let draft = draft.filter(|_| !keep_status).map(|d| fade_for_actions(d, always_show, hover_actions));
+        let status_slot = |m: El, h: f32| {
+            let slot = el().key("status").size(SLOT_W, h).center().child(m);
+            if keep_status { slot.mr(actions_in) } else { fade_for_actions(slot, always_show, hover_actions) }
+        };
+        let age_slot = |a: &str| {
+            let slot = slot_age_el(a, 16.0, meta).key("status");
+            if keep_status { slot.mr(AGE_INSET + actions_in) } else { fade_for_actions(slot.mr(AGE_INSET), always_show, hover_actions) }
+        };
         let inline = bar_el.map(|bar| {
             let pinned = bar.pin(None, Some((ROW_H - ACTION_BTN) * 0.5), Some(ACTIONS_END), None);
             if always_show { pinned } else { pinned.group_opacity(0.0, 1.0) }
         });
-        let meta = if highlighted { p.muted } else { p.faint };
-        let age = self.age.map(AgeBucket::format);
         match self.design.second_line(p, self.project, self.server.as_deref(), age.as_deref(), meta) {
             // Matches `TabNavItem` (`pinned-area.tsx:545-565`, `tab-nav.css:1-8`): 20×20 slot 4 pt from end.
             None => item
@@ -168,7 +191,8 @@ impl<'a> PinDetails<'a> {
                 .center_y()
                 .child(title_el)
                 .children(draft)
-                .children(mark.map(|m| fade_for_actions(el().key("status").size(SLOT_W, SLOT_W).center().child(m), always_show, hover_actions)))
+                .children(mark.map(|m| status_slot(m, SLOT_W)))
+                .children(slot_age.map(|a| age_slot(a)))
                 .children(inline),
             Some(line2) => {
                 let line1 = row()
@@ -179,7 +203,7 @@ impl<'a> PinDetails<'a> {
                     .center_y()
                     .child(title_el)
                     .children(draft)
-                    .children(mark.map(|m| fade_for_actions(el().key("status").size(SLOT_W, 16.0).center().child(m), always_show, hover_actions)));
+                    .children(mark.map(|m| status_slot(m, 16.0)));
                 item.min_h(self.design.height())
                     .pt(6.0)
                     .pb(6.0)

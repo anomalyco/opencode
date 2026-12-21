@@ -14,8 +14,8 @@ pub fn draw_special_underline(
     let y = (h - 2.0).max(1.0);
     match kind {
         UnderlineKind::Double => shape
-            .line([x, y - 2.0], [x + w, y - 2.0], 1.0, LineCap::Butt, color)
-            .line([x, y], [x + w, y], 1.0, LineCap::Butt, color),
+            .segment([x, y - 2.0], [x + w, y - 2.0], 1.0, LineCap::Butt, color)
+            .segment([x, y], [x + w, y], 1.0, LineCap::Butt, color),
         UnderlineKind::Curly => {
             let steps = ((w / 3.0).ceil() as usize).max(2);
             let mut pts = Vec::with_capacity(steps + 1);
@@ -29,13 +29,13 @@ pub fn draw_special_underline(
         UnderlineKind::Dotted => {
             let mut cx = x;
             while cx + 1.5 <= x + w {
-                shape = shape.line([cx, y], [cx + 1.5, y], 1.2, LineCap::Butt, color);
+                shape = shape.segment([cx, y], [cx + 1.5, y], 1.2, LineCap::Butt, color);
                 cx += 3.5;
             }
             shape
         }
         UnderlineKind::Dashed => {
-            shape.line([x + 0.5, y], [(x + w - 1.0).max(x + 1.0), y], 1.2, LineCap::Butt, color)
+            shape.segment([x + 0.5, y], [(x + w - 1.0).max(x + 1.0), y], 1.2, LineCap::Butt, color)
         }
         UnderlineKind::None | UnderlineKind::Single => shape,
     }
@@ -103,9 +103,10 @@ impl Px<'_> {
     }
 
     fn rect_in(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: Color) {
-        if x1 > x0 && y1 > y0 {
-            let pts = vec![self.at([x0, y0]), self.at([x1, y0]), self.at([x1, y1]), self.at([x0, y1])];
-            *self.shape = std::mem::take(self.shape).fill(pts, color);
+        if x1 > x0 && y1 > y0 && self.s > 0.0 {
+            let [ax, ay] = self.at([x0, y0]);
+            let (w, h) = ((x1 - x0) / self.s, (y1 - y0) / self.s);
+            *self.shape = std::mem::take(self.shape).rect([ax, ay, w, h], color);
         }
     }
 

@@ -228,6 +228,11 @@ rune_register::register!(SCENE_LIST: Scene = [
         *s.gestures.home_open = true;
     }),
     ("session", open_settled),
+    // The settled session with Experimental › Unified search off: the separate dialogs.
+    ("search-off", |s| {
+        open_settled(s);
+        s.settings.unified_search = Some(false);
+    }),
     ("streaming", streaming_scene),
     // The open session's turn still running, so Enter steers and ⌘⏎ queues.
     ("busy", busy_scene),
@@ -261,6 +266,15 @@ rune_register::register!(SCENE_LIST: Scene = [
         sidebar_rows(s, true, true, false);
         pin_two(s);
     }),
+    // Time alone: each row's end slot shows its status, or its age when it has none.
+    ("sidebar-recent-pinned-time", |s| {
+        sidebar_rows(s, true, false, false);
+        pin_two(s);
+    }),
+    ("sidebar-rows-time-actions", |s| {
+        sidebar_rows(s, true, false, false);
+        s.settings.new_navigation.row_actions = opencode_feature_settings::new_navigation::RowAction::ALL.to_vec();
+    }),
     ("sidebar-manual-pinned-time-project", |s| {
         manual_rows(s, true, true, false);
         pin_two(s);
@@ -275,6 +289,15 @@ rune_register::register!(SCENE_LIST: Scene = [
         busy_scene(s);
         side_tabs(s);
         pin_two(s);
+    }),
+    ("sidebar-manual-time", |s| manual_rows(s, true, false, false)),
+    ("sidebar-manual-pinned-time", |s| {
+        manual_rows(s, true, false, false);
+        pin_two(s);
+    }),
+    ("sidebar-manual-time-actions", |s| {
+        manual_rows(s, true, false, false);
+        s.settings.new_navigation.row_actions = opencode_feature_settings::new_navigation::RowAction::ALL.to_vec();
     }),
     ("sidebar-manual-time-project", |s| manual_rows(s, true, true, false)),
     ("sidebar-manual-project-server", |s| manual_rows(s, false, true, true)),

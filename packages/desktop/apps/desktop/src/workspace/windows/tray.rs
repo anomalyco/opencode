@@ -25,13 +25,7 @@ pub(super) fn create(app: AppHandle<App>) -> Result<Tray, TrayError> {
     Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => app.open(),
         TrayEvent::Menu(id) if id == "open" => app.open(),
-        TrayEvent::Menu(id) if id == "quit" => app.update(|s, tx| {
-            if crate::background_notice::holds_quit(s, tx) {
-                s.reveal();
-            } else {
-                tx.quit();
-            }
-        }),
+        TrayEvent::Menu(id) if id == "quit" => app.update(|s, tx| s.quit(tx)),
         _ => {}
     })
 }

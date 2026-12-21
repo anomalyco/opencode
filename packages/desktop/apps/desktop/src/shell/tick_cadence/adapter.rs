@@ -6,6 +6,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod browser;
 mod cert;
+mod fast_exit;
+
+pub(crate) use fast_exit::{FastExitState, try_certify_fast_exit, try_fast_exit};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -85,6 +88,20 @@ pub(crate) fn ensure_wrapped_inbox_wake(
     parked_wake_seq: &Arc<AtomicU64>,
 ) {
     core_cert::ensure_wrapped_inbox_wake(cache, s, parked_wake_seq);
+}
+
+#[inline]
+pub(crate) fn wakers_current(cache: PreambleCache, s: &App) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    let browser_ver = Tracked::version(&s.workspace_panes.browser);
+    #[cfg(target_arch = "wasm32")]
+    let browser_ver = 0;
+    cache.wakers_current(Tracked::version(&s.launch), browser_ver)
+}
+
+#[inline]
+pub(crate) fn sync_preamble(cache: &mut PreambleCache, s: &mut App, now: f64, tx: &Tx) -> bool {
+    cache.sync_without_wakers(s, now, tx)
 }
 
 #[inline]
@@ -460,7 +477,7 @@ fn capture_timeline_quiet_input(s: &App, now: f64) -> TimelineQuietInput {
     TimelineQuietInput { busy, stamp }
 }
 
-/// Evaluates narrow untracked quiet-mode predicates (called strictly on `PollMode::Quiet` ticks,
+/// Evaluates narrow untracked quiet-mode predicates (called on `PollMode::{Quiet, Drag, SameFrame}` ticks,
 /// never on `Full` ticks) so idle background subsystems step down to `12.5 Hz` during pure
 /// scrolling while any active animation, turn, lightbox, popup, terminal output, or overlay runs
 /// at full frame rate.
@@ -608,8 +625,9 @@ impl TickCadenceHost for App {
         now: f64,
         window_end: f64,
         next_due: f64,
+        input_waiting: bool,
     ) -> Option<f64> {
-        cert::cert_host_next_due(self, skip_mask, now, window_end, next_due)
+        cert::cert_host_next_due(self, skip_mask, now, window_end, next_due, input_waiting)
     }
 
     fn ensure_wrapped_waker(

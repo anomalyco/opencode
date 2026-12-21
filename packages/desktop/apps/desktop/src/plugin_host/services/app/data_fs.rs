@@ -8,7 +8,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::{Component, Path};
+use std::ffi::OsString;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Component, Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, OnceLock};
 
@@ -20,7 +22,7 @@ use super::super::app_meta;
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::workspace::{list_dir_confined, write_confined_atomic};
 #[cfg(not(target_arch = "wasm32"))]
-use super::super::workspace_fs::{delete_confined, read_bytes_confined_limit};
+use super::super::workspace_fs::{delete_confined, is_symlink_or_reparse, read_bytes_confined_limit};
 
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_PLUGIN_DATA_BYTES: u64 = 64 << 20;
@@ -41,22 +43,23 @@ fn plugin_quota_lock(plugin_id: &str) -> std::sync::Arc<Mutex<()>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn validate_rel_path(rel_path: &str, allow_empty: bool) -> Result<(), String> {
+fn validate_rel_path(rel_path: &str, allow_empty: bool) -> Result<&str, String> {
     if rel_path.contains('\0') {
         return Err("path must not contain NUL bytes".to_owned());
     }
-    if rel_path.is_empty() {
-        return if allow_empty { Ok(()) } else { Err("path is empty".to_owned()) };
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() {
+        return if allow_empty { Ok(trimmed) } else { Err("path is empty".to_owned()) };
     }
     // Reject Windows drive-relative (`C:foo`), drive-absolute (`C:\foo`), UNC/extended (`\\?\`),
     // and POSIX root paths before calling the confinement helper.
-    if rel_path.starts_with('/') || rel_path.starts_with('\\') {
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
         return Err("path must be relative to the plugin data directory".to_owned());
     }
-    if rel_path.len() >= 2 && rel_path.as_bytes()[1] == b':' {
+    if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
         return Err("drive-qualified paths are not allowed".to_owned());
     }
-    for comp in Path::new(rel_path).components() {
+    for comp in Path::new(trimmed).components() {
         match comp {
             Component::Normal(_) | Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
@@ -64,7 +67,70 @@ fn validate_rel_path(rel_path: &str, allow_empty: bool) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    Ok(trimmed)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_write_path(raw: &str) -> Result<(String, Vec<OsString>, OsString), String> {
+    let trimmed = validate_rel_path(raw, false)?;
+    if raw.chars().any(char::is_control) {
+        return Err("path contains control characters".to_owned());
+    }
+    opencode_plugin_runtime::watcher::validate_raw_path(trimmed, true)?;
+    if trimmed.ends_with("/.") || trimmed.ends_with("\\.") {
+        return Err("write target must be a file path".to_owned());
+    }
+    let mut parts = Vec::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(seg) => parts.push(seg.to_os_string()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err("path escapes the plugin data directory".to_owned());
+            }
+        }
+    }
+    let leaf = parts.pop().ok_or_else(|| "write target must be a file path".to_owned())?;
+    Ok((trimmed.to_owned(), parts, leaf))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn verify_confined_dir(canon_root: &Path, dir: &Path, meta: &std::fs::Metadata) -> Result<PathBuf, String> {
+    if is_symlink_or_reparse(meta) {
+        return Err("parent directory must not be a symlink".to_owned());
+    }
+    if !meta.is_dir() {
+        return Err("parent path is not a directory".to_owned());
+    }
+    let canon = std::fs::canonicalize(dir).map_err(|e| format!("parent directory unavailable: {e}"))?;
+    if !canon.starts_with(canon_root) {
+        return Err("parent directory escapes the plugin data directory".to_owned());
+    }
+    Ok(canon)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn inspect_write_leaf(canon_root: &Path, target: &Path) -> Result<Option<PathBuf>, String> {
+    match std::fs::symlink_metadata(target) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) {
+                return Err("target path must not be a symlink".to_owned());
+            }
+            if meta.is_dir() {
+                return Err("target path is a directory".to_owned());
+            }
+            if !meta.is_file() {
+                return Ok(None);
+            }
+            let canon = std::fs::canonicalize(target).map_err(|e| format!("cannot resolve target path: {e}"))?;
+            if !canon.starts_with(canon_root) || canon.as_path() == canon_root {
+                return Err("target path escapes the plugin data directory".to_owned());
+            }
+            Ok(Some(canon))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot inspect target path: {e}")),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -96,7 +162,7 @@ fn dir_usage_bytes(root: &Path, skip_canon: Option<&Path>) -> Result<u64, String
             let path = entry.path();
             let meta = std::fs::symlink_metadata(&path)
                 .map_err(|e| format!("failed to stat plugin storage entry: {e}"))?;
-            if meta.file_type().is_symlink() {
+            if is_symlink_or_reparse(&meta) {
                 continue;
             }
             if meta.is_dir() {
@@ -182,10 +248,13 @@ pub(super) fn write_file(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if let Err(e) = validate_rel_path(&rel_path, false) {
-            done.resolve(spec::WriteFileResult { ok: false, error: Some(e) });
-            return;
-        }
+        let (rel_path, parent_parts, leaf) = match parse_write_path(&rel_path) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                done.resolve(spec::WriteFileResult { ok: false, error: Some(e) });
+                return;
+            }
+        };
         let create_dirs = opts.as_ref().and_then(|o| o.create_dirs) != Some(false);
         let temp = opts.as_ref().and_then(|o| o.temp) == Some(true);
         let (root, other_root) = match plugin_roots(plugin_id, temp) {
@@ -200,24 +269,71 @@ pub(super) fn write_file(
             let _guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let res = (|| -> Result<(), String> {
                 std::fs::create_dir_all(&root).map_err(|e| format!("cannot prepare plugin directory: {e}"))?;
-                let (canon_root, target) = opencode_plugin_runtime::watcher::confine_parent(&root, &rel_path, create_dirs)?;
-                let skip = std::fs::canonicalize(&target).ok();
+                let root_meta = std::fs::symlink_metadata(&root)
+                    .map_err(|e| format!("cannot inspect plugin directory: {e}"))?;
+                if is_symlink_or_reparse(&root_meta) || !root_meta.is_dir() {
+                    return Err("plugin directory must be a regular directory".to_owned());
+                }
+                let canon_root = std::fs::canonicalize(&root)
+                    .map_err(|e| format!("cannot resolve plugin directory: {e}"))?;
+                let mut cur = canon_root.clone();
+                let mut parents_exist = true;
+                for part in &parent_parts {
+                    cur.push(part);
+                    match std::fs::symlink_metadata(&cur) {
+                        Ok(meta) => cur = verify_confined_dir(&canon_root, &cur, &meta)?,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            if !create_dirs {
+                                return Err("parent directory does not exist".to_owned());
+                            }
+                            parents_exist = false;
+                            break;
+                        }
+                        Err(e) => return Err(format!("parent directory unavailable: {e}")),
+                    }
+                }
+                let skip = if parents_exist {
+                    inspect_write_leaf(&canon_root, &cur.join(&leaf))?
+                } else {
+                    None
+                };
                 let mut used = dir_usage_bytes(&canon_root, skip.as_deref())?;
                 if let Some(other) = other_root.as_deref() {
-                    let other_path = Path::new(other);
-                    if other_path.exists() {
-                        let other_canon = std::fs::canonicalize(other_path)
-                            .map_err(|e| format!("cannot resolve peer storage directory: {e}"))?;
-                        if other_canon != canon_root {
-                            used = used.saturating_add(dir_usage_bytes(&other_canon, None)?);
+                    match std::fs::symlink_metadata(other) {
+                        Ok(meta) => {
+                            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                                return Err("peer storage directory must be a regular directory".to_owned());
+                            }
+                            let other_canon = std::fs::canonicalize(other)
+                                .map_err(|e| format!("cannot resolve peer storage directory: {e}"))?;
+                            if other_canon != canon_root {
+                                used = used.saturating_add(dir_usage_bytes(&other_canon, None)?);
+                            }
                         }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(format!("cannot inspect peer storage directory: {e}")),
                     }
                 }
                 let next = used.saturating_add(bytes.len() as u64);
                 if next > MAX_PLUGIN_DATA_BYTES {
                     return Err(format!("plugin data quota ({} MiB combined) exceeded", MAX_PLUGIN_DATA_BYTES / (1024 * 1024)));
                 }
-                write_confined_atomic(&root, &rel_path, &bytes, create_dirs)
+                if !parents_exist {
+                    cur = canon_root.clone();
+                    for part in &parent_parts {
+                        cur.push(part);
+                        if let Err(e) = std::fs::create_dir(&cur)
+                            && e.kind() != std::io::ErrorKind::AlreadyExists
+                        {
+                            return Err(format!("failed to create directories: {e}"));
+                        }
+                        let meta = std::fs::symlink_metadata(&cur)
+                            .map_err(|e| format!("cannot inspect parent directory: {e}"))?;
+                        cur = verify_confined_dir(&canon_root, &cur, &meta)?;
+                    }
+                }
+                inspect_write_leaf(&canon_root, &cur.join(&leaf))?;
+                write_confined_atomic(&root, &rel_path, &bytes, false)
             })();
             done.resolve(match res {
                 Ok(()) => spec::WriteFileResult { ok: true, error: None },

@@ -4,8 +4,17 @@
 //!
 //! A `/name` the server knows sends its arguments to `POST …/command`; shell mode sends the
 //! composer's text to `POST …/shell` and can't wait in the queue.
+//!
+//! On split `wasm32` builds, open-popover layout, open-menu keyboard navigation, plugin item
+//! assembly, `/command` and `!shell` submission, and `PendingExec` settlement/restore sit behind
+//! `#[rune::split("add_menu")]` in [`split`].
+
+// `deny` instead of `forbid`: `split` expands `#[rune::split]` with `#[allow(unsafe_code)]` under
+// `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
 
 mod pending;
+mod split;
 
 use std::collections::VecDeque;
 
@@ -16,13 +25,13 @@ use opencode_ui::virtual_key::with_prefixed_key;
 use rustc_hash::FxHashMap;
 
 use rune::{Color, El, Key, KeyEvent, Tx, col, el, icon, row, spacer, text};
-use rune_theme_opencode::icons as ic;
+use rune_theme_opencode::icons;
 use session_view::composer::mode::{self, Effect, Event, Mode};
 
 use opencode_kit::client::{Prompt, Write};
 use opencode_kit::model::Delivery;
 
-use crate::palette::{Elevate as _, Pal};
+use crate::palette::{Elevate, Pal};
 use crate::view::UI;
 use crate::slash::Slash;
 use crate::{App, Route, Source};
@@ -31,25 +40,17 @@ use opencode_i18n::t;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     Attach,
-    Secret,
     Commands,
     Context,
     Shell,
 }
 
 impl Item {
-    fn visible(env_secrets: bool) -> Vec<Item> {
-        if env_secrets {
-            vec![Item::Attach, Item::Secret, Item::Commands, Item::Context, Item::Shell]
-        } else {
-            vec![Item::Attach, Item::Commands, Item::Context, Item::Shell]
-        }
-    }
+    pub const ALL: [Item; 4] = [Item::Attach, Item::Commands, Item::Context, Item::Shell];
 
     fn key(self) -> &'static str {
         match self {
             Item::Attach => "attach",
-            Item::Secret => "secret",
             Item::Commands => "commands",
             Item::Context => "context",
             Item::Shell => "shell",
@@ -59,7 +60,6 @@ impl Item {
     fn label(self) -> &'static str {
         match self {
             Item::Attach => t!("ui.promptInput.attachments"),
-            Item::Secret => t!("settings.secrets.action.add"),
             Item::Commands => t!("ui.promptInput.commands"),
             Item::Context => t!("ui.promptInput.context"),
             Item::Shell => t!("ui.promptInput.shell"),
@@ -69,7 +69,6 @@ impl Item {
     fn keycaps(self) -> Vec<String> {
         match self {
             Item::Attach => crate::keymap::Bind::Attach.keycaps(),
-            Item::Secret => Vec::new(),
             Item::Commands => vec!["/".into()],
             Item::Context => vec!["@".into()],
             Item::Shell => vec!["!".into()],
@@ -111,20 +110,20 @@ pub enum MenuEffect {
     FocusTrigger { ring: bool },
 }
 
-pub fn step_menu(menu: &mut Menu, items: &[Item], event: MenuEvent) -> Option<MenuEffect> {
+pub fn step_menu(menu: &mut Menu, event: MenuEvent) -> Option<MenuEffect> {
     match (*menu, event) {
         (Menu::Closed, MenuEvent::Opened { keyboard }) => {
-            *menu = Menu::Open { active: keyboard.then(|| items.first().copied()).flatten(), keyboard };
+            *menu = Menu::Open { active: keyboard.then(|| Item::ALL.first().copied()).flatten(), keyboard };
             None
         }
         (Menu::Open { keyboard, .. }, MenuEvent::Lit(item)) => {
             *menu = Menu::Open { active: Some(item), keyboard };
             None
         }
-        (Menu::Open { active, keyboard }, MenuEvent::Step(d)) if !items.is_empty() => {
-            let n = items.len() as i64;
-            let at = active.and_then(|i| items.iter().position(|x| *x == i)).map_or(if d > 0 { -1 } else { 0 }, |p| p as i64);
-            *menu = Menu::Open { active: Some(items[(at + d).rem_euclid(n) as usize]), keyboard };
+        (Menu::Open { active, keyboard }, MenuEvent::Step(d)) => {
+            let n = Item::ALL.len() as i64;
+            let at = active.and_then(|i| Item::ALL.iter().position(|x| *x == i)).map_or(if d > 0 { -1 } else { 0 }, |p| p as i64);
+            *menu = Menu::Open { active: Some(Item::ALL[(at + d).rem_euclid(n) as usize]), keyboard };
             None
         }
         (Menu::Open { keyboard, .. }, MenuEvent::Closed(why)) => {
@@ -146,6 +145,10 @@ pub struct AddMenu {
     parked: FxHashMap<String, Mode>,
     /// Bounded FIFO queue of unconfirmed `/command` and `!shell` writes by request message ID.
     pending_exec: VecDeque<(String, PendingExec)>,
+    /// Monotonic generation bumped on `park`, `swap_draft`, and popover-closing mode transitions so
+    /// deferred split-chunk requests captured before the draft change never replay afterwards.
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pending_gen: u64,
     pub slash: Slash,
 }
 
@@ -173,9 +176,18 @@ impl AddMenu {
         self.parked.iter().map(|(k, m)| (k.as_str(), *m))
     }
 
+    #[inline]
+    fn bump_pending_gen(&mut self) {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            self.pending_gen = self.pending_gen.wrapping_add(1);
+        }
+    }
+
     /// Draft `key` keeps `mode` until it shows: the saved drafts at launch.
     pub fn park(&mut self, key: String, mode: Mode) {
         if mode == Mode::Shell { self.parked.insert(key, mode); } else { self.parked.remove(&key); }
+        self.bump_pending_gen();
     }
 
     /// The composer moves from draft `from` to draft `to`: each keeps its own mode.
@@ -185,6 +197,7 @@ impl AddMenu {
         }
         let next = to.and_then(|k| self.parked.remove(k)).unwrap_or_default();
         mode::step(&mut self.mode, Event::Synced(next));
+        self.bump_pending_gen();
     }
 
     /// Approximate heap bytes retained by parked draft shell modes, pending command/shell writes,
@@ -224,10 +237,13 @@ impl App {
     }
 
     pub fn add_menu(&mut self, event: MenuEvent, tx: &mut Tx) {
-        let items = Item::visible(crate::session::meta::flags::env_secrets_for_composer(self));
+        split::add_menu(self, event, tx);
+    }
+
+    fn add_menu_impl(&mut self, event: MenuEvent, tx: &mut Tx) {
         let slot: &mut AddMenu = &mut *self.kernel.slots.get_mut(&ADD_MENU);
         slot.active_plugin = None;
-        if let Some(MenuEffect::FocusTrigger { ring }) = step_menu(&mut slot.menu, &items, event) {
+        if let Some(MenuEffect::FocusTrigger { ring }) = step_menu(&mut slot.menu, event) {
             self.composer.focused = false;
             tx.focus("add", ring);
         }
@@ -238,13 +254,24 @@ impl App {
             return;
         }
         let keyboard = !(!tx.by_keys() && !tx.focus_visible() && tx.focused() == Some("add"));
+        split::open_add_menu(self, keyboard, tx);
+    }
+
+    fn open_add_menu_impl(&mut self, keyboard: bool, tx: &mut Tx) {
+        if self.kernel.slots.get(&ADD_MENU).shell() {
+            return;
+        }
         self.composer.focused = false;
-        self.add_menu(MenuEvent::Opened { keyboard }, tx);
+        self.add_menu_impl(MenuEvent::Opened { keyboard }, tx);
         if self.kernel.slots.get(&ADD_MENU).open() { tx.focus_when_shown("add-menu", false); }
     }
 
     pub fn close_add_menu(&mut self, why: Close, tx: &mut Tx) {
-        self.add_menu(MenuEvent::Closed(why), tx);
+        split::close_add_menu(self, why, tx);
+    }
+
+    fn close_add_menu_impl(&mut self, why: Close, tx: &mut Tx) {
+        self.add_menu_impl(MenuEvent::Closed(why), tx);
     }
 
     pub fn choose_add(&mut self, item: Item, tx: &mut Tx) {
@@ -252,7 +279,6 @@ impl App {
         self.close_add_menu(Close::Picked, tx);
         match item {
             Item::Attach => self.pick_attachment(tx),
-            Item::Secret => crate::session::composer::secrets::open_add(self, "", tx),
             Item::Commands => self.open_commands(tx),
             Item::Context => self.open_context(tx),
             Item::Shell => {
@@ -268,7 +294,15 @@ impl App {
         let step = mode::step(&mut self.kernel.slots.get_mut(&ADD_MENU).mode, event);
         for effect in step.effects {
             match effect {
-                Effect::ClosePopovers => self.kernel.slots.get_mut(&ADD_MENU).menu = Menu::Closed,
+                Effect::ClosePopovers => {
+                    {
+                        let slot = self.kernel.slots.get_mut(&ADD_MENU);
+                        slot.menu = Menu::Closed;
+                        slot.bump_pending_gen();
+                    }
+                    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                    split::discard_pending_open(self);
+                }
                 Effect::ClearDraft => self.composer.clear(),
             }
         }
@@ -301,27 +335,10 @@ impl App {
     /// and the window's both call it.
     pub fn add_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if let Menu::Open { active, .. } = self.kernel.slots.get(&ADD_MENU).menu {
-            match ev.key {
-                Key::Escape => {
-                    tx.instant();
-                    self.close_add_menu(Close::Keys, tx);
-                }
-                Key::Down => self.move_add_active(Some(1), false),
-                Key::Up => self.move_add_active(Some(-1), false),
-                Key::Home | Key::End => self.move_add_active(None, ev.key == Key::End),
-                Key::Enter => {
-                    if let Some(pkey) = self.kernel.slots.get_mut(&ADD_MENU).active_plugin.take() {
-                        if crate::plugin_host::commands::composer_add_menu_items(self).iter().any(|(k, _, en, _)| *en && k == &pkey) {
-                            tx.instant();
-                            self.close_add_menu(Close::Picked, tx);
-                            crate::plugin_host::run_menu_item(self, &pkey, "", tx);
-                        }
-                    } else if let Some(item) = active {
-                        self.choose_add(item, tx);
-                    }
-                }
-                _ => {}
-            }
+            return split::open_menu_key(self, active, ev, tx);
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if crate::keys::is_bare_escape(ev, tx) && split::cancel_on_escape(self, tx) {
             return true;
         }
         if !crate::keys::is_bare_escape(ev, tx)
@@ -350,8 +367,33 @@ impl App {
         true
     }
 
+    fn open_menu_key_impl(&mut self, active: Option<Item>, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        match ev.key {
+            Key::Escape => {
+                tx.instant();
+                self.close_add_menu(Close::Keys, tx);
+            }
+            Key::Down => self.move_add_active(Some(1), false),
+            Key::Up => self.move_add_active(Some(-1), false),
+            Key::Home | Key::End => self.move_add_active(None, ev.key == Key::End),
+            Key::Enter => {
+                if let Some(pkey) = self.kernel.slots.get_mut(&ADD_MENU).active_plugin.take() {
+                    if crate::plugin_host::commands::composer_add_menu_items(self).iter().any(|(k, _, en, _)| *en && k == &pkey) {
+                        tx.instant();
+                        self.close_add_menu(Close::Picked, tx);
+                        crate::plugin_host::run_menu_item(self, &pkey, "", tx);
+                    }
+                } else if let Some(item) = active {
+                    self.choose_add(item, tx);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
     fn move_add_active(&mut self, step: Option<i64>, end: bool) {
-        let items = Item::visible(crate::session::meta::flags::env_secrets_for_composer(self));
+        let items = Item::ALL;
         let plugins: Vec<String> = crate::plugin_host::commands::composer_add_menu_items(self).into_iter().filter(|x| x.2).map(|x| x.0).collect();
         let total = items.len() + plugins.len();
         if total == 0 { return; }
@@ -369,7 +411,11 @@ impl App {
     /// the server), or in a new one from a draft. Moves inline attachments into [`PendingExec`]
     /// immediately on send so they never leak into subsequent prompts and restore cleanly if the
     /// server rejects or fails the command.
-    pub fn send_command(&mut self, mut prompt: Prompt, alternate: bool, tx: &mut Tx) {
+    pub fn send_command(&mut self, prompt: Prompt, alternate: bool, tx: &mut Tx) {
+        split::send_command(self, prompt, alternate, tx);
+    }
+
+    fn send_command_impl(&mut self, mut prompt: Prompt, alternate: bool, tx: &mut Tx) {
         let req_id = prompt.id.get_or_insert_with(opencode_kit::client::message_id).clone();
         let target = crate::restore::draft_key(&self.route).unwrap_or_default();
         let draft = crate::prompt_history::Entry::of(&self.composer);
@@ -437,6 +483,13 @@ impl App {
     /// Sends shell mode's command: now, in the open session, never queued. Holds the shell draft
     /// in [`PendingExec`] until server confirmation so auth/network failures restore it cleanly.
     pub fn submit_shell(&mut self, alternate: bool, tx: &mut Tx) {
+        if self.composer.text.trim().is_empty() {
+            return;
+        }
+        split::submit_shell(self, alternate, tx);
+    }
+
+    fn submit_shell_impl(&mut self, alternate: bool, tx: &mut Tx) {
         let command = self.composer.text.trim().to_owned();
         if command.is_empty() {
             return;
@@ -482,6 +535,8 @@ impl App {
 /// ([`shell_hidden`]). The pickers start 4 after it (`ms-1`): the toolbar's 2 pt gap and its
 /// own 2.
 pub fn trigger(s: &App, p: &Pal) -> El {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    split::observe_trigger(s);
     let open = s.kernel.slots.get(&ADD_MENU).open();
     let mut b = el()
         .key("add")
@@ -494,10 +549,13 @@ pub fn trigger(s: &App, p: &Pal) -> El {
         .radius(6.0)
         .center()
         .focus_inset(p)
-        .hover_motion(session_view::style::INSTANT, session_view::style::INSTANT)
-        .child(icon(&ic::PLUS, 16.0).color(if open { p.icon } else { p.icon_muted }))
+        .child(icon(&icons::PLUS, 16.0).color(if open { p.icon } else { p.icon_muted }))
         .on_press(|s: &mut App, tx: &mut Tx| {
             if s.kernel.slots.get(&ADD_MENU).open() { s.close_add_menu(Close::Outside, tx) } else { s.open_add_menu(tx) }
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            if split::has_pending_open(s) {
+                return;
+            }
             crate::popover::motion::toggled(&s.diag.knobs, tx, s.kernel.slots.get(&ADD_MENU).open());
         });
     if crate::popup::PRESS_ON_DOWN {
@@ -564,6 +622,13 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
     if !s.kernel.slots.get(&ADD_MENU).open() {
         return None;
     }
+    split::menu(s, p)
+}
+
+fn menu_impl(s: &App, p: &Pal) -> Option<[El; 2]> {
+    if !s.kernel.slots.get(&ADD_MENU).open() {
+        return None;
+    }
     let plugin_add = crate::plugin_host::commands::composer_add_menu_items(s);
     let active_plugin = s.kernel.slots.get(&ADD_MENU).active_plugin.as_deref().filter(|&pk| plugin_add.iter().any(|(k, _, en, _)| *en && k.as_str() == pk));
     // `menu-v2-content` (`menu.css:6-21`): layer 1, 2 pt inset, 6 pt corners, floating elevation.
@@ -579,7 +644,7 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
     } else if let Some(active) = s.kernel.slots.get(&ADD_MENU).active() {
         menu = menu.active_descendant(format!("add-{}", active.key()));
     }
-    for item in Item::visible(crate::session::meta::flags::env_secrets_for_composer(s)) {
+    for item in Item::ALL {
         if item == Item::Commands {
             menu = menu.child(rune::hairline(p.border_muted).key("add-separator").my(4.0).mx(-2.0));
         }
@@ -593,12 +658,9 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
                 })
                 .on_press(move |s: &mut App, tx: &mut Tx| s.choose_add(item, tx))
                 .child(text(item.label()).font(UI).color(p.text)).child(spacer())
-                .children({
-                    let caps = item.keycaps();
-                    (!caps.is_empty()).then(|| {
-                        let tone = if active { opencode_ui::keycap::Tone::Selected } else { opencode_ui::keycap::Tone::Row };
-                        opencode_ui::keycap::chord(p, caps, opencode_ui::keycap::Size::Md, tone).key("shortcut")
-                    })
+                .child({
+                    let tone = if active { opencode_ui::keycap::Tone::Selected } else { opencode_ui::keycap::Tone::Row };
+                    opencode_ui::keycap::chord(p, item.keycaps(), opencode_ui::keycap::Size::Md, tone).key("shortcut")
                 }),
         );
     }

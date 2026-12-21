@@ -31,6 +31,8 @@ const KEPT_EVENTS: usize = 256;
 const MAX_WAKE_MARKS: usize = 128;
 /// Replaceable, cancellable per-window wake key for deferred `Wait::Next` wakes (`"drm_next"`).
 const NEXT_DEFER_WAKE_KEY: WakeKey = WakeKey::new(0x6472_6d5f_6e65_7874);
+/// Replaceable, cancellable wake key for `Wait::Next` precompile backoff waits (`0x0700_0900_...`).
+const PRECOMPILE_WAIT_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0900_0000_0000);
 /// Post-input quiet grace (120 ms, matching `HoverPrefetch`'s debounce and `NEXT_BUSY_RETRY`)
 /// before waking a queued `Wait::Next` plugin on a throttled window.
 const NEXT_QUIET_GRACE: Duration = Duration::from_millis(120);
@@ -52,13 +54,29 @@ fn is_new_tab_slot(e: &Entry) -> bool {
 }
 
 /// Whether `record`'s plugin must run for a session's New tab view to list its entries.
-pub fn launcher_needs(record: &Record) -> bool {
+/// `handled(kind, key)` returns `true` when the host evaluates a dormant entry's `"enabled"`
+/// (`"panels"`) or `"when"` (`"menu_items"`) predicate natively without a VM.
+pub fn launcher_needs_with(record: &Record, handled: impl Fn(&str, &str) -> bool) -> bool {
     let asks = |e: &Entry, name: &str| e.fns.iter().any(|f| f == name);
     let panel = record.window.get("panels").is_some_and(|es| {
-        es.iter().any(|e| !asks(e, "list") && asks(e, "enabled") && e.spec.get("launcher").and_then(|v| v.as_bool()) != Some(false))
+        es.iter().any(|e| {
+            !asks(e, "list")
+                && asks(e, "enabled")
+                && e.spec.get("launcher").and_then(|v| v.as_bool()) != Some(false)
+                && !handled("panels", &e.key)
+        })
     });
     let new_tab_slot = record.window.get("slots").is_some_and(|es| es.iter().any(is_new_tab_slot));
-    panel || new_tab_slot || panel_rows(record).any(|e| asks(e, "when"))
+    panel || new_tab_slot || panel_rows(record).any(|e| asks(e, "when") && !handled("menu_items", &e.key))
+}
+
+/// Whether `record`'s plugin must run for a session's New tab view to list its entries.
+pub fn launcher_needs(record: &Record) -> bool {
+    launcher_needs_with(record, |_, _| false)
+}
+
+fn is_bundled(host: &dyn PluginDormancyHost, id: &str, mode: ReadMode) -> bool {
+    host.find_plugin(id, mode).is_some_and(|i| host.plugin_slot(i, mode).tier == Tier::Bundled)
 }
 
 /// Recorded `code_blocks` languages (`Some(empty)` when none; `None` when any lacks static strings).
@@ -249,9 +267,7 @@ pub fn wake_signal(host: &mut dyn PluginDormancyHost, signal: &str) -> bool {
     wake_ids(host, ids)
 }
 
-/// The palette, slash list, or a menu is opening: adopts queued built-ins for `kind` and wakes
-/// dormant plugins whose rows answer one of `fns`.
-pub fn wake_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&str]) -> bool {
+fn prepare_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&str]) -> (bool, Vec<String>) {
     host.run(A::DozeOwed);
     let adopted = match kind {
         "commands" => host.run_bool(BoolAction::AdoptLaterKinds(&["Command"])),
@@ -259,16 +275,35 @@ pub fn wake_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&str]) ->
         _ => false,
     };
     let ids: Vec<String> = host
-        .asleep(ReadMode::Tracked)
+        .asleep(ReadMode::Untracked)
         .iter()
         .filter(|(id, a)| {
-            let bundled = host.find_plugin(id, ReadMode::Tracked).is_some_and(|i| host.plugin_slot(i, ReadMode::Tracked).tier == Tier::Bundled);
+            let bundled = is_bundled(host, id, ReadMode::Untracked);
             host.query(Q::RecordNeedsWake { id, bundled, kind, record: &a.record, fns })
         })
         .map(|(id, _)| id.clone())
         .collect();
+    (adopted, ids)
+}
+
+/// The palette, slash list, or a menu is opening: adopts queued built-ins for `kind` and wakes
+/// dormant plugins whose rows answer one of `fns`.
+pub fn wake_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&str]) -> bool {
+    let (adopted, ids) = prepare_kind(host, kind, fns);
     let woke = wake_ids(host, ids);
     adopted || woke
+}
+
+/// Like [`wake_kind`], but queues matching dormant plugins via [`want_now`] instead of starting
+/// their VMs synchronously inside the opening input handler. Queued built-ins still awaiting
+/// first-launch adoption stay synchronous so their rows do not flash empty on a fresh profile.
+pub fn want_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&str]) -> bool {
+    let (adopted, ids) = prepare_kind(host, kind, fns);
+    let mut queued = false;
+    for id in ids {
+        queued |= want_at(host, &id, Wait::Next);
+    }
+    adopted || queued
 }
 
 /// Whether dormant plugin `id`'s recorded contribution `key` of `kind` handed over function `name`.
@@ -287,23 +322,28 @@ pub fn wake_launchers(host: &mut dyn PluginDormancyHost) -> bool {
     let ids: Vec<String> = host
         .asleep(ReadMode::Tracked)
         .iter()
-        .filter(|(_, a)| launcher_needs(&a.record))
+        .filter(|(id, a)| {
+            let bundled = is_bundled(host, id, ReadMode::Tracked);
+            host.query(Q::LauncherNeeds { id, bundled, record: &a.record })
+        })
         .map(|(id, _)| id.clone())
         .collect();
     let woke = wake_ids(host, ids);
     adopted || woke
 }
 
-fn want_at(host: &dyn PluginDormancyHost, id: &str, to: Wait) {
-    if wants(host, id, to) {
-        let first = {
-            let mut w = host.asked(ReadMode::Tracked).borrow_mut();
-            let empty = w.is_empty();
-            push_once(&mut w, id, to);
-            empty
-        };
-        if first { host.note_event(ReadSideEffect::WakeWindow); }
+fn want_at(host: &dyn PluginDormancyHost, id: &str, to: Wait) -> bool {
+    if !wants(host, id, to) {
+        return false;
     }
+    let first = {
+        let mut w = host.asked(ReadMode::Tracked).borrow_mut();
+        let empty = w.is_empty();
+        push_once(&mut w, id, to);
+        empty
+    };
+    if first { host.note_event(ReadSideEffect::WakeWindow); }
+    true
 }
 
 pub fn want(host: &dyn PluginDormancyHost, id: &str) { want_at(host, id, Wait::Idle); }
@@ -337,7 +377,12 @@ fn for_session(host: &dyn PluginDormancyHost, session: &str, include_goal: bool)
         .filter(|(id, a)| {
             let slot = (id.as_str() == "debug" && host.query(Q::DebugBarShown))
                 || host.query(Q::RecordSlotShownForSession { id, session, record: &a.record });
-            let launcher = on_new_tab && launcher_needs(&a.record);
+            let launcher = on_new_tab
+                && host.query(Q::LauncherNeeds {
+                    id,
+                    bundled: is_bundled(host, id, ReadMode::Tracked),
+                    record: &a.record,
+                });
             let mobile_panel = mobile && dormant_sweep::has_shown_mobile_panel(host, &a.record);
             let pills = has(a, "composer_pills") && host.query(Q::ComposerPillNeedsWake { id, session, include_goal });
             slot || pills || with_tabs.contains(&id.as_str())
@@ -474,9 +519,10 @@ fn arm_next_wake(host: &dyn PluginDormancyHost, tx: &mut Tx, now: Instant, idle_
     let deferred_idle = !next_ready && min_wait.is_none() && idle_ready && !idle_delay.is_zero();
     let _ = host.idle_wake_untracked().sync(if deferred_idle { DormantReadiness::DueAfter(idle_delay.as_secs_f64()) } else { DormantReadiness::Idle }, tx);
     if next_ready || (min_wait.is_none() && idle_ready && idle_delay.is_zero()) {
+        tx.cancel_wake(PRECOMPILE_WAIT_WAKE_KEY);
         tx.wake_after(Duration::ZERO);
     } else if let Some(rem) = min_wait {
-        tx.wake_after(rem);
+        tx.wake_after_key(PRECOMPILE_WAIT_WAKE_KEY, rem);
     }
 }
 
@@ -504,7 +550,11 @@ fn step_wait(host: &mut dyn PluginDormancyHost, tx: &mut Tx, wait: Wait, why: Wh
         if ready_id.is_none() { ready_id = Some(id.clone()); }
     }
     let Some(rid) = ready_id else {
-        if let Some(rem) = min_wait { tx.wake_after(rem); }
+        if let Some(rem) = min_wait {
+            tx.wake_after_key(PRECOMPILE_WAIT_WAKE_KEY, rem);
+        } else if wait == Wait::Next {
+            tx.cancel_wake(PRECOMPILE_WAIT_WAKE_KEY);
+        }
         return (any, false);
     };
     if (wait == Wait::Idle || !host.query(Q::Headless)) && host.run_bool(BoolAction::StartAppHalf(&rid)) {
@@ -512,6 +562,7 @@ fn step_wait(host: &mut dyn PluginDormancyHost, tx: &mut Tx, wait: Wait, why: Wh
         return (true, false);
     }
     wake(host, &rid, why);
+    if wait == Wait::Next { tx.cancel_wake(PRECOMPILE_WAIT_WAKE_KEY); }
     arm_next_wake(host, tx, now, Duration::ZERO);
     (true, true)
 }

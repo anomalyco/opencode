@@ -310,11 +310,16 @@ impl TextAppendTracker {
             }
             AppendEvent::InvalidateMessages(slice) => {
                 if let Self::Active(b) = self {
-                    b.entries.retain(|s| {
-                        !slice.iter().any(
-                            |m| matches!(m, Message::Assistant(a) if a.id == s.msg_id.as_ref()),
-                        )
-                    });
+                    // `b.entries` is capped at `MAX_TRACKED_SLOTS` (8); scan `slice` once instead
+                    // of rescanning up to 8x or allocating an `O(slice.len())` `HashSet`.
+                    for m in slice {
+                        if let Message::Assistant(a) = m {
+                            b.entries.retain(|s| s.msg_id.as_ref() != a.id.as_str());
+                            if b.entries.is_empty() {
+                                break;
+                            }
+                        }
+                    }
                     self.collapse_if_empty();
                 }
             }

@@ -29,7 +29,6 @@ mod plugin;
 pub mod preview;
 mod prose;
 mod reasoning;
-pub(crate) mod secret;
 mod session;
 mod tool;
 pub(crate) mod transcript;
@@ -54,13 +53,14 @@ pub use intern::{
     intern_project, intern_tool_name, interner_table_bytes, prune_interners,
 };
 pub use job::{JobInfo, JobKind, JobKindFilter, JobListQuery, JobListScope, JobLoadPhase, JobProgress, JobStatus, JobTime, JobTracker, JobTrackerEffect, JobTrackerEvent, in_session_tree, is_job_event, merge_job_list, parse_job, parse_job_updated, parse_jobs};
-pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, StepError, is_notice_event, parse_inbox_notice};
-pub use parse::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_message, parse_messages, parse_projects, parse_session, parse_sessions, parse_wire_page};
+pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, ShellFinished, StepError, is_notice_event, parse_inbox_notice};
+pub use parse::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_fixture_reader, parse_message, parse_messages, parse_projects, parse_session, parse_sessions, parse_wire_page};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use parse::{WIRE_PAGE_PARALLEL_MIN_BYTES, parse_wire_page_shared};
 pub use parts::Parts;
-pub use pending::{Field, FieldKind, FieldOption, Pending, PermissionAutomation, parse_form, parse_permission};
-pub use secret::{AttachedSecret, EnvSecretScope, EnvSecretSummary, SecretRequestMeta, is_valid_secret_name, normalize_secret_name, parse_attached_secrets, parse_secret_command_name, parse_secret_summaries, parse_secret_summary, set_user_secrets, user_secrets};
+pub use pending::{Field, FieldKind, FieldOption, Pending, PermissionAutomation, PermissionInput, parse_form, parse_permission};
 pub use plugin::{PluginFeatures, PluginGuiDescriptor, PluginInfo, PluginSource, PluginState, SkillInfo, parse_plugin, parse_plugin_gui, parse_plugins, parse_skill, parse_skills, plugin_labels};
-pub use prose::{ProseText, ProseTopKind};
+pub use prose::{ProseText, ProseTopKind, content_hash_bytes, md_scan};
 pub use reasoning::{ReasoningText, reasoning_heading};
 pub use session::{BrowserGrant, SessionCold, SessionInfo, SessionOutcome, SessionRare};
 pub use tool::summary::WaitOutput;
@@ -328,7 +328,7 @@ fn user_created_changed() { USER_CREATED_GEN.fetch_add(1, Ordering::AcqRel); }
 fn user_created_store() -> &'static Mutex<FxHashMap<String, UserCreated>> { USER_CREATED_STORE.get_or_init(Default::default) }
 
 /// Whether any process-global user-message metadata store (`USER_FILES`, `USER_CREATED_STORE`,
-/// mentions/paths, comments, secrets, or inbox payloads) currently holds entries. Callers may
+/// mentions/paths, comments, or inbox payloads) currently holds entries. Callers may
 /// short-circuit collecting live user message IDs when `false` and call [`prune_interners`]
 /// directly.
 pub fn has_user_message_entries() -> bool {
@@ -336,7 +336,6 @@ pub fn has_user_message_entries() -> bool {
         || USER_CREATED_COUNT.load(Ordering::Acquire) > 0
         || crate::mention::has_entries()
         || crate::quote::has_entries()
-        || secret::has_entries()
         || inbox::has_payloads()
 }
 
@@ -362,7 +361,6 @@ pub fn retain_user_messages_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc<[At
     }
     crate::mention::retain_user_messages(&keep_live);
     crate::quote::retain_user_comments(&keep_live);
-    secret::retain_user_secrets(&keep_live);
     dropped |= inbox::retain_inbox_payloads(&keep_live);
     prune_interners();
     if dropped { extras_changed(); }

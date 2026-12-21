@@ -33,6 +33,7 @@ import inboxWakeOnRestartMigration from "@opencode/core/database/migration/20261
 import sessionDoorbellMigration from "@opencode/core/database/migration/20261218030000_session_doorbell"
 import automationTimeout from "@opencode/core/database/migration/20261210063519_automation_timeout"
 import sessionAssetMigration from "@opencode/core/database/migration/20261211112203_session_asset"
+import clearEnvSecretMigration from "@opencode/core/database/migration/20261220221803_clear_env_secret"
 import { Global } from "@opencode/util/global"
 
 const run = <A, E>(
@@ -849,6 +850,28 @@ describe("DatabaseMigration", () => {
     )
   })
 
+  test("empties the retained env_secret table without dropping it", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* DatabaseMigration.apply(db)
+        const now = Date.now()
+        yield* db.run(sql`
+          INSERT INTO env_secret (id, name, scope, scope_key, value, time_created, time_updated)
+          VALUES ('one', 'API_KEY', 'global', 'global', 'plain', ${now}, ${now})
+        `)
+        const rerun = Effect.gen(function* () {
+          yield* db.run(sql`DELETE FROM migration WHERE id = ${clearEnvSecretMigration.id}`)
+          yield* DatabaseMigration.applyOnly(db, [clearEnvSecretMigration])
+          return yield* db.get(sql`SELECT count(*) AS count FROM env_secret`)
+        })
+
+        expect(yield* rerun).toEqual({ count: 0 })
+        // The table is already empty on a database that never stored a secret.
+        expect(yield* rerun).toEqual({ count: 0 })
+      }),
+    )
+  })
   test.each([
     ["20261210185440_session_asset", "present"],
     ["20261211110435_session_asset", "dropped"],

@@ -10,14 +10,19 @@
 //!   `kSecUseAuthenticationUI = kSecUseAuthenticationUIFail` so macOS never presents a dialog.
 //! - Windows unwraps `<electron_userData>/Local State` `os_crypt.encrypted_key` in-process via
 //!   DPAPI `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`.
-//! - Linux combines `peanuts` (`v10`) with pure non-unlocking in-process D-Bus Secret Service
-//!   calls (`NameHasOwner` -> `SearchItems` unlocked list only -> `OpenSession("plain")` ->
-//!   `GetSecrets` -> `Session.Close`, bounded 2 s, never calling `Unlock` or `secret-tool`) (`v11`).
+//! - Linux combines `peanuts` (`v10`) with non-interactive in-process D-Bus lookups across
+//!   KDE Wallet (`kwalletd6`/`kwalletd5`) and Secret Service (`org.freedesktop.secrets`) under a
+//!   shared 2 s budget (never activating dormant daemons, calling `Unlock` or `KWallet.open`, or
+//!   spawning `secret-tool`) (`v11`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::chromium::{ChromiumKey, read_chromium_cookies};
+use super::chromium::ChromiumKey;
+#[cfg(any(windows, target_os = "macos"))]
+use super::chromium::read_chromium_cookies;
+#[cfg(not(any(windows, target_os = "macos")))]
+use super::chromium::read_chromium_cookies_with_stats;
 use super::database::SnapshotScratch;
 use super::{CookieRead, ImportFailure, PROBE_COOKIE_HOST, PROBE_COOKIE_NAME};
 use crate::protocol::WireCookie;
@@ -74,10 +79,15 @@ pub enum SilentElectronRead {
     Failed(ImportFailure),
 }
 
+/// True when `(host, name)` identifies OpenCode's internal startup persistence probe cookie.
+pub(super) fn is_probe_cookie_row(host: &str, name: &str) -> bool {
+    host.trim_start_matches('.').eq_ignore_ascii_case(PROBE_COOKIE_HOST)
+        && name == PROBE_COOKIE_NAME
+}
+
 /// True when `cookie` is OpenCode's internal startup persistence probe cookie.
 pub(super) fn is_probe_cookie(cookie: &WireCookie) -> bool {
-    cookie.host.trim_start_matches('.').eq_ignore_ascii_case(PROBE_COOKIE_HOST)
-        && cookie.name == PROBE_COOKIE_NAME
+    is_probe_cookie_row(&cookie.host, &cookie.name)
 }
 
 fn is_regular_file_nofollow(path: &Path) -> bool {
@@ -167,6 +177,30 @@ pub(super) fn linux_keyring_candidates(channel: ElectronChannel) -> &'static [&'
     }
 }
 
+/// Channel-appropriate Linux KDE Wallet `(folder, entry)` candidates for Electron OpenCode.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(super) fn linux_kwallet_candidates(channel: ElectronChannel) -> &'static [(&'static str, &'static str)] {
+    match channel {
+        ElectronChannel::Stable => &[
+            ("OpenCode Keys", "OpenCode Safe Storage"),
+            ("Chromium Keys", "OpenCode Safe Storage"),
+            ("Chromium Keys", "Chromium Safe Storage"),
+        ],
+        ElectronChannel::Beta => &[
+            ("OpenCode Beta Keys", "OpenCode Beta Safe Storage"),
+            ("Chromium Keys", "OpenCode Beta Safe Storage"),
+            ("OpenCode Keys", "OpenCode Safe Storage"),
+            ("Chromium Keys", "Chromium Safe Storage"),
+        ],
+        ElectronChannel::Dev => &[
+            ("OpenCode Dev Keys", "OpenCode Dev Safe Storage"),
+            ("Chromium Keys", "OpenCode Dev Safe Storage"),
+            ("OpenCode Keys", "OpenCode Safe Storage"),
+            ("Chromium Keys", "Chromium Safe Storage"),
+        ],
+    }
+}
+
 /// Discovers Electron's channel-matched browser cookie store in `official_dirs` and reads/decrypts
 /// it strictly read-only and non-interactively using `scratch`.
 pub fn read_electron_cookies_silent(
@@ -176,36 +210,53 @@ pub fn read_electron_cookies_silent(
     let Some(source) = discover_electron_source(official_dirs) else {
         return SilentElectronRead::NoSource;
     };
-    let key = match electron_key_silent(&source) {
-        Ok(key) => key,
-        Err((os_status, stage)) => {
-            return SilentElectronRead::KeyUnavailable {
-                source_dir: source.user_data,
-                os_status,
-                stage,
-            };
-        }
-    };
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let key_v11_missing = matches!(key, ChromiumKey::Cbc { v11: None, .. });
-
-    match read_chromium_cookies::<fn(&str) -> bool>(&source.database, &key, scratch, None) {
-        Ok(mut read) => {
-            read.cookies.retain(|c| !is_probe_cookie(c));
-            #[cfg(not(any(windows, target_os = "macos")))]
-            if key_v11_missing && read.cookies.is_empty() && read.failed > 0 {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let key = match electron_key_silent(&source) {
+            Ok(key) => key,
+            Err((os_status, stage)) => {
                 return SilentElectronRead::KeyUnavailable {
                     source_dir: source.user_data,
-                    os_status: None,
-                    stage: "none",
+                    os_status,
+                    stage,
                 };
             }
-            SilentElectronRead::Read {
-                source_dir: source.user_data,
-                read,
+        };
+        match read_chromium_cookies::<fn(&str) -> bool>(&source.database, &key, scratch, None) {
+            Ok(mut read) => {
+                read.cookies.retain(|c| !is_probe_cookie(c));
+                SilentElectronRead::Read {
+                    source_dir: source.user_data,
+                    read,
+                }
             }
+            Err(err) => SilentElectronRead::Failed(err),
         }
-        Err(err) => SilentElectronRead::Failed(err),
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let (key, saw_locked) = electron_key_silent(&source);
+        match read_chromium_cookies_with_stats::<fn(&str) -> bool>(&source.database, &key, scratch, None) {
+            Ok((mut read, stats)) => {
+                read.cookies.retain(|c| !is_probe_cookie(c));
+                if stats.v11_seen > 0
+                    && stats.v11_decrypted == 0
+                    && stats.v10_decrypted == 0
+                    && read.cookies.is_empty()
+                {
+                    return SilentElectronRead::KeyUnavailable {
+                        source_dir: source.user_data,
+                        os_status: None,
+                        stage: if saw_locked { "keychain_locked" } else { "none" },
+                    };
+                }
+                SilentElectronRead::Read {
+                    source_dir: source.user_data,
+                    read,
+                }
+            }
+            Err(err) => SilentElectronRead::Failed(err),
+        }
     }
 }
 
@@ -223,24 +274,30 @@ fn electron_key_silent(source: &ElectronCookieSource) -> Result<ChromiumKey, (Op
     let trimmed_len = trim_trailing_newlines(&password).len();
     let v10 = derive_cbc_key(&password[..trimmed_len], 1003);
     zeroize_bytes(&mut password);
-    Ok(ChromiumKey::Cbc { v10, v11: None })
+    Ok(ChromiumKey::Cbc { v10, v11: Vec::new() })
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn electron_key_silent(source: &ElectronCookieSource) -> Result<ChromiumKey, (Option<i32>, &'static str)> {
+fn electron_key_silent(source: &ElectronCookieSource) -> (ChromiumKey, bool) {
     use super::chromium::derive_cbc_key;
 
     #[cfg(target_os = "linux")]
-    let v11 = super::electron_linux::lookup_silent(linux_keyring_candidates(source.channel));
+    let (v11, saw_locked) = super::electron_linux::lookup_silent_all(
+        linux_keyring_candidates(source.channel),
+        linux_kwallet_candidates(source.channel),
+    );
     #[cfg(not(target_os = "linux"))]
-    let v11 = {
+    let (v11, saw_locked) = {
         let _ = source;
-        None
+        (Vec::new(), false)
     };
-    Ok(ChromiumKey::Cbc {
-        v10: derive_cbc_key(b"peanuts", 1),
-        v11,
-    })
+    (
+        ChromiumKey::Cbc {
+            v10: derive_cbc_key(b"peanuts", 1),
+            v11,
+        },
+        saw_locked,
+    )
 }
 
 /// Reads the first matching macOS login Keychain password across `candidates` (stopping immediately

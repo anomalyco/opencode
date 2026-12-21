@@ -1,15 +1,21 @@
 //! Per-window lifecycle hooks for the native performance monitor: the `perf.toggle` command,
 //! window visibility, teardown, lifecycle rest, `Diagnostics.PerfControl`, and the per-tick poll.
 
-use rune::Tx;
-use rune_perf_monitor::Control;
-use rune_perf_monitor::ui::PanelPollOutcome;
+use rune::render::residency::ResidencySample;
+use rune::time::Instant;
+use rune::{Tx, Waker};
+use rune_perf_monitor::ui::{PERF_WAKE_KEY, PanelPollOutcome};
+use rune_perf_monitor::{CacheCounts, Control};
 
 use super::{
-    CacheBaseline, PERF, PanelMode, SelfDrawFilter, export, hide_panel, panel, pending_frozen_residency, perf_slot,
-    process, residency, sample_app_caches,
+    AppCacheSample, CacheBaseline, CapturedMaintenance, PERF, PanelMode, SelfDrawFilter, WakeSlot,
+    WindowPerf, export, hide_panel, panel, pending_frozen_residency, perf_slot, process, residency,
+    sample_app_caches,
 };
 use crate::App;
+use crate::shell::tick_cadence::{
+    PERF_POLL_WAKE_KEY, PerfPollEffect, PerfPollEvent, WakeEffect, apply_wake, step_perf_poll_clock,
+};
 
 /// Built-in `perf.toggle` (`Ctrl/Cmd+Shift+F3`) command handler. Isolated to `app`'s window.
 pub fn toggle(app: &mut App, tx: &mut Tx) {
@@ -24,7 +30,7 @@ pub fn toggle(app: &mut App, tx: &mut Tx) {
     let layout = panel::load_saved_layout();
     let slot = app.kernel.slots.get_or_default(&PERF);
     slot.mode = PanelMode::Open;
-    slot.state.set_layout(layout);
+    slot.ensure_state().set_layout(layout);
     if !on_fixture {
         let _ = slot.open_capture(waker, now, clock, caches, tx);
     } else {
@@ -77,9 +83,10 @@ pub fn on_rest(app: &mut App, tx: &mut Tx) {
     }
     let now = rune::time::now();
     let Some(slot) = app.kernel.slots.try_get_mut(&PERF) else { return };
-    let has_lease = slot.state.has_active_lease();
-    slot.state.on_rest(now, Some(tx));
-    slot.self_draw_filter.set(SelfDrawFilter::Normal);
+    let Some(state) = slot.state.get_mut() else { return };
+    let has_lease = state.has_active_lease();
+    state.on_rest(now, Some(tx));
+    slot.set_self_draw_filter(SelfDrawFilter::Normal);
     slot.reset_poll_clock(Some(tx));
     slot.cancel_wake_now(Some(tx));
     process::note_rest(has_lease, now);
@@ -93,17 +100,22 @@ pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
     let caches = sample_app_caches(app);
     let res_snap = matches!(control, Control::Freeze).then(|| residency::window_snapshot(app)).flatten();
     let slot = app.kernel.slots.get_or_default(&PERF);
-    let visible = slot.state.is_visible();
-    if visible && matches!(control, Control::Arm) { slot.state.observer().set_waker(waker); }
-    let was_frozen = slot.state.is_frozen();
-    slot.self_draw_filter.set(SelfDrawFilter::Normal);
+    let (visible, was_frozen) = {
+        let state = slot.ensure_state();
+        let visible = state.is_visible();
+        if visible && matches!(control, Control::Arm) {
+            state.observer().set_waker(waker);
+        }
+        (visible, state.is_frozen())
+    };
+    slot.set_self_draw_filter(SelfDrawFilter::Normal);
     slot.reset_poll_clock(Some(tx));
     if visible && !was_frozen && matches!(control, Control::Freeze) { slot.flush_cache_delta(caches); }
     if visible { process::ingest_outside_lock(); }
     let unfreeze = matches!(control, Control::Clear | Control::Resume | Control::Arm);
     let outcome = process::with_feed(|shared| {
         if visible && !was_frozen && matches!(control, Control::Freeze) {
-            slot.frozen_at.set(Some(now));
+            slot.set_frozen_at(Some(now));
             slot.frozen_allocator = shared.latest_allocator_for_history();
             slot.freeze_maintenance_if_live(shared);
             slot.frozen_residency = res_snap.map(Box::new);
@@ -112,32 +124,40 @@ pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
         } else if unfreeze {
             slot.clear_frozen();
         }
-        slot.state.control(control, now, &shared.feed);
-        if matches!(control, Control::Clear) && slot.state.is_frozen() {
-            slot.frozen_at.set(Some(now));
-            slot.captured_maintenance = super::CapturedMaintenance::Frozen {
+        let frozen_after = {
+            let state = slot.ensure_state();
+            state.control(control, now, &shared.feed);
+            state.is_frozen()
+        };
+        if matches!(control, Control::Clear) && frozen_after {
+            slot.set_frozen_at(Some(now));
+            slot.captured_maintenance = CapturedMaintenance::Frozen {
                 reclaim: None,
                 origin: None,
             };
             slot.pose_telemetry.freeze_empty();
         }
-        let out = if visible {
-            slot.state.poll_with_clock(&mut shared.feed, now, clock, true)
-        } else {
-            // Release a previously preserved frozen export ring when unfrozen while hidden.
-            slot.state.set_export_recording(false);
-            PanelPollOutcome::default()
+        let out = {
+            let state = slot.ensure_state();
+            if visible {
+                state.poll_with_clock(&mut shared.feed, now, clock, true)
+            } else {
+                // Release a previously preserved frozen export ring when unfrozen while hidden.
+                state.set_export_recording(false);
+                PanelPollOutcome::default()
+            }
         };
         shared.sync_lease_state();
         out
     });
+    slot.sync_gate();
     if unfreeze {
         slot.cache_baseline = CacheBaseline::Synced(caches);
         slot.cached_residency.borrow_mut().clear();
         slot.cached_allocator.set(None);
     }
     if matches!(control, Control::Clear) {
-        slot.monitor_epoch.set(None);
+        slot.set_monitor_epoch(None);
         slot.timeline_veto.reset_live();
         crate::plugin_host::ui::dep_stamps::reset();
     }
@@ -145,6 +165,29 @@ pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
     slot.sync_plugin_live(matches!(control, Control::Clear));
     residency::sync_detail(app);
     if changed { tx.instant(); }
+}
+
+/// Read-only O(1) check that [`poll`] is a no-op with no wake mutation at `clock`.
+#[inline]
+pub(crate) fn can_fast_exit(app: &App, clock: f64) -> bool {
+    let Some(slot) = perf_slot(app) else { return true };
+    if slot.native_export.has_result() {
+        return false;
+    }
+    let state_visible = slot.state.is_visible();
+    if slot.mode == PanelMode::Closed && !state_visible {
+        return slot.wake_slot.get() == super::WakeSlot::Synced;
+    }
+    if slot.mode == PanelMode::Seeded {
+        return true;
+    }
+    let displayed = slot.mode == PanelMode::Open
+        && app.fixture_run.stage.is_none()
+        && crate::plugin_host::services::app_meta::window_visible(app);
+    if !displayed && !state_visible {
+        return slot.wake_slot.get() == super::WakeSlot::Synced;
+    }
+    displayed && state_visible && panel::can_fast_exit(slot, clock)
 }
 
 /// Per-window poll called from `tick::poll`.
@@ -226,7 +269,7 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
         if slot.state.is_frozen() {
             slot.fill_frozen(shared, res_snap);
         }
-        let out = slot.state.poll_with_clock(&mut shared.feed, now, clock, app_changed);
+        let out = slot.ensure_state().poll_with_clock(&mut shared.feed, now, clock, app_changed);
         if slot.state.is_frozen() {
             if slot.frozen_allocator.is_none() { slot.frozen_allocator = shared.latest_allocator_for_history(); }
             slot.freeze_maintenance_if_live(shared);
@@ -236,10 +279,11 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
         shared.sync_lease_state();
         out
     });
+    slot.sync_gate();
     let need_res_after = slot.state.is_frozen() && slot.frozen_residency.is_none();
     panel::record_live_poll_clock(slot, clock, outcome.wake_at, tx);
     let changed = slot.apply_outcome(outcome, tx);
-    slot.self_draw_filter.set(if !app_changed && changed && !slot.state.is_frozen() {
+    slot.set_self_draw_filter(if !app_changed && changed && !slot.state.is_frozen() {
         SelfDrawFilter::IgnoreNextUnprompted
     } else {
         SelfDrawFilter::Normal
@@ -251,4 +295,236 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
     }
     residency::sync_detail(app);
     changed || toast_changed
+}
+
+impl WindowPerf {
+    fn apply_outcome(&self, outcome: PanelPollOutcome, tx: &mut Tx) -> bool {
+        if self.wake_slot.replace(WakeSlot::Synced) == WakeSlot::CancelPending {
+            tx.cancel_wake(PERF_POLL_WAKE_KEY);
+            if outcome.wake_at.is_none() && !outcome.cancel_wake {
+                tx.cancel_wake(PERF_WAKE_KEY);
+            }
+        }
+        outcome.apply_tx(tx)
+    }
+
+    fn reset_poll_clock(&self, tx: Option<&mut Tx>) {
+        let mut clock = self.poll_clock.get();
+        let effect = step_perf_poll_clock(&mut clock, PerfPollEvent::Reset);
+        self.poll_clock.set(clock);
+        if let PerfPollEffect::Done(wake) = effect {
+            match tx {
+                Some(tx) => apply_wake(tx, PERF_POLL_WAKE_KEY, wake),
+                None if matches!(wake, WakeEffect::Cancel) => {
+                    self.wake_slot.set(WakeSlot::CancelPending);
+                }
+                None => {}
+            }
+        }
+    }
+
+    fn flush_cache_delta(&mut self, cur: AppCacheSample) {
+        let Some(state) = self.state.get_mut() else {
+            return;
+        };
+        if state.is_frozen() {
+            return;
+        }
+        match self.cache_baseline {
+            CacheBaseline::Unset => self.cache_baseline = CacheBaseline::Synced(cur),
+            CacheBaseline::Synced(prev) => {
+                let (th, tm) = (
+                    cur.timeline_hits.saturating_sub(prev.timeline_hits),
+                    cur.timeline_misses.saturating_sub(prev.timeline_misses),
+                );
+                let (ph, pm) = (
+                    cur.plugin_hits.saturating_sub(prev.plugin_hits),
+                    cur.plugin_misses.saturating_sub(prev.plugin_misses),
+                );
+                self.cache_baseline = CacheBaseline::Synced(cur);
+                if th > 0 || tm > 0 {
+                    state.record_cache(0, CacheCounts::new(th, tm));
+                }
+                if ph > 0 || pm > 0 {
+                    state.record_cache(1, CacheCounts::new(ph, pm));
+                }
+            }
+        }
+    }
+
+    fn cancel_wake_now(&self, tx: Option<&mut Tx>) {
+        match tx {
+            Some(tx) => {
+                self.wake_slot.set(WakeSlot::Synced);
+                tx.cancel_wake(PERF_WAKE_KEY);
+                tx.cancel_wake(PERF_POLL_WAKE_KEY);
+            }
+            None => self.wake_slot.set(WakeSlot::CancelPending),
+        }
+    }
+
+    fn flush_pending_cancel(&self, tx: &mut Tx) {
+        if self.wake_slot.replace(WakeSlot::Synced) == WakeSlot::CancelPending {
+            tx.cancel_wake(PERF_WAKE_KEY);
+            tx.cancel_wake(PERF_POLL_WAKE_KEY);
+        }
+    }
+
+    fn freeze_maintenance_if_live(&mut self, shared: &process::SharedFeed) {
+        if matches!(self.captured_maintenance, CapturedMaintenance::Live) {
+            let limit = self.shared_ref().and_then(|s| s.frozen_at.get());
+            let origin = self.shared_ref().and_then(|s| s.monitor_epoch.get()).or_else(|| {
+                shared
+                    .feed
+                    .history()
+                    .export_samples()
+                    .find(|s| limit.is_none_or(|at| s.at <= at))
+                    .map(|s| s.at)
+            });
+            let reclaim = shared
+                .latest_maintenance_reclaim()
+                .filter(|r| limit.is_none_or(|at| r.at <= at));
+            self.captured_maintenance = CapturedMaintenance::Frozen { reclaim, origin };
+        }
+    }
+
+    fn fill_frozen(&mut self, shared: &process::SharedFeed, residency_snap: Option<ResidencySample>) {
+        if self.frozen_allocator.is_none() {
+            self.frozen_allocator = shared.latest_allocator_for_history();
+        }
+        self.freeze_maintenance_if_live(shared);
+        // The pair is taken whole or not at all: never add pool detail to a frozen owner snapshot.
+        if self.frozen_residency.is_none() { self.frozen_residency = residency_snap.map(Box::new); }
+        self.pose_telemetry.freeze_if_unset();
+        self.timeline_veto.freeze_if_unset();
+    }
+
+    pub(super) fn sync_plugin_live(&self, force: bool) {
+        if let Some(state) = self.state.get()
+            && let Ok(slot) = self.plugin_live.try_borrow()
+            && let Some(live) = slot.as_ref()
+        {
+            live.sync(state, self.drawn_seq(), force);
+        }
+    }
+
+    fn open_capture(
+        &mut self,
+        waker: Option<Waker>,
+        now: Instant,
+        clock: f64,
+        caches: AppCacheSample,
+        tx: &mut Tx,
+    ) -> bool {
+        let state = self.ensure_state();
+        state.observer().set_waker(waker);
+        state.set_export_recording(true);
+        self.cache_baseline = CacheBaseline::Synced(caches);
+        self.reset_poll_clock(Some(tx));
+        process::ingest_outside_lock();
+        let outcome = process::with_feed(|shared| {
+            let out = self.ensure_state().show(&mut shared.feed, now, clock);
+            shared.sync_lease_state();
+            out
+        });
+        self.sync_gate();
+        if !self.state.is_frozen() {
+            self.pose_telemetry.begin_capture();
+        }
+        let changed = self.apply_outcome(outcome, tx);
+        self.sync_plugin_live(true);
+        changed
+    }
+
+    fn pause_capture(
+        &mut self,
+        now: Instant,
+        clock: f64,
+        residency_snap: Option<ResidencySample>,
+        tx: &mut Tx,
+    ) {
+        if self.mode == PanelMode::Seeded || !self.state.is_visible() { return; }
+        process::ingest_outside_lock();
+        let outcome = process::with_feed(|shared| {
+            // If an armed trigger auto-froze before `poll()`, retain frozen process history,
+            // allocator stats, and residency before `set_visible(false)` drops the final lease.
+            if self.state.is_frozen() {
+                self.fill_frozen(shared, residency_snap);
+                if self.state.get_mut().is_some_and(|s| {
+                    s.poll_with_clock(&mut shared.feed, now, clock, false).cancel_wake
+                }) {
+                    self.wake_slot.set(WakeSlot::CancelPending);
+                }
+            }
+            let out = self.state.get_mut().map_or_else(PanelPollOutcome::default, |state| {
+                let out = state.set_visible(false, &mut shared.feed, now, clock);
+                // Preserves the rolling export ring while `Capture::Frozen`, drops it otherwise.
+                state.set_export_recording(false);
+                out
+            });
+            shared.sync_lease_state();
+            out
+        });
+        if !self.state.is_frozen() { self.clear_frozen(); }
+        self.reset_live_caches();
+        self.reset_poll_clock(Some(tx));
+        let _ = self.apply_outcome(outcome, tx);
+        self.cancel_wake_now(Some(tx));
+    }
+
+    /// Hides the panel on user close / toggle while preserving any frozen capture ring,
+    /// retained process history, and freeze-time allocator/residency readings for reopen or export.
+    pub(super) fn hide_capture(
+        &mut self,
+        now: Instant,
+        clock: f64,
+        residency_snap: Option<ResidencySample>,
+        tx: &mut Tx,
+    ) {
+        if self.mode == PanelMode::Seeded { return; }
+        self.mode = PanelMode::Closed;
+        self.pause_capture(now, clock, residency_snap, tx);
+        if let Some(state) = self.state.get() {
+            state.observer().set_waker(None);
+        }
+        if !self.state.is_frozen() { self.clear_frozen(); }
+        self.sync_gate();
+        self.cancel_wake_now(Some(tx));
+    }
+
+    /// Unconditionally releases leases, retained history, export ring, and span scratch on
+    /// OS window teardown.
+    fn close_capture(&mut self, tx: Option<&mut Tx>) {
+        if self.mode == PanelMode::Seeded { return; }
+        self.mode = PanelMode::Closed;
+        self.reset_poll_clock(None);
+        self.clear_frozen();
+        self.pose_telemetry.stop_capture();
+        if let Some(state) = self.state.get_mut() {
+            state.observer().set_waker(None);
+            process::with_feed(|shared| {
+                state.close();
+                state.set_export_recording(false);
+                state.release_export_ring();
+                shared.sync_lease_state();
+            });
+        }
+        *self.plugin_live.borrow_mut() = None;
+        self.reset_live_caches();
+        self.cancel_wake_now(tx);
+    }
+
+    fn is_idle_closed(&self) -> bool {
+        self.mode == PanelMode::Closed
+            && !self.state.is_visible()
+            && !self.state.is_frozen()
+            && self.state.snapshot().is_none()
+            && self.frozen_allocator.is_none()
+            && matches!(self.captured_maintenance, CapturedMaintenance::Live)
+            && self.frozen_residency.is_none()
+            && !self.detail.is_held()
+            && !self.pose_telemetry.has_frozen()
+            && !self.timeline_veto.has_frozen()
+            && self.plugin_live.try_borrow().is_ok_and(|p| p.is_none())
+    }
 }

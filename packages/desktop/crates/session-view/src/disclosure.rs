@@ -91,8 +91,10 @@ impl Disclosure {
 pub enum Event<'a> {
     /// The reader opened it.
     Open,
-    /// The reader opened a thought fold; stays `Opening` until `until` so it glides open on `fold(k)`.
+    /// The reader opened a thought fold; stays `Opening` until `SettleOpen` or fallback `until` so it glides open on `fold(k)`.
     OpenFold { until: f64 },
+    /// The opening thought fold settled on screen; promotes `Opening` to `Open` and clears its timer (no-op otherwise).
+    SettleOpen,
     /// A tall group opens at the pinned end on `session`: rise frozen trailing rows
     /// (`items[skip..end]`) until `until`, then settle to full [`Disclosure::Open`].
     OpenTail { session: &'a str, until: f64, skip: usize, end: usize },
@@ -118,8 +120,13 @@ pub enum Effect {
     ClearTail { session: Arc<str>, group: String, drop_contact: bool },
 }
 
-fn key_matches_parts(k: &str, a: &str, b: &str, c: &str) -> bool {
-    k.strip_prefix(a).and_then(|r| r.strip_prefix(b)).is_some_and(|r| r.starts_with(c))
+/// Order-independent per-entry stamp contribution matching `(key, discriminant(state))`.
+#[inline]
+pub(super) fn entry_hash(key: &str, state: &Disclosure) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (key, std::mem::discriminant(state)).hash(&mut h);
+    h.finish()
 }
 
 /// Every disclosure the reader toggled, by key; one not listed follows its default.
@@ -221,15 +228,8 @@ impl Disclosures {
     }
 
     /// True when any script-file accordion (`tool:…-file-…/file:…`) is open or springing shut.
-    pub fn any_script_file_active(&self) -> bool {
-        !self.0.is_empty()
-            && self.0.iter().any(|(k, d)| {
-                (d.open() || matches!(d, Disclosure::Shutting { .. }))
-                    && !k.starts_with(DIFF_GAP_PREFIX)
-                    && k.contains("-file-")
-                    && k.contains("/file:")
-            })
-    }
+    #[inline]
+    pub fn any_script_file_active(&self) -> bool { self.2.index.active_script_files > 0 }
 
     /// Stamp of toggled keys starting with `prefix`.
     pub fn stamp(&self, prefix: &str) -> u64 { self.stamp_parts(prefix, "", "") }
@@ -237,29 +237,33 @@ impl Disclosures {
     /// Order-independent stamp of touched disclosures whose key satisfies `pred`.
     pub(crate) fn stamp_matching(&self, mut pred: impl FnMut(&str) -> bool) -> u64 {
         if self.0.is_empty() { return 0; }
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        self.0.iter().filter(|(k, _)| pred(k)).fold(0, |sum, (key, state)| {
-            let mut h = DefaultHasher::new();
-            (key, std::mem::discriminant(state)).hash(&mut h);
-            sum.wrapping_add(h.finish())
-        })
+        self.0.iter().filter(|(k, _)| pred(k)).fold(0, |sum, (key, state)| sum.wrapping_add(entry_hash(key, state)))
     }
 
     /// Like [`Self::stamp`] for concatenated `a + b + c` without allocating a temporary `String`.
-    pub fn stamp_parts(&self, a: &str, b: &str, c: &str) -> u64 { self.stamp_matching(|k| key_matches_parts(k, a, b, c)) }
+    pub fn stamp_parts(&self, a: &str, b: &str, c: &str) -> u64 { self.2.index.stamp_parts(a, b, c) }
 
     /// Stamp of touched file-diff accordion disclosures (`*/file:*`, excluding diff gaps).
-    pub(crate) fn file_diff_stamp(&self) -> u64 { self.stamp_matching(|k| !k.starts_with(DIFF_GAP_PREFIX) && k.contains("/file:")) }
+    #[inline]
+    pub(crate) fn file_diff_stamp(&self) -> u64 { self.2.index.file_diff_stamp }
 
     /// True when any touched disclosure matching `pred` is currently springing shut.
     pub(crate) fn any_shutting_matching(&self, mut pred: impl FnMut(&str) -> bool) -> bool {
-        self.3.has_timed() && self.0.iter().any(|(k, st)| matches!(st, Disclosure::Shutting { .. }) && pred(k))
+        self.3.has_timed() && self.2.index.shutting_count > 0 && self.0.iter().any(|(k, st)| matches!(st, Disclosure::Shutting { .. }) && pred(k))
     }
 
     /// True when any key starting with `a + b + c` is currently springing shut.
     pub fn any_shutting_parts(&self, a: &str, b: &str, c: &str) -> bool {
-        self.any_shutting_matching(|k| key_matches_parts(k, a, b, c))
+        self.3.has_timed() && self.2.index.any_shutting_parts(a, b, c)
     }
+
+    /// True when any currently open disclosure key starts with `a + b + c`.
+    #[inline]
+    pub(crate) fn has_open_prefix_parts(&self, a: &str, b: &str, c: &str) -> bool { self.2.index.has_open_prefix_parts(a, b, c) }
+
+    /// True when any currently open disclosure key ending with `:sh:{shell_id}` satisfies `pred`.
+    #[inline]
+    pub(crate) fn any_open_shell_key(&self, shell_id: &str, pred: impl FnMut(&str) -> bool) -> bool { self.2.index.any_open_shell_key(shell_id, pred) }
 
     /// Live progress (`0.0` open, `1.0` folded shut)
     /// for a user prompt's bottom fade mask. Bounded to `FOLD_MASK_CAP` settled entries (active
@@ -297,7 +301,8 @@ impl Disclosures {
     }
 
     /// How many the reader opened.
-    pub fn len(&self) -> usize { self.iter().count() }
+    #[inline]
+    pub fn len(&self) -> usize { self.2.index.open_count }
 
     pub fn is_empty(&self) -> bool { self.len() == 0 }
 
@@ -313,7 +318,9 @@ impl Disclosures {
         for (k, open) in touched {
             if let std::collections::hash_map::Entry::Vacant(v) = self.0.entry(k) {
                 let key = v.key().clone();
-                v.insert(if open { Disclosure::Open } else { Disclosure::Shut });
+                let state = if open { Disclosure::Open } else { Disclosure::Shut };
+                self.2.index.set_state(&key, &state);
+                v.insert(state);
                 self.set_fold_mask(&key, !open, false);
                 any = true;
             }
@@ -389,6 +396,15 @@ pub fn is_open<S: TimelineHost>(s: &S, key: &str, default: bool) -> bool { ops::
 #[inline]
 pub fn set_open<S: TimelineHost>(s: &mut S, key: &str, open: bool) { ops::set_open(s, key, open); }
 
+/// Promotes an opening thought fold (`Disclosure::Opening`) to [`Disclosure::Open`] once its
+/// row growth settles, clearing its fallback timer; no-op for other states.
+#[inline]
+pub fn settle_open<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str) { ops::settle_open(s, tx, key); }
+
+/// Finishes a closing `Shutting` disclosure on the frame its fold row lands (no-op otherwise).
+#[inline]
+pub fn settle_shut<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str) -> bool { ops::settle_shut(s, tx, key) }
+
 /// Spring disclosures only with Smooth Timeline and motion enabled.
 #[inline]
 pub fn springing<S: TimelineHost>(s: &S) -> bool { ops::springing(s) }
@@ -447,6 +463,15 @@ pub fn collapse<S: TimelineHost>(key: String, default_open: bool, hold: String) 
 #[inline]
 pub fn collapse_in_row<S: TimelineHost>(key: String, default_open: bool, row: String, hold: String, hint: f32) -> impl Fn(&mut S, &mut Tx) + 'static { move |s: &mut S, tx: &mut Tx| ops::collapse_in_row(s, tx, &key, default_open, &row, &hold, hint) }
 
+/// Formats the canonical thought disclosure key (`r-{msg}-{index}`, including when `msg` is
+/// empty) into a stack buffer (falling back to the heap past 256 bytes) and passes it to `f`.
+#[inline]
+pub(crate) fn with_thought_key<R>(msg: &str, index: usize, f: impl FnOnce(&str) -> R) -> R {
+    let mut idx_buf = [0u8; 32];
+    let idx = opencode_ui::virtual_key::format_index_key(b"-", index, &mut idx_buf);
+    opencode_ui::virtual_key::with_stack_key_parts(&["r-", msg, idx.as_ref()], f)
+}
+
 /// The timeline row a disclosure's body draws in, where the row key is not its own: a thought
 /// run's `r-{msg}-{index}` draws in row `th-{msg}-{index}`, a question's `question-{id}` in
 /// `q-{id}`, a call's `tool:{id}` in `p-{id}`, a notice's `ev-{id}` in `n-{id}`. `None` where
@@ -462,12 +487,6 @@ pub fn body_slot(body: El, closing: bool) -> El {
     let wrap = if closing { wrap.h(0.0) } else { wrap };
     wrap.child(body)
 }
-
-/// A press handler that opens or shuts `key` without layout or growth motion, keeping `hold` in
-/// place when scrolled up: a file diff, whose content mounts and unmounts directly under its
-/// header rather than re-running its parent group's fold glide (#1362).
-#[inline]
-pub fn set_instant<S: TimelineHost>(key: String, default_open: bool, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static { move |s: &mut S, tx: &mut Tx| ops::set_instant(s, tx, &key, default_open, &hold) }
 
 /// Steps the open session's follow state with a disclosure opening or shutting, `row` the
 /// opened row and `header` the pressed one: at the end, nothing; scrolled up, `follow::step`.

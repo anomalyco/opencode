@@ -361,6 +361,8 @@ impl BrowserHost {
             } else {
                 let mut s = self.lock_shared();
                 s.step(EngineEvent::Shutdown);
+                drop(s);
+                self.preview_chunk_budget.reset_all();
             }
             (seq, still_needs_fresh, connected, status) = {
                 let s = self.lock_shared();

@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-mod directories;
+pub(crate) mod directories;
 pub use directories::Directories;
 
 /// Both separators, for `split` and `trim_end_matches`.
@@ -230,9 +230,14 @@ pub fn strip_dir<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
 
 /// `a` and `b` name the same path: separators match each other, and Windows paths ignore case.
 pub fn same(a: &str, b: &str) -> bool {
-    let fold = windows(a) || windows(b);
+    if a.as_bytes() == b.as_bytes() {
+        return true;
+    }
+    if a.len() != b.len() || (!windows(a) && !windows(b)) {
+        return false;
+    }
     let sep = |c: u8| c == b'/' || c == b'\\';
-    a.len() == b.len() && a.bytes().zip(b.bytes()).all(|(x, y)| x == y || (fold && ((sep(x) && sep(y)) || x.eq_ignore_ascii_case(&y))))
+    a.bytes().zip(b.bytes()).all(|(x, y)| x == y || (sep(x) && sep(y)) || x.eq_ignore_ascii_case(&y))
 }
 
 /// `comparablePath` (`packages/util/src/path.ts:51-74`): forward slashes for Windows paths, no

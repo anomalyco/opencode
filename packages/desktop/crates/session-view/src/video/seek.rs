@@ -1,7 +1,8 @@
 //! Pointer position and playback position are separate. Hover reads a time without sending
 //! a seek; a captured drag seeks the existing player and shows its frame in the loupe.
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{cell::Cell, rc::Rc};
-use rune::{Align, Color, Drag, El, Key, Live, LiveText, Phase, Player, SurfaceFit, Tx, el, text};
+use rune::{Align, Color, Drag, El, Key, Live, LiveText, Phase, Player, SurfaceFit, Tx, WakeKey, el, text};
 
 use super::{Clip, transport::material};
 use crate::media::{format_clock, toggle_player};
@@ -74,8 +75,12 @@ impl Scrub {
     }
 }
 
+/// Per-`Track` even `WakeKey` allocator (`0x0700_0700_...`, step `+2`) for scrub preview wakes.
+static NEXT_VIDEO_SEEK_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0700_0000_0000);
+
 pub(super) struct Track {
     state: Cell<Scrub>,
+    wake_key: WakeKey,
     width: Cell<f32>,
     rail: Live<[f32; 4]>,
     fill: Live<[f32; 4]>,
@@ -92,7 +97,9 @@ pub(super) struct Track {
 impl Default for Track {
     fn default() -> Self {
         Self {
-            state: Cell::default(), width: Cell::default(), rail: Live::new([0.0; 4]), fill: Live::new([0.0; 4]),
+            state: Cell::default(),
+            wake_key: WakeKey::new(NEXT_VIDEO_SEEK_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+            width: Cell::default(), rail: Live::new([0.0; 4]), fill: Live::new([0.0; 4]),
             grip: Live::new([0.0; 4]), marker: Live::new([0.0; 2]), peek_offset: Live::new([0.0; 2]),
             peek_alpha: Live::new(0.0), seconds: Cell::default(), pointed_second: Cell::default(),
             time: LiveText::new("0:00 / –:––"), stamp: LiveText::new("0:00"),
@@ -204,7 +211,100 @@ fn peek(c: &Clip) -> El {
             .font(UI_SMALL.features("'tnum' 1")).color(Color::WHITE).live_text(&c.track.stamp)))
 }
 
-pub(super) fn view<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
+#[inline(never)]
+fn handle_layout(c: &Clip, w: f32) -> bool {
+    let compact = c.track.compact(&c.player);
+    c.track.width.set(w);
+    c.track.sync(&c.player);
+    compact != c.track.compact(&c.player)
+}
+
+#[inline(never)]
+fn handle_drag(c: &Clip, d: &Drag, tx: &mut Tx) -> bool {
+    let was = c.track.dragging();
+    c.track.drag(&c.player, d);
+    if d.phase == Phase::Move {
+        let due = tx.clock();
+        if due.is_finite() { tx.wake_at_key(c.track.wake_key, due); } else { tx.cancel_wake(c.track.wake_key); }
+    } else if was && !c.track.dragging() {
+        tx.cancel_wake(c.track.wake_key);
+    }
+    was != c.track.dragging()
+}
+
+#[inline(never)]
+fn handle_step(c: &Clip, dir: i32) {
+    c.player.seek(c.player.time() + f64::from(dir));
+    c.track.sync(&c.player);
+}
+
+#[inline(never)]
+fn handle_step_limit(c: &Clip, end: bool) {
+    c.player.seek(if end { c.player.duration().unwrap_or_default() } else { 0.0 });
+    c.track.sync(&c.player);
+}
+
+#[inline(never)]
+fn handle_key(c: &Clip, key: &rune::KeyEvent) -> bool {
+    if key.mods != rune::Mods::default() || !matches!(&key.key, Key::Text(t) if t == " ") {
+        return false;
+    }
+    toggle_player(&c.player);
+    true
+}
+
+mod ops {
+    use std::marker::PhantomData;
+    use std::rc::Rc;
+
+    use rune::{El, Tx};
+
+    use super::{Clip, handle_drag, handle_key, handle_layout, handle_step, handle_step_limit};
+    use crate::TimelineHost;
+
+    pub(super) struct Wire<S>(PhantomData<fn(&mut S)>);
+
+    pub(super) const fn wire<S: TimelineHost>() -> Wire<S> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait SeekOps: 'static {
+        fn wire_layout(&self, el: El, c: Rc<Clip>) -> El;
+        fn wire_input(&self, el: El, c: &Rc<Clip>) -> El;
+    }
+
+    const _: Option<&dyn SeekOps> = None;
+
+    impl<S: TimelineHost> SeekOps for Wire<S> {
+        fn wire_layout(&self, el: El, layout: Rc<Clip>) -> El {
+            el.on_layout_tx(move |s: &mut S, [_, _, w, _], tx| {
+                if handle_layout(&layout, w) { layout.refresh(s, tx); } else { tx.live_only(); }
+            })
+        }
+
+        fn wire_input(&self, el: El, c: &Rc<Clip>) -> El {
+            let (drag, step, limit, keyboard) = (c.clone(), c.clone(), c.clone(), c.clone());
+            el.touch_drags_at_once()
+                .on_drag(move |s: &mut S, d, tx| {
+                    if handle_drag(&drag, d, tx) { drag.refresh(s, tx); } else { tx.live_only(); }
+                })
+                .on_step(move |s: &mut S, dir, tx| {
+                    handle_step(&step, dir);
+                    step.refresh(s, tx);
+                })
+                .on_step_limit(move |s: &mut S, end, tx| {
+                    handle_step_limit(&limit, end);
+                    limit.refresh(s, tx);
+                })
+                .on_key(move |s: &mut S, key, tx: &mut Tx| {
+                    if handle_key(&keyboard, key) { keyboard.refresh(s, tx); true } else { false }
+                })
+        }
+    }
+}
+
+#[inline(never)]
+fn view_inner(c: &Rc<Clip>, name: &str, wire: &dyn ops::SeekOps) -> El {
     let t = &c.track;
     let line = |key, color, rect: &Live<[f32; 4]>, radius| {
         el().key(key).absolute(0.0, 0.0).size(1.0, 1.0).radius(radius).fill(color).live_rect(rect).inert()
@@ -222,19 +322,8 @@ pub(super) fn view<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
         slider.push_child(el().key("hover-mark").absolute(-1.0, MID - 4.0).size(2.0, 8.0)
             .radius(1.0).fill(Color::WHITE.alpha(0.8)).live_offset(&t.marker).live_opacity(&t.peek_alpha).inert());
     }
-    let layout = c.clone();
-    let hover = c.clone();
-    let leave = c.clone();
-    let drag = c.clone();
-    let step = c.clone();
-    let limit = c.clone();
-    let keyboard = c.clone();
-    slider.child(peek(c))
-        .on_layout_tx(move |s: &mut S, [_, _, w, _], tx| {
-            let compact = layout.track.compact(&layout.player);
-            layout.track.width.set(w); layout.track.sync(&layout.player);
-            if compact != layout.track.compact(&layout.player) { layout.refresh(s, tx); } else { tx.live_only(); }
-        })
+    let (hover, leave) = (c.clone(), c.clone());
+    let slider = wire.wire_layout(slider.child(peek(c)), c.clone())
         .on_pointer_move_any(move |p, tx| {
             if !crate::style::hover_none() && !hover.track.dragging() && let Some(at) = hover.track.time_at(p.x, &hover.player) {
                 hover.track.event(&hover.player, Event::Point(at));
@@ -244,22 +333,11 @@ pub(super) fn view<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
         .on_hover_change_any(move |inside, tx| {
             if !inside { leave.track.event(&leave.player, Event::Leave); }
             tx.live_only();
-        })
-        .touch_drags_at_once().on_drag(move |s: &mut S, d, tx| {
-            let was = drag.track.dragging();
-            drag.track.drag(&drag.player, d);
-            if d.phase == Phase::Move { tx.wake_at(tx.clock()); }
-            if was != drag.track.dragging() { drag.refresh(s, tx); } else { tx.live_only(); }
-        })
-        .on_step(move |s: &mut S, dir, tx| {
-            step.player.seek(step.player.time() + f64::from(dir)); step.track.sync(&step.player); step.refresh(s, tx);
-        })
-        .on_step_limit(move |s: &mut S, end, tx| {
-            limit.player.seek(if end { limit.player.duration().unwrap_or_default() } else { 0.0 });
-            limit.track.sync(&limit.player); limit.refresh(s, tx);
-        })
-        .on_key(move |s: &mut S, key, tx: &mut Tx| {
-            if key.mods != rune::Mods::default() || !matches!(&key.key, Key::Text(t) if t == " ") { return false; }
-            toggle_player(&keyboard.player); keyboard.refresh(s, tx); true
-        })
+        });
+    wire.wire_input(slider, c)
+}
+
+#[inline]
+pub(super) fn view<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
+    view_inner(c, name, &ops::wire::<S>())
 }

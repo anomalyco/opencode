@@ -28,6 +28,8 @@ pub const QUIET_FULL_INTERVAL_SECS: f64 = 0.08;
 pub const QUIET_BG_SRV_INTERVAL_SECS: f64 = 0.10;
 /// Trailing single-shot flush delay (seconds) armed when a same-clock follow-up defers work.
 pub const SAME_FRAME_FLUSH_DELAY_SECS: f64 = 0.016;
+/// Maximum interval (seconds) covered by `tick::poll`'s pre-`SpanBatch` fast exit on certified quiet ticks.
+pub const FAST_EXIT_INTERVAL_SECS: f64 = QUIET_FULL_INTERVAL_SECS;
 /// Maximum interval (seconds) between live `perf::poll` shared-feed / OS-sample passes (`4 Hz`).
 #[cfg(feature = "perf-monitor")]
 pub const PERF_POLL_CADENCE_SECS: f64 = 0.25;
@@ -171,6 +173,8 @@ pub struct PollCadenceInput {
     pub immediate_input: bool,
     /// Queued user input waiting in Rune's action queue (`tx.input_waiting()`).
     pub input_waiting: bool,
+    /// Forces `PollMode::Full` for one tick (for example a waiting notification click that hydrated).
+    pub force_full: bool,
     pub activity: IdleActivity,
     pub browser_active: bool,
     pub stamp: QuietStamp,
@@ -227,6 +231,7 @@ pub struct CadenceCells {
     pub line_reveal_quiet: std::cell::Cell<rpc::LineRevealQuiet>,
     pub browser_dormancy: std::cell::Cell<BrowserDormancy>,
     cert: std::cell::Cell<CadenceCertState>,
+    force_full: std::cell::Cell<bool>,
 }
 
 impl CadenceCells {
@@ -250,6 +255,56 @@ impl CadenceCells {
         self.line_reveal_quiet.set(lr);
     }
 
+    /// Returns `(next_due_clock, key, skip_mask)` when a `PollMode::Quiet` clean-frame
+    /// certificate is active.
+    #[inline]
+    pub fn certified_quiet_due_and_key(&self) -> Option<(f64, cert::CadenceCertKey, u64)> {
+        self.cert.get().certified_quiet_due_and_key()
+    }
+
+    /// Clears any cached clean-frame cadence certificate without reading the full cell.
+    #[inline]
+    pub fn invalidate_cert(&self) {
+        self.cert.set(CadenceCertState::Uncertified);
+    }
+
+    /// Forces the next tick into `PollMode::Full` (dropping any cached quiet certificate) and
+    /// arms an immediate `CADENCE_WAKE_KEY` wake at `now`.
+    pub fn request_full_recheck(&self, now: f64, tx: &mut Tx) {
+        self.cert.set(CadenceCertState::Uncertified);
+        self.force_full.set(true);
+        let mut state = self.cadence.get();
+        if let PollCadence::Active { wake, .. } | PollCadence::Dragging { wake, .. } = &mut state {
+            *wake = CadenceWake::Armed(now);
+            self.cadence.set(state);
+        }
+        tx.wake_at_key(CADENCE_WAKE_KEY, now);
+    }
+
+    /// Advances `PollCadence::Active::last_poll_at` to `now` on a pre-`SpanBatch` fast-exit hit so
+    /// a same-frame follow-up poll still sees `same_frame == true` and escalates `input_waiting`
+    /// to `PollMode::Full` instead of dropping into `PollMode::Quiet`.
+    #[inline]
+    pub fn advance_last_poll_at(&self, now: f64) {
+        if let PollCadence::Active {
+            last_full_at,
+            last_poll_at,
+            last_full_stamp,
+            gates,
+            wake,
+        } = self.cadence.get()
+            && now > last_poll_at
+        {
+            self.cadence.set(PollCadence::Active {
+                last_full_at,
+                last_poll_at: now,
+                last_full_stamp,
+                gates,
+                wake,
+            });
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn begin(
         &self,
@@ -264,49 +319,55 @@ impl CadenceCells {
     ) -> (PollCadenceDecision, CadencePreSnap) {
         let immediate_input = tx.is_app_dragging() || tx.pressing();
         let input_waiting = tx.input_waiting();
+        let force_full = self.force_full.get();
+        if force_full {
+            self.force_full.set(false);
+        }
         let mut cert_state = self.cert.get();
         let mut cad_state = self.cadence.get();
-        if let Some((decision, pre)) = cert::try_certified_hit(
-            &mut cert_state,
-            &mut cad_state,
-            host,
-            now,
-            throttle,
-            dragging,
-            immediate_input,
-            input_waiting,
-            host_inbox_mail_seq,
-            parked_wake_seq,
-            self.browser_dormancy.get(),
-            tx,
-        ) {
+        if !force_full
+            && let Some((decision, pre)) = cert::try_certified_hit(
+                &mut cert_state,
+                &mut cad_state,
+                host,
+                now,
+                throttle,
+                dragging,
+                immediate_input,
+                input_waiting,
+                host_inbox_mail_seq,
+                parked_wake_seq,
+                self.browser_dormancy.get(),
+                tx,
+            )
+        {
             self.cadence.set(cad_state);
             return (decision, CadencePreSnap { certified_hit: true, ..pre });
         }
+        if force_full {
+            step_cadence_cert(&mut cert_state, CadenceCertEvent::Invalidate);
+        }
         self.cert.set(cert_state);
-        let needs_stamp = cad_state.needs_pre_stamp(now, throttle, dragging, immediate_input, input_waiting);
+        let needs_stamp =
+            !force_full && cad_state.needs_pre_stamp(now, throttle, dragging, immediate_input, input_waiting);
         let stamp = if needs_stamp { host.capture_quiet_stamp(tx) } else { QuietStamp::default() };
         let (slash, slash_pending) = host.capture_slash_stamp();
         let mut dormancy = self.browser_dormancy.get();
         let (browser_active, browser_dormant) = browser::probe(host, now, host_inbox_mail_seq, &mut dormancy);
         self.browser_dormancy.set(dormancy);
         let input = PollCadenceInput {
-            now, throttle, dragging, immediate_input, input_waiting,
+            now, throttle, dragging, immediate_input, input_waiting, force_full,
             activity: host.capture_idle_activity(),
             browser_active,
             stamp,
         };
         let mut decision = self.step(PollCadenceEvent::Begin(input), tx);
-        let (timeline_quiet, timeline_animating) = if matches!(decision.mode, PollMode::Full | PollMode::Quiet) {
-            let mut tq = self.timeline_quiet.get();
-            let out = step_timeline_quiet(&mut tq, host.capture_timeline_quiet_input(now));
-            self.timeline_quiet.set(tq);
-            out
-        } else {
-            (false, false)
-        };
+        let mut tq = self.timeline_quiet.get();
+        let (timeline_quiet, timeline_animating) =
+            step_timeline_quiet(&mut tq, host.capture_timeline_quiet_input(now));
+        self.timeline_quiet.set(tq);
         decision.interactive_frame |= timeline_animating;
-        if decision.mode == PollMode::Quiet {
+        if matches!(decision.mode, PollMode::Quiet | PollMode::Drag | PollMode::SameFrame) {
             if timeline_quiet { decision.skip_mask |= SKIP_TIMELINE_QUIET; }
             decision.skip_mask |= host.quiet_extra_skip_mask(now, tx);
         }
@@ -554,7 +615,7 @@ fn step_poll_begin(state: &mut PollCadence, i: PollCadenceInput) -> PollCadenceD
     let (mode, want, next_state) = match (*state, i.dragging) {
         (PollCadence::Dragging { .. }, false) => (PollMode::Full, WakeEffect::Cancel, PollCadence::active_now(i, gates, armed)),
         (PollCadence::Dragging { last_full_at, .. } | PollCadence::Active { last_full_at, .. }, true)
-            if within_interval(i.now, last_full_at, DRAG_BG_INTERVAL_SECS) =>
+            if !i.force_full && within_interval(i.now, last_full_at, DRAG_BG_INTERVAL_SECS) =>
         (
             PollMode::Drag,
             WakeEffect::At(last_full_at + DRAG_BG_INTERVAL_SECS),
@@ -569,7 +630,7 @@ fn step_poll_begin(state: &mut PollCadence, i: PollCadenceInput) -> PollCadenceD
             // immediately to `Full` (`0 ms` latency for typing, clicks, and shortcuts). Pre-handler
             // polls on pure wheel/scroll/hover frames stay `Quiet` when `QuietStamp` is unchanged,
             // capping background polls to `12.5 Hz` (`80 ms`).
-            let quiet_state = !i.immediate_input && !(same_frame && i.input_waiting) && i.stamp == last_full_stamp;
+            let quiet_state = !i.force_full && !i.immediate_input && !(same_frame && i.input_waiting) && i.stamp == last_full_stamp;
             if quiet_state && same_frame {
                 let due = (last_full_at + QUIET_FULL_INTERVAL_SECS).max(i.now + SAME_FRAME_FLUSH_DELAY_SECS);
                 (PollMode::SameFrame, WakeEffect::At(due), PollCadence::Active { last_full_at, last_poll_at, last_full_stamp, gates, wake: armed })

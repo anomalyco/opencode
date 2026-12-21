@@ -253,13 +253,12 @@ pub(super) fn group_models<'a>(models: &'a [Model], query: &str) -> Vec<(String,
     if models.is_empty() {
         return Vec::new();
     }
+    let query = opencode_search::model_search::Query::new(query);
     let order = cache::sorted_non_speed_order(models);
     let mut out: Vec<(String, Vec<&Model>)> = Vec::new();
     for &idx in order.iter() {
         let m = &models[idx];
-        if !query.is_empty()
-            && opencode_search::model_search::score(query, &[m.group.as_ref(), m.name.as_ref(), m.id()]).is_none()
-        {
+        if query.score(&[m.group.as_ref(), m.name.as_ref(), m.id()]).is_none() {
             continue;
         }
         match out.last_mut() {

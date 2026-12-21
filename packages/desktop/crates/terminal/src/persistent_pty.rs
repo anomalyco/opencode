@@ -412,6 +412,14 @@ impl<'a> Worker<'a> {
         })
     }
 
+    /// Returns the active worker's latest measured pane size as a replayable resize command.
+    #[cfg(target_arch = "wasm32")]
+    fn latest_resize_cmd(&self) -> Option<WorkerCmd> {
+        let (cols, rows) = self.sizing.latest_size()?;
+        let (cell_w_px, cell_h_px) = self.grid.cell_px;
+        Some(WorkerCmd::Resize { cols, rows, cell_w_px, cell_h_px })
+    }
+
     /// The socket couldn't be set up (`socket.errored`): the connection says how that ends.
     #[cfg(not(target_arch = "wasm32"))]
     fn errored(&mut self) {

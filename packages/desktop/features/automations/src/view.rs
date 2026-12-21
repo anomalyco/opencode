@@ -6,16 +6,23 @@ use opencode_i18n::t;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
 use rune::{Align, Color, El, TextStyle, Tx, col, el, icon, row, spacer, text};
-use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Loader, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Loader, TextInput};
 use rune_theme_opencode::icons as ic;
 
-use super::{AutomationsHost, detail, list, parts, source};
+use super::source::{self, Entry};
+use super::{AutomationsHost, detail, list, parts};
 
 const SIDEBAR_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 const EMPTY_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 const EMPTY_DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
+#[inline]
 pub fn page<H: AutomationsHost + 'static>(s: &H, p: &Pal, panel_sz: [f32; 2]) -> El {
+    page_inner(s, s, p, panel_sz)
+}
+
+#[inline(never)]
+fn page_inner(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, panel_sz: [f32; 2]) -> El {
     let proj = source::projection(s);
     let filtered = source::filtered_entries(s, &proj.entries);
     let selected = source::selected_entry(s, &filtered);
@@ -28,7 +35,7 @@ pub fn page<H: AutomationsHost + 'static>(s: &H, p: &Pal, panel_sz: [f32; 2]) ->
             .h_full()
             .min_h(0.0)
             .child(empty_header(s, p))
-            .child(empty_state(s, p, target.is_some()));
+            .child(empty_state(s, ops, p, target.is_some()));
     }
 
     let w = panel_sz[0];
@@ -40,8 +47,8 @@ pub fn page<H: AutomationsHost + 'static>(s: &H, p: &Pal, panel_sz: [f32; 2]) ->
         .key("automations-sidebar")
         .min_h(0.0)
         .fill(p.bg_base.mix(p.bg_deep, 0.25))
-        .child(sidebar_header(s, p, target.is_some()))
-        .child(list::pane(s, p, viewport, &filtered, selected));
+        .child(sidebar_header_inner(s, ops, p, target.is_some()))
+        .child(ops.list_pane(p, viewport, &filtered, selected));
     let panel = if beside {
         row()
             .child(sidebar.w(list_width).h_full())
@@ -52,7 +59,7 @@ pub fn page<H: AutomationsHost + 'static>(s: &H, p: &Pal, panel_sz: [f32; 2]) ->
             .child(parts::rule(p))
     };
     panel.key("automations-panel").w_full().h_full().min_h(0.0).children(selected.map(|entry| {
-        detail::inspector(s, p, entry, proj.multi_project, detail_width)
+        ops.detail_inspector(p, entry, proj.multi_project, detail_width)
     }))
 }
 
@@ -69,7 +76,50 @@ fn empty_header(s: &dyn AutomationsHost, p: &Pal) -> El {
     if s.header_window_drag() { bar.window_drag_thresholded() } else { bar }
 }
 
-fn sidebar_header<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool) -> El {
+fn clear_search(s: &mut dyn AutomationsHost, tx: &mut Tx) {
+    let query = &mut s.automations_mut().query;
+    query.replace_text("");
+    query.focused = true;
+    tx.instant();
+}
+
+trait ViewOps {
+    fn wire_new(&self, btn: IconButton) -> IconButton;
+    fn wire_search(&self, input: TextInput, has_query: bool) -> TextInput;
+    fn wire_empty_cta(&self, btn: Button) -> Button;
+    fn list_pane(&self, p: &Pal, viewport: El, filtered: &[&Rc<Entry>], selected: Option<&Rc<Entry>>) -> El;
+    fn detail_inspector(&self, p: &Pal, entry: &Rc<Entry>, multi_project: bool, width: f32) -> El;
+}
+
+const _: Option<&dyn ViewOps> = None;
+
+impl<H: AutomationsHost + 'static> ViewOps for H {
+    fn wire_new(&self, btn: IconButton) -> IconButton {
+        btn.on_press(|s: &mut H, tx: &mut Tx| super::open_new_automation(s, None, tx))
+    }
+
+    fn wire_search(&self, mut input: TextInput, has_query: bool) -> TextInput {
+        if has_query {
+            input = input.clear_button().on_action(|s: &mut H, tx: &mut Tx| clear_search(s, tx));
+        }
+        input.on_edit(|s: &mut H| &mut s.automations_mut().query)
+    }
+
+    fn wire_empty_cta(&self, btn: Button) -> Button {
+        btn.on_press(|s: &mut H, tx: &mut Tx| super::open_new_automation(s, None, tx))
+    }
+
+    fn list_pane(&self, p: &Pal, viewport: El, filtered: &[&Rc<Entry>], selected: Option<&Rc<Entry>>) -> El {
+        list::pane(self, p, viewport, filtered, selected)
+    }
+
+    fn detail_inspector(&self, p: &Pal, entry: &Rc<Entry>, multi_project: bool, width: f32) -> El {
+        detail::inspector(self, p, entry, multi_project, width)
+    }
+}
+
+#[inline(never)]
+fn sidebar_header_inner(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, has_draft: bool) -> El {
     let st = s.automations();
     let k = &kit(p);
     let mut title_row = row()
@@ -89,8 +139,8 @@ fn sidebar_header<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool)
         let new_btn = IconButton::new(&ic::PLUS)
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Large)
-            .label(t!("automations.new"))
-            .on_press(|s: &mut H, tx: &mut Tx| super::open_new_automation(s, None, tx))
+            .label(t!("automations.new"));
+        let new_btn = ops.wire_new(new_btn)
             .build(k)
             .key("automations-new")
             .help(t!("automations.new"))
@@ -99,7 +149,7 @@ fn sidebar_header<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool)
     }
 
     // Only show the clear glyph when a query is present (packages/app/src/automations/route.tsx).
-    let mut search = TextInput::new(&st.query)
+    let search = TextInput::new(&st.query)
         .placeholder(t!("automations.search"))
         .label(t!("automations.search"))
         .leading_icon(&ic::MAGNIFYING_GLASS)
@@ -108,16 +158,7 @@ fn sidebar_header<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool)
         .height(28.0)
         .plain()
         .selection_style(p.field_selection);
-    if !st.query.text.is_empty() {
-        search = search.clear_button().on_action(|s: &mut H, tx: &mut Tx| {
-            let query = &mut s.automations_mut().query;
-            query.replace_text("");
-            query.focused = true;
-            tx.instant();
-        });
-    }
-    let search = search
-        .on_edit(|s: &mut H| &mut s.automations_mut().query)
+    let search = ops.wire_search(search, !st.query.text.is_empty())
         .build(k)
         .key("automations-search")
         .radius(6.0)
@@ -131,7 +172,8 @@ fn sidebar_header<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool)
         .child(parts::rule(p))
 }
 
-fn empty_state<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool) -> El {
+#[inline(never)]
+fn empty_state(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, has_draft: bool) -> El {
     let loading = source::is_loading(s);
     let failed = source::is_failed(s);
     let heading = if failed {
@@ -165,10 +207,8 @@ fn empty_state<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool) ->
         .child(col().w_full().gap(8.0).items_center().child(glyph).child(copy));
 
     if has_draft && !loading && !failed {
-        let cta = button(t!("automations.empty.cta"), ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .icon(&ic::PLUS)
-            .on_press(|s: &mut H, tx: &mut Tx| super::open_new_automation(s, None, tx))
+        let cta = ops
+            .wire_empty_cta(button(t!("automations.empty.cta"), ButtonVariant::Neutral).control_size(ControlSize::Small).icon(&ic::PLUS))
             .build(&kit(p))
             .key("automations-empty-cta");
         inner = inner.child(cta);

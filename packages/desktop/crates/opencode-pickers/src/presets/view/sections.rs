@@ -4,20 +4,17 @@ use opencode_ui::palette::Pal;
 use opencode_ui::popover as pop;
 use opencode_ui::virtual_key::with_u64_key;
 use rune::{El, Transition, Tx, col, el, icon, row, text};
-use rune_theme_opencode::icons as ic;
 
 use super::rows::memo_preset_row;
-use super::{HEADING, ROW_TEXT, SMALL, alt_label, heading_key, keys_label, speed_icon};
+use super::{HEADING, ROW_TEXT, SMALL, heading_key, speed_icon};
 use crate::presets::reorder::{EDGE, Placement, ROW_H as PRESET_ROW_H};
 use crate::presets::state::{Entry, Row, RowKind, row_offer};
 use crate::presets::{
-    Offer, Preset, STAR, Speed, same_preset, speed_name, speed_query, tune,
+    Offer, Preset, STAR, Speed, same_preset, speed_name, speed_query,
 };
 use crate::{PickerHost, Pickers};
 
 const PRESET_BANNER_EST_H: f32 = 34.0;
-/// A space between two words of [`SMALL`] text laid out as separate elements.
-const NOTE_WORD_GAP: f32 = 3.0;
 
 fn heading_height(index: usize) -> f32 {
     if index == 0 { 31.0 } else { 34.0 }
@@ -58,7 +55,6 @@ fn list_section_inner(
     current: Option<&Preset>,
     max_h: f32,
     render_row: &dyn Fn(RowRenderArgs<'_>) -> El,
-    wire_dismiss: &dyn Fn(El) -> El,
 ) -> El {
     let (_, speed_rest) = speed_query(query);
     let highlight_q = if speed_rest.is_empty() {
@@ -94,7 +90,7 @@ fn list_section_inner(
             total_h += match entry {
                 Entry::Heading { .. } => heading_height(idx),
                 Entry::Row { .. } => PRESET_ROW_H,
-                Entry::Moved | Entry::Found { .. } | Entry::Offered { .. } => PRESET_BANNER_EST_H,
+                Entry::Found { .. } | Entry::Offered { .. } => PRESET_BANNER_EST_H,
             };
         }
         let window = pop::ViewportWindow::read_if_overflow(
@@ -189,65 +185,6 @@ fn list_section_inner(
                     );
                     y += h;
                 }
-                Entry::Moved => {
-                    body = flush_gap(body, &mut skipped);
-                    let note = opencode_i18n::t!("model.presets.speeds.note");
-                    let kbd = tune::kbd_chip(p, &keys_label(&[alt_label(), "F"]));
-                    let dismiss = wire_dismiss(
-                        el().key("model-presets-dismiss")
-                            .role("button")
-                            .label_static(opencode_i18n::t!("common.dismiss"))
-                            .tab_index(-1)
-                            .preserve_focus_on_press(true)
-                            .size(20.0, 20.0)
-                            .radius(4.0)
-                            .center()
-                            .hover(p.hover)
-                            .child(icon(&ic::CLOSE, 14.0).color(p.icon_muted)),
-                    );
-                    body = body.child(
-                        row()
-                            .key("model-presets-moved")
-                            .w_full()
-                            .min_h(30.0)
-                            .mb(4.0)
-                            .pl(10.0)
-                            .pr(4.0)
-                            .py(6.0)
-                            .gap(8.0)
-                            .center_y()
-                            .radius(5.0)
-                            .fill(p.hover)
-                            .child(speed_icon(p, 1))
-                            // The note wraps in the room between its icon and its close button, as
-                            // Desktop's does (`min-w-0 flex-1` on a wrapping span): on one line it ran
-                            // under its keycap and pushed the close button out of the menu. Its
-                            // sentence ends in the keycap ("… Pick a model, then ⌥F"), so the keycap
-                            // wraps with the words. A language without spaces is one word here, which
-                            // wraps inside itself.
-                            .child(
-                                row()
-                                    .key("model-presets-moved-words")
-                                    .label_static(note)
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .flex_wrap()
-                                    .gaps(0.0, NOTE_WORD_GAP)
-                                    .center_y()
-                                    .children(note.split_whitespace().map(|word| {
-                                        text(word.to_owned())
-                                            .font(SMALL)
-                                            .color(p.muted)
-                                            .wrap()
-                                            .shrink()
-                                            .min_w(0.0)
-                                    }))
-                                    .child(kbd),
-                            )
-                            .child(dismiss),
-                    );
-                    y += PRESET_BANNER_EST_H;
-                }
                 Entry::Found { speed, count } => {
                     body = flush_gap(body, &mut skipped);
                     let bolts = match speed.as_str() {
@@ -321,7 +258,7 @@ pub(super) fn list_section<S: PickerHost>(
 ) -> El {
     let pk = s.pickers();
     let numbers = s.picker_number_hints() && !pk.preset_menu.drag.engaged();
-    list_section_inner(
+    let list = list_section_inner(
         p,
         pk,
         query,
@@ -344,13 +281,11 @@ pub(super) fn list_section<S: PickerHost>(
                 a.offer,
             )
         },
-        &|btn| {
-            btn.on_press(|s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                s.pickers_mut().presets_store.note_speeds();
-            })
-        },
-    )
+    );
+    list.on_wheel(|s: &mut S, _, tx: &mut Tx| {
+        crate::presets::details::wheeled(s, tx);
+        false
+    })
 }
 
 fn note_banner(p: &Pal, key: &'static str, glyph: El, msg: String) -> El {

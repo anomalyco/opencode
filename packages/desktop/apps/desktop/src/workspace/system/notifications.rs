@@ -4,6 +4,14 @@
 //! and the browser `Notification` API on `wasm32`), with a Service Worker `showNotification`
 //! fallback on `wasm32` for PWAs where page-level `new Notification(...)` throws `TypeError`.
 
+// `deny` instead of `forbid`: `split` expands `#[rune::split]` with `#[allow(unsafe_code)]` under
+// `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split;
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 #[allow(unused_imports)]
 pub use opencode_feature_notifications::{
     Ask, CAP, Choice, Coordinator, Kind, Kinds, Note, NotificationReply, NotificationsHost,
@@ -11,6 +19,12 @@ pub use opencode_feature_notifications::{
     clear_all_extensions, clear_extension, clear_plugin_notifications, extension_notifications_allowed,
     has_extension_notifications, host, notify_event, notify_resync_request, notify_resync_session, on_action, poll, post_extension, post_plugin_os, quitting,
     seen, seen_if_shown, take_extension_evicted,
+};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[allow(unused_imports)]
+pub use opencode_feature_notifications::{
+    Ask, CAP, Choice, Coordinator, Kind, Kinds, Note, NotificationReply, NotificationsHost,
+    Notifier, Outcome, PLUGIN_CAP, PluginNotice, Sink, WaitState, actions, host,
 };
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
@@ -36,34 +50,71 @@ pub(crate) fn shows(s: &App) -> bool {
 /// `Settings › Notifications` is enabled while permission is undecided (no-op on native builds
 /// or when already granted/denied/unavailable).
 pub(crate) fn request_permission() {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
     rune_notify::permission(|current| {
         if current == rune_notify::Permission::NotDetermined {
             rune_notify::request_permission(|_| {});
         }
     });
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    split::request_permission();
+}
+
+fn forget_server_impl(s: &App, server: &ServerKey) {
+    opencode_feature_notifications::forget_server(s, server);
 }
 
 /// Drops queued actionable clicks (and their wait state) targeting `server`.
 pub(crate) fn forget_server(s: &App, server: &ServerKey) {
-    opencode_feature_notifications::forget_server(s, server);
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    forget_server_impl(s, server);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = split::ready_module(s) { (m.forget_server)(s, server); return; }
+        split::forget_server(s, server);
+    }
+}
+
+fn has_ready_wait_impl(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&NOTIFIER).is_some_and(Notifier::has_waiting_action)
+        && opencode_feature_notifications::has_ready_wait(s)
+}
+
+/// True when this window has an armed notification wait whose target request is now pending.
+pub(crate) fn has_ready_wait(s: &App) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { has_ready_wait_impl(s) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split::ready_module(s).is_some_and(|m| (m.has_ready_wait)(s)) }
+}
+
+fn resolve_routed_session(s: &mut App) -> Option<(ServerKey, String)> {
+    if s.settings_open() || s.window.is_settings() { return None; }
+    let crate::Route::Session { server, id } = rune::Tracked::untracked(&s.route).clone() else { return None };
+    let found = with_server_no_snap(s, &server, |s| crate::launch::saved::page_tab::root_of(s, &id).to_owned());
+    Some((server, found.unwrap_or(id)))
+}
+
+fn seen_routed_impl(s: &mut App) {
+    if let Some((server, root)) = resolve_routed_session(s) {
+        opencode_feature_notifications::seen_on(s, &server, &root);
+    }
 }
 
 /// Clears any delivered `"Response ready"` / `"Session error"` notification for the session
 /// currently shown in this window (resolving subagent routes to their root session on the route's
 /// server, and skipping while Settings covers the page).
 pub(crate) fn seen_routed(s: &mut App) {
-    if s.settings_open() || s.window.is_settings() {
-        return;
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    seen_routed_impl(s);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = split::ready_module(s) { (m.seen_routed)(s); return; }
+        if !split::has_pending_session_items(s) && !split::can_close_sw(s) { return; }
+        if let Some((server, root)) = resolve_routed_session(s) {
+            split::drop_pending_for_session(s, &server, &root);
+        }
     }
-    let crate::Route::Session { server, id } = rune::Tracked::untracked(&s.route).clone() else {
-        return;
-    };
-    let found = with_server_no_snap(s, &server, |s| {
-        crate::launch::saved::page_tab::root_of(s, &id).to_owned()
-    });
-    let root = found.unwrap_or(id);
-    opencode_feature_notifications::seen_on(s, &server, &root);
 }
 
 impl NotificationsHost for App {
@@ -396,16 +447,22 @@ impl NotificationsHost for App {
     }
 }
 
-/// Posts the notification event `e` calls for, if any (from `App::react`).
-pub fn event(app: &mut App, e: &crate::events::StreamEvent, sid: &str) {
-    notify_event(
-        app,
-        &e.ty,
-        &e.data,
-        sid,
-        e.done.running_child,
+fn event_impl(app: &mut App, e: &crate::events::StreamEvent, sid: &str) {
+    let _posted = opencode_feature_notifications::notify_event(
+        app, &e.ty, &e.data, sid, e.done.running_child,
         &mut |want| crate::events::StreamEvent::take(&e.notice, want),
     );
+}
+
+/// Posts the notification event `e` calls for, if any (from `App::react`).
+pub fn event(app: &mut App, e: &crate::events::StreamEvent, sid: &str) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    event_impl(app, e, sid);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = split::ready_module(app) { (m.event)(app, e, sid); return; }
+        split::enqueue_event(app, e, sid);
+    }
 }
 
 /// A notification's link, opened with the app (`deep_links`).
@@ -527,15 +584,20 @@ impl App {
             .slots
             .get(&crate::permission::PERMISSION_SENT)
             .for_server(self.checkout.active_untracked());
+        let (mut pending_slice, mut by_id, mut hits) = (None, None, 0usize);
         self.requests.iter().any(|(session, req_id)| {
             if session.as_str() != session_id {
                 return false;
             }
-            let (form, required) = match self.pending.iter().find(|p| p.id() == req_id.as_str()) {
-                Some(opencode_kit::model::Pending::Form { .. }) => (true, false),
-                Some(opencode_kit::model::Pending::Permission { required, .. }) => (false, *required),
-                None => (!req_id.starts_with("per"), false),
-            };
+            let pending = *pending_slice.get_or_insert_with(|| self.pending.as_slice());
+            let (form, required) = crate::session::meta::status::lookup_pending_indexed(
+                pending,
+                req_id,
+                &mut hits,
+                &mut by_id,
+                crate::session::meta::status::pending_kind_of,
+            )
+            .unwrap_or_else(|| (!req_id.starts_with("per"), false));
             form || (!sent.busy(req_id) && (!self.auto_accepts(session) || required))
         })
     }
@@ -631,15 +693,54 @@ impl Feature<App> for NotificationsFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
         web_sw::install();
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         builder.register_slot(&NOTIFIER);
-        builder.schedule(
-            crate::tick::stage::INGEST_DISPATCH,
-            "notifications.poll",
-            |s, _, tx| poll(s, tx),
-        );
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            web_sw::install_listener();
+            builder.add_setup("notifications.waker", split::setup_waker);
+            builder.add_close("notifications.close", split::on_close);
+        }
+        builder.schedule(crate::tick::stage::INGEST_DISPATCH, "notifications.poll", |s, _, tx| poll(s, tx));
     }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    if let Some(m) = split::ready_module(s) { return (m.poll)(s, tx); }
+    split::poll_unloaded(s, tx)
+}
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn seen(s: &mut App, session: &str) {
+    if let Some(m) = split::ready_module(s) { (m.seen)(s, session); return; }
+    split::drop_pending_for_session(s, s.checkout.active_untracked(), session);
+}
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn seen_if_shown(s: &mut App, session: &str) {
+    if let Some(m) = split::ready_module(s) { (m.seen_if_shown)(s, session); return; }
+    split::drop_pending_for_session(s, s.checkout.active_untracked(), session);
+}
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn answered(s: &mut App, id: &str) {
+    if let Some(m) = split::ready_module(s) { (m.answered)(s, id); return; }
+    split::drop_pending_for_request(s, s.checkout.active_untracked(), id);
+}
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn quitting(s: &mut App) {
+    if let Some(m) = split::ready_module(s) { (m.quitting)(s); return; }
+    split::clear_pending_for_quit(s);
+}
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn notify_resync_request(s: &mut App, pending: &opencode_kit::model::Pending) -> bool {
+    if let Some(m) = split::ready_module(s) { return (m.notify_resync_request)(s, pending); }
+    split::enqueue_resync_request(s, pending)
+}
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn notify_resync_session(s: &mut App, sid: &str, failed: bool) -> bool {
+    if let Some(m) = split::ready_module(s) { return (m.notify_resync_session)(s, sid, failed); }
+    split::enqueue_resync_session(s, sid, failed)
 }
 
 #[cfg(target_arch = "wasm32")]

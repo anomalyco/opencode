@@ -16,7 +16,8 @@ use opencode_feature_tick_cadence::rpc::{
 use opencode_feature_tick_cadence::skip_flags::SKIP_BROWSER_RPC_QUIET;
 use opencode_feature_tick_cadence::skip_flags::{
     SKIP_FILES_QUIET, SKIP_HOME_IDLE, SKIP_LAYOUT_QUIET, SKIP_LINE_REVEAL_QUIET,
-    SKIP_PLUGINS_QUIET, SKIP_SWITCHER_IDLE, SKIP_TERMINAL_QUIET, SKIP_TIMELINE_QUIET,
+    SKIP_PLUGINS_QUIET, SKIP_RUNE_MCP_QUIET, SKIP_SWITCHER_IDLE, SKIP_TERMINAL_QUIET,
+    SKIP_TIMELINE_QUIET,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Slot, StateSlots};
@@ -113,6 +114,27 @@ fn live_window_scale_bits(
         };
     }
     scale_bits
+}
+
+/// Lock-free O(1) check that the cached [`WindowHandle`] is still open and synced for
+/// `(window_ver, tx_scale_bits, zoom_bits, visible)` so `live_window_scale_bits` stays unchanged.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub(super) fn is_cached_window_scale_synced(
+    slots: &StateSlots,
+    window_ver: u64,
+    tx_scale_bits: u32,
+    zoom_bits: u32,
+    visible: bool,
+) -> bool {
+    slots.try_untracked(&WINDOW_HANDLE_CACHE).is_some_and(|entry| {
+        entry.window_ver == window_ver
+            && entry.scale_synced
+            && entry.tx_scale_bits == tx_scale_bits
+            && entry.zoom_bits == zoom_bits
+            && entry.visible == visible
+            && entry.handle.as_ref().is_some_and(|h| !h.is_closed())
+    })
 }
 
 pub(super) fn ensure_wrapped_waker(
@@ -387,6 +409,7 @@ pub(super) fn cert_host_next_due(
     now: f64,
     window_end: f64,
     mut next_due: f64,
+    input_waiting: bool,
 ) -> Option<f64> {
     let sl = &s.kernel.slots;
     if (skip_mask & (SKIP_TIMELINE_QUIET | SKIP_LINE_REVEAL_QUIET)) != 0
@@ -447,6 +470,11 @@ pub(super) fn cert_host_next_due(
         next_due = next_due.min(due);
     }
     if let Some(due) = crate::rune_mcp::next_defer_due(s) {
+        // `rune_mcp::is_quiet_settled` may defer a routing sync while `input_waiting` is true;
+        // skip certification so a subsequent `true -> false` flip cannot delay flushing it.
+        if input_waiting && (skip_mask & SKIP_RUNE_MCP_QUIET) != 0 {
+            return None;
+        }
         next_due = next_due.min(due - 1e-4);
     }
     if (skip_mask & SKIP_PLUGINS_QUIET) != 0 {

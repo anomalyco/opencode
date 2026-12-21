@@ -205,9 +205,6 @@ pub struct PickersState {
     pub presets_store: ModelPresetsStore,
     /// Manage models, while it's open.
     pub manage: Option<manage::Manage>,
-    /// Whether the pointer is currently over the composer box (used to reveal the default effort
-    /// chip without lighting on prompt keyboard focus, `editor.css:87`).
-    pub composer_hovered: bool,
     /// Provider groups folded shut in the narrow/mobile model picker drawer (cleared on close).
     pub collapsed_providers: FxHashSet<String>,
     /// Memoized model-picker items (`Rc<[Item]>`), cleared on close so zero bytes stay retained.
@@ -226,6 +223,9 @@ pub struct Pickers {
     pub search: Tracked<TextEdit>,
     /// Open state of the model preset menu.
     pub preset_menu: Tracked<presets::state::PresetMenuState>,
+    /// The details card beside the preset menu, in a cell of its own: the pointer crossing rows
+    /// changes it, and the list doesn't read it.
+    pub preset_details: Tracked<presets::details::Card>,
     state: Tracked<PickersState>,
 }
 
@@ -365,6 +365,21 @@ impl Pickers {
     /// Which picker overlay is currently open (`None` when `State::Closed`).
     pub fn open(&self) -> Option<Kind> {
         self.menu.kind()
+    }
+
+    /// True when the picker overlay and its transient close-reset fields are already cleared,
+    /// checked untracked so no-op `close_picker` calls (e.g. on tab switch) skip `Tracked` bumps
+    /// and `model_prefs::ensure_loaded`.
+    pub(crate) fn is_closed_clean(&self) -> bool {
+        let st = Tracked::untracked(&self.state);
+        let search = Tracked::untracked(&self.search);
+        matches!(st.menu, menu::State::Closed)
+            && st.provider_filter.is_none()
+            && st.collapsed_providers.is_empty()
+            && st.collapsed_providers.capacity() == 0
+            && !st.header_menu.is_open()
+            && !search.focused
+            && !search.is_composing()
     }
 
     pub fn load(&mut self, fixture: &Value) {

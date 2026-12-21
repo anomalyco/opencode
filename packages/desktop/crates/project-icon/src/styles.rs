@@ -9,6 +9,7 @@ use std::hash::{Hash, Hasher};
 use rune::{Color, Image};
 
 use crate::Palette;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::pixels::Buf;
 
 /// Declares [`Style`] with its order, names and families, one line per style.
@@ -204,6 +205,7 @@ fn around(variant: usize, steps: i32) -> usize {
 
 pub(crate) type Rgb = [f32; 3];
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn rgb(c: Color) -> Rgb {
     [c.r, c.g, c.b]
 }
@@ -212,21 +214,25 @@ pub(crate) fn lerp(a: Rgb, b: Rgb, t: f32) -> Rgb {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn saturate(c: Rgb, s: f32) -> Rgb {
     let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     c.map(|v| (l + (v - l) * s).clamp(0.0, 1.0))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn unit(h: u64, shift: u32) -> f32 {
     ((h >> shift) & 0xffff) as f32 / 65535.0
 }
 
 /// The GLSL-style lattice hash Desktop's mesh uses.
+#[cfg(not(target_arch = "wasm32"))]
 fn lattice(x: f32, y: f32) -> f32 {
     let fract = |v: f32| v - v.floor();
     let (mut px, mut py) = (fract(x * 123.34), fract(y * 456.21));
@@ -236,6 +242,7 @@ fn lattice(x: f32, y: f32) -> f32 {
     fract(px * py)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn noise(x: f32, y: f32) -> f32 {
     let (ix, iy) = (x.floor(), y.floor());
     let (fx, fy) = (x - ix, y - iy);
@@ -254,6 +261,7 @@ pub(crate) fn round_box(x: f32, y: f32, half: f32, r: f32) -> f32 {
 pub(crate) const RADIUS: f32 = 0.25;
 
 /// A mark's pixels as straight-alpha sRGB, `px` square, for a tile `size_pt` points wide.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn draw(p: &Palette, seed: &str, variant: usize, look: &Look, size_pt: f32, px: u32) -> Vec<u8> {
     if crate::funky::funky(look.style) {
         return crate::funky::draw(look.style, seed, size_pt, px);
@@ -420,6 +428,12 @@ pub(crate) fn draw(p: &Palette, seed: &str, variant: usize, look: &Look, size_pt
     buf.to_rgba8()
 }
 
+/// Web builds ship only `Style::Desktop`, omitting the other procedural styles from the bundle.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn draw(p: &Palette, _seed: &str, variant: usize, _look: &Look, size_pt: f32, px: u32) -> Vec<u8> {
+    desktop(p, variant, size_pt, px)
+}
+
 /// Desktop's letter tile (`project-avatar.css`): the avatar colour under a white sheen fading
 /// from `alpha-light-16` at the top to nothing at the bottom, inside a half-point inset ring of
 /// its border colour. Mixed and antialiased in sRGB, as the browser composites them.
@@ -457,6 +471,7 @@ fn desktop(p: &Palette, variant: usize, size_pt: f32, px: u32) -> Vec<u8> {
 }
 
 /// One of eight small shapes, centred, in 16 pt tile points: 1 inside, 0 outside.
+#[cfg(not(target_arch = "wasm32"))]
 fn glyph(h: u64, x: f32, y: f32) -> f32 {
     let inside = |b: bool| if b { 1.0 } else { 0.0 };
     match (h >> 24) % 8 {
@@ -472,6 +487,7 @@ fn glyph(h: u64, x: f32, y: f32) -> f32 {
 }
 
 /// A mirrored 3×3 grid of cells inside a 2.5 pt margin; at least three cells are filled.
+#[cfg(not(target_arch = "wasm32"))]
 fn quilt(h: u64, x: f32, y: f32) -> f32 {
     let (m, cell) = (2.5, 11.0 / 3.0);
     let (gx, gy) = ((x - m) / cell, (y - m) / cell);

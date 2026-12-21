@@ -83,7 +83,10 @@ pub(super) fn shows_launchers(app: &App, session: &str) -> bool {
 impl App {
     /// Earliest clock deadline (`f64`, or `f64::INFINITY` if none) for this window's quiescent plugin certificate.
     #[inline]
-    pub(crate) fn plugin_quiescent_clean_due(&self) -> Option<f64> { plugin_quiescent_clean_due(self) }
+    pub(crate) fn plugin_quiescent_clean_due(&self) -> Option<f64> {
+        let due = plugin_quiescent_clean_due(self)?;
+        Some(sidecar::next_retry_due_clock(self).map_or(due, |retry| due.min(retry)))
+    }
 
     #[inline]
     pub(crate) fn plugin_has_running_app_half(&self) -> bool { app_half::has_running() }
@@ -98,6 +101,7 @@ impl App {
             && p.pending_requests.borrow().is_empty()
             && p.watcher.as_ref().is_none_or(|w| !w.has_ready())
             && !engine::needs_poll(self)
+            && !sidecar::has_pending_work(self)
     }
 }
 
@@ -369,13 +373,14 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::HasVisibleComposerPill { index, id, session, record } => event_wakes::has_visible_composer_pill(app, index, id, session, record),
         Q::IsDeferred(id) => plugins_untracked(app).is_deferred(id),
         Q::IsDisabled(id) => plugins_untracked(app).is_disabled(id),
-        Q::IsBackground(id) => boot::background(id),
+        Q::IsBackground(id) => !plugins_untracked(app).is_disabled(id) && boot::background(id),
         Q::EventsPendingUntracked => !plugins_untracked(app).events.borrow().is_empty(),
         Q::SwitcherOpen => app.kernel.slots.try_untracked(&crate::switcher::SWITCHER).is_some_and(|s| s.is_open()),
         Q::SuggestOpen => app.kernel.slots.try_untracked(&crate::suggestions::SUGGEST).is_some_and(|s| s.state.is_open()),
         Q::AnyPickerOpen => app.composer_ext.pickers.open().is_some(),
         Q::ModelPickerOpen => app.composer_ext.pickers.open() == Some(crate::pickers::Kind::Model),
         Q::ShowsLaunchers(s) => shows_launchers(app, s),
+        Q::LauncherNeeds { id, bundled, record } => command_flags::launcher_needs_wake(id, bundled, record),
         Q::RecordNeedsWake { id, bundled, kind, record, fns } => command_flags::record_needs_wake(id, bundled, kind, record, fns),
         Q::RecordSlotShown { id, record } => first_screen::record_slot_shown(app, id, record),
         Q::RecordSlotShownForSession { id, session, record } => first_screen::record_slot_shown_for_session(app, id, session, record),

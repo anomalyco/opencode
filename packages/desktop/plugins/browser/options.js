@@ -43,7 +43,8 @@ function menuItem(view, key, label, enabled, press, commandId, fitWidth) {
 
 function menuHint(text) {
     return ui.row({ w: "full", px: 12, pb: 6 }, [
-        ui.text(text, HINT_TEXT),
+        // Let the hint shrink to the row so `wrap` breaks it inside the menu instead of overflowing.
+        ui.text(text, HINT_TEXT, { w: "full", minW: 0, shrink: true }),
     ]);
 }
 

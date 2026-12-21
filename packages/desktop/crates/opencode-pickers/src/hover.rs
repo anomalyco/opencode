@@ -316,7 +316,7 @@ fn flyout_event_ops(s: &mut dyn ops::HoverOps, event: Event<'_>, tx: &mut Tx) {
             let pk = s.pickers();
             pk.open() == Some(Kind::Model)
                 && pk.hover.flyout_model().is_some_and(|id| {
-                    pk.catalog.models.iter().any(|m| m.key.as_ref() == id)
+                    pk.catalog.models.find_first_key(id).is_some()
                         && s.picker_items().iter().any(|it| it.key == id)
                 })
         };
@@ -672,7 +672,8 @@ fn poll_ops(s: &mut dyn ops::HoverOps, now: f64, tx: &mut Tx) -> bool {
 /// row left the results or moved with the window.
 #[inline]
 pub fn poll<S: PickerHost + 'static>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    poll_ops(s, now, tx)
+    let card = super::presets::details::poll(s, now, tx);
+    poll_ops(s, now, tx) || card
 }
 
 /// The model list's row `key`: the pointer moving on it lights it and opens its efforts.

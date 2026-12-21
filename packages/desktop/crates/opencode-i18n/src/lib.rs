@@ -31,6 +31,8 @@ pub mod names;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
+mod web_dense;
+#[cfg(target_arch = "wasm32")]
 pub use web::on_loaded;
 
 pub use intl::plural_category;
@@ -42,6 +44,15 @@ pub use rune_i18n::PluralCategory;
 pub use rune_i18n::PluralKey;
 pub use rune_i18n::parts;
 pub use rune_i18n::render;
+
+/// Relative paths (`i18n/<id>.spans`, `i18n/<id>.txt`) of the externalized non-English locale
+/// files emitted by `build.rs`, or empty when all locales are embedded in the binary.
+#[cfg(bundle_assets)]
+pub const BUNDLED_SHARE_FILES: &[&str] = bundle::SHARE_FILES;
+/// Relative paths (`i18n/<id>.spans`, `i18n/<id>.txt`) of the externalized non-English locale
+/// files emitted by `build.rs`, or empty when all locales are embedded in the binary.
+#[cfg(not(bundle_assets))]
+pub const BUNDLED_SHARE_FILES: &[&str] = &[];
 
 /// The translator every view reads.
 pub static I18N: rune_i18n::I18n = rune_i18n::I18n::new(&CATALOG);

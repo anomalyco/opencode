@@ -115,14 +115,14 @@ pub(super) fn pick<S: ComposerHost>(s: &mut S, id: &str, _ctx: &FieldMenuContext
             // unprompted snap. A suggestion menu opening or closing still overrides with
             // tx.instant(), the same order PASTE_PLAIN_ID relies on.
             tx.animated();
-            s.composer_on_change(tx);
+            tx.with_input_cause(rune::InputCause::Undo, |tx| s.composer_on_change(tx));
         }
         REDO_ID => {
             let e = s.composer_edit_mut();
             e.redo();
             e.mark_edited();
             tx.animated();
-            s.composer_on_change(tx);
+            tx.with_input_cause(rune::InputCause::Redo, |tx| s.composer_on_change(tx));
         }
         #[cfg(not(target_arch = "wasm32"))]
         PASTE_ID => {

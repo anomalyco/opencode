@@ -66,10 +66,6 @@ fn dismiss_more<H: NarrowHost + 'static>(s: &mut H, tx: &mut Tx) {
     dismiss_more_dyn(s, tx);
 }
 
-fn more_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, _: f32) -> El {
-    crate::session::more(s, p)
-}
-
 /// Both drawers, over the whole window (`Drawer.Portal`), while the window is narrow.
 pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     if !crate::narrow(s) {
@@ -77,6 +73,9 @@ pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     }
     let n = s.narrow_state();
     let (tabs_presence, more_presence, pull) = (n.tabs_presence, n.more_presence, n.pull);
+    if matches!(tabs_presence, Presence::Gone) && matches!(more_presence, Presence::Gone) {
+        return Vec::new();
+    }
     let win_h = cx.layout_size("zoom").map_or(800.0 / s.zoom(), |[_, h]| h);
     let mut out = Vec::new();
     for (key, presence, content, dismiss_h, dismiss_dyn) in [
@@ -90,7 +89,7 @@ pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
         (
             crate::session::MORE_SHEET,
             more_presence,
-            more_for_height::<H> as fn(&H, &Pal, f32) -> El,
+            crate::session::more_for_height::<H> as fn(&H, &Pal, f32) -> El,
             dismiss_more::<H> as fn(&mut H, &mut Tx),
             dismiss_more_dyn as fn(&mut dyn NarrowHost, &mut Tx),
         ),

@@ -3,16 +3,18 @@
 use std::any::TypeId;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
 
 use opencode_kit::model::effort_label;
 use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
-use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
+use rune::{Color, El, PointerEvent, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
 
 use super::{ROW_TEXT, keys_label, maker_icon, mod_label, offer_name, offer_tag, speed_mark};
 use crate::presets::actions::{choose_row, toggle_favorite_row};
+use crate::presets::details;
 use crate::presets::reorder::{self, Placement, ROW_H};
 use crate::presets::state::{Row, RowKind};
 use crate::presets::{
@@ -294,9 +296,21 @@ pub(super) fn memo_preset_row<S: PickerHost>(
                 handle.on_drag(move |s: &mut S, d, tx| reorder::pointer(s, index, d, tx))
             };
             let wire_row = |line: El, row_id: String| {
+                let pointed = Rc::<str>::from(row_id.as_str());
+                let left = Rc::clone(&pointed);
                 line.on_press(move |s: &mut S, tx: &mut Tx| {
                     tx.instant();
                     choose_row(s, &row_id, tx);
+                })
+                .on_pointer_move_local(move |s: &mut S, at: PointerEvent, tx: &mut Tx| {
+                    details::row_pointed(s, &pointed, [at.window_x, at.window_y], tx);
+                })
+                .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| {
+                    if inside {
+                        tx.live_only();
+                    } else {
+                        details::row_left(s, &left, tx);
+                    }
                 })
             };
             preset_row_inner(

@@ -33,7 +33,7 @@ impl Shown {
 pub(crate) enum Design {
     /// Project tile, title, status.
     Plain,
-    /// Project tile, title, status; the age below.
+    /// Project tile, title, and at its end the status, or the age when there's none.
     Time,
     /// Title, status; the project below.
     Project,
@@ -64,9 +64,15 @@ impl Design {
         }
     }
 
-    /// Whatever Show on row adds goes on a second line, so the title's line keeps only the status.
+    /// Whatever Show on row adds goes on a second line, so the title's line keeps only the status;
+    /// the age alone stays on the title's line, in the status's slot.
     pub(crate) fn two_line(self) -> bool {
-        self != Self::Plain
+        !matches!(self, Self::Plain | Self::Time)
+    }
+
+    /// The age to show in the end slot, which it takes only when there's no status in it.
+    pub(crate) fn slot_age(self, age: Option<&str>, has_status: bool) -> Option<&str> {
+        age.filter(|_| self == Self::Time && !has_status)
     }
 
     pub(crate) fn height(self) -> f32 {
@@ -130,6 +136,18 @@ impl Design {
             .children(project.map(|name| meta_text(name, meta)));
         Some(line.child(place).children(age))
     }
+}
+
+/// The age in a row's end slot: as wide as the slot (`slot_w`) or the age, whichever is wider,
+/// and right-aligned, so it ends where the slot does.
+pub(crate) fn slot_age_el(age: &str, slot_w: f32, color: Color) -> El {
+    let w = slot_age_width(age).max(slot_w);
+    row().key("age").w(w).h(16.0).center_y().justify_end().a11y_hidden().child(text(age.to_owned()).font(TIME).color(color))
+}
+
+/// The age's width in the end slot.
+pub(crate) fn slot_age_width(age: &str) -> f32 {
+    rune::text::measure(age, &[], TIME, None).0.ceil()
 }
 
 fn meta_text(s: &str, color: Color) -> El {

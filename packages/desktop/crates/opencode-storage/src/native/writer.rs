@@ -38,10 +38,18 @@ pub(crate) use reserve::OpenJournal;
 use reserve::{Reservation, ReserveStep};
 use rows::{apply, note, settled};
 
+/// Whether an `UpdateRestart` flush writes `<db>-handoff` immediately or defers the atomic disk
+/// write until `finish_stop` has closed SQLite and verified final `(db_len, wal_len)`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandoffWrite {
+    Immediate,
+    DeferToClose,
+}
+
 pub(crate) enum Msg {
     /// Commands are in the queue (`super::Queue`).
     Wake,
-    Flush { reason: FlushReason, started: Instant, reply: SyncSender<FlushReport> },
+    Flush { reason: FlushReason, started: Instant, handoff: HandoffWrite, reply: SyncSender<FlushReport> },
     FirstFrame { done: Option<Loaded> },
     Stop { reason: FlushReason },
 }
@@ -144,20 +152,27 @@ enum Stamp {
     Moved,
 }
 
+#[inline(never)]
+fn set_timer(timers: &mut HashMap<&'static str, Armed>, timer: &'static str, arm: Option<(Attempt, u64)>) {
+    timers.insert(timer, arm.map(|(attempt, delay_ms)| (attempt, Instant::now() + Duration::from_millis(delay_ms))));
+}
+
+#[inline(never)]
+fn report_write_error(timer: &'static str, error: String) {
+    writeln!(std::io::stderr(), "opencode-storage: {timer} write failed, retrying: {error}").ok();
+}
+
 /// Steps one buffer's machine: timers and reports are carried out here, write batches returned.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn step_buffer<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, machine: &mut WriteBehindState<K, V>, event: WriteBehindEvent<K, V>, delay: u64, timer: &'static str, timers: &mut HashMap<&'static str, Armed>) -> Vec<(Attempt, IndexMap<K, V>)> {
     let mut out = Vec::new();
     for effect in wb::step(seq, machine, event, delay) {
         match effect {
-            WriteBehindEffect::ArmTimer { attempt, delay_ms } => {
-                timers.insert(timer, Some((attempt, Instant::now() + Duration::from_millis(delay_ms))));
-            }
-            WriteBehindEffect::CancelTimer => {
-                timers.insert(timer, None);
-            }
+            WriteBehindEffect::ArmTimer { attempt, delay_ms } => set_timer(timers, timer, Some((attempt, delay_ms))),
+            WriteBehindEffect::CancelTimer => set_timer(timers, timer, None),
             WriteBehindEffect::WriteBatch { attempt, batch } => out.push((attempt, batch)),
-            WriteBehindEffect::ReportError(e) => { writeln!(std::io::stderr(), "opencode-storage: {timer} write failed, retrying: {e}").ok(); }
+            WriteBehindEffect::ReportError(e) => report_write_error(timer, e),
             WriteBehindEffect::RejectClosed => {}
         }
     }

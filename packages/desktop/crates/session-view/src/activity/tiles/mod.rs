@@ -346,6 +346,5 @@ pub fn hoverable_row_line(
         .radius(HOVER_RADIUS)
         .hover(p.hover)
         .hover_group_focus()
-        .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
         .focus_default(p)
 }

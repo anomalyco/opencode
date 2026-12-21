@@ -20,7 +20,7 @@ use rune_kit::shell::TabItemStatus;
 
 /// The header's height (`model::HEAD_H`), and the name field's inside it.
 const H: f32 = super::HEAD_H;
-const FIELD_H: f32 = 24.0;
+const FIELD_H: f32 = 28.0;
 
 /// What a folded section's tabs are doing, most pressing first.
 fn mark(s: &App, tabs: &[usize]) -> Option<TabItemStatus> {
@@ -145,7 +145,7 @@ pub(super) fn group_place(s: &App, section: &Section, tabs: &[usize], project: O
 pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], lifted: bool) -> El {
     let collapsed = section.collapsed;
     let group = sec::model::is_group(&section.id);
-    let label = section_head::label(section.name.clone(), if lifted { p.text } else { p.muted }, group);
+    let label = section_head::label(section.name.clone(), if lifted { p.text } else { section_head::heading_ink(p) }, group);
     let status = collapsed.then(|| mark(s, tabs)).flatten();
     let slot = end_slot(p, status, false);
     row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).motion(super::GLIDE)
@@ -175,11 +175,11 @@ pub(super) fn group_project<'a>(s: &'a App, section: &Section, tabs: &[usize]) -
 /// A project's group's avatar (Group by Project): the project's badge, or a folder for no project.
 fn group_avatar(s: &App, p: &Pal, section: &Section, project: Option<&model::Project>) -> El {
     let inner = if section.id == sec::model::GROUP {
-        icon(&ic::FOLDER, 14.0).color(p.icon_muted)
+        icon(&ic::FOLDER, 16.0).color(p.icon_muted)
     } else {
         crate::icons::badge(s, p, project, &section.name)
     };
-    el().key("avatar").size(16.0, 16.0).center().child(inner)
+    section_head::project_badge_slot(inner)
 }
 
 fn hash_env(p: &Pal, h: &mut DefaultHasher) {
@@ -255,7 +255,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     with_prefixed_key("sec-head-", &section.id, |head_key| {
         rune::memo(head_key, ver, || {
             let head = header_shell(p, section, count, &hd, target || hidden_sec, head_key);
-            let label = section_head::label(section.name.clone(), if target { p.text } else { p.muted }, group);
+            let label = section_head::heading(section.name.clone(), if target { p.text } else { section_head::heading_ink(p) }, (!target).then_some(p.muted), group);
             let action = match group.then(|| group_place(s, section, tabs, project)).flatten() {
                 Some((server, place)) => Some(project_head::new_button(p, super::row::SLOT, server, place)),
                 None => (!group).then(|| remove_button(p, &section.id)),
@@ -300,7 +300,7 @@ pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapse
         let id: Rc<str> = Rc::from(id);
         let (toggle_id, rename_id, menu_id) = (Rc::clone(&id), Rc::clone(&id), id);
         head.hover(p.hover).pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
-            .child(section_head::label(name.to_owned(), p.muted, false))
+            .child(section_head::heading(name.to_owned(), section_head::heading_ink(p), Some(p.muted), false))
             .children(section_head::folded_count(s, p, collapsed, count))
             .child(el().grow(1.0))
             .child(section_head::tail(slot))

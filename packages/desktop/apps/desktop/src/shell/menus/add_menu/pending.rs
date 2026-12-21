@@ -1,10 +1,16 @@
 //! In-flight `/command` and `!shell` draft snapshots (`PendingExec`) and failure-restore logic.
+//!
+//! [`PendingExec`] and non-command draft promotion ([`App::promote_draft_only`]) remain eager in
+//! `main.wasm`. Matched-`PendingExec` promotion, confirmation, and failure-restore logic execute
+//! behind `#[rune::split("add_menu")]` via [`super::split`].
+
+#![deny(unsafe_code)]
 
 use session_view::composer::mode::{Event, Mode};
 
 use crate::{App, Route};
 
-use super::ADD_MENU;
+use super::{ADD_MENU, split};
 
 /// In-flight `/command` or `!shell` submission held until the server confirms (`PromptAccepted`)
 /// or refuses (`SendFailed`), so submitted inline attachments never leak into subsequent prompts
@@ -48,6 +54,25 @@ impl App {
         directory: &str,
         tx: &mut rune::Tx,
     ) -> bool {
+        split::promote_created(self, req_id, session, directory, tx)
+    }
+
+    pub(super) fn promote_draft_only(&mut self, session: &str, directory: &str, tx: &mut rune::Tx) {
+        if let Some(draft) = self.promote_draft(session, directory, tx) {
+            self.promote_draft_composer(&draft, session);
+            self.composer_ext.pickers.promote_draft(&draft, session);
+            crate::pickers::saved::save(self, &draft);
+            crate::pickers::saved::save(self, session);
+        }
+    }
+
+    pub(super) fn promote_created_impl(
+        &mut self,
+        req_id: Option<&str>,
+        session: &str,
+        directory: &str,
+        tx: &mut rune::Tx,
+    ) -> bool {
         let active = crate::servers::runtime::active(self).clone();
         let matched = req_id.and_then(|req| {
             self.kernel.slots.try_untracked(&ADD_MENU).and_then(|slot| {
@@ -58,12 +83,7 @@ impl App {
             })
         });
         let Some((pos, draft)) = matched else {
-            if let Some(draft) = self.promote_draft(session, directory, tx) {
-                self.promote_draft_composer(&draft, session);
-                self.composer_ext.pickers.promote_draft(&draft, session);
-                crate::pickers::saved::save(self, &draft);
-                crate::pickers::saved::save(self, session);
-            }
+            self.promote_draft_only(session, directory, tx);
             return true;
         };
         if !draft.starts_with("draft_") {
@@ -132,6 +152,10 @@ impl App {
     /// Server confirmed an in-flight `/command` or `!shell` request: settle and drop its
     /// [`PendingExec`] snapshot without touching any newly staged composer files or blobs.
     pub(crate) fn confirm_pending_exec(&mut self, id: &str) -> bool {
+        split::confirm_pending_exec(self, id)
+    }
+
+    pub(super) fn confirm_pending_exec_impl(&mut self, id: &str) -> bool {
         self.take_pending_exec(id).is_some()
     }
 
@@ -141,6 +165,15 @@ impl App {
     /// `/command` and `!shell` never consumed); if the user has already started a new draft, leave
     /// it untouched and keep the failed entry in prompt recall history so it remains accessible.
     pub(crate) fn fail_pending_exec_in(
+        &mut self,
+        session: &str,
+        id: &str,
+        error: &opencode_kit::wire_error::WireError,
+    ) -> bool {
+        split::fail_pending_exec_in(self, session, id, error)
+    }
+
+    pub(super) fn fail_pending_exec_in_impl(
         &mut self,
         session: &str,
         id: &str,

@@ -6,6 +6,8 @@
 //! The chosen theme is per thread, like Rune's blend mode: the view reads it through
 //! `palette::pal`, and tests on other threads keep the default.
 
+#[cfg(bundle_themes)]
+mod bundle;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -15,8 +17,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::{Map, Value};
 
-#[cfg(not(target_arch = "wasm32"))]
-const THEMES: &str = include_str!("../../../apps/desktop/assets/themes.json");
+#[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
+static THEMES: &str = include_str!(concat!(env!("OUT_DIR"), "/themes.min.json"));
 
 /// Desktop's id for its default theme.
 pub const DEFAULT: &str = "oc-2";
@@ -49,17 +51,20 @@ pub struct Info {
 
 type TokenMaps = [Map<String, Value>; 2];
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
 type AssetJson = &'static str;
-
+#[cfg(bundle_themes)]
+enum AssetJson { Static(&'static str), Bundled { offset: u32, len: u32 } }
 #[cfg(target_arch = "wasm32")]
 enum AssetJson { Static(&'static str), Fetched { raw: Arc<str>, range: std::ops::Range<usize> } }
 
-fn asset_json_str(json: &AssetJson) -> &str {
-    #[cfg(not(target_arch = "wasm32"))]
-    { json }
+fn asset_json_str(json: &AssetJson) -> Option<&str> {
+    #[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
+    { Some(*json) }
+    #[cfg(bundle_themes)]
+    match json { AssetJson::Static(s) => Some(*s), AssetJson::Bundled { offset, len } => bundle::slice(*offset, *len) }
     #[cfg(target_arch = "wasm32")]
-    match json { AssetJson::Static(s) => s, AssetJson::Fetched { raw, range } => &raw[range.clone()] }
+    match json { AssetJson::Static(s) => Some(*s), AssetJson::Fetched { raw, range } => raw.get(range.clone()) }
 }
 
 /// A theme's tokens for light and dark, laid over `assets/theme.json`'s.
@@ -128,7 +133,7 @@ impl Info {
     pub fn token(&self, dark: bool, key: &str) -> Option<&str> {
         match &self.tokens {
             Tokens::Given(tokens) => tokens[usize::from(dark)].get(key).and_then(Value::as_str),
-            Tokens::Asset { json, .. } => asset_token_str(asset_json_str(json), dark, key),
+            Tokens::Asset { json, .. } => asset_json_str(json).and_then(|raw| asset_token_str(raw, dark, key)),
             #[cfg(target_arch = "wasm32")]
             Tokens::Pending => {
                 web::ensure_loaded();
@@ -151,10 +156,10 @@ impl Info {
                 if let Some(tokens) = cached {
                     return Some(f(&tokens));
                 }
-                let raw = asset_json_str(json);
-                #[cfg(not(target_arch = "wasm32"))]
+                let raw = asset_json_str(json)?;
+                #[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
                 let t: Value = serde_json::from_str(raw).unwrap_or_else(|e| panic!("themes.json: {}: {e}", self.id));
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(any(target_arch = "wasm32", bundle_themes))]
                 let t: Value = serde_json::from_str(raw).ok()?;
                 let parsed = Arc::new(["light", "dark"].map(|m| t[m].as_object().cloned().unwrap_or_default()));
                 let (tokens, loser) = {
@@ -176,6 +181,7 @@ impl Info {
 }
 
 /// A theme's id and name in `themes.json`; its modes are skipped, not built.
+#[cfg(not(bundle_themes))]
 #[derive(serde::Deserialize)]
 struct Head {
     id: String,
@@ -184,7 +190,7 @@ struct Head {
 
 static DESKTOP: OnceLock<Vec<Arc<Info>>> = OnceLock::new();
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
 fn desktop() -> &'static [Arc<Info>] {
     DESKTOP.get_or_init(|| {
         // Each element's own text, so one theme can be read alone later.
@@ -213,9 +219,22 @@ fn desktop() -> &'static [Arc<Info>] {
     })
 }
 
+#[cfg(bundle_themes)]
+fn desktop() -> &'static [Arc<Info>] { DESKTOP.get_or_init(bundle::initial_desktop) }
+
 #[cfg(target_arch = "wasm32")]
 fn desktop() -> &'static [Arc<Info>] {
     DESKTOP.get_or_init(web::initial_desktop)
+}
+
+/// Whether `id` names one of Desktop's bundled themes (case-sensitive, matching [`index`] and
+/// [`sync_custom_themes`]). Reads only bundled headers without parsing token maps or populating
+/// [`all`], and short-circuits [`DEFAULT`] without scanning `themes.json`.
+pub fn is_bundled(id: &str) -> bool {
+    if id == DEFAULT {
+        return true;
+    }
+    !id.is_empty() && desktop().iter().any(|t| t.id == id)
 }
 
 /// The list, Desktop's themes then the ones the host registered (reference-counted so replacing
@@ -522,10 +541,10 @@ pub fn set_raised_contrast(on: bool) {
 
 static BASE_THEME: OnceLock<Option<Value>> = OnceLock::new();
 
-/// Cached parsed `assets/theme.json` (`palette::THEME`) so resolving themes never re-parses the
-/// base JSON or round-trips `Value -> String -> Value`.
+/// Cached `assets/theme.json` value reconstructed lazily from `palette::default_oc2` so resolving
+/// non-default themes never embeds or re-parses a separate JSON copy.
 pub(crate) fn base_theme_value() -> Option<&'static Value> {
-    BASE_THEME.get_or_init(|| serde_json::from_str(crate::palette::THEME).ok()).as_ref()
+    BASE_THEME.get_or_init(|| Some(crate::palette::default_oc2::base_value())).as_ref()
 }
 
 fn overlay_base(i: usize, base: &Map<String, Value>, mode: Option<bool>) -> Option<Value> {
@@ -573,15 +592,8 @@ pub(crate) fn value_for_mode(i: usize, dark: bool) -> Option<Value> {
 /// `base` (the default theme's JSON) with theme `i`'s tokens laid over both modes (the default's
 /// are its code colours alone), or None when `base` has no modes to lay them over.
 pub fn json(i: usize, base: &str) -> Option<String> {
-    let merged = if std::ptr::eq(base.as_ptr(), crate::palette::THEME.as_ptr())
-        && base.len() == crate::palette::THEME.len()
-    {
-        overlay_base(i, base_theme_value()?.as_object()?, None)?
-    } else {
-        let parsed: Value = serde_json::from_str(base).ok()?;
-        overlay_base(i, parsed.as_object()?, None)?
-    };
-    Some(merged.to_string())
+    let parsed: Value = serde_json::from_str(base).ok()?;
+    Some(overlay_base(i, parsed.as_object()?, None)?.to_string())
 }
 
 
@@ -678,6 +690,8 @@ pub fn estimated_bytes() -> usize {
         .get()
         .and_then(Option::as_ref)
         .map_or(0, opencode_kit::json::value_heap_bytes);
+    #[cfg(bundle_themes)]
+    { total = total.saturating_add(bundle::raw_bytes()); }
     #[cfg(target_arch = "wasm32")]
     { total = total.saturating_add(web::raw_bytes()); }
     if let Some(all) = DESKTOP.get() {

@@ -7,6 +7,7 @@
 
 mod bytes;
 mod capsule;
+pub use capsule::PollChange;
 mod ownership;
 pub use ownership::job_running;
 pub(crate) use ownership::retire;
@@ -48,7 +49,7 @@ pub struct Shell {
 
 /// A timer the list's machine started, due on the host clock (ms).
 #[derive(Clone, Debug)]
-enum Due {
+pub(super) enum Due {
     Machine { attempt: u64, timer: Timer },
     TailWait { scope: String, panel_attempt: u64, attempt: u64 },
     FollowWait { scope: String, id: String, generation: u64, attempt: u64 },
@@ -469,18 +470,17 @@ fn store_stamp<V>(host: &dyn SubagentsHost, slot: fn(&Shells) -> &RefCell<Option
 
 /// Fires due timers, tells the machine when the work changed, syncs timeline console followers,
 /// and ticks the run times each second while the list shows them.
-pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
-    let was_open = host.shells().activity.is_open();
-    let (mut changed, mut activity_changed) = (false, false);
+pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
+    let (shells_ver_before, was_open, mut activity_changed) = (host.shells_version(), host.shells().activity.is_open(), false);
     let mut now = None;
+    let visible = tx.window_visible();
     // Every poll comes here: the shells are written only when a timer is due, the work changed,
     // a followed shell shows or one stops showing, or the clock passes a second.
-    if !host.shells().timers.is_empty() {
+    if wake::has_active_timer(&host.shells().timers, visible) {
         let t = host.now_ms();
         now = Some(t);
-        if host.shells().timers.iter().any(|(at, _)| *at <= t) {
-            let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut host.shells_mut().timers).into_iter().partition(|(at, _)| *at <= t);
-            host.shells_mut().timers = later;
+        if wake::has_due_timer(&host.shells().timers, t, visible) {
+            let due = wake::take_due_timers(&mut host.shells_mut().timers, t, visible);
             for (_, d) in due {
                 let ev = match d {
                     Due::Machine { attempt, timer: Timer::Stopping } => Some(Event::StopTimedOut { attempt }),
@@ -571,9 +571,10 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
         };
         (live, was_open || sh.activity.is_open())
     };
-    changed |= capsule::steady(host, live, panel_open, tx);
-    changed |= wake::sync_poll_wakes(host, now, tx);
-    changed || activity_changed
+    let other_shells_mut = shells_ver_before.is_none() || host.shells_version() != shells_ver_before;
+    let capsule_changed = capsule::steady(host, live, panel_open, tx);
+    let clock_changed = wake::sync_poll_wakes(host, now, tx);
+    if activity_changed || clock_changed || (capsule_changed && other_shells_mut) { PollChange::Full } else if capsule_changed { PollChange::CapsuleOnly } else { PollChange::None }
 }
 
 fn assistant_step(m: &Message) -> Option<&Assistant> {
