@@ -33,7 +33,12 @@ export const statics =
   (schema: S): S & M =>
     withStatics(schema, methods(schema))
 
-export const DateTimeUtcFromMillis = Schema.Finite.pipe(
+// `DateTime.makeUnsafe` throws outside the range a JS `Date` can represent, so reject those values as schema issues.
+const MaxEpochMillis = 8_640_000_000_000_000
+
+export const DateTimeUtcFromMillis = Schema.Finite.check(
+  Schema.isBetween({ minimum: -MaxEpochMillis, maximum: MaxEpochMillis }),
+).pipe(
   Schema.decodeTo(Schema.DateTimeUtc, {
     decode: SchemaGetter.transform((value) => DateTime.makeUnsafe(value)),
     encode: SchemaGetter.transform((value) => DateTime.toEpochMillis(value)),
