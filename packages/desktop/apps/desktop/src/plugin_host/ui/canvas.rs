@@ -6,6 +6,11 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use rune::shape::{FillRule, Gradient, LineCap, LineJoin, Path, Shape, StrokeStyle};
 use rune::{Color, Drag, El, Phase, PointerButton, PointerEvent, Tx, WheelEvent, el};
 use rune_psychoscript::{Data, NodeArgs};
@@ -17,6 +22,149 @@ const MAX_CANVAS_OPS: usize = 2_048;
 const MAX_CANVAS_POINTS: usize = 16_384;
 const MAX_SVG_PATH_BYTES: usize = 32 * 1024;
 const MAX_DASH_LEN: usize = 32;
+const MAX_PATH_CACHE_ENTRIES: usize = 256;
+const MAX_PATH_CACHE_BYTES: usize = 2 * 1024 * 1024;
+const TRIM_PATH_CACHE_BYTES: usize = 256 * 1024;
+const MAX_CACHED_SVG_BYTES: usize = MAX_SVG_PATH_BYTES;
+/// Per-slot inline footprint in `HashMap<u64, CachedPath>` (`(K, V)` + 1 `hashbrown` control byte).
+const PATH_ENTRY_SLOT_BYTES: usize = std::mem::size_of::<(u64, CachedPath)>() + 1;
+
+struct CachedPath {
+    svg: Box<str>,
+    path: Path,
+    approx_bytes: usize,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct PathCache {
+    /// Keyed by a `DefaultHasher` (SipHash) digest of untrusted SVG `d` inside a `RandomState`
+    /// SipHash `HashMap`, verified against `CachedPath::svg` on hit (replacing on collision).
+    map: HashMap<u64, CachedPath>,
+    total_bytes: usize,
+    clock: u64,
+}
+
+impl PathCache {
+    fn get_hit(&mut self, key: u64, d: &str) -> Option<&Path> {
+        let entry = self.map.get_mut(&key)?;
+        if entry.svg.as_ref() != d { return None; }
+        self.clock = self.clock.wrapping_add(1);
+        entry.last_used = self.clock;
+        Some(&entry.path)
+    }
+
+    fn evict_lru(&mut self) -> bool {
+        let Some(evict) = self.map.iter().min_by_key(|(_, e)| e.last_used).map(|(&k, _)| k) else { return false };
+        if let Some(old) = self.map.remove(&evict) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.approx_bytes);
+        }
+        true
+    }
+
+    fn shrink_slack(&mut self) {
+        if self.map.is_empty() {
+            if self.map.capacity() > 0 { self.map.shrink_to_fit(); }
+        } else if self.map.capacity() > self.map.len().saturating_mul(2).max(16) {
+            self.map.shrink_to(self.map.len().max(8));
+        }
+    }
+
+    fn trim(&mut self, max_bytes: usize) -> bool {
+        let before = self.map.len();
+        while self.total_bytes > max_bytes && self.evict_lru() {}
+        self.shrink_slack();
+        self.map.len() != before
+    }
+
+    #[cfg(feature = "perf-monitor")]
+    fn estimated_bytes(&self) -> usize {
+        let cap = self.map.capacity();
+        if cap == 0 { return 0; }
+        let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+        let table = raw.checked_next_power_of_two().unwrap_or(raw).saturating_mul(PATH_ENTRY_SLOT_BYTES).saturating_add(16);
+        // `total_bytes` already counts `len * PATH_ENTRY_SLOT_BYTES`; add only vacant bucket slack
+        // and the 16 B `hashbrown` SIMD tail so live slots are never double-counted.
+        self.total_bytes.saturating_add(table.saturating_sub(self.map.len().saturating_mul(PATH_ENTRY_SLOT_BYTES)))
+    }
+
+    fn insert(&mut self, key: u64, d: &str, path: Path, approx_bytes: usize) {
+        if let Some(old) = self.map.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.approx_bytes);
+        }
+        while (self.map.len() >= MAX_PATH_CACHE_ENTRIES
+            || self.total_bytes.saturating_add(approx_bytes) > MAX_PATH_CACHE_BYTES)
+            && self.evict_lru()
+        {}
+        self.clock = self.clock.wrapping_add(1);
+        self.total_bytes = self.total_bytes.saturating_add(approx_bytes);
+        self.map.insert(key, CachedPath { svg: Box::from(d), path, approx_bytes, last_used: self.clock });
+    }
+}
+
+thread_local! {
+    static PATH_CACHE: RefCell<Option<PathCache>> = const { RefCell::new(None) };
+    static PATH_REST_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+fn with_cached_svg_path<R>(d: &str, f: impl FnOnce(&Path) -> R) -> R {
+    if d.len() > MAX_CACHED_SVG_BYTES { return f(&Path::from_svg(d)); }
+    let key = {
+        let mut h = DefaultHasher::new();
+        d.hash(&mut h);
+        h.finish()
+    };
+    let f = match PATH_CACHE.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut()
+            && let Some(cache) = slot.as_mut()
+            && let Some(path) = cache.get_hit(key, d)
+        {
+            return Ok(f(path));
+        }
+        Err(f)
+    }) {
+        Ok(out) => return out,
+        Err(f) => f,
+    };
+    let path = Path::from_svg(d);
+    let out = f(&path);
+    let approx_bytes = d.len().saturating_add(path.retained_bytes()).saturating_add(PATH_ENTRY_SLOT_BYTES);
+    if approx_bytes <= MAX_PATH_CACHE_BYTES
+        && PATH_CACHE
+            .try_with(|c| {
+                c.try_borrow_mut().is_ok_and(|mut slot| {
+                    slot.get_or_insert_default().insert(key, d, path, approx_bytes);
+                    true
+                })
+            })
+            .unwrap_or(false)
+        && let Ok(true) = PATH_REST_HOOK.try_with(|r| !r.replace(true))
+    {
+        rune::register_thread_rest_hook(|| { trim_cache(true); });
+    }
+    out
+}
+
+/// Trims the UI-thread `ui.canvas` SVG path cache (`0 B` when `clear_all`, `256 KiB` otherwise)
+/// and shrinks freed table slack.
+pub(super) fn trim_cache(clear_all: bool) -> bool {
+    PATH_CACHE
+        .try_with(|c| {
+            c.try_borrow_mut().is_ok_and(|mut slot| {
+                if clear_all { slot.take().is_some_and(|cache| !cache.map.is_empty()) }
+                else { slot.as_mut().is_some_and(|cache| cache.trim(TRIM_PATH_CACHE_BYTES)) }
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Approximate UI-thread heap bytes retained by the `ui.canvas` SVG path cache.
+#[cfg(feature = "perf-monitor")]
+pub(super) fn estimated_bytes() -> usize {
+    PATH_CACHE
+        .try_with(|c| c.try_borrow().map_or(0, |slot| slot.as_ref().map_or(0, PathCache::estimated_bytes)))
+        .unwrap_or(0)
+}
 
 fn as_f32(d: &Data) -> Option<f32> {
     let f = d.as_f64().or_else(|| d.as_i64().map(|n| n as f64))? as f32;
@@ -281,25 +429,24 @@ fn build_shape(a: &NodeArgs) -> Shape {
                 let cost = (d.len() / 8).max(8);
                 if points_used.saturating_add(cost) > MAX_CANVAS_POINTS { break; }
                 points_used += cost;
-                let path = Path::from_svg(d);
-                let rule = parse_fill_rule(op.get("fillRule"));
-                if let Some(grad) = parse_gradient(op.get("gradient"), dark) {
-                    shape = shape.fill_path_gradient_with(&path, rule, grad);
-                } else if let Some(fill) = parse_color(op.get("fill"), dark) {
-                    shape = if crisp {
-                        shape.fill_path_crisp_with(&path, rule, fill)
-                    } else {
-                        shape.fill_path_with(&path, rule, fill)
-                    };
-                }
-                if let Some(stroke) = parse_color(op.get("stroke"), dark) {
-                    let sw = as_f32(op.get("strokeWidth")).unwrap_or(1.0).max(0.0);
-                    shape = if let Some(style) = parse_stroke_style(op) {
-                        shape.stroke_path_styled(&path, sw, &style, stroke)
-                    } else {
-                        shape.stroke_path(&path, sw, parse_cap(op.get("cap")), stroke)
-                    };
-                }
+                shape = with_cached_svg_path(d, |path| {
+                    let mut s = shape;
+                    let rule = parse_fill_rule(op.get("fillRule"));
+                    if let Some(grad) = parse_gradient(op.get("gradient"), dark) {
+                        s = s.fill_path_gradient_with(path, rule, grad);
+                    } else if let Some(fill) = parse_color(op.get("fill"), dark) {
+                        s = if crisp { s.fill_path_crisp_with(path, rule, fill) } else { s.fill_path_with(path, rule, fill) };
+                    }
+                    if let Some(stroke) = parse_color(op.get("stroke"), dark) {
+                        let sw = as_f32(op.get("strokeWidth")).unwrap_or(1.0).max(0.0);
+                        s = if let Some(style) = parse_stroke_style(op) {
+                            s.stroke_path_styled(path, sw, &style, stroke)
+                        } else {
+                            s.stroke_path(path, sw, parse_cap(op.get("cap")), stroke)
+                        };
+                    }
+                    s
+                });
             }
             _ => {}
         }

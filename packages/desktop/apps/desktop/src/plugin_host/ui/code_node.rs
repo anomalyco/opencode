@@ -135,10 +135,12 @@ thread_local! {
     static CACHE: RefCell<SnippetCache> = RefCell::new(SnippetCache::default());
 }
 
-/// Trims the UI-thread `ui.code` syntax-highlight cache (`0 B` when `clear_all`, `512 KiB`
-/// otherwise) and shrinks freed table slack.
+/// Trims the UI-thread `ui.canvas` SVG path cache (`0 B` when `clear_all`, `256 KiB` otherwise)
+/// and `ui.code` syntax-highlight cache (`0 B` when `clear_all`, `512 KiB` otherwise), shrinking
+/// freed table slack.
 pub(crate) fn trim_cache(clear_all: bool) -> bool {
-    crate::files::split::code_node_trim_cache(clear_all)
+    let canvas_pruned = super::canvas::trim_cache(clear_all);
+    crate::files::split::code_node_trim_cache(clear_all) || canvas_pruned
 }
 
 pub(crate) fn trim_cache_impl(clear_all: bool) -> bool {
@@ -148,10 +150,11 @@ pub(crate) fn trim_cache_impl(clear_all: bool) -> bool {
         .unwrap_or(false)
 }
 
-/// Approximate UI-thread heap bytes retained by the `ui.code` highlight cache.
+/// Approximate UI-thread heap bytes retained by the `ui.code` highlight and `ui.canvas` SVG path
+/// caches.
 #[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes() -> usize {
-    crate::files::split::code_node_estimated_bytes()
+    crate::files::split::code_node_estimated_bytes().saturating_add(super::canvas::estimated_bytes())
 }
 
 #[cfg(feature = "perf-monitor")]
