@@ -412,7 +412,8 @@ function dispatchLocale(event) {
     } else if (fx === 'refresh') {
       if (statusState.kind === 'loading' || (statusState.kind === 'error' && statusState.key)) setStatus(statusState);
     } else if (fx === 'fetch') {
-      fetch(`i18n/${state.id}.json`, { credentials: 'same-origin', redirect: 'manual' })
+      const localeUrl = PAGE.build ? `i18n/${state.id}.json?b=${encodeURIComponent(PAGE.build)}` : `i18n/${state.id}.json`;
+      fetch(localeUrl, { credentials: 'same-origin', redirect: 'manual' })
         .then(async r => {
           if (r.type === 'opaqueredirect' || !r.ok) { dispatchLocale({ type: 'fail' }); return; }
           const raw = await r.text();
@@ -421,7 +422,8 @@ function dispatchLocale(event) {
         .catch(() => dispatchLocale({ type: 'fail' }));
     } else if (fx.type === 'install') {
       window.opencodeInitialLocale = [state.id, fx.raw];
-      messages = fx.parsed;
+      const bootMessages = Array.isArray(fx.parsed) ? fx.parsed[1] : fx.parsed;
+      messages = bootMessages && typeof bootMessages === 'object' && !Array.isArray(bootMessages) ? bootMessages : {};
     } else if (fx.type === 'resolve') {
       fx.fn?.();
     }
