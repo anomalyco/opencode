@@ -38,7 +38,8 @@ enum ScanState {
 /// the single `StrRead` deserializer family instead of instantiating `SliceRead` for every `T`.
 /// Because UTF-8 is checked eagerly, malformed UTF-8 bytes are rejected even inside skipped fields
 /// (unlike `serde_json::from_slice` with `serde::de::IgnoredAny`), while preserving positioned
-/// JSON syntax diagnostics via [`lenient::StrictIgnored`].
+/// JSON syntax diagnostics for errors preceding the invalid UTF-8 byte via
+/// [`lenient::StrictIgnored`].
 pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
     match std::str::from_utf8(bytes) {
         Ok(text) => from_str(text),
@@ -49,11 +50,17 @@ pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Er
 #[cold]
 #[inline(never)]
 fn invalid_utf8_slice_err(bytes: &[u8], utf8_err: std::str::Utf8Error) -> serde_json::Error {
-    // Instantiate `SliceRead` once via `StrictIgnored` (unlike `serde::de::IgnoredAny`, which
-    // skips UTF-8 checks in `SliceRead::ignore_str`) to preserve positioned syntax diagnostics.
-    serde_json::from_slice::<lenient::StrictIgnored>(bytes)
-        .err()
-        .unwrap_or_else(|| serde::de::Error::custom(utf8_err))
+    // Parse only the leading valid UTF-8 prefix via `StrRead` (so `SliceRead` is never
+    // instantiated), preserving positioned `(line, column)` errors before the bad byte.
+    if let Some(prefix) = bytes
+        .get(..utf8_err.valid_up_to())
+        .and_then(|slice| std::str::from_utf8(slice).ok())
+        && let Err(err) = serde_json::from_str::<lenient::StrictIgnored>(prefix)
+        && !err.is_eof()
+    {
+        return err;
+    }
+    serde::de::Error::custom(utf8_err)
 }
 
 /// Decodes a JSON string, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside
