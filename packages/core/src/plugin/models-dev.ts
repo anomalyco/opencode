@@ -31,6 +31,9 @@ const BEDROCK_PROFILE_ONLY_IDS = [
   "writer.palmyra-x5-v1:0",
 ]
 
+// Provider objects belong to one catalog fold. Their models get cloned for edits and aliases.
+export const catalogReasoning = new WeakMap<Provider.Info, NonNullable<ModelsDev.Snapshot["reasoning"]>>()
+
 export const ModelsDevPlugin = define({
   id: "opencode.models.dev",
   effect: Effect.fn(function* (ctx) {
@@ -68,6 +71,9 @@ export const ModelsDevPlugin = define({
           info: { ...provider.info, integrationID: Integration.ID.make(provider.info.id) },
           models: provider.models,
         })
+        if (!provider.reasoning) continue
+        const record = providers.get(provider.info.id)
+        if (record) catalogReasoning.set(record.provider, provider.reasoning)
       }
     })
     const apply = (data: readonly ModelsDev.Snapshot[]) => {

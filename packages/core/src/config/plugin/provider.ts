@@ -9,10 +9,25 @@ import { Money } from "@opencode/schema/money"
 import { Effect } from "effect"
 import { Config } from "../../config.js"
 import { Model } from "../../model.js"
+import { catalogReasoning } from "../../plugin/models-dev.js"
 import { Provider } from "../../provider.js"
 import { Variant } from "../../variant.js"
 import { ConfigIntegration } from "../integration.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
+
+type Source = {
+  readonly inherit: boolean
+  readonly base?: Model.Info
+  readonly package?: string
+  readonly reasoning?: ConfigProvider.Reasoning
+}
+
+type ConfigModel = NonNullable<ConfigProvider.Info["models"]>[string]
+type VariantSource = {
+  package?: string
+  reasoning: ConfigProvider.Reasoning
+  variants: NonNullable<ConfigModel["variants"]>
+}
 
 export const Plugin = define({
   id: "opencode.config.provider",
@@ -53,27 +68,38 @@ export const Plugin = define({
         ConfigProvider.Info,
         {
           readonly providerID: string
-          readonly models: ReadonlyMap<string, { readonly inherit: boolean; readonly base?: Model.Info }>
+          readonly models: ReadonlyMap<string, Source>
         }
       >(),
     }
     yield* ctx.provider.transform((providers) => {
       const next: typeof sources.models = new Map()
+      const initial = new Map<string, string>()
+      const listed = new Set<string>()
       for (const [id, item] of configuredProviders(loaded.entries)) {
         const providerID = id
+        const previous = providers.get(id)?.provider
+        if (previous && catalogReasoning.has(previous) && !initial.has(id)) initial.set(id, previous.package)
         const { current, source, changed } = overlayProvider(providers, providerID, item)
         const named = item.identity
         if (named)
           providers.update(providerID, (provider) => {
             provider.experimental = { ...provider.experimental, identity: named }
           })
-        const definitions = new Map<string, { readonly inherit: boolean; readonly base?: Model.Info }>()
+        const catalog = source && catalogReasoning.get(source.provider)
+        const definitions = new Map<string, Source>()
         for (const [id, config] of Object.entries(item.models ?? {})) {
           const base = source?.models.get(config.modelID ?? id) ?? source?.models.get(id)
           const inherit = changed || !current?.models.has(id)
           // Bind the source at this point in the provider fold. Later source edits/removal
           // and its credential availability must not change an already-defined alias.
-          definitions.set(id, { inherit, base: base && structuredClone(base) })
+          listed.add(JSON.stringify([providerID, id]))
+          definitions.set(id, {
+            inherit,
+            base: base && structuredClone(base),
+            package: base?.package ?? (source && (initial.get(source.provider.id) ?? source.provider.package)),
+            reasoning: base && catalog?.[base.modelID],
+          })
           if (!inherit) continue
           providers.models.update(providerID, id, (model) => {
             if (base) Object.assign(model, structuredClone(base))
@@ -89,6 +115,21 @@ export const Plugin = define({
                 delete model.settings?.baseURL
               })
         next.set(item, { providerID, models: definitions })
+      }
+      // Provider overrides also apply to models absent from config, including the title model.
+      for (const [providerID, before] of initial) {
+        const record = providers.get(providerID)
+        if (!record || record.provider.package === before) continue
+        const catalog = catalogReasoning.get(record.provider)
+        for (const [id, base] of record.models) {
+          const reasoning = catalog?.[base.modelID]
+          if (base.package || !reasoning || listed.has(JSON.stringify([providerID, id]))) continue
+          providers.models.update(providerID, id, (model) => {
+            model.variants = [
+              ...Variant.resolve({ ...model, package: record.provider.package }, Variant.supports(reasoning)),
+            ]
+          })
+        }
       }
       for (const [item, definition] of next) {
         for (const [id, config] of Object.entries(item.models ?? {})) {
@@ -110,7 +151,7 @@ export const Plugin = define({
       // The provider transform already seeded each alias from its base, so only start again from the base when an
       // earlier transform removed the model, or when a later document resets a model an earlier one configured.
       // Otherwise edits from external model transforms would be lost.
-      const configured = new Set<string>()
+      const configured = new Map<string, VariantSource | undefined>()
       for (const [item, definition] of sources.models) {
         const providerID = definition.providerID
         for (const [id, config] of Object.entries(item.models ?? {})) {
@@ -119,7 +160,11 @@ export const Plugin = define({
           const hadVariants = (existing?.variants.length ?? 0) > 0
           const key = JSON.stringify([providerID, id])
           const inherit = !existing || (source?.inherit === true && configured.has(key))
-          configured.add(key)
+          const previous = inherit ? undefined : configured.get(key)
+          const controls =
+            previous ??
+            (source?.reasoning ? { package: source.package, reasoning: source.reasoning, variants: [] } : undefined)
+          configured.set(key, controls)
           overlay(
             models,
             models.provider.get(providerID)?.provider.package,
@@ -128,7 +173,9 @@ export const Plugin = define({
             id,
             config,
             inherit && source?.base ? { base: source.base } : undefined,
+            controls,
           )
+          if (controls) continue
           // Inherited variants are spelled for the base model's package, so a package override needs fresh ones.
           // A base without variants has no reasoning support to respell.
           const repackaged =
@@ -225,8 +272,9 @@ function overlay(
   item: ConfigProvider.Info,
   providerID: string,
   id: string,
-  config: NonNullable<ConfigProvider.Info["models"]>[string],
+  config: ConfigModel,
   inherit: { readonly base: Model.Info | undefined } | undefined,
+  controls?: VariantSource,
 ) {
   models.update(providerID, id, (model) => {
     if (inherit) {
@@ -257,16 +305,25 @@ function overlay(
   // Variants are spelled for the final package, which the update above normalizes from `aisdk:*`.
   models.update(providerID, id, (model) => {
     // Configured reasoning replaces the base variants; configured variants still overlay them below.
-    if (config.capabilities?.reasoning !== undefined)
-      model.variants = [
-        ...Variant.resolve(
-          { ...model, package: model.package ?? providerPackage },
-          Variant.supports(config.capabilities.reasoning),
-        ),
-      ]
-    if (config.variants !== undefined) {
+    const pkg = model.package ?? providerPackage
+    const moved = controls && controls.package !== pkg
+    const reasoning = config.capabilities?.reasoning ?? (moved ? controls.reasoning : undefined)
+    if (reasoning) {
+      model.variants = [...Variant.resolve({ ...model, package: pkg }, Variant.supports(reasoning))]
+    }
+    // A later document can switch the package again. Reapply only explicit overrides after rebuilding.
+    if (controls) {
+      controls.package = pkg
+      if (config.capabilities?.reasoning) {
+        controls.reasoning = config.capabilities.reasoning
+        controls.variants = []
+      }
+      if (config.variants) controls.variants = [...controls.variants, ...config.variants]
+    }
+    const variants = moved ? controls.variants : config.variants
+    if (variants !== undefined) {
       model.variants ??= []
-      for (const variant of config.variants) {
+      for (const variant of variants) {
         let existing = model.variants.find((item) => item.id === variant.id)
         if (!existing) {
           existing = { id: variant.id }

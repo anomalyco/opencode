@@ -179,6 +179,8 @@ export type VoiceModel = {
 }
 
 export type Snapshot = {
+  /** Gemini controls before variant generation. Modes and speeds share their base model's controls. */
+  readonly reasoning?: Readonly<Record<string, ConfigProvider.Reasoning>>
   readonly info: Provider.Info
   readonly models: readonly Model.Info[]
   /**
@@ -364,12 +366,19 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
             }),
         ]
       })
+    const reasoning = sources.flatMap(({ model, route }) =>
+      (route.protocol === "interactions" || route.protocol === "generate-content") &&
+      model.capabilities.reasoning.supported
+        ? [[model.id, model.capabilities.reasoning] as const]
+        : [],
+    )
     const models = build(false)
     const speeds = build(true)
     return [
       {
         info,
         models,
+        ...(reasoning.length > 0 && { reasoning: Object.fromEntries(reasoning) }),
         // Only providers with a model served at other speeds carry the second list.
         ...(speeds.some((model) => model.experimental?.speed) ? { speeds } : {}),
         ...(voices.length > 0 ? { voices } : {}),
@@ -1049,9 +1058,9 @@ const bundledSnapshot = Effect.suspend(() => {
 
 // Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
 // realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions,
-// v7 only stored subscription model IDs, v8 omitted declared effort defaults, v9 omitted API-specific efforts.
+// v7 only stored subscription model IDs, v8 omitted declared effort defaults, v9 omitted API-specific efforts, v10 discarded reasoning controls.
 const cacheKey = (source: string) =>
-  source === defaultSource ? "models-dev:v10:catalog" : `models-dev:v10:catalog:${Hash.fast(source)}`
+  source === defaultSource ? "models-dev:v11:catalog" : `models-dev:v11:catalog:${Hash.fast(source)}`
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
@@ -1091,8 +1100,8 @@ export const layer = (options?: Options) =>
 
       // Free the multi-MB rows cached under earlier keys.
       yield* Effect.forEach(
-        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:", "v8:", "v9:"].map((version) =>
-          key.replace("models-dev:v10:", `models-dev:${version}`),
+        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:", "v8:", "v9:", "v10:"].map((version) =>
+          key.replace("models-dev:v11:", `models-dev:${version}`),
         ),
         (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
         { discard: true },
