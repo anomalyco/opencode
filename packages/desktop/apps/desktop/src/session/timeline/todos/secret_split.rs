@@ -119,7 +119,8 @@ fn ensure_waker(s: &mut App) {
     }
     if !needs_poll { return; }
     let existing = HOST_WAKE.with(|cell| cell.borrow().clone());
-    attach_waker(slot_init(s), existing.unwrap_or_else(|| new_poll_waker(s)));
+    let schedule = existing.unwrap_or_else(|| new_poll_waker(s));
+    attach_waker(slot_init(s), schedule);
 }
 
 fn sync_wake(s: &App, tx: &mut Tx, due: Option<f64>, now: f64) {
