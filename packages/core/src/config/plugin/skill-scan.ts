@@ -29,6 +29,13 @@ export const scan = Effect.fn("SkillScan.scan")(function* (root: string) {
     const skill = children.find((child) => child.type === "File" && child.name === "SKILL.md")
     if (skill) {
       files.push(skill.path)
+      const skipped = children.filter((child) => child.type === "Directory").map((child) => child.path)
+      if (skipped.length > 0)
+        yield* Effect.logWarning("SKILL.md shadows nested skill directories", {
+          directory: item.directory,
+          skill: skill.path,
+          skipped,
+        })
       continue
     }
     if (item.depth === 0)
