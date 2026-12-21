@@ -40,6 +40,7 @@ it.live("reports full_codemode on by default in dev builds", () =>
         full_codemode: true,
         mcp_apps: true,
         env_secrets: false,
+        panel_docking: true,
         sidebar_multi_select: true,
         no_project: true,
       },
@@ -54,6 +55,7 @@ it.live("reports full_codemode off by default in releases", () =>
       full_codemode: false,
       mcp_apps: false,
       env_secrets: false,
+      panel_docking: false,
       sidebar_multi_select: false,
       no_project: false,
     })
@@ -62,12 +64,19 @@ it.live("reports full_codemode off by default in releases", () =>
 
 it.live("follows the project's opencode.json", () =>
   Effect.gen(function* () {
-    const on = yield* request({ channel: "latest", project: { experimental: { full_codemode: true } } })
-    const off = yield* request({ channel: "dev", project: { experimental: { full_codemode: false } } })
+    const on = yield* request({
+      channel: "latest",
+      project: { experimental: { full_codemode: true, panel_docking: true } },
+    })
+    const off = yield* request({
+      channel: "dev",
+      project: { experimental: { full_codemode: false, panel_docking: false } },
+    })
     expect(on.body.data).toEqual({
       full_codemode: true,
       mcp_apps: false,
       env_secrets: false,
+      panel_docking: true,
       sidebar_multi_select: false,
       no_project: false,
     })
@@ -75,6 +84,7 @@ it.live("follows the project's opencode.json", () =>
       full_codemode: false,
       mcp_apps: true,
       env_secrets: false,
+      panel_docking: false,
       sidebar_multi_select: true,
       no_project: true,
     })
@@ -85,14 +95,15 @@ it.live("lets OPENCODE_FLAGS override config", () =>
   Effect.gen(function* () {
     const on = yield* request({
       channel: "latest",
-      overrides: "full_codemode",
+      overrides: "full_codemode,panel_docking",
       project: { experimental: { full_codemode: false } },
     })
-    const off = yield* request({ channel: "dev", overrides: "-full_codemode" })
+    const off = yield* request({ channel: "dev", overrides: "-full_codemode,-panel_docking" })
     expect(on.body.data).toEqual({
       full_codemode: true,
       mcp_apps: false,
       env_secrets: false,
+      panel_docking: true,
       sidebar_multi_select: false,
       no_project: false,
     })
@@ -100,6 +111,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       full_codemode: false,
       mcp_apps: true,
       env_secrets: false,
+      panel_docking: false,
       sidebar_multi_select: true,
       no_project: true,
     })
@@ -113,6 +125,7 @@ it.live("only reports allowlisted flags", () =>
       "full_codemode",
       "mcp_apps",
       "env_secrets",
+      "panel_docking",
       "sidebar_multi_select",
       "no_project",
     ])
