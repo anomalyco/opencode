@@ -337,6 +337,8 @@ const catCommand = (file: string) =>
   isWindows
     ? `$bytes = [IO.File]::ReadAllBytes('${file}'); $out = [Console]::OpenStandardOutput(); $out.Write($bytes, 0, $bytes.Length); $out.Flush()`
     : `cat '${file}'`
+const writePayload = (dir: string, name: string, payload: string) =>
+  Effect.promise(() => Bun.write(path.join(dir, name), payload)).pipe(Effect.as(catCommand(path.join(dir, name))))
 const progressOverflowCommand = (bytes: number, release: string) =>
   isWindows
     ? `[Console]::Out.Write(('x' * ${bytes})); while (!(Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 50 }`
@@ -1067,7 +1069,8 @@ describe("ShellTool", () => {
                 tool.options = { ...tool.options, codemode: true }
               }),
             )
-            const command = `${overflowCommand(ToolOutput.MAX_BYTES + 1024)}${isWindows ? "; exit 3" : " && exit 3"}`
+            const cat = yield* writePayload(tmp.path, "cm-exec-truncated.txt", "x".repeat(ShellTool.CODEMODE_MAX_BYTES + 1024))
+            const command = `${cat}${isWindows ? "; exit 3" : " && exit 3"}`
             const result = yield* executeTool(registry, {
               sessionID,
               ...toolIdentity,
@@ -1099,12 +1102,10 @@ describe("ShellTool", () => {
     withTempDir((tmp) => {
       reset()
       return Effect.gen(function* () {
-        yield* Effect.promise(() =>
-          Bun.write(
-            path.join(tmp.path, "opencode.json"),
-            JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 1_000 } }),
-          ),
-        )
+        const overflow =
+          Array.from({ length: 22_000 }, (_, i) => `line-${String(i + 1).padStart(5, "0")}-${"a".repeat(44)}`).join("\n") +
+          "\n"
+        const cutCommand = yield* writePayload(tmp.path, "cm-cut.txt", overflow)
         return yield* withSession(tmp.path, (registry) =>
           Effect.gen(function* () {
             const shortOk = yield* runScript(registry, "call-cm-short-ok", {
@@ -1130,7 +1131,7 @@ describe("ShellTool", () => {
             })
 
             const cut = yield* runScript(registry, "call-cm-truncated", {
-              code: `return await tools.shell(${JSON.stringify({ command: lineOverflowCommand })})`,
+              code: `return await tools.shell(${JSON.stringify({ command: cutCommand })})`,
             })
             expect(cut.status).toBe("completed")
             const parsed = JSON.parse(cut.output.output)
@@ -1141,8 +1142,67 @@ describe("ShellTool", () => {
               wallTimeSeconds: expect.any(Number),
               output: expect.stringContaining(`full output saved to ${parsed.fullOutputPath}]`),
             })
+            expect(parsed.output).toStartWith("line-00001-")
+            expect(parsed.output.trimEnd()).toEndWith(`line-22000-${"a".repeat(44)}`)
+            expect(Buffer.byteLength(parsed.output, "utf-8")).toBeGreaterThan(ShellTool.CODEMODE_MAX_BYTES - 8 * 1024)
             const full = yield* Effect.promise(() => Bun.file(parsed.fullOutputPath).text())
-            expect(full.replace(/\r\n/g, "\n").trimEnd()).toBe("one\ntwo\nthree")
+            expect(full.replace(/\r\n/g, "\n")).toBe(overflow)
+          }),
+        )
+      })
+    }),
+  )
+
+  codeModeIt.live("returns up to 1 MiB untruncated in Code Mode while keeping model-facing content capped", () =>
+    withTempDir((tmp) => {
+      reset()
+      return Effect.gen(function* () {
+        const payload =
+          Array.from({ length: ToolOutput.MAX_LINES + 500 }, (_, i) => `line-${i + 1}-${"x".repeat(20)}`).join("\n") +
+          "\n"
+        const command = yield* writePayload(tmp.path, "cm-medium.txt", payload)
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(tmp.path, "opencode.json"),
+            JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 1_000 } }),
+          ),
+        )
+        return yield* withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const script = yield* runScript(registry, "call-cm-medium", {
+              code: `const r = await tools.shell(${JSON.stringify({ command })}); return { truncated: r.truncated, fullOutputPath: r.fullOutputPath, bytes: r.output.replace(/\\r\\n/g, "\\n").length }`,
+            })
+            expect(script.status).toBe("completed")
+            expect(JSON.parse(script.output.output)).toEqual({ truncated: false, bytes: payload.length })
+
+            const direct = yield* executeTool(registry, call({ command }, "call-direct-medium"))
+            expect(direct.status).toBe("completed")
+            expect(direct.metadata).toMatchObject({ exit: 0, truncated: true })
+          }),
+        )
+      })
+    }),
+  )
+
+  codeModeIt.live("lets an explicit larger tool_output.max_bytes raise the Code Mode shell cap", () =>
+    withTempDir((tmp) => {
+      reset()
+      return Effect.gen(function* () {
+        const payload = "a".repeat(ShellTool.CODEMODE_MAX_BYTES + 4096)
+        const command = yield* writePayload(tmp.path, "cm-large.txt", payload)
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(tmp.path, "opencode.json"),
+            JSON.stringify({ tool_output: { max_bytes: 2 * 1024 * 1024 } }),
+          ),
+        )
+        return yield* withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const script = yield* runScript(registry, "call-cm-large", {
+              code: `const r = await tools.shell(${JSON.stringify({ command })}); return { truncated: r.truncated, bytes: r.output.length }`,
+            })
+            expect(script.status).toBe("completed")
+            expect(JSON.parse(script.output.output)).toEqual({ truncated: false, bytes: payload.length })
           }),
         )
       })
