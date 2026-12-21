@@ -4,11 +4,21 @@
 use std::borrow::Cow;
 
 use opencode_ui::keymap::sequence;
-use rune::{Chord, KeySequence, TextEdit};
+use rune::{Chord, ChordMod, KeySequence, TextEdit};
 
 use super::cache::InstanceId;
-use super::conflicts::{ConflictCheck, ConflictTarget, has_leader_modifier};
+use super::conflicts::{ConflictCheck, ConflictTarget};
 use super::LEADER_KEY_ID;
+
+/// Whether `chord` carries a shortcut modifier suitable for a terminal leader prefix.
+/// Disallows bare and Shift-only keys so normal terminal typing can never be locked out.
+pub(super) fn has_leader_modifier(chord: Chord) -> bool {
+    chord.has(ChordMod::Primary)
+        || chord.has(ChordMod::Ctrl)
+        || chord.has(ChordMod::Alt)
+        || chord.has(ChordMod::Super)
+        || chord.has(ChordMod::Hyper)
+}
 
 pub(super) fn capture_button_key(id: &str) -> Cow<'static, str> {
     if id == LEADER_KEY_ID {
