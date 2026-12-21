@@ -14,7 +14,7 @@ use super::super::{
 };
 use super::{
     Entry, FileGroup, Item, Kind, RADIUS, RowShape, change_badge, diagnostics, file_trigger_face,
-    wrap_file_item,
+    prefetch_lazy_patches, wrap_file_item,
 };
 use crate::disclosure::Disclosures;
 use crate::palette::Pal;
@@ -29,8 +29,37 @@ pub(super) struct GroupSpec<'a, 's> {
     pub(super) group: FileGroup<'s>,
 }
 
+struct ItemRowState<'a> {
+    shown: &'a str,
+    key: String,
+    open: bool,
+    closing: bool,
+}
+
+impl ItemRowState<'_> {
+    fn show_body(&self) -> bool {
+        self.open || self.closing
+    }
+}
+
+fn item_row_state<'a>(
+    s: &dyn FileOps,
+    session: &str,
+    group: &str,
+    path: &'a str,
+    default_open: bool,
+) -> ItemRowState<'a> {
+    let shown = s.session_relative(session, path);
+    let mut key = String::new();
+    write_file_disclosure_key(&mut key, group, shown);
+    // Until pressed, `default_open` decides: Timeline detail's Edits, or shut in Changed files.
+    let open = s.is_open(&key, default_open);
+    let closing = !open && s.is_shutting(&key);
+    ItemRowState { shown, key, open, closing }
+}
+
 struct FileItemArgs<'a> {
-    group: &'a str,
+    state: ItemRowState<'a>,
     row_key: String,
     default_open: bool,
     shape: RowShape,
@@ -221,6 +250,38 @@ pub(super) fn group_entries_inner<'a>(
     let mut visible = growth(col().key("files-shown").w_full());
     let mut tail = col().key("files-tail").w_full();
     let mut has_tail = false;
+    let first_id = spec.first.id;
+    let is_script = matches!(spec.group, FileGroup::Script(_));
+    // In a script patch group, each file opens by the id of its first change so a later
+    // change to the same file keeps the row's disclosure state (`tool-renderer.tsx:1268`).
+    let disc_group = |item: &Item<'a>| if is_script { item.entries[0].call.id } else { first_id };
+    let mut row_states: Vec<ItemRowState<'a>> = Vec::new();
+    if len >= 2 && items.iter().filter(|item| item.needs_group_patch_prefetch()).nth(1).is_some() {
+        row_states.reserve_exact(len);
+        let mut first_prefetch: Option<&Item<'a>> = None;
+        let mut prefetch: Vec<&Item<'a>> = Vec::new();
+        for item in &items {
+            let state = item_row_state(s, cx.session, disc_group(item), item.path, spec.open);
+            if state.show_body() && item.needs_group_patch_prefetch() {
+                if prefetch.is_empty() {
+                    match first_prefetch.take() {
+                        Some(prev) => {
+                            prefetch.push(prev);
+                            prefetch.push(item);
+                        }
+                        None => first_prefetch = Some(item),
+                    }
+                } else {
+                    prefetch.push(item);
+                }
+            }
+            row_states.push(state);
+        }
+        if !prefetch.is_empty() {
+            prefetch_lazy_patches(&prefetch);
+        }
+    }
+    let mut row_states = row_states.into_iter();
     let mut keyed: Vec<&'a str> = Vec::new();
     let mut keyed_set: Option<HashSet<&'a str>> = None;
     for (i, item) in items.iter().enumerate() {
@@ -237,10 +298,10 @@ pub(super) fn group_entries_inner<'a>(
             false
         };
         // The first row a call shows carries its key, so opening the call from the host keeps it in view.
-        let row_key = if seen { format!("file-{}-{i}", spec.first.id) } else { format!("tool-{}", owner.id) };
-        // In a script patch group, each file opens by the id of its first change so a later
-        // change to the same file keeps the row's disclosure state (`tool-renderer.tsx:1268`).
-        let disc_group = if matches!(spec.group, FileGroup::Script(_)) { owner.id } else { spec.first.id };
+        let row_key = if seen { format!("file-{first_id}-{i}") } else { format!("tool-{}", owner.id) };
+        let state = row_states
+            .next()
+            .unwrap_or_else(|| item_row_state(s, cx.session, disc_group(item), item.path, spec.open));
         let shape = RowShape {
             first: i == 0 && spec.edges.0,
             last: (i + 1 == len && spec.edges.1) || (closing && i + 1 == shown),
@@ -251,7 +312,7 @@ pub(super) fn group_entries_inner<'a>(
             p,
             cx,
             item,
-            FileItemArgs { group: disc_group, row_key, default_open: spec.open, shape, target: spec.group.action_target(item) },
+            FileItemArgs { state, row_key, default_open: spec.open, shape, target: spec.group.action_target(item) },
         );
         if i < shown {
             visible = visible.child(file).children(err_row);
@@ -279,14 +340,9 @@ fn file_item_inner(
     item: &Item<'_>,
     args: FileItemArgs<'_>,
 ) -> (El, Option<El>) {
-    let FileItemArgs { group, row_key, default_open, shape, target } = args;
-    let shown = s.session_relative(cx.session, item.path);
-    let mut k = String::new();
-    write_file_disclosure_key(&mut k, group, shown);
-    // Until pressed, `default_open` decides: Timeline detail's Edits, or shut in Changed files.
-    let open = s.is_open(&k, default_open);
-    let closing = !open && s.is_shutting(&k);
-    let show_body = open || closing;
+    let FileItemArgs { state, row_key, default_open, shape, target } = args;
+    let show_body = state.show_body();
+    let ItemRowState { shown, key: k, open, closing } = state;
     let first_entry = &item.entries[0];
     let owner = first_entry.call;
     let owner_sum = owner.summary();
