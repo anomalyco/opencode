@@ -107,6 +107,13 @@ describe("apiKey: false", () => {
       else process.env.AWS_BEARER_TOKEN_BEDROCK = previous
     }
   })
+
+  for (const auth of ["sigv4", "bearer"] as const)
+    test(`Amazon Bedrock rejects apiKey: false with auth: ${auth}`, () => {
+      expect(() =>
+        AmazonBedrock.amazonBedrock({ apiKey: false, auth, region: "us-west-2" }).model("anthropic.claude-local"),
+      ).toThrow("Amazon Bedrock auth cannot be combined with apiKey: false")
+    })
 })
 
 // Core sends a company sign-in's token as `authorization` with `apiKey: false`; these providers must keep it.

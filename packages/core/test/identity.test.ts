@@ -22,6 +22,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Money } from "@opencode/schema/money"
 import { AI, ai } from "@opencode/ai/effect"
 import { DateTime, Effect, Exit, Schedule, Schema } from "effect"
+import { withEnv } from "./fixture/env"
 import { identityProvider, seconds } from "./fixture/oidc"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
@@ -254,6 +255,61 @@ describe("Identity", () => {
         expect(request.headers.get("x-goog-api-key")).toBeNull()
       }
     }),
+  )
+
+  it.live("sends the identity's token to Amazon Bedrock without AWS credentials", () =>
+    withEnv(
+      {
+        AWS_BEARER_TOKEN_BEDROCK: "ambient-token",
+        AWS_ACCESS_KEY_ID: undefined,
+        AWS_SECRET_ACCESS_KEY: undefined,
+        AWS_SESSION_TOKEN: undefined,
+        AWS_PROFILE: undefined,
+        AWS_REGION: undefined,
+        AWS_DEFAULT_REGION: undefined,
+      },
+      () =>
+        Effect.gen(function* () {
+          const requests: { path: string; headers: Headers }[] = []
+          const server = Bun.serve({
+            port: 0,
+            fetch: (request) => {
+              requests.push({ path: new URL(request.url).pathname, headers: request.headers })
+              return Response.json({ error: { message: "captured" } }, { status: 400 })
+            },
+          })
+          yield* Effect.addFinalizer(() => Effect.promise(() => server.stop(true)))
+          yield* configure({
+            identities: {
+              corp: {
+                type: "command",
+                name: "Corp",
+                command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+              },
+            },
+            providers: {
+              "bedrock-gateway": {
+                identity: "corp",
+                package: "@opencode/ai/providers/amazon-bedrock",
+                settings: { baseURL: `${server.url.origin}/bedrock`, region: "us-west-2" },
+                models: { chat: { name: "Chat" } },
+              },
+            },
+          })
+          const selected = yield* (yield* Model.Service).get(Provider.ID.make("bedrock-gateway"), Model.ID.make("chat"))
+          if (!selected) throw new Error("Expected the configured model")
+          const resolved = yield* ModelResolver.Service.pipe(
+            Effect.flatMap((resolver) => resolver.resolveModel(selected)),
+            Effect.provide(ModelResolver.layer),
+          )
+          yield* ai.generate({ model: resolved.model, prompt: "Hello" }).pipe(Effect.provide(AI.layer), Effect.exit)
+          expect(requests).toHaveLength(1)
+          expect(requests[0]?.path).toBe("/bedrock/model/chat/converse-stream")
+          expect(requests[0]?.headers.get("authorization")).toBe("Bearer corp-token")
+          expect(requests[0]?.headers.get("x-amz-date")).toBeNull()
+          expect(requests[0]?.headers.get("x-amz-security-token")).toBeNull()
+        }),
+    ),
   )
 
   for (const key of [false, true])

@@ -79,11 +79,11 @@ export const amazonBedrock = (
             reason: new AIError.ProviderConfiguration({ provider: ProviderID.make("amazon-bedrock"), message }),
           }),
         )
+      if (keyless) return yield* fail(`${name} auth cannot be combined with apiKey: false`)
       if (mode === "sigv4" && apiKey !== undefined) return yield* fail(`${name} SigV4 auth does not accept apiKey`)
       // Only an omitted key needs the environment's token.
       if (
         mode === "bearer" &&
-        !keyless &&
         apiKey === undefined &&
         (yield* BedrockAuth.bearerToken({}, mode).pipe(Effect.catch((error) => fail(error.message)))) === undefined
       )
