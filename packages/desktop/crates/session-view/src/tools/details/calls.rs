@@ -4,11 +4,12 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::{fmt, io, rc::Rc};
 
 use opencode_kit::json::lenient::{KeyStr, LenientStr, map_visitor, seq_visitor};
-use opencode_ui::virtual_key::{emit_index_key, format_index_key, format_u64};
-use rune::{El, GrowthSpec, Tx, col, el, icon, row, text};
+use opencode_ui::virtual_key::{format_index_key, format_u64};
+use rune::{El, Tx, col, el, icon, row, text};
 use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value, ser::{Formatter, PrettyFormatter}, value::RawValue};
 
@@ -21,9 +22,8 @@ pub(super) const ROW_H: f32 = 28.0;
 /// Lines up with the fold rows' labels: their padding, chevron and gap.
 const PAD_X: f32 = 34.0;
 const PAD_Y: f32 = 4.0;
-const VIRTUAL_CALLS: usize = 48;
 const INPUT_INDEX_THRESHOLD: usize = 32;
-/// Mirrors `execute::plan`'s preview budget so only the scalar prefix reaches `call_args_summary`.
+/// Mirrors `execute::plan`'s preview stopping threshold so only leading scalar entries reach `call_args_summary`.
 const CALL_ARGS_MAX_CHARS: usize = 512;
 const CALL_ARG_VALUE_MIN_CHARS: usize = 16;
 /// One char past `execute::plan`'s 256-char cap so a whitespace boundary at char 256 keeps its
@@ -38,9 +38,9 @@ impl InputVal {
 }
 
 pub(super) struct NamedCall {
-    pub(super) tool: Rc<str>,
+    pub(super) tool: Box<str>,
     /// `[k=v, …]` of the scalar inputs, for the list.
-    pub(super) summary: Option<Rc<str>>,
+    pub(super) summary: Option<Box<str>>,
     /// The first string input's first line, for the header.
     pub(super) title: Option<Box<str>>,
     pub(super) failed: bool,
@@ -48,6 +48,8 @@ pub(super) struct NamedCall {
     pub(super) input: Box<[(Box<str>, InputVal)]>,
     closed_hash: u64,
     input_hash: u64,
+    /// Lazily cached expanded line count for `natural_h` (`u32::MAX` while uncomputed).
+    open_lines: AtomicU32,
 }
 
 impl NamedCall {
@@ -57,6 +59,16 @@ impl NamedCall {
             .saturating_add(self.title.as_deref().map_or(0, str::len))
             .saturating_add(self.input.len().saturating_mul(std::mem::size_of::<(Box<str>, InputVal)>()));
         self.input.iter().fold(base, |acc, (k, v)| acc.saturating_add(k.len()).saturating_add(v.as_str().len()))
+    }
+
+    fn expanded_lines(&self) -> usize {
+        let cached = self.open_lines.load(Ordering::Relaxed);
+        if cached != u32::MAX { return cached as usize; }
+        let total = self.input.iter().fold(0usize, |acc, (_, v)| acc.saturating_add(input_val_lines(v)));
+        if let Ok(fit) = u32::try_from(total) && fit != u32::MAX {
+            self.open_lines.store(fit, Ordering::Relaxed);
+        }
+        total
     }
 }
 
@@ -114,7 +126,7 @@ map_visitor!('de, RawInputEntries<'de>, RawInputEntries(Vec::new()), |map| {
 });
 
 #[derive(Default)]
-struct ParsedInput { title: Option<Box<str>>, summary: Option<Rc<str>>, input: Box<[(Box<str>, InputVal)]>, hash: u64 }
+struct ParsedInput { title: Option<Box<str>>, summary: Option<Box<str>>, input: Box<[(Box<str>, InputVal)]>, hash: u64 }
 
 fn bump_summary_used(used: &mut usize, any: &mut bool, key_len: usize, min_val: usize) {
     *used = used.saturating_add(if *any { 2 } else { 0 }).saturating_add(key_len).saturating_add(1).saturating_add(min_val);
@@ -158,12 +170,13 @@ fn parse_input(raw_input: &str) -> Result<ParsedInput, serde_json::Error> {
             InputVal::Raw(Box::<str>::from(raw))
         };
         let key_box = key.into_owned().into_boxed_str();
-        (key_box.as_ref(), &val).hash(&mut ih);
+        (&key_box, &val).hash(&mut ih);
         shown.push((key_box, val));
     }
-    // Reuse `execute::call_args_summary` on the bounded scalar preview map so summary rules stay
-    // single-sourced and the crate-internal helper (plus split-wasm hook) stays live.
-    let summary = if preview.is_empty() { None } else { super::super::execute::call_args_summary(&Value::Object(preview)).map(Rc::<str>::from) };
+    // Reuse `execute::call_args_summary` on the scalar-only preview map (stopped once
+    // `CALL_ARGS_MAX_CHARS` is reached) so summary rules stay single-sourced and the crate-internal
+    // helper (plus split-wasm hook) stays live.
+    let summary = if preview.is_empty() { None } else { super::super::execute::call_args_summary(&Value::Object(preview)).map(String::into_boxed_str) };
     Ok(ParsedInput { title, summary, input: shown.into_boxed_slice(), hash: ih.finish() })
 }
 
@@ -173,12 +186,13 @@ fn build_named_call(raw: RawCall<'_>) -> Result<Option<NamedCall>, serde_json::E
         Some(s) if s.starts_with('{') => parse_input(s)?,
         _ => ParsedInput::default(),
     };
-    let tool = Rc::<str>::from(tool_cow.into_owned());
+    let tool = tool_cow.into_owned().into_boxed_str();
     let mut h = DefaultHasher::new();
-    (tool.as_ref(), raw.failed, parsed.summary.as_deref(), !parsed.input.is_empty()).hash(&mut h);
+    (&tool, raw.failed, parsed.summary.as_deref(), !parsed.input.is_empty()).hash(&mut h);
     Ok(Some(NamedCall {
         tool, summary: parsed.summary, title: parsed.title, failed: raw.failed,
         input: parsed.input, closed_hash: h.finish(), input_hash: parsed.hash,
+        open_lines: AtomicU32::new(u32::MAX),
     }))
 }
 
@@ -283,14 +297,10 @@ pub(super) fn named(calls: &[NamedCall]) -> Option<&NamedCall> {
 pub(super) fn natural_h(calls: &[NamedCall], is_open: &mut dyn FnMut(usize) -> bool) -> f32 {
     let open_rows: usize = calls.iter().enumerate()
         .filter(|(n, c)| !c.input.is_empty() && is_open(*n))
-        .map(|(_, c)| c.input.iter().map(|(_, v)| input_val_lines(v)).sum::<usize>())
+        .map(|(_, c)| c.expanded_lines())
         .sum();
     2.0 * PAD_Y + calls.len() as f32 * ROW_H + open_rows as f32 * TOOL_CODE.line_px()
 }
-
-#[derive(Clone, Copy)]
-struct RowState { index: usize, failed: bool, opens: bool, open: bool }
-struct CollapsedRow { tool: Rc<str>, summary: Option<Rc<str>>, failed: bool, opens: bool, closed_hash: u64 }
 
 fn list_stamp(p: &Pal, key_prefix: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -307,65 +317,36 @@ fn is_call_open(expanded: &Disclosures, buf: &mut String, prefix_len: usize, n: 
     expanded.contains(buf.as_str())
 }
 
-fn attach_toggle<S: TimelineHost>(line: El, n: usize, opens: bool, shared_prefix: &Rc<str>) -> El {
-    if !opens { return line; }
-    let prefix = Rc::clone(shared_prefix);
-    line.on_press(move |s: &mut S, tx: &mut Tx| {
-        tx.instant();
-        let key = format!("{prefix}{n}");
-        let expanded = s.expanded_mut();
-        if !expanded.remove(&key) { expanded.insert(key); }
-    })
-}
-
-fn memo_row(base_stamp: u64, n: usize, open: bool, closed_hash: u64, input_hash: Option<u64>, build: impl FnOnce() -> El) -> El {
-    let (mut h, mut key_buf) = (DefaultHasher::new(), [0u8; 32]);
-    (base_stamp, n, open, closed_hash, input_hash).hash(&mut h);
-    rune::memo(format_index_key(b"call-item-", n, &mut key_buf).as_ref(), h.finish(), build)
-}
-
-fn build_virtual_rows<S: TimelineHost>(p: &Pal, base_stamp: u64, prefix: Rc<str>, calls: &[NamedCall], rows: El) -> El {
-    let mut lh = DefaultHasher::new();
-    (base_stamp, calls.len()).hash(&mut lh);
-    let items: Rc<[CollapsedRow]> = calls.iter().map(|c| {
-        c.closed_hash.hash(&mut lh);
-        CollapsedRow { tool: Rc::clone(&c.tool), summary: c.summary.as_ref().map(Rc::clone), failed: c.failed, opens: !c.input.is_empty(), closed_hash: c.closed_hash }
-    }).collect();
-    let (count, list_version, pal) = (items.len(), lh.finish(), *p);
-    rows.growth(GrowthSpec::default())
-        .virtual_rows_key_with(count, ROW_H, |_: &S, n, emit| emit_index_key("call-item-", n, emit), move |_: &S, n| {
-            let item = &items[n];
-            memo_row(base_stamp, n, false, item.closed_hash, None, || {
-                let state = RowState { index: n, failed: item.failed, opens: item.opens, open: false };
-                col().w_full().child(attach_toggle::<S>(call_face(&pal, &item.tool, item.summary.as_ref(), state), n, item.opens, &prefix))
-            })
-        })
-        .virtual_rows_version(list_version)
-        .virtual_overscan(0.5, 0.25)
-}
-
 pub(super) fn list<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, key_prefix: &str, calls: &[NamedCall], max_h: f32) -> El {
     let mut rows = col().key("rows").w_full().py(PAD_Y);
     let (expanded, prefix_len) = (s.expanded(), key_prefix.len());
     let mut open_key = String::with_capacity(prefix_len.saturating_add(20));
     open_key.push_str(key_prefix);
     let (base_stamp, shared_prefix) = (list_stamp(p, key_prefix), Rc::<str>::from(key_prefix));
-    let use_virtual = calls.len() > VIRTUAL_CALLS
-        && !calls.iter().enumerate().any(|(n, c)| !c.input.is_empty() && is_call_open(expanded, &mut open_key, prefix_len, n));
-    if use_virtual {
-        rows = build_virtual_rows::<S>(p, base_stamp, shared_prefix, calls, rows);
-    } else {
-        for (n, c) in calls.iter().enumerate() {
-            let opens = !c.input.is_empty();
-            let open = opens && is_call_open(expanded, &mut open_key, prefix_len, n);
-            let item = memo_row(base_stamp, n, open, c.closed_hash, open.then_some(c.input_hash), || {
-                let state = RowState { index: n, failed: c.failed, opens, open };
-                col().w_full()
-                    .child(attach_toggle::<S>(call_face(p, &c.tool, c.summary.as_ref(), state), n, opens, &shared_prefix))
-                    .children(open.then(|| input_face(p, c)))
-            });
-            rows = rows.child(item);
-        }
+    let mut key_buf = [0u8; 32];
+    for (n, c) in calls.iter().enumerate() {
+        let opens = !c.input.is_empty();
+        let open = opens && is_call_open(expanded, &mut open_key, prefix_len, n);
+        let mut h = DefaultHasher::new();
+        (base_stamp, n, open, c.closed_hash, open.then_some(c.input_hash)).hash(&mut h);
+        // Keep all rows mounted (memoized individually) so every call button stays in Rune's Tab
+        // order and accessibility tree inside the `tab_index(-1)` scroll region.
+        let item = rune::memo(format_index_key(b"call-item-", n, &mut key_buf).as_ref(), h.finish(), || {
+            let line = call_face(p, n, c, open);
+            let line = if opens {
+                let prefix = Rc::clone(&shared_prefix);
+                line.on_press(move |s: &mut S, tx: &mut Tx| {
+                    tx.instant();
+                    let key = format!("{prefix}{n}");
+                    let expanded = s.expanded_mut();
+                    if !expanded.remove(&key) { expanded.insert(key); }
+                })
+            } else {
+                line
+            };
+            col().w_full().child(line).children(open.then(|| input_face(p, c)))
+        });
+        rows = rows.child(item);
     }
     let scrolled = scroller("execute-scroll-calls").bar(Bar::Styled(native_bar(p))).build::<S>(p, viewport_face(max_h), rows);
     col().key("calls").w_full().fill(sp.bg).child(scrolled)
@@ -374,18 +355,27 @@ pub(super) fn list<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, key_prefix: &
 /// One call's row: its tool, a warning glyph if it failed and, while closed, its input summary.
 /// A call with input is a button; the caller attaches the toggle.
 #[inline(never)]
-fn call_face(p: &Pal, tool: &Rc<str>, summary: Option<&Rc<str>>, state: RowState) -> El {
+fn call_face(p: &Pal, n: usize, c: &NamedCall, open: bool) -> El {
+    let opens = !c.input.is_empty();
     let mut key_buf = [0u8; 32];
-    let mut line = row().key(format_index_key(b"call-", state.index, &mut key_buf)).w_full().min_h(ROW_H).px(PAD_X).gap(6.0).center_y();
-    line = line.child(text(Rc::clone(tool)).key("name").font(UI.lh(20.0)).color(if state.failed { p.danger } else { p.text }));
-    if state.failed {
+    let mut line = row()
+        .key(format_index_key(b"call-", n, &mut key_buf))
+        .w_full()
+        .min_h(ROW_H)
+        .px(PAD_X)
+        .gap(6.0)
+        .center_y();
+    line = line.child(text(c.tool.to_string()).key("name").font(UI.lh(20.0)).color(if c.failed { p.danger } else { p.text }));
+    if c.failed {
         line = line.child(el().key("warn").w(14.0).center().child(icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 14.0).color(p.danger).offset(0.0, 1.0)));
     }
-    if !state.open && let Some(sum) = summary {
-        let args = text(Rc::clone(sum)).key("args").font(TOOL_CODE).color(p.muted).truncate_fade().shrink().min_w(0.0);
-        line = line.child(if state.opens { args.group_color(p.text) } else { args });
+    if !open && let Some(sum) = c.summary.as_deref() {
+        let args = text(sum.to_owned()).key("args").font(TOOL_CODE).color(p.muted).truncate_fade().shrink().min_w(0.0);
+        line = line.child(if opens { args.group_color(p.text) } else { args });
     }
-    if state.opens { line = line.role("button").expanded(state.open).radius(4.0).focus_default(p).hover_group_focus(); }
+    if opens {
+        line = line.role("button").expanded(open).radius(4.0).focus_default(p).hover_group_focus();
+    }
     line
 }
 
@@ -393,16 +383,19 @@ fn call_face(p: &Pal, tool: &Rc<str>, summary: Option<&Rc<str>>, state: RowState
 fn input_face(p: &Pal, c: &NamedCall) -> El {
     let mut fields = col().key("input").w_full().gap(2.0).pl(PAD_X + 13.0).pr(PAD_X).pb(6.0);
     for (k, v) in &c.input {
-        fields = fields.child(row().w_full().gap(6.0)
-            .child(rune::el::text_fmt(format_args!("{k}:")).font(TOOL_CODE).color(p.muted))
-            .child(readable(p, text(format_input_val(v)).font(TOOL_CODE).color(p.text).wrap_anywhere()).shrink().min_w(0.0)));
+        fields = fields.child(
+            row().w_full().gap(6.0)
+                .child(rune::el::text_fmt(format_args!("{k}:")).font(TOOL_CODE).color(p.muted))
+                .child(readable(p, text(format_input_val(v)).font(TOOL_CODE).color(p.text).wrap_anywhere()).shrink().min_w(0.0)),
+        );
     }
     fields
 }
 
 #[inline(never)]
 fn viewport_face(max_h: f32) -> El {
-    col().w_full().max_h(max_h).shrink().min_h(0.0)
+    col()
+        .w_full().max_h(max_h).shrink().min_h(0.0)
         .focusable(true).tab_index(-1).no_focus_ring().role("region")
         .label_static(opencode_i18n::t!("rune.execute.calls"))
 }
