@@ -38,14 +38,10 @@ if [ -z "$CORE_DIR" ]; then
     mkdir -p "$cache"
     if [ ! -d "$cache/.git" ]; then
       git init -q "$cache"
-      git -C "$cache" remote add origin https://github.com/anomalyco/client-core-rs.git
+      git -C "$cache" remote add origin git@github.com:anomalyco/client-core-rs.git
     fi
-    if ! git -C "$cache" fetch --depth 1 origin "$REV"; then
-      git -C "$cache" fetch origin
-      git -C "$cache" checkout -q --detach "$REV"
-    else
-      git -C "$cache" checkout -q --detach FETCH_HEAD
-    fi
+    git -C "$cache" fetch --depth 1 origin "$REV"
+    git -C "$cache" checkout -q --detach FETCH_HEAD
   fi
   CORE_DIR="$cache"
 fi
@@ -64,17 +60,7 @@ if [ -n "$(git -C "$CORE_DIR" status --porcelain 2>/dev/null || true)" ]; then
 fi
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/opencode-client-core.XXXXXX")"
-lock="$ROOT/Cargo.lock"
-if [ -f "$lock" ]; then
-  cp "$lock" "$tmp/Cargo.lock"
-fi
-cleanup() {
-  if [ -f "$tmp/Cargo.lock" ]; then
-    cp "$tmp/Cargo.lock" "$lock"
-  fi
-  rm -rf "$tmp"
-}
-trap cleanup EXIT
+trap 'rm -rf "$tmp"' EXIT
 
 escaped="$(printf '%s' "$CORE_DIR/crates/core" | sed 's/\\/\\\\/g; s/"/\\"/g')"
 printf 'paths = ["%s"]\n' "$escaped" > "$tmp/client-core.toml"
@@ -82,4 +68,4 @@ printf 'paths = ["%s"]\n' "$escaped" > "$tmp/client-core.toml"
 export OPENCODE_CLIENT_CORE=1
 export CARGO_TARGET_DIR="${OPENCODE_CLIENT_CORE_TARGET_DIR:-$ROOT/target/client-core}"
 cd "$ROOT"
-cargo --config "$tmp/client-core.toml" "$@"
+cargo --locked --config "$tmp/client-core.toml" "$@"

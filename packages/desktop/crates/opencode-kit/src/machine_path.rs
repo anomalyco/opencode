@@ -26,10 +26,10 @@ pub struct MachinePath<'a> {
 /// `value` as a machine path, or `None` for any other path or URL.
 #[cfg(opencode_client_core)]
 pub fn parse(value: &str) -> Option<MachinePath<'_>> {
-    let parsed = opencode_client_core::machine_path::parse_machine_path(value)?;
+    if !is_machine_path(value) {
+        return None;
+    }
     let (machine, path) = value.split_once(':')?;
-    debug_assert_eq!(machine, parsed.machine.as_str());
-    debug_assert_eq!(path, parsed.path.as_str());
     Some(MachinePath { machine, path })
 }
 
@@ -115,19 +115,9 @@ impl MachineFile<'_> {
 #[cfg(opencode_client_core)]
 pub fn split_file(input: &str) -> Option<MachineFile<'_>> {
     let split = opencode_client_core::machine_path::split_machine_file(input)?;
-    let parsed = parse(input)?;
-    let trimmed = if split.windows {
-        parsed.path.trim_end_matches(['/', '\\'])
-    } else {
-        parsed.path.trim_end_matches('/')
-    };
-    let separator = if split.windows {
-        trimmed.rfind(['/', '\\'])
-    } else {
-        trimmed.rfind('/')
-    }?;
-    let name = &trimmed[separator + 1..];
-    debug_assert_eq!(name, split.name.as_str());
+    // The core returns an owned final component; keep the public borrowed API.
+    let trimmed = if split.windows { input.trim_end_matches(['/', '\\']) } else { input.trim_end_matches('/') };
+    let name = trimmed.get(trimmed.len().checked_sub(split.name.len())?..)?;
     Some(MachineFile { directory: split.directory, name, windows: split.windows })
 }
 

@@ -8,3 +8,15 @@ publish = false
 
 [lib]
 path = "src/lib.rs"
+
+# Cargo path overrides must have the same dependency graph as the pinned
+# library. All five crates are already in the desktop lockfile.
+[dependencies]
+base64 = "0.23"
+memchr = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false }

@@ -121,39 +121,13 @@ pub fn parse_path_and_line(raw: &str) -> (String, Option<u32>) {
 /// Case-insensitive fuzzy/substring scorer for `⌘P` and sidebar file search, using
 /// [`compare_names_natural`] for score tie-breaks.
 pub fn rank_file_query(paths: &[String], query: &str) -> Vec<String> {
-    #[cfg(opencode_client_core)]
-    {
-        return rank_file_query_core(paths, query, paths.len());
-    }
-    #[cfg(not(opencode_client_core))]
-    {
-        rank_file_query_with(paths, query, compare_names_natural)
-    }
+    rank_file_query_with(paths, query, compare_names_natural)
 }
 
 /// [`rank_file_query`] capped to the highest-ranked `limit` paths without sorting or cloning
 /// matches past the cutoff.
 pub fn rank_file_query_top_k(paths: &[String], query: &str, limit: usize) -> Vec<String> {
-    #[cfg(opencode_client_core)]
-    {
-        return rank_file_query_core(paths, query, limit);
-    }
-    #[cfg(not(opencode_client_core))]
-    {
-        rank_file_query_top_k_with(paths, query, limit, compare_names_natural)
-    }
-}
-
-#[cfg(opencode_client_core)]
-fn rank_file_query_core(paths: &[String], query: &str, limit: usize) -> Vec<String> {
-    if limit == 0 || paths.is_empty() {
-        return Vec::new();
-    }
-    let (clean, _) = parse_path_and_line(query);
-    opencode_client_core::search::ranking::rank_workspace_paths(clean.trim(), paths, limit)
-        .into_iter()
-        .map(|(idx, _)| paths[idx].clone())
-        .collect()
+    rank_file_query_top_k_with(paths, query, limit, compare_names_natural)
 }
 
 /// [`rank_file_query`] with a caller-supplied tie-breaker (for example OS locale collation).
