@@ -12,10 +12,11 @@ import { CONTINUES_EXPR, CTX, NO_ASI_AFTER, scanJs } from "./web-minify.mjs"
 const SNIPPET_VERSION_RE = /\?v=[0-9a-f]{12}$/
 const SNIPPET_PREFIX = "__wbg_snip_"
 const ASSIGN_OPS = new Set("= += -= *= /= %= **= <<= >>= >>>= &= |= ^= &&= ||= ??=".split(" "))
-const REGEX_KW = new Set(
-  "await case debugger default delete do else extends in instanceof new of return throw typeof void yield".split(" "),
+const EXPR_PREFIX_KW = new Set(
+  "await case delete do else extends in instanceof new of return throw typeof void yield".split(" "),
 )
 const CTRL_KW = new Set(["if", "while", "for", "with", "switch", "catch"])
+const isKw = (tok, word) => tok?.kind === "ident" && !tok.afterDot && tok.text === word
 
 const isOpenerTok = (tok) =>
   tok.text === "(" || tok.text === "[" || tok.text === "{" || (tok.kind === "tpl" && tok.text.endsWith("${"))
@@ -35,6 +36,7 @@ function tokenize(src) {
   let lastEnd = 0
   let lastKind = ""
   let pendingNl = false
+  let hasEscapedIdent = false
   let ok = false
   try {
     ok = scanJs(src, (kind, text, start, end, ws, depth, afterDot, openCtx) => {
@@ -42,13 +44,14 @@ function tokenize(src) {
       lastKind = kind
       if (kind === "comment") { if (ws === 2 || openCtx === 1) pendingNl = true; return }
       if (kind === "linecomment") { pendingNl = true; return }
+      if ((kind === "ident" || kind === "private") && text.includes("\\")) hasEscapedIdent = true
       code.push({ kind, text, start, end, ws: pendingNl ? 2 : ws, depth, afterDot, openCtx })
       pendingNl = false
     })
   } catch {
     return null
   }
-  return ok ? { code, lastEnd, lastKind } : null
+  return ok ? { code, lastEnd, lastKind, hasEscapedIdent } : null
 }
 
 function buildMatchClose(code) {
@@ -130,7 +133,7 @@ function blockRawSnippetRef(raw, snippetJs, blocked, baseDir = null) {
 function scanDynamicAndLiteralRefs(code, match, snippetJs, blocked, matchedSpecIndices = null, baseDir = null) {
   for (let i = 0; i < code.length; i++) {
     const tok = code[i]
-    if (tok.kind === "ident" && tok.text === "import" && !tok.afterDot && code[i + 1]?.text === "(") {
+    if (isKw(tok, "import") && code[i + 1]?.text === "(") {
       const arg = code[i + 2]
       const after = code[i + 3]
       const isLiteralArg = (arg?.kind === "str" || isPlainTpl(arg)) && (after?.text === ")" || after?.text === ",")
@@ -198,15 +201,17 @@ function collectPattern(code, match, p, end, out) {
 }
 
 function isStmtStart(code, i, allowExportDefault) {
-  let prev = i > 0 ? code[i - 1] : null
+  let prevIdx = i - 1
   let cur = code[i]
-  if (prev?.kind === "ident" && prev.text === "async" && !prev.afterDot && cur.text === "function") {
-    cur = prev
-    prev = i > 1 ? code[i - 2] : null
+  if (isKw(code[prevIdx], "async") && cur.ws !== 2 && cur.text === "function") {
+    cur = code[prevIdx]
+    prevIdx--
   }
-  if (prev === null || prev.text === "export" || prev.text === "{" || prev.text === "}" || prev.text === ";") return true
-  if (allowExportDefault && prev.kind === "ident" && prev.text === "default" && !prev.afterDot) return true
-  return cur.ws === 2 && !NO_ASI_AFTER.has(prev.text)
+  const prev = prevIdx >= 0 ? code[prevIdx] : null
+  if (prev === null || prev.text === "{" || prev.text === "}" || prev.text === ";" || isKw(prev, "export")) return true
+  if (allowExportDefault && isKw(prev, "default") && prevIdx > 0 && isKw(code[prevIdx - 1], "export")) return true
+  if (prev.kind === "ident" && !prev.afterDot && EXPR_PREFIX_KW.has(prev.text)) return false
+  return cur.ws === 2 && !NO_ASI_AFTER.has(prev.text) && prev.text !== "<" && prev.text !== ">"
 }
 
 // Collects ONLY direct top-level (`depth === 0`) simple `const`/`let`/`var`/`function`/`class`
@@ -268,7 +273,7 @@ function collectAppTopDecls(code, match) {
     if (tok.text === "{" && match[i] !== -1) {
       const openP = prev?.text === ")" ? parenHead[i - 1] : -1
       const beforeP = openP > 0 ? code[openP - 1] : null
-      const isCtrl = beforeP && (CTRL_KW.has(beforeP.text) || (beforeP.text === "await" && openP > 1 && code[openP - 2]?.text === "for"))
+      const isCtrl = beforeP?.kind === "ident" && !beforeP.afterDot && (CTRL_KW.has(beforeP.text) || (beforeP.text === "await" && isKw(code[openP - 2], "for")))
       if (prev?.text === "=>" || (openP !== -1 && !isCtrl && prev.ws !== 2 && tok.openCtx !== CTX.BRACE_OBJ)) {
         i = match[i]
         continue
@@ -330,13 +335,13 @@ function walkTokens(code, fn) {
 
 function isInForInOfHeader(code, match, openIdx, i) {
   const prev = openIdx > 0 ? code[openIdx - 1] : null
-  const isFor = prev?.kind === "ident" && !prev.afterDot && (prev.text === "for" || (prev.text === "await" && openIdx > 1 && code[openIdx - 2]?.text === "for"))
+  const isFor = isKw(prev, "for") || (isKw(prev, "await") && isKw(code[openIdx - 2], "for"))
   if (!isFor) return false
   const close = match[openIdx]
   const depth = code[openIdx].depth + 1
   for (let p = i + 1; p < close; p++) {
     const t = code[p]
-    if (t.depth === depth && t.kind === "ident" && (t.text === "in" || t.text === "of")) return true
+    if (t.depth === depth && (isKw(t, "in") || isKw(t, "of"))) return true
     if (isOpenerTok(t) && match[p] > p) p = match[p]
   }
   return false
@@ -359,13 +364,6 @@ function hasReassignment(code, match, declIdx, names) {
       const openTok = code[openIdx]
       if (openTok.text === "(" && isInForInOfHeader(code, match, openIdx, i)) { reassigned = true; return }
       if (openTok.text !== "[" && openTok.text !== "{") continue
-      if (openTok.text === "[") {
-        // Only treat `[` after a plain identifier, private field, or `]` as indexing (`arr[x] = 1`);
-        // `[` after `)` (e.g. `if (true) [x] = [1]`) or `}` is conservatively treated as destructuring.
-        const before = openIdx > 0 ? code[openIdx - 1] : null
-        const isIndex = before && (before.kind === "private" || before.text === "]" || (before.kind === "ident" && (before.afterDot || !REGEX_KW.has(before.text))))
-        if (isIndex) continue
-      }
       let after = match[openIdx] + 1
       while (after < code.length && code[after].text === ")") after++
       if (code[after]?.text === "=") { reassigned = true; return }
@@ -375,13 +373,13 @@ function hasReassignment(code, match, declIdx, names) {
 }
 
 // Rewrites an ES module snippet into a local-binding IIFE expression, or returns null on any
-// unsupported construct (`#!`, `import`, `eval`, `with`, non-async `await`, top-level `return`,
+// unsupported construct (`#!`, unicode-escaped identifiers, `import`, `eval`, `with`, non-async `await`, top-level `return`,
 // `export let`/`var`/`default`/`*`/`from`, destructuring/duplicate/undeclared/`__proto__` exports,
 // reassigned exported `function`/`class`, or strict-mode syntax errors).
 function transformSnippet(src, filename) {
   if (src.startsWith("#!")) return null
   const parsed = tokenize(src)
-  if (!parsed) return null
+  if (!parsed || parsed.hasEscapedIdent) return null
   const { code, lastEnd, lastKind } = parsed
   const match = buildMatchClose(code)
   const { kinds: topKinds } = collectTopDeclared(code, match)
@@ -401,13 +399,13 @@ function transformSnippet(src, filename) {
 
   for (let i = 0; i < code.length; i++) {
     const tok = code[i]
-    if (tok.depth !== 0 || tok.kind !== "ident" || tok.text !== "export" || tok.afterDot) continue
+    if (tok.depth !== 0 || !isKw(tok, "export")) continue
     const next = code[i + 1]
     if (!next) return null
-    if (next.kind === "ident" && (next.text === "function" || next.text === "class" || next.text === "async")) {
+    if (isKw(next, "function") || isKw(next, "class") || isKw(next, "async")) {
       let p = i + 2
       if (next.text === "async") {
-        if (code[p]?.kind !== "ident" || code[p].text !== "function" || code[p].ws === 2) return null
+        if (!isKw(code[p], "function") || code[p].ws === 2) return null
         p++
       }
       if ((next.text === "function" || next.text === "async") && code[p]?.text === "*") p++
@@ -418,7 +416,7 @@ function transformSnippet(src, filename) {
       i = p
       continue
     }
-    if (next.kind === "ident" && next.text === "const") {
+    if (isKw(next, "const")) {
       let p = i + 2
       while (true) {
         const name = code[p]
@@ -442,7 +440,7 @@ function transformSnippet(src, filename) {
         if (local.kind !== "ident") return null
         p++
         let exported = local
-        if (code[p]?.kind === "ident" && code[p].text === "as") {
+        if (isKw(code[p], "as")) {
           exported = code[p + 1]
           if (!exported || exported.kind !== "ident") return null
           p += 2
@@ -455,7 +453,7 @@ function transformSnippet(src, filename) {
         if (code[p]?.text !== "}") return null
       }
       if (code[p]?.text !== "}") return null
-      if (code[p + 1]?.kind === "ident" && code[p + 1].text === "from") return null
+      if (isKw(code[p + 1], "from")) return null
       const hasSemi = code[p + 1]?.text === ";"
       edits.push({ start: tok.start, end: (hasSemi ? code[p + 1] : code[p]).end, text: ";" })
       i = hasSemi ? p + 1 : p
@@ -480,7 +478,7 @@ function transformSnippet(src, filename) {
     if (tok.text === "import") { forbidden = true; return }
     if (isObjKey) return
     if (tok.text === "eval" || tok.text === "with") { forbidden = true; return }
-    if (tok.text === "await" && prev?.text !== "for") {
+    if (tok.text === "await" && !isKw(prev, "for")) {
       // Outside `async`, `await` is an identifier so `await(1)` / `await\n1` would parse in a
       // classic Script; rewriting to `await void ` turns every non-async `await` into a SyntaxError
       // while leaving every valid `async` `AwaitExpression` syntactically unchanged.
@@ -506,7 +504,7 @@ function transformSnippet(src, filename) {
   return { code: iife, exports: new Set(exports.keys()), referencedIdents }
 }
 
-const isImportAttrKw = (tok) => tok?.kind === "ident" && (tok.text === "with" || tok.text === "assert")
+const isImportAttrKw = (tok) => isKw(tok, "with") || isKw(tok, "assert")
 
 function finishModuleSpec(code, match, specIdx) {
   let endIdx = specIdx
@@ -533,8 +531,8 @@ function parseImportDecl(code, match, i) {
   let p = i + 1
   while (p < code.length) {
     const cur = code[p]
-    if (cur.depth === 0 && cur.kind === "ident" && cur.text === "from" && code[p + 1]?.kind === "str") break
-    if (cur.depth === 0 && (cur.text === ";" || (cur.kind === "ident" && (cur.text === "import" || cur.text === "export")))) return null
+    if (cur.depth === 0 && isKw(cur, "from") && code[p + 1]?.kind === "str") break
+    if (cur.depth === 0 && (cur.text === ";" || isKw(cur, "import") || isKw(cur, "export"))) return null
     p++
   }
   if (p >= code.length || code[p + 1]?.kind !== "str") return null
@@ -554,7 +552,7 @@ function parseImportDecl(code, match, i) {
         if (imported.kind !== "ident" || imported.text === "__proto__") { valid = false; break }
         q++
         let local = imported
-        if (code[q]?.kind === "ident" && code[q].text === "as") {
+        if (isKw(code[q], "as")) {
           local = code[q + 1]
           if (!local || local.kind !== "ident") { valid = false; break }
           q += 2
@@ -566,13 +564,13 @@ function parseImportDecl(code, match, i) {
       }
       if (valid) inlinable = { kind: "named", specifiers }
     }
-  } else if (next.text === "*" && code[i + 2]?.text === "as" && code[i + 3]?.kind === "ident" && i + 4 === p) {
+  } else if (next.text === "*" && isKw(code[i + 2], "as") && code[i + 3]?.kind === "ident" && i + 4 === p) {
     locals.push(code[i + 3].text)
     inlinable = { kind: "ns", local: code[i + 3].text }
   }
   if (!inlinable) {
     for (let q = i + 1; q < p; q++) {
-      if (code[q].kind === "ident" && code[q].text !== "as" && code[q + 1]?.text !== "as") locals.push(code[q].text)
+      if (code[q].kind === "ident" && !isKw(code[q], "as") && !isKw(code[q + 1], "as")) locals.push(code[q].text)
     }
   }
   return { ...tail, kind: inlinable ? inlinable.kind : "other", inlinable, locals }
@@ -584,10 +582,10 @@ function parseReexportDecl(code, match, i) {
   let fromIdx = -1
   if (next.text === "{") {
     const close = match[i + 1]
-    if (close !== -1 && code[close + 1]?.kind === "ident" && code[close + 1].text === "from") fromIdx = close + 1
+    if (close !== -1 && isKw(code[close + 1], "from")) fromIdx = close + 1
   } else if (next.text === "*") {
-    if (code[i + 2]?.kind === "ident" && code[i + 2].text === "from") fromIdx = i + 2
-    else if (code[i + 2]?.text === "as" && code[i + 4]?.kind === "ident" && code[i + 4].text === "from") fromIdx = i + 4
+    if (isKw(code[i + 2], "from")) fromIdx = i + 2
+    else if (isKw(code[i + 2], "as") && isKw(code[i + 4], "from")) fromIdx = i + 4
   }
   if (fromIdx === -1 || code[fromIdx + 1]?.kind !== "str") return null
   return finishModuleSpec(code, match, fromIdx + 1)
@@ -651,7 +649,7 @@ function collectSnippetImports(code, match, snippetJs) {
     const tok = code[i]
     if (tok.kind === "ident") bumpId(tok.text)
     if (tok.depth !== 0) continue
-    if (tok.kind === "ident" && tok.text === "import" && !tok.afterDot && code[i + 1]?.text !== "(" && code[i + 1]?.text !== ".") {
+    if (isKw(tok, "import") && code[i + 1]?.text !== "(" && code[i + 1]?.text !== ".") {
       const decl = parseImportDecl(code, match, i)
       if (!decl) { seenNonImport = true; lastExternalOrder = Infinity; continue }
       for (const local of decl.locals) { appForbidden.add(local); bumpId(local) }
@@ -667,7 +665,7 @@ function collectSnippetImports(code, match, snippetJs) {
       i = decl.endIdx
       continue
     }
-    if (tok.kind === "ident" && tok.text === "export" && !tok.afterDot) {
+    if (isKw(tok, "export")) {
       const reexp = parseReexportDecl(code, match, i)
       if (reexp) {
         lastExternalOrder = Infinity
@@ -692,7 +690,7 @@ function collectSnippetImports(code, match, snippetJs) {
 export function inlineSnippets(appJs, snippetJs) {
   if (snippetJs.size === 0) return { code: appJs, inlined: new Set() }
   const parsed = tokenize(appJs)
-  if (!parsed) return { code: appJs, inlined: new Set() }
+  if (!parsed || parsed.hasEscapedIdent) return { code: appJs, inlined: new Set() }
   const match = buildMatchClose(parsed.code)
   const collected = collectSnippetImports(parsed.code, match, snippetJs)
   if (collected.bailAll) return { code: appJs, inlined: new Set() }
@@ -729,7 +727,7 @@ export function inlineSnippets(appJs, snippetJs) {
       if ((!blocked.has(rel) && referenced.has(rel)) || scannedExternal.has(rel)) continue
       scannedExternal.add(rel)
       const parsedExt = tokenize(snippetJs.get(rel))
-      if (!parsedExt) return { code: appJs, inlined: new Set() }
+      if (!parsedExt || parsedExt.hasEscapedIdent) return { code: appJs, inlined: new Set() }
       const beforeSize = blocked.size
       if (scanDynamicAndLiteralRefs(parsedExt.code, buildMatchClose(parsedExt.code), snippetJs, blocked, null, posix.dirname(rel))) {
         return { code: appJs, inlined: new Set() }
