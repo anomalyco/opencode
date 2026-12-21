@@ -6,6 +6,7 @@
 //! (`placeFlyout`, `select-dialog-machine.ts:348-359`).
 
 use std::any::TypeId;
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::{effort_label, is_default_effort};
@@ -15,7 +16,6 @@ use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Align, Color, El, Key, KeyEvent, KeyPlatform, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
-use rustc_hash::FxHasher;
 
 use super::hover::ModelHover;
 use super::{Kind, PickerHost, Pickers};
@@ -156,11 +156,21 @@ struct FlyoutInputs<'a> {
 }
 
 fn flyout_hash(host_type: TypeId, p: &Pal, stamp: (u64, u64), inputs: &FlyoutInputs<'_>) -> u64 {
-    let mut h = FxHasher::default();
+    let mut h = DefaultHasher::new();
     let group: &str = &inputs.model.group;
     let variants: &[String] = &inputs.model.variants;
     let lit = inputs.keyed.as_deref().or(inputs.hover_lit);
-    (host_type, p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()).hash(&mut h);
+    (
+        host_type,
+        p.theme,
+        p.generation,
+        p.dark,
+        p.forced,
+        p.readable,
+        opencode_ui::readability::stamp(),
+        opencode_ui::style::settled_software(),
+    )
+        .hash(&mut h);
     (
         opencode_i18n::locale().id(),
         opencode_i18n::direction() as u8,
