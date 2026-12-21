@@ -60,6 +60,30 @@ function load(env, file, maxSize) {
         : env.Images.LoadWorkspace(file.path, { maxSize });
 }
 
+function fileMenu(env, file) {
+    if (!file.local) return undefined;
+    return async (event) => {
+        const platform = env.App.Platform;
+        const reveal = platform === "macos" ? "showInFinder"
+            : platform === "windows" ? "rune.image.revealExplorer" : "rune.image.revealFolder";
+        const picked = await env.Menu.OpenAsync({
+            x: event.x, y: event.y, label: file.name,
+            items: [
+                ...(file.clip && file.path ? [{ id: "open", title: env.I18n.T("openFile") }] : []),
+                { id: "reveal", title: env.I18n.T(reveal) },
+                { id: "copy", title: env.I18n.T("copyUrl") },
+            ],
+        });
+        if (picked === "open") env.Workspace.OpenFile(env.state.session, file.path);
+        if (picked === "reveal") env.System.Reveal(file.local);
+        if (picked === "copy") {
+            const parts = file.local.split("/");
+            const drive = platform === "windows" ? `/${parts.shift()}/` : "";
+            env.System.CopyText(`file://${drive}${parts.map((part) => env.Server.EncodeUri(part)).join("/")}`);
+        }
+    };
+}
+
 function preview(env, { images, index }) {
     const file = images[index];
     const full = load(env, file, 2048);
@@ -74,7 +98,7 @@ function preview(env, { images, index }) {
     const unavailable = caption(env.I18n.T("unavailable"), "text-muted");
     const body = [
         ui.dialogHeader({ title: file.name, wrapTitle: false }),
-        ui.row({ w: "full", grow: 1, minH: 0, center: true, px: 12, pb: 12 }, [
+        ui.frame({ direction: "row", w: "full", grow: 1, minH: 0, center: true, px: 12, pb: 12, onContextMenu: fileMenu(env, file) }, [
             image ? ui.image({ image, label: file.name, w: "full", h: "full", fit: "contain" }, unavailable) : unavailable,
         ]),
     ];
@@ -101,37 +125,75 @@ function preview(env, { images, index }) {
     }, body);
 }
 
+function localFile(env, absolute) {
+    if (!absolute || !env.Server.IsLocal() || env.App.Platform === "web") return null;
+    // Match the timeline's local paths: no UNC shares, device paths or machine prefixes.
+    if (env.App.Platform === "windows") {
+        return /^[a-z]:[/\\]/i.test(absolute) ? absolute.replace(/\\/g, "/") : null;
+    }
+    return absolute.startsWith("/") && !absolute.startsWith("//") ? absolute : null;
+}
+
+function mediaSource(env, item, local, path) {
+    if (item.type !== "image" && item.type !== "audio" && item.type !== "video") return null;
+    if (item.blobID) return `/api/experimental/blob/${env.Server.EncodeUri(item.blobID)}/content`;
+    if (path || !local) return null;
+    // Like timeline images, read indexed exports outside the workspace through
+    // the server in their own directory. Preserve the slash in / and C:/.
+    const slash = local.lastIndexOf("/");
+    const directory = local.slice(0, slash === 0 || local[slash - 1] === ":" ? slash + 1 : slash);
+    const name = local.slice(slash + 1);
+    return `/api/fs/read/${env.Server.EncodeUri(name)}?location%5Bdirectory%5D=${env.Server.EncodeUri(directory)}`;
+}
+
 // Cached per item: each landing thumbnail redraws the panel, which lays out every loaded item again.
 function file(env, props, item) {
-    const key = `${item.id}:${item.blobID || ""}:${item.path || ""}:${props.directory || ""}`;
+    const key = `${item.id}:${item.blobID || ""}:${item.environmentID || ""}:${item.path || ""}:${props.directory || ""}`;
     const cached = env.state.files.get(key);
     if (cached) return cached;
     const name = item.name || item.path || item.mime;
-    const path = item.environmentID === "local" && item.path
-        ? env.Workspace.Relative(item.path, props.directory) : null;
-    const src = item.type === "image" && item.blobID
-        ? `/api/experimental/blob/${env.Server.EncodeUri(item.blobID)}/content` : null;
-    const out = { name, path, src, preview: item.type === "image" && Boolean(src || (path && env.Server.IsLocal())) };
+    const absolute = item.environmentID === "local" ? item.path : null;
+    const path = absolute ? env.Workspace.Relative(absolute, props.directory) : null;
+    const local = localFile(env, absolute);
+    const src = mediaSource(env, item, local, path);
+    const playable = (item.type === "audio" || item.type === "video") && env.App.Platform !== "web";
+    const clip = playable ? src || local : null;
+    const out = { name, path, local, src, clip, preview: item.type === "image" && Boolean(src || (path && local)) };
     env.state.files.set(key, out);
     return out;
 }
 
+function videoPreview(env, item) {
+    const player = require("./player").player(env, item, true);
+    return ui.col({ w: "full", h: "full" }, [
+        ui.dialogHeader({ title: item.file.name, wrapTitle: false }),
+        ui.frame({
+            direction: "col", w: "full", grow: 1, minH: 0, px: 12, pb: 12,
+            role: "button", label: env.I18n.T(player.help), onPress: player.press, onContextMenu: fileMenu(env, item.file),
+        }, [player.face]),
+    ]);
+}
+
 function card(env, props, item, width) {
     const { name, path } = item.file;
+    const player = item.file.clip ? require("./player").player(env, item) : null;
     const image = item.file.preview ? load(env, item.file, thumbnailSize) : null;
-    const fallback = ui.icon(icons[item.type], { size: 24, color: "text-muted" });
-    const open = item.file.preview ? () => env.Dialog.Open("image", { images: props.images, index: props.images.indexOf(item.file) })
+    const fallback = player ? player.face : ui.icon(icons[item.type], { size: 24, color: "text-muted" });
+    const open = player ? player.press
+        : item.file.preview ? () => env.Dialog.Open("image", { images: props.images, index: props.images.indexOf(item.file) })
         : path ? () => env.Workspace.OpenFile(props.sessionId, path) : undefined;
     const height = Math.floor(width * 0.68);
     const face = image ? ui.image({ image, w: "full", h: height, fit: "cover", radius: 6 }, fallback) : fallback;
-    return ui.col({
+    return ui.frame({
+        direction: "col",
         key: `media-card-${item.id}`, w: width, gap: 4, radius: 6, label: name,
-        help: env.I18n.T(item.file.preview ? "preview" : path ? "openFile" : "unavailable"),
+        help: env.I18n.T(player ? player.help : item.file.preview ? "preview" : path ? "openFile" : "unavailable"),
         role: open ? "button" : undefined, hover: open ? "surface-hover" : undefined, onPress: open,
+        onContextMenu: fileMenu(env, item.file),
     }, [
         ui.row({ w: "full", h: height, center: true, fill: "surface-2", radius: 6, clip: true }, [face]),
         ui.col({ w: "full", px: 4, py: 2 }, [
-            caption(name, "text-chrome"), caption(infoText(env, item), "text-muted"),
+            caption(name, "text-chrome"), caption(player?.info || infoText(env, item), "text-muted"),
         ]),
     ]);
 }
@@ -409,4 +471,4 @@ function render(env, props) {
     ])]);
 }
 
-module.exports = { render, preview };
+module.exports = { render, preview, videoPreview };

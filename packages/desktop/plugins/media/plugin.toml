@@ -2,6 +2,6 @@
 id = "media"
 name = "Session media"
 version = "0.1.0"
-contract = "1.15"
+contract = "1.23"
 description = "Open session files and jump to turns from group headings"
 entry = "init.js"
