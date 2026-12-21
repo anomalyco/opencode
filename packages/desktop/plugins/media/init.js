@@ -14,9 +14,15 @@ module.exports = plugin.defineWindow((ctx) => {
         server: "", session: "", turn: null, filter: "all", pages: 1, scroll: 0,
         shown: null, collected: null, collectSeq: 0, prompts: null, view: null,
         files: new Map(), group: false, revision: 0,
+        playback: { status: "idle" },
     };
     const enabled = () => Diagnostics.Get("media.enabled") === "on";
     const kinds = ["image", "video", "audio", "document"];
+
+    function stopPlayback() {
+        if (state.playback.status !== "idle") require("./player").dispatch(env, { type: "stop" });
+        if (env.Dialog.IsOpen("video")) env.Dialog.Close();
+    }
 
     function clearCache() {
         state.collected = null;
@@ -27,6 +33,7 @@ module.exports = plugin.defineWindow((ctx) => {
     function select(session) {
         const server = Servers.Current() || "local";
         if (state.session === session && state.server === server) return;
+        stopPlayback();
         state.server = server;
         state.session = session;
         state.turn = null;
@@ -48,6 +55,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // Back to the first page, for a new filter or turn.
     function restart() {
+        stopPlayback();
         state.pages = 1;
         state.scroll = 0;
         reset();
@@ -120,7 +128,12 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const env = {
         state, Server, Sessions, I18n, changed, reset, restart, page, total, kinds,
+        App: ctx.GetService("App"),
+        Audio: ctx.GetService("Audio"),
+        Video: ctx.GetService("Video"),
         Dialog: ctx.GetService("Dialog"),
+        Menu: ctx.GetService("Menu"),
+        System: ctx.GetService("System"),
         Workspace: ctx.GetService("Workspace"),
         Timeline: ctx.GetService("Timeline"),
         Images: ctx.GetService("Images"),
@@ -155,6 +168,13 @@ module.exports = plugin.defineWindow((ctx) => {
         render: (view, props) => require("./panel").preview(env, props.data),
     });
 
+    ctx.AddDialog({
+        id: "video",
+        title: I18n.T("expand"),
+        size: "fullscreen",
+        render: (view, props) => require("./panel").videoPreview(env, props.data),
+    });
+
     ctx.AddPanel({
         id: "main",
         title: I18n.T("title"),
@@ -165,6 +185,7 @@ module.exports = plugin.defineWindow((ctx) => {
         enabled,
         mobile: { title: I18n.T("title"), order: 35, kind: "menu", icon: "photo" },
         onClose() {
+            stopPlayback();
             state.pages = 1;
             state.scroll = 0;
             state.turn = null;

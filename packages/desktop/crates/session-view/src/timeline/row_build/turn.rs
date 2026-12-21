@@ -127,9 +127,6 @@ mod ops {
         fn build_question(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
             c.spec.wrap_question(self, id, status, payload, crate::question_row::view(self, p, &c.t.session, id, status, payload).pt(c.span.pt))
         }
-        fn build_secret(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
-            c.spec.wrap(self, crate::tools::secret::view(self, p, &c.t.session, id, status, payload).pt(c.span.pt))
-        }
         fn reasoning_scan(&self, c: &TurnCall<'_>, a: &ReasoningScanArgs<'_>) -> (TextScan, ThoughtStreamMeta) {
             stream_key::reasoning_scan_and_meta(self, c.t, a.mi, a.pi, a.msg, &c.spec.key, a.body, a.part_streaming, c.ctx.fade, a.pace)
         }

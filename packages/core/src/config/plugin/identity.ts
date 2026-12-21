@@ -4,7 +4,6 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { Config } from "../../config.js"
-import { Flag } from "../../flag.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
@@ -19,18 +18,7 @@ export const Plugin = define({
     const config = yield* Config.Service
     const integrations = yield* Integration.Service
     const fetch = yield* FetchHttpClient.Fetch
-    // Whether a provider without a sign-in reports that it needs one. Config can turn the flag on or off, so it is read
-    // again with each config change.
-    const flags = yield* Flag.Service
-    const required = { enabled: yield* flags.enabled("identity_status") }
-    const loaded = yield* ConfigEntryObserver.observe(
-      config,
-      ctx.event,
-      flags.enabled("identity_status").pipe(
-        Effect.tap((enabled) => Effect.sync(() => (required.enabled = enabled))),
-        Effect.andThen(integrations.reload()),
-      ),
-    )
+    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, integrations.reload())
     yield* integrations.transform((editor) => {
       const identities = Identity.configured(loaded.entries)
       for (const [providerID, provider] of Identity.providers(loaded.entries)) {
@@ -48,7 +36,7 @@ export const Plugin = define({
             id: provider.identity,
             identity,
             fetch,
-            required: required.enabled,
+            required: true,
           }),
           { first: true },
         )

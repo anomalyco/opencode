@@ -6,10 +6,6 @@ interface Usage {
   readonly input_tokens?: number | null
   readonly cache_read_input_tokens?: number | null
   readonly cache_creation_input_tokens?: number | null
-  readonly cache_creation?: {
-    readonly ephemeral_1h_input_tokens: number
-    readonly ephemeral_5m_input_tokens: number
-  } | null
   readonly output_tokens?: number
   readonly output_tokens_details?: { readonly thinking_tokens?: number } | null
 }
@@ -17,7 +13,6 @@ interface Usage {
 export function make() {
   const messages = new Map<string, { input: number; read: number; write: number; output: number; reasoning: number }>()
   let last: string | undefined
-  let creation: Usage["cache_creation"]
 
   function update(id: string, usage: Usage) {
     const saved = messages.get(id)
@@ -25,10 +20,7 @@ export function make() {
     if (!saved) {
       messages.set(id, counts)
       last = id
-      creation = undefined
     }
-    // The final delta often omits the breakdown sent with message_start.
-    if (id === last && usage.cache_creation) creation = usage.cache_creation
     counts.input = Math.max(counts.input, usage.input_tokens ?? 0)
     counts.read = Math.max(counts.read, usage.cache_read_input_tokens ?? 0)
     counts.write = Math.max(counts.write, usage.cache_creation_input_tokens ?? 0)
@@ -53,7 +45,6 @@ export function make() {
       const lastCall = last === undefined ? undefined : messages.get(last)
       const inputTotal = lastCall ? lastCall.input + lastCall.read + lastCall.write : undefined
       return {
-        ...(creation && { raw: { cache_creation: creation } }),
         inputTokens: {
           total: inputTotal,
           noCache: lastCall?.input,

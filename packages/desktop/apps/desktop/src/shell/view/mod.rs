@@ -301,6 +301,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 crate::dictation::window_left(s, false, tx);
                 changed |= crate::key_sequence::disarm_on_blur(s, tx) | crate::panels::disarm_close_guard(s);
                 crate::tabs::navigation::cancel(s);
+                crate::terminal::split::clear_held_keys(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]
                 if {

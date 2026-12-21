@@ -70,6 +70,46 @@ struct VirtualRowSpec {
     start_id: Option<String>, items: Rc<GroupPlan>, span: std::ops::Range<usize>,
     skip: usize, count: usize, top: f32, live: bool, fade: f32, script_diffs: bool,
 }
+struct StepHostSnap<'a> {
+    expanded: &'a crate::disclosure::Disclosures, knobs: &'a rune_knobs::Knobs,
+    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 9],
+}
+trait StepMemoHost: 'static {
+    fn step_snap(&self, session: &str) -> StepHostSnap<'_>;
+    fn copied_stamp(&self) -> u64;
+    fn copied_session_stamp(&self, session: &str) -> u64;
+    fn copied_stamp_containing(&self, needle: &str) -> u64;
+    fn wrap_and_blocks(&self, key: &str) -> (bool, u64, u64);
+    fn link_stamps(&self, session: &str) -> (u64, Option<u64>);
+    fn find_row_version(&self, key: &str) -> u64;
+    fn action_version(&self, id: &str) -> u64;
+    fn shown_calls(&self, id: &str) -> (usize, usize);
+    fn can_view_code(&self, session: &str, id: &str) -> bool;
+    fn shell_version(&self) -> u64;
+    fn shell_output_len(&self, id: &str) -> Option<usize>;
+    fn finished_shell(&self, session: &str, id: &str) -> Option<crate::tools::FinishedShellStamp>;
+    fn diagram_info(&self, session: &str) -> (Option<u64>, u32);
+    fn media_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64>;
+    fn script_file_version(&self, session: &str) -> u64;
+    fn text_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64>;
+    fn column_min_bits(&self, session: &str, cap: f32) -> u32;
+}
+const _: Option<&dyn StepMemoHost> = None;
+type DiagramStamp = (Option<u64>, Option<u64>, u32);
+struct StepMemoCtx<'a> {
+    host: &'a dyn StepMemoHost, expanded: &'a crate::disclosure::Disclosures, knobs: &'a rune_knobs::Knobs,
+    session: &'a str, group_key: &'a str, env_hash: u64,
+    geom: (f32, bool, f32, bool), reduced_motion: bool, detail_thinking: bool, flatten: bool, full_codemode: bool,
+    diff_gaps: std::cell::Cell<Option<bool>>, media: std::cell::Cell<Option<Option<u64>>>,
+    text: std::cell::Cell<Option<Option<u64>>>, diagram: std::cell::Cell<Option<DiagramStamp>>,
+    col_min: std::cell::Cell<Option<u32>>,
+}
+fn lazy_cell<T: Copy>(cell: &std::cell::Cell<Option<T>>, f: impl FnOnce() -> T) -> T {
+    if let Some(v) = cell.get() { return v; }
+    let v = f();
+    cell.set(Some(v));
+    v
+}
 
 mod ops {
     use std::collections::HashMap;
@@ -84,8 +124,8 @@ mod ops {
     use super::super::labels::{activity_words, used_words};
     use super::super::plan::{GroupPlan, Heading};
     use super::{
-        NewPlanCall, STEP_INSET, ThoughtsCall, VirtualRowSpec, WordsCall, build_virtual_row_ops,
-        chrome, finish_group_list,
+        NewPlanCall, STEP_INSET, StepHostSnap, StepMemoHost, ThoughtsCall, VirtualRowSpec,
+        WordsCall, build_virtual_row_ops, chrome, finish_group_list,
     };
     use crate::TimelineHost;
     use crate::activity::{event_row, events};
@@ -96,6 +136,7 @@ mod ops {
     use crate::tools::{Call, Ctx};
 
     pub(super) trait GroupOps: 'static {
+        fn step_memo(&self) -> &dyn StepMemoHost;
         fn expanded(&self) -> &Disclosures;
         fn knobs(&self) -> &Knobs;
         fn ends(&self) -> &Ends;
@@ -131,7 +172,42 @@ mod ops {
 
     const _: Option<&dyn GroupOps> = None;
 
+    impl<S: TimelineHost> StepMemoHost for S {
+        fn step_snap(&self, session: &str) -> StepHostSnap<'_> {
+            StepHostSnap {
+                expanded: <S as TimelineHost>::expanded(self), knobs: <S as TimelineHost>::knobs(self),
+                detail: <S as TimelineHost>::timeline_detail(self), session_dir: <S as TimelineHost>::session_directory(self, session),
+                source_id: <S as TimelineHost>::transcript_source_id(self),
+                flags: [
+                    <S as TimelineHost>::is_settled_software(self), <S as TimelineHost>::software_decorative_reduced(self),
+                    <S as TimelineHost>::smooth_timeline(self), <S as TimelineHost>::reduced_motion(self),
+                    crate::disclosure::springing(self), <S as TimelineHost>::assistive(self),
+                    <S as TimelineHost>::timeline_tiles(self), <S as TimelineHost>::flatten_code_mode(self),
+                    <S as TimelineHost>::full_codemode(self, session),
+                ],
+            }
+        }
+        fn copied_stamp(&self) -> u64 { crate::copied::stamp(self) }
+        fn copied_session_stamp(&self, session: &str) -> u64 { <S as TimelineHost>::copied_state(self).session_stamp(session) }
+        fn copied_stamp_containing(&self, needle: &str) -> u64 { crate::copied::stamp_containing(self, needle) }
+        fn wrap_and_blocks(&self, key: &str) -> (bool, u64, u64) { (<S as TimelineHost>::wrap_code_blocks(self), <S as TimelineHost>::code_blocks_version(self), <S as TimelineHost>::code_wrap_row_info(self, key).0) }
+        fn link_stamps(&self, session: &str) -> (u64, Option<u64>) { (<S as TimelineHost>::code_links_version(self, session), <S as TimelineHost>::reply_link_help_version()) }
+        fn find_row_version(&self, key: &str) -> u64 { <S as TimelineHost>::find_row_version(self, key) }
+        fn action_version(&self, id: &str) -> u64 { <S as TimelineHost>::tool_row_action_version(self, id) }
+        fn shown_calls(&self, id: &str) -> (usize, usize) { crate::tools::shown_calls(self, id) }
+        fn can_view_code(&self, session: &str, id: &str) -> bool { crate::tools::can_view_code(self, session, id) }
+        fn shell_version(&self) -> u64 { <S as TimelineHost>::shell_output_version(self) }
+        fn shell_output_len(&self, id: &str) -> Option<usize> { <S as TimelineHost>::shell_output(self, id).map(str::len) }
+        fn finished_shell(&self, session: &str, id: &str) -> Option<crate::tools::FinishedShellStamp> { crate::tools::finished_shell_stamp(self, session, id) }
+        fn diagram_info(&self, session: &str) -> (Option<u64>, u32) { (<S as TimelineHost>::diagrams(self).open_id(), crate::genui::diagram_width_for(self, Some(session)).to_bits()) }
+        fn media_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64> { plan.deps.media_stamp(self, session) }
+        fn script_file_version(&self, session: &str) -> u64 { <S as TimelineHost>::script_file_version(self, session) }
+        fn text_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64> { plan.deps.text_stamp(self, session) }
+        fn column_min_bits(&self, session: &str, cap: f32) -> u32 { crate::tools::column_min(self, session, cap).to_bits() }
+    }
+
     impl<S: TimelineHost> GroupOps for S {
+        fn step_memo(&self) -> &dyn StepMemoHost { self }
         fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
         fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
         fn ends(&self) -> &Ends { <S as TimelineHost>::ends(self) }
@@ -419,11 +495,41 @@ fn prepare_open_group(
     }
 }
 
+impl<'a> StepMemoCtx<'a> {
+    #[inline(never)]
+    fn new(host: &'a dyn StepMemoHost, p: &Pal, scope: (&'a str, &'a str, usize), geom: (f32, bool, f32, bool)) -> Self {
+        use std::cell::Cell;
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let snap = host.step_snap(scope.0);
+        let (top, live, fade, script_diffs) = geom;
+        let fold = crate::disclosure::fold(snap.knobs);
+        let tile_knobs = if snap.flags[6] { crate::activity::tiles::knobs_stamp(snap.knobs) } else { 0u16 };
+        let mut h = DefaultHasher::new();
+        (
+            scope, (p.theme, p.generation, p.dark, p.forced, p.readable, rune::theme::blends_srgb()),
+            (opencode_ui::readability::stamp(), rune::text::font_epoch(), opencode_i18n::locale().id(), opencode_i18n::direction() as u8),
+            (crate::scroller::device_scale().to_bits(), crate::style::hover_none(), crate::style::content_w().to_bits(), crate::style::narrow()),
+            (snap.flags, snap.detail, snap.source_id, snap.session_dir),
+            (top.to_bits(), live, fade.to_bits(), script_diffs),
+            [fold.duration.to_bits(), fold.bounce.to_bits(), snap.knobs.get(&crate::disclosure::FOLD_FEATHER).to_bits(), snap.knobs.get(&crate::knobs::ROW_GROWTH).to_bits()],
+            (live.then(|| crate::knobs::working_shimmer_knobs(snap.knobs)), tile_knobs),
+            [rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()],
+        ).hash(&mut h);
+        Self {
+            host, expanded: snap.expanded, knobs: snap.knobs, session: scope.0, group_key: scope.1,
+            env_hash: h.finish(), geom, reduced_motion: snap.flags[3],
+            detail_thinking: snap.detail.expanded(crate::detail::Category::Thinking),
+            flatten: snap.flags[7], full_codemode: snap.flags[8],
+            diff_gaps: Cell::new(None), media: Cell::new(None), text: Cell::new(None), diagram: Cell::new(None), col_min: Cell::new(None),
+        }
+    }
+}
+
 #[inline(never)]
 fn build_virtual_row_ops(s: &dyn ops::GroupOps, pal: &Pal, r: &VirtualRowSpec, j: usize) -> El {
     chrome::build_virtual_group_row(
         chrome::VirtualGroupRowArgs {
-            expanded: &|| s.expanded(), knobs: &|| s.knobs(), reduced_motion: &|| s.reduced_motion(),
+            pal, step_memo: s.step_memo(),
             group_marks: &r.group_marks, items: &r.items, span: &r.span,
             start_id: r.start_id.as_deref(), session: &r.session, group_key: &r.group_key,
             skip: r.skip, count: r.count, j, top: r.top, live: r.live, fade: r.fade, script_diffs: r.script_diffs,
@@ -443,6 +549,7 @@ fn draw_group(s: &dyn ops::GroupOps, p: &Pal, a: DrawGroupCall<'_>) -> El {
         p,
         chrome::DrawGroupArgs { session, key, heading, plan, turn, start_id, live, fade },
         &chrome::DrawGroupHooks {
+            step_memo: s.step_memo(),
             expanded: &|| s.expanded(),
             knobs: &|| s.knobs(),
             ends: &|| s.ends(),

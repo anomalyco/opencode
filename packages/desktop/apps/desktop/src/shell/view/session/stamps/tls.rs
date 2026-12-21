@@ -189,7 +189,8 @@ fn trim_deque_retain<T>(cell: &RefCell<VecDeque<T>>, mut keep: impl FnMut(&mut T
 
 /// Evicts closed-session entries and shrinks excess capacity across session-page stamp TLS tables
 /// on single-window idle rest or periodic maintenance while keeping every `keep_ids` session
-/// (active route and open desktop tabs) warm so returning to an open tab avoids cold rescans.
+/// (active route and open desktop tabs) warm so returning to an open tab avoids cold rescans, and
+/// releases the sidebar age-width and narrow-chrome text-width `StampCache` allocations.
 pub(crate) fn rest_trim(keep_ids: &[&str]) {
     let kept = |sid: &str| keep_ids.contains(&sid);
     CHROME_CACHE.with(|c| trim_deque_retain(c, |e| kept(&e.id)));
@@ -242,10 +243,13 @@ pub(crate) fn rest_trim(keep_ids: &[&str]) {
             true
         });
     });
+    crate::shell::navigation::row::design::clear_age_width_cache();
+    crate::shell::view::narrow::clear_text_w_cache();
 }
 
 /// Owned heap bytes retained by session-page stamp TLS caches (`chrome`, `subagent_children`,
-/// `transcript_refs`, `session_inbox`, and `session_scan`).
+/// `transcript_refs`, `session_inbox`, and `session_scan`) plus the sidebar age-width and
+/// narrow-chrome text-width `StampCache` tables.
 #[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes() -> usize {
     let chrome = CHROME_CACHE.with(|cell| {
@@ -347,6 +351,8 @@ pub(crate) fn estimated_bytes() -> usize {
         .saturating_add(refs)
         .saturating_add(inbox)
         .saturating_add(scan)
+        .saturating_add(crate::shell::navigation::row::design::age_width_cache_bytes())
+        .saturating_add(crate::shell::view::narrow::text_w_cache_bytes())
 }
 
 pub(super) fn scan_prose_full(text: &opencode_kit::model::ProseText, media_flags: &mut u8) {

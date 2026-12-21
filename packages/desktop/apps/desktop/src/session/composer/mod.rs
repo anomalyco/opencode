@@ -11,7 +11,6 @@ pub mod pickers;
 pub mod pill_menu;
 pub mod prompt_history;
 pub mod quote;
-pub mod secrets;
 pub mod slash;
 pub mod suggestions;
 pub mod undo;

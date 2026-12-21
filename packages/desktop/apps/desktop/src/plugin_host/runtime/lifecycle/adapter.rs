@@ -24,7 +24,6 @@ use opencode_storage::Lookup;
 use rune::{Tracked, Tx};
 use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{Compiled, Data, ErrorKind, JsVal, Script, Sources};
-use serde_json::Value;
 
 use super::super::boot::{self, save_record};
 use super::super::engine::{self, PollVmsArgs};
@@ -69,12 +68,29 @@ struct BadgeScopeKey {
     source: (u64, u64), sessions: (u64, u64), checkout: (u64, u64),
 }
 
-/// Per-window untracked badge-scope & running-VM count cache (registered in `PluginHostFeature::register`).
+/// Unique even ASCII `WakeKey` (`b"askp_rtp"`, LSB `0`) for deferred `askpass` wake retries.
+#[cfg(not(target_arch = "wasm32"))]
+const ASKPASS_RETRY_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x6173_6b70_5f72_7470);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Default)]
+enum AskpassRetryWake {
+    #[default]
+    Idle,
+    Armed { due: rune::time::Instant, due_clock: f64 },
+    ArmedRelative,
+}
+
+/// Per-window untracked badge-scope, running-VM count, and `askpass` retry-wake state
+/// (registered in `PluginHostFeature::register`).
 #[derive(Default)]
 pub(crate) struct BadgeScopeStamp {
     badge: Cell<Option<BadgeScopeKey>>,
     /// Cached `(plugins_id, plugins_ver, contrib_epoch, running_vm_count)`.
     running_vms: Cell<(u64, u64, u64, u32)>,
+    /// Per-window armed state for [`ASKPASS_RETRY_WAKE_KEY`].
+    #[cfg(not(target_arch = "wasm32"))]
+    askpass_retry_wake: Cell<AskpassRetryWake>,
 }
 
 pub(crate) static BADGE_SCOPE_STAMP: opencode_kernel::Slot<BadgeScopeStamp> = opencode_kernel::Slot::new();
@@ -138,17 +154,73 @@ pub(super) fn running_vm_count(app: &App) -> u32 {
 /// the boot packet and `stores::load` hydrating `plugin.debug` (which wakes `debug` in
 /// `boot::start_later` if `visible: true` was saved).
 pub(in crate::plugin_host::runtime) fn debug_bar_shown() -> bool {
+    // Matches `opencode_storage::plugin_namespace("debug")` without allocating.
+    const DEBUG_NS: &str = "plugin.debug";
+    #[cfg(not(target_arch = "wasm32"))]
+    static ENV_MEMORY_LOG: OnceLock<bool> = OnceLock::new();
+    #[derive(serde::Deserialize)]
+    struct BarVisible {
+        #[serde(default)]
+        visible: bool,
+    }
     if services::diag::memory_log_active() { return true; }
     #[cfg(not(target_arch = "wasm32"))]
-    if std::env::var_os("OPENCODE_DESKTOP_MEMORY_LOG").is_some_and(|v| !v.is_empty()) { return true; }
-    let ns = opencode_storage::plugin_namespace("debug");
-    let value = match crate::storage::plugin_value(&ns, "bar") {
-        Lookup::Pending => crate::storage::boot_packet().map_or(Lookup::Pending, |b| b.plugin_value(&ns, "bar")),
+    if *ENV_MEMORY_LOG.get_or_init(|| {
+        std::env::var_os("OPENCODE_DESKTOP_MEMORY_LOG").is_some_and(|v| !v.is_empty())
+    }) {
+        return true;
+    }
+    let value = match crate::storage::plugin_value(DEBUG_NS, "bar") {
+        Lookup::Pending => crate::storage::boot_packet().map_or(Lookup::Pending, |b| b.plugin_value(DEBUG_NS, "bar")),
         ready => ready,
     };
     match value {
         Lookup::Pending => false,
-        Lookup::Ready(v) => v.and_then(|v| serde_json::from_str::<Value>(&v).ok()).and_then(|v| v.get("visible")?.as_bool()).unwrap_or(false),
+        Lookup::Ready(v) => v.is_some_and(|v| {
+            v.trim_ascii_start().starts_with('{')
+                && serde_json::from_str::<BarVisible>(&v).is_ok_and(|bar| bar.visible)
+        }),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sync_askpass_retry_wake(app: &App, due: Option<rune::time::Instant>, tx: &mut Tx) {
+    let cell = app.kernel.slots.try_untracked(&BADGE_SCOPE_STAMP).map(|s| &s.askpass_retry_wake);
+    let Some(due) = due else {
+        match cell {
+            Some(c) if matches!(c.get(), AskpassRetryWake::Idle) => {}
+            Some(c) => {
+                c.set(AskpassRetryWake::Idle);
+                tx.cancel_wake(ASKPASS_RETRY_WAKE_KEY);
+            }
+            None => tx.cancel_wake(ASKPASS_RETRY_WAKE_KEY),
+        }
+        return;
+    };
+    let now = rune::time::Instant::now();
+    let clock = tx.clock();
+    let delay = due.saturating_duration_since(now);
+    let due_clock = clock + delay.as_secs_f64();
+    let finite = clock.is_finite() && due_clock.is_finite();
+    if let Some(c) = cell
+        && finite
+        && due > now
+        && let AskpassRetryWake::Armed { due: prev_due, due_clock: prev_clock } = c.get()
+        && prev_due == due
+        && prev_clock > clock
+    {
+        return;
+    }
+    if finite {
+        if let Some(c) = cell {
+            c.set(AskpassRetryWake::Armed { due, due_clock });
+        }
+        tx.wake_at_key(ASKPASS_RETRY_WAKE_KEY, due_clock);
+    } else {
+        if let Some(c) = cell {
+            c.set(AskpassRetryWake::ArmedRelative);
+        }
+        tx.wake_after_key(ASKPASS_RETRY_WAKE_KEY, delay);
     }
 }
 
@@ -441,9 +513,7 @@ impl PluginLifecycleHost for App {
         }
         poll_state::settle(self, to_poll_snap(snap), changed, asked, dormant_serviced, tx);
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(due) = services::askpass::next_retry_deadline() {
-            tx.wake_after(due.saturating_duration_since(rune::time::Instant::now()));
-        }
+        sync_askpass_retry_wake(self, services::askpass::next_retry_deadline(), tx);
     }
     fn poll_media_untracked(&self) -> PollMediaBatch {
         let (img_changed, media_changed, audio_levels, video_changes) = poll_state::poll_media(plugins_untracked(self));

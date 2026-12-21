@@ -189,6 +189,7 @@ pub fn select_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab
         && ws.tabs.iter().any(|t| t.id == tab_id)
         && ws.active.as_deref() != Some(tab_id)
     {
+        ws.tabs.iter().for_each(|t| t.retained.clear_held_keys());
         ws.active = Some(tab_id.to_owned());
         changed = true;
     }

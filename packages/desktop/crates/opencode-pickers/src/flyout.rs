@@ -5,12 +5,16 @@
 //! once, 160 pt wide, 6 pt past the dialog's edge (`LIST.inset + 6 pt` from the row's end) with its first option level with the row
 //! (`placeFlyout`, `select-dialog-machine.ts:348-359`).
 
+use std::any::TypeId;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use opencode_kit::model::{effort_label, is_default_effort};
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, MENU};
 use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Align, Color, El, Key, KeyEvent, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, El, Key, KeyEvent, KeyPlatform, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::hover::ModelHover;
@@ -140,19 +144,57 @@ mod flyout_ops {
     }
 }
 
-#[inline(never)]
-fn view_inner(s: &dyn flyout_ops::FlyoutOps, p: &Pal) -> Option<El> {
-    let pk = s.pickers();
-    let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
-    if !s.picker_items().iter().any(|it| it.key == flyout) {
-        return None;
-    }
-    let model = pk.catalog.models.find_first_key(flyout)?;
-    let keyed = active_option_key_in(pk);
-    let lit = keyed.as_deref().or_else(|| pk.hover.lit());
-    let now = s.model_effort(flyout).unwrap_or_default();
+struct FlyoutInputs<'a> {
+    flyout: &'a str,
+    model: &'a super::Model,
+    keyed: Option<String>,
+    hover_lit: Option<&'a str>,
+    now: String,
+    budget: Option<(String, bool)>,
+    is_favorite: bool,
+    context: u64,
+}
+
+fn flyout_hash(host_type: TypeId, p: &Pal, stamp: (u64, u64), inputs: &FlyoutInputs<'_>) -> u64 {
+    let mut h = DefaultHasher::new();
+    let group: &str = &inputs.model.group;
+    let variants: &[String] = &inputs.model.variants;
+    let lit = inputs.keyed.as_deref().or(inputs.hover_lit);
+    (
+        host_type,
+        p.theme,
+        p.generation,
+        p.dark,
+        p.forced,
+        p.readable,
+        opencode_ui::readability::stamp(),
+        opencode_ui::style::settled_software(),
+    )
+        .hash(&mut h);
+    (
+        opencode_i18n::locale().id(),
+        opencode_i18n::direction() as u8,
+        opencode_ui::keymap::overrides::version(),
+        KeyPlatform::current(),
+    )
+        .hash(&mut h);
+    (stamp, rune::text::font_epoch(), rune::text::system_fonts_enabled()).hash(&mut h);
+    (inputs.flyout, group, variants, inputs.model.inputs, inputs.model.tools(), inputs.context, inputs.is_favorite).hash(&mut h);
+    (
+        inputs.keyed.as_deref(),
+        lit,
+        inputs.now.as_str(),
+        inputs.budget.as_ref().map(|(label, reached)| (label.as_str(), *reached)),
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
+fn build_flyout(s: &dyn flyout_ops::FlyoutOps, p: &Pal, inputs: FlyoutInputs<'_>) -> El {
+    let FlyoutInputs { flyout, model, keyed, hover_lit, now, budget, is_favorite, context } = inputs;
+    let lit = keyed.as_deref().or(hover_lit);
     let mut list = col().key("effort-options").w_full().py(MENU.inset);
-    if let Some((label, reached)) = s.model_budget(flyout) {
+    if let Some((label, reached)) = budget {
         list = list.child(text(label).font(UI).color(if reached { p.v2.danger.fg } else { p.muted }).padding(8.0)).child(separator(p, "budget-rule"));
     }
     let measure = |text: &str, style| rune::text::measure(text, &[], style, None).0;
@@ -165,14 +207,13 @@ fn view_inner(s: &dyn flyout_ops::FlyoutOps, p: &Pal) -> Option<El> {
         flyout_w = flyout_w.max(row_chrome + measure(&label, UI) + pop::SLOT);
         let id = format!("effort-{}", if default { "default" } else { effort.as_str() });
         let is_checked = if default { is_default_effort(&now) } else { effort == now };
-        let check = icon(&ic::CHECK, pop::SLOT).color(p.icon);
-        let indicator = row().key("indicator").size(pop::SLOT, pop::SLOT).center().children(is_checked.then_some(check));
+        let indicator = row().key("indicator").size(pop::SLOT, pop::SLOT).center().children(is_checked.then(|| icon(&ic::CHECK, pop::SLOT).color(p.icon)));
         let key = flyout.to_owned();
         let spec = flyout_ops::ItemSpec { lit, id: &id, role: "menuitemradio", checked: Some(is_checked), label: &label, end: indicator };
         list = list.child(s.item(p, spec, flyout_ops::ItemAction::ChooseEffort { key, effort }));
     }
     list = list.child(separator(p, "effort-separator"));
-    let favorite = if pk.prefs.is_favorite(flyout) { opencode_i18n::t!("dialog.model.unfavorite") } else { opencode_i18n::t!("dialog.model.favorite") };
+    let favorite = if is_favorite { opencode_i18n::t!("dialog.model.unfavorite") } else { opencode_i18n::t!("dialog.model.favorite") };
     let fav_caps = opencode_ui::keymap::base::Bind::Favorite.keycaps();
     flyout_w = flyout_w.max(row_chrome + measure(favorite, UI) + opencode_ui::keycap::chord_width(&fav_caps, opencode_ui::keycap::Size::Sm));
     let key = flyout.to_owned();
@@ -180,7 +221,6 @@ fn view_inner(s: &dyn flyout_ops::FlyoutOps, p: &Pal) -> Option<El> {
     let fav_spec = flyout_ops::ItemSpec { lit, id: "effort-favorite", role: "menuitem", checked: None, label: favorite, end: keycaps(p, fav_caps, fav_lit) };
     list = list.child(s.item(p, fav_spec, flyout_ops::ItemAction::ToggleFavorite { key }));
     list = list.child(separator(p, "details-separator"));
-    let context = pk.catalog.limits.get(&model.key).copied().unwrap_or(0);
     let summary = opencode_i18n::t!("model.details.summary", provider = &*model.group, context = compact(context));
     flyout_w = flyout_w.max(2.0 * (12.0 + MENU.inset) + measure(&summary, STATS));
     let max_w = rune::memo::layout("picker-model-scrim")
@@ -207,12 +247,40 @@ fn view_inner(s: &dyn flyout_ops::FlyoutOps, p: &Pal) -> Option<El> {
     if let Some(dx) = slide_inward_dx(flyout_w) {
         placed = placed.offset(dx, 0.0).offset_motion(rune::Anim::INSTANT);
     }
-    Some(placed)
+    placed
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn flyout_ops::FlyoutOps, p: &Pal, host_type: TypeId) -> Option<El> {
+    let pk = s.pickers();
+    let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
+    if !s.picker_items().iter().any(|it| it.key == flyout) {
+        return None;
+    }
+    let model = pk.catalog.models.find_first_key(flyout)?;
+    let inputs = FlyoutInputs {
+        flyout,
+        model,
+        keyed: active_option_key_in(pk),
+        hover_lit: pk.hover.lit(),
+        now: s.model_effort(flyout).unwrap_or_default(),
+        budget: s.model_budget(flyout),
+        is_favorite: pk.prefs.is_favorite(flyout),
+        context: pk.catalog.limits.get(&model.key).copied().unwrap_or(0),
+    };
+    let Some(stamp) = rune::text::metrics_stamp() else {
+        return Some(build_flyout(s, p, inputs));
+    };
+    let hash = flyout_hash(host_type, p, stamp, &inputs);
+    // Reuse Rune's bounded, rest-evicted memo table (no extra TLS cache) so unchanged commits skip
+    // `rune::text::measure`, `Bind::Favorite::keycaps`, `chord_width`, and subtree rebuilds.
+    // `rune::memo` preserves the matching `"effort-flyout"` root key and records layout reads.
+    Some(rune::memo("effort-flyout", hash, || build_flyout(s, p, inputs)))
 }
 
 /// The flyout, when one is open.
 pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
-    view_inner(s, p)
+    view_inner(s, p, TypeId::of::<S>())
 }
 
 /// Routes keys while `#effort-flyout` holds focus: picker/flyout navigation runs first, and plain
@@ -282,12 +350,16 @@ fn item<S: PickerHost>(
     let flyout_ops::ItemSpec { lit, id, role, checked, label, end } = spec;
     let option = id.to_owned();
     let lit = lit == Some(id);
-    let mut r = row().key(id.to_owned()).role(role).label(label.to_owned()).h(MENU.row_h).w_full().pl(MENU.pad_l).pr(MENU.pad_r).gap(8.0).center_y().radius(MENU.row_radius)
+    let mut r = row().key(id).role(role).label(label.to_owned()).h(MENU.row_h).w_full().pl(MENU.pad_l).pr(MENU.pad_r).gap(8.0).center_y().radius(MENU.row_radius)
         .fill(if lit { p.hover } else { Color::TRANSPARENT })
         .transition(Transition::none())
         .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| {
-            tx.instant();
-            super::hover::option_hovered(s, &option, inside);
+            if super::hover::option_hovered_changes(&s.pickers().hover, &option, inside) {
+                tx.instant();
+                super::hover::option_hovered(s, &option, inside);
+            } else {
+                tx.live_only();
+            }
         })
         .on_press(press)
         .child(text(label.to_owned()).key("label").font(UI).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())

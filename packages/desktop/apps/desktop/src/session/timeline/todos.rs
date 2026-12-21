@@ -24,7 +24,7 @@ mod notices_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod prompt_folds_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod secret_split;
+mod question_row_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod working_split;
 pub(crate) mod split;
@@ -237,7 +237,9 @@ impl Feature<App> for TimelineExtrasFeature {
             builder.add_close("markdown_images.close", md_images_split::on_close);
             builder.add_setup("prompt_folds.waker", prompt_folds_split::setup_waker);
             builder.add_close("prompt_folds.close", prompt_folds_split::on_close);
-            builder.add_setup("secret_forms.waker", secret_split::setup_waker);
+            builder.add_setup("approval_dock.waker", approval_dock_split::setup_waker);
+            builder.add_close("approval_dock.close", approval_dock_split::on_close);
+            builder.add_setup("question_row.waker", question_row_split::setup_waker);
             builder.add_setup("stream_motion.waker", working_split::setup_waker);
         }
         builder.schedule(crate::tick::stage::DERIVE_TIMELINE, "timeline_extras.todos", sync);
@@ -259,4 +261,49 @@ impl Feature<App> for TimelineExtrasFeature {
             },
         );
     }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod approval_dock_split {
+    use opencode_kernel::Slot;
+    use rune::{Tx, WakeKey, Waker};
+    use session_view::dock::{DockLoadState, has_deferred, has_request, install_split_hooks, register_host, reset_on_close, set_load_state, take_deferred, take_requests};
+    use crate::App;
+    use crate::surfaces::split::hook_driver::{HookFuture, HookMode, HookSplitDriver, HookSplitLocal, HookSplitSpec, StaleToast, invalidate_instant, reload_or_toast};
+
+    /// Unique even ASCII `WakeKey` (`b"aprvdoc0"`, LSB `0`).
+    const WAKE_KEY: WakeKey = WakeKey::new(0x6170_7276_646f_6330);
+    const SURFACE_NAME: &str = "the approval dock";
+    static SPLIT: Slot<HookSplitDriver> = Slot::new_untracked_mut();
+    thread_local! { static LOCAL: HookSplitLocal = const { HookSplitLocal::new() }; }
+    static SPEC: HookSplitSpec = HookSplitSpec {
+        slot: &SPLIT, local: &LOCAL, wake_key: WAKE_KEY, load: load_boxed, poll_fn: poll,
+        register_host: || register_host(|| SPEC.wake(), |h| reload_or_toast(h, SURFACE_NAME)),
+        has_request, take_requests,
+        set_loading: || set_load_state(DockLoadState::Loading),
+        set_failed: |stale| set_load_state(DockLoadState::Failed { stale }),
+        on_close_discard: Some(reset_on_close),
+        mode: HookMode::Retryable {
+            surface: SURFACE_NAME, stale_toast: StaleToast::Once,
+            on_failed: Some(|s, tx, changed| { if changed && has_deferred() { repaint(s, tx); } }),
+            on_retry_pending: Some(|s, tx| { if has_deferred() { repaint(s, tx); } }),
+        },
+    };
+    fn repaint(s: &App, tx: &mut Tx) { s.kernel.slots.touch(&crate::question::QUESTION); invalidate_instant(tx); }
+    fn install_hooks(s: &mut App, tx: &mut Tx) {
+        install_split_hooks::<App>();
+        set_load_state(DockLoadState::Ready);
+        if take_deferred() { repaint(s, tx); }
+        tx.instant();
+    }
+    mod loader {
+        use super::install_hooks;
+        use crate::surfaces::split::hook_driver::HookModule;
+        #[rune::split("approval_dock")]
+        pub(super) async fn load_approval_dock_module() -> HookModule { HookModule(install_hooks) }
+    }
+    fn load_boxed() -> HookFuture { Box::pin(loader::load_approval_dock_module()) }
+    fn poll(s: &mut App, tx: &mut Tx) -> bool { SPEC.poll(s, tx) }
+    pub(super) fn setup_waker(s: &mut App, waker: Waker) { SPEC.setup_waker(s, waker); }
+    pub(super) fn on_close(s: &mut App) { SPEC.on_close(s); }
 }

@@ -260,9 +260,6 @@ impl session_view::dock::DockHost for App {
     fn dock_dismiss_form(&mut self, id: &str) {
         self.dismiss_form(id);
     }
-    fn dock_save_secret(&mut self, req: session_view::dock::secret::SaveRequest, _tx: &mut Tx) {
-        self.save_secret_form(req);
-    }
     fn dock_waiting(&self, id: &str) -> bool {
         self.pending.iter().any(|p| p.id() == id)
     }
@@ -526,22 +523,6 @@ impl ComposerHost for App {
             chips.extend(crate::add_selection::chips(self, p));
         }
         chips
-    }
-    fn composer_secret_chips(&self, p: &Pal) -> Vec<El> {
-        if attach_queue_untracked()
-            && self.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) == 0
-        {
-            return Vec::new();
-        }
-        crate::session::composer::secrets::chips(self, p)
-    }
-    fn composer_secret_editor(&self, p: &Pal) -> Option<El> {
-        if attach_queue_untracked()
-            && self.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) == 0
-        {
-            return None;
-        }
-        crate::session::composer::secrets::bar_view(self, p)
     }
     fn composer_has_extra_payload(&self) -> bool {
         self.kernel.slots.get(&crate::quote::QUOTE).any()

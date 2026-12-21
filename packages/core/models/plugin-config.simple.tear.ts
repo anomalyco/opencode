@@ -61,8 +61,8 @@ export interface PluginConfigSnap extends EventBusSnap {
   readonly pcEntries: string[]
   readonly pcHasHook: boolean
   readonly pcHookOrder: PcHookSlot[]
-  readonly pcFlags: { readonly mcp_apps: boolean; readonly env_secrets: boolean }
-  readonly pcFlagsExpected: { readonly mcp_apps: boolean; readonly env_secrets: boolean }
+  readonly pcFlags: { readonly mcp_apps: boolean }
+  readonly pcFlagsExpected: { readonly mcp_apps: boolean }
 }
 
 interface PcRuntime {
@@ -114,8 +114,8 @@ const readProbe = (cmd: string) =>
       pcEntries: [...rt.state.get().entries],
       pcHasHook,
       pcHookOrder: parseSlots(ev.env.pc_order),
-      pcFlags: { mcp_apps: yield* flag.enabled("mcp_apps"), env_secrets: yield* flag.enabled("env_secrets") },
-      pcFlagsExpected: { mcp_apps: resolved.mcp_apps.enabled, env_secrets: resolved.env_secrets.enabled },
+      pcFlags: { mcp_apps: yield* flag.enabled("mcp_apps") },
+      pcFlagsExpected: { mcp_apps: resolved.mcp_apps.enabled },
     }
   })
 

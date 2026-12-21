@@ -242,7 +242,7 @@ impl RowSpec {
                                 parts::pending_tail(proj) == Some(id.as_str()),
                                 user_images_has_words(s, t, id),
                             ),
-                            (model::prompt_extras_generation(), attachments::user_secrets_stamp(id)),
+                            model::prompt_extras_generation(),
                             (store.media.version(), store.viewing.as_ref().map(|v| v.id.as_str()), s.knobs().get(&crate::knobs::IMAGE_FLIGHT).to_bits()),
                             fades.launched_epoch(id),
                         );

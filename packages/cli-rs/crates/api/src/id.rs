@@ -1,12 +1,14 @@
 //! Identifiers start with 12 hex digits of `timestamp * 0x1000 + counter`, inverted for descending order, followed by
-//! 14 random base-62 characters. The counter orders IDs minted within one millisecond.
+//! 14 random base-62 characters. The counter orders IDs minted within one millisecond; when it is full the encoded
+//! millisecond moves ahead of the clock so it never spills into the timestamp bits of a later millisecond.
 
 use std::sync::Mutex;
 
 const LENGTH: usize = 26;
 const CHARS: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
-static CLOCK: Mutex<(i64, i64)> = Mutex::new((0, 0));
+/// The last timestamp given, the millisecond encoded in the last ID, and its counter.
+static CLOCK: Mutex<(i64, i64, i64)> = Mutex::new((0, 0, 0));
 
 pub fn ascending() -> String {
     create(false, now())
@@ -32,15 +34,21 @@ pub fn part() -> String {
 }
 
 pub fn create(descending: bool, timestamp: i64) -> String {
-    let counter = {
+    let (time, counter) = {
         let mut clock = CLOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if clock.0 != timestamp {
-            *clock = (timestamp, 0);
+        if timestamp < clock.0 || timestamp > clock.1 {
+            clock.1 = timestamp;
+            clock.2 = 0;
         }
-        clock.1 += 1;
-        clock.1
+        clock.0 = timestamp;
+        if clock.2 == 0xfff {
+            clock.1 += 1;
+            clock.2 = 0;
+        }
+        clock.2 += 1;
+        (clock.1, clock.2)
     };
-    let current = timestamp.wrapping_mul(0x1000).wrapping_add(counter);
+    let current = time.wrapping_mul(0x1000).wrapping_add(counter);
     let value = if descending { !current } else { current };
     let mut id = String::with_capacity(LENGTH);
     for index in 0..6 {

@@ -33,12 +33,13 @@ pub fn new_id() -> String {
 /// Maximum number of inactive per-tab browser window namespaces retained per server before pruning.
 #[cfg(target_arch = "wasm32")]
 const MAX_WEB_TAB_WINDOWS: usize = 8;
-/// How long a browser tab's live heartbeat stays valid in `localStorage` before considered dead.
+/// How long a browser tab's live heartbeat stays valid in `localStorage` before considered dead
+/// (`3 * LIVE_TAB_HEARTBEAT_MS` so background tabs survive 60 s browser timer throttling).
 #[cfg(target_arch = "wasm32")]
-const LIVE_TAB_TTL_MS: i64 = 15_000;
+const LIVE_TAB_TTL_MS: i64 = 180_000;
 /// Heartbeat interval refreshing this tab's live-tab entry in `localStorage`.
 #[cfg(target_arch = "wasm32")]
-const LIVE_TAB_HEARTBEAT_MS: i32 = 5_000;
+const LIVE_TAB_HEARTBEAT_MS: i32 = 60_000;
 /// Grace window before an inactive sub-tab namespace is eligible for cleanup.
 #[cfg(target_arch = "wasm32")]
 const STALE_TAB_GRACE_MS: i64 = 60_000;
@@ -68,21 +69,49 @@ fn js_storage_set(prop: &str, key: &str, value: &str) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn read_live_tabs(live_key: &str, now: i64) -> serde_json::Map<String, Value> {
-    let mut map = js_storage_get("localStorage", live_key)
-        .and_then(|raw| serde_json::from_str::<serde_json::Map<String, Value>>(&raw).ok())
-        .unwrap_or_default();
-    map.retain(|_, v| {
-        let seen = v.get("seen").and_then(Value::as_i64).unwrap_or(0);
-        now.saturating_sub(seen) <= LIVE_TAB_TTL_MS
+struct LiveTabClaim { owner: String, seen: i64 }
+
+#[cfg(target_arch = "wasm32")]
+impl serde::Serialize for LiveTabClaim {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("LiveTabClaim", 2)?;
+        st.serialize_field("owner", &self.owner)?;
+        st.serialize_field("seen", &self.seen)?;
+        st.end()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_live_tabs(live_key: &str, now: i64) -> std::collections::BTreeMap<String, LiveTabClaim> {
+    use opencode_kit::json::lenient::{KeyStr, StrictLenientI64, StrictLenientString, strict_map};
+    use std::collections::BTreeMap;
+    struct ClaimEntry(Option<LiveTabClaim>);
+    strict_map!('de, ClaimEntry, ClaimEntry(None), |map| {
+        let (mut owner, mut seen) = (None, None);
+        while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+            match &*key {
+                "owner" => owner = map.next_value::<StrictLenientString>()?.0,
+                "seen" => seen = map.next_value::<StrictLenientI64>()?.0,
+                _ => { map.next_value::<StrictIgnored>()?; }
+            }
+        }
+        Ok(ClaimEntry(owner.zip(seen).map(|(owner, seen)| LiveTabClaim { owner, seen })))
     });
-    map
+    let Some(raw) = js_storage_get("localStorage", live_key) else { return BTreeMap::new() };
+    let Ok(entries) = serde_json::from_str::<BTreeMap<String, ClaimEntry>>(&raw) else { return BTreeMap::new() };
+    entries
+        .into_iter()
+        .filter_map(|(id, ClaimEntry(claim))| {
+            claim.filter(|c| now.saturating_sub(c.seen) <= LIVE_TAB_TTL_MS).map(|c| (id, c))
+        })
+        .collect()
 }
 
 #[cfg(target_arch = "wasm32")]
 fn claim_live_tab(live_key: &str, window_id: &str, instance_id: &str, now: i64) {
     let mut map = read_live_tabs(live_key, now);
-    map.insert(window_id.to_owned(), serde_json::json!({ "owner": instance_id, "seen": now }));
+    map.insert(window_id.to_owned(), LiveTabClaim { owner: instance_id.to_owned(), seen: now });
     if let Ok(encoded) = serde_json::to_string(&map) {
         js_storage_set("localStorage", live_key, &encoded);
     }
@@ -92,7 +121,7 @@ fn claim_live_tab(live_key: &str, window_id: &str, instance_id: &str, now: i64) 
 fn release_live_tab(live_key: &str, window_id: &str, instance_id: &str) {
     let now = js_sys::Date::now() as i64;
     let mut map = read_live_tabs(live_key, now);
-    if map.get(window_id).and_then(|v| v.get("owner")).and_then(Value::as_str) == Some(instance_id) {
+    if map.get(window_id).is_some_and(|v| v.owner == instance_id) {
         map.remove(window_id);
         if let Ok(encoded) = serde_json::to_string(&map) {
             js_storage_set("localStorage", live_key, &encoded);
@@ -116,11 +145,76 @@ fn install_live_tab_lifecycle(live_key: String, window_id: String, instance_id: 
     });
     let _ = win.add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref());
     on_hide.forget();
+    if let Ok(doc) = js_sys::Reflect::get(&win, &"document".into()).and_then(JsCast::dyn_into::<web_sys::EventTarget>) {
+        let (vis_key, vis_win, vis_inst, vis_doc) =
+            (live_key.clone(), window_id.clone(), instance_id.clone(), doc.clone());
+        let on_vis = Closure::<dyn FnMut()>::new(move || {
+            if js_sys::Reflect::get(&vis_doc, &"hidden".into()).ok().and_then(|v| v.as_bool()) == Some(false) {
+                claim_live_tab(&vis_key, &vis_win, &vis_inst, js_sys::Date::now() as i64);
+            }
+        });
+        if doc.add_event_listener_with_callback("visibilitychange", on_vis.as_ref().unchecked_ref()).is_ok() {
+            on_vis.forget();
+        }
+    }
     let on_show = Closure::<dyn FnMut()>::new(move || {
         claim_live_tab(&live_key, &window_id, &instance_id, js_sys::Date::now() as i64);
     });
     let _ = win.add_event_listener_with_callback("pageshow", on_show.as_ref().unchecked_ref());
     on_show.forget();
+}
+
+#[cfg(target_arch = "wasm32")]
+struct HistoryItem { id: String, at: i64 }
+
+#[cfg(target_arch = "wasm32")]
+impl serde::Serialize for HistoryItem {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("HistoryItem", 2)?;
+        st.serialize_field("id", &self.id)?;
+        st.serialize_field("at", &self.at)?;
+        st.end()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn parse_web_tab_history(raw: &str) -> Vec<HistoryItem> {
+    use opencode_kit::json::lenient::{KeyStr, StrictLenientI64, StrictLenientString, strict_drain_seq};
+    use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+    struct Entry(Option<HistoryItem>);
+    impl<'de> Deserialize<'de> for Entry {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = Entry;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("a history entry") }
+                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(Entry(None)) }
+                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(Entry(None)) }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(Entry(None)) }
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(Entry(None)) }
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(Entry(None)) }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(Entry(None)) }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(Entry(Some(HistoryItem { id: v.to_owned(), at: 0 }))) }
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> { strict_drain_seq(seq)?; Ok(Entry(None)) }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let (mut id, mut at) = (None, 0i64);
+                    while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                        match &*key {
+                            "id" => id = map.next_value::<StrictLenientString>()?.0,
+                            "at" => at = map.next_value::<StrictLenientI64>()?.0.unwrap_or(0),
+                            _ => { map.next_value::<StrictIgnored>()?; }
+                        }
+                    }
+                    Ok(Entry(id.map(|id| HistoryItem { id, at })))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+    serde_json::from_str::<Vec<Entry>>(raw)
+        .map(|items| items.into_iter().filter_map(|e| e.0).collect())
+        .unwrap_or_default()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -218,39 +312,30 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
     // Maintain a bounded history of sub-tab IDs and prune ONLY stale inactive entries (never any
     // active live sibling tab, `base_id`, `tab_id`, or `last_id`), cleaning up both localStorage
     // rows and obsolete IndexedDB draft documents.
-    let mut history: Vec<(String, i64)> = host::storage_text_fresh("opencode.settings", &hist_key)
-        .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
-        .map(|items| {
-            items
-                .into_iter()
-                .filter_map(|v| match v {
-                    Value::String(id) => Some((id, 0)),
-                    Value::Object(m) => Some((m.get("id")?.as_str()?.to_owned(), m.get("at").and_then(Value::as_i64).unwrap_or(0))),
-                    _ => None,
-                })
-                .collect()
-        })
+    let mut history = host::storage_text_fresh("opencode.settings", &hist_key)
+        .map(|s| parse_web_tab_history(&s))
         .unwrap_or_default();
-    history.retain(|(id, _)| id != &tab_id);
-    history.push((tab_id.clone(), now));
+    history.retain(|item| item.id != tab_id);
+    history.push(HistoryItem { id: tab_id.clone(), at: now });
     let live_now = read_live_tabs(&live_key, now);
     let mut idx = 0;
     while history.len() > MAX_WEB_TAB_WINDOWS && idx < history.len() {
-        let (old_id, seen_at) = &history[idx];
-        let protected = old_id == &tab_id
-            || old_id == &base_id
-            || Some(old_id.as_str()) == last_id.as_deref()
-            || live_now.contains_key(old_id)
-            || now.saturating_sub(*seen_at) < STALE_TAB_GRACE_MS;
+        let item = &history[idx];
+        let protected = item.id == tab_id
+            || item.id == base_id
+            || Some(item.id.as_str()) == last_id.as_deref()
+            || live_now.contains_key(&item.id)
+            || now.saturating_sub(item.at) < STALE_TAB_GRACE_MS;
         if protected {
             idx += 1;
             continue;
         }
-        let (old, _) = history.remove(idx);
-        host::storage_forget_web_window(&old);
+        let old = history.remove(idx);
+        host::storage_forget_web_window(&old.id);
     }
-    let hist_json: Vec<Value> = history.into_iter().map(|(id, at)| serde_json::json!({ "id": id, "at": at })).collect();
-    host::storage_set_json("opencode.settings", &hist_key, &Value::Array(hist_json));
+    if let Ok(encoded) = serde_json::to_string(&history) {
+        host::storage_set("opencode.settings", &hist_key, encoded);
+    }
     tab_id
 }
 /// The windows a launch opens, in order, and whether the profile is new (no list was ever

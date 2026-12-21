@@ -32,6 +32,7 @@ import {
   parseLaunchMarks,
   resolveAppExecutable,
   rmWithRetry,
+  sweepWindowsRunProcesses,
 } from "./variant"
 
 type Mode = "helper-swap" | "full-click"
@@ -153,12 +154,16 @@ async function main(): Promise<void> {
 
   const dllSrc = findCompanionDll(resolved.exe)
   const dllBytes = dllSrc ? statSync(dllSrc).size : 0
+  const appId = `opencode.perf.update.${process.pid}`
   const spawnedPids = new Set<number>()
+  const recordedPids = new Set<number>()
+  const exitedPids = new Set<number>()
   let dummyProc: ReturnType<typeof Bun.spawn> | null = null
   let helperProc: ReturnType<typeof Bun.spawn> | null = null
 
   try {
     const baseEnv = buildIsolatedEnv(home, {
+      OPENCODE_NO_LOCAL_SERVER: "1",
       OPENCODE_RUNE_OTEL: "0",
       OPENCODE_RUNE_HOLD_UPDATER_DORMANT: "1",
       RUNE_PERF_WARN: "0",
@@ -169,7 +174,7 @@ async function main(): Promise<void> {
       "--launch-marks",
       "--launch-trace", tracePath,
       "--launch-trace-quit", "2000",
-      `--app-id=opencode.perf.update.${process.pid}`,
+      `--app-id=${appId}`,
     ]
 
     if (mode === "full-click") {
@@ -185,6 +190,8 @@ async function main(): Promise<void> {
         relaunchArgs,
         timeoutMs,
         spawnedPids,
+        recordedPids,
+        exitedPids,
       })
       return
     }
@@ -204,6 +211,7 @@ async function main(): Promise<void> {
       windowsHide: true,
     })
     const waitPid = dummyProc.pid
+    addPositivePid(spawnedPids, waitPid)
 
     if (process.platform === "win32") {
       const root = join(work, "root")
@@ -303,20 +311,31 @@ async function main(): Promise<void> {
       windowsHide: true,
     })
     helperProc = spawnedHelper
+    const helperPid = spawnedHelper.pid
+    addPositivePid(spawnedPids, helperPid)
 
     const timer = setTimeout(() => {
-      killPidTree(spawnedHelper.pid)
+      killPidTree(helperPid)
     }, timeoutMs)
-    const [helperExit, helperStderr] = await Promise.all([
-      spawnedHelper.exited,
-      new Response(spawnedHelper.stderr).text().catch(() => ""),
-    ])
-    clearTimeout(timer)
+    let helperExit: number
+    let helperStderr: string
+    try {
+      ;[helperExit, helperStderr] = await Promise.all([
+        spawnedHelper.exited,
+        new Response(spawnedHelper.stderr).text().catch(() => ""),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
     const helperElapsedMs = performance.now() - startedMs
     helperProc = null
+    exitedPids.add(helperPid)
 
-    await dummyProc.exited.catch(() => {})
-    dummyProc = null
+    const dummyExited = await dummyProc.exited.then(() => true, () => false)
+    if (dummyExited) {
+      exitedPids.add(waitPid)
+      dummyProc = null
+    }
 
     const applyLogPath = join(updates, "apply.log")
     const applyTimingPath = join(updates, "apply-timing.json")
@@ -325,7 +344,7 @@ async function main(): Promise<void> {
 
     if (applyLog) {
       const parsedPid = parseApplyLog(applyLog).childPid
-      if (parsedPid) spawnedPids.add(parsedPid)
+      if (parsedPid) addPositivePid(recordedPids, parsedPid)
     }
 
     if (helperExit !== 0) {
@@ -346,7 +365,7 @@ async function main(): Promise<void> {
     const finalApplyTiming = existsSync(applyTimingPath) ? readFileSync(applyTimingPath, "utf8") : applyTimingJson
     if (finalApplyLog) {
       const parsedPid = parseApplyLog(finalApplyLog).childPid
-      if (parsedPid) spawnedPids.add(parsedPid)
+      if (parsedPid) addPositivePid(recordedPids, parsedPid)
     }
 
     const metrics = parseUpdateTiming({
@@ -359,7 +378,7 @@ async function main(): Promise<void> {
       dllBytes,
       platform: process.platform,
     })
-    if (metrics.childPid) spawnedPids.add(metrics.childPid)
+    if (metrics.childPid) addPositivePid(recordedPids, metrics.childPid)
 
     if (!hasFirstFrame || !hasInputReady || !metrics.hasLaunchMarks) {
       const missing = [
@@ -374,16 +393,51 @@ async function main(): Promise<void> {
 
     emitMetrics(metrics)
   } finally {
-    if (dummyProc) {
-      dummyProc.kill()
-      await dummyProc.exited.catch(() => {})
+    await reapSpawnedProc(dummyProc, exitedPids)
+    await reapSpawnedProc(helperProc, exitedPids)
+    // Re-read updater logs and launch trace even after a mid-run failure so replacement PIDs are
+    // discovered before tearing down tracked trees (`apply-timing.json` omits `child_pid` on
+    // Windows and may flush asynchronously).
+    try {
+      collectRecordedPids({ updates, home, tracePath, target: recordedPids })
+    } catch {
+      // Best-effort teardown; never mask `try` result.
     }
-    if (helperProc) {
-      killPidTree(helperProc.pid)
-      await helperProc.exited.catch(() => {})
+    // On Windows, reserve direct `taskkill` for live processes this runner spawned directly;
+    // log/trace-derived PIDs may already have exited and been reused, so pass them to
+    // `sweepWindowsRunProcesses` as exited parent-only seeds (checked against `CreationDate`,
+    // isolated `work` path, and `--app-id`).
+    const directKillPids = process.platform === "win32" ? spawnedPids : new Set([...spawnedPids, ...recordedPids])
+    for (const pid of directKillPids) {
+      if (exitedPids.has(pid)) continue
+      try {
+        killPidTree(pid)
+      } catch {
+        // Best-effort teardown; never mask `try` result.
+      }
     }
-    for (const pid of spawnedPids) killPidTree(pid)
-    rmWithRetry(work, 30, 150)
+    if (process.platform === "win32") {
+      const seedPids = new Set([...spawnedPids, ...recordedPids])
+      const exitedSeedPids = new Set(exitedPids)
+      for (const pid of recordedPids) {
+        if (!spawnedPids.has(pid)) exitedSeedPids.add(pid)
+      }
+      try {
+        sweepWindowsRunProcesses({
+          work,
+          appId,
+          seedPids,
+          exitedSeedPids,
+        })
+      } catch {
+        // Best-effort teardown; never mask `try` result.
+      }
+    }
+    try {
+      rmWithRetry(work, 30, 150)
+    } catch {
+      // Best-effort teardown; never mask `try` result.
+    }
   }
 }
 
@@ -399,6 +453,8 @@ async function runFullClick(args: {
   relaunchArgs: string[]
   timeoutMs: number
   spawnedPids: Set<number>
+  recordedPids: Set<number>
+  exitedPids: Set<number>
 }): Promise<void> {
   const triggerScript = process.env.OPENCODE_UPDATE_CLICK_SCRIPT
   const feedUrl = process.env.OPENCODE_UPDATE_FEED_URL ?? process.env.OPENCODE_RUNE_UPDATE_FEED
@@ -449,15 +505,19 @@ async function runFullClick(args: {
     stderr: "ignore",
     windowsHide: true,
   })
-  args.spawnedPids.add(proc.pid)
+  addPositivePid(args.spawnedPids, proc.pid)
 
   let timedOut = false
   const timer = setTimeout(() => {
     timedOut = true
     killPidTree(proc.pid)
   }, args.timeoutMs)
-  await proc.exited
-  clearTimeout(timer)
+  try {
+    await proc.exited
+  } finally {
+    clearTimeout(timer)
+  }
+  args.exitedPids.add(proc.pid)
   const elapsedMs = performance.now() - startedMs
   if (timedOut) throw new Error(`full-click parent app did not exit within ${args.timeoutMs} ms`)
 
@@ -477,7 +537,7 @@ async function runFullClick(args: {
   const applyTimingJson = applyTimingPath ? readFileSync(applyTimingPath, "utf8") : null
   if (applyLog) {
     const pid = parseApplyLog(applyLog).childPid
-    if (pid) args.spawnedPids.add(pid)
+    if (pid) addPositivePid(args.recordedPids, pid)
   }
 
   const metrics = parseUpdateTiming({
@@ -490,7 +550,7 @@ async function runFullClick(args: {
     dllBytes: args.dllBytes,
     platform: process.platform,
   })
-  if (metrics.childPid) args.spawnedPids.add(metrics.childPid)
+  if (metrics.childPid) addPositivePid(args.recordedPids, metrics.childPid)
 
   if (!hasFirstFrame || !hasInputReady || !metrics.hasLaunchMarks) {
     const missing = [
@@ -515,6 +575,115 @@ function emitMetrics(m: ReturnType<typeof parseUpdateTiming>): void {
   console.log(`strobe:metric update.ready_ms=${m.readyMs}`)
   console.log(`strobe:metric update.full_dll_hashes=${m.fullDllHashes}`)
   console.log(`strobe:metric update.dll_bytes=${m.dllBytes}`)
+}
+
+function addPositivePid(target: Set<number>, value: unknown, excludePid = process.pid): void {
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0 || value === excludePid) return
+  target.add(value)
+}
+
+async function reapSpawnedProc(
+  proc: ReturnType<typeof Bun.spawn> | null,
+  exitedPids: Set<number>,
+): Promise<void> {
+  if (!proc) return
+  try {
+    killPidTree(proc.pid)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const exited = await Promise.race([
+      proc.exited.then(() => true, () => false),
+      new Promise<boolean>((resolveExit) => {
+        timer = setTimeout(() => resolveExit(false), 1_000)
+      }),
+    ])
+    if (timer !== undefined) clearTimeout(timer)
+    if (exited) exitedPids.add(proc.pid)
+  } catch {
+    // Best-effort teardown; never mask `try` result.
+  }
+}
+
+/** Collects helper and replacement PIDs written under the isolated benchmark scratch directory. */
+function collectRecordedPids(args: {
+  updates: string
+  home: string
+  tracePath: string
+  target: Set<number>
+  excludePid?: number
+}): void {
+  const skip = args.excludePid ?? process.pid
+  const add = (value: unknown): void => addPositivePid(args.target, value, skip)
+
+  const readSafe = (filePath: string | null): string | null => {
+    if (!filePath) return null
+    try {
+      return existsSync(filePath) ? readFileSync(filePath, "utf8") : null
+    } catch {
+      return null
+    }
+  }
+
+  const findCandidates = (fileName: string): string[] => {
+    const out: string[] = []
+    const direct = join(args.updates, fileName)
+    try {
+      if (existsSync(direct)) out.push(direct)
+    } catch {
+      // Ignore transient filesystem errors during teardown.
+    }
+    try {
+      const nested = findFileRecursive(args.home, fileName, 6)
+      if (nested && !out.includes(nested)) out.push(nested)
+    } catch {
+      // Ignore transient filesystem errors during teardown.
+    }
+    return out
+  }
+
+  for (const logPath of findCandidates("apply.log")) {
+    const text = readSafe(logPath)
+    if (!text) continue
+    add(parseApplyLog(text).childPid)
+    for (const raw of text.split(/\r?\n/)) {
+      const header = raw.match(/^\[pid\s+(\d+)\]/)
+      if (header) add(Number(header[1]))
+      const started = raw.match(/\b(?:started|launched)\s+.+?\(pid\s+(\d+)\)/i)
+      if (started) add(Number(started[1]))
+      const spawned = raw.match(/\bspawned\s+.*?\bpid\s+(\d+)/i)
+      if (spawned) add(Number(spawned[1]))
+    }
+  }
+
+  for (const timingPath of findCandidates("apply-timing.json")) {
+    const text = readSafe(timingPath)
+    if (!text) continue
+    try {
+      const parsed: unknown = JSON.parse(text)
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>
+        add(rec.child_pid)
+        add(rec.pid)
+      }
+    } catch {
+      // Ignore partial or malformed JSON written mid-crash.
+    }
+  }
+
+  const traceText = readSafe(args.tracePath)
+  if (traceText) {
+    for (const raw of traceText.split(/\r?\n/)) {
+      const trimmed = raw.trim()
+      if (!trimmed) continue
+      try {
+        const parsed: unknown = JSON.parse(trimmed)
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          add((parsed as Record<string, unknown>).pid)
+        }
+      } catch {
+        // Ignore truncated JSONL lines.
+      }
+    }
+  }
 }
 
 await main()

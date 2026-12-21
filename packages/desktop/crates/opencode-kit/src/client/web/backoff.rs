@@ -24,6 +24,7 @@ pub(super) async fn wait_until_resumed(control: &Rc<RefCell<PageControl>>) {
     }
 }
 use super::machine::ClockSample;
+use crate::async_task::BoxFuture;
 use crate::wire_error::{WireKind, parse_retry_after};
 
 /// Cancels a `window.setTimeout` handle on drop so settled or aborted futures never leak timers.
@@ -85,27 +86,26 @@ fn is_idle_sentinel(answer: &Result<JsValue, JsValue>) -> bool {
     matches!(answer, Ok(v) if v.as_string().as_deref() == Some("idle"))
 }
 
-/// `promise`, or a timeout (aborting the request) after `idle` without an answer: `Ok(TimedOut)`;
-/// `Err` is what the browser said when the promise failed, for the caller to type.
-pub(super) async fn with_idle(promise: js_sys::Promise, idle: Duration, abort: &web_sys::AbortController) -> Result<JsValue, Result<WireKind, String>> {
-    let started = ClockSample::now();
-    let mut handle = None;
-    let ms = idle.as_millis().min(i32::MAX as u128) as i32;
-    let timer = js_sys::Promise::new(&mut |resolve, _| {
-        handle = web_sys::window().and_then(|w| w.set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, ms, &JsValue::from_str("idle")).ok());
-        if handle.is_none() {
-            resolve.call1(&JsValue::NULL, &JsValue::from_str("idle")).ok();
-        }
-    });
-    let _clear = ClearTimeout(handle);
-    let raced = js_sys::Promise::race(&js_sys::Array::of2(&promise, &timer));
-    let mut answer = JsFuture::from(raced).await;
-    if is_idle_sentinel(&answer) {
+/// Cold idle-timeout confirmation tail outlined behind `Pin<Box<dyn Future>>` (via [`BoxFuture`],
+/// `!Send` on `wasm32`) so [`with_idle`]'s non-timeout fast path keeps 1 `JsFuture` suspension
+/// point and performs zero heap boxing unless the idle timer fires.
+///
+/// Preserves the microtask re-race, the post-sleep/throttled-tab `setTimeout(0)` grace turn, and
+/// [`ClearTimeout`] RAII disarming across `.await`.
+#[cold]
+#[inline(never)]
+fn confirm_idle_timeout(
+    promise: js_sys::Promise,
+    idle: Duration,
+    started: ClockSample,
+    abort: &web_sys::AbortController,
+) -> BoxFuture<'_, Result<JsValue, JsValue>> {
+    Box::pin(async move {
         // Yield one microtask tick before declaring an idle abort so a Fetch chunk already
         // buffered on the same wake turn wins the race instead of killing a healthy stream.
-        let _ = JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await;
+        JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await.ok();
         let check = js_sys::Promise::resolve(&JsValue::from_str("idle"));
-        answer = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&promise, &check))).await;
+        let mut answer = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&promise, &check))).await;
         // On a sleeping laptop or throttled background tab (`Date.now()` jumped past
         // `performance.now()`, or a long idle timer overshot by >= 2 s), yield one macrotask turn
         // (`setTimeout(0)`) so queued Fetch IPC chunks and wake lifecycle events land first.
@@ -127,6 +127,27 @@ pub(super) async fn with_idle(promise: js_sys::Promise, idle: Duration, abort: &
                 answer = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&promise, &grace))).await;
             }
         }
+        answer
+    })
+}
+
+/// `promise`, or a timeout (aborting the request) after `idle` without an answer: `Ok(TimedOut)`;
+/// `Err` is what the browser said when the promise failed, for the caller to type.
+pub(super) async fn with_idle(promise: js_sys::Promise, idle: Duration, abort: &web_sys::AbortController) -> Result<JsValue, Result<WireKind, String>> {
+    let started = ClockSample::now();
+    let mut handle = None;
+    let ms = idle.as_millis().min(i32::MAX as u128) as i32;
+    let timer = js_sys::Promise::new(&mut |resolve, _| {
+        handle = web_sys::window().and_then(|w| w.set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, ms, &JsValue::from_str("idle")).ok());
+        if handle.is_none() {
+            resolve.call1(&JsValue::NULL, &JsValue::from_str("idle")).ok();
+        }
+    });
+    let _clear = ClearTimeout(handle);
+    let raced = js_sys::Promise::race(&js_sys::Array::of2(&promise, &timer));
+    let mut answer = JsFuture::from(raced).await;
+    if is_idle_sentinel(&answer) {
+        answer = confirm_idle_timeout(promise, idle, started, abort).await;
     }
     match answer {
         Ok(v) if v.as_string().as_deref() == Some("idle") => {

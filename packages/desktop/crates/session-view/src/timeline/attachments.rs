@@ -13,7 +13,7 @@ use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
 use rune::{El, FileDialogOptions, SurfaceFit, Tx, col, el, icon, row, text};
 
 use crate::TimelineHost;
-use crate::composer::attachments::{card_ink, card_slot, file_subtitle, path_subtitle, secret_card};
+use crate::composer::attachments::{card_ink, card_slot, file_subtitle, path_subtitle};
 use crate::images::{Fetched, OUTLINE_PHOTO, Strip, opens};
 use crate::palette::Pal;
 use crate::style::{UI, bubble_max};
@@ -23,9 +23,7 @@ const THUMB: (f32, f32) = (132.0, 88.0);
 
 /// Whether prompt `id` has anything [`view`] draws.
 pub fn any(id: &str) -> bool {
-    !model::user_files(id).is_empty()
-        || !opencode_kit::mention::user_path_attachments(id).is_empty()
-        || !model::user_secrets(id).is_empty()
+    !model::user_files(id).is_empty() || !opencode_kit::mention::user_path_attachments(id).is_empty()
 }
 
 mod ops {
@@ -67,14 +65,13 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
 fn view_inner(s: &dyn ops::AttachmentsOps, p: &Pal, id: &str) -> Option<El> {
     let files = model::user_files(id);
     let refs = opencode_kit::mention::user_path_attachments(id);
-    let secrets = model::user_secrets(id);
-    if files.is_empty() && refs.is_empty() && secrets.is_empty() {
+    if files.is_empty() && refs.is_empty() {
         return None;
     }
     let mut items = row().key("attachments").w_frac(0.82).max_w(bubble_max()).gap(8.0).flex_wrap().justify_end().items_start();
     // One tray count and one text-bearing card share an origin. A mixed
     // strip or a thumbnail has no such one-to-one handoff.
-    let single = refs.len() + files.len() == 1 && secrets.is_empty() && !files.iter().any(|f| f.is_image());
+    let single = refs.len() + files.len() == 1 && !files.iter().any(|f| f.is_image());
     let delivery = if single && !s.reduced_motion() {
         s.fades().file_delivery(id, s.clock())
     } else { None };
@@ -92,11 +89,6 @@ fn view_inner(s: &dyn ops::AttachmentsOps, p: &Pal, id: &str) -> Option<El> {
         }
     };
     let mut key_buf = [0u8; 32];
-    // Attached write-only environment secrets show first (`message-content.tsx:539-548`).
-    for (i, sec) in secrets.iter().enumerate() {
-        let key = format_index_key(b"secret-", i, &mut key_buf);
-        items = items.child(secret_card(p, &sec.name, sec.scope, false).key(&*key));
-    }
     // A file or folder named by path shows as its card, its path on hover; the server reads it.
     for (i, r) in refs.iter().enumerate() {
         let key = format_index_key(b"ref-", i, &mut key_buf);
@@ -244,19 +236,6 @@ pub(super) fn tool_images_stamp(messages: &[Message], tools: &[String]) -> u64 {
             }
             None => false.hash(&mut h),
         }
-    }
-    h.finish()
-}
-
-/// Fingerprint of `metadata.secrets` on user message `id` (`set_user_secrets` does not bump
-/// `prompt_extras_generation`).
-pub(super) fn user_secrets_stamp(id: &str) -> u64 {
-    let secrets = model::user_secrets(id);
-    if secrets.is_empty() { return 0; }
-    let mut h = DefaultHasher::new();
-    secrets.len().hash(&mut h);
-    for sec in secrets.iter() {
-        (sec.name.as_str(), sec.scope).hash(&mut h);
     }
     h.finish()
 }

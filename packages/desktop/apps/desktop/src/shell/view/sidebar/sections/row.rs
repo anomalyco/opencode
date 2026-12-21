@@ -42,6 +42,7 @@ pub(super) struct RowCtx<'a> {
     locale_id: &'static str,
     hover_none: bool,
     reduced_motion: bool,
+    virtual_band: bool,
     show_hints: bool,
     sidebar_w: f32,
     touch_caps: Option<(u8, u8)>,
@@ -54,7 +55,7 @@ pub(super) struct RowCtx<'a> {
 }
 
 impl<'a> RowCtx<'a> {
-    pub(super) fn new(s: &'a App, p: &Pal, show_hints: bool) -> Self {
+    pub(super) fn new(s: &'a App, p: &Pal, show_hints: bool, virtual_band: bool) -> Self {
         // Keep enclosing `sidebar-list` subscribed to async project-icon loads even on per-row hits.
         let _ = &*s.appearance_state.icons;
         let sidebar_w = *s.sidebar_w;
@@ -80,6 +81,7 @@ impl<'a> RowCtx<'a> {
             locale_id: opencode_i18n::locale().id(),
             hover_none,
             reduced_motion,
+            virtual_band,
             show_hints,
             sidebar_w,
             touch_caps,
@@ -719,13 +721,11 @@ fn build_tab_row(
             .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::tab_drag(s, &drag_uid, index, d, tx))
             .on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| super::menu::tab(s, &menu_uid, press, tx));
     }
-    let mut slot = el()
-        .key(slot_key)
-        .w_full()
-        .h(row_h + super::REACH * 2.0)
-        .py(super::REACH)
-        .motion(super::GLIDE)
-        .transition(super::tab_transition(ctx.reduced_motion));
+    let mut slot = super::apply_row_transition(
+        el().key(slot_key).w_full().h(row_h + super::REACH * 2.0).py(super::REACH).motion(super::GLIDE),
+        ctx.reduced_motion,
+        ctx.virtual_band,
+    );
     // A layout switch flies a tab between the titlebar's strip and the sidebar. A tab that just
     // moved within the list (into or out of a section) has no partner to fly from: it fades out
     // where it was and in where it lands (`row_motion`).
@@ -786,7 +786,7 @@ pub(super) fn tab_row(
     let mut h = DefaultHasher::new();
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
-        (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits(), touch_fit_count),
+        (ctx.hover_none, ctx.reduced_motion, ctx.virtual_band, ctx.show_hints, ctx.sidebar_w.to_bits(), touch_fit_count),
         (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare, place.moved),
         (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
         (&meta.line2, meta.act.as_ref().map(|(row, actions)| (row.activity, row.hideable, *actions))),
