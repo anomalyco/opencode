@@ -158,7 +158,7 @@ impl OpenFind {
             matching: Matching::Idle,
             anchor: Anchor::Settled,
             preview: Preview::Closed,
-            warmup: OpenWarmup::Ready,
+            warmup: OpenWarmup::NeedsPrepare,
             copy_wake: CopyWake::Idle,
         }
     }
@@ -245,8 +245,8 @@ fn push_preview(open: &mut OpenFind, event: PreviewEvent, effects: &mut Effects<
     }
 }
 
-fn cancel_wakes(open: &mut OpenFind, effects: &mut Effects<Effect>) {
-    open.warmup.cancel_to(OpenWarmup::Ready, effects);
+fn cancel_wakes(open: &mut OpenFind, next_warmup: OpenWarmup, effects: &mut Effects<Effect>) {
+    open.warmup.cancel_to(next_warmup, effects);
     if open.copy_wake == CopyWake::Armed {
         open.copy_wake = CopyWake::Idle;
         effects.push(Effect::Wake(WakeEffect::CancelCopy));
@@ -264,7 +264,7 @@ fn reset_for_session(open: &mut OpenFind, source_id: u64, next: &str, effects: &
     open.anchor = Anchor::Settled;
     open.indexing = Indexing::Idle;
     open.matching = Matching::Idle;
-    cancel_wakes(open, effects);
+    cancel_wakes(open, OpenWarmup::NeedsPrepare, effects);
     push_preview(open, PreviewEvent::Close, effects);
     let copying = std::mem::take(&mut open.copying);
     let source = std::mem::take(&mut open.source);
@@ -301,7 +301,7 @@ pub fn transition(state: &mut State, event: Event<'_>) -> Effects<Effect> {
         (State::Open(_), ev @ (Event::Close | Event::Left)) => {
             let State::Open(mut open) = std::mem::replace(state, State::Closed) else { unreachable!() };
             let mut effects = Effects::none();
-            cancel_wakes(&mut open, &mut effects);
+            cancel_wakes(&mut open, OpenWarmup::Ready, &mut effects);
             push_preview(&mut open, PreviewEvent::Close, &mut effects);
             effects.push(Effect::Release(open));
             if matches!(ev, Event::Close) { effects.push(Effect::BlurInput); }

@@ -286,7 +286,7 @@ fn apply_session_effects(f: &mut Find, effects: rune::machine::Effects<Effect>, 
             // `retire_pipeline` already drained superseded session state before `step`.
             Effect::RetireAnswer(_) | Effect::FocusInput | Effect::BlurInput | Effect::Reveal | Effect::RequestPoll => {}
             Effect::Preview(e) => if let Some(tx) = tx.as_deref_mut() { crate::preview::run_effect(e, tx); },
-            Effect::Wake(e) => if let Some(tx) = tx.as_deref_mut() { crate::run_wake_effect(e, tx); },
+            Effect::Wake(e) => if let Some(tx) = tx.as_deref_mut() { crate::run_wake_effect(e, tx); } else { f.pending_cancel.record(e); },
         }
     }
 }
@@ -321,15 +321,16 @@ pub(crate) fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Opt
 /// Brings Find's index and matches up to the open session and the query. A key matches at
 /// most [`KEY_BUDGET`] rows itself: past that, it lights the rows on screen and the worker
 /// matches the rest (and makes the index when the transcript changed).
-pub fn sync_index(s: &mut dyn FindHost) { sync_index_with(s, None); }
-
-/// [`sync_index`], also scheduling viewport highlight probes or target reveals on `tx` when given.
-/// Returns `true` when this call advanced an incremental row copy that still has slices left.
-pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> bool {
-    let current = sync_session(s, tx.as_deref_mut());
+pub fn sync_index(s: &mut dyn FindHost) {
+    let current = sync_session(s, None);
     // Settings covers the session, which keeps its Find as it was.
-    if s.settings_open() { return false; }
-    sync_index_for(s, current, tx)
+    if s.settings_open() { return; }
+    let prepare = s.find().open().is_some_and(|o| o.warmup == crate::machine::OpenWarmup::NeedsPrepare);
+    if prepare && let Some(id) = current.as_deref().filter(|id| !id.is_empty()) {
+        if let Some(open) = s.find_mut().open_mut() { open.warmup = crate::machine::OpenWarmup::Ready; }
+        s.prepare_full_transcript(id);
+    }
+    sync_index_for(s, current, None);
 }
 
 pub(crate) fn sync_index_for(s: &mut dyn FindHost, current: Option<String>, mut tx: Option<&mut Tx>) -> bool {

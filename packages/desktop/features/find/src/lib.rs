@@ -34,6 +34,21 @@ pub use machine::{Anchor, Effect, Event, OpenFind, State, WakeEffect, transition
 pub(crate) const FIND_OPEN_DEFER_WAKE_KEY: WakeKey = WakeKey::new(0x6669_6e64_6f70_6466);
 /// Replaceable, cancellable per-window wake key for incremental transcript copy slices (`"findcpy0"`).
 pub(crate) const FIND_COPY_WAKE_KEY: WakeKey = WakeKey::new(0x6669_6e64_6370_7930);
+
+/// Wake cancellations deferred when `sync_index` runs without `&mut Tx`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PendingCancel { #[default] None, OpenDefer, Copy, Both }
+
+impl PendingCancel {
+    pub(crate) fn record(&mut self, effect: WakeEffect) {
+        *self = match (*self, effect) {
+            (Self::None, WakeEffect::CancelOpenDefer) => Self::OpenDefer,
+            (Self::None, WakeEffect::CancelCopy) => Self::Copy,
+            (Self::Copy, WakeEffect::CancelOpenDefer) | (Self::OpenDefer, WakeEffect::CancelCopy) => Self::Both,
+            (cur, _) => cur,
+        };
+    }
+}
 pub use matches::{ACTIVE_KEY, markdown_mark, seek_active, text_mark, unfold_if_hidden};
 pub use preview::{HoverZone, Preview, PreviewEffect, PreviewEvent, PreviewMode, Zone};
 use scan::{Answer, Copying};
@@ -206,6 +221,7 @@ pub struct Find {
 
     pub(crate) indexer: Latest<Arc<Index>>,
     pub(crate) matcher: Latest<(u64, String, Arc<Results>)>,
+    pub(crate) pending_cancel: PendingCancel,
 }
 
 impl Find {
@@ -399,8 +415,17 @@ pub(crate) fn run_wake_effect(effect: WakeEffect, tx: &mut Tx) {
     }
 }
 
+fn flush_pending_cancels(s: &mut dyn FindHost, tx: &mut Tx) {
+    let pending = s.find().pending_cancel;
+    if pending == PendingCancel::None { return; }
+    s.find_mut().pending_cancel = PendingCancel::None;
+    if matches!(pending, PendingCancel::OpenDefer | PendingCancel::Both) { tx.cancel_wake(FIND_OPEN_DEFER_WAKE_KEY); }
+    if matches!(pending, PendingCancel::Copy | PendingCancel::Both) { tx.cancel_wake(FIND_COPY_WAKE_KEY); }
+}
+
 /// Steps Find's machine and carries out what it asks.
 pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
+    flush_pending_cancels(s, tx);
     let switching = match &event {
         Event::Open { source_id, session } | Event::SessionChanged { source_id, session } => {
             s.find().open().is_some_and(|o| (o.source_id, o.session.as_str()) != (*source_id, *session))
@@ -465,8 +490,12 @@ fn sync_copy_wake(s: &mut dyn FindHost, copy_advanced: bool, tx: &mut Tx) {
     }
 }
 
-fn sync_and_wake(s: &mut dyn FindHost, tx: &mut Tx) {
-    let advanced = scan::sync_index_with(s, Some(tx));
+pub(crate) fn sync_and_wake(s: &mut dyn FindHost, tx: &mut Tx) {
+    flush_pending_cancels(s, tx);
+    let current = scan::sync_session(s, Some(tx));
+    let paused = s.settings_open();
+    let deferred = step_open_warmup(s, current.as_deref(), paused, tx);
+    let advanced = !deferred && !paused && scan::sync_index_for(s, current, Some(tx));
     sync_copy_wake(s, advanced, tx);
 }
 
@@ -505,9 +534,8 @@ fn open_inner(s: &mut dyn FindHost, immediate: bool, sync_now: bool, tx: &mut Tx
             set_warmup(s, OpenWarmup::Pending { view_run }, Some(WakeEffect::ArmOpenDeferNow), tx);
         }
     } else {
-        let needs_prepare = warmup != OpenWarmup::Ready;
         set_warmup(s, OpenWarmup::Ready, warmup.is_deferred().then_some(WakeEffect::CancelOpenDefer), tx);
-        if immediate || !empty || needs_prepare { s.prepare_full_transcript(&id); }
+        s.prepare_full_transcript(&id);
         if sync_now { sync_and_wake(s, tx); }
     }
     tx.instant();
@@ -558,7 +586,7 @@ pub fn step(s: &mut dyn FindHost, delta: i32, tx: &mut Tx) {
     if !s.timeline_visible() {
         return;
     }
-    sync_index(s);
+    sync_and_wake(s, tx);
     let count = s.find().count();
     apply_event(s, Event::Move { delta, count }, tx);
 }
@@ -592,10 +620,6 @@ pub fn typed(s: &mut dyn FindHost, tx: &mut Tx) {
     }
     let empty = s.find().query().is_empty();
     apply_event(s, Event::QueryChanged { empty }, tx);
-    if !empty {
-        let (current, paused) = (s.active_session_id().map(str::to_owned), s.settings_open());
-        step_open_warmup(s, current.as_deref(), paused, tx);
-    }
     sync_and_wake(s, tx);
     if s.find().count() == 0 {
         tx.instant();
@@ -604,6 +628,7 @@ pub fn typed(s: &mut dyn FindHost, tx: &mut Tx) {
 
 /// Polls Find's background index/match workers, older-page target reads, and incremental row copy.
 pub fn poll(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
+    flush_pending_cancels(s, tx);
     let landed = scan::land(s, tx);
     // Find opened on a message that isn't loaded: the page before the oldest loaded one is read,
     // as the reader's scroll to the top would, until the message is in or nothing is left.
