@@ -345,13 +345,14 @@ pub async fn find_paths(server: &Server, directory: &str, query: &str, files_onl
 pub async fn list_entries(server: &Server, directory: &str, rel_dir: &str) -> Result<Option<Vec<(String, bool)>>, WireError> {
     list_entries_boxed(server, directory, rel_dir).await
 }
+type ListEntriesResult = Result<Option<Vec<(String, bool)>>, WireError>;
 #[cold]
 #[inline(never)]
 fn list_entries_boxed<'a>(
     server: &'a Server,
     directory: &'a str,
     rel_dir: &'a str,
-) -> BoxFuture<'a, Result<Option<Vec<(String, bool)>>, WireError>> {
+) -> BoxFuture<'a, ListEntriesResult> {
     Box::pin(async move {
         #[cfg(not(target_arch = "wasm32"))]
         let (url, flight) = match prepare_list_entries(server, directory, rel_dir)? {
