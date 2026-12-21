@@ -1,13 +1,18 @@
 //! The background shells in the running-work list (`activity-chips.tsx`): each shell's row, and
 //! the panel a row opens in place (`session-activity-shell-*`, `activity-chips.css:135-236`).
 
-use rune::{El, Key, KeyEvent, Tx, col, icon, row, text};
+use std::any::TypeId;
+use std::cell::Cell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+use rune::{Color, El, Key, KeyEvent, Tx, col, icon, row, text};
 use rune_knobs::Knobs;
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt;
 use session_view::palette::{Elevate as _, Pal, kit};
 use session_view::style::UI;
-use session_view::virtual_key::with_prefixed_key;
+use session_view::virtual_key::{with_prefixed_key, with_stack_key_parts};
 
 use super::tail;
 use super::{Shell, dispatch};
@@ -137,11 +142,41 @@ fn time_mask_index(secs: i64) -> Option<usize> {
     }
 }
 
+type PanelTimeKey = ((u64, u64), &'static str, u64);
+type CommandHeightKey = ((u64, u64), u64, bool, u32, usize, (u64, u64));
+
+thread_local! {
+    /// Fixed-size inline scalar cache for raw `TIME_MASKS` (`0..7`) and `Stop?` (`7`) widths.
+    static PANEL_TIME_W: Cell<Option<(PanelTimeKey, [Option<f32>; TIME_MASKS.len() + 1])>> = const { Cell::new(None) };
+    /// Fixed-size inline scalar cache for the active shell detail panel's clamped command height.
+    static COMMAND_H: Cell<Option<(CommandHeightKey, f32)>> = const { Cell::new(None) };
+}
+
+fn cached_panel_width(slot: usize, locale: &'static str, rev: u64, measure: impl FnOnce() -> f32) -> f32 {
+    let Some(stamp) = rune::text::metrics_stamp() else { return measure() };
+    let key = (stamp, locale, rev);
+    if let Some(w) = PANEL_TIME_W.try_with(Cell::get).ok().flatten().and_then(|(k, ws)| if k == key { ws[slot] } else { None }) { return w; }
+    let w = measure();
+    if !w.is_nan() && rune::text::metrics_stamp() == Some(stamp) && opencode_i18n::locale().id() == locale && opencode_i18n::I18N.locale_revision() == rev {
+        PANEL_TIME_W.try_with(|c| {
+            let mut ws = match c.get() { Some((k, prev)) if k == key => prev, _ => [None; TIME_MASKS.len() + 1] };
+            ws[slot] = Some(w);
+            c.set(Some((key, ws)));
+        }).ok();
+    }
+    w
+}
+
+fn time_mask_w(idx: usize) -> f32 {
+    let (locale, rev) = (opencode_i18n::locale().id(), opencode_i18n::I18N.locale_revision());
+    cached_panel_width(idx, locale, rev, || rune::text::measure(TIME_MASKS[idx], &[], ELAPSED, None).0).ceil()
+}
+
 /// The Stop pill's width: its widest word, "Stop?", 6 in each side (at least the 20 pt loader).
 fn stop_w() -> f32 {
-    with_prefixed_key(opencode_i18n::t!("session.activity.shell.stop"), "?", |words| {
-        (rune::text::measure(words, &[], STOP, None).0 + 12.0).ceil().max(20.0)
-    })
+    let (locale, rev, stop) = (opencode_i18n::locale().id(), opencode_i18n::I18N.locale_revision(), opencode_i18n::t!("session.activity.shell.stop"));
+    let raw = cached_panel_width(TIME_MASKS.len(), locale, rev, || with_prefixed_key(stop, "?", |w| rune::text::measure(w, &[], STOP, None).0));
+    (raw + 12.0).ceil().max(20.0)
 }
 
 /// A named agent's badge width ([`session_view::popover::badge`]).
@@ -155,7 +190,7 @@ pub(crate) fn badge_w(name: &str) -> f32 {
 pub(crate) fn time_w(ms: Option<i64>) -> f32 {
     let Some(ms) = ms else { return 0.0 };
     if let Some(idx) = time_mask_index((ms / 1000).max(0)) {
-        return rune::text::measure(TIME_MASKS[idx], &[], ELAPSED, None).0.ceil();
+        return time_mask_w(idx);
     }
     let mask: String = elapsed(ms).chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
     rune::text::measure(&mask, &[], ELAPSED, None).0.ceil()
@@ -175,7 +210,7 @@ pub(crate) fn max_time_w(clock: i64, starts: impl Iterator<Item = i64>) -> f32 {
             let bit = 1u8 << idx;
             if seen & bit == 0 {
                 seen |= bit;
-                max_w = max_w.max(rune::text::measure(TIME_MASKS[idx], &[], ELAPSED, None).0.ceil());
+                max_w = max_w.max(time_mask_w(idx));
             }
         } else {
             max_w = max_w.max(time_w(Some(ms)));
@@ -498,39 +533,54 @@ fn code_width() -> f32 {
     (panel_width() - 2.0 * (PANEL_PAD + CODE_INSET)).max(1.0)
 }
 
+fn f32_bits(v: f32) -> u32 { if v.is_nan() { f32::NAN.to_bits() } else if v == 0.0 { 0.0f32.to_bits() } else { v.to_bits() } }
+fn color_bits(c: Color) -> [u32; 4] { [f32_bits(c.r), f32_bits(c.g), f32_bits(c.b), f32_bits(c.a)] }
+fn measure_command_h(cmd: &str, width: f32) -> f32 { rune::text::measure_with(cmd, &[], COMMAND, Some(width), rune::text::RichLayoutOptions::new().wrap_anywhere()).1 }
+fn hash_tagged(tag: u8, s: &str) -> u64 { let mut h = DefaultHasher::new(); (tag, s).hash(&mut h); h.finish() }
+
+fn command_height(cmd: &str, width: f32, key: CommandHeightKey) -> (f32, bool) {
+    if let Some(h) = COMMAND_H.try_with(Cell::get).ok().flatten().and_then(|(k, h)| (k == key).then_some(h)) { return (h, true); }
+    let raw = measure_command_h(cmd, width);
+    let height = raw.min(3.0 * COMMAND.line_height);
+    let ok = !raw.is_nan() && rune::text::metrics_stamp() == Some(key.0) && rune::text::font_epoch() == key.1 && rune::text::system_fonts_enabled() == key.2;
+    if ok { COMMAND_H.try_with(|c| c.set(Some((key, height)))).ok(); }
+    (height, ok)
+}
+
+fn command_version(host_type: TypeId, p: &Pal, id: &str, locale: (&'static str, u64), key: CommandHeightKey, height_bits: u32) -> u64 {
+    let mut h = DefaultHasher::new();
+    (host_type, p.theme, p.generation, p.dark, p.forced, p.readable, color_bits(p.text), color_bits(p.border_muted), color_bits(p.q.border_strong)).hash(&mut h);
+    (session_view::themes::raised_contrast(), rune::theme::blends_srgb(), f32_bits(session_view::scroller::device_scale()), rune::system_scroller_jumps()).hash(&mut h);
+    (locale, opencode_i18n::direction() as u8, key, height_bits, id).hash(&mut h);
+    h.finish()
+}
+
 /// The activity-chips.tsx title clipped the command even in detail. Keep its line breaks
 /// and scroll from the top, independently of the output following its tail.
 /// Keep the gutter outside the text so reaching the fourth line doesn't rewrap the first three.
 fn command_view<H: 'static>(p: &Pal, sh: &Shell) -> (El, f32) {
-    let options = rune::text::RichLayoutOptions::new().wrap_anywhere();
-    let (_, height) = rune::text::measure_with(&sh.command, &[], COMMAND, Some(code_width()), options);
-    let height = height.min(3.0 * COMMAND.line_height);
-    let command = text(sh.command.clone()).key("command").dir(rune::Direction::Ltr).font(COMMAND).color(p.text).wrap_anywhere().w_full();
-    let viewport = col().w_full().h(height).instant_changes();
-    let content = col().w_full().pl(CODE_INSET).pr(CODE_INSET - session_view::scroller::GUTTER).child(command);
-    let view = session_view::scroller::scroller(format!("shell-command-{}", sh.id))
-        .stable_gutter()
-        .always_visible()
-        .build::<H>(p, viewport, content);
-    (view, height)
+    let (width, locale) = (code_width(), (opencode_i18n::locale().id(), opencode_i18n::I18N.locale_revision()));
+    let build = |height: f32| {
+        let command = text(sh.command.clone()).key("command").dir(rune::Direction::Ltr).font(COMMAND).color(p.text).wrap_anywhere().w_full();
+        let viewport = col().w_full().h(height).instant_changes();
+        let content = col().w_full().pl(CODE_INSET).pr(CODE_INSET - session_view::scroller::GUTTER).child(command);
+        session_view::scroller::scroller(format!("shell-command-{}", sh.id)).stable_gutter().always_visible().build::<H>(p, viewport, content)
+    };
+    let Some(stamp) = rune::text::metrics_stamp() else {
+        let h = measure_command_h(&sh.command, width).min(3.0 * COMMAND.line_height);
+        return (build(h), h);
+    };
+    let key = (stamp, rune::text::font_epoch(), rune::text::system_fonts_enabled(), f32_bits(width), sh.command.len(), (hash_tagged(0, &sh.command), hash_tagged(1, &sh.command)));
+    let (height, ok) = command_height(&sh.command, width, key);
+    if !ok { return (build(height), height); }
+    let ver = command_version(TypeId::of::<H>(), p, sh.id.as_str(), locale, key, f32_bits(height));
+    // `Scroller::build` wraps the viewport in an outer node keyed `"{key}-scroll-area"`.
+    (with_stack_key_parts(&["shell-command-", sh.id.as_str(), "-scroll-area"], |k| rune::memo(k, ver, || build(height))), height)
 }
 
 fn shell_content(sh: &Shell, phase: Phase, read: &tail::Text) -> DetailContent<'static> {
-    let completed = match phase {
-        Phase::Ended(e) => Some(e.completed),
-        _ => None,
-    };
-    // The output's last lines, escape codes gone and carriage returns as breaks.
-    let clean = strip_ansi(&read.output).replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = clean.trim_end().split('\n').collect();
-    let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
-    DetailContent {
-        title: opencode_i18n::t!("ui.tool.shell"),
-        started: sh.started,
-        completed,
-        body: (!tail.trim().is_empty()).then_some(tail),
-        empty_label: opencode_i18n::t!("session.activity.shell.empty"),
-    }
+    let completed = match phase { Phase::Ended(e) => Some(e.completed), _ => None };
+    DetailContent { title: opencode_i18n::t!("ui.tool.shell"), started: sh.started, completed, body: tail_output(&read.output), empty_label: opencode_i18n::t!("session.activity.shell.empty") }
 }
 
 fn build_detail_sections(host: &dyn SubagentsHost, p: &Pal, content: DetailContent<'_>, back: El, status: El, command_h: f32) -> (El, El, El) {
@@ -586,36 +636,73 @@ fn build_panel_frame(knobs: &Knobs, p: &Pal, id: &str, label: &'static str, head
         .child(col().key("shell-output").w_full().mt(4.0).py(OUTPUT_PAD).radius(6.0).fill(p.bg_base).child(output))
 }
 
-/// `stripAnsi`: CSI and OSC sequences and lone escapes out.
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        if c != '\u{1b}' {
-            out.push(c);
-            continue;
-        }
-        match it.next() {
-            Some('[') => {
-                while let Some(&n) = it.peek() {
-                    it.next();
-                    if ('@'..='~').contains(&n) {
-                        break;
-                    }
-                }
-            }
-            Some(']') => {
-                while let Some(n) = it.next() {
-                    if n == '\u{7}' || (n == '\u{1b}' && it.peek() == Some(&'\\')) {
-                        if n == '\u{1b}' {
-                            it.next();
-                        }
-                        break;
-                    }
-                }
-            }
-            _ => {}
+/// Last [`TAIL_LINES`] lines with CSI/OSC/2-byte escapes stripped, `\r\n`/`\r` normalized to `\n`,
+/// and trailing whitespace trimmed (`None` if blank).
+fn tail_output(s: &str) -> Option<String> {
+    if s.contains('\u{1b}') { let (start, end, cap) = find_tail_bounds(s)?; return Some(strip_ansi_normalized(&s[start..end], cap)); }
+    let trimmed = s.trim_end();
+    if trimmed.is_empty() { return None; }
+    let (bytes, mut breaks, mut i, mut start) = (trimmed.as_bytes(), 0usize, trimmed.len(), 0usize);
+    while i > 0 {
+        i -= 1;
+        if matches!(bytes[i], b'\n' | b'\r') {
+            breaks += 1;
+            if breaks == TAIL_LINES { start = i + 1; break; }
+            if bytes[i] == b'\n' && i > 0 && bytes[i - 1] == b'\r' { i -= 1; }
         }
     }
+    let slice = &trimmed[start..];
+    Some(if slice.contains('\r') { strip_ansi_normalized(slice, slice.len()) } else { slice.to_owned() })
+}
+
+fn find_tail_bounds(s: &str) -> Option<(usize, usize, usize)> {
+    fn push(ring: &mut [(usize, usize); TAIL_LINES], lines: &mut usize, emitted: &mut usize, pos: usize) { *emitted += 1; ring[*lines % TAIL_LINES] = (pos, *emitted); *lines += 1; }
+    let bytes = s.as_bytes();
+    let (mut ring, mut lines, mut emitted, mut cr) = ([(0usize, 0usize); TAIL_LINES], 1usize, 0usize, false);
+    let (mut trim_start, mut trim_end, mut trim_cap, mut i) = (0usize, 0usize, 0usize, 0usize);
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            0x1b => { i = skip_ansi_escape(bytes, i); continue; }
+            b'\r' => { if cr { push(&mut ring, &mut lines, &mut emitted, i); } cr = true; i += 1; continue; }
+            b'\n' => { cr = false; i += 1; push(&mut ring, &mut lines, &mut emitted, i); continue; }
+            _ if cr => { cr = false; push(&mut ring, &mut lines, &mut emitted, i); }
+            _ => {}
+        }
+        let (ch, len) = if b.is_ascii() { (b as char, 1) } else if let Some(ch) = s[i..].chars().next() { (ch, ch.len_utf8()) } else { break };
+        i += len;
+        emitted += len;
+        if !ch.is_whitespace() { let (st, se) = ring[lines.saturating_sub(TAIL_LINES) % TAIL_LINES]; (trim_start, trim_end, trim_cap) = (st, i, emitted - se); }
+    }
+    (trim_end > 0).then_some((trim_start, trim_end, trim_cap))
+}
+
+fn strip_ansi_normalized(s: &str, cap: usize) -> String {
+    let bytes = s.as_bytes();
+    let (mut out, mut cr, mut run, mut i) = (String::with_capacity(cap), false, 0usize, 0usize);
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !matches!(b, 0x1b | b'\r' | b'\n') { if cr { out.push('\n'); cr = false; } i += 1; continue; }
+        if run < i { out.push_str(&s[run..i]); }
+        match b {
+            0x1b => i = skip_ansi_escape(bytes, i),
+            b'\r' => { if cr { out.push('\n'); } cr = true; i += 1; }
+            _ => { cr = false; out.push('\n'); i += 1; }
+        }
+        run = i;
+    }
+    if run < i { out.push_str(&s[run..i]); }
+    if cr { out.push('\n'); }
     out
+}
+
+fn skip_ansi_escape(bytes: &[u8], i: usize) -> usize {
+    let Some(&kind) = bytes.get(i + 1) else { return i + 1 };
+    let mut i = i + 2;
+    match kind {
+        b'[' => while let Some(&b) = bytes.get(i) { i += 1; if (b'@'..=b'~').contains(&b) { break; } },
+        b']' => while let Some(&b) = bytes.get(i) { i += 1; if b == 0x07 || (b == 0x1b && bytes.get(i) == Some(&b'\\')) { if b == 0x1b { i += 1; } break; } },
+        _ => while bytes.get(i).is_some_and(|&b| (b & 0xC0) == 0x80) { i += 1; },
+    }
+    i
 }
