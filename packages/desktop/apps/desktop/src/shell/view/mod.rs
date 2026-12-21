@@ -407,6 +407,7 @@ pub(crate) fn session_timeline_visible(s: &App) -> bool {
 }
 
 fn clear_rendered_dock(s: &App) {
+    composer::note_editor_scroll_commit(s);
     if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
 }
 
