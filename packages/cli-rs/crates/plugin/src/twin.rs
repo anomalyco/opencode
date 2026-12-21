@@ -916,8 +916,7 @@ mod tests {
     ) -> Result<Trace, String> {
         let srcs = crate::script::read(dir)?;
         let manifest = crate::script::parse_manifest(&srcs)?;
-        let compiled =
-            crate::script::vm::Compiled::new(&srcs, &manifest.id, &manifest.entry, crate::script::bind::PRELUDE)?;
+        let compiled = crate::script::bind::compile(&srcs, &manifest.id, &manifest.entry)?;
         run(
             &manifest.id,
             answers,

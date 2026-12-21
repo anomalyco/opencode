@@ -15,6 +15,11 @@ const stderrLimit = 8 * 1024
 const stderrDrain = 100
 // Set by the AppImage runtime for Desktop itself. Tools that inherit them can mistake Desktop's AppImage for their own.
 const appImageEnv = Object.fromEntries(["APPIMAGE", "APPDIR", "ARGV0", "OWD"].map((key) => [key, undefined]))
+// STATUS_ILLEGAL_INSTRUCTION: how Windows reports what Unix reports as SIGILL.
+const windowsIllegalInstruction = 0xc000001d
+// An illegal instruction at startup almost always means the CPU lacks instructions the Bun runtime needs.
+const unsupportedCpuHint =
+  ". If this happens on every start, this CPU may be too old for OpenCode: https://opencode.ai/docs/troubleshooting#illegal-instruction-at-startup"
 
 export function spawnServiceContender(
   command: string,
@@ -131,9 +136,15 @@ function contenderFailure(contender: ServiceContender) {
   const error = contender.error()
   if (error !== undefined) return error
   if (contender.child.exitCode !== null && contender.child.exitCode !== 0)
-    return startupError(`Server process exited with code ${contender.child.exitCode}`, contender.stderr())
+    return startupError(
+      `Server process exited with code ${contender.child.exitCode}${contender.child.exitCode === windowsIllegalInstruction ? unsupportedCpuHint : ""}`,
+      contender.stderr(),
+    )
   if (contender.child.signalCode !== null)
-    return startupError(`Server process terminated by ${contender.child.signalCode}`, contender.stderr())
+    return startupError(
+      `Server process terminated by ${contender.child.signalCode}${contender.child.signalCode === "SIGILL" ? unsupportedCpuHint : ""}`,
+      contender.stderr(),
+    )
   return undefined
 }
 

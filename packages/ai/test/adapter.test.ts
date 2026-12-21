@@ -5,11 +5,11 @@ import { Api } from "../src/api.js"
 import { Protocol } from "../src/route/protocol.js"
 import type { Framing } from "../src/route/framing.js"
 import { compileRequest } from "../src/route/client.js"
-import { LanguageModel, LLMResponse } from "../src/schema/index.js"
+import { type LanguageModel } from "../src/schema/index.js"
+import { responseOf } from "./lib/response.js"
 import { testEffect } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
-
-const updateModel = (model: LanguageModel, patch: Partial<LanguageModel.Input>) => LanguageModel.update(model, patch)
+import { languageModel } from "./lib/model.js"
 
 const Json = Schema.fromJsonString(Schema.Unknown)
 const encodeJson = Schema.encodeSync(Json)
@@ -26,7 +26,6 @@ type FakeEvent = Schema.Schema.Type<typeof FakeEvent>
 const decodeFakeEvents = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(FakeEvent)))
 
 const fakeFraming: Framing.Definition<FakeEvent> = {
-  id: "fake-json-array",
   frame: (bytes) =>
     Stream.fromEffect(
       bytes.pipe(
@@ -89,7 +88,7 @@ const gemini = Api.http({
 const configuredGemini = gemini.with({ baseURL: "https://fake.local" })
 
 const request = ai.request({
-  model: LanguageModel.make({
+  model: languageModel({
     id: "fake-model",
     provider: "fake-provider",
     api: configuredFake,
@@ -119,7 +118,7 @@ describe("llm route", () => {
       const llm = yield* AI.Service
       const events = Array.from(yield* llm.stream(request).pipe(Stream.runCollect))
       const response = yield* llm.generate(request)
-      const reduced = LLMResponse.fromEvents(events)
+      const reduced = responseOf(events)
 
       expect(events.map((event) => event.type)).toEqual(["text-delta", "finish"])
       expect(reduced).toBeDefined()
@@ -135,7 +134,7 @@ describe("llm route", () => {
     Effect.gen(function* () {
       const error = yield* (yield* AI.Service).stream(request).pipe(Stream.runDrain, Effect.flip)
 
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
       expect(error.message).toContain("The provider response ended unexpectedly.")
     }),
   )
@@ -144,7 +143,7 @@ describe("llm route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest({
         ...request,
-        model: updateModel(request.model, { api: configuredGemini }),
+        model: languageModel({ ...request.model, api: configuredGemini }),
       })
 
       expect(prepared.api).toBe("gemini-fake")
@@ -152,7 +151,7 @@ describe("llm route", () => {
   )
 
   test("builds models from configured routes", () => {
-    expect(LanguageModel.make({ id: "fake-model", provider: "fake-provider", api: configuredFake })).toMatchObject({
+    expect(languageModel({ id: "fake-model", provider: "fake-provider", api: configuredFake })).toMatchObject({
       provider: "fake-provider",
     })
   })
@@ -173,7 +172,7 @@ describe("llm route", () => {
         framing: fakeFraming,
       }).with({ baseURL: "https://fake.local" })
 
-      const prepared = yield* compileRequest({ ...request, model: updateModel(request.model, { api: duplicate }) })
+      const prepared = yield* compileRequest({ ...request, model: languageModel({ ...request.model, api: duplicate }) })
 
       expect(prepared.body).toEqual({ body: "late-default" })
     }),

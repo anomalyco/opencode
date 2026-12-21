@@ -23,6 +23,7 @@ import { VideoGeneration } from "@opencode/core/video-generation"
 import { Worktree } from "@opencode/core/worktree"
 import { Session } from "@opencode/core/session"
 import { Instance } from "@opencode/core/instance/service"
+import { SessionAsset } from "@opencode/core/session/asset"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { ShellSelect } from "@opencode/core/shell/select"
@@ -66,6 +67,7 @@ import { authorizationLayer } from "./middleware/authorization"
 import { schemaErrorLayer } from "./middleware/schema-error"
 import { defectResponseLayer } from "./middleware/defect-response"
 import { ServerPairing } from "./pairing"
+import { RemoteAccess } from "./remote-access"
 import { layer } from "./location"
 import { formLocationLayer } from "./middleware/form-location"
 import { sessionLocationLayer } from "./middleware/session-location"
@@ -98,6 +100,7 @@ const applicationServiceNodes = [
   Session.node,
   Instance.node,
   SessionTransfer.node,
+  SessionAsset.node,
   InstructionEntry.node,
   SdkPlugins.node,
   PluginUpdate.node,
@@ -262,6 +265,7 @@ function makeRoutes(
         Layer.provide(auth),
         HttpRouter.provideRequest(requestServices),
         Layer.merge(defectResponseLayer),
+        Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
         Layer.provideMerge(services),
         // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
         Layer.provideMerge(

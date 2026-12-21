@@ -2,7 +2,7 @@ import { Argument, Flag, GlobalFlag } from "effect/cli"
 import { Schema } from "effect"
 import { CliFlag } from "../framework/flag"
 import { Spec } from "../framework/spec"
-import { parseServerURL } from "../services/service-urls"
+import { inferServerURL, parseServerURL } from "../services/service-urls"
 import { Updater } from "../services/updater"
 
 export const PrintLogs = GlobalFlag.Setting("print-logs")({
@@ -22,6 +22,7 @@ export const Standalone = GlobalFlag.Setting("standalone")({
 export const Server = GlobalFlag.Setting("server")({
   flag: Flag.String("server").pipe(
     Flag.withDescription("Connect to a server URL instead of the background service"),
+    Flag.mapTryCatch(inferServerURL, () => "Expected an http(s) server URL or a host such as example.com"),
     Flag.optional,
   ),
 })

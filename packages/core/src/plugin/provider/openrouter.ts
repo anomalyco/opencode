@@ -8,7 +8,7 @@ import { IntegrationConnection } from "../../integration/connection.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import type { PluginInternal } from "../internal.js"
-import { foldSettings } from "./configured.js"
+import { configuredAPIKey, foldSettings } from "./configured.js"
 import { activeCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
@@ -124,10 +124,6 @@ function modelsKey(
 ) {
   const access = IntegrationConnection.key(connection) ?? "settings"
   return `openrouter:${access}:${SharedCache.fingerprint(apiKey)}:${baseURL}`
-}
-
-function configuredAPIKey(settings: Provider.Settings | undefined) {
-  return typeof settings?.apiKey === "string" && settings.apiKey !== "" ? settings.apiKey : undefined
 }
 
 function resolveBaseURL(input: unknown) {

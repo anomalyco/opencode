@@ -204,28 +204,24 @@ export default Plugin.define({
 })
 ```
 
-[Plugin GUI](/build/plugins/gui) odczytuje klienta serwera własnego aplikacji desktopowej z `ctx.client`:
+[Plugin GUI](/build/plugins/gui) wywołuje RPC po jego id przez usługę `Server`. Wywołanie wymaga uprawnienia `server-write`:
 
-```tsx title="src/gui.tsx"
-import { Command, Plugin } from "@opencode/plugin/gui"
-import { Acme } from "opencode-acme-plugin/rpc"
+```js title="gui/init.js"
+const plugin = require("@opencode/plugin")
 
-export default Plugin.define({
-  setup(ctx) {
-    ctx.add(Command, {
-      id: "search",
-      title: "Search Acme",
-      run: async () => {
-        const result = await ctx.client.rpc(Acme).search({ query: "hello" })
-        console.log(result)
-      },
-    })
-  },
+module.exports = plugin.defineWindow((ctx) => {
+  const Server = ctx.GetService("Server")
+
+  ctx.AddCommand({
+    id: "search",
+    title: "Search Acme",
+    run: async () => {
+      const res = await Server.RpcAsync("acme", "search", { query: "hello" })
+      if (res.ok) console.log(res.json)
+    },
+  })
 })
 ```
-
-Odczytuj `ctx.client` w miejscu wywołania: zmienia się po restarcie serwera. Gdy serwer jest nieosiągalny, każde
-wywołanie jest odrzucane.
 
 ### Subskrypcja
 

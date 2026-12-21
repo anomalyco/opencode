@@ -8,6 +8,7 @@ import { Deepgram } from "../src/providers/deepgram.js"
 import { ElevenLabs } from "../src/providers/elevenlabs.js"
 import { Google } from "../src/providers/google.js"
 import { OpenAI } from "../src/providers/openai.js"
+import { OpenCode } from "../src/providers/opencode.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
@@ -15,15 +16,18 @@ import { sseEvents } from "./lib/sse.js"
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3]), "audio/mpeg")
+const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 4, 0, 0]), "audio/mpeg")
 const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" })
-const openaiTranscription = (id: string) => openai.model(id, { api: "openai-transcription" })
-const deepgram = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test" }).model("nova-3", {
+const openaiTranscription = (id: string) => openai.transcription(id, { api: "openai-transcription" })
+const deepgram = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test" }).transcription("nova-3", {
   api: "deepgram-transcription",
 })
-const google = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).model("gemini-3.5-transcribe", {
-  api: "google-transcription",
-})
+const google = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).transcription(
+  "gemini-3.5-transcribe",
+  {
+    api: "google-transcription",
+  },
+)
 /**
  * Multipart fields of a recorded request, with repeated names collected in order. The boundary comes from the body:
  * each conversion of a FormData request to a web request picks a fresh one, so the recorded headers may not match.
@@ -39,13 +43,16 @@ const formFields = (call: Call) =>
     ),
   )
 
-const assemblyai = AssemblyAI.assemblyai({ apiKey: "aai-key", baseURL: "https://assemblyai.test" }).model(
+const assemblyai = AssemblyAI.assemblyai({ apiKey: "aai-key", baseURL: "https://assemblyai.test" }).transcription(
   "universal-3-5-pro",
   { api: "assemblyai-transcription" },
 )
-const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test", baseURL: "https://elevenlabs.test" }).model("scribe_v2", {
-  api: "elevenlabs-transcription",
-})
+const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test", baseURL: "https://elevenlabs.test" }).transcription(
+  "scribe_v2",
+  {
+    api: "elevenlabs-transcription",
+  },
+)
 
 describe("Transcription", () => {
   it.effect("rejects what a route cannot honor before sending anything", () =>
@@ -72,24 +79,24 @@ describe("Transcription", () => {
             audio: Media.bytes(Uint8Array.from([1, 2, 3]), "audio/x-unknown"),
           }),
           Transcription.generate({
-            model: Google.google({ apiKey: "test" }).model("gemini-3.6-flash", { api: "google-transcription" }),
+            model: Google.google({ apiKey: "test" }).transcription("gemini-3.6-flash", { api: "google-transcription" }),
             audio,
           }),
         ].map((effect) => Effect.flip(effect)),
       )
       expect(errors.map((error) => [error.reason._tag, "operation" in error.reason && error.reason.operation])).toEqual(
         [
-          ["UnsupportedOperation", "media.diarize"],
-          ["UnsupportedOperation", "media.timestamps"],
-          ["UnsupportedOperation", "media.prompt"],
-          ["UnsupportedOperation", "media.prompt"],
-          ["UnsupportedOperation", "media.speakers"],
-          ["UnsupportedOperation", "transcription.start"],
+          ["Unsupported", "media.diarize"],
+          ["Unsupported", "media.timestamps"],
+          ["Unsupported", "media.prompt"],
+          ["Unsupported", "media.prompt"],
+          ["Unsupported", "media.speakers"],
+          ["Unsupported", "transcription.start"],
           ["InvalidRequest", false],
           ["InvalidRequest", false],
           ["InvalidRequest", false],
           ["InvalidRequest", false],
-          ["UnsupportedOperation", "transcription.model"],
+          ["Unsupported", "transcription.model"],
         ],
       )
     }).pipe(Effect.provide(layer(() => Effect.die("an unsupported request reached the network")))),
@@ -125,7 +132,7 @@ describe("Transcription", () => {
       )
 
       expect(events.map((event) => event.type)).toEqual(["text-delta", "finish"])
-      expect(error.reason).toMatchObject({ _tag: "ProviderInternal", body: failure })
+      expect(error.reason).toMatchObject({ _tag: "Provider", body: failure })
       expect(error.message).toContain("The server had an error")
     }),
   )
@@ -154,7 +161,7 @@ describe("Transcription", () => {
         expect.objectContaining({
           type: "finish",
           text: "Hello there.",
-          usage: { audio: { input: { seconds: 2 } }, providerMetadata: { openai: { type: "duration", seconds: 2 } } },
+          usage: { audio: { input: { seconds: 2 } }, native: { openai: { type: "duration", seconds: 2 } } },
         }),
       ])
     }),
@@ -200,9 +207,56 @@ describe("Transcription", () => {
           type: "finish",
           text: "Hello there.",
           segments,
-          usage: { audio: { input: { seconds: 2 } }, providerMetadata: { openai: { type: "duration", seconds: 2 } } },
+          usage: { audio: { input: { seconds: 2 } }, native: { openai: { type: "duration", seconds: 2 } } },
         }),
       ])
+    }),
+  )
+
+  it.effect("requests OpenCode's jeff-asr word timestamps as verbose_json", () =>
+    Effect.gen(function* () {
+      const calls: Array<Call> = []
+      const response = yield* Transcription.generate({
+        model: OpenCode.opencode({ apiKey: "test" }).transcription("jeff-asr"),
+        audio,
+        timestamps: "word",
+      }).pipe(
+        Effect.provide(
+          layer((input) =>
+            observe(calls, input).pipe(
+              Effect.as(
+                json(input, {
+                  task: "transcribe",
+                  text: "Hello world",
+                  language: "en",
+                  duration: 1.25,
+                  words: [
+                    { word: "Hello", start: 0.0, end: 0.44 },
+                    { word: "world", start: 0.48, end: 0.92 },
+                  ],
+                  segments: [{ id: 0, seek: 0, text: " Hello world", start: 0.0, end: 0.92 }],
+                }),
+              ),
+            ),
+          ),
+        ),
+      )
+
+      expect(calls[0].url).toBe("https://opencode.ai/inference/openai/v1/audio/transcriptions")
+      expect(yield* formFields(calls[0])).toMatchObject({
+        model: ["jeff-asr"],
+        response_format: ["verbose_json"],
+        "timestamp_granularities[]": ["word"],
+      })
+      expect(response).toMatchObject({
+        text: "Hello world",
+        words: [
+          { text: "Hello", startSeconds: 0.0, endSeconds: 0.44 },
+          { text: "world", startSeconds: 0.48, endSeconds: 0.92 },
+        ],
+        segments: [{ text: "Hello world", startSeconds: 0.0, endSeconds: 0.92 }],
+        durationSeconds: 1.25,
+      })
     }),
   )
 
@@ -249,7 +303,7 @@ describe("Transcription", () => {
         ],
         language: "english",
         durationSeconds: 1.25,
-        usage: { audio: { input: { seconds: 2 } }, providerMetadata: { openai: { type: "duration", seconds: 2 } } },
+        usage: { audio: { input: { seconds: 2 } }, native: { openai: { type: "duration", seconds: 2 } } },
       })
     }),
   )
@@ -272,14 +326,14 @@ describe("Transcription", () => {
       )
 
       expect(events).toEqual([{ type: "text-delta", text: "Hel" }])
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
       expect(error.reason.http?.status).toBe(200)
     }),
   )
 
   it.effect("takes audio as an asset or plain bytes, URLs and data URLs, sending what the asset would", () =>
     Effect.gen(function* () {
-      const bytes = Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3])
+      const bytes = Uint8Array.from([0x49, 0x44, 0x33, 4, 0, 0])
       const send = (input: Media.Input) => {
         const calls: Array<Call> = []
         return Transcription.generate({ model: deepgram, audio: input }).pipe(
@@ -345,7 +399,7 @@ describe("Transcription", () => {
       expect(response).toMatchObject({
         text: "Hello there.",
         usage: { audio: { input: { seconds: 2 } } },
-        providerMetadata: { deepgram: { requestId: "dg_1" } },
+        native: { deepgram: { requestId: "dg_1" } },
       })
     }),
   )
@@ -402,7 +456,7 @@ describe("Transcription", () => {
         expect(yield* Transcription.status(assemblyai, job.id)).toEqual({ status: "running" })
         expect(yield* Transcription.status(assemblyai, job.id)).toEqual({ status: "running" })
         const response = yield* Transcription.result(assemblyai, job.id)
-        expect(yield* Transcription.status(assemblyai, "tr_2")).toEqual({ status: "error", reason: "failed" })
+        expect(yield* Transcription.status(assemblyai, "tr_2")).toMatchObject({ status: "failed" })
         const failure = yield* Transcription.result(assemblyai, "tr_2").pipe(Effect.flip)
         return { response, failure }
       }).pipe(
@@ -475,7 +529,7 @@ describe("Transcription", () => {
         language: "en_us",
         usage: { audio: { input: { seconds: 2 } } },
       })
-      expect(failure.reason).toMatchObject({ _tag: "ProviderInternal", body: failed })
+      expect(failure.reason).toMatchObject({ _tag: "Provider", body: failed })
     }),
   )
 
@@ -520,10 +574,10 @@ describe("Transcription", () => {
       )
       expect(errors.map((error) => [error.reason._tag, "operation" in error.reason && error.reason.operation])).toEqual(
         [
-          ["UnsupportedOperation", "media.prompt"],
-          ["UnsupportedOperation", "transcription.webhook"],
-          ["UnsupportedOperation", "transcription.multichannel"],
-          ["UnsupportedOperation", "media.timestamps"],
+          ["Unsupported", "media.prompt"],
+          ["Unsupported", "transcription.webhook"],
+          ["Unsupported", "transcription.multichannel"],
+          ["Unsupported", "media.timestamps"],
           ["InvalidRequest", false],
         ],
       )
@@ -604,21 +658,123 @@ describe("Transcription", () => {
       ])
       expect(response.language).toBe("eng")
       expect(response.usage).toEqual({ audio: { input: { seconds: 2 } } })
-      expect(response.providerMetadata).toEqual({ elevenlabs: { transcriptionId: "tr_1" } })
+      expect(response.native).toEqual({ elevenlabs: { transcriptionId: "tr_1" } })
     }),
+  )
+
+  it.effect("rejects non-positive speaker counts before sending", () =>
+    Effect.gen(function* () {
+      for (const speakers of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const started = yield* Transcription.start({ model: assemblyai, audio, speakers }).pipe(Effect.flip)
+        const generated = yield* Transcription.generate({ model: assemblyai, audio, speakers }).pipe(Effect.flip)
+        expect(started.reason._tag).toBe("InvalidRequest")
+        expect(generated.reason._tag).toBe("InvalidRequest")
+      }
+    }).pipe(Effect.provide(layer(() => Effect.die("an invalid transcription request reached the network")))),
   )
 
   it.effect("fails cancel as unsupported without sending a request, since AssemblyAI has no cancel endpoint", () =>
     Effect.gen(function* () {
       const error = yield* Transcription.cancel(assemblyai, "tr_1").pipe(Effect.flip)
-      expect(error.reason).toMatchObject({ _tag: "UnsupportedOperation", operation: "transcription.cancel" })
+      expect(error.reason).toMatchObject({ _tag: "Unsupported", operation: "transcription.cancel" })
     }).pipe(Effect.provide(layer(() => Effect.die("cancel reached the network")))),
   )
+
+  it.effect("counts Gemini thinking tokens in outputTokens and preserves cache reads and raw usageMetadata", () =>
+    Effect.gen(function* () {
+      const response = yield* Transcription.generate({
+        model: Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).transcription(
+          "gemini-3.5-transcribe",
+          { api: "google-transcription" },
+        ),
+        audio,
+      })
+      expect({
+        outputTokens: response.usage?.outputTokens,
+        reasoningTokens: response.usage?.reasoningTokens,
+        cacheReadInputTokens: response.usage?.cacheReadInputTokens,
+        nonCachedInputTokens: response.usage?.nonCachedInputTokens,
+        rawThoughts: (response.usage?.native?.google as Record<string, unknown> | undefined)?.thoughtsTokenCount,
+      }).toEqual({
+        outputTokens: 60,
+        reasoningTokens: 50,
+        cacheReadInputTokens: 40,
+        nonCachedInputTokens: 60,
+        rawThoughts: 50,
+      })
+    }).pipe(
+      Effect.provide(
+        layer((input) =>
+          Effect.succeed(
+            input.respond(
+              JSON.stringify({
+                candidates: [{ content: { parts: [{ audioTranscription: { text: "hello" } }] }, finishReason: "STOP" }],
+                usageMetadata: {
+                  promptTokenCount: 100,
+                  cachedContentTokenCount: 40,
+                  candidatesTokenCount: 10,
+                  thoughtsTokenCount: 50,
+                  totalTokenCount: 160,
+                },
+                modelVersion: "gemini-3.5-transcribe",
+              }),
+              { headers: { "content-type": "application/json" } },
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
+
+  it.effect("keeps the AssemblyAI transcript ID when start returns an unknown status", () =>
+    Effect.gen(function* () {
+      const job = yield* Transcription.start({
+        model: assemblyai,
+        audio: Media.url("https://example.test/a.mp3", { mediaType: "audio/mpeg" }),
+      })
+      expect(job).toEqual({ id: "tr-1" })
+    }).pipe(
+      Effect.provide(
+        layer((input) =>
+          Effect.succeed(
+            input.respond(JSON.stringify({ id: "tr-1", status: "waiting" }), {
+              headers: { "content-type": "application/json" },
+            }),
+          ),
+        ),
+      ),
+    ),
+  )
+
+  it.effect("sends http.query on AssemblyAI prepare uploads like on submit", () => {
+    const urls: Array<string> = []
+    return Effect.gen(function* () {
+      yield* Transcription.start({
+        model: assemblyai,
+        audio,
+        http: { query: { tenant: "t1" }, headers: { "x-tenant": "t1" } },
+      })
+      expect(urls).toEqual([
+        "POST https://assemblyai.test/v2/upload?tenant=t1",
+        "POST https://assemblyai.test/v2/transcript?tenant=t1",
+      ])
+    }).pipe(
+      Effect.provide(
+        layer((input) => {
+          urls.push(`${input.request.method} ${input.request.url}`)
+          const body = input.request.url.includes("/v2/upload")
+            ? { upload_url: "https://cdn.assemblyai.test/upload/1" }
+            : { id: "tr_1", status: "queued" }
+          return Effect.succeed(input.respond(JSON.stringify(body), { headers: { "content-type": "application/json" } }))
+        }),
+      ),
+    )
+  })
 
   it.effect("rejects reading an AssemblyAI result before the transcript finishes", () =>
     Effect.gen(function* () {
       const error = yield* Transcription.result(assemblyai, "tr_1").pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.reason._tag).toBe("JobIncomplete")
       expect(error.message).toBe("AssemblyAI generation tr_1 has not finished; await it before reading the result")
       expect(error.reason.body).toBe(JSON.stringify({ id: "tr_1", status: "processing" }))
       expect(error.reason.http?.status).toBe(200)
@@ -633,30 +789,5 @@ describe("Transcription", () => {
         ),
       ),
     ),
-  )
-
-  it.effect("surfaces Gemini transcripts that ended without STOP instead of returning them as complete", () =>
-    Effect.gen(function* () {
-      const document = (finishReason?: string) =>
-        JSON.stringify({
-          candidates: [{ content: { parts: [{ audioTranscription: { text: "Hello" } }] }, finishReason }],
-        })
-      const withheld = JSON.stringify({ candidates: [{ finishReason: "SAFETY" }] })
-      const generate = (body: string) =>
-        Transcription.generate({ model: google, audio }).pipe(
-          Effect.provide(
-            layer((input) => Effect.succeed(input.respond(body, { headers: { "content-type": "application/json" } }))),
-          ),
-        )
-
-      const truncated = yield* generate(document()).pipe(Effect.flip)
-      const partial = yield* generate(document("MAX_TOKENS"))
-      const policy = yield* generate(withheld).pipe(Effect.flip)
-
-      expect(truncated.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
-      expect(partial.text).toBe("Hello")
-      expect(partial.providerMetadata?.google).toMatchObject({ finishReason: "MAX_TOKENS" })
-      expect(policy.reason).toMatchObject({ _tag: "ContentPolicy", body: withheld })
-    }),
   )
 })

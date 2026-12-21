@@ -3,6 +3,7 @@
 
 mod common;
 
+mod asks;
 mod compaction;
 mod data;
 mod eviction;

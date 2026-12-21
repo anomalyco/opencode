@@ -5,6 +5,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { ToolInputRepairPlugin } from "@opencode/core/plugin/tool-input-repair"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
+import { toSessionError } from "@opencode/core/session/to-session-error"
 import { Tool } from "@opencode/core/tool"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
@@ -199,7 +200,10 @@ it.effect("runs a top-level call to a Code Mode tool and says to call it inside 
               options: { namespace: "acme" },
               description: "Fails",
               input: Schema.Struct({}),
-              execute: () => Effect.fail(new Tool.Error({ message: "boom" })),
+              execute: () =>
+                Effect.fail(
+                  new Tool.Error({ message: "Command failed", error: new Error("boom"), metadata: { exitCode: 1 } }),
+                ),
             })
           }),
       },
@@ -217,7 +221,8 @@ it.effect("runs a top-level call to a Code Mode tool and says to call it inside 
       .execute({ ...identity, call: { type: "tool-call", id: "call-fails", name: "acme.fails", input: {} } })
       .pipe(Effect.flip)
     expect(failed.message.startsWith(note("fails"))).toBe(true)
-    expect(failed.message).toContain("boom")
+    expect(toSessionError(failed).message).toBe(`${note("fails")}\n\nboom`)
+    expect(failed.metadata).toEqual({ exitCode: 1 })
   }),
 )
 
@@ -292,6 +297,40 @@ it.effect("repairs nested Code Mode calls against the Code Mode input schema", (
       },
     })
     expect(executed).toEqual([{ count: 3, detail: true }, { count: 4 }])
+  }),
+)
+
+it.effect("repairs a top-level call to a Code Mode tool against its Code Mode input schema", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const registry = yield* Tool.Service
+    const executed: unknown[] = []
+    yield* plugins.activate([{ ...ToolInputRepairPlugin.Plugin, revision: "1" }])
+    yield* registry.transform((draft) =>
+      draft.add({
+        name: "inspect",
+        description: "Inspect",
+        input: Schema.Struct({ count: Schema.Int }),
+        options: {
+          codemode: {
+            input: Schema.Struct({ count: Schema.Int, detail: Schema.optionalKey(Schema.Boolean) }),
+          },
+        },
+        execute: (input) => Effect.sync(() => executed.push(input)).pipe(Effect.as({ content: "ok" })),
+      }),
+    )
+
+    const snapshot = yield* registry.snapshot()
+    yield* snapshot.execute({
+      ...identity,
+      call: {
+        type: "tool-call",
+        id: "call-top-level-codemode-repair",
+        name: "inspect",
+        input: { count: "3", detail: "true", extra: true },
+      },
+    })
+    expect(executed).toEqual([{ count: 3, detail: true }])
   }),
 )
 

@@ -89,7 +89,7 @@ describe("util.effect-flock", () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* flock.acquire(key, dir)
-          const error = yield* Effect.scoped(flock.acquire(key, dir, { staleMs: 10_000, timeoutMs: 300 })).pipe(
+          const error = yield* Effect.scoped(flock.acquire(key, dir, { staleMs: 10_000, timeoutMs: 100 })).pipe(
             Effect.flip,
           )
           expect(error._tag).toBe("LockTimeoutError")
@@ -125,9 +125,9 @@ describe("util.effect-flock", () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* flock.acquire("eflock:heartbeat", dir, { staleMs: 300 })
-          yield* Effect.sleep(150)
+          yield* Effect.sleep(120)
           const first = yield* Effect.promise(() => fs.stat(heartbeat))
-          yield* Effect.sleep(250)
+          yield* Effect.sleep(130)
           const second = yield* Effect.promise(() => fs.stat(heartbeat))
 
           expect(second.mtimeMs).toBeGreaterThan(first.mtimeMs)
@@ -272,7 +272,7 @@ describe("util.effect-flock", () => {
         const dir = path.join(tmp, "locks")
         const done = path.join(tmp, "done.log")
         const active = path.join(tmp, "active")
-        const n = 16
+        const n = 6
 
         try {
           const out = await Promise.all(

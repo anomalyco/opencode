@@ -149,6 +149,16 @@ pub fn presentation(
                 ..Presentation::default()
             }
         }
+        _ if action == "artifact_publish" => Presentation {
+            icon: "↑",
+            title: format!(
+                "Publish \"{}\" to {} ({})",
+                text(&metadata, "title"),
+                text(&metadata, "destination"),
+                text(&metadata, "visibility")
+            ),
+            ..Presentation::default()
+        },
         ToolKind::DoomLoop => Presentation {
             icon: "⟳",
             title: "Continue after repeated failures".to_owned(),

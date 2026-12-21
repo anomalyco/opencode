@@ -50,6 +50,8 @@ export type IntegrationMethod =
 export type IntegrationOAuthAuthorization = {
   readonly url: string
   readonly instructions: string
+  /** A note shown while the user signs in, such as terms that apply. */
+  readonly notice?: string
   readonly expiresAt?: number
 } & (
   | {

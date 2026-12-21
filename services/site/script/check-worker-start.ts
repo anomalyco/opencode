@@ -42,6 +42,7 @@ const pages: {
   { path: "/desktop", status: 200, static: true },
   { path: "/ar/product", status: 200, static: true },
   { path: "/font", status: 200, static: true },
+  { path: "/ai", status: 200, static: true },
   { path: "/check-worker-start-404", status: 404, static: true },
   { path: "/ja/check-worker-start-404", status: 404, static: true },
   { path: "/devices", status: 404, static: true },

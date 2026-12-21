@@ -183,6 +183,11 @@ pub fn http_client() -> reqwest::Client {
     CLIENT.clone()
 }
 
+/// The unused connections kept per host. Every request of a burst that finds none free opens its own, with tens of
+/// kilobytes of buffers, and by default all of them would stay for 90 seconds. The limit is on unused ones only: a burst
+/// of slow requests, such as the catalogs of a location that still starts, never holds back a fast one.
+const IDLE_CONNECTIONS: usize = 8;
+
 /// A `reqwest` client builder on [`tls_config`]. `reqwest` has no crypto provider of its own here, so every client
 /// is built from this. It does not follow redirects: `reqwest` would parse `Location` past `js::join_url`, so
 /// send requests with [`fetch`]. This and [`fetch`] are the only functions allowed to build clients and send
@@ -191,6 +196,7 @@ pub fn http_client() -> reqwest::Client {
 pub fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls_config()))
+        .pool_max_idle_per_host(IDLE_CONNECTIONS)
         .redirect(reqwest::redirect::Policy::none())
 }
 

@@ -12,7 +12,7 @@ export default defineApp({
     // Typed at once, so the plugin loads while the list is open, and its command joins the open list. The Rust client
     // remounts the route as a plugin loads, which closed the list (js-followups); TS keeps it open.
     { type: "/find" },
-    { checkpoint: "slash", until: "Find a turn" },
+    { checkpoint: "slash", until: "Find a turn", deviation: [{ file: "X03-automations-dialog", cells: 70 }] },
     { keys: ["enter"] },
     { checkpoint: "listed", until: "red fish" },
     { type: "one" },

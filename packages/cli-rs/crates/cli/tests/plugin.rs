@@ -12,25 +12,23 @@ fn hello_example() -> PathBuf {
     cli_rs_root().join("crates").join("plugin").join("examples").join("script").join("hello")
 }
 
-fn find_repo_tsc() -> PathBuf {
-    let suffix = if cfg!(windows) { ".cmd" } else { "" };
+/// The client with the repository's `node_modules/.bin` first on `PATH`, so it finds `tsc` there as on a user's machine.
+fn cli() -> Command {
     let root = cli_rs_root();
-    let name = format!("tsc{suffix}");
-    for base in [root.as_path(), root.parent().unwrap().parent().unwrap()] {
-        let candidate = base.join("node_modules").join(".bin").join(&name);
-        if candidate.exists() {
-            return candidate;
-        }
-    }
-    PathBuf::from(name)
+    let bins =
+        [root.as_path(), root.parent().unwrap().parent().unwrap()].map(|base| base.join("node_modules").join(".bin"));
+    let client = Path::new(env!("CARGO_BIN_EXE_opencode-native"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    // Without the build directories cargo adds: on Windows they make `PATH` longer than `cmd.exe` reads, and `tsc.cmd`
+    // then finds no `node`.
+    let dirs = std::env::split_paths(&path).filter(|dir| !dir.starts_with(client.parent().unwrap()));
+    let mut command = Command::new(client);
+    command.env_remove("OPENCODE_TSC").env("PATH", std::env::join_paths(bins.into_iter().chain(dirs)).unwrap());
+    command
 }
 
 fn run_cli(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_opencode-native"))
-        .args(args)
-        .env("OPENCODE_TSC", find_repo_tsc())
-        .output()
-        .unwrap()
+    cli().args(args).output().unwrap()
 }
 
 #[test]
@@ -91,12 +89,8 @@ fn plugin_check_reports_errors_with_relative_paths() {
 
     // Run from an unrelated directory so `tsc` would otherwise print `../../../../tmp/.../init.js`.
     let caller = opencode_util::temp::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_opencode-native"))
-        .current_dir(caller.path())
-        .args(["plugin", "check", dir.path().to_str().unwrap()])
-        .env("OPENCODE_TSC", find_repo_tsc())
-        .output()
-        .unwrap();
+    let output =
+        cli().current_dir(caller.path()).args(["plugin", "check", dir.path().to_str().unwrap()]).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     for expected in ["sub/helper.js(2,14): error TS2322", "init.js(6,35): error TS2561", "'Intl'", "sesionID"] {
@@ -111,20 +105,12 @@ fn plugin_check_reports_errors_with_relative_paths() {
 fn plugin_check_reports_manifest_and_entry_errors() {
     let dir = opencode_util::temp::tempdir().unwrap();
     let target = dir.path().to_str().unwrap();
-    for (manifest, init_ts, expected) in [
-        ("id = \"test.noentry\"\ncontract = \"2.0\"\n", false, "the plugin has no init.js"),
-        ("contract = \"2.0\"\n", false, "plugin.toml names no id"),
-        ("id = \"test.dts\"\ncontract = \"2.0\"\nentry = \"types.d.ts\"\n", false, "declaration file"),
-        (
-            "id = \"test.ts\"\ncontract = \"2.0\"\n",
-            true,
-            "script plugins are JavaScript: rename init.ts to init.js and remove its types",
-        ),
+    for (manifest, expected) in [
+        ("id = \"test.noentry\"\ncontract = \"2.0\"\n", "the plugin has no init.js"),
+        ("contract = \"2.0\"\n", "plugin.toml names no id"),
+        ("id = \"test.dts\"\ncontract = \"2.0\"\nentry = \"types.d.ts\"\n", "declaration file"),
     ] {
         std::fs::write(dir.path().join("plugin.toml"), manifest).unwrap();
-        if init_ts {
-            std::fs::write(dir.path().join("init.ts"), "export default () => {}\n").unwrap();
-        }
         let output = run_cli(&["plugin", "check", target]);
         assert!(!output.status.success());
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -133,17 +119,39 @@ fn plugin_check_reports_manifest_and_entry_errors() {
 }
 
 #[test]
-fn plugin_check_refuses_a_typescript_import_as_the_loader_does() {
+fn plugin_check_checks_a_typescript_plugin() {
     let dir = opencode_util::temp::tempdir().unwrap();
+    let target = dir.path().to_str().unwrap();
     std::fs::create_dir_all(dir.path().join("lib")).unwrap();
-    std::fs::write(dir.path().join("plugin.toml"), "id = \"test.tsimport\"\ncontract = \"2.0\"\n").unwrap();
-    std::fs::write(dir.path().join("lib").join("x.ts"), "export const x = 1\n").unwrap();
-    std::fs::write(dir.path().join("init.js"), "import { x } from \"./lib/x.ts\"\nexport default () => x\n").unwrap();
-    let output = run_cli(&["plugin", "check", dir.path().to_str().unwrap()]);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let expected = "script plugins are JavaScript: rename ./lib/x.ts to ./lib/x.js and remove its types";
-    assert!(stderr.contains(expected), "missing {expected:?} in:\n{stderr}");
+    std::fs::write(dir.path().join("plugin.toml"), "id = \"test.ts\"\ncontract = \"2.0\"\n").unwrap();
+    std::fs::write(
+        dir.path().join("init.ts"),
+        "import { define } from \"opencode:plugin\"\n\
+         import { x } from \"./lib/x.ts\"\n\
+         export default define((setup) => {\n\
+           setup.command({ name: \"ts.hi\" }, (host) => {\n\
+             host.toast({ variant: \"info\", message: String(x) })\n\
+           })\n\
+         })\n",
+    )
+    .unwrap();
+    let x = dir.path().join("lib").join("x.ts");
+    std::fs::write(&x, "export const x: number = 1\n").unwrap();
+    let output = run_cli(&["plugin", "check", target]);
+    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("ok: test.ts (2 file(s))"));
+
+    // A type error is tsc's; an enum is the loader's refusal, before tsc runs.
+    for (code, expected) in [
+        ("export const x: number = \"one\"\n", "lib/x.ts(1,14): error TS2322"),
+        ("enum E { A }\nexport const x = E.A\n", "lib/x.ts:1:1: SyntaxError: TypeScript enums are not supported"),
+    ] {
+        std::fs::write(&x, code).unwrap();
+        let output = run_cli(&["plugin", "check", target]);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "missing {expected:?} in:\n{stderr}");
+    }
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use opencode_ui::theme::tint;
+use opencode_tui_ui::theme::tint;
 use opentui::app::{AnimationTick, Tick};
 use opentui::input::{MouseButton, MouseEvent, MouseEventKind};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -38,6 +38,9 @@ pub struct Strip {
     spins: RefCell<HashMap<String, u64>>,
     /// The strip's ticks while a spinner shows and while a pulse moves.
     spin: RefCell<Option<AnimationTick>>,
+    drawn: Rc<Cell<u64>>,
+    kitty_tick: Rc<RefCell<Option<opencode_tui_ui::motion::ActivityTick>>>,
+    sprites_claimed: Cell<bool>,
     pulse: RefCell<Option<AnimationTick>>,
     /// The hovered tab's scrolling title.
     marquee: Marquee,
@@ -69,6 +72,9 @@ pub fn new(app: &App, tui: Weak<Tui>) -> Custom<Strip> {
             fades: RefCell::default(),
             spins: RefCell::default(),
             spin: RefCell::default(),
+            drawn: Rc::new(Cell::new(0)),
+            kitty_tick: Rc::default(),
+            sprites_claimed: Cell::new(false),
             pulse: RefCell::default(),
             marquee: Marquee::default(),
             titles: RefCell::default(),
@@ -84,7 +90,7 @@ pub fn new(app: &App, tui: Weak<Tui>) -> Custom<Strip> {
         if event.kind == MouseEventKind::Moved {
             let x = i32::from(event.x) - hover.element().rect().screen_x.floor() as i32;
             let clickable = hover.with(|strip| strip.slot_at(x).is_some() || strip.on_plus(x));
-            hover.mouse_pointer(opencode_ui::click_pointer(clickable));
+            hover.mouse_pointer(opencode_tui_ui::click_pointer(clickable));
         }
     })
 }
@@ -105,7 +111,22 @@ pub fn forget(strip: &Custom<Strip>) {
         strip.pulses.borrow_mut().clear();
         strip.fades.borrow_mut().clear();
         strip.spins.borrow_mut().clear();
+        let old = strip.kitty_tick.borrow_mut().take();
+        drop(old);
+        if let Some(tui) = strip.tui.upgrade() {
+            release_tab_spinner(&tui, &strip.sprites_claimed);
+        }
     });
+}
+
+impl Drop for Strip {
+    fn drop(&mut self) {
+        let old = self.kitty_tick.borrow_mut().take();
+        drop(old);
+        if let Some(tui) = self.tui.upgrade() {
+            release_tab_spinner(&tui, &self.sprites_claimed);
+        }
+    }
 }
 
 pub fn fading(strip: &Custom<Strip>, now: Instant) -> bool {
@@ -125,7 +146,7 @@ pub fn observe(strip: &Custom<Strip>, tui: &Tui, changes: &Changes) {
 /// clears before the next paint still fades out.
 pub(super) fn observe_markers(markers: &RefCell<HashMap<String, MarkerFade>>, tui: &Tui) {
     let theme = tui.page();
-    let animations = opencode_ui::motion::enabled(tui.config().info.animations);
+    let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
     let now = tui.app.now();
     let mut markers = markers.borrow_mut();
     for (session, marker) in markers.iter_mut().filter(|(session, _)| *session != NEW_TAB) {
@@ -151,7 +172,72 @@ pub(super) fn step(spins: &RefCell<HashMap<String, u64>>, ticks: u64) {
 }
 
 pub(super) fn spinner_fps() -> f64 {
-    1.0 / opencode_ui::motion::SPINNER_INTERVAL.as_secs_f64()
+    1.0 / opencode_tui_ui::motion::SPINNER_INTERVAL.as_secs_f64()
+}
+
+pub(super) fn tab_spinner_cell(
+    tui: &Tui,
+    animations: bool,
+    requested: Color,
+    surface: Color,
+    claimed: &Cell<bool>,
+) -> Option<(&'static str, Color)> {
+    let (target, dimmed) = crate::frame::ring::activity_placeholders(tui);
+    target?;
+    let sprites = &tui.frame.activity;
+    if !claimed.replace(true) {
+        sprites.acquire();
+    }
+    let page = tui.page();
+    let bg = crate::routes::session::quiet::resolve_background(tui, surface);
+    let (neutral, _, _) = opencode_tui_ui::motion::ActivityColors::new(&page, bg).palette();
+    let ink = opencode_tui_ui::motion::resolve_spinner_ink(requested, neutral);
+    if !sprites.pump_colored(opencode_tui_ui::motion::ActivityState::Thinking, ink, bg, target, animations && !dimmed) {
+        return None;
+    }
+    let phase =
+        if animations { sprites.phase(opencode_tui_ui::motion::ActivityState::Thinking, tui.app.now()) } else { 0.0 };
+    let scale = if dimmed { opencode_tui_ui::motion::DIM_MARK_SCALE } else { 1.0 };
+    sprites.steady_placeholder(opencode_tui_ui::motion::ActivityState::Thinking, phase, ink, bg, scale)
+}
+
+pub(super) fn hold_kitty_tick(
+    tui: &Tui,
+    active: bool,
+    drawn: &Rc<Cell<u64>>,
+    slot: &Rc<RefCell<Option<opencode_tui_ui::motion::ActivityTick>>>,
+) {
+    if !active {
+        let old = slot.borrow_mut().take();
+        drop(old);
+        return;
+    }
+    if slot.borrow().is_some() {
+        return;
+    }
+    let drawn = Rc::downgrade(drawn);
+    let slot_weak = Rc::downgrade(slot);
+    *slot.borrow_mut() = Some(tui.frame.activity.subscribe(move |cx| {
+        let keep =
+            opencode_tui_ui::motion::running() && drawn.upgrade().is_some_and(|d| d.get() >= cx.app().frame_number());
+        if !keep && let Some(slot) = slot_weak.upgrade() {
+            let old = slot.borrow_mut().take();
+            drop(old);
+        }
+        keep
+    }));
+}
+
+pub(super) fn release_tab_spinner(tui: &Tui, claimed: &Cell<bool>) {
+    if !claimed.replace(false) {
+        return;
+    }
+    let sprites = &tui.frame.activity;
+    if sprites.release() {
+        crate::frame::ring::forget_placeholders(tui);
+    } else if sprites.has_pending_deletes() {
+        crate::routes::session::quiet::retry_flush(tui.app.clone(), sprites.clone(), tui.weak(), 40);
+    }
 }
 
 pub(super) struct Palette {
@@ -259,7 +345,7 @@ pub(super) fn indicator<'a>(
     } else if status.attention == Some(Attention::Question) {
         "?"
     } else if status.runs() {
-        let frames = opencode_ui::motion::SPINNER_FRAMES;
+        let frames = opencode_tui_ui::motion::SPINNER_FRAMES;
         let frame = if animations { (step % frames.len() as u64) as usize } else { 0 };
         frames[frame]
     } else if label == "+" {
@@ -328,7 +414,7 @@ impl Strip {
         let Some(tui) = self.tui.upgrade() else { return };
         match session.and_then(|session| self.titles.borrow().get(session).cloned().map(|title| (session, title))) {
             Some((session, (title, width))) => {
-                let animations = opencode_ui::motion::enabled(tui.config().info.animations);
+                let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
                 self.marquee.enter(app, session, &title, width, animations);
             }
             None => {
@@ -392,7 +478,7 @@ impl Component for Strip {
     fn paint(&self, painter: &mut Painter<'_>) {
         let Some(tui) = self.tui.upgrade() else { return };
         let theme = tui.page();
-        let animations = opencode_ui::motion::enabled(tui.config().info.animations);
+        let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
         let numbers = matches!(tui.config().tabs.indicators, opencode_local::cli_config::TabsIndicators::Numbers);
         let (items, new_tab) = self.items(&tui);
         let active = if new_tab { Some(NEW_TAB.to_owned()) } else { tui.tabs.current(&tui) };
@@ -431,7 +517,9 @@ impl Component for Strip {
         let mut pulses = self.pulses.borrow_mut();
         let mut markers = self.fades.borrow_mut();
         let mut spins = self.spins.borrow_mut();
+        self.drawn.set(tui.app.frame_number());
         let mut spinning = Vec::new();
+        let mut used_kitty = false;
         let now = tui.app.now();
         for (offset, tab) in items[layout.visible()].iter().enumerate() {
             let index = layout.start + offset;
@@ -524,12 +612,24 @@ impl Component for Strip {
             } else {
                 number
             };
-            let glyph_width = glyph.width();
-            let mut style = Style::new().fg(indicator_color);
-            if bold {
-                style = style.bold();
+            let kitty_cell = if !numbers && status.attention.is_none() && status.runs() {
+                // Keep the sprite ink untinted by the 20 Hz pulse sweep or unread fade so tabs share steady LRU loops.
+                let spinner_ink = if !selected && unread { unread_color } else { palette.active_number };
+                tab_spinner_cell(&tui, animations, spinner_ink, background, &self.sprites_claimed)
+            } else {
+                None
+            };
+            if let Some((cell, fg)) = kitty_cell {
+                used_kitty = true;
+                painter.text(left + number_width as i32 - 1, 0, cell, Style::new().fg(fg));
+            } else {
+                let glyph_width = glyph.width();
+                let mut style = Style::new().fg(indicator_color);
+                if bold {
+                    style = style.bold();
+                }
+                painter.text(left + number_width as i32 - glyph_width as i32, 0, glyph, style);
             }
-            painter.text(left + number_width as i32 - glyph_width as i32, 0, glyph, style);
 
             let resting = tab_width.saturating_sub(1 + number_width).max(1);
             let available = if hovered { resting.saturating_sub(2).max(1) } else { resting };
@@ -586,7 +686,12 @@ impl Component for Strip {
         let (live, spin) = (pulses.values().any(Pulse::live), !spins.is_empty());
         drop((pulses, spins));
         // Both tick only while the strip is drawn. The clock shares their frames: 20 a second while a tab runs.
-        hold(&self.spin, spin, || {
+        if !used_kitty {
+            release_tab_spinner(&tui, &self.sprites_claimed);
+        }
+        let kitty_active = used_kitty && spin;
+        hold_kitty_tick(&tui, kitty_active, &self.drawn, &self.kitty_tick);
+        hold(&self.spin, spin && !kitty_active, || {
             tui.frame.strip.on_animation_tick(
                 spinner_fps(),
                 bind!(tui.weak(), |tui, _, tick: Tick| {
@@ -650,6 +755,9 @@ impl Component for Strip {
                 self.hovered = slot.clone();
                 self.close_hovered = slot.as_deref().is_some_and(|session| close(session, &self.slots.borrow()));
                 self.plus_hovered = on_plus;
+                if let Some(tui) = self.tui.upgrade() {
+                    crate::frame::pointer::seen(&tui, event);
+                }
                 true
             }
             MouseEventKind::Down(MouseButton::Middle) => {
@@ -765,7 +873,7 @@ mod tests {
         assert!(marker.moving(at(100)));
         // smoothstep(0.5) = 0.5: half way at 90 ms, so the marker is a blend of background and unread color.
         let half = marker.color(&Status::default(), BG, FLASH, at(90)).unwrap();
-        assert_eq!(half, opencode_ui::theme::tint(BG, UNREAD, 0.5 / 0.8));
+        assert_eq!(half, opencode_tui_ui::theme::tint(BG, UNREAD, 0.5 / 0.8));
         let (glyph, _) = indicator(&Status::default(), "1", "", false, true, true, 0);
         assert_eq!(glyph, "•", "a fading marker keeps its glyph");
         assert!(!marker.moving(at(180)));

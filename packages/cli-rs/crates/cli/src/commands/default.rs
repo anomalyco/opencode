@@ -3,9 +3,10 @@ use std::sync::Arc;
 use opencode_api::client::Client;
 use opencode_api::generated::{FileListInput, LocationGetInput, LocationQueryInput, SessionID};
 use opencode_api::transport::Reqwest;
-use opencode_local::channel::Channels;
+use opencode_local::channel::{self, Channels};
 use opencode_local::cli_config::{CliConfig, Resolved};
 use opencode_local::paths::{self, Paths};
+use opencode_local::registration;
 use opencode_service::connect::{self, Env, Options, Source};
 use opencode_tui::plugins::host::External;
 use opencode_tui::{Args, Deps, Launch, Route, app::Roots};
@@ -87,16 +88,27 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
     };
     // Managed and standalone servers run here; an explicit `--server` may be on another machine.
     let local = context.server.server.is_none();
+    let channels = Channels::from_env();
     let tui_args = Args {
         version: crate::help::VERSION.to_owned(),
         prompt: args.prompt.clone(),
         new_session_id: session.as_ref().and_then(|(id, found)| (!found).then(|| id.clone())),
+        session: session.as_ref().and_then(|(id, found)| found.then(|| id.clone())),
         local,
+        standalone: context.server.standalone,
+        cwd: directory.to_str().map(str::to_owned),
         managed: matches!(connection.source, Source::Service { .. }),
         server_executable: connection.executable(),
         auto: args.permissions.auto(),
         environment: local.then(opencode_store::environment::session_environment),
         no_plugins: args.no_plugins,
+        flags: std::env::var("OPENCODE_FLAGS").ok(),
+        skip_initial_loading: std::env::var_os("OPENCODE_FAST_BOOT").is_some_and(|value| !value.is_empty()),
+        storage_key: context
+            .server
+            .server
+            .as_deref()
+            .and_then(|server| storage_key(&paths.state, &channels.storage, server)),
         ..Args::default()
     };
     let plugins = External { config_dir: paths.config.clone(), cwd: directory.clone() };
@@ -107,9 +119,9 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
             client,
             directory: location,
             config,
-            roots: Some(Roots { paths, storage_channel: Channels::from_env().storage }),
+            roots: Some(Roots { paths, storage_channel: channels.storage }),
             route,
-            // With `--session` too, TS opens that session, then the continued one replaces it.
+            // The TUI skips it when `--session` names a session, known or new.
             continue_: args.continue_,
             events: true,
             builtins: vec![opencode_mermaid::plugin().into(), opencode_latex::plugin().into()],
@@ -117,6 +129,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         args: tui_args,
         keep: Box::new(connection),
         plugins: Some(plugins),
+        resume_token: context.resume_token.clone(),
     })?;
     Ok(())
 }
@@ -127,6 +140,18 @@ fn not_a_directory(directory: &str) -> error::Result<()> {
     let errors = [format!("No directory or command named \"{directory}\"")];
     eprint!("{}", help::error_output(&errors, help::colors(), help::stderr_colors()));
     Err(Exit(1).into())
+}
+
+/// `ServiceConfig.storageKey`: the key that stores an explicit server's tabs apart, by its origin and base path. The
+/// registered service (`dev:live` too) has none, so it shares the managed TUI's layout.
+fn storage_key(state: &std::path::Path, channel: &str, server: &str) -> Option<String> {
+    let url = opencode_api::js::parse_url(server).ok()?;
+    let address = url.origin().ascii_serialization() + url.path().trim_end_matches('/');
+    let registered = registration::read(&state.join(channel::filename(channel)));
+    if registered.is_some_and(|registered| registered.url.trim_end_matches('/') == address) {
+        return None;
+    }
+    Some(opencode_util::hash::sha256_hex(address.as_bytes()))
 }
 
 /// A remote server may not see the client's working directory; fall back to the server's directory.
@@ -152,6 +177,22 @@ mod tests {
         let client = Client::with_transport("http://opencode.local", Arc::new(Memory::new(routes))).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(super::server_directory(&client, "/project/")).unwrap()
+    }
+
+    // An explicit server keeps its own layout, by origin and base path, unless it is the registered service.
+    #[test]
+    fn storage_key_separates_explicit_servers_but_not_the_service() {
+        let state = opencode_util::temp::tempdir().unwrap();
+        let local = "http://127.0.0.1:49374";
+        std::fs::write(state.path().join("service.json"), json!({ "url": local, "pid": 1 }).to_string()).unwrap();
+        let key = |server: &str| super::storage_key(state.path(), "dev", server);
+        assert_eq!(key(&format!("{local}/")), None);
+        let first = key("https://EXAMPLE.com:443/first/");
+        // `Hash.sha256(url.origin + pathname)` as TypeScript names the file.
+        assert_eq!(first, Some(opencode_util::hash::sha256_hex(b"https://example.com/first")));
+        assert_eq!(key("https://example.com/first"), first);
+        assert_ne!(key("https://example.com/second"), first);
+        assert!(key("http://127.0.0.1:5000").is_some());
     }
 
     #[test]

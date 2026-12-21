@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
-import { AI, LanguageModel, ToolDefinition, TextPart } from "@opencode/ai/effect"
-import { Api } from "@opencode/ai/internal"
-import { openai } from "@opencode/ai/providers"
+import { AI, ToolDefinition, TextPart } from "@opencode/ai/effect"
+import { azure, openai } from "@opencode/ai/providers"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -140,10 +139,10 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
         void server.stop(true)
       }),
   )
-  const native = openai({ apiKey: "fixture", baseURL: server.url.toString() }).model("gpt-5.4-mini")
-  const record = Api.record(native.api)
-  const endpointOnly: Api.Language = { ...record, compact: { endpoint: record.compact.endpoint } }
-  const model = SessionRunnerModel.resolved(endpoint ? LanguageModel.update(native, { api: endpointOnly }) : native, {
+  // Azure serves OpenAI Responses with the compact endpoint and no in-band trigger.
+  const settings = { apiKey: "fixture", baseURL: server.url.toString() }
+  const native = endpoint ? azure(settings).model("gpt-5.4-mini") : openai(settings).model("gpt-5.4-mini")
+  const model = SessionRunnerModel.resolved(native, {
     capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
     cost: [],
     limit: { context: 200_000, output: 32_000 },
@@ -178,17 +177,19 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
   yield* hooks.register("session", "http.request", (event) =>
     Effect.sync(() => event.request.headers.set("x-http-hook", event.kind)),
   )
-  const prompt = Effect.fnUntraced(function* (text: string, synthetic = false) {
+  const prompt = Effect.fnUntraced(function* (text: string, source?: string) {
     const id = SessionMessage.ID.create()
     yield* inbox.admit({
       id,
       sessionID,
-      item: { type: synthetic ? "synthetic" : "user", payload: { text }, delivery: "steer" },
+      item: source
+        ? { type: "synthetic", payload: { text, metadata: { source } }, delivery: "steer" }
+        : { type: "user", payload: { text }, delivery: "steer" },
     })
     yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
   })
   const load = Effect.gen(function* () {
-    const history = yield* SessionHistory.preview(db, sessionID, instructions, model.ref)
+    const history = yield* SessionHistory.preview(db, sessionID, instructions, model)
     return {
       session,
       model,
@@ -241,13 +242,25 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
   }
 })
 
+it.live("native compaction retains the task in an automation-only run", () =>
+  Effect.gen(function* () {
+    const fixture = yield* setup()
+    yield* fixture.prompt("Review the build", "automation")
+    expect(yield* fixture.compact).toEqual({ status: "completed" })
+    expect(decode(yield* fixture.checkpoint)).toMatchObject([
+      { role: "user", content: [TextPart.make("Review the build")] },
+      { role: "assistant" },
+    ])
+  }),
+)
+
 it.live(
   "manual trigger persists and continues, retains earlier users repeatedly, and preserves context on failure/cancellation",
   () =>
     Effect.gen(function* () {
       const fixture = yield* setup()
       yield* fixture.prompt("First real user request")
-      yield* fixture.prompt("Synthetic context, not a user request", true)
+      yield* fixture.prompt("Synthetic context, not a user request", "shell")
       expect(yield* fixture.compact).toEqual({ status: "completed" })
       const first = yield* fixture.checkpoint
       expect(decode(first).map((message) => message.role)).toEqual(["user", "assistant"])

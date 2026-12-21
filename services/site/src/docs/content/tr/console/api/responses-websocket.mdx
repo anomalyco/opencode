@@ -1,0 +1,213 @@
+---
+title: "Responses WebSocket"
+description: "OpenAI Responses turlarını OpenCode Models veya Go üzerinde tek bir WebSocket'ten çalıştırın, previous_response_id ile sürdürün ve çalışan bir yanıtı kesin."
+---
+
+Responses WebSocket, her tur için yeni bir HTTP isteği göndermek yerine bir konuşma için tek bağlantıyı açık tutar. Her tur sıradan bir Responses isteğidir; model yönlendirme, protokol çevirisi, faturalandırma ve kullanım [OpenAI Responses](/console/api/inference#openai-responses) endpoint'inde olduğu gibi çalışır. Konuşma bağlamı bağlantı kapandıktan sonra saklanmaz.
+
+Kendi istemcinizden [OpenCode Models](/console/models) içindeki ücretli bir modelle veya bir [Go](/console/go) aboneliğiyle kullanın. Ücretsiz sohbet modelleri yalnızca OpenCode içinde kullanılabilir.
+
+## Endpoint'ler
+
+| Modeller        | URL                                                  |
+| --------------- | ---------------------------------------------------- |
+| OpenCode Models | `wss://opencode.ai/inference/openai/v1/responses`    |
+| Go              | `wss://opencode.ai/inference/go/openai/v1/responses` |
+
+İki endpoint de aynı frame'leri ve başlıkları kabul eder. Go URL'sinde bir Go modeli kullanın. Go model kimlikleri için [Go endpoint'leri](/console/go#endpoints) bölümüne bakın.
+
+Tam frame `previous_response_id` alanını atlar veya `null` olarak ayarlar ve yeni bir bağlam başlatır. Bir bağlantıdaki ilk frame tam frame olmalıdır ve tam frame bir `model` gerektirir. Delta `previous_response_id` içerir ve bağlantıdaki son tamamlanan yanıtı sürdürür. İkisi de `response.create` frame'leridir.
+
+## Kimlik doğrulama
+
+Kişisel bir [API anahtarını](/console/api#personal-api-keys) veya bir [hizmet hesabı anahtarını](/console/api#service-accounts) bearer token olarak ve konuşma için sabit bir oturum kimliği gönderin.
+
+```text
+Authorization: Bearer oc_sk_...
+x-opencode-session: conversation-1
+```
+
+Ağ geçidi oturum kimliğini, konuşma için yönlendirme ve prompt önbelleği yakınlığını kararlı tutmak üzere kullanır. Bu kimlik konuşma bağlamı değildir. Oturum kimliğini yeniden kullansanız bile yeni bir bağlantı kontrol noktası olmadan başlar. Konuşmayı korumak için yeniden bağlanın ve önceki girdiyi içeren bir tam frame gönderin.
+
+Handshake iki başlığın da bulunduğunu doğrular. Eksik anahtar HTTP `401` döndürür, eksik oturum `400` döndürür ve kapasite yoksa `503` döner. Var olan ama geçersiz bir anahtar handshake'i geçer, ardından ilk turu `401` durumlu bir `error` olayı döndürür ve bağlantıyı kapatır.
+
+## Bağlanma ve tur gönderme
+
+`ws` paketini kurun, örneği `example.mjs` olarak kaydedin ve API anahtarınızla çalıştırın. Bu, bir tur gönderen ve o tur bittiğinde soketi kapatan tek seferlik bir örnektir.
+
+```bash
+npm install ws
+```
+
+```js
+import WebSocket from "ws"
+
+const apiKey = process.env.OPENCODE_API_KEY
+if (!apiKey) throw new Error("Set OPENCODE_API_KEY before running this example.")
+
+const socket = new WebSocket("wss://opencode.ai/inference/openai/v1/responses", {
+  headers: {
+    Authorization: `Bearer ${apiKey}`,
+    "x-opencode-session": "conversation-1",
+  },
+})
+
+socket.on("open", () => {
+  socket.send(
+    JSON.stringify({
+      type: "response.create",
+      model: "gpt-6.1-sol",
+      instructions: "Answer in one sentence.",
+      input: "Say hi",
+    }),
+  )
+})
+
+socket.on("message", (data) => {
+  const event = JSON.parse(data.toString())
+
+  if (event.type === "keepalive") return
+  if (event.type === "response.output_text.delta") process.stdout.write(event.delta)
+  if (event.type === "response.completed") {
+    console.log()
+    console.log(event.response.id)
+    socket.close()
+  }
+  if (event.type === "response.incomplete") {
+    console.error(event.response.incomplete_details?.reason)
+    socket.close()
+  }
+  if (event.type === "error" || event.type === "response.failed") {
+    console.error(event)
+    socket.close()
+  }
+})
+
+socket.on("error", (error) => console.error(error))
+```
+
+```bash
+OPENCODE_API_KEY=oc_sk_... node example.mjs
+```
+
+Aynı bağlantıda devam etmek için sonraki bölümü kullanın.
+
+<Callout>
+  Tarayıcıdaki `WebSocket`, `Authorization` veya `x-opencode-session` başlığını ayarlayamaz. `ws` ile Node, Bun ya da
+  handshake başlıklarını ayarlayabilen başka bir istemci kullanın.
+</Callout>
+
+Model turu bir `response.create` frame'idir. `type` alanının yanına `model`, `input`, `instructions` ve `tools` gibi Responses istek alanlarını ekleyin. `response.interrupt` diğer tek frame türüdür.
+
+Her Responses mesajı akıştan gelen tek bir JSON olayıdır. `response.created` yanıt kimliğini taşır, `response.output_text.delta` metni taşır ve `response.completed` kullanım ve maliyetle birlikte son yanıtı taşır. Bir tur terminal olayla biter ve `[DONE]` gönderilmez.
+
+Soket her zaman akış yapar ve konuşmayı saklamaz; bu nedenle `stream`, `store`, `background` ve `stream_options` davranışını değiştirmez.
+
+`response.completed` üzerindeki `usage`, bir HTTP yanıtıyla aynı maliyet alanlarına sahiptir. [Maliyet](/console/api/inference#cost) bölümüne bakın.
+
+## Konuşmayı sürdürme
+
+Önceki yanıt tamamlandıktan sonra bir delta gönderin. Girdisi, önceki girdiyi ve tamamlanan yanıt çıktısını tutan bağlantının kontrol noktasına eklenir. Yukarıdaki örnekteki `response.completed` işleyicisinin içinde `socket.close()` satırını kaldırın ve az önce aldığınız kimlikle sonraki turu gönderin.
+
+```js
+const responseID = event.response.id
+
+socket.send(
+  JSON.stringify({
+    type: "response.create",
+    previous_response_id: responseID,
+    input: "And in one word?",
+  }),
+)
+```
+
+`previous_response_id`, bu bağlantıda tamamlanan son yanıtı adlandırmalıdır. Kimlik, `response.created` veya `response.completed` içindeki `response.id` değeridir; örneğin `resp_ws_...`.
+
+- `previous_response_id` içermeyen bir tam frame yeni bir bağlam başlatır. Tam tur başarısız olursa önceki kontrol noktası kullanılabilir kalır.
+- Delta modeli değiştiremez. `param` alanı `model` olarak ayarlanmış `previous_response_not_found` döndürür ve bağlantıyı açık bırakır.
+- Diğer alanlar kontrol noktasından devralınır. `client_metadata` tur başına geçerlidir ve hiçbir zaman devralınmaz. Yalnızca değişeni gönderin. `text` veya `reasoning` gibi iç içe nesneler nesnenin tamamını değiştirir; bu nedenle nesnenin tamamını gönderin. Araçları temizlemek için `"tools": []` gönderin.
+- Eskimiş bir kimlik, başka bir bağlantıdan gelen kimlik veya farklı bir yanıtın kimliği `previous_response_not_found` döndürür ve bağlantıyı açık bırakır. Baştan başlamak için tam frame gönderin.
+- Yeni bir soket hiçbir zaman `previous_response_id` kabul etmez. Tam frame ile başlatın.
+- Yalnızca tamamlanan yanıt sonraki kontrol noktası olur. Başarısız ve kesilmiş turlar önceki kontrol noktasını yerinde bırakır.
+
+## Yanıtı kesme
+
+Bir yanıt çalışırken `response.interrupt` frame'i gönderin. `response.created` içindeki `response.id` değerini kullanın.
+
+```json
+{
+  "type": "response.interrupt",
+  "response_id": "resp_ws_..."
+}
+```
+
+`response.created` yaymış ve terminal olaya ulaşmamış bir yanıt için ilk kesme isteği `response.interrupt.accepted`, ardından `incomplete_details.reason` alanı `interrupted` olarak ayarlanmış `response.incomplete` alır. Yinelenen kesmeler ve terminal olaydan sonraki kesmeler yalnızca `response.interrupt.accepted` alır. `response.created` öncesinde kabul olayı `"response_id": null` taşıyabilir.
+
+Kesme teslimi durdurur ve turu kesinleştirir, ancak upstream'de hemen iptal sözü vermez.
+
+`response_id` atlanırsa frame, çalışmakta olan yanıtı hedefler. Çalışan bir tur varken farklı bir `response_id` `previous_response_not_found` döndürür ve bağlantıyı açık tutar. Çalışan tur yokken frame, tur başlatmadan kabul edilir.
+
+## Bağlantıyı canlı tutma
+
+Sunucu, bir tur sırasında başka olay olmadan 25 saniye geçince `{"type":"keepalive"}` gönderir. Bunu yok sayın. `sequence_number` alanı yoktur ve yanıtı ya da kullanımını değiştirmez.
+
+Sonraki turu göndermeden önce `response.completed`, `response.failed` veya `response.incomplete` olayını bekleyin. Bu terminal olaydan önce gönderilen bir frame, `response_in_progress` kodlu bir `error` olayı alır ve kuyruğa alınmaz.
+
+| Sınır                                 | Değer     |
+| ------------------------------------- | --------- |
+| İlk frame                             | 30 saniye |
+| Boşta kalan bağlantı                  | 3 dakika  |
+| Keepalive                             | 25 saniye |
+| Bağlantı başına bağlam                | 32 MiB    |
+| Tur başına çıktı                      | 8 MiB     |
+| En büyük gelen frame                  | 32 MiB    |
+| Terminal olaydan sonra bekleyen frame | 256 KiB   |
+
+Terminal olaydan sonra ağ geçidi o turu hâlâ bitiriyor olabilir. Sonraki frame tek bir yuvada bekler ve en fazla 256 KiB olmalıdır. 256 KiB üstünde ve en fazla 32 MiB olan bir frame `websocket_connection_limit_reached` alır ve kuyruğa alınmaz. Biraz bekleyip yeniden gönderin ya da tam frame ile yeniden bağlanın. 32 MiB üstündeki bir frame `1009` koduyla kapanır. 32 MiB gelen sınırı, hiçbir tur bitirilmiyorken de geçerlidir.
+
+Boşta kalan bir bağlantı `1000` koduyla kapanır. Soketi kapatmak bağlamını atar. `GET /responses/{id}` rotası ve sürdürülecek saklanmış konuşma yoktur.
+
+## Hatalar
+
+Bağlantı düzeyindeki hatalar `code`, `message`, `param`, `status` alanlarını ve aynı `code`, `message` ile `param` değerlerini taşıyan iç içe bir `error` nesnesini içeren bir `error` olayıdır. Örneğin, bir yanıt çalışırken gönderilen frame bu olayı döndürür.
+
+```json
+{
+  "type": "error",
+  "sequence_number": 0,
+  "code": "response_in_progress",
+  "message": "A response is already in progress on this connection.",
+  "param": null,
+  "status": 400,
+  "error": {
+    "type": "invalid_request_error",
+    "code": "response_in_progress",
+    "message": "A response is already in progress on this connection.",
+    "param": null
+  }
+}
+```
+
+Akış başladıktan sonraki bir sağlayıcı hatası `response.failed` olur.
+
+| Ne oldu                                    | Ne alırsınız                                                                 |
+| ------------------------------------------ | ---------------------------------------------------------------------------- |
+| Bağlanırken anahtar yok                    | HTTP `401`                                                                   |
+| Bağlanırken oturum yok                     | HTTP `400`                                                                   |
+| Bağlanırken kapasite yok                   | HTTP `503`                                                                   |
+| Geçersiz anahtar                           | `401` durumlu `error` olayı, ardından kapanma                                |
+| Sağlayıcı `401` veya `403` döndürür        | o durumlu `error` olayı, ardından kapanma                                    |
+| Terminal olaydan önce frame                | `response_in_progress` kodlu `error`                                         |
+| Eskimiş veya yanlış `previous_response_id` | `previous_response_not_found` kodlu `error`                                  |
+| Deltada model değişti                      | `param` alanı `model` olan `previous_response_not_found`                     |
+| Geçersiz JSON veya frame türü              | `error`, ardından `1008` kapanışı                                            |
+| 30 saniye içinde ilk frame yok             | `websocket_connection_limit_reached` kodlu `error`, ardından `1008` kapanışı |
+| 32 MiB üstünde frame                       | `1009` kapanışı                                                              |
+| Bağlam veya çıktı bütçeyi aşıyor           | `1009` kapanışı                                                              |
+| Paylaşılan kapasite tükendi                | `1009` kapanışı                                                              |
+| 3 dakika boşta                             | `1000` kapanışı                                                              |
+| Sağlayıcı akış ortasında başarısız olur    | `response.failed`                                                            |
+
+Bağlantılar inference ağ geçidinin kapasitesini paylaşır. Bağlanırken bir `503` veya tur ortasında bir `1009`, bu bağlantı kendi sınırlarının altında olsa bile bu paylaşılan kapasiteden gelebilir.
+
+Akış öncesi diğer reddetmeler bağlantıyı ve önceki kontrol noktasını korur. Başarısız veya kesilmiş bir tur çıktıyı kesinleştirmez.
