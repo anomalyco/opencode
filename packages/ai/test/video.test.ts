@@ -118,7 +118,7 @@ describe("ai.video.start / xAI", () => {
         })
         .pipe(Effect.flip)
       expect(error.reason._tag).toBe("Unsupported")
-      expect(error.message).toContain("reference video")
+      expect(error.message).toBe("grok-imagine-video-1.5 does not support reference video input")
     }).pipe(Effect.provide(layer(() => Effect.die("an unsupported reference reached the network")))),
   )
 
@@ -291,11 +291,67 @@ describe("ai.video.status / result / cancel", () => {
     ),
   )
 
+  it.effect("does not attribute custom-hosted video model errors to xAI", () =>
+    Effect.gen(function* () {
+      const custom = XAI.xai({ apiKey: "test", baseURL: "https://gateway.test/xai/v1" }).video("custom-video", {
+        api: "xai-video",
+      })
+      const refErr = yield* ai.video
+        .start({
+          model: custom,
+          prompt: "x",
+          references: [Media.url("https://example.test/motion.mp4", { mediaType: "video/mp4" })],
+        })
+        .pipe(Effect.flip, Effect.provide(layer(() => Effect.die("should not send"))))
+      expect(refErr.message).toBe("custom-video does not support reference video input")
+      expect(refErr.message.toLowerCase()).not.toContain("xai")
+
+      const pendingErr = yield* ai.video
+        .result(custom, "req_1")
+        .pipe(
+          Effect.flip,
+          Effect.provide(layer((input) => Effect.succeed(json(input, { status: "pending", progress: 40 })))),
+        )
+      expect(pendingErr.message).toBe("Video generation req_1 has not finished; await it before reading the result")
+      expect(pendingErr.message.toLowerCase()).not.toContain("xai")
+
+      const failErr = yield* ai.video
+        .result(custom, "req_1")
+        .pipe(
+          Effect.flip,
+          Effect.provide(layer((input) => Effect.succeed(json(input, { status: "failed", error: { message: "boom" } })))),
+        )
+      expect(failErr.message).toBe("Video generation failed: boom")
+      expect(failErr.message.toLowerCase()).not.toContain("xai")
+
+      const expiredErr = yield* ai.video
+        .result(custom, "req_1")
+        .pipe(Effect.flip, Effect.provide(layer((input) => Effect.succeed(json(input, { status: "expired" })))))
+      expect(expiredErr.message).toBe("Video generation req_1 expired")
+      expect(expiredErr.message.toLowerCase()).not.toContain("xai")
+
+      const modErr = yield* ai.video
+        .result(custom, "req_1")
+        .pipe(
+          Effect.flip,
+          Effect.provide(layer((input) => Effect.succeed(json(input, { status: "done", video: { respect_moderation: false } })))),
+        )
+      expect(modErr.message).toBe("Video was withheld for moderation")
+      expect(modErr.message.toLowerCase()).not.toContain("xai")
+
+      const emptyErr = yield* ai.video
+        .result(custom, "req_1")
+        .pipe(Effect.flip, Effect.provide(layer((input) => Effect.succeed(json(input, { status: "done", video: {} })))))
+      expect(emptyErr.message).toBe("Video generation completed without a video URL")
+      expect(emptyErr.message.toLowerCase()).not.toContain("xai")
+    }),
+  )
+
   it.effect("fails a result read before the job finishes", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.result(model, "req_1").pipe(Effect.flip)
       expect(error.reason._tag).toBe("JobIncomplete")
-      expect(error.message).toBe("xAI Video generation req_1 has not finished; await it before reading the result")
+      expect(error.message).toBe("Video generation req_1 has not finished; await it before reading the result")
       expect(error.reason.body).toBe(JSON.stringify({ status: "pending", progress: 40 }))
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "pending", progress: 40 }))))),
   )
@@ -304,12 +360,12 @@ describe("ai.video.status / result / cancel", () => {
     {
       body: { status: "failed", error: { code: "invalid_argument", message: "Prompt cannot be empty." } },
       tag: "InvalidRequest",
-      message: "xAI Video generation failed (invalid_argument): Prompt cannot be empty.",
+      message: "Video generation failed (invalid_argument): Prompt cannot be empty.",
     },
     {
       body: { status: "failed", error: { code: "failed_precondition", message: "Extension is not supported." } },
       tag: "InvalidRequest",
-      message: "xAI Video generation failed (failed_precondition): Extension is not supported.",
+      message: "Video generation failed (failed_precondition): Extension is not supported.",
     },
     {
       body: {
@@ -318,24 +374,24 @@ describe("ai.video.status / result / cancel", () => {
       },
       tag: "ContentFilter",
       message:
-        "xAI Video generation failed (imagine:content-moderated): Generated video rejected by content moderation.",
+        "Video generation failed (imagine:content-moderated): Generated video rejected by content moderation.",
     },
     {
       body: { status: "failed", error: { code: "permission_denied", message: "Team lacks access." } },
       tag: "Authentication",
-      message: "xAI Video generation failed (permission_denied): Team lacks access.",
+      message: "Video generation failed (permission_denied): Team lacks access.",
     },
     {
       body: { status: "failed", error: { code: "service_unavailable", message: "Overloaded." } },
       tag: "Provider",
-      message: "xAI Video generation failed (service_unavailable): Overloaded.",
+      message: "Video generation failed (service_unavailable): Overloaded.",
     },
     {
       body: { status: "failed", error: { code: "constructor", message: "Future code." } },
       tag: "Provider",
-      message: "xAI Video generation failed (constructor): Future code.",
+      message: "Video generation failed (constructor): Future code.",
     },
-    { body: { status: "expired" }, tag: "JobIncomplete", message: "xAI Video generation req_1 expired" },
+    { body: { status: "expired" }, tag: "JobIncomplete", message: "Video generation req_1 expired" },
   ]) {
     it.effect(
       `fails the result of ${terminal.body.error?.code ?? terminal.body.status} jobs with the provider body`,
