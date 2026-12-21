@@ -12,6 +12,7 @@ pub(crate) use cache::normalize_rel_dir;
 use std::time::Duration;
 
 use super::probe::{HttpBase, RequestError};
+use crate::async_task::BoxFuture;
 use crate::client::Server;
 use crate::wire_error::WireError;
 
@@ -242,13 +243,19 @@ pub async fn find(http: &HttpBase, location: Option<&str>, query: &str, kind: Op
     get_listing(http, &url, timeout).await
 }
 
-async fn get_listing(http: &HttpBase, path: &str, timeout: Duration) -> Result<Listing, RequestError> {
-    let server = server_for(http);
-    let res = server
-        .get_json_within_with(path, timeout, wire::parse_listing_bytes)
-        .await;
-    drop(server);
-    finish_listing(res)
+// Cold `/api/fs` listing and search helpers are outlined behind `BoxFuture` (`+ Send` on native,
+// `!Send`-compatible on `wasm32`) to keep duplicated `Server` HTTP futures out of callers.
+#[cold]
+#[inline(never)]
+fn get_listing<'a>(http: &'a HttpBase, path: &'a str, timeout: Duration) -> BoxFuture<'a, Result<Listing, RequestError>> {
+    Box::pin(async move {
+        let server = server_for(http);
+        let res = server
+            .get_json_within_with(path, timeout, wire::parse_listing_bytes)
+            .await;
+        drop(server);
+        finish_listing(res)
+    })
 }
 
 /// Streams `GET /api/fs/list` on an existing [`Server`] connection without building a
@@ -273,24 +280,28 @@ pub async fn list_server_dir(
     list_server_inner(server, location, Some(path), LIST_TIMEOUT, fresh, true).await
 }
 
-async fn list_server_inner(
-    server: &Server,
-    location: Option<&str>,
-    path: Option<&str>,
+#[cold]
+#[inline(never)]
+fn list_server_inner<'a>(
+    server: &'a Server,
+    location: Option<&'a str>,
+    path: Option<&'a str>,
     timeout: Duration,
     fresh: bool,
     fallback_location: bool,
-) -> Result<Listing, RequestError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    let (url, flight) = match prepare_list_server(server, location, path, timeout, fresh)? {
-        ListStart::Ready(listing) => return Ok(listing),
-        ListStart::Fetch(url, flight) => (url, flight),
-    };
-    #[cfg(target_arch = "wasm32")]
-    let ListStart::Fetch(url, flight) = prepare_list_server(server, location, path, timeout, fresh)?;
-    let res = server.get_json_within_with(&url, timeout, wire::parse_listing_bytes).await;
-    drop(url);
-    finish_list_server(flight, res, fallback_location.then_some(location.or(path).unwrap_or("")))
+) -> BoxFuture<'a, Result<Listing, RequestError>> {
+    Box::pin(async move {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (url, flight) = match prepare_list_server(server, location, path, timeout, fresh)? {
+            ListStart::Ready(listing) => return Ok(listing),
+            ListStart::Fetch(url, flight) => (url, flight),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let ListStart::Fetch(url, flight) = prepare_list_server(server, location, path, timeout, fresh)?;
+        let res = server.get_json_within_with(&url, timeout, wire::parse_listing_bytes).await;
+        drop(url);
+        finish_list_server(flight, res, fallback_location.then_some(location.or(path).unwrap_or("")))
+    })
 }
 
 /// `GET /api/fs/find` paths streamed directly from UTF-8 JSON bytes without building a
@@ -298,37 +309,61 @@ async fn list_server_inner(
 /// is not itself an array (leaving malformed envelopes uncached). When `files_only` is true,
 /// requests `&type=file` and skips `"directory"` entries; `limit` appends `&limit=<n>`.
 pub async fn find_paths_opt(server: &Server, directory: &str, query: &str, files_only: bool, limit: Option<usize>) -> Result<Option<Vec<String>>, WireError> {
-    let (url, ticket) = match prepare_find_paths(server, directory, query, files_only, limit) {
-        FindStart::Hit(paths) => return Ok(Some(paths)),
-        FindStart::Fetch(url, ticket) => (url, ticket),
-    };
-    let res = server
-        .get_json_within_with(&url, LIST_TIMEOUT, |bytes| wire::parse_find_paths_bytes(bytes, files_only))
-        .await;
-    drop(url);
-    finish_find_paths(ticket, res)
+    find_paths_opt_boxed(server, directory, query, files_only, limit).await
+}
+#[cold]
+#[inline(never)]
+fn find_paths_opt_boxed<'a>(
+    server: &'a Server,
+    directory: &'a str,
+    query: &'a str,
+    files_only: bool,
+    limit: Option<usize>,
+) -> BoxFuture<'a, Result<Option<Vec<String>>, WireError>> {
+    Box::pin(async move {
+        let (url, ticket) = match prepare_find_paths(server, directory, query, files_only, limit) {
+            FindStart::Hit(paths) => return Ok(Some(paths)),
+            FindStart::Fetch(url, ticket) => (url, ticket),
+        };
+        let res = server
+            .get_json_within_with(&url, LIST_TIMEOUT, |bytes| wire::parse_find_paths_bytes(bytes, files_only))
+            .await;
+        drop(url);
+        finish_find_paths(ticket, res)
+    })
 }
 
 /// `GET /api/fs/find` paths (see [`find_paths_opt`]), treating payloads without a `"data"` or
 /// top-level array as an empty list.
 pub async fn find_paths(server: &Server, directory: &str, query: &str, files_only: bool, limit: Option<usize>) -> Result<Vec<String>, WireError> {
-    Ok(find_paths_opt(server, directory, query, files_only, limit).await?.unwrap_or_default())
+    Ok(find_paths_opt_boxed(server, directory, query, files_only, limit).await?.unwrap_or_default())
 }
 
 /// `GET /api/fs/list` direct `(path, is_dir)` pairs streamed directly from UTF-8 JSON bytes.
 /// Returns `Ok(None)` when the JSON payload has no `"data"` array and is not itself an array
 /// (distinguishing an invalid/empty payload from a legitimately empty directory `Ok(Some([]))`).
 pub async fn list_entries(server: &Server, directory: &str, rel_dir: &str) -> Result<Option<Vec<(String, bool)>>, WireError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    let (url, flight) = match prepare_list_entries(server, directory, rel_dir)? {
-        EntriesStart::Ready(entries) => return Ok(entries),
-        EntriesStart::Fetch(url, flight) => (url, flight),
-    };
-    #[cfg(target_arch = "wasm32")]
-    let EntriesStart::Fetch(url, flight) = prepare_list_entries(server, directory, rel_dir)?;
-    let res = server.get_json_within_with(&url, LIST_TIMEOUT, wire::parse_list_entries_bytes).await;
-    drop(url);
-    finish_list_entries(flight, res)
+    list_entries_boxed(server, directory, rel_dir).await
+}
+#[cold]
+#[inline(never)]
+fn list_entries_boxed<'a>(
+    server: &'a Server,
+    directory: &'a str,
+    rel_dir: &'a str,
+) -> BoxFuture<'a, Result<Option<Vec<(String, bool)>>, WireError>> {
+    Box::pin(async move {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (url, flight) = match prepare_list_entries(server, directory, rel_dir)? {
+            EntriesStart::Ready(entries) => return Ok(entries),
+            EntriesStart::Fetch(url, flight) => (url, flight),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let EntriesStart::Fetch(url, flight) = prepare_list_entries(server, directory, rel_dir)?;
+        let res = server.get_json_within_with(&url, LIST_TIMEOUT, wire::parse_list_entries_bytes).await;
+        drop(url);
+        finish_list_entries(flight, res)
+    })
 }
 
 /// Streams `/api/skill` JSON bytes to extract the non-empty `"content"` of the first entry whose
