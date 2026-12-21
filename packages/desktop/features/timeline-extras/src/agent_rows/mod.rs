@@ -599,11 +599,9 @@ pub(super) fn quiet_cache(scope: String, poll_stamp: Option<[(u64, u64); 3]>, fa
 
 pub(super) fn disarm_clock(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
     let rows = host.agent_rows();
-    let was_armed = matches!(rows.wake.get(), ClockWake::Armed { .. });
-    rows.wake.set(ClockWake::Idle);
+    if matches!(rows.wake.replace(ClockWake::Idle), ClockWake::Armed { .. }) { tx.cancel_wake(AGENT_ROWS_WAKE_KEY); }
     rows.observed_sec.set(None);
     rows.live_sec.set(None);
-    if was_armed { tx.cancel_wake(AGENT_ROWS_WAKE_KEY); }
     if rows.polled.is_some() { host.agent_rows_mut().polled = None; }
 }
 
@@ -619,11 +617,13 @@ pub(super) fn arm_next_second(rows: &Live, tx: &mut Tx, now: i64, second: i64, n
     }
 }
 
-fn clear_and_disarm(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
+fn clear_and_disarm(host: &mut dyn AgentRowsHost, tx: &mut Tx, keep_observed: bool) {
     let rows = host.agent_rows();
     if rows.poll_cache.borrow().is_some() { *rows.poll_cache.borrow_mut() = None; }
-    if !matches!(rows.wake.get(), ClockWake::Idle) || rows.polled.is_some() || rows.observed_sec.get().is_some() || rows.live_sec.get().is_some() {
+    let keep = keep_observed.then(|| rows.observed_sec.get().or_else(|| rows.polled.map(|ms| ms.div_euclid(1000).saturating_sub(1)))).flatten();
+    if !matches!(rows.wake.get(), ClockWake::Idle) || rows.polled.is_some() || rows.observed_sec.get() != keep || rows.live_sec.get().is_some() {
         disarm_clock(host, tx);
+        if keep.is_some() { host.agent_rows().observed_sec.set(keep); }
     }
 }
 
@@ -632,7 +632,7 @@ fn clear_and_disarm(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
 /// true when [`run_clock`] advanced to a new whole second.
 pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
     if !host.active_route_matches_server() {
-        clear_and_disarm(host, tx);
+        clear_and_disarm(host, tx, false);
         return false;
     }
     let now_clock = tx.clock();
@@ -655,9 +655,10 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
         }
     }
     let Some(active_sid) = host.session_view_visible().then(|| host.active_session_id()).flatten() else {
-        clear_and_disarm(host, tx);
+        clear_and_disarm(host, tx, false);
         return false;
     };
+    if !tx.window_visible() { clear_and_disarm(host, tx, true); return false; }
     let rows_ref = host.agent_rows();
     if host.running_sessions().is_empty()
         && !((rows_ref.observed_sec.get().is_some() || rows_ref.polled.is_some() || rows_ref.has_live_timers())
@@ -665,7 +666,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
     {
         calls::prune_live_timers(host);
         calls::clear_drawn_scope(host.agent_rows(), host.server_scope());
-        clear_and_disarm(host, tx);
+        clear_and_disarm(host, tx, false);
         return false;
     }
     let live_mode = host.live_timer_mode();

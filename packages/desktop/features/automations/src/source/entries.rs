@@ -338,7 +338,7 @@ pub fn projection(s: &dyn AutomationsHost) -> Projection {
         sessions: s.sessions_structural_version(),
         tabs: s.tabs_stamp(),
         locale: opencode_i18n::I18N.locale(),
-        tz_offsets: local_tz_offsets(s.now_ms()),
+        tz_offsets: local_tz_offsets(s.now_minute_ms()),
     };
     if let Ok(cache) = st.entries_cache.try_borrow()
         && let Some(hit) = cache.as_ref()

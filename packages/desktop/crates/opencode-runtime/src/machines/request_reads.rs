@@ -98,6 +98,11 @@ fn normalize_dir<'a>(session: &str, directory: Option<&'a str>) -> Option<&'a st
     directory.filter(|d| session == "global" && !d.is_empty())
 }
 
+#[inline]
+fn normalize_dir_owned(session: &str, directory: Option<String>) -> Option<String> {
+    directory.filter(|d| normalize_dir(session, Some(d.as_str())).is_some())
+}
+
 pub fn read_key(session: &str, directory: Option<&str>) -> ReadKey {
     ReadKey(session.to_owned(), normalize_dir(session, directory).map(str::to_owned))
 }
@@ -429,59 +434,55 @@ impl RequestReads {
     pub fn step(&mut self, event: ReadEvent) -> Vec<ReadEffect> {
         match event {
             ReadEvent::ReadNow { session, directory } => {
-                let key = read_key(&session, directory.as_deref());
-                let entry = self.sessions.entry(key);
-                let attempts = match &entry {
-                    Entry::Occupied(e) => match *e.get() {
+                let directory = normalize_dir_owned(&session, directory);
+                if let Some(slot) = get_mut_ref(&mut self.sessions, &session, directory.as_deref()) {
+                    let attempts = match *slot {
                         SessionRead::Read | SessionRead::InFlight { .. } => return Vec::new(),
                         SessionRead::Retry { attempts, .. } => attempts,
                         SessionRead::Queued { .. } => 0,
-                    },
-                    Entry::Vacant(_) => 0,
-                };
-                self.epoch += 1;
-                let epoch = self.epoch;
-                let ReadKey(session, directory) = entry.key().clone();
-                let next = SessionRead::InFlight { epoch, attempts };
-                match entry {
-                    Entry::Occupied(mut e) => {
-                        e.insert(next);
-                    }
-                    Entry::Vacant(v) => {
-                        v.insert(next);
-                    }
+                    };
+                    self.epoch += 1;
+                    let epoch = self.epoch;
+                    *slot = SessionRead::InFlight { epoch, attempts };
+                    return vec![ReadEffect::Fetch { session, directory, epoch }];
                 }
+                let epoch = self.next_epoch();
+                let key = ReadKey(session, directory);
+                let ReadKey(session, directory) = key.clone();
+                self.sessions.insert(key, SessionRead::InFlight { epoch, attempts: 0 });
                 vec![ReadEffect::Fetch { session, directory, epoch }]
             }
             ReadEvent::Reread { session, directory } => {
-                let key = read_key(&session, directory.as_deref());
-                let entry = self.sessions.entry(key);
-                let attempts = match &entry {
-                    Entry::Occupied(e) => match *e.get() {
+                let directory = normalize_dir_owned(&session, directory);
+                if let Some(slot) = get_mut_ref(&mut self.sessions, &session, directory.as_deref()) {
+                    let attempts = match *slot {
                         SessionRead::Retry { attempts, .. } => attempts,
                         _ => 0,
-                    },
-                    Entry::Vacant(_) => 0,
-                };
-                self.epoch += 1;
-                let epoch = self.epoch;
-                let ReadKey(session, directory) = entry.key().clone();
-                let next = SessionRead::InFlight { epoch, attempts };
-                match entry {
-                    Entry::Occupied(mut e) => {
-                        e.insert(next);
-                    }
-                    Entry::Vacant(v) => {
-                        v.insert(next);
-                    }
+                    };
+                    self.epoch += 1;
+                    let epoch = self.epoch;
+                    *slot = SessionRead::InFlight { epoch, attempts };
+                    return vec![ReadEffect::Fetch { session, directory, epoch }];
                 }
+                let epoch = self.next_epoch();
+                let key = ReadKey(session, directory);
+                let ReadKey(session, directory) = key.clone();
+                self.sessions.insert(key, SessionRead::InFlight { epoch, attempts: 0 });
                 vec![ReadEffect::Fetch { session, directory, epoch }]
             }
             ReadEvent::SyncTabs { keys, now } => {
-                self.sessions.retain(|key, state| {
-                    !matches!(state, SessionRead::Queued { .. }) || keys.contains(key)
-                });
+                // `usize::MAX` cannot be a `Vec<ReadKey>` index (and is clamped below), so marking
+                // prior `Queued` entries in place avoids `O(|sessions| * |keys|)` scans.
+                const STALE_RANK: usize = usize::MAX;
+                let mut had_queued = false;
+                for state in self.sessions.values_mut() {
+                    if let SessionRead::Queued { rank } = state {
+                        *rank = STALE_RANK;
+                        had_queued = true;
+                    }
+                }
                 for (rank, key) in keys.into_iter().enumerate() {
+                    let rank = rank.min(STALE_RANK - 1);
                     match self.sessions.entry(key) {
                         Entry::Occupied(mut e) => {
                             if let SessionRead::Queued { rank: cur } = e.get_mut() {
@@ -493,6 +494,13 @@ impl RequestReads {
                         }
                     }
                 }
+                if had_queued {
+                    let before = self.sessions.len();
+                    self.sessions.retain(|_, state| !matches!(state, SessionRead::Queued { rank: STALE_RANK }));
+                    if self.sessions.len() < before {
+                        shrink_fx_map(&mut self.sessions);
+                    }
+                }
                 let pacer_open = self.pacer_open(now);
                 let mut effects = Vec::new();
                 if pacer_open {
@@ -500,25 +508,29 @@ impl RequestReads {
                         .sessions
                         .iter()
                         .filter_map(|(k, s)| match *s {
-                            SessionRead::Retry { at, attempts } if at <= now + 1e-9 => Some((at, k.clone(), attempts)),
+                            SessionRead::Retry { at, attempts } if at <= now + 1e-9 => Some((at, k, attempts)),
                             _ => None,
                         })
-                        .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+                        .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)))
                         .map(|(_, k, a)| (k, a));
-                    let next_pick = due_retry.or_else(|| {
-                        self.sessions
-                            .iter()
-                            .filter_map(|(k, s)| match *s {
-                                SessionRead::Queued { rank } => Some((rank, k.clone())),
-                                _ => None,
-                            })
-                            .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
-                            .map(|(_, k)| (k, 0))
-                    });
+                    let next_pick = due_retry
+                        .or_else(|| {
+                            self.sessions
+                                .iter()
+                                .filter_map(|(k, s)| match *s {
+                                    SessionRead::Queued { rank } => Some((rank, k)),
+                                    _ => None,
+                                })
+                                .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)))
+                                .map(|(_, k)| (k, 0))
+                        })
+                        .map(|(k, attempts)| (k.clone(), attempts));
                     if let Some((key, attempts)) = next_pick {
                         let epoch = self.next_epoch();
+                        if let Some(slot) = self.sessions.get_mut(&key) {
+                            *slot = SessionRead::InFlight { epoch, attempts };
+                        }
                         let ReadKey(session, directory) = key.clone();
-                        self.sessions.insert(key.clone(), SessionRead::InFlight { epoch, attempts });
                         self.pacer = BgPacer::InFlight(key);
                         effects.push(ReadEffect::Fetch { session, directory, epoch });
                     } else {
@@ -529,34 +541,23 @@ impl RequestReads {
                 effects
             }
             ReadEvent::Settled { session, directory, epoch, failed, now } => {
-                if self.is_stale(&session, directory.as_deref(), epoch) {
+                if epoch <= self.reset_epoch {
                     return Vec::new();
                 }
-                let key = read_key(&session, directory.as_deref());
-                let entry = self.sessions.entry(key);
-                let attempts = match &entry {
-                    Entry::Occupied(e) => match *e.get() {
+                let directory = normalize_dir_owned(&session, directory);
+                let pacer_matches = matches!(
+                    &self.pacer,
+                    BgPacer::InFlight(k) if k.parts() == (session.as_str(), directory.as_deref())
+                );
+                if let Some(slot) = get_mut_ref(&mut self.sessions, &session, directory.as_deref()) {
+                    let attempts = match *slot {
                         SessionRead::InFlight { epoch: cur, attempts } if cur == epoch => attempts,
                         SessionRead::InFlight { .. } => return Vec::new(),
                         _ => 0,
-                    },
-                    Entry::Vacant(_) => 0,
-                };
-                let next = if !failed {
-                    SessionRead::Read
+                    };
+                    *slot = settled_state(failed, attempts, now);
                 } else {
-                    let next_attempts = attempts.saturating_add(1);
-                    let delay = (RETRY_BASE * f64::from(1u32 << next_attempts.saturating_sub(1).min(5))).min(RETRY_MAX);
-                    SessionRead::Retry { at: now + delay, attempts: next_attempts }
-                };
-                let pacer_matches = matches!(&self.pacer, BgPacer::InFlight(k) if k == entry.key());
-                match entry {
-                    Entry::Occupied(mut e) => {
-                        e.insert(next);
-                    }
-                    Entry::Vacant(v) => {
-                        v.insert(next);
-                    }
+                    self.sessions.insert(ReadKey(session, directory), settled_state(failed, 0, now));
                 }
                 if pacer_matches {
                     let step_delay = if failed { BG_DRAIN_BACKOFF } else { BG_STEP };
@@ -566,6 +567,7 @@ impl RequestReads {
             }
             ReadEvent::Reset => {
                 self.sessions.clear();
+                shrink_fx_map(&mut self.sessions);
                 self.sse_seen.clear();
                 shrink_fx_map(&mut self.sse_seen);
                 self.pacer = BgPacer::Idle;
@@ -575,6 +577,29 @@ impl RequestReads {
             }
         }
     }
+}
+
+#[inline]
+fn get_mut_ref<'a>(
+    sessions: &'a mut FxHashMap<ReadKey, SessionRead>,
+    session: &str,
+    directory: Option<&str>,
+) -> Option<&'a mut SessionRead> {
+    if sessions.is_empty() {
+        return None;
+    }
+    let key = (session, directory);
+    let lookup: &dyn ReadKeyRef = &key;
+    sessions.get_mut(lookup)
+}
+
+fn settled_state(failed: bool, attempts: u32, now: f64) -> SessionRead {
+    if !failed {
+        return SessionRead::Read;
+    }
+    let next_attempts = attempts.saturating_add(1);
+    let delay = (RETRY_BASE * f64::from(1u32 << next_attempts.saturating_sub(1).min(5))).min(RETRY_MAX);
+    SessionRead::Retry { at: now + delay, attempts: next_attempts }
 }
 
 fn shrink_fx_map<K: Eq + std::hash::Hash, V>(map: &mut FxHashMap<K, V>) {

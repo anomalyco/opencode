@@ -52,7 +52,6 @@ pub(crate) enum SettingsInvalidation<'a> {
     SkillUpdated(Option<&'a str>),
     ConfigUpdated(Option<&'a str>),
     PluginUpdated(Option<&'a str>),
-    SecretsUpdated,
 }
 
 enum PendingSettingsAction {
@@ -83,7 +82,6 @@ pub(crate) struct SettingsModule {
     pub(crate) poll_project: fn(&mut App, &mut Tx) -> bool,
     pub(crate) poll_about: fn(&mut App, f64, &mut Tx) -> bool,
     pub(crate) poll_theme_picker: fn(&mut App, f64, &mut Tx) -> bool,
-    pub(crate) poll_secrets: fn(&mut App, &mut Tx) -> bool,
     pub(crate) poll_projects: fn(&mut App) -> bool,
     pub(crate) settings_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     pub(crate) open_settings_at: fn(&mut App, pages::Page),
@@ -145,7 +143,6 @@ pub(crate) async fn load_settings_module() -> SettingsModule {
         poll_project: |s, tx| pages::project::poll(s, tx),
         poll_about: |s, now, tx| pages::about::poll(s, now, tx),
         poll_theme_picker: |s, now, tx| pages::theme_picker::poll(s, now, tx),
-        poll_secrets: |s, tx| pages::secrets::poll(s, tx),
         poll_projects: |s| pages::projects::poll(s),
         settings_key: |s, ev, tx| settings_key(s, ev, tx),
         open_settings_at: |s, pg| open_settings_at(s, pg),
@@ -239,7 +236,6 @@ fn on_invalidate_impl(s: &mut App, kind: SettingsInvalidation<'_>) {
             pages::extensions::on_plugin_updated(s);
             pages::project_extensions::on_updated(s, loc);
         }
-        SettingsInvalidation::SecretsUpdated => pages::secrets::on_updated(s),
     }
 }
 

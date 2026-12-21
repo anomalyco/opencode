@@ -288,6 +288,7 @@ fn permission_card_frame(
     total: usize,
     said: String,
     mut details: Option<El>,
+    script: Option<El>,
     source: Option<El>,
     (deny, approve): (El, El),
     fade: rune::Transition,
@@ -324,7 +325,12 @@ fn permission_card_frame(
     let mut header = None;
     let mut footer = if let Some(source) = source {
         let heading = row().center_y().gap(8.0).child(prompt).child(source);
-        if let Some(details) = details.take() {
+        if let Some(script) = script {
+            header = Some(heading.w_full());
+            let body = col().grow(1.0).min_w(0.0).gap(10.0).children(details).child(script);
+            details = Some(row().w_full().child(el().w(ICON_W + 8.0)).child(body));
+            footer
+        } else if let Some(details) = details.take() {
             header = Some(heading.w_full());
             footer.child(row().grow(1.0).min_w(200.0).child(el().w(ICON_W + 8.0)).child(details.grow(1.0).min_w(0.0).shrink()))
         } else {
@@ -391,7 +397,6 @@ fn question(action: &str, count: usize) -> String {
         "skill" => t!("rune.permission.skill"),
         "question" => t!("rune.permission.question"),
         "todowrite" => t!("rune.permission.todos"),
-        "request_secret" => t!("rune.permission.secret"),
         "task" | "subagent" => t!("rune.permission.task"),
         _ => return t!("rune.permission.tool", action = action),
     }.to_owned()
@@ -491,27 +496,31 @@ fn build_permission_details(
         if has_command {
             lines.push((job.command.clone(), Detail::Code));
         }
-        if has_code {
-            lines.push((job.code.clone(), Detail::Code));
-        }
         if has_prompt {
             lines.push((job.prompt.clone(), Detail::Text));
         }
         let has_input = !args.is_empty();
         lines.extend(raw_args);
-        // Fail closed: keep `resources` visible unless already shown verbatim inside the command
-        // or code block (never matching a bare `*` as a substring, and never suppressing `*` for
-        // `shell`, `bash`, or `external_directory`).
-        let has_body = has_command || has_code || has_prompt;
-        let placeholder = !wildcard_is_scope && resources == ["*"] && (has_body || has_input);
-        if !placeholder && !resources.is_empty() {
-            let remaining: Vec<String> = resources
+        let placeholder = !wildcard_is_scope && resources == ["*"] && (has_command || has_prompt || has_input);
+        // Code automations request the catch-all followed by scoped ask rules.
+        // Those rules still need approval at run time, even if the script mentions them.
+        if has_code && let [scope, asks @ ..] = resources.as_slice() && scope == "*" {
+            let target = match action {
+                "read" => t!("rune.permission.allFiles"),
+                _ => t!("rune.permission.allResources"),
+            };
+            lines.push((target.to_owned(), Detail::Target));
+            if !asks.is_empty() {
+                lines.push((t!("rune.permission.stillAsk", patterns = asks.join(", ")), Detail::Summary));
+            }
+        } else if !placeholder {
+            // Keep shell scopes visible unless the command already shows them verbatim.
+            // A literal `*` must match the entire command.
+            let remaining = resources
                 .into_iter()
                 .filter(|r| {
-                    let shown_in = |body: &str, non_empty: bool| {
-                        non_empty && if r == "*" { body == "*" } else { body.contains(r.as_str()) }
-                    };
-                    !(is_shell && shown_in(&job.command, has_command)) && !shown_in(&job.code, has_code)
+                    let shown = if r == "*" { job.command == "*" } else { job.command.contains(r.as_str()) };
+                    !(is_shell && has_command && shown)
                 })
                 .collect();
             push_resources(&mut lines, is_shell, remaining);
@@ -575,7 +584,7 @@ mod face_ops {
         fn origin(&self, session: &str) -> Option<String>;
         fn schedule(&self, trigger: &AutomationTrigger) -> String;
         fn pane_h(&self) -> Option<f32>;
-        fn build_scroller(&self, p: &Pal, vp: El, list: El) -> El;
+        fn build_scroller(&self, p: &Pal, key: &str, vp: El, list: El) -> El;
         fn knobs(&self) -> &Knobs;
         fn busy(&self, id: &str) -> bool;
         fn capture_bound(&self, id: &str, session: &str) -> Rc<BoundRequest>;
@@ -594,8 +603,8 @@ mod face_ops {
             <S as DockHost>::dock_automation_schedule(self, trigger)
         }
         fn pane_h(&self) -> Option<f32> { <S as DockHost>::dock_pane_h(self) }
-        fn build_scroller(&self, p: &Pal, vp: El, list: El) -> El {
-            crate::scroller::scroller("permission-patterns").always_visible().build::<S>(p, vp, list)
+        fn build_scroller(&self, p: &Pal, key: &str, vp: El, list: El) -> El {
+            crate::scroller::scroller(key).always_visible().build::<S>(p, vp, list)
         }
         fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
         fn busy(&self, id: &str) -> bool { <S as DockHost>::dock_busy(self, id) }
@@ -648,20 +657,30 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
         .as_ref()
         .and_then(|job| job.trigger.as_ref())
         .map(|trigger| s.schedule(trigger));
+    let code = automation.as_ref().map(|job| job.code.as_str()).filter(|code| !code.trim().is_empty());
     let source = match input.as_deref() {
+        _ if code.is_some() => Some(t!("rune.permission.script").to_owned()),
         _ if automation.is_some() => None,
         Some(PermissionInput::Publish { provider, .. }) if !provider.is_empty() => Some(capitalize(provider)),
         Some(_) => Some(t!("rune.permission.details").to_owned()),
         None => None,
     };
     let expanded = source.is_some() && s.dock().permission.expanded();
-    let (title, lines, said) = build_permission_details(
+    let (title, lines, mut said) = build_permission_details(
         &action, who, message, input.as_deref(), expanded, resources, automation.as_deref(), schedule,
     );
+    let limit = s.pane_h().map_or(PATTERNS_MAX_H, |h| (h * 0.4).min(PATTERNS_MAX_H));
+    let script = code.filter(|_| expanded).map(|code| {
+        said.push_str(". ");
+        said.push_str(code);
+        let vp = col().w_full().max_h(limit * 0.75).scroll_edge_fade(12.0);
+        let body = detail_row(p, &action, lines.len(), code.to_owned(), Detail::Code);
+        s.build_scroller(p, "permission-script", vp, body)
+    });
     let details = (!lines.is_empty()).then(|| {
-        let limit = s.pane_h().map_or(PATTERNS_MAX_H, |h| (h * 0.4).min(PATTERNS_MAX_H));
-        let (vp, list) = permission_patterns_list(p, &action, lines, limit);
-        let scroll = s.build_scroller(p, vp, list);
+        let height = if script.is_some() { limit.min(PATTERNS_MAX_H * 0.5) } else { limit };
+        let (vp, list) = permission_patterns_list(p, &action, lines, height);
+        let scroll = s.build_scroller(p, "permission-patterns", vp, list);
         col().key(format!("permission-{id}")).w_full().transition(face_transition(s.knobs())).child(scroll)
     });
     let live = !s.busy(&id);
@@ -688,7 +707,7 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
     };
     let source = source.map(|label| {
         let button = row().key("perm-details").role("button")
-            .label(t!("rune.permission.detailsFor", action = action.as_str()))
+            .label(if code.is_some() { label.clone() } else { t!("rune.permission.detailsFor", action = action.as_str()) })
             .expanded(expanded).gap(4.0).center_y().max_w(176.0).shrink().min_w(0.0).radius(4.0)
             .child(text(label).font(HINT).color(p.muted).wrap_anywhere().shrink().min_w(0.0).dir(Direction::Ltr))
             .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)
@@ -709,6 +728,7 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
         total,
         said,
         details,
+        script,
         source,
         (deny, approve),
         face_transition(s.knobs()),

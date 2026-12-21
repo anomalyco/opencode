@@ -280,11 +280,21 @@ impl crate::App {
     }
 
     pub(crate) fn begin_open_mode(&mut self, id: &str, mode: crate::session::meta::open::OpenMode, tx: &mut rune::Tx) {
+        self.begin_open_mode_with_focus(id, mode, false, tx);
+    }
+
+    pub(crate) fn begin_open_mode_with_focus(
+        &mut self,
+        id: &str,
+        mode: crate::session::meta::open::OpenMode,
+        keep_tablist_focus: bool,
+        tx: &mut rune::Tx,
+    ) {
         self.close_picker(false);
         crate::pill_menu::dismiss(self);
         let from = self.opening.as_ref().filter(|o| !o.loading()).map_or_else(|| (*self.route).clone(), |o| o.from.clone());
         *self.opening = Some(Opening::new(id, from, self.transcripts.contains_key(id), *self.clock));
-        self.open_now_mode(id, mode, tx);
+        self.open_now_mode_with_focus(id, mode, keep_tablist_focus, tx);
         self.open_page(id, tx);
         self.poll_open(tx);
         if self.opening.is_some() { tx.wake_after(HOLD); }
@@ -302,7 +312,13 @@ impl crate::App {
         let ready = opening.received()
             && rune::Tracked::untracked(&self.transcripts)
                 .get(&id)
-                .is_some_and(|t| self.composer_ext.attach.transcript_ready(t));
+                .is_some_and(|t| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if self.settings.transcript_media() {
+                        return self.composer_ext.attach.poll_transcript_layout(t);
+                    }
+                    self.composer_ext.attach.transcript_ready(t)
+                });
         if ready {
             *self.opening = None;
             // Mount the finished transcript at its end, or where it was read, without

@@ -16,6 +16,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use opencode_kit::async_task::spawn_async;
 use rune_core::Waker;
 use rune_core::time::Instant;
 
@@ -467,7 +468,7 @@ pub(crate) fn start_stream(
     shared: Arc<SharedState>,
     waker: Waker,
 ) {
-    wasm_bindgen_futures::spawn_local(async move {
+    drop(spawn_async("terminal-stream", async move {
         let fail = |msg: String| {
             shared.set_status(SessionStatus::Failed(msg));
             waker();
@@ -576,5 +577,5 @@ pub(crate) fn start_stream(
                 .or_else(|| screen.deadline().map(|at| at.saturating_duration_since(Instant::now())));
             wait.wait(delay).await;
         }
-    });
+    }));
 }

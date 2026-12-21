@@ -27,7 +27,20 @@ pub fn heading_row_with<S: TimelineHost>(s: &S, p: &Pal, key: &str, heading: &st
 
 /// Like [`heading_row_with`], with an explicit trailing fade-ramp width (`edge_x`) so an
 /// adjacent disclosure chevron (`ml(6.0)`) stays outside the ramp throughout open/close glides.
+#[inline]
 pub fn heading_row_edge<S: TimelineHost>(s: &S, p: &Pal, key: &str, heading: &str, lead: f32, delay: f32, edge_x: f32) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { heading_row_edge_impl(s, p, key, heading, lead, delay, edge_x) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        super::split_bridge::heading_row_edge(
+            s, p, super::split_bridge::HeadingArgs { key, heading, lead, delay, edge_x },
+        )
+    }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn heading_row_edge_impl<S: TimelineHost>(s: &S, p: &Pal, key: &str, heading: &str, lead: f32, delay: f32, edge_x: f32) -> El {
     Drum::new(format!("heading/{key}"), heading, UI, p.muted)
         .lead(lead)
         .edge_x(edge_x)

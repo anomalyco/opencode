@@ -13,11 +13,11 @@ use opencode_kernel::{AppEnv, AppOverlays};
 use rune::lazy::LazyView;
 use rune::{Cx, El, Key, KeyEvent, Tracked, Tx, Waker};
 use session_view::dialog::DialogSize;
-use super::modal::{self, WakeGate};
+use super::modal;
 use super::origin::UiOrigin;
 use super::pending::{self, PendingProjects, PendingRemotePicker};
 use super::{ProjectAction, SWITCHER, SWITCHER_SPLIT, SwitcherModule, Target, dismiss, open_mode, ready_module};
-use crate::surfaces::split::{LoadPhase, slot_failed_stale, toast_load_failure, wake_app};
+use crate::surfaces::split::{LoadPhase, WakeGate, slot_failed_stale, toast_load_failure, wake_app};
 use crate::widgets::{self, DialogKind, Fit};
 use crate::{App, jobs::Apply, keymap::Bind};
 

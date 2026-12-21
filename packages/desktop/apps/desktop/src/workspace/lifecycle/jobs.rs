@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Duration;
 
-use opencode_kit::client::Server;
+use opencode_kit::{async_task::BoxFuture, client::Server};
 use rune::{Tx, Waker};
 use rune::time::Instant;
 
@@ -280,6 +280,13 @@ impl JobSink {
     }
 }
 
+#[inline(never)]
+fn run_server_job_boxed(sink: JobSink, caller: &'static Location<'static>, delay: Option<Duration>, fut: BoxFuture<'static, Apply>) {
+    let wrapped: BoxFuture<'static, ()> = Box::pin(async move { sink.deliver(fut.await, caller); });
+    if let Some(delay) = delay { opencode_kit::async_task::spawn_boxed_after("opencode-job", delay, wrapped).ok(); return; }
+    opencode_kit::async_task::spawn_boxed("opencode-job", wrapped).ok();
+}
+
 /// Prepared live-server handle and reply sink shared across outlined server-job entrypoints.
 struct PreparedServerJob { server: Server, sink: JobSink }
 
@@ -341,6 +348,13 @@ impl App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(never)]
+    fn dispatch_server_job_boxed(&self, sink: Option<JobSink>, caller: &'static Location<'static>, fut: BoxFuture<'static, Apply>) {
+        if let Some(sink) = sink { run_server_job_boxed(sink, caller, None, fut); return; }
+        self.deliver_headless_job(opencode_kit::async_task::block_on_fast(fut), caller);
+    }
+
     /// Runs async `work` against the live server without blocking the browser thread; nothing in a fixture run.
     #[cfg(not(target_arch = "wasm32"))]
     #[track_caller]
@@ -349,18 +363,12 @@ impl App {
         F: FnOnce(Server) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Apply> + Send + 'static,
     {
-        let caller = Location::caller();
-        match self.plan_server_job(Duration::ZERO) {
-            ServerJobTarget::Skip => {}
-            ServerJobTarget::Inline(server) => {
-                let apply = opencode_kit::async_task::block_on_fast(work(server.clone()));
-                self.deliver_headless_job(apply, caller);
-            }
-            ServerJobTarget::Spawn(PreparedServerJob { server, sink }) => {
-                let fut = async move { let apply = work(server).await; sink.deliver(apply, caller); };
-                opencode_kit::async_task::spawn_async("opencode-job", fut).ok();
-            }
-        }
+        let (sink, server) = match self.plan_server_job(Duration::ZERO) {
+            ServerJobTarget::Skip => return,
+            ServerJobTarget::Inline(server) => (None, server.clone()),
+            ServerJobTarget::Spawn(job) => (Some(job.sink), job.server),
+        };
+        self.dispatch_server_job_boxed(sink, Location::caller(), Box::pin(work(server)));
     }
 
     /// Runs async `work` against the live server without blocking the browser thread; nothing in a fixture run.
@@ -371,10 +379,8 @@ impl App {
         F: FnOnce(Server) -> Fut + 'static,
         Fut: std::future::Future<Output = Apply> + 'static,
     {
-        let caller = Location::caller();
-        let Some(PreparedServerJob { server, sink }) = self.prepare_server_job() else { return };
-        let fut = async move { let apply = work(server).await; sink.deliver(apply, caller); };
-        opencode_kit::async_task::spawn_async("opencode-job", fut).ok();
+        let Some(job) = self.prepare_server_job() else { return };
+        run_server_job_boxed(job.sink, Location::caller(), None, Box::pin(work(job.server)));
     }
 
     /// [`App::job_async`] after `delay`, as a sign-in's next status poll.
@@ -386,10 +392,8 @@ impl App {
         Fut: std::future::Future<Output = Apply> + Send + 'static,
     {
         if delay.is_zero() { self.job_async(work); return; }
-        let caller = Location::caller();
-        let ServerJobTarget::Spawn(PreparedServerJob { server, sink }) = self.plan_server_job(delay) else { return };
-        let fut = async move { let apply = work(server).await; sink.deliver(apply, caller); };
-        opencode_kit::async_task::spawn_async_after("opencode-job", delay, fut).ok();
+        let ServerJobTarget::Spawn(job) = self.plan_server_job(delay) else { return };
+        run_server_job_boxed(job.sink, Location::caller(), Some(delay), Box::pin(work(job.server)));
     }
 
     /// [`App::job_async`] after `delay`, as a sign-in's next status poll.
@@ -401,10 +405,8 @@ impl App {
         Fut: std::future::Future<Output = Apply> + 'static,
     {
         if delay.is_zero() { self.job_async(work); return; }
-        let caller = Location::caller();
-        let Some(PreparedServerJob { server, sink }) = self.prepare_server_job() else { return };
-        let fut = async move { let apply = work(server).await; sink.deliver(apply, caller); };
-        opencode_kit::async_task::spawn_async_after("opencode-job", delay, fut).ok();
+        let Some(job) = self.prepare_server_job() else { return };
+        run_server_job_boxed(job.sink, Location::caller(), Some(delay), Box::pin(work(job.server)));
     }
 
     /// Applies `apply` on the next poll rather than now, so an answer known at once still lands

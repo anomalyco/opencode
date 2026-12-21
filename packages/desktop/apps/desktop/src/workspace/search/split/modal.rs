@@ -3,9 +3,6 @@
 
 #![deny(unsafe_code)]
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use opencode_i18n::t;
 use rune::lazy::LazyError;
 use rune::split::SplitError;
@@ -16,69 +13,16 @@ use session_view::palette::Pal;
 use super::lazy::request_load;
 use super::{SWITCHER_SPLIT, Target, dismiss};
 use crate::palette::kit;
-use crate::surfaces::split::{reload_browser_page, skeleton_bar, toast_load_failure};
+use crate::surfaces::split::{arm_deadline, reload_browser_page, skeleton_bar, toast_load_failure};
 use crate::{App, widgets};
-
-#[derive(Default)]
-pub(super) struct WakeGate {
-    next_gen: AtomicU64,
-    armed_gen: AtomicU64,
-    bits: AtomicU64,
-}
-
-impl WakeGate {
-    fn arm(&self, bits: u64) -> Option<u64> {
-        if self.armed_gen.load(Ordering::Acquire) != 0 && self.bits.load(Ordering::Acquire) == bits {
-            return None;
-        }
-        let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        if id == 0 {
-            id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        }
-        self.bits.store(bits, Ordering::Release);
-        self.armed_gen.store(id, Ordering::Release);
-        Some(id)
-    }
-
-    pub(super) fn disarm(&self) {
-        self.armed_gen.store(0, Ordering::Release);
-    }
-
-    fn take_fired(&self, id: u64) -> bool {
-        self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
-    }
-}
 
 pub(super) fn sync_wake_timer(s: &App, now: f64) {
     let Some(st) = s.kernel.slots.try_untracked(&SWITCHER_SPLIT) else { return };
-    let Some(due) = st.slot.next_wake_at().filter(|d| d.is_finite()) else {
+    let Some(schedule) = st.lazy.schedule_poll.as_ref() else {
         st.lazy.wake_gate.disarm();
         return;
     };
-    let (Some(window), Some(schedule)) = (web_sys::window(), st.lazy.schedule_poll.clone()) else { return };
-    let Some(id) = st.lazy.wake_gate.arm(due.to_bits()) else { return };
-    let gate = Arc::clone(&st.lazy.wake_gate);
-    let delay_ms = ((due - now).max(0.0) * 1000.0).ceil().clamp(1.0, 300_000.0);
-    let mut scheduled = false;
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let Ok(val) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
-            && let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val)
-            && func.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
-        {
-            scheduled = true;
-            return;
-        }
-        drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
-    });
-    if !scheduled {
-        return;
-    }
-    wasm_bindgen_futures::spawn_local(async move {
-        drop(wasm_bindgen_futures::JsFuture::from(promise).await);
-        if gate.take_fired(id) {
-            schedule();
-        }
-    });
+    arm_deadline(&st.lazy.wake_gate, schedule, st.slot.next_wake_at(), now);
 }
 
 pub(super) fn consumes_pending_key(ev: &KeyEvent, tx: &Tx) -> bool {

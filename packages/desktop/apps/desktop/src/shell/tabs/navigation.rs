@@ -1,12 +1,19 @@
 //! Session navigation resolves every repeat, but opens only its final target per input batch.
 
+use std::borrow::Cow;
+use std::cell::{Cell, OnceCell};
+use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
+
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 use rune::{KeyEvent, Tracked, Tx};
-use rustc_hash::FxHashSet;
 
 use super::actions::NavSurface;
 use crate::tabs::{self, Tab};
 use crate::{App, Route, TabStatus, shortcuts};
+
+/// Minimum slice length before indexing open tabs or visible pins with SipHash during unread nav.
+const INDEX_THRESHOLD: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Context {
@@ -71,14 +78,137 @@ fn has_uid_server_hash(id: &str) -> bool {
     })
 }
 
+fn adjacent_from<'a>(
+    iter: impl Iterator<Item = &'a str>,
+    current: Option<&str>,
+    offset: i32,
+    include: impl Fn(&str) -> bool,
+) -> Option<String> {
+    const INLINE_CAP: usize = 32;
+    let mut stack: [&'a str; INLINE_CAP] = [""; INLINE_CAP];
+    let mut len = 0usize;
+    let mut spill: Vec<&'a str> = Vec::new();
+    for uid in iter {
+        if spill.is_empty() && len < INLINE_CAP {
+            stack[len] = uid;
+            len += 1;
+        } else {
+            if spill.is_empty() {
+                spill.reserve(INLINE_CAP + 1);
+                spill.extend_from_slice(&stack);
+            }
+            spill.push(uid);
+        }
+    }
+    let order: &[&str] = if spill.is_empty() { &stack[..len] } else { &spill };
+    shortcuts::adjacent(order, current, offset, include)
+}
+
 impl App {
-    fn navigation_current(&self) -> Option<String> {
+    fn navigation_current(&self) -> Option<Cow<'_, str>> {
         if let Navigation::Queued { target, context } = self.kernel.slots.untracked(&NAVIGATION)
             && *context == Context::of(self)
         {
-            return Some(target.id.clone());
+            return Some(Cow::Borrowed(target.id.as_str()));
         }
-        self.nav_current()
+        self.nav_current().map(Cow::Owned)
+    }
+
+    fn visit_nav_uids<R>(&self, mut visit: impl FnMut(&str) -> ControlFlow<R>) -> Option<R> {
+        let res = match self.nav_surface() {
+            NavSurface::Sessions => {
+                let (_, list) = crate::shell::navigation::cached_view(self);
+                list.order
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|u| !tabs::strip_motion::closing_uid(self, u))
+                    .try_for_each(&mut visit)
+            }
+            NavSurface::Tabs if tabs::pins::state(self).doc.items.is_empty() => {
+                let tabs_slice = &*self.tabs;
+                if tabs::sections::on(self) {
+                    let laid = tabs::sections::laid(self);
+                    laid.visible()
+                        .filter_map(|i| tabs_slice.get(i))
+                        .filter(|t| !tabs::strip_motion::closing(self, t))
+                        .map(Tab::uid_str)
+                        .try_for_each(&mut visit)
+                } else {
+                    tabs_slice
+                        .iter()
+                        .filter(|t| self.tab_in_strip(t) && !tabs::strip_motion::closing(self, t))
+                        .map(Tab::uid_str)
+                        .try_for_each(&mut visit)
+                }
+            }
+            NavSurface::Tabs => {
+                self.nav_order().iter().map(String::as_str).try_for_each(&mut visit)
+            }
+            NavSurface::Narrow => {
+                let tabs_slice = &*self.tabs;
+                let open = crate::shell::narrow::ordered_open_tabs(self);
+                open.iter()
+                    .filter_map(|&(i, _)| tabs_slice.get(i))
+                    .filter(|t| !tabs::strip_motion::closing(self, t))
+                    .map(Tab::uid_str)
+                    .try_for_each(&mut visit)
+            }
+        };
+        match res {
+            ControlFlow::Break(found) => Some(found),
+            ControlFlow::Continue(()) => None,
+        }
+    }
+
+    fn adjacent_nav_uid(
+        &self,
+        current: Option<&str>,
+        offset: i32,
+        include: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        match self.nav_surface() {
+            NavSurface::Sessions => {
+                let (_, list) = crate::shell::navigation::cached_view(self);
+                let iter = list
+                    .order
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|u| !tabs::strip_motion::closing_uid(self, u));
+                adjacent_from(iter, current, offset, include)
+            }
+            NavSurface::Tabs if tabs::pins::state(self).doc.items.is_empty() => {
+                let tabs_slice = &*self.tabs;
+                if tabs::sections::on(self) {
+                    let laid = tabs::sections::laid(self);
+                    let iter = laid
+                        .visible()
+                        .filter_map(|i| tabs_slice.get(i))
+                        .filter(|t| !tabs::strip_motion::closing(self, t))
+                        .map(Tab::uid_str);
+                    adjacent_from(iter, current, offset, include)
+                } else {
+                    let iter = tabs_slice
+                        .iter()
+                        .filter(|t| self.tab_in_strip(t) && !tabs::strip_motion::closing(self, t))
+                        .map(Tab::uid_str);
+                    adjacent_from(iter, current, offset, include)
+                }
+            }
+            NavSurface::Tabs => {
+                let order = self.nav_order();
+                adjacent_from(order.iter().map(String::as_str), current, offset, include)
+            }
+            NavSurface::Narrow => {
+                let tabs_slice = &*self.tabs;
+                let open = crate::shell::narrow::ordered_open_tabs(self);
+                let iter = open
+                    .iter()
+                    .filter_map(|&(i, _)| tabs_slice.get(i))
+                    .filter(|t| !tabs::strip_motion::closing(self, t))
+                    .map(Tab::uid_str);
+                adjacent_from(iter, current, offset, include)
+            }
+        }
     }
 
     fn request_navigation(&mut self, id: String, reveal: bool, tx: &mut Tx) {
@@ -210,17 +340,26 @@ impl App {
 
     /// ⌘1–⌘9: the `n`th tab, or inbox row, from the top.
     pub(crate) fn select_nth(&mut self, n: usize, tx: &mut Tx) {
-        if let Some(id) = self.nav_order().get(n).cloned() {
+        let mut idx = 0usize;
+        let next = self.visit_nav_uids(|uid| {
+            if idx == n {
+                return ControlFlow::Break(uid.to_owned());
+            }
+            idx += 1;
+            ControlFlow::Continue(())
+        });
+        if let Some(id) = next {
             self.request_navigation(id, true, tx);
         }
     }
 
     /// ⌃Tab, ⌥↑ and ⌥↓: the next tab or inbox row that way, wrapping (`adjacentTabKey`).
     pub(crate) fn select_adjacent(&mut self, offset: i32, tx: &mut Tx) {
-        let order = self.nav_order();
-        let order: Vec<&str> = order.iter().map(String::as_str).collect();
-        let current = self.navigation_current();
-        if let Some(id) = shortcuts::adjacent(&order, current.as_deref(), offset, |_| true) {
+        let next = {
+            let current = self.navigation_current();
+            self.adjacent_nav_uid(current.as_deref(), offset, |_| true)
+        };
+        if let Some(id) = next {
             self.request_navigation(id, false, tx);
         }
     }
@@ -233,38 +372,97 @@ impl App {
         if self.window.is_settings() || crate::servers::connect_screen::should_show(self) {
             return;
         }
-        let order = self.nav_order();
-        let current = self.navigation_current();
-        let order: Vec<&str> = order.iter().map(String::as_str).collect();
-        let nav_unread: Option<FxHashSet<String>> = (self.nav_surface() == NavSurface::Sessions).then(|| {
+        let next = if self.nav_surface() == NavSurface::Sessions {
             use crate::shell::navigation::view_model::Status;
-            crate::shell::navigation::cached_or_collect_input(self)
+            let (_, list) = crate::shell::navigation::cached_view(self);
+            let current = self.navigation_current();
+            let input = crate::shell::navigation::cached_or_collect_input(self);
+            let unread: HashSet<&str> = input
                 .sessions
                 .iter()
                 .filter(|s| matches!(s.status, Status::Approval | Status::Question | Status::Unread | Status::Failed))
-                .map(|s| s.uid.to_string())
-                .collect()
-        });
-        let dot = |k: &str| {
-            if let Some(unread) = &nav_unread {
-                return unread.contains(k);
-            }
-            let status = match self.tab_by_uid(k) {
-                Some(t) if !t.is_draft() => self.tab_status_of(t),
-                Some(_) => None,
-                None => self.resolve_session_uid(k).and_then(|(server, sid)| {
-                    if server == *crate::servers::runtime::active(self) {
-                        self.status_here(&sid)
-                    } else {
-                        self.checkout.snap(&server, &sid)
-                    }
-                }),
-            };
-            matches!(status, Some(TabStatus::Attention | TabStatus::Unread | TabStatus::Failed))
+                .map(|s| &*s.uid)
+                .collect();
+            let iter = list
+                .order
+                .iter()
+                .map(String::as_str)
+                .filter(|u| !tabs::strip_motion::closing_uid(self, u));
+            adjacent_from(iter, current.as_deref(), offset, |k| unread.contains(k))
+        } else {
+            let current = self.navigation_current();
+            self.adjacent_unread_tab(current.as_deref(), offset)
         };
-        if let Some(id) = shortcuts::adjacent(&order, current.as_deref(), offset, dot) {
+        if let Some(id) = next {
             self.request_navigation(id, false, tx);
         }
+    }
+
+    /// Evaluates unread status for `NavSurface::Tabs` and `NavSurface::Narrow` against lazily
+    /// shared `MarksSnapshot`, open-tab UID index, and visible-pin UID index so stepping across
+    /// many tabs or closed pins avoids repeating linear scans per candidate.
+    fn adjacent_unread_tab(&self, current: Option<&str>, offset: i32) -> Option<String> {
+        let tabs_slice = &*self.tabs;
+        let active = crate::servers::runtime::active(self);
+        let tab_probes = Cell::new(0usize);
+        let tab_index: OnceCell<HashMap<&str, &Tab>> = OnceCell::new();
+        let marks: OnceCell<crate::session::meta::status::MarksSnapshot<'_>> = OnceCell::new();
+        let pins = OnceCell::new();
+        let status_of = |server: &opencode_kit::servers::ServerKey, sid: &str| {
+            if server == active {
+                let snap = marks.get_or_init(|| self.marks_snapshot());
+                self.status_from_marks(sid, snap.marks_for_root(sid))
+            } else {
+                self.checkout.snap(server, sid)
+            }
+        };
+        self.adjacent_nav_uid(current, offset, |k| {
+            let tab = if let Some(map) = tab_index.get() {
+                map.get(k).copied()
+            } else if tabs_slice.len() > INDEX_THRESHOLD && tab_probes.get() >= 1 {
+                tab_index
+                    .get_or_init(|| {
+                        let mut map = HashMap::with_capacity(tabs_slice.len());
+                        for t in tabs_slice {
+                            map.entry(t.uid_str()).or_insert(t);
+                        }
+                        map
+                    })
+                    .get(k)
+                    .copied()
+            } else {
+                tab_probes.set(tab_probes.get().saturating_add(1));
+                tabs_slice.iter().find(|t| t.uid_eq(k))
+            };
+            let status = match tab {
+                Some(t) if !t.is_draft() => status_of(&t.server, &t.id),
+                Some(_) => None,
+                None => {
+                    let (refs, pin_map) = pins.get_or_init(|| {
+                        let refs = tabs::pins::visible_refs(self);
+                        let map = (refs.len() > INDEX_THRESHOLD).then(|| {
+                            let mut map = HashMap::with_capacity(refs.len());
+                            for (i, r) in refs.iter().enumerate() {
+                                map.entry(r.uid()).or_insert(i);
+                            }
+                            map
+                        });
+                        (refs, map)
+                    });
+                    let pinned = match pin_map {
+                        Some(map) => map.get(k).map(|&i| &refs[i]),
+                        None => refs.iter().find(|r| tabs::pins::uid_eq(r, k)),
+                    };
+                    match pinned {
+                        Some(r) => status_of(&r.server, &r.session_id),
+                        None => self
+                            .resolve_session_uid(k)
+                            .and_then(|(server, sid)| status_of(&server, &sid)),
+                    }
+                }
+            };
+            matches!(status, Some(TabStatus::Attention | TabStatus::Unread | TabStatus::Failed))
+        })
     }
 }
 
@@ -272,7 +470,16 @@ pub(crate) fn flush(s: &mut App, tx: &mut Tx) -> bool {
     if matches!(s.kernel.slots.untracked(&NAVIGATION), Navigation::Idle) { return false; }
     let context = Context::of(s);
     let Some(target) = s.kernel.slots.get_mut(&NAVIGATION).step(Event::Flush(context)) else { return false };
-    if !s.nav_order().contains(&target.id) { return false; }
+    let present = s
+        .visit_nav_uids(|uid| {
+            if uid == target.id.as_str() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_some();
+    if !present { return false; }
     s.commit_navigation(target, true, tx);
     true
 }
@@ -315,6 +522,18 @@ impl Feature<App> for NavigationFeature {
         {
             builder.add_setup("genui.waker", crate::genui::split::setup_waker);
             builder.add_close("genui.close", crate::genui::split::on_close);
+            builder.add_setup(
+                "theme_icons.waker",
+                crate::plugin_host::runtime::engine::theme_icons::setup_waker,
+            );
+            builder.add_setup(
+                "pinned_tabs.waker",
+                crate::shell::view::sidebar::pinned_area::setup_waker,
+            );
+            builder.add_close(
+                "pinned_tabs.close",
+                crate::shell::view::sidebar::pinned_area::on_close,
+            );
         }
         builder.schedule(crate::tick::stage::INGEST_HYDRATE, "tabs.navigation", |s, now, tx| {
             flush(s, tx) | crate::session::meta::open::poll_pending_side_effects(s, now, tx)

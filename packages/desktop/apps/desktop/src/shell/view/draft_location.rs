@@ -284,16 +284,6 @@ fn used() -> bool {
     })
 }
 
-/// A new session will run in `dir`: a worktree of its project ends the onboarding
-/// (`view.tsx:84-90`).
-pub(crate) fn picked(s: &App, dir: &str) {
-    let Some(project) = s.project_at(dir) else { return };
-    if !s.project_worktrees(&project.id, &project.directory).iter().any(|w| path::trim(w) == path::trim(dir)) {
-        return;
-    }
-    mark_used(s);
-}
-
 /// A worktree, new or not, was picked: the onboarding's dot goes for good.
 pub(crate) fn mark_used(s: &App) {
     if used() {

@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::OPENED;
 use crate::RestoreHost;
+use crate::wake::{RESTORE_PLACES_WAKE_KEY, arm_cell, cancel_cell};
 
 pub(super) type StructStamp = (u64, u64, u64, u64, bool);
 
@@ -81,12 +82,9 @@ pub(super) fn opened_rows(
 }
 
 pub(super) fn arm_wake(slot: &Cell<Option<f64>>, tx: &mut Tx, now: f64, at: f64) {
-    if let Some(prev) = slot.get()
-        && prev > now + 1e-9
-        && prev <= at + 1e-9
-    {
+    if !now.is_finite() {
+        cancel_cell(slot, tx, RESTORE_PLACES_WAKE_KEY);
         return;
     }
-    slot.set(Some(at));
-    tx.wake_at(at);
+    arm_cell(slot, tx, RESTORE_PLACES_WAKE_KEY, at);
 }

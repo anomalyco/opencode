@@ -5,9 +5,13 @@
 //! Desktop ships this to local and dev builds first (`inline-quotes.ts`); the others keep the
 //! comment cards (`user_parts::quotes_on_message`).
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use opencode_kit::model::{FileComment, NoteComment, PromptComment, Quote};
+use opencode_ui::metrics_cache::StampCache;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{El, Span, col, el, icon, rich, row, text};
+use rune::{Color, El, Span, col, el, icon, rich, row, text};
 
 use crate::TimelineHost;
 use crate::palette::Pal;
@@ -30,34 +34,46 @@ fn open_key(id: &str, i: usize) -> String {
 }
 
 const QUOTE_BRACKET_KEPT: usize = 256;
-type QuoteBracketKey = (u64, usize, bool, [u32; 3], u16, u64);
+type TextDigest = (u64, u64, usize);
+type QuoteBracketKey = (TextDigest, bool, [u32; 3], u16, u64, bool);
 type QuoteBracket = (u8, Option<f32>, Option<f32>);
-type QuoteBracketCache = crate::timeline::lru::SessionLru<QuoteBracketKey, QuoteBracket, QUOTE_BRACKET_KEPT>;
+type QuoteBracketCache = StampCache<QuoteBracketKey, QuoteBracket, QUOTE_BRACKET_KEPT>;
 
 const LINES_CAP: usize = 512;
-type QuoteLinesCache = crate::timeline::lru::SessionLru<(u64, u32), usize, LINES_CAP>;
+type QuoteLinesKey = (TextDigest, bool, u32, u64, bool);
+type QuoteLinesCache = StampCache<QuoteLinesKey, usize, LINES_CAP>;
 
 thread_local! {
-    static QUOTE_BRACKETS: std::cell::RefCell<QuoteBracketCache> =
-        std::cell::RefCell::new(crate::timeline::lru::SessionLru::new());
+    static QUOTE_BRACKETS: QuoteBracketCache = const { StampCache::new() };
     /// How many lines a quote lays out to, by its text and the width it wraps at.
-    static LINES: std::cell::RefCell<QuoteLinesCache> =
-        std::cell::RefCell::new(crate::timeline::lru::SessionLru::new());
-    static REST_REGISTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LINES: QuoteLinesCache = const { StampCache::new() };
 }
 
-fn rest_quote_caches() {
-    QUOTE_BRACKETS.with_borrow_mut(|cache| *cache = crate::timeline::lru::SessionLru::new());
-    LINES.with_borrow_mut(|cache| *cache = crate::timeline::lru::SessionLru::new());
+fn clear_quote_brackets_on_rest() { QUOTE_BRACKETS.try_with(StampCache::clear).ok(); }
+fn clear_quote_lines_on_rest() { LINES.try_with(StampCache::clear).ok(); }
+
+pub(crate) fn cache_bytes() -> usize {
+    QUOTE_BRACKETS.try_with(|c| c.estimated_bytes(|_| 0)).unwrap_or(0)
+        .saturating_add(LINES.try_with(|c| c.estimated_bytes(|_| 0)).unwrap_or(0))
 }
 
-fn ensure_rest_hook() {
-    REST_REGISTERED.with(|done| {
-        if !done.get() {
-            done.set(true);
-            rune::register_thread_rest_hook(rest_quote_caches);
-        }
-    });
+#[derive(Clone, Copy)]
+struct QuoteCtx<'a> { frame: Option<&'static str>, session: &'a str, id: &'a str, pending: bool }
+
+fn f32_bits(v: f32) -> u32 {
+    if v.is_nan() { f32::NAN.to_bits() } else if v == 0.0 { 0.0f32.to_bits() } else { v.to_bits() }
+}
+
+fn color_bits(c: Color) -> [u32; 4] { [f32_bits(c.r), f32_bits(c.g), f32_bits(c.b), f32_bits(c.a)] }
+
+fn text_digest(text: &str, font: rune::TextStyle) -> TextDigest {
+    let hash_with = |tag: u8| { let mut h = DefaultHasher::new(); (tag, text, font).hash(&mut h); h.finish() };
+    (hash_with(0), hash_with(1), text.len())
+}
+
+fn quote_geom() -> ([u32; 3], bool) {
+    let (cw, sides, max) = (crate::style::content_w(), crate::style::sides(), crate::style::bubble_max());
+    ([f32_bits(cw), f32_bits(sides), f32_bits(max)], cw.is_finite() && sides.is_finite() && max.is_finite())
 }
 
 fn quote_w(viewport: f32) -> f32 {
@@ -68,19 +84,22 @@ fn line_tier(lines: usize) -> u8 {
     if lines > CLAMP { 2 } else if lines > 1 { 1 } else { 0 }
 }
 
-fn search_crossing(text: &str, icon: bool, font: rune::TextStyle, mut lo: f32, mut hi: f32, max_lines: usize) -> f32 {
+fn search_crossing(text: &str, icon: bool, font: rune::TextStyle, mut lo: f32, mut hi: f32, max_lines: usize) -> (f32, bool) {
+    let mut ok = true;
     for _ in 0..10 {
         if hi - lo <= 1.0 {
             break;
         }
         let mid = 0.5 * (lo + hi);
-        if laid_out_lines(text, quote_w(mid), icon, font) > max_lines {
+        let (lines, step_ok) = laid_out_lines(text, quote_w(mid), icon, font);
+        ok &= step_ok;
+        if lines > max_lines {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    hi
+    (hi, ok)
 }
 
 mod ops {
@@ -89,7 +108,10 @@ mod ops {
     use crate::TimelineHost;
 
     pub(super) trait QuotesOps: 'static {
+        fn host_type(&self) -> std::any::TypeId;
         fn timeline_frame(&self) -> Option<&'static str>;
+        fn is_settled_software(&self) -> bool;
+        fn quotes_disclosure_stamp(&self, id: &str) -> u64;
         fn is_shutting(&self, key: &str) -> bool;
         fn is_expanded(&self, key: &str) -> bool;
         fn bind_fold(&self, button: El, key: String, row_key: String) -> El;
@@ -98,7 +120,10 @@ mod ops {
     const _: Option<&dyn QuotesOps> = None;
 
     impl<S: TimelineHost> QuotesOps for S {
+        fn host_type(&self) -> std::any::TypeId { std::any::TypeId::of::<S>() }
         fn timeline_frame(&self) -> Option<&'static str> { <S as TimelineHost>::timeline_frame(self) }
+        fn is_settled_software(&self) -> bool { <S as TimelineHost>::is_settled_software(self) }
+        fn quotes_disclosure_stamp(&self, id: &str) -> u64 { <S as TimelineHost>::expanded(self).stamp_parts("quote-open:", id, ":") }
         fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
         fn is_expanded(&self, key: &str) -> bool { <S as TimelineHost>::expanded(self).contains(key) }
         fn bind_fold(&self, button: El, key: String, row_key: String) -> El {
@@ -117,53 +142,89 @@ mod ops {
 /// cached threshold predicate inside `memo::layout_with` so pane-resize drags trigger at most the
 /// 1-2 exact crossing pixels instead of rebuilding every 1 px.
 #[inline(never)]
-fn quote_tier(s: &dyn ops::QuotesOps, session: &str, quoted: &str, icon: bool, font: rune::TextStyle) -> u8 {
-    use std::hash::{Hash, Hasher};
+fn quote_tier(ctx: &QuoteCtx<'_>, quoted: &str, icon: bool, font: rune::TextStyle) -> u8 {
     let def = crate::fold::default_viewport();
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    quoted.hash(&mut h);
-    font.hash(&mut h);
-    let geom = [
-        crate::style::content_w().to_bits(),
-        crate::style::sides().to_bits(),
-        crate::style::bubble_max().to_bits(),
-    ];
-    let key = (h.finish(), quoted.len(), icon, geom, opencode_ui::readability::stamp(), rune::text::font_epoch());
-    ensure_rest_hook();
-    let (t_def, clamp_hi, single_hi) = QUOTE_BRACKETS.with_borrow_mut(|cache| {
-        *cache
-            .get_or_insert_with(key, || {
-                let t_def = line_tier(laid_out_lines(quoted, quote_w(def), icon, font));
-                let lo = 48.0f32.min(def);
-                let t_lo = line_tier(laid_out_lines(quoted, quote_w(lo), icon, font));
-                if t_def == t_lo {
-                    return (t_def, None, None);
-                }
-                let clamp_hi = (t_lo == 2 && t_def < 2).then(|| search_crossing(quoted, icon, font, lo, def, CLAMP));
-                let single_hi = (t_lo >= 1 && t_def == 0).then(|| search_crossing(quoted, icon, font, lo, def, 1));
-                (t_def, clamp_hi, single_hi)
-            })
-            .0
-    });
+    let (geom, geom_ok) = quote_geom();
+    let (epoch, sys_fonts) = (rune::text::font_epoch(), rune::text::system_fonts_enabled());
+    let key = (text_digest(quoted, font), icon, geom, opencode_ui::readability::stamp(), epoch, sys_fonts);
+    let compute = || {
+        let (l_def, mut ok) = laid_out_lines(quoted, quote_w(def), icon, font);
+        let t_def = line_tier(l_def);
+        let lo = 48.0f32.min(def);
+        let (l_lo, lo_ok) = laid_out_lines(quoted, quote_w(lo), icon, font);
+        ok &= lo_ok;
+        let t_lo = line_tier(l_lo);
+        let bracket = if t_def == t_lo {
+            (t_def, None, None)
+        } else {
+            let clamp_hi = (t_lo == 2 && t_def < 2).then(|| search_crossing(quoted, icon, font, lo, def, CLAMP));
+            let single_hi = (t_lo >= 1 && t_def == 0).then(|| search_crossing(quoted, icon, font, lo, def, 1));
+            ok &= clamp_hi.is_none_or(|(_, s)| s) && single_hi.is_none_or(|(_, s)| s);
+            (t_def, clamp_hi.map(|(h, _)| h), single_hi.map(|(h, _)| h))
+        };
+        let stable = rune::text::font_epoch() == epoch && rune::text::system_fonts_enabled() == sys_fonts;
+        (bracket, geom_ok && def.is_finite() && ok && stable)
+    };
+    let (t_def, clamp_hi, single_hi) = match QUOTE_BRACKETS
+        .try_with(|cache| cache.get_or_measure(key, clear_quote_brackets_on_rest, || Some(compute())))
+    {
+        Ok(Some(bracket)) => bracket,
+        _ => compute().0,
+    };
     if clamp_hi.is_none() && single_hi.is_none() {
         return t_def;
     }
     let pred = move |r: [f32; 4]| {
         let vp = r[2].clamp(0.0, def);
-        if clamp_hi.is_some_and(|hi| vp < hi) {
-            2
-        } else if single_hi.is_some_and(|hi| vp < hi) {
-            1
-        } else {
-            t_def
-        }
+        if clamp_hi.is_some_and(|hi| vp < hi) { 2 } else if single_hi.is_some_and(|hi| vp < hi) { 1 } else { t_def }
     };
     rune::memo::layout_with("timeline-area", pred)
-        .or_else(|| match s.timeline_frame() {
+        .or_else(|| match ctx.frame {
             Some(frame) => rune::memo::layout_with(frame, pred),
-            None => with_prefixed_key("scroll-", session, |key| rune::memo::layout_with(key, pred)),
+            None => with_prefixed_key("scroll-", ctx.session, |key| rune::memo::layout_with(key, pred)),
         })
         .unwrap_or(t_def)
+}
+
+fn hash_comments(comments: &[PromptComment], h: &mut DefaultHasher) {
+    comments.len().hash(h);
+    for c in comments {
+        match c {
+            PromptComment::Quote(q) => (0u8, q.text.as_str(), q.source_icon(), q.source_label(), q.comment()).hash(h),
+            PromptComment::File(f) => (1u8, f.path.as_str(), f.lines, f.comment.as_str()).hash(h),
+            PromptComment::Note(n) => (2u8, n.icon.as_deref(), n.title.as_deref(), n.label.as_str(), n.comment.as_str()).hash(h),
+        }
+    }
+}
+
+fn quotes_version(s: &dyn ops::QuotesOps, p: &Pal, ctx: &QuoteCtx<'_>, stamp: (u64, u64), comments: &[PromptComment]) -> u64 {
+    let mut h = DefaultHasher::new();
+    let (geom, _) = quote_geom();
+    (s.host_type(), ctx.frame, ctx.session, ctx.id, ctx.pending, s.quotes_disclosure_stamp(ctx.id)).hash(&mut h);
+    (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp(), bubble_font(p.dark), crate::themes::raised_contrast(), rune::theme::blends_srgb()).hash(&mut h);
+    [p.text, p.muted, p.faint, p.accent, p.icon_muted, p.border, p.q.border_strong, p.timeline_selection].map(color_bits).hash(&mut h);
+    (
+        stamp, rune::text::font_epoch(), rune::text::system_fonts_enabled(), geom,
+        f32_bits(crate::scroller::device_scale()), crate::style::settled_software(), s.is_settled_software(),
+        opencode_i18n::locale().id(), opencode_i18n::I18N.locale_revision(), opencode_i18n::direction() as u8,
+        rune_theme_opencode::file_icons::has_registered_pack(),
+    ).hash(&mut h);
+    hash_comments(comments, &mut h);
+    h.finish()
+}
+
+fn build_quotes(s: &dyn ops::QuotesOps, p: &Pal, ctx: &QuoteCtx<'_>, comments: &[PromptComment]) -> El {
+    let mut out = col().gap(8.0).min_w(0.0);
+    for (i, c) in comments.iter().enumerate() {
+        let (quoted, comment) = match c {
+            PromptComment::Quote(q) => (quote(s, p, ctx, i, q), q.comment().map(str::to_owned)),
+            PromptComment::File(f) => (Some(behind_bar(p, ctx.pending, file(p, f), true)), Some(f.comment.clone())),
+            PromptComment::Note(n) => (Some(behind_bar(p, ctx.pending, note(p, n), true)), Some(n.comment.clone())),
+        };
+        let comment = comment.filter(|c| !c.trim().is_empty()).map(|c| remark(p, ctx.pending, c.trim()));
+        out = out.child(col().key(format!("quote-{i}")).gap(4.0).min_w(0.0).children(quoted).children(comment));
+    }
+    out
 }
 
 #[inline(never)]
@@ -172,17 +233,14 @@ fn view_inner(s: &dyn ops::QuotesOps, p: &Pal, session: &str, id: &str, pending:
     if comments.is_empty() {
         return None;
     }
-    let mut out = col().key("quotes").gap(8.0).min_w(0.0);
-    for (i, c) in comments.iter().enumerate() {
-        let (quoted, comment) = match c {
-            PromptComment::Quote(q) => (quote(s, p, session, id, i, q, pending), q.comment().map(str::to_owned)),
-            PromptComment::File(f) => (Some(behind_bar(p, pending, file(p, f), true)), Some(f.comment.clone())),
-            PromptComment::Note(n) => (Some(behind_bar(p, pending, note(p, n), true)), Some(n.comment.clone())),
-        };
-        let comment = comment.filter(|c| !c.trim().is_empty()).map(|c| remark(p, pending, c.trim()));
-        out = out.child(col().key(format!("quote-{i}")).gap(4.0).min_w(0.0).children(quoted).children(comment));
-    }
-    Some(out)
+    let ctx = QuoteCtx { frame: s.timeline_frame(), session, id, pending };
+    let Some(stamp) = rune::text::metrics_stamp() else {
+        return Some(with_prefixed_key("quotes-", id, |k| build_quotes(s, p, &ctx, &comments).key(k)));
+    };
+    let ver = quotes_version(s, p, &ctx, stamp, &comments);
+    // `build_quotes` returns an unkeyed root so `rune::memo` sets `"quotes-{id}"` directly without
+    // debug `memo_key_replaced` warnings; `quote_tier`'s `layout_with` reads track width crossings.
+    Some(with_prefixed_key("quotes-", id, |k| rune::memo(k, ver, || build_quotes(s, p, &ctx, &comments))))
 }
 
 /// Prompt `id`'s quotes and comments as the bubble holds them, when it has any. `pending`: a
@@ -224,12 +282,12 @@ fn behind_bar(p: &Pal, pending: bool, inner: El, single: bool) -> El {
 /// `user-message-quote-text`: the quoted words, muted, clamped to three lines until a press
 /// opens them; only a quote that runs past the clamp is a button. Blank lines around a selection
 /// carry nothing, and a quote of only whitespace shows just its comment.
-fn quote(s: &dyn ops::QuotesOps, p: &Pal, session: &str, id: &str, i: usize, q: &Quote, pending: bool) -> Option<El> {
+fn quote(s: &dyn ops::QuotesOps, p: &Pal, ctx: &QuoteCtx<'_>, i: usize, q: &Quote) -> Option<El> {
     let quoted = q.text.trim();
     if quoted.is_empty() {
         return None;
     }
-    let key = open_key(id, i);
+    let key = open_key(ctx.id, i);
     // Shutting, the words clamp at once: the row's height drops on the press frame so its fold
     // spring starts then, and the words stay painted under the row's clip.
     let shutting = s.is_shutting(&key);
@@ -239,16 +297,16 @@ fn quote(s: &dyn ops::QuotesOps, p: &Pal, session: &str, id: &str, i: usize, q: 
     // icon-muted, 6 before the words). The clamp counts the lines with the icon's room taken.
     let glyph = crate::user_parts::source_glyph(q);
     let font = bubble_font(p.dark);
-    let tier = quote_tier(s, session, quoted, glyph.is_some(), font);
+    let tier = quote_tier(ctx, quoted, glyph.is_some(), font);
     // Shutting, it stays a button under the pointer so a press mid-fold springs it back open.
     let expandable = open || shutting || tier >= 2;
-    let built = quote_inner(p, quoted, q, glyph, font, pending, open, tier, expandable);
+    let built = quote_inner(p, quoted, q, glyph, font, ctx.pending, open, tier, expandable);
     if !expandable {
         return Some(built);
     }
-    let row_key = format!("u-{id}");
+    let row_key = format!("u-{}", ctx.id);
     let button = s.bind_fold(built, key, row_key);
-    Some(behind_bar(p, pending, button, !open && tier == 0))
+    Some(behind_bar(p, ctx.pending, button, !open && tier == 0))
 }
 
 #[inline(never)]
@@ -306,40 +364,48 @@ fn quote_inner(
 /// never laid out. With `icon`, a source's icon leads the first line: the text is laid out behind
 /// no-break spaces as wide as the icon and its gap (rounded up to a whole space), which stay
 /// with the first word as the icon does.
-fn laid_out_lines(text: &str, width: f32, icon: bool, font: rune::TextStyle) -> usize {
-    use std::hash::{Hash, Hasher};
+fn laid_out_lines(text: &str, width: f32, icon: bool, font: rune::TextStyle) -> (usize, bool) {
     let hard = text.split('\n').count();
     if hard > CLAMP {
-        return hard;
+        return (hard, true);
     }
     let lead = if icon { ICON + ICON_GAP + 8.0 } else { 0.0 };
     if hard == 1 && text.bytes().all(|b| (0x20..0x7f).contains(&b)) && (text.len() as f32) * 16.0 + lead <= width {
-        return 1;
+        return (1, width.is_finite());
     }
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    icon.hash(&mut hasher);
-    font.hash(&mut hasher);
-    rune::text::font_epoch().hash(&mut hasher);
-    let key = (hasher.finish(), width.to_bits());
-    if let Some(lines) = LINES.with_borrow_mut(|kept| kept.get_mut(&key).copied()) {
-        return lines;
+    let (epoch, sys_fonts) = (rune::text::font_epoch(), rune::text::system_fonts_enabled());
+    let key = (text_digest(text, font), icon, f32_bits(width.max(1.0)), epoch, sys_fonts);
+    match LINES.try_with(|kept| {
+        let mut measured_ok = true;
+        let lines = kept.get_or_measure(key, clear_quote_lines_on_rest, || {
+            let (lines, ok) = measure_lines(text, width, icon, font, hard);
+            measured_ok = ok;
+            let stable = rune::text::font_epoch() == epoch && rune::text::system_fonts_enabled() == sys_fonts;
+            Some((lines, ok && stable))
+        });
+        lines.map(|n| (n, measured_ok))
+    }) {
+        Ok(Some(res)) => res,
+        _ => measure_lines(text, width, icon, font, hard),
     }
+}
+
+fn measure_lines(text: &str, width: f32, icon: bool, font: rune::TextStyle, hard: usize) -> (usize, bool) {
+    let mut ok = width.is_finite();
     let led;
     let text = if icon {
-        let space = rune::text::measure("\u{a0}", &[], font, None).0.max(1.0);
+        let raw_space = rune::text::measure("\u{a0}", &[], font, None).0;
+        ok &= raw_space.is_finite();
+        let space = raw_space.max(1.0);
         led = format!("{}{text}", "\u{a0}".repeat(((ICON + ICON_GAP) / space).ceil() as usize));
         led.as_str()
     } else {
         text
     };
     let (_, height) = rune::text::measure_with(text, &[], font, Some(width.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere());
-    let lines = hard.max((height / font.line_px()).round() as usize);
-    ensure_rest_hook();
-    LINES.with_borrow_mut(|kept| {
-        kept.insert_or_evict(key, lines);
-    });
-    lines
+    let line_px = font.line_px();
+    ok &= height.is_finite() && line_px.is_finite() && line_px > 0.0;
+    (hard.max((height / line_px).round() as usize), ok)
 }
 
 /// `user-message-quote-reference` for a file: its icon, then its name and lines (`:118-124`,

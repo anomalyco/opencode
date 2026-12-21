@@ -2,6 +2,9 @@
 //! live hover/keyboard theme preview (`packages/app/src/settings/appearance/theme-picker-machine.ts`,
 //! `theme-picker.tsx`, `theme-picker.css`, `opencode#67752`).
 
+use std::cell::Cell;
+use std::sync::Arc;
+
 use opencode_i18n::t;
 use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::focus::FocusExt;
@@ -9,8 +12,10 @@ use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover;
 use opencode_ui::theme_swatch;
 use opencode_ui::themes;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{
     Align, Color, Cursor, El, EscapeBand, Key, KeyEvent, Side, TextEdit, TextStyle, Transition, Tx,
+    WakeKey,
     col, el, icon, row, rule, text,
 };
 use rune_theme_opencode::icons as ic;
@@ -30,6 +35,33 @@ pub const INPUT_KEY: &str = "settings-theme-picker-input";
 
 const TRIGGER_TEXT: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 const OPTION_TEXT: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+/// Keyed wake for hover warmup/settle preview timers (`0x0700_0C00_...`, even, disjoint).
+const THEME_PICKER_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0C00_0000_0000);
+const OPTION_KEY_PREFIX: &str = "settings-theme-opt-";
+
+fn is_wake_armed(state: &State) -> bool {
+    matches!(state, State::Cancelling)
+        || matches!(state, State::Open { armed_clock, .. } if armed_clock.get().is_some())
+}
+
+fn arm_wake(armed_clock: &Cell<Option<f64>>, due: f64, tx: &mut Tx) {
+    if !due.is_finite() {
+        if armed_clock.take().is_some() {
+            tx.cancel_wake(THEME_PICKER_WAKE_KEY);
+        }
+        return;
+    }
+    let clock = tx.clock();
+    if clock.is_finite()
+        && armed_clock
+            .get()
+            .is_some_and(|prev| prev.to_bits() == due.to_bits() && prev > clock)
+    {
+        return;
+    }
+    armed_clock.set(Some(due));
+    tx.wake_at_key(THEME_PICKER_WAKE_KEY, due);
+}
 
 fn theme_matches(theme: &themes::Info, query_lower: &str) -> bool {
     query_lower.is_empty()
@@ -58,14 +90,19 @@ fn filtered_theme_ids(query: &str) -> Vec<String> {
 }
 
 fn option_key(id: &str) -> String {
-    format!("settings-theme-opt-{id}")
+    format!("{OPTION_KEY_PREFIX}{id}")
 }
 
 pub fn dispatch(host: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
+    let was_armed = is_wake_armed(&host.settings_pages().theme_picker);
     let effects = host.settings_pages_mut().theme_picker.step(event);
     for eff in effects {
         match eff {
-            Effect::WakeAt(due) => tx.wake_at(due),
+            Effect::WakeAt(due) => {
+                if let State::Open { armed_clock, .. } = &host.settings_pages().theme_picker {
+                    arm_wake(armed_clock, due, tx);
+                }
+            }
             Effect::ThemeSelect(id) => host.set_theme(&id, tx),
             Effect::FocusInput => tx.focus(INPUT_KEY, false),
             Effect::FocusTrigger => tx.focus(TRIGGER_KEY, true),
@@ -77,29 +114,68 @@ pub fn dispatch(host: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
             Effect::OverlayClosed => host.on_overlay_closed(OVERLAY_ID),
         }
     }
+    match &host.settings_pages().theme_picker {
+        State::Cancelling => {
+            host.settings_pages_mut().theme_picker = State::Closed;
+            tx.cancel_wake(THEME_PICKER_WAKE_KEY);
+        }
+        State::Open {
+            armed_clock,
+            preview,
+            ..
+        } => {
+            if preview.next_due().is_none() && (armed_clock.take().is_some() || was_armed) {
+                tx.cancel_wake(THEME_PICKER_WAKE_KEY);
+            }
+        }
+        State::Closed => {
+            if was_armed {
+                tx.cancel_wake(THEME_PICKER_WAKE_KEY);
+            }
+        }
+    }
 }
 
 /// Closes the picker without restoring focus (used when leaving Appearance or closing Settings).
+/// Keeps `State::Cancelling` when a wake was armed so the next `poll` or `dispatch` cancels it
+/// on a real `Tx`.
 pub fn dispose(host: &mut dyn SettingsHost) {
     if !host.settings_pages().theme_picker.is_open() {
         return;
     }
-    let mut tx = Tx::default();
-    dispatch(host, Event::Disposed, &mut tx);
+    let effects = host.settings_pages_mut().theme_picker.step(Event::Disposed);
+    for eff in effects {
+        if eff == Effect::OverlayClosed {
+            host.on_overlay_closed(OVERLAY_ID);
+        }
+    }
 }
 
 /// Advances hover warmup / settle timers so live theme previews apply smoothly.
 pub fn poll(host: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
-    let due = match &host.settings_pages().theme_picker {
-        State::Open { preview, .. } => preview.next_due(),
-        State::Closed => None,
-    };
-    let Some(due) = due else {
-        return false;
-    };
-    if now + 1e-6 < due {
-        tx.wake_at(due);
-        return false;
+    match &host.settings_pages().theme_picker {
+        State::Closed => return false,
+        State::Cancelling => {
+            host.settings_pages_mut().theme_picker = State::Closed;
+            tx.cancel_wake(THEME_PICKER_WAKE_KEY);
+            return false;
+        }
+        State::Open {
+            preview,
+            armed_clock,
+            ..
+        } => {
+            let Some(due) = preview.next_due().filter(|due| due.is_finite()) else {
+                if armed_clock.take().is_some() {
+                    tx.cancel_wake(THEME_PICKER_WAKE_KEY);
+                }
+                return false;
+            };
+            if now + 1e-6 < due {
+                arm_wake(armed_clock, due, tx);
+                return false;
+            }
+        }
     }
     let before = host
         .settings_pages()
@@ -257,7 +333,7 @@ pub fn trigger<H: SettingsHost + 'static>(
 struct PortalHooks<'a> {
     wire_input: &'a dyn Fn(El) -> El,
     wire_clear: &'a dyn Fn(El) -> El,
-    wire_option: &'a dyn Fn(El, String) -> El,
+    wire_option: &'a dyn Fn(El, Arc<themes::Info>) -> El,
     wrap_scroll: &'a dyn Fn(El, El) -> El,
     wire_surface: &'a dyn Fn(El) -> El,
     make_scrim: &'a dyn Fn() -> El,
@@ -343,14 +419,13 @@ fn popover_portals_inner(
             .child(text(t!("palette.empty")).font(OPTION_TEXT).color(p.faint))
     } else {
         let mut list = col().w_full().padding(4.0);
-        for theme in &filtered {
+        for theme in filtered {
             let id = theme.id.as_str();
             let selected = id == committed_id;
             let active = id == active_id.as_str();
             let swatch = theme_swatch::resolve(id, p.dark, p);
             let opt = (hooks.wire_option)(
-                row()
-                    .key(option_key(id))
+                with_prefixed_key(OPTION_KEY_PREFIX, id, |k| row().key(k))
                     .role("option")
                     .label(theme.name.clone())
                     .checked(selected)
@@ -362,7 +437,7 @@ fn popover_portals_inner(
                     .justify_between()
                     .radius(4.0)
                     .fill(if active { p.hover } else { Color::TRANSPARENT }),
-                theme.id.clone(),
+                Arc::clone(theme),
             )
             .child(
                 row()
@@ -429,7 +504,7 @@ fn on_query_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
     tx.instant();
     let filtered_ids = match &s.settings_pages().theme_picker {
         State::Open { query, .. } => filtered_theme_ids(&query.text),
-        State::Closed => return,
+        State::Closed | State::Cancelling => return,
     };
     dispatch(s, Event::QueryChanged { filtered_ids }, tx);
 }
@@ -476,10 +551,12 @@ fn popover_portals<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<(El, El)
             .on_input_key(|s: &mut H, ev, tx: &mut Tx| key(s, ev, tx))
     };
     let wire_clear = |btn: El| btn.on_press(|s: &mut H, tx: &mut Tx| on_clear_query(s, tx));
-    let wire_option = |opt: El, id: String| {
-        let commit_id = id.clone();
-        opt.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_option_hover(s, &id, inside, tx))
-            .on_press(move |s: &mut H, tx: &mut Tx| on_option_commit(s, &commit_id, tx))
+    let wire_option = |opt: El, theme: Arc<themes::Info>| {
+        let commit_theme = Arc::clone(&theme);
+        opt.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| {
+            on_option_hover(s, &theme.id, inside, tx)
+        })
+        .on_press(move |s: &mut H, tx: &mut Tx| on_option_commit(s, &commit_theme.id, tx))
     };
     let wrap_scroll = |outer: El, list: El| {
         opencode_ui::scroller::scroller("settings-theme-picker-scroll")

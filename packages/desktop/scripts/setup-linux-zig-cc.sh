@@ -125,8 +125,9 @@ if [ "$archive_ready" != "1" ]; then
   mkdir -p "$cache_root"
   stage=$(mktemp -d "$cache_root/.zig-download.XXXXXXXX")
   download_path="$stage/$archive"
-  sources=(
-    "https://ziglang.org/download/${zig_ver}/${archive}"
+  # Try shuffled community mirrors first and keep ziglang.org as the final fallback (matching the
+  # Zig Software Foundation CI mirror policy). Every download is verified against $zig_sha256 below.
+  mirrors=(
     "https://pkg.hexops.org/zig/${archive}"
     "https://zigmirror.hryx.net/zig/${archive}"
     "https://zig.linus.dev/zig/${archive}"
@@ -137,11 +138,35 @@ if [ "$archive_ready" != "1" ]; then
     "https://zig-mirror.tsimnet.eu/zig/${archive}"
     "https://zigmirror.com/${archive}"
   )
+  i=$((${#mirrors[@]} - 1))
+  while [ "$i" -gt 0 ]; do
+    j=$((RANDOM % (i + 1)))
+    tmp_mirror="${mirrors[i]}"
+    mirrors[i]="${mirrors[j]}"
+    mirrors[j]="$tmp_mirror"
+    i=$((i - 1))
+  done
+  fallback_url="https://ziglang.org/download/${zig_ver}/${archive}"
+  sources=("${mirrors[@]}" "$fallback_url")
   fetched=0
   for url in "${sources[@]}"; do
     rm -f "$download_path"
+    # Fail over quickly from stalled community mirrors; keep a wider window for ziglang.org last.
+    speed_limit=262144
+    speed_time=10
+    max_time=45
+    if [ "$url" = "$fallback_url" ]; then
+      speed_limit=65536
+      speed_time=15
+      max_time=180
+    fi
     echo "setup-linux-zig-cc: downloading $url" >&2
-    if ! curl --fail --silent --show-error --location --connect-timeout 15 --max-time 180 -o "$download_path" "$url"; then
+    if ! curl --fail --silent --show-error --location \
+      --connect-timeout 15 \
+      --speed-limit "$speed_limit" \
+      --speed-time "$speed_time" \
+      --max-time "$max_time" \
+      -o "$download_path" "$url"; then
       echo "setup-linux-zig-cc: download failed from $url; trying next source" >&2
       continue
     fi

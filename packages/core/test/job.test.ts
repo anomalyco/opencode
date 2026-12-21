@@ -28,7 +28,7 @@ import { testEffect } from "./lib/effect"
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([Job.node, Bus.node, Database.node, Global.node])))
 const testFlags = {
-  current: () => Flag.resolve({ entries: [], channel: "latest", overrides: "full_codemode,codemode_wait" }),
+  current: () => Flag.resolve({ entries: [], channel: "latest", overrides: "full_codemode" }),
   enabled: () => Effect.succeed(true),
 } as unknown as Flag.Interface
 

@@ -93,6 +93,13 @@ type ParkedNavVisit<'a> = dyn FnMut(
         (u64, u64),
     ) + 'a;
 
+type ParkedVisit<'a> = dyn FnMut(
+        &peer::Link,
+        &crate::session_pages::State,
+        &PickerCatalog,
+        &crate::inbox_model::Branches,
+    ) + 'a;
+
 /// Reads a parked server's `sessions` and `running` without swapping checkouts or subscribing.
 #[inline]
 pub(crate) fn with_parked_session_data<R>(
@@ -400,6 +407,7 @@ impl Checkout {
     }
 
     /// Visits every parked server's `(store, pages, pickers, branches)` without swapping or subscribing.
+    #[inline]
     pub(crate) fn for_each_parked(
         &self,
         mut f: impl FnMut(
@@ -409,6 +417,11 @@ impl Checkout {
             &crate::inbox_model::Branches,
         ),
     ) {
+        self.for_each_parked_dyn(&mut f);
+    }
+
+    #[inline(never)]
+    fn for_each_parked_dyn(&self, f: &mut ParkedVisit<'_>) {
         for (_, _, half) in &self.slot.parked {
             let data = desktop(half.data.as_ref());
             f(

@@ -9,11 +9,12 @@ mod transport;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_ui::video_overlay::{self, speed, Effect, Event as OverlayEvent, Overlay};
 use opencode_ui::virtual_key::format_index_key;
 use rune_markdown::{Event, Tag};
-use rune::{Direction, El, Player, PlayerState, Tx, col, el, icon, text};
+use rune::{Direction, El, Player, PlayerState, Tx, WakeKey, col, el, icon, text};
 
 use crate::media::{
     ClipFace, ClipKey, ClipSlots, PLAY_ICON, ReplyMediaLoad, failed_clip_button, inline_play_pill,
@@ -21,9 +22,25 @@ use crate::media::{
 };
 use crate::{TimelineHost, palette::Pal};
 
-#[derive(Default)]
+/// Per-`Clip` even `WakeKey` allocator (`0x0700_0600_...`, step `+2`) for overlay auto-hide timers.
+static NEXT_VIDEO_OVERLAY_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0600_0000_0000);
+/// Per-`Clips` even `WakeKey` allocator (`0x0700_0680_...`, step `+2`) for 60 Hz visible playback polls.
+static NEXT_VIDEO_POLL_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0680_0000_0000);
+
 pub(crate) struct Clips {
     slots: ClipSlots<Clip>,
+    poll_wake_key: WakeKey,
+    poll_wake_armed: Cell<bool>,
+}
+
+impl Default for Clips {
+    fn default() -> Self {
+        Self {
+            slots: ClipSlots::default(),
+            poll_wake_key: WakeKey::new(NEXT_VIDEO_POLL_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+            poll_wake_armed: Cell::new(false),
+        }
+    }
 }
 
 impl Clips {
@@ -57,6 +74,7 @@ struct Presentation {
 struct Clip {
     player: Player,
     overlay: Cell<Overlay>,
+    overlay_wake_key: WakeKey,
     speed: Cell<speed::State>,
     reported: Cell<Option<Presentation>>,
     track: seek::Track,
@@ -68,14 +86,28 @@ impl AsRef<Player> for Clip {
 
 impl Clip {
     fn new(player: Player) -> Self {
-        Self { player, speed: Cell::default(), overlay: Cell::default(), reported: Cell::default(), track: Default::default() }
+        Self {
+            player,
+            overlay: Cell::default(),
+            overlay_wake_key: WakeKey::new(NEXT_VIDEO_OVERLAY_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+            speed: Cell::default(),
+            reported: Cell::default(),
+            track: Default::default(),
+        }
     }
 
     fn observe(&self, event: OverlayEvent, tx: &mut Tx) -> bool {
         let mut state = self.overlay.get();
         let was = state.shown();
-        if let Some(Effect::WakeAt(due)) = video_overlay::step(&mut state, event) { tx.wake_at(due); }
+        let was_active = matches!(state, Overlay::Active { .. });
+        let effect = video_overlay::step(&mut state, event);
         self.overlay.set(state);
+        match effect {
+            Some(Effect::WakeAt(due)) if due.is_finite() => tx.wake_at_key(self.overlay_wake_key, due),
+            Some(Effect::WakeAt(_)) => tx.cancel_wake(self.overlay_wake_key),
+            None if was_active && !matches!(state, Overlay::Active { .. }) => tx.cancel_wake(self.overlay_wake_key),
+            None => {}
+        }
         was != state.shown()
     }
 
@@ -195,7 +227,9 @@ impl Clips {
     }
 
     fn poll_impl(&self, active: Option<&str>, animate_hide: bool, tx: &mut Tx) -> bool {
-        self.slots.poll_slots(active, |c| &c.player, |is_active, c| {
+        let visible = tx.window_visible();
+        let mut next_poll: Option<f64> = None;
+        let changed = self.slots.poll_slots(active, |c| &c.player, |is_active, c| {
             if is_active {
                 let now = tx.clock();
                 let paused = !c.player.is_playing();
@@ -208,11 +242,26 @@ impl Clips {
                     c.observe(OverlayEvent::Tick { now }, tx);
                 }
                 c.track.poll(&c.player);
-                // When tucked away the movie's own frame clock suffices.
-                if !paused && c.shown() { tx.wake_at(now + 1.0 / 60.0); }
+                // When tucked away or occluded/hidden the movie's own frame clock (or uncover poll) suffices.
+                if visible && !paused && c.shown() {
+                    let due = now + 1.0 / 60.0;
+                    if due.is_finite() { next_poll = Some(next_poll.map_or(due, |cur| cur.min(due))); }
+                }
             }
             c.presentation_changed(animate_hide, tx)
-        })
+        });
+        match next_poll {
+            Some(due) => {
+                self.poll_wake_armed.set(true);
+                tx.wake_at_key(self.poll_wake_key, due);
+            }
+            None if self.poll_wake_armed.get() => {
+                self.poll_wake_armed.set(false);
+                tx.cancel_wake(self.poll_wake_key);
+            }
+            None => {}
+        }
+        changed
     }
 
     fn render_clip<S: TimelineHost>(&self, p: &Pal, at: usize, href: &str, name: &str, clip: Rc<Clip>) -> El {

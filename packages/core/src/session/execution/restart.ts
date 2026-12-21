@@ -41,7 +41,6 @@ import { SessionStore } from "../store.js"
 import { SessionPartTable } from "../sql.js"
 import { ShellResult } from "../../shell/result.js"
 import { Tool } from "../../tool.js"
-import { waitOffered } from "../../tool/wait-guidance.js"
 import { ToolOutput } from "../../tool-output.js"
 import { SubagentCompletion } from "../subagent-completion.js"
 import { SubagentJob } from "../subagent-job.js"
@@ -140,15 +139,6 @@ export const layer = (options?: Options) =>
         const session = yield* store.get(sessionID)
         if (!session) return false
         return yield* Flag.enabled("full_codemode").pipe(
-          instances.provide(session),
-          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
-        )
-      })
-
-      const waitOfferedFor = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
-        const session = yield* store.get(sessionID)
-        if (!session) return false
-        return yield* Flag.Service.use((flags) => Effect.succeed(waitOffered(flags))).pipe(
           instances.provide(session),
           Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
         )
@@ -922,7 +912,6 @@ export const layer = (options?: Options) =>
         if (calls.length === 0) return
         const shell = yield* shellOf(sessionID)
         if (!shell) return
-        const wait = yield* waitOfferedFor(sessionID)
         yield* Effect.forEach(
           calls,
           Effect.fnUntraced(function* (call) {
@@ -932,7 +921,7 @@ export const layer = (options?: Options) =>
               callID: call.part.id,
             })
             if (!info) return
-            const result = ShellTool.backgroundToolResult(info, wait)
+            const result = ShellTool.backgroundToolResult(info)
             if (!isReadonlyArrayNonEmpty(result.content)) return
             yield* bus.publish(SessionEvent.Tool.Success, {
               sessionID,

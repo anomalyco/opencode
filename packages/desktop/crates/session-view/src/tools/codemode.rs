@@ -9,7 +9,7 @@
 //! - `repeated_read_tool`: repeated `Read <file> offset=… limit=… ×N` row
 
 use opencode_kit::model::ToolStatus;
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{El, TextStyle, col, el, row, text};
 use serde_json::Value;
 
@@ -28,10 +28,15 @@ const BADGE_FONT: TextStyle = TextStyle::new(11.0, 530.0)
     .lh(11.0)
     .features("\"tnum\", \"lnum\"");
 
+/// Localized `×N` repeat label when `count > 1`.
+pub(super) fn repeat_label(count: Option<u64>) -> Option<String> {
+    let n = count.filter(|&n| n > 1)?;
+    Some(opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string()))
+}
+
 /// The repeat badge and its 6 pt gap, when present.
 pub(super) fn repeat_width(count: Option<u64>) -> f32 {
-    count.filter(|&n| n > 1).map_or(0.0, |n| {
-        let label = opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string());
+    repeat_label(count).map_or(0.0, |label| {
         rune::text::measure(&label, &[], BADGE_FONT, None).0 + 2.0 * BADGE_PX + 6.0
     })
 }
@@ -39,8 +44,7 @@ pub(super) fn repeat_width(count: Option<u64>) -> f32 {
 /// Compact borderless whisper-tint `×N` count badge for consecutive identical calls collapsed
 /// from a Code Mode loop (`RepeatBadge`, `codemode-tools.tsx:12-22`).
 pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
-    let n = count.filter(|&n| n > 1)?;
-    let label = opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string());
+    let label = repeat_label(count)?;
     let (dx, dy) = opencode_ui::keycap::badge_optical_offset(&label, BADGE_FONT);
     Some(
         micro_badge(
@@ -285,6 +289,7 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
     if split_tool_namespace(c.name).is_some() {
         words = words.child(called_chip(p, c.name));
     }
+    let mut inline_args = None;
     if let Some(ci) = ci.filter(|_| arg_count > 0 && !(expandable && d.open())) {
         // Build the entire `(k1: v1, k2: v2, ...)` preview as one styled text run so earlier
         // arguments stay intact and truncation/fade occurs only once at the far right edge
@@ -313,6 +318,9 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
         let close_at = buf.len();
         buf.push(')');
         spans.push(rune::Span::new(close_at, buf.len()).color(p.faint));
+        if expandable && !ci.mcp_args.is_empty() {
+            inline_args = Some(buf.clone());
+        }
         words = words.child(crate::style::align_baseline(
             readable(
                 p,
@@ -329,6 +337,21 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
             UI,
             CHIP_FONT,
         ));
+    } else if expandable && let Some(ci) = ci.filter(|ci| arg_count > 0 && !ci.mcp_args.is_empty()) {
+        let mut buf = String::from("(");
+        for (idx, (k, preview)) in ci.mcp_args.iter().enumerate() {
+            if idx > 0 {
+                buf.push_str(", ");
+            }
+            buf.push_str(k);
+            buf.push_str(": ");
+            buf.push_str(preview);
+        }
+        if arg_count > 3 {
+            buf.push_str(", \u{2026}");
+        }
+        buf.push(')');
+        inline_args = Some(buf);
     }
     if let Some(badge) = repeat_badge(p, repeat) {
         words = words.child(badge);
@@ -350,6 +373,15 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
             .center()
             .frame_motion(INSTANT)
             .child(arrow(p, d.open()));
+        let mut label = format!("{called} {}", c.name);
+        if let Some(args) = inline_args.filter(|s| !s.is_empty()) {
+            label.push(' ');
+            label.push_str(&args);
+        }
+        if let Some(rep) = repeat_label(repeat) {
+            label.push(' ');
+            label.push_str(&rep);
+        }
         button = button
             .child(if d.open() || crate::style::hover_none() {
                 a
@@ -357,7 +389,7 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
                 a.group_opacity(0.0, 1.0)
             })
             .role("button")
-            .label(format!("{called} {}", c.name))
+            .label(label)
             .expanded(d.open())
             .radius(4.0)
             .focus_default(p)
@@ -397,13 +429,9 @@ fn mcp_params_card(p: &Pal, inp: &Value, copy_btn: El, large_body: &dyn Fn(&str)
                     Value::String(s) => s.clone(),
                     other => other.to_string(),
                 };
-                pills = pills.child(micro_badge(
-                    p,
-                    format!("pill-{idx}"),
-                    whisper_tint(p),
-                    p.border,
-                    text(s).font(CHIP_FONT).color(p.text),
-                ));
+                // `micro_badge` takes `impl Into<String>`; pass `""` and apply `El::key` inline.
+                let badge = micro_badge(p, "", whisper_tint(p), p.border, text(s).font(CHIP_FONT).color(p.text));
+                pills = pills.child(with_u64_key("pill-", idx as u64, |key| badge.key(key)));
             }
             pills
         } else if v.is_array() || v.is_object() {
@@ -425,7 +453,7 @@ fn mcp_params_card(p: &Pal, inp: &Value, copy_btn: El, large_body: &dyn Fn(&str)
                 .radius(4.0)
                 .fill(p.bg_base)
                 .clip_soft(0.0)
-                .child(crate::scroller::scroller(format!("json-{k}")).hidden(vp, inner))
+                .child(with_prefixed_key("json-", k.as_str(), |key| crate::scroller::scroller(key).hidden(vp, inner)))
                 .child(
                     el().key("border")
                         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

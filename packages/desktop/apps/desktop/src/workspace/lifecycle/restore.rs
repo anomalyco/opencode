@@ -422,7 +422,8 @@ impl RestoreHost for App {
 
     fn open_restored_settings(&mut self, tab: &str) {
         self.set_settings_open(true);
-        self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).page = crate::settings::pages::Page::parse(tab);
+        // `secrets` is a retired page: land on General. `Page::parse` keeps the id free for a plugin's own page.
+        self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).page = crate::settings::pages::Page::parse(if tab == "secrets" { "general" } else { tab });
         crate::plugin_host::dormant::wake_settings(self);
     }
 
@@ -702,6 +703,8 @@ impl App {
         draft_document_of(self, k)
     }
     pub fn poll_restore(&mut self, now: bool) {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if now && !self.window.is_settings() { crate::queue::flush_pending_rewrite_undo(self); }
         let c = self.kernel.slots.untracked(&SIDE_PERSIST);
         c.clean_tick.set(None);
         let _ = c.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: false }, None);

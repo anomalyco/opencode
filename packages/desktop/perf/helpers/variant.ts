@@ -1,6 +1,6 @@
 // Shared helpers for resolving variant executables, preparing isolated homes matching
 // `packages/desktop/strobe.json`, quoting CLI arguments, and reading `--launch-marks` output.
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 
 export interface VariantContext {
@@ -141,15 +141,369 @@ export function buildIsolatedEnv(home: string, extra: Record<string, string> = {
   }
 }
 
+export interface WindowsSweepOptions {
+  /** Isolated temporary directory owned by this benchmark run. */
+  work: string
+  /** Optional unique `--app-id` token passed to the launched desktop process. */
+  appId?: string
+  /** Known PIDs spawned or discovered during this run (including exited parents of orphans). */
+  seedPids?: Iterable<number>
+  /** Subset of `seedPids` already observed to have exited (used only as parent-PID seeds). */
+  exitedSeedPids?: Iterable<number>
+  /** Caller PID treated as the root anchor (defaults to `process.pid`). */
+  selfPid?: number
+  /** Bounded wall-clock budget in milliseconds (defaults to `5000`). */
+  timeoutMs?: number
+}
+
+const WIN_KILL_POLL_MS = 25
+const WIN_KILL_TIMEOUT_MS = 5_000
+const WIN_SWEEP_TIMEOUT_MS = 5_000
+
+// All dynamic parameters arrive via `OPENCODE_SWEEP_*` environment variables so paths containing
+// spaces, quotes, `$`, or regex metacharacters are never interpolated into PowerShell source.
+// Compatible with both Windows PowerShell 5.1 and PowerShell 7+.
+const WIN_SWEEP_SCRIPT = String.raw`
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'SilentlyContinue'
+
+$selfPid = 0
+if (-not [int]::TryParse($env:OPENCODE_SWEEP_SELF_PID, [ref]$selfPid) -or $selfPid -le 0) { exit 0 }
+
+$timeoutMs = 5000
+[void][int]::TryParse($env:OPENCODE_SWEEP_TIMEOUT_MS, [ref]$timeoutMs)
+if ($timeoutMs -lt 100) { $timeoutMs = 100 }
+if ($timeoutMs -gt 30000) { $timeoutMs = 30000 }
+
+$roots = [System.Collections.Generic.HashSet[int]]::new()
+[void]$roots.Add($selfPid)
+if (-not [string]::IsNullOrEmpty($env:OPENCODE_SWEEP_SEED_PIDS)) {
+  foreach ($tok in $env:OPENCODE_SWEEP_SEED_PIDS.Split(',')) {
+    $p = 0
+    if ([int]::TryParse($tok.Trim(), [ref]$p) -and $p -gt 0) {
+      [void]$roots.Add($p)
+    }
+  }
+}
+
+$exitedSeeds = [System.Collections.Generic.HashSet[int]]::new()
+if (-not [string]::IsNullOrEmpty($env:OPENCODE_SWEEP_EXITED_PIDS)) {
+  foreach ($tok in $env:OPENCODE_SWEEP_EXITED_PIDS.Split(',')) {
+    $p = 0
+    if ([int]::TryParse($tok.Trim(), [ref]$p) -and $p -gt 0) {
+      [void]$exitedSeeds.Add($p)
+    }
+  }
+}
+
+$workPrefixes = [System.Collections.Generic.List[string]]::new()
+$workRegexes = [System.Collections.Generic.List[regex]]::new()
+foreach ($rawWork in @($env:OPENCODE_SWEEP_WORK, $env:OPENCODE_SWEEP_WORK_RAW)) {
+  if ([string]::IsNullOrEmpty($rawWork)) { continue }
+  $norm = $rawWork.Replace('/', '\')
+  if ($norm.StartsWith('\\?\')) { $norm = $norm.Substring(4) }
+  $norm = $norm.TrimEnd('\')
+  if ($norm -notmatch '^(?:[A-Za-z]:\\|\\\\[^\\]+\\[^\\]+\\)') { continue }
+  $parts = @($norm.Split('\') | Where-Object { $_ -ne '' })
+  if ($parts.Count -lt 3) { continue }
+  $prefix = $norm + '\'
+  $seen = $false
+  foreach ($existing in $workPrefixes) {
+    if ($existing.Equals($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+      $seen = $true
+      break
+    }
+  }
+  if (-not $seen) {
+    [void]$workPrefixes.Add($prefix)
+    $pat = '(?:^|[\s"''=,;])' + [regex]::Escape($norm) + '(?:\\|$|[\s"''=,;])'
+    [void]$workRegexes.Add([regex]::new($pat, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))
+  }
+}
+
+$appIdRe = $null
+if (-not [string]::IsNullOrEmpty($env:OPENCODE_SWEEP_APP_ID)) {
+  $pat = '(?:^|[\s"''=])' + [regex]::Escape($env:OPENCODE_SWEEP_APP_ID) + '(?:$|[\s"''])'
+  $appIdRe = [regex]::new($pat, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+}
+
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$selfCreated = $null
+$protected = [System.Collections.Generic.HashSet[int]]::new()
+[void]$protected.Add($PID)
+[void]$protected.Add($selfPid)
+
+while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+  $procs = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine,CreationDate)
+  if ($procs.Count -eq 0) { break }
+
+  $byId = [System.Collections.Generic.Dictionary[int, object]]::new()
+  $byParent = [System.Collections.Generic.Dictionary[int, System.Collections.Generic.List[int]]]::new()
+  foreach ($p in $procs) {
+    if ($null -eq $p -or $null -eq $p.ProcessId) { continue }
+    $id = [int]$p.ProcessId
+    if ($id -le 0) { continue }
+    $byId[$id] = $p
+    if ($null -ne $p.ParentProcessId) {
+      $ppid = [int]$p.ParentProcessId
+      if ($ppid -gt 0 -and $ppid -ne $id) {
+        $list = $null
+        if (-not $byParent.TryGetValue($ppid, [ref]$list)) {
+          $list = [System.Collections.Generic.List[int]]::new()
+          $byParent[$ppid] = $list
+        }
+        [void]$list.Add($id)
+      }
+    }
+  }
+
+  if ($null -eq $selfCreated) {
+    $selfProc = $null
+    if (-not $byId.TryGetValue($selfPid, [ref]$selfProc) -or $null -eq $selfProc.CreationDate) {
+      break
+    }
+    $selfCreated = $selfProc.CreationDate.ToUniversalTime()
+  }
+
+  # Protect the sweeper, runner, and their ancestor chains against matching.
+  foreach ($anchor in @($PID, $selfPid)) {
+    $cur = $anchor
+    for ($depth = 0; $depth -lt 64; $depth++) {
+      $node = $null
+      if (-not $byId.TryGetValue($cur, [ref]$node) -or $null -eq $node.ParentProcessId) { break }
+      $ppid = [int]$node.ParentProcessId
+      if ($ppid -le 0 -or -not $protected.Add($ppid)) { break }
+      $cur = $ppid
+    }
+  }
+
+  $targets = [System.Collections.Generic.HashSet[int]]::new()
+  $queue = [System.Collections.Generic.Queue[int]]::new()
+
+  foreach ($r in $roots) {
+    if (-not $protected.Contains($r) -and -not $exitedSeeds.Contains($r) -and $byId.ContainsKey($r)) {
+      $rp = $byId[$r]
+      if ($null -ne $rp.CreationDate -and $rp.CreationDate.ToUniversalTime() -ge $selfCreated) {
+        [void]$targets.Add($r)
+      }
+    }
+    $queue.Enqueue($r)
+  }
+
+  foreach ($p in $procs) {
+    if ($null -eq $p -or $null -eq $p.ProcessId -or $null -eq $p.CreationDate) { continue }
+    $id = [int]$p.ProcessId
+    if ($id -le 0 -or $protected.Contains($id)) { continue }
+    if ($p.CreationDate.ToUniversalTime() -lt $selfCreated) { continue }
+
+    $matched = $false
+    if (-not [string]::IsNullOrEmpty($p.ExecutablePath) -and $workPrefixes.Count -gt 0) {
+      $exeNorm = $p.ExecutablePath.Replace('/', '\')
+      if ($exeNorm.StartsWith('\\?\')) { $exeNorm = $exeNorm.Substring(4) }
+      foreach ($prefix in $workPrefixes) {
+        if ($exeNorm.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+          $matched = $true
+          break
+        }
+      }
+    }
+    if (-not $matched -and -not [string]::IsNullOrEmpty($p.CommandLine)) {
+      $cmdNorm = $p.CommandLine.Replace('/', '\').Replace('\\?\', '')
+      foreach ($re in $workRegexes) {
+        if ($re.IsMatch($cmdNorm)) {
+          $matched = $true
+          break
+        }
+      }
+      if (-not $matched -and $null -ne $appIdRe -and $appIdRe.IsMatch($p.CommandLine)) {
+        $matched = $true
+      }
+    }
+    if ($matched -and $targets.Add($id)) {
+      $queue.Enqueue($id)
+    }
+  }
+
+  # Compute transitive descendant closure without traversing through the sweeper itself.
+  $visited = [System.Collections.Generic.HashSet[int]]::new()
+  while ($queue.Count -gt 0) {
+    $cur = $queue.Dequeue()
+    if ($cur -eq $PID -or -not $visited.Add($cur)) { continue }
+    $children = $null
+    if (-not $byParent.TryGetValue($cur, [ref]$children)) { continue }
+    foreach ($childId in $children) {
+      if ($childId -eq $PID -or $protected.Contains($childId)) { continue }
+      $cp = $null
+      if (-not $byId.TryGetValue($childId, [ref]$cp) -or $null -eq $cp.CreationDate) { continue }
+      if ($cp.CreationDate.ToUniversalTime() -lt $selfCreated) { continue }
+      # Never terminate the runner's own console host while it is still finishing teardown.
+      if ($cur -eq $selfPid -and -not [string]::IsNullOrEmpty($cp.Name)) {
+        $lowerName = $cp.Name.ToLowerInvariant()
+        if ($lowerName -eq 'conhost.exe' -or $lowerName -eq 'openconsole.exe') { continue }
+      }
+      if ($targets.Add($childId)) {
+        $queue.Enqueue($childId)
+      }
+    }
+  }
+
+  if ($targets.Count -eq 0) { break }
+
+  $targetArr = New-Object int[] $targets.Count
+  $targets.CopyTo($targetArr)
+  foreach ($id in $targetArr) {
+    # Retain discovered PIDs as roots so grandchildren stay reachable if a parent exits first.
+    [void]$roots.Add($id)
+    Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+  }
+
+  $remainingMs = $timeoutMs - $sw.ElapsedMilliseconds
+  if ($remainingMs -le 0) { break }
+  $waitSec = [Math]::Max(1, [int][Math]::Ceiling($remainingMs / 1000.0))
+  Wait-Process -Id $targetArr -Timeout $waitSec -ErrorAction SilentlyContinue
+  if ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+    Start-Sleep -Milliseconds 25
+  }
+}
+`
+
+let cachedWinSweepEncoded: string | null = null
+
+function encodedWinSweepScript(): string {
+  if (!cachedWinSweepEncoded) {
+    cachedWinSweepEncoded = Buffer.from(WIN_SWEEP_SCRIPT, "utf16le").toString("base64")
+  }
+  return cachedWinSweepEncoded
+}
+
+/**
+ * Normalizes a Windows directory path for isolated process-sweep matching, returning `null` for
+ * empty, relative, drive-root, or single-segment top-level directories.
+ */
+function normalizeWinWorkDir(dir: string): string | null {
+  const trimmed = dir.trim()
+  if (!trimmed) return null
+  const norm = trimmed.replace(/^\\\\\?\\/, "").replace(/\//g, "\\").replace(/\\+$/, "")
+  if (!/^(?:[A-Za-z]:\\|\\\\[^\\]+\\[^\\]+\\)/.test(norm)) return null
+  const parts = norm.split("\\").filter(Boolean)
+  if (parts.length < 3) return null
+  return norm
+}
+
+function waitForPidExitWin32(pid: number, timeoutMs: number): void {
+  const deadline = performance.now() + timeoutMs
+  for (;;) {
+    try {
+      process.kill(pid, 0)
+    } catch {
+      // `ESRCH` (already exited) or `EPERM` (inaccessible, e.g. system or recycled PID).
+      return
+    }
+    if (performance.now() >= deadline) return
+    Bun.sleepSync(WIN_KILL_POLL_MS)
+  }
+}
+
+/**
+ * Sweeps lingering Windows processes belonging to a single isolated benchmark run: orphaned
+ * descendants of `{selfPid, ...seedPids}` and processes whose `ExecutablePath` or `CommandLine`
+ * references `work` (or `appId`), restricted to processes created at or after `selfPid`.
+ *
+ * Uses a single bounded `Win32_Process` PowerShell loop with all parameters passed through
+ * environment variables (never interpolated into PowerShell syntax). No-op on POSIX.
+ */
+export function sweepWindowsRunProcesses(options: WindowsSweepOptions): void {
+  if (process.platform !== "win32") return
+  const selfPid = options.selfPid ?? process.pid
+  if (!Number.isInteger(selfPid) || selfPid <= 0) return
+
+  const budgetMs = Math.max(
+    100,
+    Math.min(30_000, Math.round(Number.isFinite(options.timeoutMs) ? (options.timeoutMs as number) : WIN_SWEEP_TIMEOUT_MS)),
+  )
+
+  const rawResolved = options.work.trim() ? resolve(options.work) : ""
+  let canonResolved = rawResolved
+  if (rawResolved) {
+    try {
+      canonResolved = realpathSync.native(rawResolved)
+    } catch {
+      // Directory may already be gone or unavailable; fall back to `resolve`.
+    }
+  }
+  const canonWork = normalizeWinWorkDir(canonResolved)
+  const rawWork = normalizeWinWorkDir(rawResolved)
+
+  const collectPids = (items?: Iterable<number>): string => {
+    if (!items) return ""
+    const out = new Set<number>()
+    for (const pid of items) {
+      if (Number.isInteger(pid) && pid > 0) out.add(pid)
+    }
+    return [...out].join(",")
+  }
+
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue
+    if (key.toUpperCase().startsWith("OPENCODE_SWEEP_")) continue
+    env[key] = value
+  }
+  env.OPENCODE_SWEEP_SELF_PID = String(selfPid)
+  env.OPENCODE_SWEEP_SEED_PIDS = collectPids(options.seedPids)
+  env.OPENCODE_SWEEP_EXITED_PIDS = collectPids(options.exitedSeedPids)
+  env.OPENCODE_SWEEP_TIMEOUT_MS = String(budgetMs)
+  if (canonWork) env.OPENCODE_SWEEP_WORK = canonWork
+  if (rawWork && (!canonWork || rawWork.toLowerCase() !== canonWork.toLowerCase())) {
+    env.OPENCODE_SWEEP_WORK_RAW = rawWork
+  }
+  if (options.appId) env.OPENCODE_SWEEP_APP_ID = options.appId
+
+  const args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodedWinSweepScript()]
+  const spawnOpts = {
+    env,
+    stdin: "ignore" as const,
+    stdout: "ignore" as const,
+    stderr: "ignore" as const,
+    windowsHide: true,
+    timeout: budgetMs + 5_000,
+  }
+
+  const preferred = Bun.which("pwsh")
+  if (preferred) {
+    const started = performance.now()
+    try {
+      const res = Bun.spawnSync([preferred, ...args], spawnOpts)
+      if (res.exitCode === 0 || (res.exitCode === null && performance.now() - started >= budgetMs)) return
+    } catch {
+      // Fall back to inbox Windows PowerShell.
+    }
+  }
+  try {
+    Bun.spawnSync(["powershell.exe", ...args], spawnOpts)
+  } catch {
+    // Best-effort teardown; never mask caller error.
+  }
+}
+
 /** Terminates a process and its descendants on Windows (`taskkill /T`) or POSIX (process group). */
-export function killPidTree(pid: number): void {
-  if (!Number.isInteger(pid) || pid <= 0) return
+export function killPidTree(pid: number, timeoutMs = WIN_KILL_TIMEOUT_MS): void {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return
   if (process.platform === "win32") {
-    Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], {
-      stdout: "ignore",
-      stderr: "ignore",
-      windowsHide: true,
-    })
+    const budgetMs = Math.max(0, Number.isFinite(timeoutMs) ? timeoutMs : WIN_KILL_TIMEOUT_MS)
+    try {
+      Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        windowsHide: true,
+        timeout: Math.max(budgetMs, 1_000),
+      })
+    } catch {
+      // Fall through to exit polling / caller-level sweep if `taskkill` fails to spawn.
+    }
+    // `taskkill /F` calls asynchronous `TerminateProcess`; wait for exit rundown before returning.
+    waitForPidExitWin32(pid, budgetMs)
     return
   }
   const signal = (sig: NodeJS.Signals): boolean => {

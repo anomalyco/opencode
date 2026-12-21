@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::{PathAttachment, Server, UploadError};
-use rune::Tx;
+use rune::{Tx, WakeKey};
 use rune::machine::{Attempt, Effects};
 use session_view::composer::attachments::audio;
 
@@ -17,6 +17,18 @@ use super::{
 
 /// How often a moving body's progress reaches the window.
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+/// Unique even ASCII `WakeKey` (`b"attc_xfr"`, LSB `0`) for active upload stall-timeout wakes.
+const ATTACH_TRANSFER_WAKE_KEY: WakeKey = WakeKey::new(0x6174_7463_5f78_6672);
+
+fn sync_wake(has_waker: bool, had_stall: bool, next_stall: Option<f64>, tx: &mut Tx) {
+    if tx.clock().is_finite()
+        && let Some(at) = next_stall.filter(|d| d.is_finite())
+    {
+        if has_waker { tx.wake_at_key(ATTACH_TRANSFER_WAKE_KEY, at); } else { tx.wake_at(at); }
+    } else if had_stall && has_waker {
+        tx.cancel_wake(ATTACH_TRANSFER_WAKE_KEY);
+    }
+}
 
 fn push_path_attachment(host: &mut dyn AttachmentsHost, attachment: PathAttachment) {
     if !host.attach_mut().add_path(attachment) {
@@ -223,6 +235,93 @@ pub(super) fn fail_prepared_upload(host: &mut dyn AttachmentsHost, attempt: Atte
     upload_effects(host, effects, Some(done), &mut tx);
 }
 
+fn notify_waker(wake: Option<&rune::Waker>) {
+    if let Some(w) = wake {
+        w();
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn upload_io_error(name: &str, err: std::io::Error) -> UploadError {
+    UploadError::failed(format!("{name}: {err}"))
+}
+
+enum UploadBody<'a> {
+    File(std::fs::File),
+    Slice(&'a [u8]),
+    Owned(std::io::Cursor<Vec<u8>>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Reader(Box<dyn std::io::Read + Send>),
+}
+
+struct ResolvedHandle {
+    body: UploadBody<'static>,
+    total: u64,
+    mime: Option<String>,
+    announce_total: bool,
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+async fn resolve_handle_body(
+    handle: &rune::FileHandle,
+    name: &str,
+    has_known_mime: bool,
+    stop: &AtomicBool,
+) -> Result<ResolvedHandle, UploadError> {
+    if stop.load(Ordering::Relaxed) {
+        return Err(UploadError::Aborted);
+    }
+    let known_size = handle.size();
+    let mut mime = None;
+    if known_size.is_some() {
+        if !has_known_mime {
+            let head_bytes = handle.read_range(0, 4096).await.map_err(|e| upload_io_error(name, e))?;
+            mime = Some(mime_for(Path::new(name), &head_bytes).to_owned());
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Err(UploadError::Aborted);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(total) = known_size {
+            let reader = handle.reader().map_err(|e| upload_io_error(name, e))?;
+            return Ok(ResolvedHandle { body: UploadBody::Reader(reader), total, mime, announce_total: false });
+        }
+    }
+    let bytes = handle.read().await.map_err(|e| upload_io_error(name, e))?;
+    if known_size.is_none() && !has_known_mime {
+        let head_len = bytes.len().min(4096);
+        mime = Some(mime_for(Path::new(name), &bytes[..head_len]).to_owned());
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err(UploadError::Aborted);
+    }
+    let total = bytes.len() as u64;
+    Ok(ResolvedHandle {
+        body: UploadBody::Owned(std::io::Cursor::new(bytes)),
+        total,
+        mime,
+        announce_total: known_size.is_none() && total > 0,
+    })
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_upload(name: String, mime: String, copied: Result<String, UploadError>) -> Result<PathAttachment, Option<Failed>> {
+    match copied {
+        Ok(at) => Ok(PathAttachment { name, mime, path: at, mentions: Vec::new() }),
+        Err(UploadError::Aborted) => Err(None),
+        Err(UploadError::Unauthorized(status)) => Err(Some(Failed {
+            error: format!("Upload failed with status {status}"),
+            kind: FailKind::Unauthorized(status),
+        })),
+        Err(UploadError::Redirected(status)) => Err(Some(Failed {
+            error: format!("Upload interrupted by sign-in redirect ({status})"),
+            kind: FailKind::Redirected(status),
+        })),
+        Err(UploadError::Failed(error)) => Err(Some(Failed { error: *error, kind: FailKind::Other })),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_body(
     server: &Server,
@@ -243,9 +342,7 @@ async fn send_body(
         if last.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) || n >= total {
             last = Some(rune::time::Instant::now());
             out.send(Copied::Progress(attempt, n, total)).ok();
-            if let Some(w) = &wake {
-                w();
-            }
+            notify_waker(wake.as_ref());
         }
         !stop.load(Ordering::Relaxed)
     };
@@ -260,109 +357,41 @@ pub(super) async fn execute_upload(
     wake: Option<rune::Waker>,
 ) {
     let PreparedUpload { attempt, name, mime, size, source, stop, tag } = prepared;
-    let woke = || {
-        if let Some(w) = &wake {
-            w();
-        }
-    };
     let mut final_mime = mime;
-    let copied = match &*source {
-        UploadSource::File(path) => match std::fs::File::open(path) {
-            Ok(mut file) => send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), &mut file, size).await,
-            Err(e) => Err(UploadError::failed(format!("{name}: {e}"))),
-        },
-        UploadSource::Clipboard(bytes) => {
-            send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), &mut bytes.as_slice(), size).await
+    let body = match &*source {
+        UploadSource::File(path) => {
+            std::fs::File::open(path).map(|file| (UploadBody::File(file), size)).map_err(|e| upload_io_error(&name, e))
         }
-        UploadSource::Inline(bytes) => {
-            send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), &mut bytes.as_ref(), size).await
-        }
+        UploadSource::Clipboard(bytes) => Ok((UploadBody::Slice(bytes.as_slice()), size)),
+        UploadSource::Inline(bytes) => Ok((UploadBody::Slice(bytes.as_ref()), size)),
         UploadSource::Handle { handle, known_mime } => {
-            if stop.load(Ordering::Relaxed) {
-                Err(UploadError::Aborted)
-            } else if let Some(known_size) = handle.size() {
-                let head_mime = match known_mime {
-                    Some(_) => Ok(None),
-                    None => handle
-                        .read_range(0, 4096)
-                        .await
-                        .map(|head_bytes| Some(mime_for(Path::new(&name), &head_bytes).to_owned()))
-                        .map_err(|e| UploadError::failed(format!("{name}: {e}"))),
-                };
-                match head_mime {
-                    Ok(resolved) => {
-                        if let Some(m) = resolved {
-                            final_mime = m;
-                        }
-                        if stop.load(Ordering::Relaxed) {
-                            Err(UploadError::Aborted)
-                        } else {
-                            #[cfg(not(target_arch = "wasm32"))]
-                            match handle.reader() {
-                                Ok(mut reader) => {
-                                    send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), &mut reader, known_size).await
-                                }
-                                Err(e) => Err(UploadError::failed(format!("{name}: {e}"))),
-                            }
-                            #[cfg(target_arch = "wasm32")]
-                            {
-                                let _ = known_size;
-                                match handle.read().await {
-                                    Ok(_) if stop.load(Ordering::Relaxed) => Err(UploadError::Aborted),
-                                    Ok(bytes) => {
-                                        let actual_size = bytes.len() as u64;
-                                        let mut cursor = std::io::Cursor::new(bytes);
-                                        send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), &mut cursor, actual_size).await
-                                    }
-                                    Err(e) => Err(UploadError::failed(format!("{name}: {e}"))),
-                                }
-                            }
-                        }
-                    }
-                    Err(err) => Err(err),
+            resolve_handle_body(handle, &name, known_mime.is_some(), &stop).await.map(|resolved| {
+                if let Some(resolved_mime) = resolved.mime {
+                    final_mime = resolved_mime;
                 }
-            } else {
-                match handle
-                    .read()
-                    .await
-                    .map_err(|e| UploadError::failed(format!("{name}: {e}")))
-                {
-                    Ok(bytes) => {
-                        if known_mime.is_none() {
-                            let head_len = bytes.len().min(4096);
-                            final_mime = mime_for(Path::new(&name), &bytes[..head_len]).to_owned();
-                        }
-                        if stop.load(Ordering::Relaxed) {
-                            Err(UploadError::Aborted)
-                        } else {
-                            let actual_size = bytes.len() as u64;
-                            if actual_size > 0 {
-                                out.send(Copied::Progress(attempt, 0, actual_size)).ok();
-                                woke();
-                            }
-                            send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), &mut bytes.as_slice(), actual_size).await
-                        }
-                    }
-                    Err(err) => Err(err),
+                if resolved.announce_total {
+                    out.send(Copied::Progress(attempt, 0, resolved.total)).ok();
+                    notify_waker(wake.as_ref());
                 }
-            }
+                (resolved.body, resolved.total)
+            })
         }
     };
-    let done = match copied {
-        Ok(at) => Ok(PathAttachment { name, mime: final_mime, path: at, mentions: Vec::new() }),
-        Err(UploadError::Aborted) => Err(None),
-        Err(UploadError::Unauthorized(status)) => Err(Some(Failed {
-            error: format!("Upload failed with status {status}"),
-            kind: FailKind::Unauthorized(status),
-        })),
-        Err(UploadError::Redirected(status)) => Err(Some(Failed {
-            error: format!("Upload interrupted by sign-in redirect ({status})"),
-            kind: FailKind::Redirected(status),
-        })),
-        Err(UploadError::Failed(error)) => Err(Some(Failed { error: *error, kind: FailKind::Other })),
+    let copied = match body {
+        Ok((mut body, total)) => {
+            let reader: &mut (dyn std::io::Read + Send) = match &mut body {
+                UploadBody::File(file) => file,
+                UploadBody::Slice(bytes) => bytes,
+                UploadBody::Owned(cursor) => cursor,
+                #[cfg(not(target_arch = "wasm32"))]
+                UploadBody::Reader(reader) => reader,
+            };
+            send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), reader, total).await
+        }
+        Err(err) => Err(err),
     };
-    out.send(Copied::Done(attempt, done)).ok();
-    woke();
+    out.send(Copied::Done(attempt, finish_upload(name, final_mime, copied))).ok();
+    notify_waker(wake.as_ref());
 }
 
 fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: String, size: u64, source: UploadSource) {
@@ -388,16 +417,20 @@ fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: St
 /// or stalled since lands nowhere.
 pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
     let now = tx.clock();
-    let (events, stall_due) = {
+    let (events, next_stall, has_waker) = {
         let a = host.attach_ref();
         let mut events = Vec::new();
         while let Ok(copied) = a.runner.uploads_rx.try_recv() {
             events.push(copied);
         }
-        let stall_due = a.uploads.next_stall().is_some_and(|due| now + 1e-9 >= due);
-        (events, stall_due)
+        (events, a.uploads.next_stall(), a.store.waker.is_some())
     };
+    let had_stall = next_stall.is_some();
+    let stall_due = next_stall.is_some_and(|due| now + 1e-9 >= due);
     if events.is_empty() && !stall_due {
+        if has_waker && had_stall {
+            sync_wake(true, true, next_stall, tx);
+        }
         return false;
     }
     let mut changed = false;
@@ -521,6 +554,8 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
         changed |= !effects.is_empty();
         upload_effects(host, effects, None, tx);
     }
+    let a = host.attach_ref();
+    sync_wake(a.store.waker.is_some(), had_stall, a.uploads.next_stall(), tx);
     changed
 }
 
@@ -551,8 +586,7 @@ fn upload_effects(
     let mut aborted_same_draft: Vec<(Attempt, bool)> = Vec::new();
     for effect in effects {
         match effect {
-            uploads::Effect::Run(_) => {}
-            uploads::Effect::WakeAt(due) => tx.wake_at(due),
+            uploads::Effect::Run(_) | uploads::Effect::WakeAt(_) => {}
             uploads::Effect::Abort(attempt) => {
                 let run = host.attach_mut().runner.runs.remove(&attempt);
                 if let Some(run) = run {

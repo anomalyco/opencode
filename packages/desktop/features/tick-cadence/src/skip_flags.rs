@@ -65,6 +65,7 @@ pub const FAST_EXIT_KNOWN_UNFLAGGED: &[&str] = &[
     "model_picker.split",
     "nav.settle_moves",
     "plugin_host.engine",
+    "question.confirm",
     "session.landing",
     "session_pages.poll",
     "tick.stream",
@@ -143,7 +144,7 @@ pub fn system_skip_flags(name: &'static str) -> u64 {
         }
         "settings.split" | "settings.search" | "settings.servers_unavailable" | "settings.worktrees"
         | "settings.project" | "settings.about" | "settings.theme_picker"
-        | "settings.secrets" | "settings.projects" => SKIP_SETTINGS_CLOSED,
+        | "settings.projects" => SKIP_SETTINGS_CLOSED,
         "restore.show_draft" => SKIP_DRAFT_QUIET,
         "restore.places" | "restore.undo" | "appearance.icons" | "speech.poll"
         | "notifications.poll" | "deep_links.drain" | "flags.poll" | "quote.poll"

@@ -12,8 +12,10 @@ use terminal::{RestoreState, TerminalConfig, TerminalSession};
 use crate::{
     FocusClaimEvent, HoverLink, StoryStageEvent, TabBackend, TabSession, TerminalJob, TerminalReply,
     TerminalSurfaceHost, TerminalTab, TerminalWorkspace, calls, dir_name, grid, links, mount, panel_key,
-    persist, rename, side_ops, workspace_key,
+    persist, side_ops, workspace_key,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::rename;
 
 pub fn server_id_str(host: &dyn TerminalSurfaceHost) -> &str {
     host.live_server().map_or("fixture", |srv| srv.base.as_str())
@@ -189,10 +191,13 @@ pub fn select_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab
         && ws.tabs.iter().any(|t| t.id == tab_id)
         && ws.active.as_deref() != Some(tab_id)
     {
+        ws.tabs.iter().for_each(|t| t.retained.clear_held_keys());
         ws.active = Some(tab_id.to_owned());
         changed = true;
     }
     if changed {
+        #[cfg(target_arch = "wasm32")]
+        crate::split_bridge::cancel_on_tab_change(ws_key);
         let _ = crate::touch_keys::reset_ctrl_latch(host);
     }
     focus_terminal_surface(host);
@@ -234,9 +239,16 @@ fn adjacent_key(order: &[&str], current: Option<&str>, offset: i32) -> Option<St
 
 /// Removes terminal `tab_id` and ends its shell; its tab has left, or leaves, the strip.
 pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    crate::split_bridge::cancel_for_tab(ws_key, tab_id);
+    #[cfg(target_arch = "wasm32")]
+    let mut active_changed = false;
     if let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key)
         && let Some(idx) = ws.tabs.iter().position(|t| t.id == tab_id)
     {
+        #[cfg(target_arch = "wasm32")]
+        let was_effective_active =
+            ws.active.as_deref() == Some(tab_id) || (ws.active.is_none() && idx == 0);
         ws.tabs.remove(idx);
         if ws.active.as_deref() == Some(tab_id) {
             ws.active = if idx > 0 {
@@ -245,6 +257,14 @@ pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_
                 ws.tabs.first().map(|t| t.id.clone())
             };
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            active_changed = was_effective_active;
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    if active_changed {
+        crate::split_bridge::cancel_on_tab_change(ws_key);
     }
 
     // Closing a tab ends its shell on the server, as Desktop's close does.
@@ -534,6 +554,10 @@ fn insert_stream_with(
         quote_source: Cell::new(None),
         retained: crate::retained::TabRetained::default(),
     });
+    #[cfg(target_arch = "wasm32")]
+    if ws.active.as_deref() != Some(id) {
+        crate::split_bridge::cancel_on_tab_change(ws_key);
+    }
     ws.active = Some(id.to_owned());
     Some(id.to_owned())
 }
@@ -558,6 +582,9 @@ pub async fn execute_job(srv: &Server, job: TerminalJob) -> TerminalReply {
 pub fn apply_reply(host: &mut dyn TerminalSurfaceHost, reply: TerminalReply, tx: &mut Tx) {
     match reply {
         TerminalReply::Renamed { ws, pty_id, attempt, result } => {
+            #[cfg(target_arch = "wasm32")]
+            crate::split_bridge::apply_rename_reply(host, &ws, &pty_id, attempt, result, tx);
+            #[cfg(not(target_arch = "wasm32"))]
             rename::apply_rename_reply(host, &ws, &pty_id, attempt, result, tx);
         }
         TerminalReply::Removed { .. } => {}

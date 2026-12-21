@@ -641,6 +641,18 @@ describe("acp prompt turns over the wire", () => {
     ])
   })
 
+  test("streams a later wake after cancelling a prompt without a tracked child or shell", async () => {
+    await using acp = await startSession(held)
+    const sessionID = acp.sessionId
+    const prompt = acp.prompt(sessionID, "hold")
+    await admitted(acp, sessionID)
+    await acp.notify("session/cancel", { sessionId: sessionID })
+    expect(await prompt).toMatchObject({ stopReason: "cancelled" })
+
+    acp.server.send(...turn(sessionID, "msg_notice", textDelta(sessionID, "msg_wake", "after cancel")))
+    await acp.waitForUpdate(({ update }) => update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" && update.content.text === "after cancel")
+  })
+
   test("$/cancel_request on the prompt request cancels the turn like session/cancel", async () => {
     await using acp = await startSession(held)
     const controller = new AbortController()

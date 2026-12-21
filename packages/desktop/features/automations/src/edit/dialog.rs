@@ -64,20 +64,20 @@ struct HostEditDialog<'a, H>(&'a Cx<H>);
 impl<H: AutomationsHost + 'static> EditDialogOps for HostEditDialog<'_, H> {
     fn wire_name(&self, input: TextInput) -> TextInput {
         input
-            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.name)
+            .on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).name)
             .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
             .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
     }
 
     fn wire_body(&self, area: TextArea) -> TextArea {
-        area.on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.body)
+        area.on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).body)
             .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
             .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
     }
 
     fn wire_ends_field(&self, field: DateTimeField) -> DateTimeField {
         field
-            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.ends)
+            .on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).ends)
             .on_change(|s: &mut H, _| super::touched(s))
     }
 
@@ -112,7 +112,10 @@ fn view_inner(s: &dyn AutomationsHost, p: &Pal, ops: &dyn EditDialogOps) -> Vec<
     let Edit::Open(form) = &st.edit else {
         return Vec::new();
     };
-    let (f, k, now) = (&st.edit_fields, &kit(p), s.now_ms());
+    let Some(f) = super::fields_ref(st) else {
+        return Vec::new();
+    };
+    let (k, now) = (&kit(p), s.now_minute_ms());
     let saving = matches!(form.phase, Phase::Saving(_));
     let title = t!("rune.automations.edit.title");
     // The calendar popovers, drawn over the dialog.

@@ -176,6 +176,11 @@ pub(crate) fn add_menu_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx
         tx.focus(pane_add_key(pane), ev.key != Key::Tab && tx.focus_visible());
         return true;
     }
+    #[cfg(target_arch = "wasm32")]
+    if !crate::split_bridge::is_ready() {
+        crate::split_bridge::request_load();
+        return false;
+    }
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
         return false;
     }
@@ -519,7 +524,21 @@ fn note_menu_drawn(host: &mut dyn PanelsHost, r: [f32; 4], tx: &mut Tx) {
 /// is built from (`popover::MENU`). Returns scrim and menu as siblings so the anchored menu keeps
 /// its overlay paint and hit-test rank above underlying panels.
 pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
-    context_menus_inner(host, host, p)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        context_menus_inner(host, host, p)
+    }
+    #[cfg(target_arch = "wasm32")]
+    if matches!(host.side().menu, SideMenu::Closed) {
+        Vec::new()
+    } else {
+        crate::split_bridge::context_menus(host, p)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn context_menus_hook<H: PanelsHost + 'static>(host: &dyn std::any::Any, p: &Pal) -> Vec<El> {
+    host.downcast_ref::<H>().map_or_else(Vec::new, |h| context_menus_inner(h, h, p))
 }
 
 #[inline(never)]

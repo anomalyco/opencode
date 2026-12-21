@@ -27,7 +27,7 @@ mod tabs;
 mod unarchive;
 pub mod view;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -40,10 +40,10 @@ use opencode_ui::keymap::Bind;
 use opencode_kit::async_task::AsyncLatest;
 use opencode_ui::palette::Pal;
 use rune::machine::Seq;
-use rune::{Chord, Cx, Direction, El, KeyEvent, RetainedRegion, TextEdit, Tx, Waker};
+use rune::{Chord, Cx, Direction, El, KeyEvent, RetainedRegion, TextEdit, Tx, WakeKey, Waker};
 
 pub use actions::{close, close_with_tx, key, nav, open, open_archived_search, open_command_search, open_file_search, open_mode, open_session_search, open_with_tx, run_action};
-pub(crate) use actions::{nav_or_shortcut, prefetch, row_drag, row_key, row_pointer_move, unhide_and_close};
+pub(crate) use actions::{clear_query, nav_or_shortcut, prefetch, row_drag, row_key, row_pointer_move, unhide_and_close};
 pub use entries::{
     ARCHIVED_SEARCH_ID, Action, COMMAND_SEARCH_ID, COMMON, COMMON_VIEW, Entry, HOME_COMMON, MATCHES, Move, RECENT, RECENT_SESSIONS, active, entries, matches, merged_roots, merged_roots_for, move_for, project_label,
     rank, target,
@@ -79,6 +79,9 @@ pub fn merge_restore_origin(prev: Option<(bool, Option<String>)>, composer_focus
 /// `SESSION_RESTORE_TIMEOUT_MS`: how long the dialog waits for a restore before it gives
 /// control back (the request itself keeps running).
 pub const RESTORE_TIMEOUT: f64 = 15.0;
+
+/// Replaceable, cancellable per-window wake key for switcher poll timers (`b"sw_pollp"`, LSB 0).
+pub(crate) const SWITCHER_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x7377_5f70_6f6c_6c70);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SwitcherMode {
@@ -361,8 +364,10 @@ pub struct Switcher {
     pub phase: SwitcherPhase,
     pub mode: SwitcherMode,
     pub search: TextEdit,
-    /// The project the session tabs are narrowed to (`scope.rs`), kept from tab to tab.
+    /// The project the search is narrowed to (`scope.rs`), kept from tab to tab.
     pub(crate) filter: Option<scope::ProjectFilter>,
+    /// Explicit inline project-filter picker state (`scope.rs`), saving the prior tab and query.
+    pub(crate) pick: Option<scope::Pick>,
     /// The lit row: the first until the keys or the pointer choose one, and the first again
     /// for each new query (`SearchList`).
     pub(crate) active: Highlight,
@@ -390,6 +395,12 @@ pub struct Switcher {
     pub(crate) remote_seeds: servers::RemoteSeeds,
     /// Opening-frame deferral state for [`search_index::poll`].
     pub(crate) open_frame: OpenFrame,
+    /// Earliest active deadline owned by [`poll::poll`].
+    pub(crate) poll_wake_due: Cell<Option<f64>>,
+    /// Active settle deadline owned by [`search_index::poll`].
+    pub(crate) index_wake_due: Cell<Option<f64>>,
+    /// Earliest deadline currently armed on this window's `Tx` under [`SWITCHER_POLL_WAKE_KEY`].
+    pub(crate) armed_wake: Cell<Option<f64>>,
     /// The session last prefetched since it opened ([`prefetch`]).
     pub(crate) prefetched: RefCell<Option<String>>,
     /// Monotonic revision bumped whenever `loaded` merges server hits or searches reset.
@@ -414,11 +425,49 @@ impl Switcher {
         matches!(self.phase, SwitcherPhase::Open { .. })
     }
 
-    /// True when the switcher is open or has a pending fixture find or active archive-restore timer.
+    /// Whether the unified dialog is currently showing the inline project-filter picker.
+    pub fn is_picking_project(&self, unified: bool) -> bool {
+        unified && (self.pick.is_some() || scope::inline_token_in(self).is_some())
+    }
+
+    /// True when the switcher is open, has a pending fixture find or active archive-restore timer,
+    /// or still holds an armed [`SWITCHER_POLL_WAKE_KEY`] timer to cancel or resync.
     pub fn needs_poll(&self) -> bool {
         self.is_open()
             || self.fixture_find.is_some()
             || matches!(self.restore, Restore::Restoring { .. })
+            || self.armed_wake.get().is_some()
+    }
+
+    #[inline]
+    pub(crate) fn set_poll_wake(&self, due: Option<f64>, tx: &mut Tx) {
+        self.poll_wake_due.set(due.filter(|d| d.is_finite()));
+        self.sync_poll_wake(tx);
+    }
+
+    #[inline]
+    pub(crate) fn set_index_wake(&self, due: Option<f64>, tx: &mut Tx) {
+        self.index_wake_due.set(due.filter(|d| d.is_finite()));
+        self.sync_poll_wake(tx);
+    }
+
+    fn sync_poll_wake(&self, tx: &mut Tx) {
+        let due = match (self.poll_wake_due.get(), self.index_wake_due.get()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(at) = due.filter(|d| d.is_finite()) {
+            let clock = tx.clock();
+            if self.armed_wake.get().is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits()) {
+                return;
+            }
+            self.armed_wake.set(Some(at));
+            tx.wake_at_key(SWITCHER_POLL_WAKE_KEY, at);
+            return;
+        }
+        if self.armed_wake.take().is_some() {
+            tx.cancel_wake(SWITCHER_POLL_WAKE_KEY);
+        }
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
@@ -482,6 +531,10 @@ impl Switcher {
         self.fetch.cancel();
         self.files_fetch.cancel();
         self.fixture_find = None;
+        self.poll_wake_due.set(None);
+        if !self.is_open() {
+            self.index_wake_due.set(None);
+        }
         self.sessions = search::Source::default();
         self.files = search::Source::default();
         self.loaded_rev = self.loaded_rev.wrapping_add(1);

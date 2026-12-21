@@ -1,11 +1,14 @@
 //! `pierre/comment-selection-machine.ts` at a9a35b4b4c. Rune reports a native selection
 //! again when the pointer releases. Layout reads track scrolling, resizing and unmounting.
 
-use rune::{Cx, El, Tx, row, text};
+use rune::{Cx, El, Tx, WakeKey, row, text};
 use session_view::palette::{Elevate as _, Pal};
 use session_view::style::UI_MED;
 
 use super::{LineCommentsHost, Range, Spot, machine};
+
+/// Unique even ASCII `WakeKey` (`b"lnc_sel0"`, LSB `0`) for line-comment selection-settle timers.
+const SELECTION_WAKE_KEY: WakeKey = WakeKey::new(0x6c6e_635f_7365_6c30);
 
 pub struct Offer {
     pub viewer: String,
@@ -86,15 +89,24 @@ pub fn dispatch(host: &mut dyn LineCommentsHost, event: Event, tx: &mut Tx) -> b
     } else {
         event
     };
-    match step(&mut host.line_comments_mut().selection, event) {
-        Effect::Wait(due) => tx.wake_at(due),
+    let was_settling = matches!(host.line_comments_untracked().selection, State::Settling { .. });
+    let effect = step(&mut host.line_comments_mut().selection, event);
+    match effect {
+        Effect::Wait(due) => tx.wake_at_key(SELECTION_WAKE_KEY, due),
         Effect::Open(offer) => {
+            if was_settling {
+                tx.cancel_wake(SELECTION_WAKE_KEY);
+            }
             if host.spot_on_active_server(&offer.spot) {
                 tx.clear_text_selection();
                 super::line_comment(host, &offer.spot, machine::Event::DraftOpened(offer.range), tx);
             }
         }
-        Effect::Redraw => (),
+        Effect::Redraw => {
+            if was_settling {
+                tx.cancel_wake(SELECTION_WAKE_KEY);
+            }
+        }
         Effect::None => return false,
     }
     true

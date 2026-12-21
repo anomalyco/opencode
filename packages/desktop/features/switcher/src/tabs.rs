@@ -3,11 +3,10 @@
 use opencode_i18n::t;
 use rune::{Direction, Key, KeyEvent, Mods, Tx};
 
-use crate::{SwitcherHost, SwitcherMode, open_file_search, open_with_tx, ui_direction};
+use crate::{SwitcherHost, SwitcherMode, open_file_search, open_with_tx, scope, ui_direction};
 
 /// The modes, in the order their tabs show.
-pub(crate) const MODES: [SwitcherMode; 5] =
-    [SwitcherMode::All, SwitcherMode::Sessions, SwitcherMode::QuickOpen, SwitcherMode::Commands, SwitcherMode::Archived];
+pub(crate) const MODES: [SwitcherMode; 3] = [SwitcherMode::All, SwitcherMode::Sessions, SwitcherMode::Commands];
 
 pub(crate) fn label(mode: SwitcherMode) -> &'static str {
     match mode {
@@ -32,14 +31,33 @@ pub(crate) fn switch(host: &mut dyn SwitcherHost, mode: SwitcherMode, tx: &mut T
     tx.focus("switcher-input", false);
 }
 
-/// A plain Left or Right with nowhere left to take the caret changes the tab, as Claude's
-/// palette does: nothing is selected, the caret is at the end the arrow points to, and the query
-/// reads the way the window does (in mixed text the caret's next stop isn't the text's end). A
-/// held key changes it only over an empty field, and stops at the last tab where a press goes
-/// round.
+fn cycle(host: &mut dyn SwitcherHost, forward: bool, wrap: bool, tx: &mut Tx) {
+    let last = MODES.len() - 1;
+    let next = match (forward, MODES.iter().position(|mode| *mode == host.switcher().mode)) {
+        (true, None) => Some(0),
+        (false, None) => Some(last),
+        (true, Some(at)) if at == last => wrap.then_some(0),
+        (true, Some(at)) => Some(at + 1),
+        (false, Some(0)) => wrap.then_some(last),
+        (false, Some(at)) => Some(at - 1),
+    };
+    if let Some(next) = next {
+        switch(host, MODES[next], tx);
+    }
+}
+
+/// Tab / Shift+Tab cycle tabs without leaving the field (even mid-query). A plain Left or Right
+/// with nowhere left to take the caret also changes the tab, as Claude's palette does: nothing is
+/// selected, the caret is at the end the arrow points to, and the query reads the way the window
+/// does (in mixed text the caret's next stop isn't the text's end). A held arrow changes it only
+/// over an empty field, and stops at the last tab where a press goes round.
 pub(crate) fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !host.unified_search() {
+    if !host.unified_search() || scope::picking(host) {
         return false;
+    }
+    if ev.key == Key::Tab && !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo) {
+        cycle(host, !ev.mods.shift, true, tx);
+        return true;
     }
     let rtl = ui_direction() == Direction::Rtl;
     let forward = match ev.key {
@@ -54,16 +72,7 @@ pub(crate) fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
     if ev.mods != Mods::NONE || edit.anchor != edit.focus || edit.focus != end || !one_way || (held && !edit.text.is_empty()) {
         return false;
     }
-    let last = MODES.len() - 1;
-    let next = match (forward, MODES.iter().position(|mode| *mode == host.switcher().mode).unwrap_or(0)) {
-        (true, at) if at == last => (!held).then_some(0),
-        (true, at) => Some(at + 1),
-        (false, 0) => (!held).then_some(last),
-        (false, at) => Some(at - 1),
-    };
-    if let Some(next) = next {
-        switch(host, MODES[next], tx);
-    }
+    cycle(host, forward, !held, tx);
     true
 }
 

@@ -5,13 +5,13 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::Duration;
 
 use opencode_kit::client::Write;
 use opencode_kit::model::{Delivery, InboxItem, Message, Transcript};
 use opencode_ui::prompt_history::Entry;
 
 mod restore;
+mod wake;
 
 use self::restore::{edit_in_composer, matches_restored};
 pub(super) use self::restore::restore_rejection;
@@ -470,7 +470,9 @@ fn enqueue_prompt_as(host: &mut dyn SendFailedHost, mut sent: Sent, write: Write
         Phase::Waiting { why: if offline { super::reason::WAITING_FOR_CONNECTION.into() } else { String::new() } }
     };
     let (id, session) = (sent.id.clone(), sent.session.clone());
-    host.unsent_mut().note(sent);
+    let unsent = host.unsent_mut();
+    if !preparing { unsent.retry = Retry::Ready; }
+    unsent.note(sent);
     opencode_platform::telemetry::send_receipt(&session, &id, "saved", 0);
     pump_outbox(host);
     // Not its turn (offline, or behind another): its row holds it until it is.
@@ -557,36 +559,30 @@ pub(super) fn defer_outbox(host: &mut dyn SendFailedHost) {
 /// Each frame: marks slow sends past [`super::SLOW_SEND`], pumps the outbox when backoff allows,
 /// and arms the next wakeup timer.
 pub fn tick_outbox(host: &mut dyn SendFailedHost, tx: &mut rune::Tx) -> bool {
-    // A prompt sending past `SLOW_SEND` says so whether or not the link is up: a server that
-    // took the POST and holds it is the case it's for.
     let now = host.clock();
-    // Most polls change nothing: asked first, they leave the outbox unwritten, so the regions
-    // that read it (the timeline's footers) keep.
-    let (mut changed, slow_at) = if host.unsent_untracked().slow_writes(now) {
+    let slow_writes = host.unsent_untracked().slow_writes(now);
+    let (mut changed, mut slow_at) = if slow_writes {
         host.unsent_mut().tell_slow(now)
     } else {
         host.unsent_untracked().slow_next()
     };
-    if let Some(at) = slow_at {
-        tx.wake_at(at);
-    }
-    if !host.unsent().waiting_for_link() {
+    let waiting = host.unsent().waiting_for_link();
+    let was_active = slow_writes || slow_at.is_some() || waiting;
+    let mut wait = if waiting { wake::RetryWait::Backoff } else { wake::RetryWait::None };
+    if !waiting {
         release_lease_if_idle(host);
-        return changed;
+    } else if now >= match host.unsent().retry { Retry::Ready => now, Retry::Backoff { until, .. } => until } {
+        match pump_outbox_inner(host) {
+            PumpOutcome::Dispatched => {
+                changed = true;
+                slow_at = host.unsent_untracked().slow_next().1;
+                defer_outbox(host);
+            }
+            PumpOutcome::Blocked => defer_outbox(host),
+            PumpOutcome::AwaitingAsync => wait = wake::RetryWait::AwaitingAsync,
+        }
     }
-    let due = match host.unsent().retry {
-        Retry::Ready => now,
-        Retry::Backoff { until, .. } => until,
-    };
-    if now >= due {
-        changed |= pump_outbox(host);
-        defer_outbox(host);
-    }
-    let next = match host.unsent().retry {
-        Retry::Ready => host.clock(),
-        Retry::Backoff { until, .. } => until,
-    };
-    tx.wake_after(Duration::from_secs_f64((next - host.clock()).max(0.01)));
+    wake::sync(host, now, slow_at, wait, was_active, tx);
     changed
 }
 
@@ -601,22 +597,32 @@ fn release_lease_if_idle(host: &dyn SendFailedHost) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PumpOutcome { Dispatched, AwaitingAsync, Blocked }
+
 /// Sends each session's oldest eligible prompt. Its Sending row commits before its write
 /// leaves; an in-flight or unconfirmed prompt blocks only its own session, even when a
 /// queue-first prompt was inserted ahead of it. Queue rewrites retain the same session fence.
 pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
-    crate::queue::restore::retire_restores(host);
-    if host.is_reconnect_down() || matches!(host.unsent().store, Store::Reading { .. }) || !host.live_allow_send() {
-        if let Some(server) = host.unsent_untracked().store.server() {
-            opencode_storage::release_outbox_lease(server);
-        }
-        return false;
+    let out = pump_outbox_inner(host);
+    if matches!(out, PumpOutcome::AwaitingAsync) && host.unsent_untracked().retry != Retry::Ready {
+        host.unsent_mut().retry = Retry::Ready;
     }
-    let Some(writer) = host.live_writer() else {
-        if let Some(server) = host.unsent_untracked().store.server() {
-            opencode_storage::release_outbox_lease(server);
+    matches!(out, PumpOutcome::Dispatched)
+}
+
+fn pump_outbox_inner(host: &mut dyn SendFailedHost) -> PumpOutcome {
+    crate::queue::restore::retire_restores(host);
+    let writer = if host.is_reconnect_down() || !host.live_allow_send() { None } else { host.live_writer() };
+    let reading = writer.is_some() && matches!(host.unsent().store, Store::Reading { .. });
+    let writer = match writer {
+        Some(writer) if !reading => writer,
+        _ => {
+            if let Some(server) = host.unsent_untracked().store.server() {
+                opencode_storage::release_outbox_lease(server);
+            }
+            return if reading { PumpOutcome::AwaitingAsync } else { PumpOutcome::Blocked };
         }
-        return false;
     };
     super::check_sends_if_idle(host);
     let log = host.unsent();
@@ -630,7 +636,7 @@ pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
     }).filter_map(|s| s.prompt.clone().map(|prompt| (s.id.clone(), s.session.clone(), prompt, s.operation.clone()))).collect();
     if ready.is_empty() {
         release_lease_if_idle(host);
-        return false;
+        return PumpOutcome::Blocked;
     }
     // Serialize per-server outbox claim passes across duplicate browser tabs (`navigator.locks`
     // with atomic IDB fencing-token fallback); the lock releases once the claim transactions commit.
@@ -642,10 +648,9 @@ pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
     if let Some(ref server) = leased_server {
         let wake = host.waker().map(|w| Box::new(move || w()) as Box<dyn FnOnce() + Send>);
         if opencode_storage::acquire_outbox_lease(server, wake) != opencode_storage::OutboxLease::Held {
-            return false;
+            return PumpOutcome::AwaitingAsync;
         }
     }
-    let changed = true;
     for (id, session, prompt, operation) in ready {
         let by = host.peer_token();
         let now = host.clock();
@@ -672,7 +677,7 @@ pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
     if let Some(ref server) = leased_server {
         opencode_storage::release_outbox_lease(server);
     }
-    changed
+    PumpOutcome::Dispatched
 }
 
 /// An Edit or Delete the machine says to carry out now. An Edit waits while its session
@@ -721,9 +726,7 @@ pub fn outbox_action(host: &mut dyn SendFailedHost, id: &str, action: &str) {
                     host.clear_composer_attachments_and_quotes();
                 }
             }
-            if let Retry::Backoff { attempts, .. } = host.unsent().retry {
-                host.unsent_mut().retry = Retry::Backoff { attempts, until: 0.0 };
-            }
+            host.unsent_mut().retry = Retry::Ready;
             pump_outbox(host);
         }
         OutboxAction::Edit | OutboxAction::Delete => {

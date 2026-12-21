@@ -17,6 +17,7 @@ mod sync;
 mod view;
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,7 +26,7 @@ use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_ui::palette::Pal;
-use rune::{El, Tracked, Tx};
+use rune::{El, Tracked, Tx, WakeKey};
 use rune::machine::{Attempt, Effects, Seq};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -120,7 +121,9 @@ impl LocationPollStamp {
     }
 }
 
-#[derive(Default)]
+/// Per-instance even `WakeKey` allocator (`0x0700_0300_...`, step `+2`) for sync/move timeouts.
+static NEXT_LOCATION_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0300_0000_0000);
+
 pub struct LocationMissing {
     /// The open session's folder and where asking about it stands; none off a session's page.
     sync: Option<sync::Check>,
@@ -132,6 +135,31 @@ pub struct LocationMissing {
     running: Vec<(Subject, card::Card)>,
     /// Cached [`LocationPollStamp`] while settled (`Synced`, no card, no running moves).
     poll_stamp: Cell<Option<LocationPollStamp>>,
+    wake_key: WakeKey,
+    wake_armed: Cell<bool>,
+}
+
+impl Default for LocationMissing {
+    fn default() -> Self {
+        Self {
+            sync: None,
+            issued: Seq::default(),
+            card: None,
+            running: Vec::new(),
+            poll_stamp: Cell::new(None),
+            wake_key: WakeKey::new(NEXT_LOCATION_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+            wake_armed: Cell::new(false),
+        }
+    }
+}
+
+fn card_due(card: &card::Card) -> Option<f64> {
+    match card.state {
+        card::State::Creating { due, .. }
+        | card::State::Moving { due, .. }
+        | card::State::Moved { due, .. } => due.is_finite().then_some(due),
+        card::State::Idle { .. } | card::State::Picking { .. } => None,
+    }
 }
 
 impl LocationMissing {
@@ -144,6 +172,32 @@ impl LocationMissing {
         { return false; }
         let _ = s;
         true
+    }
+
+    fn earliest_due(&self) -> Option<f64> {
+        let sync_due = self.sync.as_ref().and_then(|c| match c.state {
+            sync::State::Syncing { deadline, .. } | sync::State::WaitingRetry { due: deadline, .. } => {
+                deadline.is_finite().then_some(deadline)
+            }
+            sync::State::Offline { .. } | sync::State::Synced | sync::State::Missing | sync::State::Failed => None,
+        });
+        let mounted_due = self.card.as_ref().and_then(|(_, c)| card_due(c));
+        self.running.iter().filter_map(|(_, c)| card_due(c)).chain(sync_due).chain(mounted_due).reduce(f64::min)
+    }
+
+    fn sync_wake(&self, extra: Option<f64>, tx: &mut Tx) {
+        let due = [self.earliest_due(), extra.filter(|d| d.is_finite())].into_iter().flatten().reduce(f64::min);
+        match due {
+            Some(at) => {
+                self.wake_armed.set(true);
+                tx.wake_at_key(self.wake_key, at);
+            }
+            None if self.wake_armed.get() => {
+                self.wake_armed.set(false);
+                tx.cancel_wake(self.wake_key);
+            }
+            None => {}
+        }
     }
 
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -303,7 +357,7 @@ pub(crate) fn reconnected(s: &mut App, tx: &mut Tx) {
 }
 
 fn wake(s: &App, at: f64, tx: &mut Tx) {
-    tx.wake_after(Duration::from_secs_f64((at - *s.clock).max(0.0)));
+    s.kernel.slots.untracked(&LOCATION_MISSING).sync_wake(Some(at), tx);
 }
 
 enum Answer {
@@ -362,6 +416,10 @@ fn step_sync(s: &mut App, event: sync::Event, tx: &mut Tx) -> bool {
     }
     tx.instant();
     run_sync(s, effects, tx);
+    let st = s.kernel.slots.untracked(&LOCATION_MISSING);
+    if st.wake_armed.get() {
+        st.sync_wake(None, tx);
+    }
     true
 }
 
@@ -411,9 +469,17 @@ fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
     let split_changed = false;
     let st = s.kernel.slots.untracked(&LOCATION_MISSING);
     if st.steady_synced(s) && st.poll_stamp.get() == Some(LocationPollStamp::capture(s)) {
+        if st.wake_armed.get() {
+            st.wake_armed.set(false);
+            tx.cancel_wake(st.wake_key);
+        }
         return split_changed;
     }
     if off_page_server(s) {
+        if st.wake_armed.get() && st.earliest_due().is_none() {
+            st.wake_armed.set(false);
+            tx.cancel_wake(st.wake_key);
+        }
         return split_changed;
     }
     let effects = retarget(s, None);
@@ -444,6 +510,10 @@ fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
     } else {
         let st = s.kernel.slots.untracked(&LOCATION_MISSING);
         st.poll_stamp.set(st.steady_synced(s).then(|| LocationPollStamp::capture(s)));
+    }
+    let st = s.kernel.slots.untracked(&LOCATION_MISSING);
+    if st.wake_armed.get() {
+        st.sync_wake(None, tx);
     }
     changed
 }

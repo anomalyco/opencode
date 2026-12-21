@@ -37,7 +37,6 @@ pub(super) trait WorkingOps: 'static {
     fn is_session_stopped(&self, session: &str) -> bool;
     fn run_state(&self, session: &str) -> SessionRunState;
     fn working_label_for(&self, session: &str) -> Option<&'static str>;
-    fn background_wait_detail(&self, session: &str) -> Option<String>;
     fn session_revert(&self, session: &str) -> Option<&str>;
     fn visit_tracked_sessions(&self, f: &mut dyn FnMut(&str));
     fn working_state(&self) -> &Working;
@@ -101,9 +100,6 @@ impl<S: TimelineHost> WorkingOps for S {
     }
     fn working_label_for(&self, session: &str) -> Option<&'static str> {
         <S as TimelineHost>::working_label_for(self, session)
-    }
-    fn background_wait_detail(&self, session: &str) -> Option<String> {
-        <S as TimelineHost>::background_wait_detail(self, session)
     }
     fn session_revert(&self, session: &str) -> Option<&str> {
         <S as TimelineHost>::session_revert(self, session)
@@ -630,7 +626,6 @@ fn step_steady(s: &dyn WorkingOps, clock: f64, new_turn: bool) -> bool {
         (Some((id, LiveActivity::Thinking)), LiveActivity::Thinking) => {
             s.grouped_thought_heading(id, &detail)
         }
-        (Some((id, _)), LiveActivity::WaitingBackground) => s.background_wait_detail(id),
         _ => None,
     });
     w.steady_due.set(steady.due(timing));

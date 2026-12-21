@@ -134,8 +134,8 @@ pub struct Notifier {
     /// Registered `(id, waker)` keeping this window's weak entry in [`WAKERS`] alive for the
     /// lifetime of the window and unregistered on [`Drop`].
     waker: Option<(u64, Waker)>,
-    /// Whether this window's keyed wait wake is armed (`Cell` avoids dirtying `notifier_mut`).
-    wait_wake_armed: std::cell::Cell<bool>,
+    /// Currently armed keyed wait wake `(due, due_clock)` (`Cell` avoids dirtying `notifier_mut`).
+    wait_wake_armed: std::cell::Cell<Option<(rune::time::Instant, f64)>>,
 }
 
 impl Drop for Notifier {
@@ -281,7 +281,7 @@ impl Notifier {
 
     /// Whether this window has an armed timer waiting for an actionable click's request.
     pub fn has_waiting_action(&self) -> bool {
-        self.wait_wake_armed.get()
+        self.wait_wake_armed.get().is_some()
     }
 
     /// A click on a notification, from any thread: it waits for its window's poll.

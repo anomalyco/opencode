@@ -9,10 +9,14 @@ mod index;
 mod pictures;
 mod quote;
 mod render;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod split_bridge;
 mod tables;
 mod virtualize;
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -24,18 +28,31 @@ use opencode_ui::style::markdown_style;
 use opencode_ui::widgets::zoomable;
 use rune::{Direction, El, Icon, Tx, el};
 use rune_kit::Markdown;
-use rustc_hash::FxHashSet;
 use serde_json::Value;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use actions::{
     file_find_step, scroll_to_heading, set_file_wrap, sync_rendered_find, toggle_read_width, toggle_rendered,
 };
+#[cfg(target_arch = "wasm32")]
+pub use split_bridge::{
+    file_find_step, scroll_to_heading, set_file_wrap, sync_rendered_find, toggle_read_width, toggle_rendered,
+};
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use cache::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use split_bridge::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
+#[cfg(not(target_arch = "wasm32"))]
 pub use cache::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
+#[cfg(target_arch = "wasm32")]
+pub use split_bridge::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
 pub use index::MIN_VIRTUAL_BLOCKS;
 pub use pictures::{Pictures, ReadPicture};
 pub(crate) use pictures::FilePictures;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use index::{PrebuiltPlan, precompute_plan};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use split_bridge::{PrebuiltPlan, precompute_plan};
 
 use crate::{FilesHost, FilesPane, SessionFiles, mermaid};
 
@@ -214,7 +231,7 @@ impl MdView {
         self.matches.clear();
         self.active = 0;
         if let Some(id) = self.virtual_slot.take() {
-            cache::evict_slot_id(id);
+            evict_slot_id(id);
         }
     }
 
@@ -222,7 +239,7 @@ impl MdView {
         if let Some(prev) = self.virtual_slot.replace(Some(id))
             && prev != id
         {
-            cache::evict_slot_id(prev);
+            evict_slot_id(prev);
         }
     }
 
@@ -244,9 +261,16 @@ impl MdView {
 impl Drop for MdView {
     fn drop(&mut self) {
         if let Some(id) = self.virtual_slot.take() {
-            cache::evict_slot_id(id);
+            evict_slot_id(id);
         }
     }
+}
+
+fn evict_slot_id(id: NonZeroU64) {
+    #[cfg(not(target_arch = "wasm32"))]
+    cache::evict_slot_id(id);
+    #[cfg(target_arch = "wasm32")]
+    split_bridge::evict_slot_id(id);
 }
 
 /// Approximate heap bytes retained by Markdown preview state (`SessionFiles::md`) across `pane`
@@ -267,7 +291,11 @@ pub fn estimated_bytes(pane: &FilesPane) -> usize {
                 .saturating_add(v.heap_bytes());
         }
     }
-    md_bytes.saturating_add(cache::tls_estimated_bytes())
+    #[cfg(not(target_arch = "wasm32"))]
+    let tls = cache::tls_estimated_bytes();
+    #[cfg(target_arch = "wasm32")]
+    let tls = split_bridge::tls_estimated_bytes();
+    md_bytes.saturating_add(tls)
 }
 
 fn ext(path: &str) -> Option<String> {
@@ -445,8 +473,11 @@ pub fn doc_math_version(ws: &SessionFiles, sid: &str, path: &str, doc: &CodeDocS
     if !is_markdown(path) || !shows_rendered(ws, path) {
         return 0;
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let has_math = cache::peek_math(sid, path, doc.keys_rev, doc.rev, doc.text().len())
         .unwrap_or_else(|| rune_kit::math::may_have_math(doc.text()));
+    #[cfg(target_arch = "wasm32")]
+    let has_math = split_bridge::doc_has_math(sid, path, doc.keys_rev, doc.rev, doc.text());
     if has_math { math_gen_tracked() } else { 0 }
 }
 
@@ -469,7 +500,7 @@ pub(super) fn configure_markdown_slice<H: FilesHost + 'static>(
     sid: &str,
     path: &str,
     base: &Rc<str>,
-    found: &Rc<FxHashSet<String>>,
+    found: &Rc<HashSet<String>>,
     highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)>,
     block_keys: Vec<(usize, String)>,
     inherited_dir: Option<Direction>,
@@ -525,7 +556,7 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
     sid: &str,
     path: &str,
     base: &Rc<str>,
-    found: &Rc<FxHashSet<String>>,
+    found: &Rc<HashSet<String>>,
     src: &str,
     opts: MdSliceOpts<(Vec<Range<usize>>, rune_kit::Highlight)>,
 ) -> El {
@@ -577,10 +608,31 @@ pub fn rendered<H: FilesHost + 'static>(
     paths: Option<&super::code_paths::CodePaths>,
     page: bool,
 ) -> El {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        rendered_impl(s, p, render::RenderedArgs { sid, path, doc, view, paths, page })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::rendered(
+            s,
+            p,
+            split_bridge::RenderedCall { sid, path, doc, view, paths, page },
+        )
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn rendered_impl<H: FilesHost + 'static>(
+    s: &H,
+    p: &Pal,
+    args: render::RenderedArgs<'_>,
+) -> El {
+    let (sid, path, paths) = (args.sid, args.path, args.paths);
     render::rendered_inner(
         s,
         p,
-        render::RenderedArgs { sid, path, doc, view, paths, page },
+        args,
         &render::RenderedHooks {
             build_virtual: &|shown, slot, frame| virtualize::build_body::<H>(p, sid, path, shown, paths, slot, frame),
             build_slice: &|read_w, base, found, src, opts| {

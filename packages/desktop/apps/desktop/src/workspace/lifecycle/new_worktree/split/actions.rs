@@ -272,12 +272,6 @@ fn install_browse(
     }
 }
 
-pub(crate) fn request_browse_open(s: &mut App, tx: &mut Tx) {
-    let Some((ui, temp_swapped)) = UiOrigin::capture_for_browse(s) else { return };
-    let was_open = browse::begin_unloaded_projects(s, tx);
-    install_browse(s, ui, BrowseRequest::Projects, was_open, temp_swapped, tx);
-}
-
 pub(crate) fn request_browse_history(s: &mut App, key: &ServerKey, project: &Project, tx: &mut Tx) {
     let Some(server_origin) = ServerOrigin::capture_for(s, key) else { return };
     let Some((ui, temp_swapped)) = UiOrigin::capture_for_browse(s) else { return };

@@ -17,11 +17,16 @@ mod handoff;
 mod landings;
 mod heading;
 mod ops;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub mod split_bridge;
 mod steady;
 mod sweep;
 pub use fade::{Fade, Fades};
 use fade::{WakeEvent, WakeState, apply_wake};
-pub use handoff::{Handoff, LandingOwner, row_owner};
+pub use handoff::{Handoff, LandingOwner};
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub use handoff::row_owner;
 use handoff::TurnInfoCache;
 pub(crate) use steady::{Steady, Timing};
 pub(crate) use heading::walk_trailing_thoughts;
@@ -119,7 +124,19 @@ pub enum Waiting {
 /// [`LiveActivity::words`]): the host's while it starts the session, then the storybook's label
 /// (its L), then the activity's as [`Steady`] holds it.
 #[inline]
-pub fn status<S: TimelineHost>(s: &S, run: SessionRunState) -> &'static str { ops::status(s, run) }
+pub fn status<S: TimelineHost>(s: &S, run: SessionRunState) -> &'static str {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { ops::status(s, run) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        match run.activity() {
+            Some(LiveActivity::Preparing(words)) => words,
+            activity => s.working_state().label.unwrap_or_else(|| {
+                activity.map_or(opencode_i18n::t!("session.timeline.status.working"), LiveActivity::words)
+            }),
+        }
+    }
+}
 
 /// Whether the running turn ends in thoughts (`message-timeline.tsx:495-500` `liveThought`): the
 /// thought the model is writing, or the finished thoughts the turn ends on while nothing else
@@ -128,7 +145,20 @@ pub fn status<S: TimelineHost>(s: &S, run: SessionRunState) -> &'static str { op
 /// session that is busy: read from the turn's last parts, never a fold of the turn, as each poll
 /// asks.
 #[inline]
-pub fn thinking<S: TimelineHost>(s: &S, session: &str) -> bool { ops::thinking(s, session) }
+pub fn thinking<S: TimelineHost>(s: &S, session: &str) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { ops::thinking(s, session) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::thinking(s, session) }
+}
+
+/// The owner of reply text row `row_key` (`message_id`'s `part`) when it is the turn's last
+/// top-level `TurnText` row. `None` for every other row.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub fn row_owner<S: TimelineHost>(s: &S, session: &str, row_key: &str, message_id: &str, part: usize) -> Option<LandingOwner> {
+    split_bridge::row_owner(s, session, row_key, message_id, part)
+}
 
 impl Working {
     /// Current poll/callback app clock, readable during view without subscribing to 60 Hz `clock`.
@@ -232,6 +262,8 @@ impl Working {
             self.landings.session_stamp(session),
         )
             .hash(&mut h);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        split_bridge::held_turn_stamp(session).hash(&mut h);
         h.finish()
     }
 
@@ -254,7 +286,11 @@ impl Working {
     }
     /// True while `(session, run_key)` is waiting on `El::on_growth_settled` after stream end.
     pub fn is_settling(&self, session: &str, run_key: &str) -> bool {
-        matches!(&self.handoff, Handoff::Settling { owner, .. } if owner.session == session && owner.run_key == run_key)
+        let settling = matches!(&self.handoff, Handoff::Settling { owner, .. } if owner.session == session && owner.run_key == run_key);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { settling || split_bridge::is_holding_turn(session, run_key) }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { settling }
     }
     /// Last live activity seen for `session`, preserved across `Handoff::Settling`.
     pub fn settling_activity(&self, session: &str) -> Option<LiveActivity> {
@@ -266,7 +302,10 @@ impl Working {
 /// handoff finishes landing. An unrelated streaming row's completion releases nothing.
 #[inline]
 pub fn on_growth_settled_row<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, owner: LandingOwner) {
-    ops::on_growth_settled_row(s, tx, &owner);
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { ops::on_growth_settled_row(s, tx, &owner); }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::on_growth_settled_row(s, tx, owner); }
 }
 
 struct SyncUpdate {
@@ -293,7 +332,12 @@ fn has_due_state(w: &Working, now: f64) -> bool { w.settle_deadline().is_some_an
 /// True when any `Working` timer or handoff deadline (armed wake, steady label dwell, turn-end
 /// settle, fade exit, finishing sweep pass, resting landing, or row label settle) is due at `now`.
 #[inline]
-pub fn has_due_timer<S: TimelineHost>(s: &S, now: f64) -> bool { ops::has_due_timer(s, now) }
+pub fn has_due_timer<S: TimelineHost>(s: &S, now: f64) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { ops::has_due_timer(s, now) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::has_due_timer(s, now) }
+}
 
 #[inline(never)]
 fn idle_tick_settles(w: &Working) -> (Option<f64>, Option<f64>) { (w.settle_deadline(), crate::turns::next_settle_due()) }
@@ -304,18 +348,33 @@ fn idle_tick_arm(w: &Working, clock: f64, dues: [Option<f64>; 5], tx: &mut rune:
 /// Fast path when all host state inputs to [`sync`] are unchanged: updates `poll_clock`, arms
 /// `tx` for pending timers, and returns `true` when no deadline or post-turn drip drain is due.
 #[inline]
-pub fn idle_tick<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool { ops::idle_tick(s, tx) }
+pub fn idle_tick<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { ops::idle_tick(s, tx) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::idle_tick(s, tx) }
+}
 
 /// Like [`sync`], when the host already verified that no tracked session's liveness changed.
 #[inline]
-pub fn sync_active<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool { ops::sync_with(s, tx, false) }
+pub fn sync_active<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { ops::sync_with(s, tx, false) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::sync_with(s, tx, false) }
+}
 
 /// After the frame's events: starts the clock of each run that began and drops those that
 /// ended, and ends a pass a new label interrupted once it's over. True when what's drawn
 /// changed. It asks `tx` to wake when a fade finishes leaving, a finishing pass ends, or the
 /// status line's waiting activity may show, so none waits on input that never comes.
 #[inline]
-pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool { ops::sync_with(s, tx, true) }
+pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { ops::sync_with(s, tx, true) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::sync_with(s, tx, true) }
+}
 
 struct SyncApplyCtx<'a> { clock: f64, active_now: Option<&'a str>, relabel_period: Option<f64>, flags: [bool; 4] }
 
@@ -403,7 +462,16 @@ fn row_with_face(p: &Pal, live: bool, quiet: bool, words: &'static str, drum_key
 /// The label alone, as wide as its `words`, as Desktop's Working is. Hidden, it is drawn still:
 /// its loops would keep waking frames. On the active session's last lane (`morph`) new words
 /// take its one slot once the old are out ([`WordMorph`]), so it changes width only out of sight.
+#[inline]
 pub fn row<S: TimelineHost>(s: &S, p: &Pal, session: &str, live: bool, words: &'static str, drum_key: Option<&str>) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { row_impl(s, p, session, live, words, drum_key) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::row(s, p, session, live, words, drum_key) }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+fn row_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, live: bool, words: &'static str, drum_key: Option<&str>) -> El {
     let quiet = s.reduced_motion() || s.software_decorative_reduced();
     row_with_face(p, live, quiet, words, drum_key, &|w, is_live| label_str(s, p, session, live, is_live, w))
 }

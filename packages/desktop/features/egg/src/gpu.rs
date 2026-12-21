@@ -181,8 +181,9 @@ struct Layer {
 }
 
 /// A slot's uniform and shape buffer.
-/// A frame has drawn on the GPU, where the egg's slots draw. Until then (a window's first CPU
-/// frames, a browser without WebGPU) the egg stays in: its pins and lodger would draw nothing.
+/// A frame has drawn on the GPU somewhere in this process. Paired with per-window
+/// `EggHost::is_gpu_renderer()` so CPU-rendered windows keep the egg inactive even after another
+/// window in the same process has moved onto the GPU.
 static ON_GPU: AtomicBool = AtomicBool::new(false);
 
 pub fn on_gpu() -> bool {

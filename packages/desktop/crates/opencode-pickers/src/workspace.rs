@@ -542,9 +542,11 @@ fn account_menu_surface(
         ));
     }
     let add_opt = pop::Opt::new("account-add", opencode_i18n::t!("settings.providers.account.add"))
+        .role("menuitem")
         .active(active == Some(count));
     let add_row = s.menu_option(p, add_opt, count, header_ops::AccountPick::Connect(false));
     let manage_opt = pop::Opt::new("account-manage", opencode_i18n::t!("dialog.model.account.manage"))
+        .role("menuitem")
         .active(active == Some(count + 1));
     let manage_row = s.menu_option(p, manage_opt, count + 1, header_ops::AccountPick::Connect(true));
     finish_account_menu(p, s.menu_surface(p), body, add_row, manage_row)

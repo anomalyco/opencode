@@ -112,7 +112,7 @@ fn scanner_section(p: &Pal, k: &rune_kit::Kit, scan: ScanState, video_view: &run
                 .size(rune_kit::ButtonSize::Large)
                 .on_press(|s: &mut App, tx: &mut Tx| {
                     tx.instant();
-                    if !crate::connect::split::reload_browser_page() {
+                    if !crate::surfaces::split::reload_browser_page() {
                         dispatch_screen(s, ScreenEvent::ScanRetried, tx);
                     }
                 })

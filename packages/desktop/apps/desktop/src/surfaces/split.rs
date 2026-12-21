@@ -1,5 +1,8 @@
 //! Shared helpers for lazy WebAssembly code-splitting surface boundaries (`#[rune::split]`).
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod hook_driver;
+
 use std::collections::VecDeque;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -8,6 +11,8 @@ use std::sync::Weak;
 use std::sync::{Arc, Mutex};
 
 use opencode_i18n::t;
+#[cfg(target_arch = "wasm32")]
+use opencode_kit::async_task::spawn_async;
 use opencode_kit::servers::ServerKey;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use opencode_ui::virtual_key::with_prefixed_key;
@@ -386,12 +391,16 @@ pub(crate) fn arm_deadline(gate: &Arc<WakeGate>, schedule: &Waker, due: Option<f
         gate.mark_failed(id);
         return;
     }
-    wasm_bindgen_futures::spawn_local(async move {
+    if spawn_async("split-deadline", async move {
         let _waited = wasm_bindgen_futures::JsFuture::from(promise).await;
         if gate_clone.take_fired(id) {
             schedule();
         }
-    });
+    })
+    .is_err()
+    {
+        gate.mark_failed(id);
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -528,7 +537,7 @@ pub(crate) fn reload_browser_page() -> bool {
         });
     if let Some(reg_prom) = reg_prom {
         let win = window.clone();
-        wasm_bindgen_futures::spawn_local(async move {
+        if spawn_async("split-reload", async move {
             let update_task = wasm_bindgen_futures::future_to_promise(async move {
                 if let Ok(reg) = wasm_bindgen_futures::JsFuture::from(reg_prom).await
                     && let Ok(up) = js_sys::Reflect::get(&reg, &JsValue::from_str("update"))
@@ -555,13 +564,16 @@ pub(crate) fn reload_browser_page() -> bool {
             if !try_apply_web_update(&win) {
                 let _ = call_location_reload(&win);
             }
-        });
-        return true;
+        })
+        .is_ok()
+        {
+            return true;
+        }
     }
     call_location_reload(&window)
 }
 
-#[cfg(all(not(target_arch = "wasm32"), rune_wasm_split))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn reload_browser_page() -> bool {
     false
 }

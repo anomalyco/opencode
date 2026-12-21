@@ -229,6 +229,7 @@ pub fn trigger<S: 'static>(
     trigger_shell(p, key, go, now_ms, open).on_press(on_press)
 }
 
+#[inline(never)]
 fn trigger_shell(p: &Pal, key: &'static str, go: &GoUsage, now_ms: i64, open: bool) -> El {
     let rows = go_rows(go);
     let status = go_meter(go);
@@ -313,7 +314,7 @@ pub fn popover<S: 'static>(
     let body = popover_rows_body(p, go, now_ms).child(pop::option::<S>(
         p,
         MENU,
-        pop::Opt::new("go-view-all", opencode_i18n::t!("usage.go.viewAll")).active(view_all_active),
+        pop::Opt::new("go-view-all", opencode_i18n::t!("usage.go.viewAll")).role("menuitem").active(view_all_active),
         on_hover_view_all,
         on_view_all,
     ));
@@ -323,6 +324,7 @@ pub fn popover<S: 'static>(
         .child(body)
 }
 
+#[inline(never)]
 fn popover_rows_body(p: &Pal, go: &GoUsage, now_ms: i64) -> El {
     let rows = go_rows(go);
     let mut body = col().key("go-meter-body").w_full().py(MENU.inset);
