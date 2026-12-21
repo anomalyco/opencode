@@ -2,6 +2,7 @@
 
 use opencode_kit::async_task::BoxFuture;
 use opencode_kit::client::{JobEndpoint, Server};
+use opencode_kit::json::lenient::{KeyStr, StrictIgnored, StrictLenientString, StrictLenientU64, strict_map};
 use opencode_kit::model::{JobInfo, JobListScope};
 use opencode_kit::wire_error::{WireError, WireKind};
 use serde_json::Value;
@@ -149,12 +150,12 @@ pub async fn execute_request(srv: &Server, request: SubagentRequest) -> Subagent
         }
         SubagentRequest::ReadPanelOutput { scope, panel_attempt, id, directory, attempt, cursor } => {
             let path = shell_output_path(&id, &directory, cursor);
-            let page = srv.get(&path).await.map(|v| page_of(&v)).map_err(|e| is_shell_missing(&e));
+            let page = srv.get_json_with(&path, parse_page_bytes).await.map(|p| p.0).map_err(|e| is_shell_missing(&e));
             SubagentReply::PanelOutput { scope, panel_attempt, id, attempt, page }
         }
         SubagentRequest::ReadFollowOutput { scope, id, directory, generation, attempt, cursor } => {
             let path = shell_output_path(&id, &directory, cursor);
-            let page = srv.get(&path).await.map(|v| page_of(&v)).map_err(|e| is_shell_missing(&e));
+            let page = srv.get_json_with(&path, parse_page_bytes).await.map(|p| p.0).map_err(|e| is_shell_missing(&e));
             SubagentReply::FollowOutput { scope, id, generation, attempt, page }
         }
         SubagentRequest::LoadEnded { scope, id, directory, attempt } => {
@@ -219,6 +220,76 @@ fn encode_component(s: &str) -> String {
         }
     }
     out
+}
+
+// Reserved sentinel honored by `serde_json::Value` when the workspace's `raw_value` feature is
+// enabled (at any nesting depth, including ignored/unknown objects; mirrors
+// `opencode-storage/src/native/search/index.rs`). Every byte is printable ASCII with no short JSON
+// escape, so any matching key contains the literal token or a `\u00XX` escape.
+const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+
+fn empty_page() -> Page { Page { output: String::new(), cursor: 0, size: 0 } }
+
+struct WirePageFields(Page);
+impl Default for WirePageFields {
+    fn default() -> Self { Self(empty_page()) }
+}
+
+strict_map!('de, WirePageFields, WirePageFields::default(), |map| {
+    let mut page = empty_page();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "output" => page.output = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "cursor" => page.cursor = map.next_value::<StrictLenientU64>()?.0.unwrap_or(0),
+            "size" => page.size = map.next_value::<StrictLenientU64>()?.0.unwrap_or(0),
+            _ => { map.next_value::<StrictIgnored>()?; }
+        }
+    }
+    Ok(WirePageFields(page))
+});
+
+struct WirePage(Page);
+impl Default for WirePage {
+    fn default() -> Self { Self(empty_page()) }
+}
+
+strict_map!('de, WirePage, WirePage::default(), |map| {
+    let mut data = None;
+    let mut flat = empty_page();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "data" => {
+                flat.output = String::new();
+                data = Some(map.next_value::<WirePageFields>()?.0);
+            }
+            "output" if data.is_none() => flat.output = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "cursor" if data.is_none() => flat.cursor = map.next_value::<StrictLenientU64>()?.0.unwrap_or(0),
+            "size" if data.is_none() => flat.size = map.next_value::<StrictLenientU64>()?.0.unwrap_or(0),
+            _ => { map.next_value::<StrictIgnored>()?; }
+        }
+    }
+    Ok(WirePage(data.unwrap_or(flat)))
+});
+
+#[cold]
+#[inline(never)]
+fn parse_page_value_cold(bytes: &[u8]) -> Result<WirePage, String> {
+    opencode_kit::json::from_slice::<Value>(bytes).map(|v| WirePage(page_of(&v))).map_err(|e| e.to_string())
+}
+
+/// Streams `GET /api/shell/:id/output` JSON directly into a [`Page`] without an intermediate
+/// `serde_json::Value` DOM, preserving `opencode_kit::json::from_slice::<Value>` + [`page_of`]
+/// parity (lone-surrogate sanitization, strict validation, `data` precedence over flat fields even
+/// when `data` is `null` or non-object, last-key-wins duplicate keys, and cold `Value` fallback).
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn parse_page_bytes(bytes: &[u8]) -> Result<WirePage, String> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return parse_page_value_cold(bytes);
+    };
+    if text.contains(RAW_VALUE_TOKEN) || text.contains("\\u00") {
+        return parse_page_value_cold(bytes);
+    }
+    opencode_kit::json::from_str::<WirePage>(text).map_err(|e| e.to_string())
 }
 
 fn page_of(v: &Value) -> Page {
