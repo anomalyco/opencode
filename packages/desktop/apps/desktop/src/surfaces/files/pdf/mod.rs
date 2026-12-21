@@ -26,7 +26,7 @@ use crate::files::FilesHost;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::surfaces::browser::links::{LinkOpen, LinkSource};
 #[cfg(not(target_arch = "wasm32"))]
-use server::{PdfHttpServer, PendingNav, UrlDrift, is_drifted_url, pending_from_url, surface_key};
+use server::{PdfHttpServer, PdfPollStamp, PendingNav, UrlDrift, is_drifted_url, pending_from_url, surface_key};
 
 pub use view::view;
 
@@ -49,7 +49,11 @@ enum PdfPhaseEvent {
     BytesRefreshed,
     TabAttached(u64),
     TabDetached(u64),
-    SnapshotSynced { loading: bool, load_error: Option<String>, clear_pending: bool },
+    SnapshotSynced { loading: bool, load_error: Option<String> },
+    NavigationIssued { from: String },
+    NavigationCleared,
+    NavigationRetried,
+    NavigationResetRetries,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -77,53 +81,34 @@ impl PdfPreviewEntry {
         }
     }
 
-    fn map_pending(&mut self, f: impl FnOnce(&mut PendingNav)) {
-        if let PdfPreviewPhase::Attached { pending, .. } = &mut self.phase { f(pending); }
-    }
-
     fn step(&mut self, event: PdfPhaseEvent) -> Option<u64> {
-        match event {
-            PdfPhaseEvent::BytesRefreshed => {
-                if matches!(self.phase, PdfPreviewPhase::Failed(_)) {
-                    self.phase = PdfPreviewPhase::Spawning;
-                }
-                None
+        use PdfPhaseEvent as E;
+        use PdfPreviewPhase as P;
+        match (&mut self.phase, event) {
+            (p @ P::Failed(_), E::BytesRefreshed) => *p = P::Spawning,
+            (p, E::TabAttached(tab_id)) => {
+                let old = match p { P::Attached { tab_id, .. } => Some(*tab_id), P::Spawning | P::Failed(_) => None };
+                *p = P::Attached { tab_id, last_loading: true, last_load_error: None, pending: PendingNav::Idle };
+                return old;
             }
-            PdfPhaseEvent::TabAttached(tab_id) => {
-                let old = self.tab_id();
-                self.phase = PdfPreviewPhase::Attached {
-                    tab_id, last_loading: true, last_load_error: None, pending: PendingNav::default(),
-                };
-                old
+            (p, E::TabDetached(closed)) if matches!(p, P::Attached { tab_id, .. } if *tab_id == closed) => {
+                *p = P::Spawning;
+                return Some(closed);
             }
-            PdfPhaseEvent::TabDetached(closed) => {
-                if self.tab_id() == Some(closed) {
-                    self.phase = PdfPreviewPhase::Spawning;
-                    Some(closed)
-                } else {
-                    None
-                }
+            (P::Attached { last_loading, last_load_error, .. }, E::SnapshotSynced { loading, load_error }) => {
+                (*last_loading, *last_load_error) = (loading, load_error);
             }
-            PdfPhaseEvent::SnapshotSynced { loading, load_error, clear_pending } => {
-                if let PdfPreviewPhase::Attached { last_loading, last_load_error, pending, .. } = &mut self.phase {
-                    *last_loading = loading;
-                    *last_load_error = load_error;
-                    if clear_pending { pending.clear(); }
-                }
-                None
+            (P::Attached { pending, .. }, E::NavigationIssued { from }) => {
+                *pending = PendingNav::Awaiting { from, retries: 0 };
             }
+            (P::Attached { pending, .. }, E::NavigationCleared) => *pending = PendingNav::Idle,
+            (P::Attached { pending, .. }, E::NavigationRetried) => pending.note_retry(),
+            (P::Attached { pending, .. }, E::NavigationResetRetries) => pending.reset_retries(),
+            (_, E::BytesRefreshed | E::TabDetached(_) | E::SnapshotSynced { .. } | E::NavigationIssued { .. }
+                | E::NavigationCleared | E::NavigationRetried | E::NavigationResetRetries) => {}
         }
+        None
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct PdfPollStamp {
-    rev: u64,
-    status_seq: u64,
-    tabs_seq: u64,
-    mock: bool,
-    can_open: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -431,8 +416,9 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
         };
         if let Some((tid, url)) = stalled {
             let from = navigate_pdf_tab(app, tid, &url, opencode_kit::path::basename(path));
+            let ev = from.map_or(PdfPhaseEvent::NavigationCleared, |_| PdfPhaseEvent::NavigationResetRetries);
             let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
-            if let Some(e) = pdfs.get_mut(sid, path) { e.map_pending(|p| p.on_stalled_reload(from)); }
+            if let Some(e) = pdfs.get_mut(sid, path) { e.step(ev); }
             pdfs.rev = pdfs.rev.wrapping_add(1);
             app.sync_visible_browser_tabs();
             crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
@@ -482,8 +468,13 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                         pdfs.tab_to_file.remove(&old);
                     }
                     pdfs.tab_to_file.insert(tid, (sid.to_owned(), path.to_owned()));
-                } else if let Some(entry) = pdfs.get_mut(sid, path) {
-                    entry.map_pending(|p| p.on_reload(nav_from, &srv, recovering));
+                } else if let Some(entry) = pdfs.get_mut(sid, path)
+                    && let PdfPreviewPhase::Attached { pending, .. } = &entry.phase
+                {
+                    let ev = pending
+                        .resolve_reload_from(nav_from, &srv, recovering)
+                        .map_or(PdfPhaseEvent::NavigationCleared, |from| PdfPhaseEvent::NavigationIssued { from });
+                    entry.step(ev);
                 }
                 pdfs.last_status_seq = status_seq;
                 pdfs.rev = pdfs.rev.wrapping_add(1);
@@ -650,7 +641,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         for (sid, path, tid, own_url, clicked_url) in drifted {
             let from = navigate_pdf_tab(app, tid, &own_url, "");
             if let Some(e) = app.kernel.slots.get_mut(&PDF_PREVIEWS).get_mut(&sid, &path) {
-                e.map_pending(|p| if clicked_url.is_some() { p.reset(from); } else { p.note_retry(from); });
+                let ev = match (clicked_url.is_some(), from) {
+                    (true, Some(from)) => PdfPhaseEvent::NavigationIssued { from },
+                    (false, Some(_)) => PdfPhaseEvent::NavigationRetried,
+                    (_, None) => PdfPhaseEvent::NavigationCleared,
+                };
+                e.step(ev);
             }
             if let Some(url) = clicked_url
                 && !PdfHttpServer::is_own_url_if_started(&url)
@@ -676,9 +672,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         {
             let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
             pdfs.last_status_seq = status_seq;
-            for (sid, path, loading, load_error, clear_pending) in snaps {
+            for (sid, path, loading, load_error, settled) in snaps {
                 if let Some(e) = pdfs.get_mut(&sid, &path) {
-                    e.step(PdfPhaseEvent::SnapshotSynced { loading, load_error, clear_pending });
+                    e.step(PdfPhaseEvent::SnapshotSynced { loading, load_error });
+                    if settled { e.step(PdfPhaseEvent::NavigationCleared); }
                 }
             }
             pdfs.rev = pdfs.rev.wrapping_add(1);

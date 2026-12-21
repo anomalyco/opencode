@@ -488,67 +488,75 @@ fn safe_url_filename(path: &str) -> String {
 /// Tracks an in-flight async navigation away from a prior URL so `poll` waits for commit instead
 /// of re-navigating or routing the stale URL externally, plus a single retry if the engine drops
 /// the navigation without reporting `load_error` (e.g. `ERR_ABORTED`).
-#[derive(Default)]
-pub(super) struct PendingNav {
-    from: Option<String>,
-    retries: u8,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in super::super) enum PendingNav {
+    #[default]
+    Idle,
+    Awaiting { from: String, retries: u8 },
 }
 
 impl PendingNav {
     #[cfg(feature = "perf-monitor")]
     pub(super) fn capacity(&self) -> usize {
-        self.from.as_ref().map_or(0, String::capacity)
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.from = None;
-        self.retries = 0;
-    }
-
-    pub(super) fn reset(&mut self, from: Option<String>) {
-        self.from = from;
-        self.retries = 0;
-    }
-
-    /// Updates pending state after `sync_preview` rotates the preview URL and navigates an
-    /// existing tab: preserves an existing `from` that still matches `nav_from` (including an
-    /// in-flight external-link snap-back so it is not routed twice), otherwise tracks `nav_from`
-    /// when recovering from a load error or when it belongs to `srv`'s own origin so a newly
-    /// clicked external link is still routed once, and resets retries for the fresh navigation.
-    pub(super) fn on_reload(&mut self, nav_from: Option<String>, srv: &PdfHttpServer, recovering: bool) {
-        self.retries = 0;
-        let Some(from) = nav_from else {
-            self.from = None;
-            return;
-        };
-        if self.from.as_deref().is_some_and(|prev| !is_drifted_url(&from, prev)) {
-            return;
-        }
-        self.from = (recovering || srv.is_own_url(&from)).then_some(from);
-    }
-
-    pub(super) fn note_retry(&mut self, nav_from: Option<String>) {
-        if nav_from.is_none() {
-            self.clear();
-        } else {
-            self.retries = self.retries.saturating_add(1);
+        match self {
+            Self::Idle => 0,
+            Self::Awaiting { from, .. } => from.capacity(),
         }
     }
 
-    pub(super) fn on_stalled_reload(&mut self, nav_from: Option<String>) {
-        if nav_from.is_none() {
-            self.from = None;
+    pub(super) fn note_retry(&mut self) {
+        if let Self::Awaiting { retries, .. } = self {
+            *retries = retries.saturating_add(1);
         }
-        self.retries = 0;
+    }
+
+    pub(super) fn reset_retries(&mut self) {
+        if let Self::Awaiting { retries, .. } = self {
+            *retries = 0;
+        }
+    }
+
+    /// Resolves the prior URL to track after `sync_preview` rotates the preview URL and navigates
+    /// an existing tab: preserves an existing `from` that still matches `nav_from` (including an
+    /// in-flight external-link snap-back so it is not routed twice), and otherwise tracks
+    /// `nav_from` when recovering from a load error or when it belongs to `srv`'s own origin so a
+    /// newly clicked external link is still routed once.
+    pub(super) fn resolve_reload_from(
+        &self,
+        nav_from: Option<String>,
+        srv: &PdfHttpServer,
+        recovering: bool,
+    ) -> Option<String> {
+        let from = nav_from?;
+        if let Self::Awaiting { from: prev, .. } = self
+            && !is_drifted_url(&from, prev)
+        {
+            return Some(prev.clone());
+        }
+        (recovering || srv.is_own_url(&from)).then_some(from)
     }
 
     pub(super) fn classify(&self, current: &str, own_url: &str, loading: bool, has_load_error: bool) -> UrlDrift {
-        classify_url(current, own_url, self.from.as_deref(), self.retries, loading, has_load_error)
+        let (from, retries) = match self {
+            Self::Idle => (None, 0),
+            Self::Awaiting { from, retries } => (Some(from.as_str()), *retries),
+        };
+        classify_url(current, own_url, from, retries, loading, has_load_error)
     }
 
     pub(super) fn is_stalled(&self, current: &str, own_url: &str, loading: bool) -> bool {
-        classify_url(current, own_url, self.from.as_deref(), 0, loading, false) == UrlDrift::RetryPending
+        let Self::Awaiting { from, .. } = self else { return false };
+        classify_url(current, own_url, Some(from.as_str()), 0, loading, false) == UrlDrift::RetryPending
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PdfPollStamp {
+    pub(super) rev: u64,
+    pub(super) status_seq: u64,
+    pub(super) tabs_seq: u64,
+    pub(super) mock: bool,
+    pub(super) can_open: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
