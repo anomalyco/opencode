@@ -21988,6 +21988,9 @@
               "no_project": {
                 "type": "boolean"
               },
+              "freeze_panel_tabs": {
+                "type": "boolean"
+              },
               "sidebar_multi_select": {
                 "type": "boolean"
               },

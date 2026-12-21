@@ -29,6 +29,7 @@ pub const FLAGS: &[&str] = &[
     "rich_media",
     "mcp_apps",
     "no_project",
+    "freeze_panel_tabs",
     "sidebar_multi_select",
     "env_secrets",
 ];

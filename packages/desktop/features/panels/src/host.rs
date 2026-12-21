@@ -97,6 +97,7 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn panel_chrome(&self) -> PanelChrome {
         PanelChrome { top: 8.0, foot: 0.0, stamp: 0 }
     }
+    fn can_freeze_tabs(&self, session: &str) -> bool;
     /// Whether the top-level `Side` panel tab strip acts as a window drag surface (only when the
     /// host renders no main top titlebar row, such as macOS/Linux vertical tabs).
     fn panel_header_window_drag(&self) -> bool {

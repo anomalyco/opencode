@@ -42,6 +42,7 @@ it.live("reports full_codemode on by default in dev builds", () =>
         env_secrets: false,
         sidebar_multi_select: true,
         no_project: true,
+        freeze_panel_tabs: true,
       },
     })
   }),
@@ -56,6 +57,7 @@ it.live("reports full_codemode off by default in releases", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
+      freeze_panel_tabs: false,
     })
   }),
 )
@@ -70,6 +72,7 @@ it.live("follows the project's opencode.json", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
+      freeze_panel_tabs: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
@@ -77,6 +80,7 @@ it.live("follows the project's opencode.json", () =>
       env_secrets: false,
       sidebar_multi_select: true,
       no_project: true,
+      freeze_panel_tabs: true,
     })
   }),
 )
@@ -95,6 +99,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
+      freeze_panel_tabs: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
@@ -102,6 +107,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       env_secrets: false,
       sidebar_multi_select: true,
       no_project: true,
+      freeze_panel_tabs: true,
     })
   }),
 )
@@ -115,6 +121,7 @@ it.live("only reports allowlisted flags", () =>
       "env_secrets",
       "sidebar_multi_select",
       "no_project",
+      "freeze_panel_tabs",
     ])
   }),
 )

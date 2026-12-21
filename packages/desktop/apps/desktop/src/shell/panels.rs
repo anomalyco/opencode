@@ -182,6 +182,9 @@ impl PanelsHost for App {
         }
     }
 
+    fn can_freeze_tabs(&self, session: &str) -> bool {
+        crate::session::meta::flags::flag(self, session, "freeze_panel_tabs")
+    }
     fn panel_header_window_drag(&self) -> bool {
         crate::view::chrome().sidebar_header()
     }

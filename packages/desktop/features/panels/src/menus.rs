@@ -622,12 +622,13 @@ fn tab_menu_meta(host: &dyn PanelsHost, target_key: &str) -> TabMenuMeta {
     let reg = resolve_side_region(host);
     let entry = reg.as_ref().and_then(|r| r.entry(target_key));
     let can_close = entry.is_some_and(|e| e.tab.can_close());
-    let freeze_label = entry.filter(|e| !e.tab.pinned && !e.tab.transient).map(|e| {
+    // A saved tab can always be unfrozen, even if the flag has since been disabled.
+    let freeze_label = entry.and_then(|e| {
         if e.frozen {
-            opencode_i18n::t!("rune.tabs.unfreeze")
-        } else {
-            opencode_i18n::t!("rune.tabs.freeze")
+            return Some(opencode_i18n::t!("rune.tabs.unfreeze"));
         }
+        (!e.tab.pinned && !e.tab.transient && host.can_freeze_tabs(&reg.as_ref()?.session_id))
+            .then(|| opencode_i18n::t!("rune.tabs.freeze"))
     });
     let pane = entry.map_or(SessionPane::Side, |e| e.pane);
     let others: Vec<String> = reg
