@@ -407,7 +407,7 @@ pub fn growing_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl F
 
 fn rail_parts<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> (El, El) {
     let line = el().key("rail-line").pin(Some(2.0), Some(0.0), None, Some(0.0)).w(1.0).fill(p.border).group_opacity(0.5, 1.0);
-    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().focusable(false).on_press(collapse);
+    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().focusable(false).a11y_hidden().on_press(collapse);
     (strip, line)
 }
 

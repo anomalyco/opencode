@@ -283,7 +283,7 @@ struct BuildLinesArgs<'a> {
     ink: Option<Color>,
     layout: LineLayout,
     cached: Option<&'a PreparedLines>,
-    assistive: bool,
+    a11y_label: Option<&'static str>,
 }
 
 struct VirtualLinesSpec {
@@ -337,7 +337,7 @@ mod ops {
 
 #[inline(never)]
 fn build_lines_inner(wire: &dyn ops::LinesOps, p: &Pal, a: BuildLinesArgs<'_>) -> (El, f32) {
-    let BuildLinesArgs { raw, lang, ink, layout, cached, assistive } = a;
+    let BuildLinesArgs { raw, lang, ink, layout, cached, a11y_label } = a;
     let cached = cached.filter(|c| c.wrap == layout.wrap_cols);
     let theme = lang.is_some().then(|| syntax(p));
     let paint = lang.map(|(l, limit)| match cached {
@@ -361,7 +361,7 @@ fn build_lines_inner(wire: &dyn ops::LinesOps, p: &Pal, a: BuildLinesArgs<'_>) -
     let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + layout.ch * max_cols as f32 + CODE_PR);
     let layout = LineLayout { sticky_gutter: !ascii || min_w - layout.dialog_w > 0.5, ..layout };
     let mut list = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
-    if assistive { list = list.caret_browsing(true).tab_index(-1).no_focus_ring(); }
+    if let Some(label) = a11y_label { list = list.caret_browsing(true).tab_index(-1).no_focus_ring().label_static(label); }
 
     if rows.len() <= VIRTUAL_LINES {
         let paint_ref = paint.as_ref().zip(theme.as_ref()).map(|((side, limit), t)| (side, t, *limit));
@@ -388,9 +388,9 @@ fn build_lines_inner(wire: &dyn ops::LinesOps, p: &Pal, a: BuildLinesArgs<'_>) -
 #[inline]
 pub(super) fn build_lines<S: TimelineHost>(
     p: &Pal, raw: &str, lang: Option<(&'static str, usize)>, ink: Option<Color>,
-    layout: LineLayout, cached: Option<&PreparedLines>, assistive: bool,
+    layout: LineLayout, cached: Option<&PreparedLines>, a11y_label: Option<&'static str>,
 ) -> (El, f32) {
-    build_lines_inner(&ops::wire::<S>(), p, BuildLinesArgs { raw, lang, ink, layout, cached, assistive })
+    build_lines_inner(&ops::wire::<S>(), p, BuildLinesArgs { raw, lang, ink, layout, cached, a11y_label })
 }
 
 #[inline(never)]
@@ -434,7 +434,7 @@ fn oversized_banner_frame(p: &Pal, bytes: usize, layout: LineLayout, save: El) -
         .child(text(notice).font(UI).color(p.muted))
         .child(save)
 }
-pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: LineLayout, assistive: bool) -> (El, f32) {
+pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: LineLayout, a11y_label: Option<&'static str>) -> (El, f32) {
     let (first_rows, c1) = expand_visual_rows(first, layout.wrap_cols);
     let (mut last_rows, c2) = expand_visual_rows(last, layout.wrap_cols);
     for (i, r) in last_rows.iter_mut().enumerate() {
@@ -444,7 +444,7 @@ pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: 
     let ascii = first.len() + last.len() <= 65_536 && first.is_ascii() && last.is_ascii();
     let layout = LineLayout { sticky_gutter: !ascii || min_w - layout.dialog_w > 0.5, ..layout };
     let mut rows = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
-    if assistive { rows = rows.caret_browsing(true).tab_index(-1).no_focus_ring(); }
+    if let Some(label) = a11y_label { rows = rows.caret_browsing(true).tab_index(-1).no_focus_ring().label_static(label); }
     let mut idx = 0usize;
     let mut key_buf = [0u8; 32];
     for r in first_rows {

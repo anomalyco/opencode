@@ -13,7 +13,7 @@ use crate::shell::navigation::row_actions::{ACTION_BTN, ACTION_GAP, ActionRow, a
 use opencode_feature_settings::new_navigation::RowAction;
 use crate::tabs::sections::{self as sec, LIVE};
 use opencode_i18n::t;
-use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Drag, PointerPress};
 use rune_kit::shell::TabItemStatus;
 
@@ -365,6 +365,8 @@ fn draft_avatar(p: &Pal, active: bool, shortcut: usize, show_hints: bool) -> El 
 
 struct PillBuilt {
     pill: El,
+    tail: Option<El>,
+    acts: Option<El>,
     selection_ring: Color,
     /// The pill's height: one line, or two with Show on row.
     row_h: f32,
@@ -576,7 +578,7 @@ fn build_pill(
     let pill = if two { pill.items_start().pt(6.0) } else { pill.center_y() };
     let pill = pill
         .radius(6.0)
-        .fill(p.bg_deep)
+        .fill(if preview_only { p.bg_deep } else { Color::TRANSPARENT })
         .child(super::look::wash(fill))
         // The project's avatar leads only while its name isn't shown, as Recent's tile does.
         .children(has_avatar.then(|| el().size(16.0, 16.0).center().a11y_hidden().child(avatar)));
@@ -601,14 +603,14 @@ fn build_pill(
             _ => a.group_opacity(1.0, 0.0),
         }
     });
-    let mut pill = pill.children(tail).children(slot_age).children(acts);
+    let mut pill = pill.children(slot_age);
     pill = if lifted {
         pill.motion(super::GLIDE).elevate(p.floating)
     } else {
         let motion = if preview_only { super::GLIDE } else { Spring::NONE };
         pill.motion(motion).box_shadow(Pal::ring_in(super::look::pill_ring(p, m.picked)))
     };
-    PillBuilt { pill, selection_ring, row_h }
+    PillBuilt { pill, tail, acts, selection_ring, row_h }
 }
 
 /// Visual-only tab pill for the floating shell drag overlay (single tab, multi-tab stack, or
@@ -640,7 +642,7 @@ pub(super) fn preview_tab(
             .box_shadow(Pal::ring_in(built.selection_ring))
             .a11y_hidden()
     });
-    let mut wrap = el().w_full().h(row_h).children(stacked).child(built.pill.key("pill"));
+    let mut wrap = el().w_full().h(row_h).children(stacked).child(built.pill.key("pill").children(built.tail).children(built.acts));
     if meta.muted {
         wrap = super::super::pins::marked_slot(wrap, muted_bell(p, two, super::ROW_H), meta.raw_mark);
     }
@@ -691,9 +693,8 @@ fn build_tab_row(
     if m.raw_mark.is_some() || m.muted || show_draft {
         r = r.description(super::super::pins::row_description(m.raw_mark, m.muted, show_draft));
     }
+    let hover_bg = if m.active || hidden_by_preview || m.marked || is_editing { Color::TRANSPARENT } else { p.hover };
     r = r
-        .hover(if m.active || hidden_by_preview || m.marked || is_editing { Color::TRANSPARENT } else { p.hover })
-        .hover_group_focus()
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
             tx.live_only();
             let mut rects = s.kernel.slots.untracked(&LIVE).rects.borrow_mut();
@@ -721,22 +722,10 @@ fn build_tab_row(
             .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::tab_drag(s, &drag_uid, index, d, tx))
             .on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| super::menu::tab(s, &menu_uid, press, tx));
     }
-    let mut slot = super::apply_row_transition(
-        el().key(slot_key).w_full().h(row_h + super::REACH * 2.0).py(super::REACH).motion(super::GLIDE),
-        ctx.reduced_motion,
-        ctx.virtual_band,
-    );
-    // A layout switch flies a tab between the titlebar's strip and the sidebar. A tab that just
-    // moved within the list (into or out of a section) has no partner to fly from: it fades out
-    // where it was and in where it lands (`row_motion`).
-    if !place.moved {
-        slot = with_stack_key_parts(&[crate::view::tab_strip::MATCHED, "-", m.uid], |k| slot.matched(k));
-    }
-    slot = slot
+    let mut slot = super::look::tab_slot(p, slot_key, m.uid, row_h, hover_bg, place, ctx.reduced_motion, ctx.virtual_band, r, built.tail, built.acts)
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
             sec::on_band_focus(s, &uid, &anchor, focused, tx);
-        })
-        .child(r);
+        });
     if m.muted {
         slot = super::super::pins::marked_slot(slot, muted_bell(p, row_h > super::ROW_H, super::REACH + super::ROW_H), m.raw_mark);
     }

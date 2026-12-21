@@ -240,6 +240,7 @@ pub(super) fn timeline_viewport_shell(
         .focusable(true)
         .tab_index(-1)
         .no_focus_ring()
+        .label_static(opencode_i18n::t!("settings.timeline.title"))
         // Either a legacy inline header or the non-sticky `HEADER_H` spacer preserving scroll
         // coordinates while the stationary overlay header sits outside `scroll-{id}` (`rune#6503`).
         .children(top_slot)
