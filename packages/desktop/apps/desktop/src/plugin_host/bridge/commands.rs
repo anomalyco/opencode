@@ -15,6 +15,7 @@ use rustc_hash::FxHashMap;
 use crate::plugin_host::{LiveVm, runtime::engine};
 
 mod key;
+pub(crate) use key::{is_slash_only_spec, slash_only_ids};
 pub use key::{key, panel_key, takes_chord};
 
 mod menus;
@@ -74,6 +75,7 @@ pub struct Cmd {
     pub order: Option<i64>,
     pub section: Option<Section>,
     pub hidden: bool,
+    pub slash_only: bool,
     /// `follows`: the command whose keybind it shares.
     pub follows: Option<&'static str>,
     /// Among the palette's opening rows (`featured`, `palette.ts:160-165`).
@@ -103,6 +105,7 @@ pub fn all(app: &App) -> Vec<Cmd> {
             order: s.order,
             section: s.section.map(section),
             hidden: flag(app, i, key, "hidden", hidden.as_ref(), s.hidden, false),
+            slash_only: is_slash_only_spec(&s, hidden.is_some()),
             follows: s.follows.as_deref().map(intern),
             featured: s.featured == Some(true),
             editable: s.editable == Some(true),
@@ -730,12 +733,14 @@ pub fn slash_commands(app: &App) -> Vec<SlashCommand> {
 
 /// The plugins' commands with their optional palette order: the ones offered now (`only_offered`),
 /// or every one, as Settings › Shortcuts lists them. Hidden ones come too, marked: the palette
-/// leaves them out.
+/// leaves them out, and Settings › Shortcuts skips statically hidden argument-taking slash-only
+/// commands with no default binding.
 pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::commands::Command)> {
     all(app)
         .into_iter()
         .filter(|c| !only_offered || offered(app, c))
         .map(|c| {
+            let slash_only = c.slash_only && c.keybind.is_none() && c.follows.is_none();
             (c.order, crate::commands::Command {
                 id: c.id,
                 title: c.title,
@@ -747,6 +752,7 @@ pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::comma
                 keybind: c.keybind,
                 section: c.section,
                 hidden: c.hidden,
+                slash_only,
                 follows: c.follows,
                 featured: c.featured,
                 run: crate::commands::Run::Plugin(c.id),

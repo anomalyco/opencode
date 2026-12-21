@@ -5,7 +5,7 @@
 //! in an authoritative `Arc<rune::Keymap>` reclaimed on replacement.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -109,6 +109,9 @@ static STATE: RwLock<Snapshot> = RwLock::new(Snapshot::empty());
 static FLAGS: AtomicU8 = AtomicU8::new(0);
 /// Optional host callback invoked after [`apply`] installs new overrides (e.g. menu bar refresh).
 static ON_CHANGED: RwLock<Option<fn()>> = RwLock::new(None);
+/// Non-table command ids ignored by [`apply`] (statically hidden, argument-taking slash-only
+/// commands with no default binding); saved settings on disk remain untouched.
+static IGNORED: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
 /// Monotonic counter bumped whenever [`apply`] installs overrides, so regions and memos reading
 /// `Bind::keycaps()` / `Bind::label()` can track shortcut changes.
 static VERSION: AtomicU64 = AtomicU64::new(0);
@@ -192,6 +195,25 @@ pub fn set_on_changed(hook: fn()) {
     *ON_CHANGED.write().unwrap_or_else(|e| e.into_inner()) = Some(hook);
 }
 
+/// Replaces the set of non-table command ids ignored by [`apply`], returning `true` if changed.
+pub fn set_ignored(ids: BTreeSet<String>) -> bool {
+    let mut guard = IGNORED.write().unwrap_or_else(|e| e.into_inner());
+    if *guard == ids {
+        return false;
+    }
+    *guard = ids;
+    true
+}
+
+/// Adds non-table command ids ignored by [`apply`] without removing existing entries (used before
+/// a window's deferred plugins finish booting), returning `true` if the set grew.
+pub fn extend_ignored(ids: impl IntoIterator<Item = String>) -> bool {
+    let mut guard = IGNORED.write().unwrap_or_else(|e| e.into_inner());
+    let before = guard.len();
+    guard.extend(ids);
+    guard.len() != before
+}
+
 /// Installs `map` (command id to keybind) over the defaults and notifies any registered
 /// [`set_on_changed`] host hook.
 pub fn apply(map: &BTreeMap<String, String>) {
@@ -229,6 +251,7 @@ pub fn apply(map: &BTreeMap<String, String>) {
         None => rows.iter().any(|b| b.id == id),
     };
     let mut commands = Vec::new();
+    let ignored = (!map.is_empty()).then(|| IGNORED.read().unwrap_or_else(|e| e.into_inner()));
     for (id, spec) in map {
         if is_row(id.as_str()) {
             continue;
@@ -238,6 +261,12 @@ pub fn apply(map: &BTreeMap<String, String>) {
             Some(now) => now.to_owned(),
             None => id.clone(),
         };
+        if ignored
+            .as_ref()
+            .is_some_and(|set| set.contains(id.as_str()) || set.contains(resolved.as_str()))
+        {
+            continue;
+        }
         let Ok(kb) = KeyBindings::parse_alternatives(spec) else {
             continue;
         };
@@ -245,6 +274,7 @@ pub fn apply(map: &BTreeMap<String, String>) {
         commands.push((resolved.clone(), Arc::new(single_keybind(&kb, false))));
         bindings.push((resolved, kb));
     }
+    drop(ignored);
     let has_table = table.iter().any(Option::is_some);
     if !has_table {
         table = Vec::new();

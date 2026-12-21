@@ -135,6 +135,13 @@ pub(super) fn keybind_bindings(kb: &Keybind) -> KeyBindings {
     )
 }
 
+fn has_default_binding(c: &CommandItem) -> bool {
+    match c.keybind.as_ref() {
+        Some(kb) => !kb.chords().is_empty(),
+        None => c.chord.is_some(),
+    }
+}
+
 fn catalog_default_bindings(c: &CommandItem) -> KeyBindings {
     c.keybind
         .as_ref()
@@ -184,6 +191,7 @@ fn hash_catalog(catalog: &[CommandItem]) -> u64 {
             c.keybind.as_ref().map(Keybind::chords),
             c.has_keys,
             c.follows,
+            c.slash_only,
         )
             .hash(&mut h);
     }
@@ -261,6 +269,9 @@ pub(crate) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
         .collect();
     for c in catalog {
         if c.has_keys || seen.contains(c.id) {
+            continue;
+        }
+        if c.slash_only && !has_default_binding(&c) {
             continue;
         }
         let stored = overrides::bindings(c.id);
