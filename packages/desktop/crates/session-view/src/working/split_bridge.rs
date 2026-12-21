@@ -100,38 +100,66 @@ pub fn take_deferred<S: TimelineHost>(s: &mut S) -> (bool, bool) {
     };
     (DEFERRED_RENDERED.replace(false), sync)
 }
+fn set_state(next: u8, clear_req: bool) {
+    let prev = LOAD_STATE.replace(next);
+    let had_req = clear_req && LOAD_REQ.replace(false);
+    if prev != next || had_req {
+        MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
+        READY_GEN.with(Tracked::touch);
+    }
+}
+fn downgrade_active_turn() {
+    DEFERRED_SYNC.with(|c| if matches!(*c.borrow(), DeferredSync::ActiveTurn { .. }) { *c.borrow_mut() = DeferredSync::Sync; });
+}
+fn is_load_in_flight() -> bool {
+    HOOKS.get().is_none() && HOST_WAKE.get().is_some()
+        && (LOAD_STATE.get() == STATE_LOADING || (LOAD_STATE.get() == STATE_IDLE && LOAD_REQ.get()))
+}
+/// Returns `true` while an in-flight load is holding a deferred turn's footer against Copy flash.
+#[inline] pub fn is_holding_any_turn() -> bool {
+    is_load_in_flight() && DEFERRED_SYNC.with(|c| matches!(*c.borrow(), DeferredSync::ActiveTurn { .. }))
+}
 /// Records that the host split loader has started fetching `stream_motion`.
-#[inline] pub fn mark_loading() { LOAD_STATE.set(STATE_LOADING); }
+#[inline] pub fn mark_loading() { set_state(STATE_LOADING, false); }
 /// Records a transient load failure while the host loader holds an armed retry backoff timer.
-#[inline] pub fn mark_retry_backoff() { LOAD_STATE.set(STATE_BACKOFF); LOAD_REQ.set(false); }
+#[inline] pub fn mark_retry_backoff() { downgrade_active_turn(); set_state(STATE_BACKOFF, true); }
 /// Returns the bridge to idle after retry exhaustion so future demand can trigger another retry.
-#[inline] pub fn mark_retryable() { LOAD_STATE.set(STATE_IDLE); LOAD_REQ.set(false); }
+#[inline] pub fn mark_retryable() { downgrade_active_turn(); set_state(STATE_IDLE, true); }
 /// Records a permanent stale-build failure (`SplitError::Stale`); no further fetches will start.
-#[inline] pub fn mark_failed_stale() { LOAD_STATE.set(STATE_STALE); LOAD_REQ.set(false); DEFERRED_RENDERED.set(false); DEFERRED_SYNC.with(|c| *c.borrow_mut() = DeferredSync::None); }
+#[inline] pub fn mark_failed_stale() { DEFERRED_RENDERED.set(false); DEFERRED_SYNC.with(|c| *c.borrow_mut() = DeferredSync::None); set_state(STATE_STALE, true); }
 
 /// Installs the live `StreamMotionHooks` table for host `S` (idempotent). Invoked exclusively
 /// inside `#[rune::split("stream_motion")]` on split `wasm32` builds.
 pub fn install_hooks<S: TimelineHost>() {
     let _installed = HOOKS.get_or_init(build_hooks::<S>);
     LOAD_REQ.set(false);
-    if LOAD_STATE.replace(STATE_READY) != STATE_READY {
-        MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
-        READY_GEN.with(Tracked::touch);
-    }
+    set_state(STATE_READY, false);
+}
+
+fn subscribe_deferred() {
+    DEFERRED_RENDERED.set(true);
+    READY_GEN.with(|cell| Tracked::token(cell).record());
+    MEMO_GEN.with(rune::memo::track_generation);
+}
+pub(super) fn is_holding_turn(session: &str, run_key: &str) -> bool {
+    let held = is_load_in_flight() && DEFERRED_SYNC.with(|c| matches!(&*c.borrow(), DeferredSync::ActiveTurn { session: s, run_key: rk } if s == session && rk == run_key));
+    if held { subscribe_deferred(); }
+    held
+}
+pub(super) fn held_turn_stamp(session: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if !is_load_in_flight() { return 0; }
+    DEFERRED_SYNC.with(|c| match &*c.borrow() {
+        DeferredSync::ActiveTurn { session: s, run_key } if s == session => { let mut h = DefaultHasher::new(); run_key.hash(&mut h); h.finish() | 1 }
+        _ => 0,
+    })
 }
 
 fn request_load() {
     if HOOKS.get().is_some() || LOAD_STATE.get() != STATE_IDLE { return; }
     if !LOAD_REQ.replace(true) && let Some(wake) = HOST_WAKE.get() { wake(); }
 }
-
-fn defer_render() {
-    if LOAD_STATE.get() == STATE_STALE { return; }
-    DEFERRED_RENDERED.set(true);
-    READY_GEN.with(|cell| Tracked::token(cell).record());
-    MEMO_GEN.with(rune::memo::track_generation);
-    request_load();
-}
+fn defer_render() { if LOAD_STATE.get() != STATE_STALE { subscribe_deferred(); request_load(); } }
 
 fn mark_sync_needed() {
     DEFERRED_SYNC.with(|c| if matches!(*c.borrow(), DeferredSync::None) { *c.borrow_mut() = DeferredSync::Sync; });
@@ -250,7 +278,10 @@ pub(super) fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut Tx, check_tracked: 
     }
     if LOAD_STATE.get() != STATE_STALE {
         prune_deferred_turn(active_sid);
-        if let Some(sid) = active_sid.filter(|_| active_live || active_draining) { record_active_turn(s, sid); request_load(); }
+        if let Some(sid) = active_sid.filter(|_| active_live || active_draining) {
+            request_load();
+            if is_load_in_flight() { record_active_turn(s, sid); } else { mark_sync_needed(); }
+        }
         else if any_tracked_live || has_unloaded_state(s.working_state(), active_sid) || s.line_hold().next_wake_due().is_some() { request_sync_load(); }
     }
     if labels_settled {

@@ -262,6 +262,8 @@ impl Working {
             self.landings.session_stamp(session),
         )
             .hash(&mut h);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        split_bridge::held_turn_stamp(session).hash(&mut h);
         h.finish()
     }
 
@@ -284,7 +286,11 @@ impl Working {
     }
     /// True while `(session, run_key)` is waiting on `El::on_growth_settled` after stream end.
     pub fn is_settling(&self, session: &str, run_key: &str) -> bool {
-        matches!(&self.handoff, Handoff::Settling { owner, .. } if owner.session == session && owner.run_key == run_key)
+        let settling = matches!(&self.handoff, Handoff::Settling { owner, .. } if owner.session == session && owner.run_key == run_key);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { settling || split_bridge::is_holding_turn(session, run_key) }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { settling }
     }
     /// Last live activity seen for `session`, preserved across `Handoff::Settling`.
     pub fn settling_activity(&self, session: &str) -> Option<LiveActivity> {

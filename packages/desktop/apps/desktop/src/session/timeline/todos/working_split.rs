@@ -16,8 +16,8 @@ use std::{cell::{Cell, RefCell}, sync::Arc, time::Duration};
 use opencode_kernel::Slot;
 use rune::{Tracked, Tx, WakeKey, Waker, split::{DEFAULT_SPLIT_SLOT_OPTIONS, SplitSlot, slot_with}};
 use session_view::working::split_bridge::{
-    has_request, is_ready, mark_failed_stale, mark_loading, mark_retry_backoff, mark_retryable,
-    register_wake, take_deferred, take_request,
+    has_request, is_holding_any_turn, is_ready, mark_failed_stale, mark_loading,
+    mark_retry_backoff, mark_retryable, register_wake, take_deferred, take_request,
 };
 
 use crate::App;
@@ -207,8 +207,18 @@ fn step_slot(st: &mut StreamMotionSplit, load_req: bool, now: f64, tx: &mut Tx) 
     slot_failed_stale(&st.slot).map_or(Outcome::Pending, |stale| record_failure(st, stale, tx.clock()))
 }
 
+fn release_hold_if_dropped(s: &App, tx: &mut Tx, was_holding: bool) -> bool {
+    if !was_holding || is_holding_any_turn() { return false; }
+    tx.invalidate_memos_by_prefix("");
+    Tracked::touch(&s.timeline_fx.working);
+    tx.wake_after(Duration::ZERO);
+    wake_app(s);
+    true
+}
+
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if SETTLED.get() || is_ready() { return false; }
+    let was_holding = is_holding_any_turn();
     let load_req = take_request() || (slot_ref(s).is_none_or(|st| st.phase == LoadPhase::Idle) && has_running(s));
     let now = tx.clock();
     if load_req && let Some(st) = slot_mut(s) && matches!(st.phase, LoadPhase::Failed { stale: false }) && !st.pending_retry {
@@ -216,16 +226,16 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         mark_retry_backoff();
     }
     match slot_ref(s) {
-        None if !load_req => return false,
-        Some(st) if st.phase == LoadPhase::Initialized => { settle(s, tx); return false; }
-        Some(st) if is_stale(st) => { mark_failed_stale(); settle(s, tx); return false; }
-        Some(st) if !needs_poll_step(st, load_req, now) => { sync_wake(s, tx, next_wake(st), now); return false; }
+        None if !load_req => return release_hold_if_dropped(s, tx, was_holding),
+        Some(st) if st.phase == LoadPhase::Initialized => { settle(s, tx); return release_hold_if_dropped(s, tx, was_holding); }
+        Some(st) if is_stale(st) => { mark_failed_stale(); settle(s, tx); return release_hold_if_dropped(s, tx, was_holding); }
+        Some(st) if !needs_poll_step(st, load_req, now) => { sync_wake(s, tx, next_wake(st), now); return release_hold_if_dropped(s, tx, was_holding); }
         _ => {}
     }
     ensure_waker(s);
     match step_slot(slot_init(s), load_req, now, tx) {
-        Outcome::Pending | Outcome::Failed { stale: false } => { sync_wake(s, tx, slot_ref(s).and_then(next_wake), tx.clock()); false }
-        Outcome::Failed { stale: true } => { mark_failed_stale(); settle(s, tx); false }
+        Outcome::Pending | Outcome::Failed { stale: false } => { sync_wake(s, tx, slot_ref(s).and_then(next_wake), tx.clock()); release_hold_if_dropped(s, tx, was_holding) }
+        Outcome::Failed { stale: true } => { mark_failed_stale(); settle(s, tx); release_hold_if_dropped(s, tx, was_holding) }
         Outcome::Ready(module) => {
             settle(s, tx);
             (module.install_hooks)();
