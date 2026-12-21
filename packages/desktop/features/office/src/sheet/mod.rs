@@ -119,12 +119,14 @@ fn build_grid(id: u64, snap: &Snapshot, labels: &Labels, focus: Color, key: &str
         let [x, y, w, h] = frame.viewport.map(|v| v as f32);
         content = content.child(el().key("office-sheet-cells").absolute(header_w + x, HEADER_H + y).size(w, h).fill(Color::WHITE).effect(registry::sheet_mark(id))).child(selection(frame, header_w, range, active)).children(links(frame, header_w, &labels.name));
     }
-    // A drag steps the selection every frame: the strips build again only when the frame or the
-    // tracks they light change, and each header only when its own place or lighting does.
-    let frame_key = snap.frame.as_ref().map_or(0, |f| std::sync::Arc::as_ptr(f).addr());
+    // A drag steps the selection every frame: the track subtrees build again only when the frame
+    // or the tracks they light change, not when overscroll grows `content_w` / `content_h`.
+    // `bitmap.seq` is monotonic (0 for `None`), so freed `Arc` addresses cannot cause stale hits.
+    let frame_key = snap.frame.as_ref().map_or(0, |f| f.bitmap.seq);
+    let frame = snap.frame.as_deref();
     content = content
-        .child(with_u64_key("office-sheet-columns-", id, |k| memo(k, (frame_key, header_w.to_bits(), content_w.to_bits(), range[1], range[3]), || column_headers(snap, header_w, content_w, range))))
-        .child(with_u64_key("office-sheet-rows-", id, |k| memo(k, (frame_key, header_w.to_bits(), content_h.to_bits(), range[0], range[2]), || row_headers(snap, header_w, content_h, range))));
+        .child(column_headers(id, frame, frame_key, header_w, content_w, range))
+        .child(row_headers(id, frame, frame_key, header_w, content_h, range));
     let mut grid = col()
         .key(key.to_owned())
         .role("grid")
@@ -141,7 +143,7 @@ fn build_grid(id: u64, snap: &Snapshot, labels: &Labels, focus: Color, key: &str
     if let Some(cell) = active_cell(snap) {
         grid = grid.active_descendant(cell);
     }
-    grid.child(content).child(reader(snap, range)).child(ring(v.size, header_w + content_w.max(1.0), focus))
+    grid.child(content).child(reader(id, snap, frame_key, range)).child(ring(v.size, header_w + content_w.max(1.0), focus))
 }
 
 /// The keyboard's ring, over the cells and headers as Desktop's overlay lies over its canvas
@@ -191,46 +193,59 @@ fn column_name(index: u32) -> String {
 }
 
 /// The strip of column letters, held at the top as the sheet scrolls down; the selected columns
-/// lit.
-fn column_headers(snap: &Snapshot, header_w: f32, content_w: f32, range: Range) -> El {
+/// lit. The outer sticky strip holds the live width, X clip, bottom edge, and corner so the
+/// memoized tracks survive overscroll.
+fn column_headers(id: u64, frame: Option<&SheetFrame>, frame_key: u64, header_w: f32, content_w: f32, range: Range) -> El {
     let width = header_w + content_w.max(1.0);
-    let strip = el().key("office-sheet-columns").w(width).h(HEADER_H).fill(ink_header()).sticky_top(0.0).cursor(Cursor::Default);
-    let (mut paint, mut labels) = (Shape::new(), Vec::new());
-    if let Some(frame) = &snap.frame {
-        let x0 = header_w + frame.viewport[0] as f32;
-        let offsets = &frame.grid.col_offsets;
-        for (position, pair) in offsets.windows(2).enumerate() {
-            let index = track(frame.grid.start_col, frame.grid.col_indices.as_deref(), position);
-            let selected = index >= range[1] && index <= range[3];
-            let (x, w) = (x0 + pair[0], pair[1] - pair[0]);
-            paint = header_paint(paint, [x, 0.0, w, HEADER_H], selected, true, header_w..width);
-            labels.push(with_u64_key("office-col-", u64::from(index), |k| memo(k, (x.to_bits(), w.to_bits(), selected), || header_label(x, 0.0, w, HEADER_H, column_name(index), selected, true))));
-        }
-    }
+    let tracks = with_u64_key("office-sheet-columns-", id, |k| memo(k, (frame_key, header_w.to_bits(), range[1], range[3]), || column_tracks(frame, header_w, range)));
     // `paintHeaders` draws the edge along the cells over every header.
-    paint = paint.line([0.0, HEADER_H], [width, HEADER_H], 1.0, LineCap::Butt, ink_edge());
+    let edge = canvas(Shape::new().line([0.0, HEADER_H], [width, HEADER_H], 1.0, LineCap::Butt, ink_edge())).key("office-sheet-columns-edge").absolute(0.0, 0.0).size(width, HEADER_H + 1.0).inert();
+    el().key("office-sheet-columns").w(width).h(HEADER_H).fill(ink_header()).sticky_top(0.0).cursor(Cursor::Default).clip_x().child(tracks).child(edge).child(corner(header_w))
+}
+
+fn column_tracks(frame: Option<&SheetFrame>, header_w: f32, range: Range) -> El {
+    let Some(frame) = frame else { return el().absolute(0.0, 0.0).size(0.0, 0.0).inert() };
+    let x0 = header_w + frame.viewport[0] as f32;
+    let (mut paint, mut labels, mut span) = (Shape::new(), Vec::new(), header_w);
+    for (position, pair) in frame.grid.col_offsets.windows(2).enumerate() {
+        let index = track(frame.grid.start_col, frame.grid.col_indices.as_deref(), position);
+        let selected = index >= range[1] && index <= range[3];
+        let (x, w) = (x0 + pair[0], pair[1] - pair[0]);
+        if w > 0.0 {
+            span = span.max(x + w + 1.0);
+        }
+        paint = header_paint(paint, [x, 0.0, w, HEADER_H], selected, true, header_w..f32::INFINITY);
+        labels.push(with_u64_key("office-col-", u64::from(index), |k| memo(k, (x.to_bits(), w.to_bits(), selected), || header_label(x, 0.0, w, HEADER_H, column_name(index), selected, true))));
+    }
     // The canvas under the labels, as Desktop's draws its tints before its text.
-    strip.child(canvas(paint).key("office-sheet-columns-paint").absolute(0.0, 0.0).size(width, HEADER_H + 1.0).inert()).children(labels).child(corner(header_w))
+    el().absolute(0.0, 0.0).size(span, HEADER_H).inert().child(canvas(paint).key("office-sheet-columns-paint").absolute(0.0, 0.0).size(span, HEADER_H).inert()).children(labels)
 }
 
 /// The strip of row numbers, held at the left as the sheet scrolls across; the selected rows lit.
-fn row_headers(snap: &Snapshot, header_w: f32, content_h: f32, range: Range) -> El {
+/// The outer sticky strip holds the live height, Y clip, and right edge so the memoized tracks
+/// survive overscroll.
+fn row_headers(id: u64, frame: Option<&SheetFrame>, frame_key: u64, header_w: f32, content_h: f32, range: Range) -> El {
     let height = content_h.max(1.0);
-    let strip = el().key("office-sheet-rows").absolute(0.0, HEADER_H).w(header_w).h(height).fill(ink_header()).sticky_left(0.0).cursor(Cursor::Default);
-    let (mut paint, mut labels) = (Shape::new(), Vec::new());
-    if let Some(frame) = &snap.frame {
-        let y0 = frame.viewport[1] as f32;
-        let offsets = &frame.grid.row_offsets;
-        for (position, pair) in offsets.windows(2).enumerate() {
-            let index = track(frame.grid.start_row, frame.grid.row_indices.as_deref(), position);
-            let selected = index >= range[0] && index <= range[2];
-            let (y, h) = (y0 + pair[0], pair[1] - pair[0]);
-            paint = header_paint(paint, [0.0, y, header_w, h], selected, false, 0.0..height);
-            labels.push(with_u64_key("office-row-", u64::from(index), |k| memo(k, (y.to_bits(), h.to_bits(), header_w.to_bits(), selected), || header_label(0.0, y, header_w, h, (index + 1).to_string(), selected, false))));
+    let tracks = with_u64_key("office-sheet-rows-", id, |k| memo(k, (frame_key, header_w.to_bits(), range[0], range[2]), || row_tracks(frame, header_w, range)));
+    let edge = canvas(Shape::new().line([header_w, 0.0], [header_w, height], 1.0, LineCap::Butt, ink_edge())).key("office-sheet-rows-edge").absolute(0.0, 0.0).size(header_w + 1.0, height).inert();
+    el().key("office-sheet-rows").absolute(0.0, HEADER_H).w(header_w).h(height).fill(ink_header()).sticky_left(0.0).cursor(Cursor::Default).clip_y().child(tracks).child(edge)
+}
+
+fn row_tracks(frame: Option<&SheetFrame>, header_w: f32, range: Range) -> El {
+    let Some(frame) = frame else { return el().absolute(0.0, 0.0).size(0.0, 0.0).inert() };
+    let y0 = frame.viewport[1] as f32;
+    let (mut paint, mut labels, mut span) = (Shape::new(), Vec::new(), 1.0_f32);
+    for (position, pair) in frame.grid.row_offsets.windows(2).enumerate() {
+        let index = track(frame.grid.start_row, frame.grid.row_indices.as_deref(), position);
+        let selected = index >= range[0] && index <= range[2];
+        let (y, h) = (y0 + pair[0], pair[1] - pair[0]);
+        if h > 0.0 {
+            span = span.max(y + h + 1.0);
         }
+        paint = header_paint(paint, [0.0, y, header_w, h], selected, false, 0.0..f32::INFINITY);
+        labels.push(with_u64_key("office-row-", u64::from(index), |k| memo(k, (y.to_bits(), h.to_bits(), header_w.to_bits(), selected), || header_label(0.0, y, header_w, h, (index + 1).to_string(), selected, false))));
     }
-    paint = paint.line([header_w, 0.0], [header_w, height], 1.0, LineCap::Butt, ink_edge());
-    strip.child(canvas(paint).key("office-sheet-rows-paint").absolute(0.0, 0.0).size(header_w + 1.0, height).inert()).children(labels)
+    el().absolute(0.0, 0.0).size(header_w, span).inert().child(canvas(paint).key("office-sheet-rows-paint").absolute(0.0, 0.0).size(header_w, span).inert()).children(labels)
 }
 
 /// The select-all corner over both strips, with Excel's small triangle pointing at the cells and
@@ -357,31 +372,47 @@ fn active_cell(snap: &Snapshot) -> Option<String> {
 
 /// The grid screen readers hear (`sr-only`): the block's rows and columns but the hidden ones,
 /// each cell's text as it shows, the selected ones marked. Nothing of it draws.
-fn reader(snap: &Snapshot, range: Range) -> El {
+fn reader(id: u64, snap: &Snapshot, frame_key: u64, range: Range) -> El {
     let Some(read) = &snap.read else { return el() };
-    let layout = snap.layout.clone().unwrap_or_default();
+    let layout = snap.layout.as_deref();
+    let hidden_cols: &[[u32; 2]] = layout.map_or(&[], |l| l.hidden_cols.as_slice());
+    let hidden_rows: &[[u32; 2]] = layout.map_or(&[], |l| l.hidden_rows.as_slice());
     let [top, left, bottom, right] = read.range;
-    let columns: Vec<u32> = (left..=right.min(LAST_CELL[1])).filter(|c| !hidden_at(&layout.hidden_cols, *c)).collect();
-    let mut head = el().role("row").child(el().role("columnheader"));
-    for c in &columns {
-        head = head.child(el().role("columnheader").label(column_name(*c)));
-    }
+    // Borrow `snap.layout` (0 when `None`) instead of allocating `Arc::default()` every frame, and
+    // mix in `id`, monotonic `frame_key`, and `active_sheet` to guard against `Arc`/`Rc` ABA reuse.
+    let layout_key = (id, frame_key, snap.active_sheet, snap.layout.as_ref().map_or(0, |l| std::sync::Arc::as_ptr(l).addr()));
+    let read_key = (std::rc::Rc::as_ptr(read).addr(), read.range);
+    let columns = std::cell::OnceCell::new();
+    let head = with_u64_key("office-reader-head-", id, |k| {
+        memo(k, (layout_key, left, right), || {
+            let mut row = el().role("row").child(el().role("columnheader"));
+            for &c in visible_columns(&columns, left, right, hidden_cols) {
+                row = row.child(el().role("columnheader").label(column_name(c)));
+            }
+            row
+        })
+    });
     let mut grid = el().key("office-sheet-reader").absolute(0.0, 0.0).size(1.0, 1.0).clip_rounded(0.0).child(head);
-    for r in (top..=bottom.min(LAST_CELL[0])).filter(|r| !hidden_at(&layout.hidden_rows, *r)) {
+    for r in (top..=bottom.min(LAST_CELL[0])).filter(|r| !hidden_at(hidden_rows, *r)) {
         // A row builds again only when the block or the selected part of it changes, so a drag
         // down rebuilds the row it reaches, not the block.
         let span = (r >= range[0] && r <= range[2]).then(|| (range[1].max(left), range[3].min(right)));
-        let key = (std::rc::Rc::as_ptr(read).addr(), std::sync::Arc::as_ptr(&layout).addr(), r, span);
+        let key = (read_key, layout_key, r, span);
         grid = grid.child(with_u64_key("office-reader-row-", u64::from(r), |k| {
             memo(k, key, || {
                 let mut row = el().role("row").child(el().role("rowheader").label((r + 1).to_string()));
-                for c in &columns {
-                    let text = read.texts.get((r - top) as usize).and_then(|t| t.get((*c - left) as usize)).cloned().unwrap_or_default();
-                    row = row.child(el().key(cell_key([r, *c])).role("gridcell").label(text).focus_selected(contains(range, [r, *c])));
+                for &c in visible_columns(&columns, left, right, hidden_cols) {
+                    let text = read.texts.get((r - top) as usize).and_then(|t| t.get((c - left) as usize)).cloned().unwrap_or_default();
+                    row = row.child(el().key(cell_key([r, c])).role("gridcell").label(text).focus_selected(contains(range, [r, c])));
                 }
                 row
             })
         }));
     }
     grid
+}
+
+/// Computes the reader block's visible column indices at most once, only when a memo misses.
+fn visible_columns<'a>(cell: &'a std::cell::OnceCell<Vec<u32>>, left: u32, right: u32, hidden: &[[u32; 2]]) -> &'a [u32] {
+    cell.get_or_init(|| (left..=right.min(LAST_CELL[1])).filter(|c| !hidden_at(hidden, *c)).collect()).as_slice()
 }
