@@ -356,7 +356,7 @@
   "rune.browser.audio.muteSession": "सेशन का ऑडियो म्यूट करें",
   "rune.browser.audio.playing": "ऑडियो चल रहा है: टैब दिखाएँ",
   "rune.browser.audio.unmuteSession": "सेशन का ऑडियो अनम्यूट करें",
-  "rune.navigation.age.days": "{{count}}दि",
+  "rune.navigation.age.days": "{{count}}दिन",
   "rune.navigation.age.hours": "{{count}}घं",
   "rune.navigation.age.minutes": "{{count}}मि",
   "rune.navigation.age.months": "{{count}}माह",

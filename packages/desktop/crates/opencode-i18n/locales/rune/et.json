@@ -390,7 +390,7 @@
   "rune.navigation.section.hideAll": "Peida kõik",
   "rune.navigation.section.idle": "Ootel",
   "rune.navigation.section.needsYou": "Vajab sind",
-  "rune.navigation.sort.description": "Hiljutised loetleb kõik seansid; Käsitsi loetleb avatud vahekaardid sinu enda järjestuses",
+  "rune.navigation.sort.description": "Hiljutised loetlevad kõik seansid; Käsitsi: avatud vahekaardid sinu enda järjestuses",
   "rune.navigation.sort.manual": "Käsitsi",
   "rune.navigation.sort.recent": "Hiljutised",
   "rune.navigation.sort.title": "Sorteeri",

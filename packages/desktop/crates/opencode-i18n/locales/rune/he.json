@@ -357,7 +357,7 @@
   "rune.browser.audio.playing": "שמע מתנגן: הצגת הכרטיסייה",
   "rune.browser.audio.unmuteSession": "ביטול השתקת שמע ההפעלה",
   "rune.navigation.age.days": "{{count}} ימ׳",
-  "rune.navigation.age.hours": "{{count}} ש׳",
+  "rune.navigation.age.hours": "{{count}} שע׳",
   "rune.navigation.age.minutes": "{{count}} דק׳",
   "rune.navigation.age.months": "{{count}} חוד׳",
   "rune.navigation.age.now": "עכשיו",

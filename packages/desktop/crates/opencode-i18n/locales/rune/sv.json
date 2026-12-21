@@ -359,7 +359,7 @@
   "rune.navigation.age.days": "{{count}}d",
   "rune.navigation.age.hours": "{{count}}h",
   "rune.navigation.age.minutes": "{{count}}m",
-  "rune.navigation.age.months": "{{count}}md",
+  "rune.navigation.age.months": "{{count}}mån",
   "rune.navigation.age.now": "nu",
   "rune.navigation.age.weeks": "{{count}}v",
   "rune.navigation.age.years": "{{count}}år",
@@ -398,5 +398,5 @@
   "rune.navigation.view.row": "Visa",
   "rune.rename.auto": "Automatisk",
   "rune.sections.addTo": "Lägg till i sektion",
-  "rune.sidebar.unsentDraft": "Oskickat utkast"
+  "rune.sidebar.unsentDraft": "Ej skickat utkast"
 }

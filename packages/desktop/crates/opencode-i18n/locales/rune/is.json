@@ -390,13 +390,13 @@
   "rune.navigation.section.hideAll": "Fela allar",
   "rune.navigation.section.idle": "Aðgerðalaust",
   "rune.navigation.section.needsYou": "Þarfnast þín",
-  "rune.navigation.sort.description": "Nýlegar listar allar setur; Handvirkt listar opna flipana þína í þeirri röð sem þú setur þá",
+  "rune.navigation.sort.description": "Nýlegar lista allar setur; Handvirkt listar opna flipana þína í þeirri röð sem þú setur þá",
   "rune.navigation.sort.manual": "Handvirkt",
   "rune.navigation.sort.recent": "Nýlegar",
   "rune.navigation.sort.title": "Raða",
   "rune.navigation.view.actions": "Aðgerðir",
   "rune.navigation.view.row": "Sýna",
   "rune.rename.auto": "Sjálfvirkt",
-  "rune.sections.addTo": "Bæta við hluta",
+  "rune.sections.addTo": "Bæta í hluta",
   "rune.sidebar.unsentDraft": "Ósent uppkast"
 }

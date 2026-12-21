@@ -359,7 +359,7 @@
   "rune.navigation.age.days": "{{count}}g",
   "rune.navigation.age.hours": "{{count}}h",
   "rune.navigation.age.minutes": "{{count}}min",
-  "rune.navigation.age.months": "{{count}}mes",
+  "rune.navigation.age.months": "{{count}}mesi",
   "rune.navigation.age.now": "ora",
   "rune.navigation.age.weeks": "{{count}}sett",
   "rune.navigation.age.years": "{{count}}a",
