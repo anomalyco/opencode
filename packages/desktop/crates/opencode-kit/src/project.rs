@@ -483,7 +483,12 @@ pub fn directory_vcs(directory: &str) -> Option<bool> {
                             crate::path::same(crate::path::trim(root), crate::path::trim(directory))
                         }
                     })
-                    .max_by_key(|(root, _)| crate::path::trim(root).len())
+                    .max_by(|(ra, _), (rb, _)| {
+                        crate::path::trim(ra)
+                            .len()
+                            .cmp(&crate::path::trim(rb).len())
+                            .then_with(|| ra.as_str().cmp(rb.as_str()))
+                    })
                     .map(|(root, vcs)| (crate::path::trim(root).len(), *vcs))
             })
     });
@@ -496,7 +501,13 @@ pub fn directory_vcs(directory: &str) -> Option<bool> {
                 map.iter()
                     .flat_map(|(id, dirs)| dirs.as_slice().iter().map(move |d| (id, d)))
                     .filter(|(_, root)| crate::path::contains(root, directory))
-                    .max_by_key(|(_, root)| crate::path::trim(root).len())
+                    .max_by(|(id_a, ra), (id_b, rb)| {
+                        crate::path::trim(ra)
+                            .len()
+                            .cmp(&crate::path::trim(rb).len())
+                            .then_with(|| ra.as_str().cmp(rb.as_str()))
+                            .then_with(|| id_a.as_str().cmp(id_b.as_str()))
+                    })
                     .map(|(id, root)| (crate::path::trim(root).len(), id.clone()))
             })
     });
