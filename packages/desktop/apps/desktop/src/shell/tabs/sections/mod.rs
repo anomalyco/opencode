@@ -26,6 +26,8 @@ pub use ops::{
     move_to, on_tab_closed, press, put_back, remove_section, reopen_tab_index,
     reorder_section, restore_closed, run_undo, session_count, tab_drag, toggle, undo_at, ungroup,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use ops::{land, torn_out};
 pub(crate) use ops::{shown_items, viewport_bounds_from_items_y};
 
 use crate::App;
@@ -143,10 +145,11 @@ impl Feature<App> for SidebarSectionsFeature {
         builder.register_escape_layer(EscapeLayer::<App>::new(
             "escape.sidebar_sections_drag",
             crate::overlays::escape_band::CHROME,
-            |s| state(s).drag.is_gesture(),
+            |s| state(s).drag.is_gesture() || ops::torn_out(s),
             |s, _, tx| {
                 let now = tx.clock();
                 let reduced_motion = *s.appearance_state.reduced_motion;
+                ops::cancel_tab_tear(s);
                 s.kernel.slots.untracked(&LIVE).last_auto_scroll_at.set(None);
                 if drag::step(&mut state_mut(s).drag, drag::Event::Cancel { now, reduced_motion }) == drag::Effect::Redraw {
                     tx.animated();
@@ -641,6 +644,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             naming_step(s, naming::Event::Commit, tx);
             changed = true;
         }
+        ops::cancel_tab_tear(s);
         if has_drag {
             state_mut(s).drag = drag::DragState::Idle;
             changed = true;

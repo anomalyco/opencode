@@ -31,15 +31,46 @@ impl crate::App {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use rune::{AppHandle, Tx, WindowHandle};
+    #[cfg(target_os = "macos")]
+    use rune::{MacTabbingMode, MacWindowOptions};
+    use rune::{AppHandle, Tx, WindowHandle, WindowPlacement, WindowSpec};
     use rune_kit::shell::{TabTearMove, TabTearOut};
     use session_view::composer::mode::{Event as ModeEvent, Mode as ComposerMode};
 
-    use super::super::open::{Seed, open};
-    use super::super::store::{self, Frame};
     use super::super::Window;
+    use super::super::open::{Seed, open};
+    use super::super::placement::Placement;
+    use super::super::store::{self, Frame};
     use crate::App;
     use crate::tabs::Tab;
+    use crate::tabs::sections::{
+        self, Drop as SectionDrop,
+        drag::{self as section_drag, DragState as SectionDragState},
+    };
+
+    /// AppKit `NSWindowCollectionBehavior` mask for a floating torn-tab preview so it stays on the
+    /// active Space (including over a full-screen Space) without tiling or spawning a new Space:
+    /// `MoveToActiveSpace` (`1 << 1`) | `FullScreenAuxiliary` (`1 << 8`)
+    /// | `FullScreenDisallowsTiling` (`1 << 12`).
+    #[cfg(target_os = "macos")]
+    const TORN_COLLECTION_BEHAVIOR: usize = (1 << 1) | (1 << 8) | (1 << 12);
+
+    /// Configures a `Life::Torn` preview window as a click-through, floating ordinary window so
+    /// the source strip keeps the drag, macOS stays on the active Space before drop, and
+    /// `keep_torn` can promote the window in place.
+    pub(super) fn configure_preview(mut spec: WindowSpec<App>) -> WindowSpec<App> {
+        spec.options.click_through = true;
+        spec.options.always_on_top = true;
+        #[cfg(target_os = "macos")]
+        {
+            spec = spec.macos_window(
+                MacWindowOptions::default()
+                    .tabbing_mode(MacTabbingMode::Disallowed)
+                    .collection_behavior(TORN_COLLECTION_BEHAVIOR),
+            );
+        }
+        spec
+    }
 
     /// A tab on its way out of this window.
     #[derive(Default)]
@@ -53,6 +84,14 @@ mod native {
         /// Whether `(server, id)` (`draft = true` for a draft tab) is currently torn out in flight.
         pub fn dragging(&self, server: &opencode_kit::servers::ServerKey, id: &str, draft: bool) -> bool {
             matches!(self, Self::Out(out) if out.tab.is_draft() == draft && out.tab.is(server, id))
+        }
+
+        /// The `Tab::uid_str` currently torn out in flight, if any.
+        pub fn dragging_uid(&self) -> Option<&str> {
+            match self {
+                Self::Out(out) => Some(out.tab.uid_str()),
+                Self::Idle => None,
+            }
         }
     }
 
@@ -90,13 +129,16 @@ mod native {
         /// The strip's tear-out gesture, on each move while the button is down.
         pub(crate) fn tear_move(&mut self, m: TabTearMove, tx: &mut Tx) {
             let Some(point) = m.screen_point else { return };
-            match (matches!(self.window.tear, Tear::Out(_)), m.torn) {
+            let was_out = matches!(self.window.tear, Tear::Out(_));
+            match (was_out, m.torn) {
                 (false, true) => self.tear_open(&m, point),
                 (true, true) => self.tear_follow(point),
                 (true, false) => self.tear_back(),
                 (false, false) => {}
             }
-            tx.live_only();
+            if matches!(self.window.tear, Tear::Out(_)) == was_out {
+                tx.live_only();
+            }
         }
 
         /// The torn tab's window under the pointer; hidden while the pointer is over another
@@ -169,6 +211,9 @@ mod native {
                     // Promote only while the preview window is still alive; if it failed or closed
                     // before release, keep the source tab intact.
                     if super::super::keep_torn(&out.id, &out.handle) {
+                        out.handle.set_click_through(false).ok();
+                        out.handle.set_always_on_top(false);
+                        out.handle.set_collection_behavior(None);
                         out.handle.show();
                         out.handle.focus();
                         self.tab_moved_out(&out.tab.uid(), tx);
@@ -180,7 +225,10 @@ mod native {
         /// `poll`: a gesture that ended without a release (Escape, the window losing focus) takes
         /// its window back.
         pub(crate) fn poll_tear(&mut self) {
-            if matches!(self.window.tear, Tear::Out(_)) && !self.gestures.tab_drag.torn_out() {
+            if matches!(self.window.tear, Tear::Out(_))
+                && !self.gestures.tab_drag.torn_out()
+                && !sections::torn_out(self)
+            {
                 self.tear_back();
             }
         }
@@ -223,8 +271,38 @@ mod native {
             let zoom = self.effective_zoom();
             let x = ((strip[0] + grab[0] * zoom) * scale).round() as i32 + inset.0;
             let y = ((strip[1] + grab[1] * zoom) * scale).round() as i32 + inset.1;
-            let frame = Frame { x: Some(point.0 - x), y: Some(point.1 - y), width: p.content_size.0, height: p.content_size.1, ..Frame::default() };
+            let (width, height) = self.torn_size(&p);
+            let frame = Frame { x: Some(point.0 - x), y: Some(point.1 - y), width, height, ..Frame::default() };
             Some((frame, (x, y)))
+        }
+
+        /// Preview content size in physical pixels: prefers the restored size while full screen
+        /// so dragging out of a full-screen window does not open a full-monitor preview.
+        fn torn_size(&self, p: &WindowPlacement) -> (u32, u32) {
+            if !p.full_screen {
+                return p.content_size;
+            }
+            let smaller = |&(w, h): &(u32, u32)| {
+                w > 0 && h > 0 && (p.content_size.0 == 0 || w < p.content_size.0 || h < p.content_size.1)
+            };
+            let saved = match self.window.placement.get() {
+                Placement::Placed { normal, .. } | Placement::Opening { normal: Some(normal), .. } => Some(normal.size),
+                _ => None,
+            };
+            p.restore
+                .map(|(_, size)| size)
+                .filter(|&(w, h)| w > 0 && h > 0)
+                .or_else(|| saved.filter(smaller))
+                .unwrap_or_else(|| {
+                    let s = if p.scale.is_finite() && p.scale > 0.0 { p.scale } else { 1.0 };
+                    let w = (1280.0 * s).round().max(1.0) as u32;
+                    let h = (800.0 * s).round().max(1.0) as u32;
+                    if p.content_size.0 > 0 && p.content_size.1 > 0 {
+                        (w.min(p.content_size.0), h.min(p.content_size.1))
+                    } else {
+                        (w, h)
+                    }
+                })
         }
 
         /// Whether a tab can leave the strip for a window of its own or another window's strip:
@@ -255,15 +333,86 @@ mod native {
         /// A tab dragged from another window is over this window's strip at `at` (window points), or
         /// left it: the strip opens a gap where it would land (`TabDragState::set_incoming`).
         pub(crate) fn tab_incoming(&mut self, at: Option<[f32; 2]>, tx: &mut Tx) -> bool {
+            if self.uses_section_strip() {
+                let mut changed = false;
+                if self.gestures.tab_drag.incoming_slot().is_some() {
+                    self.gestures.tab_drag.set_incoming(None);
+                    changed = true;
+                }
+                changed |= match at.and_then(|p| self.section_content_y(p)) {
+                    Some(y) => {
+                        let items = sections::shown_items(self);
+                        let style = crate::view::sidebar::sections::look::section_style(self);
+                        if let Some(next) = section_drag::incoming_state(
+                            &self.kernel.slots.untracked(&sections::SECTIONS).drag,
+                            &items,
+                            style,
+                            y,
+                        ) {
+                            sections::state_mut(self).drag = next;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    None => self.clear_section_incoming(),
+                };
+                if changed {
+                    tx.animated();
+                } else {
+                    tx.live_only();
+                }
+                return changed;
+            }
+            let cleared_sec = self.clear_section_incoming();
             let open = self.gestures.tab_drag.incoming_slot().is_some();
             // The strip lays out in the view's points, the window's over its zoom.
             let zoom = self.effective_zoom();
             self.gestures.tab_drag.set_incoming(at.map(|a| a.map(|v| v / zoom)));
-            if !open && at.is_none() {
+            if !cleared_sec && !open && at.is_none() {
                 tx.live_only();
                 return false;
             }
             true
+        }
+
+        fn uses_section_strip(&self) -> bool {
+            sections::on(self)
+                && self.shows_sidebar()
+                && !self.window.is_settings()
+                && (*self.sidebar_open || self.peek_state_untracked().open() || self.fixture_run.stage.is_some())
+        }
+
+        fn section_content_y(&self, at: [f32; 2]) -> Option<f32> {
+            let [_, items_y, _, _] = sections::items_window_box(self)?;
+            Some(at[1] / self.effective_zoom() - items_y)
+        }
+
+        fn clear_section_incoming(&mut self) -> bool {
+            if matches!(self.kernel.slots.untracked(&sections::SECTIONS).drag, SectionDragState::Incoming { .. }) {
+                sections::state_mut(self).drag = SectionDragState::Idle;
+                true
+            } else {
+                false
+            }
+        }
+
+        fn take_section_incoming(&mut self, at: Option<[f32; 2]>) -> Option<SectionDrop> {
+            let taken = if matches!(self.kernel.slots.untracked(&sections::SECTIONS).drag, SectionDragState::Incoming { .. }) {
+                sections::state_mut(self).drag.take_incoming()
+            } else {
+                None
+            };
+            if !self.uses_section_strip() {
+                return None;
+            }
+            taken.or_else(|| {
+                let y = self.section_content_y(at?)?;
+                let items = sections::shown_items(self);
+                let style = crate::view::sidebar::sections::look::section_style(self);
+                section_drag::incoming_state(&SectionDragState::Idle, &items, style, y)
+                    .and_then(|mut st| st.take_incoming())
+            })
         }
 
         /// A tab dropped onto this window from another: on the strip at `at` (window points), into
@@ -307,10 +456,17 @@ mod native {
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(tab.id.clone(), mode);
             let slot = self.gestures.tab_drag.incoming_slot();
             self.gestures.tab_drag.set_incoming(None);
+            let section_drop = self.take_section_incoming(at);
             let uid = tab.uid_str();
             if !self.tabs.iter().any(|t| t.uid_eq(uid)) {
                 let index = slot.or_else(|| at.map(|at| self.drop_index(at))).unwrap_or(self.tabs.len()).min(self.tabs.len());
                 self.tabs.insert(index, tab.clone());
+            }
+            if let Some(drop) = section_drop
+                && !crate::tabs::pins::holds(self, &tab)
+                && self.tabs.iter().any(|t| t.uid_eq(uid))
+            {
+                sections::land(self, &[uid.to_owned()], &drop);
             }
             self.select_tab(uid, tx);
             if already_shown {
@@ -418,3 +574,5 @@ mod native {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::Tear;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use native::configure_preview;

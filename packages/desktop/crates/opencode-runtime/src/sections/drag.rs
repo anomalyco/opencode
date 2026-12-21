@@ -33,6 +33,8 @@ const RUBBER_DAMPING: f32 = 0.55;
 const RUBBER_CAP: f32 = 24.0;
 /// How long the overlay preview stays gliding on `GLIDE` after release before handing off in-list.
 pub const LAND_SETTLE: f64 = 0.35;
+/// Transient placeholder UID used only while measuring incoming cross-window drop shifts.
+const INCOMING_UID: &str = "\0incoming";
 
 /// Post-release overlay glide target carrying only the data valid for that item kind.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +111,8 @@ pub enum DragState {
     Dropped { source: String, settling: Option<Settling>, until: f64 },
     /// Settling after a drag: keeps the overlay preview gliding to its landing slot until `until`.
     Landed { settling: Settling, until: f64 },
+    /// A tab dragged from another window hovering over this sidebar (never hides existing rows).
+    Incoming { raw_zone: Option<Drop>, drop: Option<Drop>, shifts: Shifts },
 }
 
 pub enum Event {
@@ -293,7 +297,8 @@ pub fn step(state: &mut DragState, event: Event) -> Effect {
             | DragState::PendingSection { .. }
             | DragState::Landed { .. }
             | DragState::Dragging { .. }
-            | DragState::DraggingSection { .. },
+            | DragState::DraggingSection { .. }
+            | DragState::Incoming { .. },
             Event::Press(Some(_)),
         ) => Effect::Click,
         (DragState::Landed { until, .. }, Event::Tick { now }) if now >= until => Effect::Redraw,
@@ -577,13 +582,48 @@ fn section_shifts(before: &Layout, after: &Layout, dragged_id: &str) -> Shifts {
     out
 }
 
+/// Computes the next [`DragState::Incoming`] for an external tab hovering at content `y`,
+/// returning `None` when a local drag owns `prev` or when the resulting state is unchanged.
+pub fn incoming_state(prev: &DragState, items: &[Item], end: SectionStyle, y: f32) -> Option<DragState> {
+    let prev_raw = match prev {
+        DragState::Idle => None,
+        DragState::Incoming { raw_zone, .. } => raw_zone.clone(),
+        _ => return None,
+    };
+    let before = model::measure(items, end);
+    let carried = [INCOMING_UID.to_owned()];
+    let next_raw = zone_at(&before, end, &carried, y);
+    let raw_zone = match prev_raw {
+        p if p != next_raw && (zone_at(&before, end, &carried, y - HYST) == p || zone_at(&before, end, &carried, y + HYST) == p) => p,
+        _ => next_raw,
+    };
+    let drop = raw_zone.clone();
+    let shifts = drop.as_ref().map_or_else(Shifts::default, |d| {
+        let mut after_items = items.to_vec();
+        model::land(&mut after_items, &carried, d);
+        let after = model::measure(&after_items, end);
+        let mut shifts = tab_shifts(&before, &after, &carried, d);
+        if shifts.end_line.is_none()
+            && shifts.tabs.is_empty()
+            && shifts.heads.is_empty()
+            && matches!(d, Drop::After(_))
+            && let Some(ar) = after.tab(INCOMING_UID)
+        {
+            shifts.end_line = Some(ar.pill[0] - REACH);
+        }
+        shifts
+    });
+    let next = DragState::Incoming { raw_zone, drop, shifts };
+    (next != *prev).then_some(next)
+}
+
 impl DragState {
     pub fn is_idle(&self) -> bool {
         matches!(self, DragState::Idle)
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(self, DragState::Dragging { .. } | DragState::DraggingSection { .. })
+        matches!(self, DragState::Dragging { .. } | DragState::DraggingSection { .. } | DragState::Incoming { .. })
     }
 
     pub fn is_gesture(&self) -> bool {
@@ -607,7 +647,7 @@ impl DragState {
 
     /// Whether the shell overlay layer has an active or settling drag preview right now.
     pub fn shows_preview(&self) -> bool {
-        self.is_active() || self.settling().is_some()
+        matches!(self, DragState::Dragging { .. } | DragState::DraggingSection { .. }) || self.settling().is_some()
     }
 
     /// Whether tab `uid` is currently represented by an active or settling drag preview.
@@ -632,7 +672,18 @@ impl DragState {
 
     pub fn drop(&self) -> Option<&Drop> {
         match self {
-            DragState::Dragging { drop, .. } => drop.as_ref(),
+            DragState::Dragging { drop, .. } | DragState::Incoming { drop, .. } => drop.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Takes the active cross-window incoming drop target, returning the state to `Idle`.
+    pub fn take_incoming(&mut self) -> Option<Drop> {
+        if !matches!(self, DragState::Incoming { .. }) {
+            return None;
+        }
+        match std::mem::take(self) {
+            DragState::Incoming { drop, .. } => drop,
             _ => None,
         }
     }
@@ -642,6 +693,9 @@ impl DragState {
         match self {
             DragState::Dragging { uids, drop: Some(Drop::Before(u) | Drop::After(u)), .. } => {
                 members.contains(u) && uids.iter().any(|c| !members.contains(c))
+            }
+            DragState::Incoming { drop: Some(Drop::Before(u) | Drop::After(u)), .. } => {
+                members.contains(u)
             }
             _ => false,
         }
@@ -657,7 +711,9 @@ impl DragState {
 
     pub fn shifts(&self) -> Option<&Shifts> {
         match self {
-            DragState::Dragging { shifts, .. } | DragState::DraggingSection { shifts, .. } => Some(shifts),
+            DragState::Dragging { shifts, .. }
+            | DragState::DraggingSection { shifts, .. }
+            | DragState::Incoming { shifts, .. } => Some(shifts),
             _ => None,
         }
     }

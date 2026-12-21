@@ -143,12 +143,20 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     } else {
         None
     };
-    let tab_hidden = |uid: &str| match &settle_view {
-        Some((current, viewport)) => {
-            st.drag.hides_tab(uid)
-                && current.tab(uid).is_some_and(|pos| preview::in_viewport(pos.pill, *viewport))
+    #[cfg(not(target_arch = "wasm32"))]
+    let torn_uid = (st.drag.is_gesture() || sec::torn_out(s)).then(|| s.window.tear.dragging_uid()).flatten();
+    let tab_hidden = |uid: &str| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if torn_uid == Some(uid) {
+            return true;
         }
-        None => preview_frame.is_some() && st.drag.hides_tab(uid),
+        match &settle_view {
+            Some((current, viewport)) => {
+                st.drag.hides_tab(uid)
+                    && current.tab(uid).is_some_and(|pos| preview::in_viewport(pos.pill, *viewport))
+            }
+            None => preview_frame.is_some() && st.drag.hides_tab(uid),
+        }
     };
     let sec_hidden = |id: &str| match &settle_view {
         Some((current, viewport)) => {
@@ -352,11 +360,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .motion(Spring::NONE)
         .children(lead)
         .child(list_header)
-        .child(items)
-        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-            tx.live_only();
-            s.strip_laid_out(r);
-        });
+        .child(items);
     let scroll_pos = live.scroll_pos.clone();
     let [top_fade, bot_fade] = scroll_fades(std::rc::Rc::as_ptr(&scroll_pos).addr());
     let (top_cb, bot_cb) = (top_fade.clone(), bot_fade.clone());
@@ -368,6 +372,10 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .focus_inset(p)
         .scroll_margin(FADE)
         .drawn_rect_into(&live.scroll_rect)
+        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+            tx.live_only();
+            s.strip_laid_out(r);
+        })
         .on_wheel(|s: &mut App, _, tx: &mut Tx| {
             s.preview_scroll_wheel(tx);
             false
