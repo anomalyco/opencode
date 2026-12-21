@@ -31,6 +31,8 @@ pub mod names;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
+mod web_dense;
+#[cfg(target_arch = "wasm32")]
 pub use web::on_loaded;
 
 pub use intl::plural_category;
