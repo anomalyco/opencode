@@ -93,6 +93,8 @@ import type {
   ExperimentalSessionExportOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
+  ExperimentalSessionRestartInput,
+  ExperimentalSessionRestartOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
   ExperimentalSessionContextUsageInput,
@@ -1194,6 +1196,18 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        restart: (input: ExperimentalSessionRestartInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionRestartOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/restart`,
+              body: { messageID: input["messageID"], files: input["files"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
         wait: (input: ExperimentalSessionWaitInput, requestOptions?: RequestOptions) =>
           request<ExperimentalSessionWaitOutput>(
             {

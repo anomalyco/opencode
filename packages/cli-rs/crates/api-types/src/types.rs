@@ -3142,6 +3142,21 @@ pub struct ExperimentalSessionSkillInput {
     pub resume: Option<bool>,
 }
 
+/// Input of `Client::experimental_session_restart`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionRestartInput {
+    pub session_id: SessionID,
+    pub message_id: Option<SessionMessageID>,
+    pub files: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSessionRestartOutput {
+    pub restarted: bool,
+    #[serde(rename = "messageID", default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<SessionMessageID>,
+}
+
 /// Input of `Client::experimental_session_wait`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionWaitInput {

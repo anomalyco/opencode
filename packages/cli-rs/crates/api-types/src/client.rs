@@ -584,6 +584,20 @@ pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call
     call
 }
 
+/// `POST /api/experimental/session/:sessionID/restart` (`restart`)
+pub fn experimental_session_restart(input: &ExperimentalSessionRestartInput) -> Call<ExperimentalSessionRestartOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 409]);
+    call.path = format!("/api/experimental/session/{}/restart", call.param(&input.session_id));
+    call.object();
+    if let Some(value) = &input.message_id {
+        call.field("messageID", value);
+    }
+    if let Some(value) = &input.files {
+        call.field("files", value);
+    }
+    call
+}
+
 /// `POST /api/experimental/session/:sessionID/wait` (`wait`)
 pub fn experimental_session_wait(input: &ExperimentalSessionWaitInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 503]);
@@ -2882,6 +2896,14 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 session_id: field(input, "sessionID")?,
                 id: field(input, "id")?,
                 resume: field(input, "resume")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.restart" => Some((|| {
+            Ok(experimental_session_restart(&ExperimentalSessionRestartInput {
+                session_id: field(input, "sessionID")?,
+                message_id: field(input, "messageID")?,
+                files: field(input, "files")?,
             })
             .cast())
         })()),

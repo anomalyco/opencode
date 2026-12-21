@@ -592,6 +592,19 @@ export type ExperimentalSessionSkillOperation<E = never> = (
   input: ExperimentalSessionSkillInput,
 ) => Effect.Effect<ExperimentalSessionSkillOutput, E>
 
+export type ExperimentalSessionRestartInput = {
+  readonly sessionID: Session.ID
+  readonly messageID?: SessionMessage.ID | undefined
+  readonly files?: boolean | undefined
+}
+export type ExperimentalSessionRestartOutput = {
+  readonly restarted: boolean
+  readonly messageID?: SessionMessage.ID | undefined
+}
+export type ExperimentalSessionRestartOperation<E = never> = (
+  input: ExperimentalSessionRestartInput,
+) => Effect.Effect<ExperimentalSessionRestartOutput, E>
+
 export type ExperimentalSessionWaitInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionWaitOutput = void
 export type ExperimentalSessionWaitOperation<E = never> = (
@@ -1513,6 +1526,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
+  readonly restart: ExperimentalSessionRestartOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>
   readonly contextRaw: ExperimentalSessionContextRawOperation<E>

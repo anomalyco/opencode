@@ -265,6 +265,12 @@ export interface Interface {
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<void, NotFoundError | ClosedError | SessionRunner.RunError>
   readonly interrupt: (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) => Effect.Effect<boolean>
+  /** Experimental: stop streaming, rewind to the last input (or `messageID`), and re-admit it. */
+  readonly restart: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly messageID?: SessionMessage.ID
+    readonly files?: boolean
+  }) => Effect.Effect<{ readonly restarted: boolean; readonly messageID?: SessionMessage.ID }, NotFoundError | ClosedError>
   readonly synthetic: (
     input: Parameters<Session.Handle["synthetic"]>[0] & { sessionID: SessionSchema.ID },
   ) => ReturnType<Session.Handle["synthetic"]>
@@ -594,6 +600,7 @@ const layer = Layer.effect(
       resume: sessions.operations.resume,
       synthetic: (input) => sessions.operations.synthetic(input.sessionID, input),
       interrupt: sessions.operations.interrupt,
+      restart: (input) => sessions.operations.restart(input.sessionID, input),
       revert: {
         stage: (input) =>
           sessions.operations.revert.stage(input.sessionID, {

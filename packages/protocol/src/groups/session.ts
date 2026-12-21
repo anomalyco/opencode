@@ -491,6 +491,35 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.post("experimental.session.restart", "/api/experimental/session/:sessionID/restart", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          messageID: SessionMessage.ID.pipe(Schema.optional).annotate({
+            description:
+              "Input message to restart from. Defaults to the last user or synthetic message in the session.",
+          }),
+          files: Schema.Boolean.pipe(Schema.optional).annotate({
+            description:
+              "Restore files changed after the boundary before re-admitting its input. Defaults to true.",
+          }),
+        }),
+        success: Schema.Struct({
+          data: Schema.Struct({
+            restarted: Schema.Boolean,
+            messageID: SessionMessage.ID.pipe(Schema.optional),
+          }),
+        }),
+        error: [SessionNotFoundError, ConflictError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.restart",
+          summary: "Restart session",
+          description:
+            "Experimental: may change without compatibility guarantees. Interrupt any in-flight streaming step, rewind to the last user or synthetic input (deleting that input and everything after it), restore its files, and re-admit the same input to restart the turn.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.post("session.shell", "/api/session/:sessionID/shell", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({

@@ -5469,6 +5469,14 @@ declare module "opencode:plugin" {
           after?: number
           follow?: boolean
         }) => Promise<void>
+        restart: (input: {
+          sessionID: string
+          messageID?: SessionMessageID | null
+          files?: boolean | null
+        }) => Promise<{
+          restarted: boolean
+          messageID?: SessionMessageID | null
+        }>
         skill: (input: {
           sessionID: string
           id: SkillID

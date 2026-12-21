@@ -320,6 +320,70 @@ export const make = Effect.fn("Session.make")(function* () {
     (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) =>
       Effect.uninterruptible(execution.interrupt(sessionID, options)),
   )
+  /** Stops the active step, rewinds to the last input message, and re-admits it. */
+  const restart = Effect.fn("Session.restart")(function* (
+    sessionID: SessionSchema.ID,
+    input: { readonly messageID?: SessionMessage.ID; readonly files?: boolean } = {},
+  ) {
+    const session = yield* get(sessionID)
+    yield* requireOpen(session)
+    yield* execution.interrupt(sessionID)
+    yield* execution.awaitIdle(sessionID)
+    let current = yield* get(sessionID)
+    if (current.revert) {
+      yield* SessionRevert.clear(current).pipe(
+        Effect.provideService(Instance.Service, instances),
+        Effect.provideService(Bus.Service, bus),
+        Effect.orDie,
+      )
+      current = yield* get(sessionID)
+    }
+    const messages = yield* store.context(sessionID).pipe(Effect.orDie)
+    const target = input.messageID
+      ? messages.find((message) => message.id === input.messageID)
+      : [...messages].reverse().find((message) => message.type === "user" || message.type === "synthetic")
+    if (!target || (target.type !== "user" && target.type !== "synthetic")) return { restarted: false as const }
+
+    const staged = yield* SessionRevert.stage({
+      session: current,
+      messageID: target.id,
+      files: input.files,
+      beforeRestore: Effect.sync(() => repl.forget(sessionID)),
+    }).pipe(
+      Effect.provideService(Instance.Service, instances),
+      Effect.provideService(Database.Service, database),
+      Effect.provideService(Bus.Service, bus),
+      Effect.orDie,
+    )
+    yield* SessionRevert.commit(bus, { ...current, revert: staged })
+
+    if (target.type === "user") {
+      const files = target.files?.map((file) => ({
+        uri: `data:${file.mime};base64,${file.data}`,
+        source: file.source,
+        name: file.name,
+        description: file.description,
+        mention: file.mention,
+      }))
+      const admitted = yield* prompt(sessionID, {
+        id: SessionMessage.ID.create(),
+        text: target.text,
+        files,
+        agents: target.agents,
+        skills: target.skills,
+        metadata: target.metadata,
+        delivery: "steer",
+      }).pipe(Effect.orDie)
+      return { restarted: true as const, messageID: admitted.id }
+    }
+    const admitted = yield* synthetic(sessionID, {
+      id: SessionMessage.ID.create(),
+      text: target.text,
+      description: target.description,
+      metadata: target.metadata,
+    }).pipe(Effect.orDie)
+    return { restarted: true as const, messageID: admitted.id }
+  })
   const stage = Effect.fn("Session.revert.stage")(function* (
     sessionID: SessionSchema.ID,
     input: { messageID: SessionMessage.ID; files?: boolean; beforeRestore?: Effect.Effect<void> },
@@ -375,6 +439,7 @@ export const make = Effect.fn("Session.make")(function* () {
     wait,
     resume,
     interrupt,
+    restart,
     cancelInbox,
     steerInbox,
     queueInbox,
@@ -401,6 +466,7 @@ export const make = Effect.fn("Session.make")(function* () {
     const wait = operations.wait.bind(undefined, sessionID)
     const resume = operations.resume.bind(undefined, sessionID)
     const interrupt = operations.interrupt.bind(undefined, sessionID)
+    const restart = operations.restart.bind(undefined, sessionID)
     const cancelInbox = operations.cancelInbox.bind(undefined, sessionID)
     const steerInbox = operations.steerInbox.bind(undefined, sessionID)
     const queueInbox = operations.queueInbox.bind(undefined, sessionID)
@@ -430,6 +496,7 @@ export const make = Effect.fn("Session.make")(function* () {
       wait,
       resume,
       interrupt,
+      restart,
       cancelInbox,
       steerInbox,
       queueInbox,

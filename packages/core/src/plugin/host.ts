@@ -649,6 +649,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         sessions
           .interrupt(input.sessionID, { resume: input.resume })
           .pipe(Effect.map((interrupted) => ({ interrupted }))),
+      restart: sessions.restart,
       wait: (input) => sessions.wait(input.sessionID),
       context: (input) => sessions.context(input.sessionID),
       form: {

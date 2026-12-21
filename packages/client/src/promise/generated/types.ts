@@ -4632,6 +4632,16 @@ export type ExperimentalSessionSkillInput = {
 
 export type ExperimentalSessionSkillOutput = void
 
+export type ExperimentalSessionRestartInput = {
+  readonly sessionID: string
+  readonly messageID?: string | undefined
+  readonly files?: boolean | undefined
+}
+
+export type ExperimentalSessionRestartOutput = {
+  data: { restarted: boolean; messageID?: SessionMessageID | undefined }
+}["data"]
+
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
 export type ExperimentalSessionWaitOutput = void
