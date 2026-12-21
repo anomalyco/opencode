@@ -577,10 +577,16 @@ const missError = <R>(root: ToolNode<R>, segments: ReadonlyArray<string>, prepar
       ns ? segments.slice(1).join(" ") : name,
       index,
     )[0]
+    // A search display path walked from the `tools` root repeats the root segment; rendering the
+    // suggestion as an expression would then echo the rejected name back unchanged.
+    const rooted =
+      closest !== undefined && segments[0] === "tools" && closest.description.path === segments.slice(1).join(".")
     return toolRuntimeError(
       "UnknownTool",
       closest
-        ? `Unknown tool '${name}'. Did you mean ${toolExpression(closest.description.path)}?`
+        ? rooted
+          ? `Unknown tool '${name}'. Paths already start at tools, so this resolves to ${toolExpression(name)}. Did you mean ${toolExpression(closest.description.path)}?`
+          : `Unknown tool '${name}'. Did you mean ${toolExpression(closest.description.path)}?`
         : `Unknown tool '${name}'.`,
       ["Use search to find available tools."],
     )

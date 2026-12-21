@@ -116,6 +116,14 @@ describe("callable namespaces", () => {
     )
   })
 
+  test("walking a search display path from the tools root does not suggest the same expression", async () => {
+    const diagnostic = await failure(runtime, `return await tools.tools.issues.list({})`)
+    expect(diagnostic.kind).toBe("UnknownTool")
+    expect(diagnostic.message).toBe(
+      "Error: Unknown tool 'tools.issues.list'. Paths already start at tools, so this resolves to tools.tools.issues.list. Did you mean tools.issues.list?\n    at <program>:1:14",
+    )
+  })
+
   test("a namespace without its own tool stays non-callable", async () => {
     const nested = CodeMode.make({ tools: { "issues.list": echo("List issues", "list") } })
     const diagnostic = await failure(nested, `return await tools.issues({})`)
