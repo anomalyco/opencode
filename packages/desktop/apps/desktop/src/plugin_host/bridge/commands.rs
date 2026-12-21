@@ -105,7 +105,7 @@ pub fn all(app: &App) -> Vec<Cmd> {
             order: s.order,
             section: s.section.map(section),
             hidden: flag(app, i, key, "hidden", hidden.as_ref(), s.hidden, false),
-            slash_only: key::is_slash_only_spec(&s, hidden.is_some()),
+            slash_only: is_slash_only_spec(&s, hidden.is_some()),
             follows: s.follows.as_deref().map(intern),
             featured: s.featured == Some(true),
             editable: s.editable == Some(true),
