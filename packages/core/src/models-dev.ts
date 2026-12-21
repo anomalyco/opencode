@@ -253,11 +253,20 @@ const BUILDS_OWN_URL = new Set([
   "aisdk:watsonx-ai-provider",
 ])
 
-const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>, dateCosts?: DateCost[]) {
+// Some runtimes freeze the clock during synchronous work. Also bound each slice by providers + models.
+const REFRESH_YIELD_BUDGET = 256
+const REFRESH_YIELD_SLICE_NANOS = 4_000_000n
+
+const normalize = Effect.fnUntraced(function* (
+  catalog: Record<string, unknown>,
+  dateCosts?: DateCost[],
+  cooperative = false,
+) {
   const failed: { readonly model: string; readonly issue: unknown }[] = []
   const unknown = new Set<string>()
   const today = utcDay()
   const source = isV1(catalog) ? toV2(catalog) : catalog
+  if (cooperative && source !== catalog) yield* Effect.yieldNow
   const subscriptions = Object.fromEntries(
     OPENAI_SUBSCRIPTIONS.flatMap((id) => {
       const list = Option.getOrUndefined(decodeSubscription(source[id]))
@@ -273,14 +282,31 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
       return [[id, models]]
     }),
   )
-  const snapshots = Object.values(source).flatMap((value) => {
+  const clock = cooperative ? yield* Clock.Clock : undefined
+  const snapshots: Snapshot[] = []
+  let work = 0
+  let sliceStart = clock ? clock.monotonicTimeNanosUnsafe() : 0n
+  for (const value of Object.values(source)) {
     const item = Option.getOrUndefined(decodeProvider(value))
-    if (!item || OPENAI_SUBSCRIPTIONS.includes(item.id)) return []
+    const rawModels = item && !OPENAI_SUBSCRIPTIONS.includes(item.id) ? Object.entries(item.models) : undefined
+    const units = 1 + (rawModels?.length ?? 0)
+    if (
+      clock &&
+      work > 0 &&
+      (work + units > REFRESH_YIELD_BUDGET ||
+        clock.monotonicTimeNanosUnsafe() - sliceStart >= REFRESH_YIELD_SLICE_NANOS)
+    ) {
+      yield* Effect.yieldNow
+      work = 0
+      sliceStart = clock.monotonicTimeNanosUnsafe()
+    }
+    work += units
+    if (!item || !rawModels) continue
     const providerID = Provider.ID.make(item.id)
     // Vertex needs separate handling for location and Express Mode.
     const prefer = providerID !== Provider.ID.googleVertex
     const voices: VoiceModel[] = []
-    const sources = Object.entries(item.models).flatMap(([key, value]) => {
+    const sources = rawModels.flatMap(([key, value]) => {
       const decoded = decodeModel(value)
       if (Result.isFailure(decoded)) failed.push({ model: `${item.id}/${key}`, issue: decoded.failure })
       const model = Result.isSuccess(decoded) ? decoded.success : undefined
@@ -293,12 +319,12 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
       const target = model && TYPES.includes(model.type) && route(providerID, model, unknown, prefer)
       return model && target ? [{ model, route: target }] : []
     })
-    if (sources.length === 0) return []
+    if (sources.length === 0) continue
     // v2 lists APIs per model, so the provider defaults are what most of its models use. A model that
     // builds its own URL would inherit a provider baseURL, so then every model carries its own instead.
     const packaged = sources.filter((source) => source.route.package !== undefined)
     const packageName = mostCommon(packaged.map((source) => source.route.package))
-    if (!packageName) return []
+    if (!packageName) continue
     const urls = packaged.map((source) => source.route.baseURL)
     const baseURL = urls.every((url) => url !== undefined) ? mostCommon(urls) : undefined
     const info = {
@@ -367,18 +393,16 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
       })
     const models = build(false)
     const speeds = needsSpeeds ? build(true) : undefined
-    return [
-      {
-        info,
-        models,
-        // Only providers with a model served at other speeds carry the second list.
-        ...(speeds?.some((model) => model.experimental?.speed) ? { speeds } : {}),
-        ...(voices.length > 0 ? { voices } : {}),
-        environment: [...item.env],
-        ...(providerID === Provider.ID.openai && Object.keys(subscriptions).length > 0 ? { subscriptions } : {}),
-      },
-    ]
-  })
+    snapshots.push({
+      info,
+      models,
+      // Only providers with a model served at other speeds carry the second list.
+      ...(speeds?.some((model) => model.experimental?.speed) ? { speeds } : {}),
+      ...(voices.length > 0 ? { voices } : {}),
+      environment: [...item.env],
+      ...(providerID === Provider.ID.openai && Object.keys(subscriptions).length > 0 ? { subscriptions } : {}),
+    })
+  }
   if (failed.length > 0)
     yield* Effect.logWarning("Skipped models.dev models that failed to parse", {
       count: failed.length,
@@ -1269,14 +1293,19 @@ export const layer = (options?: Options) =>
                 return
               }
               if (!response || !digest) return
+              // Split digest, JSON parse, normalization, and JSON stringify across scheduler turns
+              // so a changed refresh does not stack synchronous work onto the event loop.
+              yield* Effect.yieldNow
               const catalog = yield* decodeCatalog(response.text)
+              yield* Effect.yieldNow
               const dateCosts: DateCost[] = []
-              const snapshots = yield* normalize(catalog, dateCosts)
+              const snapshots = yield* normalize(catalog, dateCosts, true)
               // A nonempty response (e.g. an error object) can still have no usable providers.
               if (snapshots.length === 0) {
                 yield* Effect.logWarning("Ignored empty models.dev catalog")
                 return
               }
+              yield* Effect.yieldNow
               yield* writeCache(snapshots, dateCosts, response.etag, digest)
               memory.pending = { snapshots, dateCosts }
               yield* invalidate
