@@ -132,7 +132,6 @@ pub(crate) fn consume_restored_unjournaled(s: &mut App) -> bool {
     if attach.has_pending_uploads_for(&server, draft_key.as_deref()) || attach.has_pending_reads_for(&server, draft_key.as_deref()) { return false; }
     let cur_entry = Entry::of(&s.composer);
     let cur_quotes = s.kernel.slots.get(&crate::quote::QUOTE).quotes();
-    let cur_secrets = crate::session::composer::secrets::capture(s);
     let picked = crate::pickers::PickerHost::picked_choice(s);
     let (matched_id, clear_restored_id) = {
         let Some(st) = s.kernel.slots.try_untracked(&INBOX_SPLIT) else { return false };
@@ -145,7 +144,7 @@ pub(crate) fn consume_restored_unjournaled(s: &mut App) -> bool {
             let Some(sent) = sent else { continue };
             if sent.journaled || !matches!(sent.phase, Phase::Failed { restored: true, .. }) { continue; }
             let core_ok = cur_entry == sent.draft && attach.files == sent.files.as_slice() && attach.paths == sent.paths.as_slice()
-                && sent.prompt.as_ref().is_some_and(|p| p.comments == cur_quotes && p.secrets == cur_secrets && (p.agent.clone(), p.model.clone()) == picked);
+                && sent.prompt.as_ref().is_some_and(|p| p.comments == cur_quotes && (p.agent.clone(), p.model.clone()) == picked);
             if !core_ok { continue; }
             if attach.context == rc.context { hit = Some(rc.id.clone()); break; }
             ctx_changed = Some(rc.id.clone());
@@ -268,8 +267,17 @@ pub(crate) fn open_outbox(s: &mut App) {
         })
     };
     if let Some((base, hit, schedule)) = probe {
+        let adopt = if base == ServerKey::SIDECAR || base.starts_with("sidecar:") || base.contains("://") { SendFailedHost::outbox_sidecar_adopt(s).0 } else { Vec::new() };
+        let settle = base.strip_prefix("sidecar:").filter(|_| !adopt.is_empty()).map(str::to_owned);
         let deliver = Mutex::new(s.deliverer());
-        probe_outbox_non_empty(base, move || {
+        probe_outbox_non_empty(base, adopt, move |non_empty| {
+            if !non_empty {
+                if let Some(canon) = settle {
+                    let job: Apply = Box::new(move |app: &mut App, _| if app.persists() { crate::send_failed::mark_outbox_sidecar_settled(&canon); });
+                    match deliver.lock() { Ok(send) => send(job), Err(poisoned) => (poisoned.into_inner())(job) }
+                }
+                return;
+            }
             hit.store(true, Ordering::Release);
             if let Some(sched) = schedule { sched(); } else {
                 let job: Apply = Box::new(|app: &mut App, tx: &mut Tx| {

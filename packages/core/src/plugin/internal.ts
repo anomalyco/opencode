@@ -16,7 +16,6 @@ import { Command } from "../command.js"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
 import { Database } from "../database/database.js"
-import { EnvSecret } from "../env-secret.js"
 import { aiClient, aiHttpClient } from "../effect/app-node-platform.js"
 import { ConfigAgentPlugin } from "../config/plugin/agent.js"
 import { ConfigCommandPlugin } from "../config/plugin/command.js"
@@ -80,7 +79,6 @@ import { SkillDiscovery } from "../skill/discovery.js"
 import { Watcher } from "../filesystem/watcher.js"
 import { PatchTool } from "../tool/plugin/patch.js"
 import { EditTool } from "../tool/plugin/edit.js"
-import { EnvSecretTool } from "../tool/plugin/env-secret.js"
 import { GlobTool } from "../tool/plugin/glob.js"
 import { GrepTool } from "../tool/plugin/grep.js"
 import { ClassifyTool } from "../tool/plugin/classify.js"
@@ -109,7 +107,6 @@ import { CodeModeRepl } from "../codemode/repl.js"
 import { TodoTool } from "../tool/plugin/todo.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
-import { WebFetchTool } from "../tool/plugin/webfetch.js"
 import { WebSearchTool } from "../tool/plugin/websearch.js"
 import { WellKnown } from "../wellknown.js"
 import { WriteTool } from "../tool/plugin/write.js"
@@ -157,7 +154,6 @@ const nodes = [
   Config.node,
   Credential.node,
   Database.node,
-  EnvSecret.node,
   Bus.node,
   Environment.node,
   FileAccess.node,
@@ -246,7 +242,6 @@ const pre = [
   VerbosityPlugin.Plugin,
   IdentityPlugin.Plugin,
   EditTool.Plugin,
-  EnvSecretTool.Plugin,
   GlobTool.Plugin,
   GrepTool.Plugin,
   ImageGenerateTool.Plugin,
@@ -271,7 +266,6 @@ const pre = [
   SubagentTool.Plugin,
   CodeModeAgentsPlugin.Plugin,
   TodoTool.Plugin,
-  WebFetchTool.Plugin,
   WebSearchTool.Plugin,
   WriteTool.Plugin,
   WarmingPlugin.Plugin,

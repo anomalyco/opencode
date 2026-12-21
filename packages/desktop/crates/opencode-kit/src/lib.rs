@@ -46,7 +46,7 @@ pub(crate) fn tag_thread(name: &'static str) {
 }
 
 /// Approximate heap bytes retained by process-wide `opencode-kit` sidecar stores (`mention`,
-/// `project`, `quote`, `model::inbox`, `model::secret`, `model::cold_chunks`, `user_created`,
+/// `project`, `quote`, `model::inbox`, `model::cold_chunks`, `user_created`,
 /// and `streaming_parts`). Excludes `user_files` and `interners` (reported separately).
 pub fn stores_estimated_bytes() -> usize {
     let user_created = model::USER_CREATED_STORE.get().map_or(0, |lock| {
@@ -60,7 +60,6 @@ pub fn stores_estimated_bytes() -> usize {
         .saturating_add(quote::estimated_bytes())
         .saturating_add(user_created)
         .saturating_add(model::inbox::store_bytes())
-        .saturating_add(model::secret::store_bytes())
         .saturating_add(model::cold_chunks::store_bytes())
         .saturating_add(model::transcript::streaming_store_bytes())
 }

@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub use rune_psychoscript::bridge::{DirectArgs, FnHandle, HostCtx, Key, Session, Val, ValHandle};
 pub use rune_psychoscript::{Completer, Data, Host, JsError, JsFn, JsObj, JsResult, JsVal, Record};
 use serde::de::DeserializeOwned;
+
+mod de;
 
 // ---- Argument access abstraction --------------------------------------------------------------
 
@@ -250,16 +252,9 @@ fn opt_arg<T>(
     if v.is_nullish() { Ok(None) } else { parse(v).map(Some) }
 }
 
-/// Decodes `data` through `&serde_json::Value` so callers share the borrowed-value deserializer
-/// family (used by `dormant::contribs_of`) instead of instantiating owned-`Value` visitors.
+/// Decodes `data` directly via Serde without allocating an intermediate `serde_json::Value` tree.
 pub fn decode_data<T: DeserializeOwned>(data: &Data) -> Result<T, serde_json::Error> {
-    let json = data.to_json();
-    T::deserialize(&json)
-}
-
-#[inline(never)]
-fn val_to_json(ctx: &HostCtx<'_>, val: Val) -> serde_json::Value {
-    Data::from_val(ctx, val).to_json()
+    de::deserialize_data(data)
 }
 
 #[cold]
@@ -268,13 +263,60 @@ pub(crate) fn decode_err(label: &str, err: serde_json::Error) -> JsError {
     JsError::runtime(format!("{label}: {err}"))
 }
 
+#[inline(never)]
+fn decode_val_dyn(
+    ctx: &HostCtx<'_>,
+    val: Val,
+    label: &str,
+    parse: &mut dyn FnMut(&Data) -> Result<(), serde_json::Error>,
+) -> JsResult<()> {
+    let data = Data::from_val(ctx, val);
+    parse(&data).map_err(|e| decode_err(label, e))
+}
+
+#[inline(never)]
+fn decode_opt_arg_dyn(
+    ctx: &HostCtx<'_>,
+    args: DirectArgs<'_>,
+    index: usize,
+    label: &str,
+    parse: &mut dyn FnMut(&Data) -> Result<(), serde_json::Error>,
+) -> JsResult<()> {
+    let val = args.get(index);
+    if val.is_nullish() {
+        return Ok(());
+    }
+    decode_val_dyn(ctx, val, label, parse)
+}
+
 pub(crate) fn decode_val_as<T: DeserializeOwned>(
     ctx: &HostCtx<'_>,
     val: Val,
     label: &str,
 ) -> JsResult<T> {
-    let json = val_to_json(ctx, val);
-    T::deserialize(&json).map_err(|e| decode_err(label, e))
+    let mut out = None;
+    decode_val_dyn(ctx, val, label, &mut |data| {
+        out = Some(de::deserialize_data::<T>(data)?);
+        Ok(())
+    })?;
+    let Some(value) = out else {
+        unreachable!("decode_val_dyn invokes parse before returning Ok");
+    };
+    Ok(value)
+}
+
+pub(crate) fn decode_opt_arg_as<T: DeserializeOwned>(
+    ctx: &HostCtx<'_>,
+    args: DirectArgs<'_>,
+    index: usize,
+    label: &str,
+) -> JsResult<Option<T>> {
+    let mut out = None;
+    decode_opt_arg_dyn(ctx, args, index, label, &mut |data| {
+        out = Some(de::deserialize_data::<T>(data)?);
+        Ok(())
+    })?;
+    Ok(out)
 }
 
 #[cold]
@@ -381,6 +423,7 @@ pub fn arg_data(ctx: &HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResu
     val_to_data(ctx, args.get(index))
 }
 
+#[inline]
 pub fn arg_decode<T: DeserializeOwned>(
     ctx: &HostCtx<'_>,
     args: DirectArgs<'_>,
@@ -390,14 +433,14 @@ pub fn arg_decode<T: DeserializeOwned>(
     decode_val_as(ctx, args.get(index), label)
 }
 
+#[inline]
 pub fn arg_opt_decode<T: DeserializeOwned + Default>(
     ctx: &HostCtx<'_>,
     args: DirectArgs<'_>,
     index: usize,
     label: &str,
 ) -> JsResult<T> {
-    let v = args.get(index);
-    if v.is_nullish() { Ok(T::default()) } else { decode_val_as(ctx, v, label) }
+    Ok(decode_opt_arg_as::<T>(ctx, args, index, label)?.unwrap_or_default())
 }
 
 pub fn arg_fn(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<JsFn> {
@@ -591,9 +634,22 @@ pub fn json_to_data(v: &serde_json::Value) -> Data {
     Data::from_json(v)
 }
 
+#[inline(never)]
+fn map_dyn(fields: &mut dyn Iterator<Item = (&'static str, Data)>) -> Data {
+    let mut out = BTreeMap::new();
+    for (k, v) in fields {
+        if v != Data::Nil {
+            out.insert(k.to_owned(), v);
+        }
+    }
+    Data::Map(out)
+}
+
 /// A map of `Data` fields, omitting `Data::Nil` entries.
+#[inline]
 pub fn map(fields: impl IntoIterator<Item = (&'static str, Data)>) -> Data {
-    Data::Map(fields.into_iter().filter(|(_, v)| *v != Data::Nil).map(|(k, v)| (k.to_owned(), v)).collect())
+    let mut iter = fields.into_iter();
+    map_dyn(&mut iter)
 }
 
 #[path = "js_resource.rs"]

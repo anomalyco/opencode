@@ -58,6 +58,7 @@ struct Candidate {
     enabled_fn: Option<JsFn>,
 }
 
+#[inline]
 fn visit_matching(
     app: &App,
     ev: &KeyEvent,
@@ -65,6 +66,18 @@ fn visit_matching(
     require_editable: bool,
     mut extra: impl FnMut(&App, &'static str) -> bool,
     mut on_hit: impl FnMut(&'static str) -> bool,
+) {
+    visit_matching_inner(app, ev, tx, require_editable, &mut extra, &mut on_hit);
+}
+
+#[inline(never)]
+fn visit_matching_inner(
+    app: &App,
+    ev: &KeyEvent,
+    tx: &Tx,
+    require_editable: bool,
+    extra: &mut dyn FnMut(&App, &'static str) -> bool,
+    on_hit: &mut dyn FnMut(&'static str) -> bool,
 ) {
     if crate::keymap::types_plain_text_in_field(ev, tx) {
         return;

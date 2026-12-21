@@ -136,6 +136,7 @@ pub trait LineNotes<S> {
 }
 
 /// Read both ends from the same selection snapshot. A range crossing files can't be a file comment.
+#[inline]
 pub fn observe<S: 'static>(
     rows: El,
     viewer: String,
@@ -143,20 +144,25 @@ pub fn observe<S: 'static>(
     file: impl for<'a> Fn(&'a S, usize) -> Option<&'a str> + 'static,
 ) -> El {
     rows.on_selection_change(move |s: &mut S, change, tx| {
-        let selected = change.selection().filter(|_| !change.dragging()).and_then(|sel| {
-            let mut texts = sel.texts().iter().filter(|t| t.is_selected());
-            let first = texts.next()?;
-            let last = texts.next_back().unwrap_or(first);
-            let (f, side, start) = decode(first.key()?)?;
-            let (end_file, end_side, end) = decode(last.key()?)?;
-            if f != end_file {
-                return None;
-            }
-            let path = file(s, f)?.to_owned();
-            Some((path, LineRange { start, end, side, end_side: end_side.filter(|_| side != end_side) }, sel.backward()))
+        let selected = decode_selection(change).and_then(|(f, range, backward)| {
+            file(s, f).map(|path| (path.to_owned(), range, backward))
         });
         notes.text_selection(s, &viewer, change.dragging(), selected.as_ref().map(|(p, r, b)| (p.as_str(), *r, *b)), tx);
     })
+}
+
+#[inline(never)]
+fn decode_selection(change: &rune::SelectionChange) -> Option<(usize, LineRange, bool)> {
+    let sel = change.selection().filter(|_| !change.dragging())?;
+    let mut texts = sel.texts().iter().filter(|t| t.is_selected());
+    let first = texts.next()?;
+    let last = texts.next_back().unwrap_or(first);
+    let (f, side, start) = decode(first.key()?)?;
+    let (end_file, end_side, end) = decode(last.key()?)?;
+    if f != end_file {
+        return None;
+    }
+    Some((f, LineRange { start, end, side, end_side: end_side.filter(|_| side != end_side) }, sel.backward()))
 }
 
 pub fn text_key(file: usize, side: Option<Side>, line: u32) -> String {

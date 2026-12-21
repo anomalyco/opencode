@@ -12,7 +12,7 @@ use super::super::super::group_hash::plan::Dependencies;
 use super::super::super::group_hash::{
     RowMemoContext, SubagentRowStamp, ToolsAuxStamp, TurnStamp, extra_after_for, steps_from_locs,
 };
-use super::super::super::row_height::{self, FLAG_MATH, FLAG_MERMAID, TextScan};
+use super::super::super::row_height::{self, FLAG_FENCE, FLAG_MATH, FLAG_MERMAID, TextScan};
 use super::super::super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
 use super::super::super::{GroupLocs, Projection, RowSpec, TurnRow, TurnRowKind};
 use super::super::RowShell;
@@ -109,9 +109,9 @@ pub(super) trait TurnRowOps: 'static {
     fn tool_row_action_version(&self, id: &str) -> u64;
     fn session_directory(&self, session: &str) -> Option<&str>;
     fn copied_stamp(&self) -> u64;
+    fn code_blocks_version(&self) -> u64;
     fn store_plain(&self, c: &TurnCall<'_>, a: StorePlain, action_id: Option<&str>);
     fn build_question(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El;
-    fn build_secret(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El;
     fn reasoning_scan(&self, c: &TurnCall<'_>, a: &ReasoningScanArgs<'_>) -> (TextScan, ThoughtStreamMeta);
     fn diagram_open_id(&self) -> Option<u64>;
     fn build_thought(&self, c: &TurnCall<'_>, p: &Pal, steps: &[Step<'_>], meta: &[ThoughtStreamMeta], a: ThoughtBuildArgs) -> El;
@@ -189,14 +189,6 @@ pub(super) fn memo_turn_row(
             memo_subagent_row(s, p, c, turn_cx, *at, (block, turn_live))
         }
         TurnRowKind::Question { loc: at } => memo_question_row(s, p, c, turn_cx, live, *at),
-        TurnRowKind::Secret { loc: at } => {
-            if let (_, Some(Step::Tool { id, status, payload, .. })) =
-                hash::step_at(c.t, start, *at, c.ctx.script_diffs)
-            {
-                return Some(s.build_secret(c, p, id, status, payload));
-            }
-            None
-        }
         TurnRowKind::Thought { thinking, group } => {
             memo_thought_row(s, p, c, turn_cx, (live, *thinking), group)
         }
@@ -495,7 +487,7 @@ fn memo_thought_row(
         })
     };
     let pace = ReasoningPace::from_disclosure(settled_open, shutting);
-    let (mut has_math, mut has_mermaid) = (false, false);
+    let (mut has_math, mut has_mermaid, mut has_fence) = (false, false, false);
     let mut stream_meta = Vec::new();
     let mut streaming_meta: Option<ThoughtStreamMeta> = None;
     let content_hash = if open || shutting {
@@ -509,6 +501,7 @@ fn memo_thought_row(
                     let d = body.may_have_mermaid();
                     has_math |= m;
                     has_mermaid |= d;
+                    has_fence |= body.may_have_fence();
                     (
                         0u8,
                         msg,
@@ -536,6 +529,7 @@ fn memo_thought_row(
                     );
                     has_math |= scan.has(FLAG_MATH);
                     has_mermaid |= scan.has(FLAG_MERMAID);
+                    has_fence |= scan.has(FLAG_FENCE);
                     if part_streaming {
                         streaming_meta = Some(meta);
                     }
@@ -595,6 +589,7 @@ fn memo_thought_row(
         pt,
         fade: c.ctx.fade,
         copied,
+        code_blocks_ver: has_fence.then(|| s.code_blocks_version()),
         math_ver: has_math.then(|| row_height::math_row_version_tracked(&c.spec.key)),
         mermaid_ver: has_mermaid.then(|| {
             (

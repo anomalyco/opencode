@@ -21,18 +21,18 @@ pub use surface::{
 };
 
 /// Reactive cell `(id, version)` pair read without subscribing.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 pub type CellStamp = (u64, u64);
 
 /// Formats the browser panel tab key (`"browser:<tab_id>"`).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn browser_panel_key(tab_id: u64) -> String {
     format!("{}:{tab_id}", super::PLUGIN)
 }
 
 /// Splits a `"{plugin}:{id}"` panel tab key into `(plugin, id)`.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn split_panel_key(key: &str) -> Option<(&str, &str)> {
     key.split_once(':')
@@ -204,7 +204,7 @@ impl FastVisibleTabs {
 
 /// Host-owned reactive cell stamps read by `rpc::stamp` when checking whether any agent-tab hold
 /// busy summary changed without reading coarse `transcripts`.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BusyCellsStamp {
     pub checkout: CellStamp,
@@ -217,7 +217,7 @@ pub struct BusyCellsStamp {
 }
 
 /// Host-owned reactive cell stamps and version counters gating `rpc::reconcile_sessions`.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RpcReconcileHostStamp {
     pub source: CellStamp,
@@ -240,7 +240,7 @@ pub struct RpcReconcileHostStamp {
 }
 
 /// Host-owned structural stamps gating `rpc::stamp::tabs_sync_stamp` when live wire tabs exist.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TabsSyncHostCells {
     pub checkout: CellStamp,

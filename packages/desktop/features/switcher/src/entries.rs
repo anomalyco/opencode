@@ -40,8 +40,10 @@ pub enum Action {
     Session(String),
     /// A session on another server (`⇧⌘F` searches them all).
     RemoteSession { server: ServerKey, id: String },
-    /// A project on a server: picking it shows its sessions (`scope::drill`).
+    /// A project on a server: picking it updates the project filter (`scope::choose`).
     Project { server: ServerKey, id: String, directory: String },
+    /// Clears the active project filter inside the inline project picker.
+    AllProjects,
     /// A new session in a project's folder: the first row of the Sessions tab narrowed to it.
     NewSession { server: ServerKey, directory: String },
     /// A command's id in the host command catalog.
@@ -90,6 +92,8 @@ struct MatchesStamp {
     loaded_len: usize,
     files_settled_rev: u64,
     remotes_hash: u64,
+    filter_hash: u64,
+    picking: bool,
 }
 
 /// Per-switcher cache of ranked [`matches_for`] results and [`crate::order::Order::present`] output,
@@ -141,6 +145,12 @@ fn matches_stamp(host: &dyn SwitcherHost) -> Option<MatchesStamp> {
         loaded_len: sw.loaded.len(),
         files_settled_rev: sw.files_settled_rev,
         remotes_hash: rh.finish(),
+        filter_hash: {
+            let mut fh = DefaultHasher::new();
+            sw.filter.hash(&mut fh);
+            fh.finish()
+        },
+        picking: crate::scope::picking(host),
     })
 }
 
@@ -253,7 +263,7 @@ fn matches_lower(e: &Entry, q: &str) -> bool {
         Action::Session(id) | Action::RemoteSession { id, .. } => (id.as_str(), ""),
         Action::Command(_) | Action::Setting(_) => ("", e.group),
         Action::File(path) => (path.as_str(), e.group),
-        Action::Project { .. } | Action::NewSession { .. } => ("", ""),
+        Action::Project { .. } | Action::AllProjects | Action::NewSession { .. } => ("", ""),
     };
     if let Some(exact) = crate::parse_session_id(q)
         && id == exact
@@ -277,7 +287,7 @@ pub fn matches(e: &Entry, q: &str) -> bool {
 pub fn rank(entries: Vec<Entry>, q: &str) -> Vec<Entry> {
     let kind = |e: &Entry| match e.action {
         Action::Command(_) => 0u8,
-        Action::Project { .. } | Action::NewSession { .. } => 1,
+        Action::Project { .. } | Action::AllProjects | Action::NewSession { .. } => 1,
         Action::Session(_) | Action::RemoteSession { .. } => 2,
         Action::Setting(_) => 3,
         Action::File(_) => 4,
@@ -377,7 +387,7 @@ pub fn merged_roots_for<'a>(host: &'a dyn SwitcherHost, extra: &'a [SessionInfo]
 /// The session whose folder the palette searches for files: Desktop lists files only where
 /// the palette opens over a session (`DialogCommandPalette`), not on Home.
 pub(crate) fn files_session(host: &dyn SwitcherHost) -> Option<&str> {
-    if host.switcher().mode == SwitcherMode::All { host.active_session_id() } else { None }
+    if host.switcher().mode == SwitcherMode::All && !crate::scope::picking(host) { host.active_session_id() } else { None }
 }
 
 fn cached_matches_with_stamp(host: &dyn SwitcherHost, q: &str, stamp: Option<MatchesStamp>) -> Arc<[Entry]> {
@@ -466,6 +476,9 @@ pub(crate) fn empty(host: &dyn SwitcherHost) -> shown::Empty {
 /// A search for the typed query is still out: the server's sessions (live, after its pause)
 /// or the folder's files.
 pub(crate) fn searching(host: &dyn SwitcherHost) -> bool {
+    if crate::scope::picking(host) {
+        return false;
+    }
     let sw = host.switcher();
     let q = sw.query();
     // A source that hasn't heard the typed query yet is about to search it.
@@ -486,12 +499,16 @@ pub(crate) fn asks_sessions(host: &dyn SwitcherHost, q: &str) -> bool {
     let mode = host.switcher().mode;
     mode != SwitcherMode::Commands
         && !(mode == SwitcherMode::QuickOpen && host.unified_search())
+        && !crate::scope::picking(host)
         && host.live_server().is_some()
-        && (!q.is_empty() || mode == SwitcherMode::Archived || crate::scope::active(host).is_some())
+        && (!q.is_empty() || mode == SwitcherMode::Archived || (mode == SwitcherMode::Sessions && host.unified_search()) || crate::scope::active(host).is_some())
 }
 
 /// Everything matching `q`: commands, sessions, settings and files.
 pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
+    if let Some(pq) = crate::scope::pick_query(host) {
+        return crate::scope::picker_entries(host, pq);
+    }
     let sw = host.switcher();
     let all = host.palette_commands_arc();
     let commands_group = opencode_i18n::t!("palette.group.commands");
@@ -514,6 +531,13 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     // The unified dialog's Projects tab: projects alone, their sessions have a tab of their own.
     if sw.mode == SwitcherMode::QuickOpen && host.unified_search() {
         return quick_open::projects(host, q);
+    }
+    if sw.mode == SwitcherMode::Sessions && host.unified_search() {
+        let active_group = if q.is_empty() { opencode_i18n::t!("palette.group.recentSessions") } else { opencode_i18n::t!("home.sessions.search.sessions") };
+        let archived_group = opencode_i18n::t!("sidebar.inbox.section.archived");
+        let active = searched_sessions(host, q, active_group, Listed::Active, session_index::session_matches(host, q, active_group, Listed::Active));
+        let archived = searched_sessions(host, q, archived_group, Listed::Archived, session_index::session_matches(host, q, archived_group, Listed::Archived));
+        return crate::scope::new_session(host, q, active_group).into_iter().chain(active).chain(archived).collect();
     }
     let archived = sw.mode == SwitcherMode::Archived;
     let group = match () {
@@ -562,7 +586,7 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
         .iter()
         .filter(|c| match_all_commands || query.matches(&c.title) || query.matches(&c.description))
         .map(command)
-        .chain(quick_open::projects(host, q).into_iter().take(if host.unified_search() { RECENT } else { 0 }))
+        .chain(quick_open::projects(host, q).into_iter().take(if host.unified_search() && crate::scope::active(host).is_none() { RECENT } else { 0 }))
         .chain(all_sessions)
         .chain(settings_entries(host, q, &q_lower))
         .chain(found_files(host, q))

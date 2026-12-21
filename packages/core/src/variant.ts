@@ -116,18 +116,23 @@ const vertexChat: Protocol = (model, support) => {
   return templateToggle(modelID(model).toLowerCase().includes("deepseek") ? "thinking" : "enable_thinking")
 }
 
-const responsesEffort = (effort: string): Overlay => ({
+const responsesEffort = (effort: string) => ({
   settings: { reasoningEffort: effort, reasoningSummary: "auto", include: ENCRYPTED_REASONING },
 })
 
+export const persistent = () => ({ id: Model.VariantID.make("persistent"), ...responsesEffort("disabled") })
+
+const responseVariants = (values: readonly string[]) =>
+  values.map((value) => (value === "disabled" ? persistent() : variant(value, responsesEffort(value))))
+
 const openaiResponses: Protocol = (_, support) => {
   if (support.type !== "effort") return []
-  return efforts(support.values ?? ["none", "minimal", ...EFFORTS, "xhigh"], responsesEffort)
+  return responseVariants(support.values ?? ["none", "minimal", ...EFFORTS, "xhigh"])
 }
 
 const openResponses: Protocol = (_, support) => {
   if (support.type !== "effort") return []
-  return efforts(support.values ?? EFFORTS, responsesEffort)
+  return responseVariants(support.values ?? EFFORTS)
 }
 
 const googleInteractions: Protocol = (_, support, supports) => {

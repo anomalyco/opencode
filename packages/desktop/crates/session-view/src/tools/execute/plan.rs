@@ -91,6 +91,43 @@ impl<'de> Deserialize<'de> for RawCall<'de> {
     }
 }
 
+/// Minimal presence check for earlier (hidden) `toolCalls` entries: matches [`RawCall`]'s
+/// lenient string and last-key-wins rules (including escaped JSON strings), validates `status`
+/// via [`StrictIgnored`] (matching [`StrictLenientStr`] rejection without allocating), and skips
+/// `input` (backed by the same `ignore_value` scan as `&RawValue`) and unknown fields via
+/// `de::IgnoredAny`.
+struct HasTool(bool);
+
+impl<'de> Deserialize<'de> for HasTool {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = HasTool;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("tool call object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut has = false;
+                while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                    match &*key {
+                        "tool" => has = map.next_value::<StrictLenientStr<'de>>()?.0.is_some(),
+                        "status" => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                        _ => {
+                            map.next_value::<de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(HasTool(has))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
 fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
     #[derive(serde::Deserialize)]
     struct Meta<'a> {
@@ -100,39 +137,37 @@ fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
     let Ok(meta) = serde_json::from_str::<Meta<'_>>(raw_meta) else {
         return FlatCallsPlan::default();
     };
-    let valid: Vec<_> = meta
-        .tool_calls
-        .into_iter()
-        .filter_map(|rv| {
-            let c = serde_json::from_str::<RawCall<'_>>(rv.get()).ok()?;
-            let tool = c.tool?;
-            Some((tool, c.status, c.input))
-        })
-        .collect();
-    let total = valid.len();
-    let hidden = total.saturating_sub(limit);
-    let visible = valid
-        .into_iter()
-        .skip(hidden)
-        .map(|(tool, status, raw_in)| {
-            let input = raw_in
-                .and_then(|rv| serde_json::from_str::<InputSummary>(rv.get()).ok())
-                .unwrap_or_default();
-            FlatCall {
-                tool: tool.into_owned().into_boxed_str(),
-                args_summary: input.summary.map(String::into_boxed_str),
-                raw_input_range: input
-                    .has_entries
-                    .then(|| raw_in.and_then(|rv| subslice_range(raw_meta, rv.get())))
-                    .flatten(),
-                running: status == CallStatus::Running,
-                failed: status == CallStatus::Error,
-                interrupted: status == CallStatus::Interrupted,
+    let mut visible = Vec::with_capacity(limit.min(meta.tool_calls.len()));
+    let mut hidden = 0usize;
+    for rv in meta.tool_calls.into_iter().rev() {
+        if visible.len() == limit {
+            if serde_json::from_str::<HasTool>(rv.get()).is_ok_and(|h| h.0) {
+                hidden += 1;
             }
-        })
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    FlatCallsPlan { hidden, visible }
+            continue;
+        }
+        let Ok(c) = serde_json::from_str::<RawCall<'_>>(rv.get()) else {
+            continue;
+        };
+        let Some(tool) = c.tool else { continue };
+        let input = c
+            .input
+            .and_then(|raw| serde_json::from_str::<InputSummary>(raw.get()).ok())
+            .unwrap_or_default();
+        visible.push(FlatCall {
+            tool: tool.into_owned().into_boxed_str(),
+            args_summary: input.summary.map(String::into_boxed_str),
+            raw_input_range: input
+                .has_entries
+                .then(|| c.input.and_then(|raw| subslice_range(raw_meta, raw.get())))
+                .flatten(),
+            running: c.status == CallStatus::Running,
+            failed: c.status == CallStatus::Error,
+            interrupted: c.status == CallStatus::Interrupted,
+        });
+    }
+    visible.reverse();
+    FlatCallsPlan { hidden, visible: visible.into_boxed_slice() }
 }
 
 const FLAT_CALLS_CAP: usize = 8;

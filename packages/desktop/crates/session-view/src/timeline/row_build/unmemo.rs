@@ -77,7 +77,6 @@ mod ops {
         fn build_events(&self, c: &UnmemoCall<'_>, p: &Pal, steps: &[Step<'_>]) -> El;
         fn build_subagent(&self, c: &UnmemoCall<'_>, p: &Pal, step: &Step<'_>) -> El;
         fn build_question(&self, c: &UnmemoCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El;
-        fn build_secret(&self, c: &UnmemoCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El;
         fn reasoning_meta(&self, c: &UnmemoCall<'_>, a: &UnmemoScanArgs<'_>) -> ThoughtStreamMeta;
         fn build_thought(&self, c: &UnmemoCall<'_>, p: &Pal, steps: &[Step<'_>], meta: &[ThoughtStreamMeta], a: UnmemoThoughtArgs) -> El;
         fn build_calls(&self, c: &UnmemoCall<'_>, p: &Pal, steps: &[Step<'_>], kf: (turns::Calls, bool, bool), out_after: &ScriptOutputs<'_>) -> El;
@@ -111,9 +110,6 @@ mod ops {
         }
         fn build_question(&self, c: &UnmemoCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
             c.spec.wrap_question(self, id, status, payload, crate::question_row::view(self, p, &c.t.session, id, status, payload).pt(c.span.pt))
-        }
-        fn build_secret(&self, c: &UnmemoCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
-            c.spec.wrap(self, crate::tools::secret::view(self, p, &c.t.session, id, status, payload).pt(c.span.pt))
         }
         fn reasoning_meta(&self, c: &UnmemoCall<'_>, a: &UnmemoScanArgs<'_>) -> ThoughtStreamMeta {
             stream_key::reasoning_scan_and_meta(self, c.t, a.mi, a.pi, a.msg, &c.spec.key, a.body, a.part_streaming, c.fade, a.pace).1
@@ -191,13 +187,6 @@ fn build_turn_unmemoized_inner(
                 at.step(&c.t.messages[start..end], script_diffs)
             {
                 return s.build_question(c, p, id, status, payload);
-            }
-        }
-        TurnRowKind::Secret { loc: at } => {
-            if let Some(Step::Tool { id, status, payload, .. }) =
-                at.step(&c.t.messages[start..end], script_diffs)
-            {
-                return s.build_secret(c, p, id, status, payload);
             }
         }
         TurnRowKind::Thought { thinking, group } => {

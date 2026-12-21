@@ -162,8 +162,8 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
                 if rel_ref { ws.tree_refresh.step(TreeRefreshEvent::Cancel); }
             }
             if rel_load && current_key.is_some()
-                && host.checked_out_active_session_id() == Some(batch.session_id.as_str())
-                && host.files_tree_shown_session().as_deref() == Some(batch.session_id.as_str())
+                && host.session_directory(&batch.session_id).is_some_and(|d| !d.is_empty())
+                && host.files_tree_shown_for(&batch.session_id)
             {
                 crate::ops::ensure_workspace_files(host, &batch.session_id);
                 if host.files().sessions.get(&batch.session_id).is_some_and(|w| w.tree_load.is_ready()) {
@@ -179,7 +179,7 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
         .results
         .iter()
         .any(|(rel, entries)| rel.is_empty() && entries.is_none());
-    let tree_shown = host.files_tree_shown_session().as_deref() == Some(batch.session_id.as_str());
+    let tree_shown = host.files_tree_shown_for(&batch.session_id);
     let tree_visible = has_failed_root && tree_shown;
     let pane = host.files_mut();
     if !pane.sessions.contains_key(&batch.session_id) {
@@ -354,8 +354,7 @@ pub(crate) fn on_location_event(
             .then_some(event_sid)
             .or_else(|| data["sessionID"].as_str().filter(|s| !s.is_empty()));
         if let Some(sid) = moved_sid
-            && host.checked_out_active_session_id() == Some(sid)
-            && host.files_tree_shown_session().as_deref() == Some(sid)
+            && host.files_tree_shown_for(sid)
             && host
                 .session_directory(sid)
                 .filter(|s| !s.is_empty())
@@ -390,20 +389,18 @@ pub(crate) fn on_location_event(
     if candidates.is_empty() {
         return;
     }
-    let shown_tree = candidates.iter().any(|(_, failed)| *failed).then(|| {
-        host.checked_out_active_session_id()
-            .and_then(|active| host.files_tree_shown_session().filter(|sid| sid == active))
-    }).flatten();
-    if !candidates.iter().any(|(sid, failed)| !*failed || shown_tree.as_deref() != Some(sid.as_str())) {
+    let pending: Vec<(String, bool)> = candidates
+        .into_iter()
+        .filter(|(sid, failed)| !*failed || !host.files_tree_shown_for(sid))
+        .collect();
+    if pending.is_empty() {
         return;
     }
     let pane = host.files_mut();
-    for (sid, failed) in candidates {
+    for (sid, failed) in pending {
         let Some(ws) = pane.sessions.get_mut(&sid) else { continue };
         if failed {
-            if shown_tree.as_deref() != Some(sid.as_str()) {
-                ws.tree_load.step(TreeLoadEvent::ResetFailed);
-            }
+            ws.tree_load.step(TreeLoadEvent::ResetFailed);
         } else {
             ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
         }

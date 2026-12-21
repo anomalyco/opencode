@@ -58,7 +58,8 @@ impl App {
         crate::tab_hints::key_down(self, ev, tx);
         if crate::keys::field_overlay_key(self, ev, tx)
             || (!crate::key_sequence::is_pending(self)
-                && crate::find::split::swallow_loading_key(self, ev, tx))
+                && (crate::find::split::swallow_loading_key(self, ev, tx)
+                    || crate::line_comments::split::swallow_pending_key(self, ev, tx)))
         {
             return true;
         }
@@ -82,7 +83,6 @@ impl App {
         }
         if self.suggest_key(ev, tx)
             || (fresh_return && !self.composer.is_composing() && crate::key_sequence::field_key(self, ev, tx))
-            || crate::escape::secret(self, ev, tx)
             // Match the window handler: cancel recording before shell exit, edit cancel or Stop.
             || (ev.key == Key::Escape && crate::dictation::is_active(self) && crate::dictation::key(self, ev, tx))
             || self.add_key(ev, tx)

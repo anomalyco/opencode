@@ -198,8 +198,8 @@ pub(super) fn cancel_loading(host: &mut dyn super::SendFailedHost, id: &str, del
     }
     if refresh {
         let window = host.window_id().to_owned();
-        let is_sidecar = server == opencode_kit::servers::ServerKey::SIDECAR;
-        let (adopt_urls, adopt_default_hash) = if is_sidecar { host.outbox_sidecar_adopt() } else { (Vec::new(), false) };
+        let can_adopt = server == opencode_kit::servers::ServerKey::SIDECAR || server.starts_with("sidecar:") || server.contains("://");
+        let (adopt_urls, adopt_default_hash) = if can_adopt { host.outbox_sidecar_adopt() } else { (Vec::new(), false) };
         let op = host.unsent_mut().store.start_read(server, &adopt_urls, adopt_default_hash, &window);
         host.with_storage(op);
     }

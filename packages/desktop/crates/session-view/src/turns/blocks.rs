@@ -10,6 +10,7 @@ pub(super) use inner::{
     full_col, is_open_in, prepare_work_group, step_foot_in, step_item_in, with_apps_in,
 };
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use rune::{El, col};
@@ -71,18 +72,24 @@ impl std::fmt::Write for StackKey {
     }
 }
 
+#[inline(never)]
+fn format_key<'a>(args: std::fmt::Arguments<'_>, buf: &'a mut StackKey) -> Cow<'a, str> {
+    let wrote = std::fmt::write(buf, args).is_ok();
+    if wrote
+        && let Some(s) = buf.as_str()
+    {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(std::fmt::format(args))
+}
+
 /// Formats `args` into a 128-byte stack buffer for probe-only `&str` lookups, falling back to
 /// a heap `String` only when the formatted key exceeds 128 bytes.
 #[inline]
 pub(super) fn with_key<R>(args: std::fmt::Arguments<'_>, f: impl FnOnce(&str) -> R) -> R {
     let mut buf = StackKey::new();
-    if std::fmt::write(&mut buf, args).is_ok()
-        && let Some(s) = buf.as_str()
-    {
-        return f(s);
-    }
-    let owned = std::fmt::format(args);
-    f(&owned)
+    let key = format_key(args, &mut buf);
+    f(&key)
 }
 
 /// Whether a `file_like` step draws a bordered file card (0 pt overhang) rather than a 28 pt
@@ -263,7 +270,6 @@ mod ops {
         fn events(&self, p: &Pal, session: &str, key: &str, steps: &[Step<'_>]) -> El;
         fn subagent(&self, p: &Pal, session: &str, step: &Step<'_>, stagger: usize) -> El;
         fn question(&self, p: &Pal, a: ToolBlockArgs<'_>) -> El;
-        fn secret(&self, p: &Pal, a: ToolBlockArgs<'_>) -> El;
         fn thought_row(&self, p: &Pal, steps: &[Step<'_>], live: bool, thinking: bool, fade: f32, pt: f32) -> El;
         fn calls_row(&self, p: &Pal, a: CallsRowArgs<'_, '_>) -> El;
         fn file_runs(&self, p: &Pal, cx: Ctx<'_>, steps: &[Step<'_>], output_after: &OutputAfter<'_>) -> El;
@@ -287,7 +293,6 @@ mod ops {
         fn events(&self, p: &Pal, session: &str, key: &str, steps: &[Step<'_>]) -> El { events(self, p, session, key, steps) }
         fn subagent(&self, p: &Pal, session: &str, step: &Step<'_>, stagger: usize) -> El { subagent(self, p, session, step, stagger) }
         fn question(&self, p: &Pal, a: ToolBlockArgs<'_>) -> El { crate::question_row::view(self, p, a.session, a.id, a.status, a.payload) }
-        fn secret(&self, p: &Pal, a: ToolBlockArgs<'_>) -> El { crate::tools::secret::view(self, p, a.session, a.id, a.status, a.payload) }
         fn thought_row(&self, p: &Pal, steps: &[Step<'_>], live: bool, thinking: bool, fade: f32, pt: f32) -> El {
             thought_row(self, p, steps, live, thinking, fade, pt)
         }
@@ -331,9 +336,6 @@ fn block_row_inner(s: &dyn ops::BlocksOps, p: &Pal, a: BlockRowArgs<'_, '_>) -> 
         Some(super::Block::Subagent { step, .. }) => s.subagent(p, session, step, block),
         Some(super::Block::Question { id, status, payload, .. }) => {
             s.question(p, ToolBlockArgs { session, id, status, payload })
-        }
-        Some(super::Block::Secret { id, status, payload, .. }) => {
-            s.secret(p, ToolBlockArgs { session, id, status, payload })
         }
         Some(super::Block::Thought { steps, live: thinking, .. }) => {
             return s.thought_row(p, steps, live, *thinking, fade, pt);

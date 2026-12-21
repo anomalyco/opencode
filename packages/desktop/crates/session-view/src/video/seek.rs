@@ -1,7 +1,8 @@
 //! Pointer position and playback position are separate. Hover reads a time without sending
 //! a seek; a captured drag seeks the existing player and shows its frame in the loupe.
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{cell::Cell, rc::Rc};
-use rune::{Align, Color, Drag, El, Key, Live, LiveText, Phase, Player, SurfaceFit, Tx, el, text};
+use rune::{Align, Color, Drag, El, Key, Live, LiveText, Phase, Player, SurfaceFit, Tx, WakeKey, el, text};
 
 use super::{Clip, transport::material};
 use crate::media::{format_clock, toggle_player};
@@ -74,8 +75,12 @@ impl Scrub {
     }
 }
 
+/// Per-`Track` even `WakeKey` allocator (`0x0700_0700_...`, step `+2`) for scrub preview wakes.
+static NEXT_VIDEO_SEEK_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0700_0000_0000);
+
 pub(super) struct Track {
     state: Cell<Scrub>,
+    wake_key: WakeKey,
     width: Cell<f32>,
     rail: Live<[f32; 4]>,
     fill: Live<[f32; 4]>,
@@ -92,7 +97,9 @@ pub(super) struct Track {
 impl Default for Track {
     fn default() -> Self {
         Self {
-            state: Cell::default(), width: Cell::default(), rail: Live::new([0.0; 4]), fill: Live::new([0.0; 4]),
+            state: Cell::default(),
+            wake_key: WakeKey::new(NEXT_VIDEO_SEEK_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+            width: Cell::default(), rail: Live::new([0.0; 4]), fill: Live::new([0.0; 4]),
             grip: Live::new([0.0; 4]), marker: Live::new([0.0; 2]), peek_offset: Live::new([0.0; 2]),
             peek_alpha: Live::new(0.0), seconds: Cell::default(), pointed_second: Cell::default(),
             time: LiveText::new("0:00 / –:––"), stamp: LiveText::new("0:00"),
@@ -216,7 +223,12 @@ fn handle_layout(c: &Clip, w: f32) -> bool {
 fn handle_drag(c: &Clip, d: &Drag, tx: &mut Tx) -> bool {
     let was = c.track.dragging();
     c.track.drag(&c.player, d);
-    if d.phase == Phase::Move { tx.wake_at(tx.clock()); }
+    if d.phase == Phase::Move {
+        let due = tx.clock();
+        if due.is_finite() { tx.wake_at_key(c.track.wake_key, due); } else { tx.cancel_wake(c.track.wake_key); }
+    } else if was && !c.track.dragging() {
+        tx.cancel_wake(c.track.wake_key);
+    }
     was != c.track.dragging()
 }
 

@@ -255,10 +255,11 @@ impl<'a> ServerKeep<'a> {
 
     pub(super) fn push_kept_dirs(&self, out: &mut Vec<&'a str>) {
         if self.shown.is_empty() && self.starts.is_empty() { return; }
-        for sess in self.sessions {
+        let mut seen: Option<HashSet<&'a str>> = None;
+        for (idx, sess) in self.sessions.iter().enumerate() {
             let d = sess.directory.as_str();
-            if !d.is_empty() && self.is_session_kept(sess) && !out.contains(&d) {
-                out.push(d);
+            if !d.is_empty() && self.is_session_kept(sess) {
+                push_unique_str(out, &mut seen, d, self.sessions.len() - idx > 2);
             }
         }
     }
@@ -277,6 +278,28 @@ impl<'a> ServerKeep<'a> {
                 if !d.is_empty() { dirs.insert(d); }
             }
         }
+    }
+}
+
+pub(super) fn push_unique_str<'a>(
+    out: &mut Vec<&'a str>,
+    seen: &mut Option<HashSet<&'a str>>,
+    item: &'a str,
+    promote: bool,
+) {
+    let is_new = match seen {
+        Some(set) => set.insert(item),
+        None if promote && out.len() > 16 => {
+            let mut set = HashSet::with_capacity(out.len() + 1);
+            set.extend(out.iter().copied());
+            let inserted = set.insert(item);
+            *seen = Some(set);
+            inserted
+        }
+        None => !out.contains(&item),
+    };
+    if is_new {
+        out.push(item);
     }
 }
 
@@ -304,9 +327,30 @@ pub(crate) fn stale_slot_keys_impl(s: &App, kept: &HashSet<String>) -> (Vec<Stri
     let review_gone = s.kernel.slots.try_untracked(&crate::review::REVIEW)
         .map_or_else(Vec::new, |r| r.sessions.keys().filter(|id| !kept.contains(*id)).cloned().collect());
     let files_gone = s.kernel.slots.try_untracked(&files::FILES).map_or_else(Vec::new, |f| {
-        let mut gone = Vec::new();
-        for id in f.sessions.keys().map(String::as_str).chain(files::watch::holder_sessions(&f.watches)) {
-            if !kept.contains(id) && !gone.iter().any(|g| g == id) {
+        let mut gone: Vec<String> = f.sessions.keys().filter(|id| !kept.contains(*id)).cloned().collect();
+        if f.watches.is_empty() { return gone; }
+        let mut inline = [""; 16];
+        let mut inline_len = 0usize;
+        let mut seen: Option<HashSet<&str>> = None;
+        for id in files::watch::holder_sessions(&f.watches) {
+            if kept.contains(id) || f.sessions.contains_key(id) { continue; }
+            let is_new = match &mut seen {
+                Some(set) => set.insert(id),
+                None if inline[..inline_len].contains(&id) => false,
+                None if inline_len < inline.len() => {
+                    inline[inline_len] = id;
+                    inline_len += 1;
+                    true
+                }
+                None => {
+                    let mut set = HashSet::with_capacity(inline.len() + 1);
+                    set.extend(inline);
+                    set.insert(id);
+                    seen = Some(set);
+                    true
+                }
+            };
+            if is_new {
                 gone.push(id.to_owned());
             }
         }

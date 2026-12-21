@@ -183,16 +183,23 @@ impl VtCore {
                                 cache_row(
                                     &mut self.row_cache,
                                     &mut self.row_lru,
+                                    &mut self.row_cache_bytes,
                                     id,
                                     Arc::clone(&arc),
                                     ROW_CACHE_CAP,
                                 );
                                 self.cache_bytes_dirty = true;
                             } else if let Some(slot) = self.row_cache.get_mut(&id) {
+                                self.row_cache_bytes = self
+                                    .row_cache_bytes
+                                    .saturating_sub(slot.estimated_bytes())
+                                    .saturating_add(arc.estimated_bytes());
                                 *slot = Arc::clone(&arc);
                                 self.cache_bytes_dirty = true;
                             }
-                        } else if self.row_cache.remove(&id).is_some() {
+                        } else if let Some(removed) = self.row_cache.remove(&id) {
+                            self.row_cache_bytes =
+                                self.row_cache_bytes.saturating_sub(removed.estimated_bytes());
                             lru_dirty = true;
                         }
                         arc
@@ -265,15 +272,17 @@ impl VtCore {
                     && !prev.bg_spans.iter().any(|s| s.selected)
                 {
                     let id = prev.id;
-                    cache_row(&mut self.row_cache, &mut self.row_lru, id, prev, cache_cap);
+                    cache_row(&mut self.row_cache, &mut self.row_lru, &mut self.row_cache_bytes, id, prev, cache_cap);
                     self.cache_bytes_dirty = true;
                 }
             }
         } else if !scroll_only && !self.row_cache.is_empty() {
             for (prev_idx, prev) in self.last_viewport_rows.drain(..).enumerate() {
                 if !row_still_visible(&screen_rows, prev_idx, prev.id, scroll_delta)
-                    && self.row_cache.remove(&prev.id).is_some()
+                    && let Some(removed) = self.row_cache.remove(&prev.id)
                 {
+                    self.row_cache_bytes =
+                        self.row_cache_bytes.saturating_sub(removed.estimated_bytes());
                     lru_dirty = true;
                 }
             }
@@ -282,7 +291,7 @@ impl VtCore {
             self.row_lru.retain(|id| self.row_cache.contains_key(id));
             self.cache_bytes_dirty = true;
         }
-        if evict_row_cache(&mut self.row_cache, &mut self.row_lru, cache_cap) {
+        if evict_row_cache(&mut self.row_cache, &mut self.row_lru, &mut self.row_cache_bytes, cache_cap) {
             if term_meta.viewport_active && self.row_cache.capacity() > ACTIVE_ROW_CACHE_CAP * 2 {
                 self.row_cache.shrink_to(ACTIVE_ROW_CACHE_CAP);
                 self.row_lru.shrink_to(ACTIVE_ROW_CACHE_CAP);
@@ -470,6 +479,7 @@ impl VtCore {
 fn evict_row_cache(
     row_cache: &mut rune_core::HashMap<u128, Arc<TerminalRow>>,
     row_lru: &mut VecDeque<u128>,
+    row_cache_bytes: &mut usize,
     cap: usize,
 ) -> bool {
     let mut evicted_any = false;
@@ -477,7 +487,9 @@ fn evict_row_cache(
         let Some(evicted) = row_lru.pop_front() else {
             break;
         };
-        row_cache.remove(&evicted);
+        if let Some(removed) = row_cache.remove(&evicted) {
+            *row_cache_bytes = row_cache_bytes.saturating_sub(removed.estimated_bytes());
+        }
         evicted_any = true;
     }
     evicted_any
@@ -486,18 +498,24 @@ fn evict_row_cache(
 fn cache_row(
     row_cache: &mut rune_core::HashMap<u128, Arc<TerminalRow>>,
     row_lru: &mut VecDeque<u128>,
+    row_cache_bytes: &mut usize,
     id: u128,
     row: Arc<TerminalRow>,
     cap: usize,
 ) {
+    let added = row.estimated_bytes();
     match row_cache.entry(id) {
         Entry::Occupied(mut e) => {
-            e.insert(row);
+            let prev = e.insert(row);
+            *row_cache_bytes = row_cache_bytes
+                .saturating_sub(prev.estimated_bytes())
+                .saturating_add(added);
         }
         Entry::Vacant(e) => {
             e.insert(row);
+            *row_cache_bytes = row_cache_bytes.saturating_add(added);
             row_lru.push_back(id);
-            evict_row_cache(row_cache, row_lru, cap);
+            evict_row_cache(row_cache, row_lru, row_cache_bytes, cap);
         }
     }
 }

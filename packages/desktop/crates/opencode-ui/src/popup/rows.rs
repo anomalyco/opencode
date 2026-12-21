@@ -35,6 +35,7 @@ pub(super) fn diff_note(p: &Pal, added: u32, removed: u32) -> El {
 /// A row that only tells (`SessionLocationDetail`): its 16 pt glyph in the muted ink and its
 /// line, 13/440 in the base ink, 28 tall (40 tall under `touch_controls()`).
 pub(super) fn detail_row(p: &Pal, look: Look, key: &str, i: &super::menu::Item) -> El {
+    let st = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
     row()
         .key(key.to_owned())
         .w_full()
@@ -44,7 +45,9 @@ pub(super) fn detail_row(p: &Pal, look: Look, key: &str, i: &super::menu::Item) 
         .gap(look.gap)
         .center_y()
         .children(i.glyph.as_ref().and_then(super::menu::Glyph::mono).map(|g| icon(g, 16.0).color(p.icon_muted)))
-        .child(text(i.title.clone()).font(TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04)).color(p.text).truncate_fade().shrink())
+        .child(text(i.title.clone()).dir(rune::Direction::Auto).font(st).color(p.text).truncate_fade().shrink().min_w(0.0))
+        // `ServerLabel`'s `gap-1`: 4 from the name.
+        .children(i.hint.as_deref().map(|h| rune::el::text_fmt(format_args!("· {h}")).font(st).color(p.muted).ml(4.0 - look.gap)))
 }
 
 /// Desktop's default `ServerHealthIndicator` mark for [`super::Item::status`].

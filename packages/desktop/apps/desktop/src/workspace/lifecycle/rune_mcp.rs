@@ -1,60 +1,69 @@
 //! Desktop host adapter for `opencode-feature-workspace-tools::rune_mcp`
 //! (`features/workspace-tools`).
+//!
+//! On split `wasm32` builds (`all(target_arch = "wasm32", rune_wasm_split)`), `RuneMcpHost`,
+//! `plugin_host::native::app_control`, `WindowMcp`, `RuneMcpHub`, `ClientMcp`, and the sync/poll
+//! machinery sit behind `#[rune::split("rune_mcp")]` in [`split`].
 
+// `deny` instead of `forbid`: `split` expands `#[rune::split]` with `#[allow(unsafe_code)]` under
+// `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
+
+mod split;
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub use opencode_feature_workspace_tools::rune_mcp::*;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_feature_workspace_tools::rune_mcp::{RoutedCall, WindowMcp};
 
-use std::sync::{Arc, Mutex};
-
-use opencode_kit::client::Server;
-use opencode_kit::client_mcp::{McpCall, McpTool};
-use opencode_kit::model::SessionInfo;
-use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
 
-use crate::{App, Route, Source};
+use crate::App;
 
-/// The host's own tools (knobs, settings) ahead of the plugins', so a window without a woken
-/// plugin still serves them. Cached by plugin tool generation so `reconcile_locked` shares one
-/// immutable `Arc<[McpTool]>` instead of deep-cloning tool schemas per folder.
-fn catalog() -> Arc<[McpTool]> {
-    static CACHE: Mutex<Option<(u64, Arc<[McpTool]>)>> = Mutex::new(None);
-    let generation = crate::plugin_host::mcp_tools_generation();
-    let cached = {
-        let guard = CACHE.lock().ok();
-        guard
-            .as_ref()
-            .and_then(|g| g.as_ref())
-            .filter(|(cg, _)| *cg == generation)
-            .map(|(_, tools)| Arc::clone(tools))
-    };
-    if let Some(tools) = cached {
-        return tools;
+/// Lightweight eager shim for `rune_mcp::tools` on split `wasm32`: reads the plugin tool
+/// generation counter directly without loading `rune_mcp`, and keeps `catalog()` empty until the
+/// chunk initializes (only compiled with `perf-monitor`).
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub mod tools {
+    #[cfg(feature = "perf-monitor")]
+    pub fn catalog() -> std::sync::Arc<[opencode_kit::client_mcp::McpTool]> {
+        super::split::tools_catalog()
     }
-    let plugin = crate::plugin_host::mcp_tools();
-    let mut tools = crate::plugin_host::native::app_control::tools();
-    tools.reserve(plugin.len());
-    tools.extend(plugin.iter().cloned());
-    let built: Arc<[McpTool]> = Arc::from(tools);
-    if crate::plugin_host::mcp_tools_generation() == generation {
-        let old = {
-            let Ok(mut guard) = CACHE.lock() else { return built };
-            if guard.as_ref().is_some_and(|(cg, _)| *cg >= generation) {
-                None
-            } else {
-                guard.replace((generation, Arc::clone(&built)))
-            }
-        };
-        drop(old);
+
+    #[inline]
+    pub fn generation() -> u64 {
+        crate::plugin_host::mcp_tools_generation()
     }
-    built
 }
 
 /// Binds desktop's MCP tool catalog and generation counter once per process.
 pub fn init() {
-    tools::configure(tools::ToolsProvider { catalog, generation: crate::plugin_host::mcp_tools_generation });
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        split::init_impl();
+    }
 }
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) static RUNE_MCP: opencode_kernel::Slot<WindowMcp> = opencode_kernel::Slot::new();
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) static RUNE_MCP: opencode_kernel::Slot<()> = opencode_kernel::Slot::new();
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+static WINDOW_MCP: opencode_kernel::Slot<WindowMcp> = opencode_kernel::Slot::new();
+
+#[inline]
+fn window_mcp_slot() -> &'static opencode_kernel::Slot<WindowMcp> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        &RUNE_MCP
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        &WINDOW_MCP
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SyncInputs {
@@ -191,7 +200,7 @@ fn step_sync_defer(state: &mut SyncDefer, event: SyncDeferEvent) -> SyncDeferEff
     }
 }
 
-fn apply_sync_defer(slot: &PollStamp, event: SyncDeferEvent, tx: &mut Tx) {
+fn apply_sync_defer(slot: &SyncStamp, event: SyncDeferEvent, tx: &mut Tx) {
     let mut state = slot.sync_defer.get();
     let effect = step_sync_defer(&mut state, event);
     slot.sync_defer.set(state);
@@ -201,7 +210,6 @@ fn apply_sync_defer(slot: &PollStamp, event: SyncDeferEvent, tx: &mut Tx) {
         SyncDeferEffect::Cancel => tx.cancel_wake(SYNC_DEFER_WAKE_KEY),
     }
 }
-
 
 const GRACE_SWEEP_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7275_6e65_6d63_7032);
 const GRACE_WAKE_EPS_SECS: f64 = 1e-3;
@@ -259,7 +267,7 @@ fn step_grace_wake(state: &mut GraceWake, event: GraceWakeEvent) -> GraceWakeEff
     }
 }
 
-fn apply_grace_wake(slot: &PollStamp, event: GraceWakeEvent, tx: &mut Tx) {
+fn apply_grace_wake(slot: &SyncStamp, event: GraceWakeEvent, tx: &mut Tx) {
     let mut state = slot.grace_wake.get();
     let effect = step_grace_wake(&mut state, event);
     slot.grace_wake.set(state);
@@ -272,7 +280,7 @@ fn apply_grace_wake(slot: &PollStamp, event: GraceWakeEvent, tx: &mut Tx) {
 
 fn sync_grace_wake(s: &App, now: f64, tx: &mut Tx) {
     let has_grace = opencode_feature_workspace_tools::rune_mcp::has_idle_grace(s);
-    let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) else {
+    let Some(slot) = sync_stamp(s) else {
         if has_grace {
             let now_inst = rune::time::Instant::now();
             if let Some(due) = opencode_feature_workspace_tools::rune_mcp::sweep_expired_grace(s, now_inst) {
@@ -292,16 +300,14 @@ fn sync_grace_wake(s: &App, now: f64, tx: &mut Tx) {
     apply_grace_wake(slot, GraceWakeEvent::Sync { now, now_inst, next_due }, tx);
 }
 
-/// Marks this window as resting, drops idle leave-grace `client-mcp` connections once all
-/// registered windows are resting, and cancels the armed grace-sweep wake if none remain.
-pub(crate) fn on_rest(s: &App, tx: &mut Tx) {
-    let (rested, still_has_grace) = if s.kernel.slots.try_untracked(&RUNE_MCP).is_some() {
+fn on_rest_impl(s: &App, tx: &mut Tx) {
+    let (rested, still_has_grace) = if s.kernel.slots.try_untracked(window_mcp_slot()).is_some() {
         let rested = opencode_feature_workspace_tools::rune_mcp::drop_idle_grace(s);
         (rested, opencode_feature_workspace_tools::rune_mcp::has_idle_grace(s))
     } else {
         (false, false)
     };
-    if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+    if let Some(slot) = sync_stamp(s) {
         if rested {
             slot.is_rested.set(true);
         }
@@ -311,52 +317,107 @@ pub(crate) fn on_rest(s: &App, tx: &mut Tx) {
     }
 }
 
-/// Clears this window's resting state on real resume/activity (single `Cell<bool>` check when
-/// already active; not called on pure timer wakes such as a 10 s `GraceWake` sweep).
-pub(crate) fn on_active(s: &App) {
-    let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) else {
+/// Marks this window as resting, drops idle leave-grace `client-mcp` connections once all
+/// registered windows are resting, and cancels the armed grace-sweep wake if none remain.
+pub(crate) fn on_rest(s: &App, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        on_rest_impl(s, tx);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split::on_rest(s, tx);
+    }
+}
+
+fn on_active_impl(s: &App) {
+    let Some(slot) = sync_stamp(s) else {
         return;
     };
     if !slot.is_rested.replace(false) {
         return;
     }
-    if s.kernel.slots.try_untracked(&RUNE_MCP).is_some() {
+    if s.kernel.slots.try_untracked(window_mcp_slot()).is_some() {
         opencode_feature_workspace_tools::rune_mcp::mark_window_active(s);
     }
 }
 
+/// Clears this window's resting state on real resume/activity (single `Cell<bool>` check when
+/// already active; not called on pure timer wakes such as a 10 s `GraceWake` sweep).
+pub(crate) fn on_active(s: &App) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        on_active_impl(s);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split::on_active(s);
+    }
+}
+
 #[derive(Default)]
-pub(crate) struct PollStamp {
+struct SyncStamp {
     sync: std::cell::Cell<Option<SyncInputs>>,
     held_call: std::cell::RefCell<Option<RoutedCall>>,
-    mcp_wake: std::cell::Cell<McpWake>,
     sync_defer: std::cell::Cell<SyncDefer>,
     grace_wake: std::cell::Cell<GraceWake>,
     is_rested: std::cell::Cell<bool>,
 }
 
+#[derive(Default)]
+pub(crate) struct PollStamp {
+    mcp_wake: std::cell::Cell<McpWake>,
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    inner: SyncStamp,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pending_waker: std::cell::RefCell<Option<Waker>>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    closed: std::cell::Cell<bool>,
+}
+
 pub(crate) static RUNE_MCP_STAMP: opencode_kernel::Slot<PollStamp> = opencode_kernel::Slot::new();
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+static SYNC_STAMP: opencode_kernel::Slot<SyncStamp> = opencode_kernel::Slot::new();
+
+#[inline]
+fn sync_stamp(s: &App) -> Option<&SyncStamp> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        s.kernel.slots.try_untracked(&RUNE_MCP_STAMP).map(|slot| &slot.inner)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        s.kernel.slots.try_untracked(&SYNC_STAMP)
+    }
+}
+
+#[inline]
+fn ensure_slots(s: &mut App) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        let _window = s.kernel.slots.get_or_default_untracked(&WINDOW_MCP);
+        let _stamp = s.kernel.slots.get_or_default_untracked(&SYNC_STAMP);
+    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        let _app = s;
+    }
+}
 
 fn background_busy_ready(s: &App) -> bool {
     !crate::reconnect::down(s) && rune::Tracked::untracked(&s.stops).active_sync.synced()
 }
 
-fn is_same_machine(s: &App, server_key: &ServerKey) -> bool {
-    server_key.is_sidecar()
-        && match &*s.source {
-            Source::Live { server, .. } => server.is_local(),
-            Source::Fixture => true,
-        }
-}
-
 fn sync_inputs(s: &App) -> SyncInputs {
     use rune::Tracked;
     let slots = &s.kernel.slots;
+    let mcp_slot = window_mcp_slot();
     SyncInputs {
-        mcp: slots.version(&RUNE_MCP),
+        mcp: slots.version(mcp_slot),
         source: (Tracked::id(&s.source), Tracked::version(&s.source)),
         checkout: s.checkout.version(),
-        tools_gen: tools::generation(),
+        tools_gen: opencode_feature_workspace_tools::rune_mcp::tools::generation(),
         route: Tracked::version(&s.route),
         default_dir: Tracked::version(&s.default_dir),
         tabs: Tracked::version(&s.tabs),
@@ -366,157 +427,8 @@ fn sync_inputs(s: &App) -> SyncInputs {
         pending: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
         launch: (Tracked::id(&s.launch), Tracked::version(&s.launch)),
         busy_live: background_busy_ready(s),
-        force_enabled: slots.untracked(&RUNE_MCP).force_enabled(),
+        force_enabled: slots.untracked(mcp_slot).force_enabled(),
         stage: s.fixture_run.stage.is_some(),
-    }
-}
-
-impl RuneMcpHost for App {
-    fn rune_mcp(&self) -> &WindowMcp {
-        self.kernel.slots.untracked(&RUNE_MCP)
-    }
-
-    fn rune_mcp_mut(&mut self) -> &mut WindowMcp {
-        self.kernel.slots.get_mut(&RUNE_MCP)
-    }
-
-    fn is_launch_waiting(&self) -> bool {
-        crate::launch::waiting(self)
-    }
-
-    fn is_stage(&self) -> bool {
-        self.fixture_run.stage.is_some()
-    }
-
-    fn client_mcp_flag(&self) -> bool {
-        crate::flag("--client-mcp")
-    }
-
-    fn live_server(&self) -> Option<(&Server, bool)> {
-        match &*self.source {
-            Source::Live { server, allow_send, .. } => Some((server, *allow_send)),
-            Source::Fixture => None,
-        }
-    }
-
-    fn route(&self) -> McpRoute<'_> {
-        match &*self.route {
-            Route::Home | Route::Automations => McpRoute::Home,
-            Route::Draft(id) => McpRoute::Draft(id.as_str()),
-            Route::Session { server, id } => McpRoute::Session { server, id: id.as_str() },
-        }
-    }
-
-    fn draft_dir(&self) -> &str {
-        App::draft_dir(self)
-    }
-
-    fn tab_count(&self) -> usize {
-        self.tabs.len()
-    }
-
-    fn tab_at(&self, index: usize) -> Option<McpTab<'_>> {
-        let active = crate::servers::runtime::active(self);
-        let busy_live = background_busy_ready(self);
-        self.tabs.get(index).map(|t| {
-            let busy = if t.is_draft() {
-                false
-            } else if t.server == *active {
-                busy_live && self.family_busy(&t.id)
-            } else {
-                self.checkout.snap_busy(&t.server, &t.id)
-            };
-            McpTab {
-                id: t.id.as_str(),
-                directory: t.directory.as_str(),
-                server: &t.server,
-                busy,
-            }
-        })
-    }
-
-    fn collect_tabs(&self) -> Vec<McpTab<'_>> {
-        let tabs = rune::Tracked::untracked(&self.tabs);
-        if tabs.is_empty() {
-            return Vec::new();
-        }
-        let active = crate::servers::runtime::active(self);
-        let busy_live = background_busy_ready(self);
-        let busy_roots = busy_live.then(|| self.busy_roots_untracked());
-        let mut out = Vec::with_capacity(tabs.len());
-        for t in tabs {
-            let busy = if t.is_draft() {
-                false
-            } else if t.server == *active {
-                busy_roots
-                    .as_ref()
-                    .is_some_and(|roots| roots.contains(t.id.as_str()))
-            } else {
-                self.checkout.snap_busy(&t.server, &t.id)
-            };
-            out.push(McpTab {
-                id: t.id.as_str(),
-                directory: t.directory.as_str(),
-                server: &t.server,
-                busy,
-            });
-        }
-        out
-    }
-
-    fn sessions(&self) -> &[SessionInfo] {
-        &self.sessions
-    }
-
-    fn session(&self, id: &str) -> Option<&SessionInfo> {
-        App::session(self, id)
-    }
-
-    fn sessions_version(&self) -> (u64, u64) {
-        crate::session_cost::sessions_lineage_version(self)
-    }
-
-    fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
-        App::root_of(self, id)
-    }
-
-    fn active_server(&self) -> &ServerKey {
-        crate::servers::runtime::active(self)
-    }
-
-    fn browser_mcp_refusal(&self, session_id: &str) -> Option<&'static str> {
-        let server_key = crate::servers::runtime::active(self);
-        if !is_same_machine(self, server_key) {
-            return Some(REMOTE_BROWSER_MCP_ERROR);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::surfaces::browser::rpc::is_mcp_browser_suppressed(self, server_key, Some(session_id)) {
-            return Some(RPC_ATTACHED_BROWSER_MCP_ERROR);
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _ = session_id;
-        None
-    }
-
-    fn host_control_mcp_refusal(&self) -> Option<&'static str> {
-        let server_key = crate::servers::runtime::active(self);
-        (!is_same_machine(self, server_key)).then_some(REMOTE_HOST_CONTROL_MCP_ERROR)
-    }
-
-    fn dispatch_mcp_call(&mut self, session_id: &str, call: McpCall, tx: &mut Tx) -> Option<McpCall> {
-        if is_host_control_tool(&call.name)
-            && let Some(reason) = self.host_control_mcp_refusal()
-        {
-            call.respond(opencode_kit::client_mcp::McpResult::error(reason));
-            return None;
-        }
-        // The host's own tools answer before any plugin's, woken or not.
-        let call = crate::plugin_host::native::app_control::call(self, call, tx)?;
-        crate::plugin_host::mcp_call(self, session_id, call, tx)
-    }
-
-    fn expire_plugin_calls(&mut self, tx: &mut Tx) -> bool {
-        crate::plugin_host::commands::expire_calls(self, tx)
     }
 }
 
@@ -531,7 +443,7 @@ fn run_sync_window(s: &App) {
     // executed MCP tool call (`dormant::wake_owners`, `NewDraft`, `OpenDraft`, `RunCommand`)
     // misses next poll.
     let after = sync_inputs(s);
-    if let Some(cell) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+    if let Some(cell) = sync_stamp(s) {
         cell.sync.set(Some(after));
     }
 }
@@ -569,20 +481,38 @@ pub(crate) fn sync_mcp_wake(
     }
 }
 
+fn has_pending_mail_impl(s: &App) -> bool {
+    opencode_feature_workspace_tools::rune_mcp::has_pending_mail(s)
+        || sync_stamp(s).is_some_and(|c| c.held_call.borrow().is_some())
+}
+
 /// Lock-free O(1) check for whether `rune_mcp` has a buffered or queued incoming MCP call.
 #[inline]
 pub(crate) fn has_pending_mail(s: &App) -> bool {
-    opencode_feature_workspace_tools::rune_mcp::has_pending_mail(s)
-        || s.kernel
-            .slots
-            .try_untracked(&RUNE_MCP_STAMP)
-            .is_some_and(|c| c.held_call.borrow().is_some())
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        has_pending_mail_impl(s)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split::has_pending_mail(s)
+    }
 }
 
-/// Earliest armed `SyncDefer` or `GraceWake` deadline (`f64` window clock), if any.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn has_idle_grace_impl(s: &App) -> bool {
+    opencode_feature_workspace_tools::rune_mcp::has_idle_grace(s)
+}
+
+/// Lock-free O(1) check for whether any departed `client-mcp` connection is currently in leave grace.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[inline]
-pub(crate) fn next_defer_due(s: &App) -> Option<f64> {
-    let slot = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP)?;
+pub fn has_idle_grace(s: &App) -> bool {
+    split::has_idle_grace(s)
+}
+
+fn next_defer_due_impl(s: &App) -> Option<f64> {
+    let slot = sync_stamp(s)?;
     let defer = match slot.sync_defer.get() {
         SyncDefer::Idle => None,
         SyncDefer::Deferred { due, .. } => Some(due),
@@ -598,14 +528,21 @@ pub(crate) fn next_defer_due(s: &App) -> Option<f64> {
     }
 }
 
-/// O(1) quiet-settled predicate for `workspace_tools.rune_mcp` (`SKIP_RUNE_MCP_QUIET`): returns
-/// `true` when zero routed MCP calls are buffered or queued on `WindowMcp::rx` (gated by its
-/// lock-free `AtomicBool` mail flag), zero in-flight plugin MCP calls need timeout expiration
-/// (resetting this window's `McpWake` on empty), no bounded sync defer has come due, and either
-/// route sync is deferred or `sync_inputs` needs no immediate `sync_window` pass for this tick
-/// mode.
-pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting: bool) -> bool {
-    let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) else {
+/// Earliest armed `SyncDefer` or `GraceWake` deadline (`f64` window clock), if any.
+#[inline]
+pub(crate) fn next_defer_due(s: &App) -> Option<f64> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        next_defer_due_impl(s)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split::next_defer_due(s)
+    }
+}
+
+fn is_quiet_settled_impl(s: &App, now: f64, full_mode: bool, input_waiting: bool) -> bool {
+    let Some(slot) = sync_stamp(s) else {
         return false;
     };
     if slot.held_call.borrow().is_some() {
@@ -618,9 +555,7 @@ pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting
         _ => {}
     }
     if rune::Tracked::untracked(&s.plugins).mcp_calls.borrow().is_empty() {
-        if !matches!(slot.mcp_wake.get(), McpWake::Idle) {
-            slot.mcp_wake.set(McpWake::Idle);
-        }
+        reset_mcp_wake(s);
     } else {
         return false;
     }
@@ -661,37 +596,34 @@ pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting
     true
 }
 
-/// Syncs MCP folder attachments and drains incoming routed calls. During `RapidRepeat` tab
-/// switching, `sync_window` defers while `PENDING_SIDE_EFFECTS` is armed; recovery relies on
-/// `tabs.navigation` (`INGEST_HYDRATE`) disarming `PENDING_SIDE_EFFECTS` on settle/cancel and the
-/// still-stale `RUNE_MCP_STAMP` route version re-triggering `sync_window` in `REACT_PANELS`.
-/// On active input/drag or busy (`is_current_frame_actively_busy()`) frames when throttling is
-/// enabled, post-initial non-call `run_sync_window` defers in `16 ms` steps up to a `64 ms` hard
-/// cap (`SyncDefer`) and flushes on the first quiet due wake (including `PollMode::Quiet` wakes
-/// with zero state changes); during `PollMode::{Quiet, Drag, SameFrame}` without a route or
-/// tab-strip change or due defer, `sync_window` waits for the next `PollMode::Full` tick. Initial
-/// syncs (`prev.is_none()`), unthrottled/headless ticks, and routed MCP calls (`0 ms` latency)
-/// always run immediately, flushing any deferred window sync before executing a call.
-pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+/// O(1) quiet-settled predicate for `workspace_tools.rune_mcp` (`SKIP_RUNE_MCP_QUIET`): returns
+/// `true` when zero routed MCP calls are buffered or queued on `WindowMcp::rx` (gated by its
+/// lock-free `AtomicBool` mail flag), zero in-flight plugin MCP calls need timeout expiration
+/// (resetting this window's `McpWake` on empty), no bounded sync defer has come due, and either
+/// route sync is deferred or `sync_inputs` needs no immediate `sync_window` pass for this tick
+/// mode.
+pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting: bool) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        is_quiet_settled_impl(s, now, full_mode, input_waiting)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split::is_quiet_settled(s, now, full_mode, input_waiting)
+    }
+}
+
+fn poll_impl(s: &mut App, tx: &mut Tx) -> bool {
     let now = *s.clock;
-    let held = s
-        .kernel
-        .slots
-        .try_untracked(&RUNE_MCP_STAMP)
-        .and_then(|c| c.held_call.borrow_mut().take());
+    let held = sync_stamp(s).and_then(|c| c.held_call.borrow_mut().take());
     let first = held.or_else(|| opencode_feature_workspace_tools::rune_mcp::try_recv_call(s));
     if first.is_some() {
-        on_active(s);
+        on_active_impl(s);
     }
     if !is_deferring_route_sync(s) || first.is_some() {
         let inputs = sync_inputs(s);
-        let (prev, defer_state) = s
-            .kernel
-            .slots
-            .try_untracked(&RUNE_MCP_STAMP)
-            .map_or((None, SyncDefer::Idle), |c| {
-                (c.sync.get(), c.sync_defer.get())
-            });
+        let (prev, defer_state) = sync_stamp(s)
+            .map_or((None, SyncDefer::Idle), |c| (c.sync.get(), c.sync_defer.get()));
         if prev != Some(inputs) {
             let routing_changed =
                 prev.is_none_or(|p| p.route != inputs.route || p.tabs != inputs.tabs);
@@ -719,46 +651,91 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 && !defer_capped
                 && (busy_frame || (sessions_only && !defer_due));
             if defer_sync {
-                if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+                if let Some(slot) = sync_stamp(s) {
                     apply_sync_defer(slot, SyncDeferEvent::Defer { now, urgency }, tx);
                 }
             } else if wants_sync {
                 run_sync_window(s);
-                if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+                if let Some(slot) = sync_stamp(s) {
                     apply_sync_defer(slot, SyncDeferEvent::Synced, tx);
                 }
             }
-        } else if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+        } else if let Some(slot) = sync_stamp(s) {
             apply_sync_defer(slot, SyncDeferEvent::Synced, tx);
         }
-    } else if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+    } else if let Some(slot) = sync_stamp(s) {
         apply_sync_defer(slot, SyncDeferEvent::Synced, tx);
     }
     sync_grace_wake(s, now, tx);
     opencode_feature_workspace_tools::rune_mcp::finish_poll_calls(s, first, tx)
 }
 
+/// Syncs MCP folder attachments and drains incoming routed calls. During `RapidRepeat` tab
+/// switching, `sync_window` defers while `PENDING_SIDE_EFFECTS` is armed; recovery relies on
+/// `tabs.navigation` (`INGEST_HYDRATE`) disarming `PENDING_SIDE_EFFECTS` on settle/cancel and the
+/// still-stale `RUNE_MCP_STAMP` route version re-triggering `sync_window` in `REACT_PANELS`.
+/// On active input/drag or busy (`is_current_frame_actively_busy()`) frames when throttling is
+/// enabled, post-initial non-call `run_sync_window` defers in `16 ms` steps up to a `64 ms` hard
+/// cap (`SyncDefer`) and flushes on the first quiet due wake (including `PollMode::Quiet` wakes
+/// with zero state changes); during `PollMode::{Quiet, Drag, SameFrame}` without a route or
+/// tab-strip change or due defer, `sync_window` waits for the next `PollMode::Full` tick. Initial
+/// syncs (`prev.is_none()`), unthrottled/headless ticks, and routed MCP calls (`0 ms` latency)
+/// always run immediately, flushing any deferred window sync before executing a call.
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        poll_impl(s, tx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split::poll(s, tx)
+    }
+}
+
+fn setup_rune_mcp_impl(s: &mut App, waker: Waker) {
+    ensure_slots(s);
+    split::init_impl();
+    opencode_feature_workspace_tools::rune_mcp::setup_rune_mcp(s, waker);
+    if let Some(cell) = sync_stamp(s) {
+        cell.sync.set(None);
+        cell.sync_defer.set(SyncDefer::Idle);
+        cell.grace_wake.set(GraceWake::Idle);
+        cell.is_rested.set(false);
+    }
+}
+
+fn close_rune_mcp_impl(s: &mut App) {
+    opencode_feature_workspace_tools::rune_mcp::close_rune_mcp(s);
+    reset_mcp_wake(s);
+    if let Some(cell) = sync_stamp(s) {
+        cell.sync.set(None);
+        cell.sync_defer.set(SyncDefer::Idle);
+        cell.grace_wake.set(GraceWake::Idle);
+        cell.is_rested.set(false);
+        drop(cell.held_call.borrow_mut().take());
+    }
+}
+
 impl App {
     pub fn setup_rune_mcp(&mut self, waker: Waker) {
-        init();
-        opencode_feature_workspace_tools::rune_mcp::setup_rune_mcp(self, waker);
-        if let Some(cell) = self.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
-            cell.sync.set(None);
-            cell.sync_defer.set(SyncDefer::Idle);
-            cell.grace_wake.set(GraceWake::Idle);
-            cell.is_rested.set(false);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        {
+            setup_rune_mcp_impl(self, waker);
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            split::setup(self, waker);
         }
     }
 
     pub fn close_rune_mcp(&mut self) {
-        opencode_feature_workspace_tools::rune_mcp::close_rune_mcp(self);
-        if let Some(cell) = self.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
-            cell.sync.set(None);
-            cell.mcp_wake.set(McpWake::Idle);
-            cell.sync_defer.set(SyncDefer::Idle);
-            cell.grace_wake.set(GraceWake::Idle);
-            cell.is_rested.set(false);
-            drop(cell.held_call.borrow_mut().take());
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        {
+            close_rune_mcp_impl(self);
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            split::close(self);
         }
     }
 }

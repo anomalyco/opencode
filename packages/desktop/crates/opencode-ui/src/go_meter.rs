@@ -229,6 +229,7 @@ pub fn trigger<S: 'static>(
     trigger_shell(p, key, go, now_ms, open).on_press(on_press)
 }
 
+#[inline(never)]
 fn trigger_shell(p: &Pal, key: &'static str, go: &GoUsage, now_ms: i64, open: bool) -> El {
     let rows = go_rows(go);
     let status = go_meter(go);
@@ -323,6 +324,7 @@ pub fn popover<S: 'static>(
         .child(body)
 }
 
+#[inline(never)]
 fn popover_rows_body(p: &Pal, go: &GoUsage, now_ms: i64) -> El {
     let rows = go_rows(go);
     let mut body = col().key("go-meter-body").w_full().py(MENU.inset);

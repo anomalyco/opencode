@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::{PathAttachment, Server, UploadError};
-use rune::Tx;
+use rune::{Tx, WakeKey};
 use rune::machine::{Attempt, Effects};
 use session_view::composer::attachments::audio;
 
@@ -17,6 +17,18 @@ use super::{
 
 /// How often a moving body's progress reaches the window.
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+/// Unique even ASCII `WakeKey` (`b"attc_xfr"`, LSB `0`) for active upload stall-timeout wakes.
+const ATTACH_TRANSFER_WAKE_KEY: WakeKey = WakeKey::new(0x6174_7463_5f78_6672);
+
+fn sync_wake(has_waker: bool, had_stall: bool, next_stall: Option<f64>, tx: &mut Tx) {
+    if tx.clock().is_finite()
+        && let Some(at) = next_stall.filter(|d| d.is_finite())
+    {
+        if has_waker { tx.wake_at_key(ATTACH_TRANSFER_WAKE_KEY, at); } else { tx.wake_at(at); }
+    } else if had_stall && has_waker {
+        tx.cancel_wake(ATTACH_TRANSFER_WAKE_KEY);
+    }
+}
 
 fn push_path_attachment(host: &mut dyn AttachmentsHost, attachment: PathAttachment) {
     if !host.attach_mut().add_path(attachment) {
@@ -388,16 +400,20 @@ fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: St
 /// or stalled since lands nowhere.
 pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
     let now = tx.clock();
-    let (events, stall_due) = {
+    let (events, next_stall, has_waker) = {
         let a = host.attach_ref();
         let mut events = Vec::new();
         while let Ok(copied) = a.runner.uploads_rx.try_recv() {
             events.push(copied);
         }
-        let stall_due = a.uploads.next_stall().is_some_and(|due| now + 1e-9 >= due);
-        (events, stall_due)
+        (events, a.uploads.next_stall(), a.store.waker.is_some())
     };
+    let had_stall = next_stall.is_some();
+    let stall_due = next_stall.is_some_and(|due| now + 1e-9 >= due);
     if events.is_empty() && !stall_due {
+        if has_waker && had_stall {
+            sync_wake(true, true, next_stall, tx);
+        }
         return false;
     }
     let mut changed = false;
@@ -521,6 +537,8 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
         changed |= !effects.is_empty();
         upload_effects(host, effects, None, tx);
     }
+    let a = host.attach_ref();
+    sync_wake(a.store.waker.is_some(), had_stall, a.uploads.next_stall(), tx);
     changed
 }
 
@@ -551,8 +569,7 @@ fn upload_effects(
     let mut aborted_same_draft: Vec<(Attempt, bool)> = Vec::new();
     for effect in effects {
         match effect {
-            uploads::Effect::Run(_) => {}
-            uploads::Effect::WakeAt(due) => tx.wake_at(due),
+            uploads::Effect::Run(_) | uploads::Effect::WakeAt(_) => {}
             uploads::Effect::Abort(attempt) => {
                 let run = host.attach_mut().runner.runs.remove(&attempt);
                 if let Some(run) = run {

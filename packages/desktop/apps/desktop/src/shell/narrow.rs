@@ -1,13 +1,26 @@
 //! Desktop host adapter for `opencode-feature-narrow` (`features/narrow`).
+//!
+//! `machine::{BREAKPOINT, is_narrow_viewport}`, `CONVERSATION`, `Narrow` state (held on `App::layout.narrow`),
+//! `NarrowFeature::register`, and `O(1)` `!s.narrow()` fast paths stay eager on `main.wasm`. On
+//! split `wasm32` builds (`all(target_arch = "wasm32", rune_wasm_split)`), `opencode-feature-narrow`
+//! views, handlers, and the `<App as NarrowHost>` vtable sit behind `#[rune::split("narrow")]` in
+//! [`split`] so desktop-width browser tabs never download mobile narrow chrome.
 
-pub use opencode_feature_narrow::*;
+// `deny` instead of `forbid`: `split` expands `#[rune::split]` with `#[allow(unsafe_code)]` under
+// `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
 
-use std::fmt::Write as _;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split;
 
+use std::fmt::Write;
+
+pub use opencode_feature_narrow::{CONVERSATION, MoreEvent, Narrow, NarrowHost, TabsEvent, machine};
+use opencode_feature_narrow::{Kind, NarrowChrome, NarrowTab, NarrowTabStatus, NarrowView};
 use opencode_kernel::{Feature, KernelBuilder};
 use opencode_kit::servers::ServerKey;
 use opencode_plugin_spec::PanelMobileKind;
-use rune::{El, PointerPress, Tx};
+use rune::{Cx, El, KeyEvent, PointerPress, Tx};
 use session_view::palette::Pal;
 
 use crate::servers::runtime::{active, same_peer_key};
@@ -235,9 +248,9 @@ impl NarrowHost for App {
         // Establish reactive subscriptions for projects, async icons, worktree inventory, and
         // location popup state without dereferencing `self.sessions` (so `SessionInfo.cost` ticks
         // never invalidate the narrow location bar or enclosing view).
-        let _ = &*self.projects;
-        let _ = &*self.appearance_state.icons;
-        let _ = self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE);
+        let _projects = &*self.projects;
+        let _icons = &*self.appearance_state.icons;
+        let _worktree = self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE);
         let popup_open = self.popup.open_at(crate::view::location::TRIGGER);
         let mut h = DefaultHasher::new();
         active(self).hash(&mut h);
@@ -366,7 +379,7 @@ impl NarrowHost for App {
             tx.blur();
         }
         if let Some((plugin, _)) = crate::panels::split_panel_key(view) {
-            let _ = crate::plugin_host::ensure_plugin_running(self, plugin);
+            let _running = crate::plugin_host::ensure_plugin_running(self, plugin);
         }
         if view == "terminal:main" && self.active_session_id() == Some(session_id) {
             self.first_terminal(tx);
@@ -432,6 +445,189 @@ impl NarrowHost for App {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+fn is_narrow_untracked(s: &App) -> bool {
+    rune::Tracked::untracked(&s.layout).narrow.is_narrow()
+        && rune::Tracked::untracked(&s.fixture_run.stage).is_none()
+}
+
+fn narrow_view_impl(s: &App) -> &str { opencode_feature_narrow::narrow_view(s) }
+fn select_narrow_view_impl(s: &mut App, session: &str, view: &str, tx: &mut Tx) { opencode_feature_narrow::select_narrow_view(s, session, view, tx); }
+fn place_narrow_impl(s: &mut App, session: &str, key: &str) -> bool { opencode_feature_narrow::place_narrow(s, session, key) }
+fn tabs_drawer_impl(s: &mut App, event: TabsEvent, tx: &mut Tx) { opencode_feature_narrow::tabs_drawer(s, event, tx); }
+fn more_drawer_impl(s: &mut App, event: MoreEvent, tx: &mut Tx) { opencode_feature_narrow::more_drawer(s, event, tx); }
+fn settle_impl(s: &mut App, tx: &mut Tx) -> bool { opencode_feature_narrow::settle(s, tx) }
+fn follow_route_impl(s: &mut App, tx: &mut Tx) -> bool { opencode_feature_narrow::follow_route(s, tx) }
+fn poll_impl(s: &mut App, now: f64, tx: &mut Tx) -> bool { opencode_feature_narrow::poll(s, now, tx) }
+fn key_impl(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool { opencode_feature_narrow::key(s, ev, tx) }
+fn sheet_layer_impl(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> { opencode_feature_narrow::sheet::layer(s, p, cx) }
+fn tabs_trigger_impl(s: &App, p: &Pal) -> El { opencode_feature_narrow::tabs::trigger(s, p) }
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn session_page_impl(s: &App, p: &Pal, id: &str, conversation: &mut dyn FnMut() -> Option<El>) -> El {
+    opencode_feature_narrow::session::page(s, p, id, || conversation().unwrap_or_else(rune::el))
+}
+
+/// The window is below Desktop's 768 px breakpoint (and no Storybook stage covers it).
+#[inline]
+pub fn narrow(s: &App) -> bool {
+    s.layout.narrow.is_narrow() && s.fixture_run.stage.is_none()
+}
+
+/// The side-tabs or inbox sidebar shows: its layout has one, and the window is wide.
+#[inline]
+pub fn shows_sidebar(s: &App) -> bool {
+    s.tab_layout().has_sidebar() && !narrow(s)
+}
+
+/// The timeline's column in a narrow window: edge to edge, 1 px in from each side, less `px-4`.
+#[inline]
+pub fn content_width(s: &App) -> Option<f32> {
+    narrow(s).then(|| (s.layout.narrow.width() - 2.0 - 32.0).max(0.0))
+}
+
+/// The view the routed session shows in a narrow window (`"session"` or a panel's plugin).
+pub fn narrow_view(s: &App) -> &str {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { narrow_view_impl(s) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = split::ready_module(s) {
+            return (m.narrow_view)(s);
+        }
+        // Keep the tracked read on `s.layout` while unloaded; `view` stays `Conversation` until
+        // the split chunk loads and steps the machine.
+        let _view = &s.layout.narrow.view;
+        CONVERSATION
+    }
+}
+
+/// Hands the drawers the crossings the view measured. True when anything changed.
+pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { settle_impl(s, tx) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = split::ready_module(s) {
+            return (m.settle)(s, tx);
+        }
+        if is_narrow_untracked(s) {
+            return split::drive(s, tx);
+        }
+        split::on_wide(s, tx);
+        false
+    }
+}
+
+/// Delivers a route change with the navigation that caused it.
+pub fn follow_route(s: &mut App, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { follow_route_impl(s, tx) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = split::ready_module(s) {
+            return (m.follow_route)(s, tx);
+        }
+        split::follow_route(s, tx)
+    }
+}
+
+/// Runs the narrow machines' clocks and catches routes set outside session navigation.
+pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { poll_impl(s, now, tx) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = split::ready_module(s) {
+            return (m.poll)(s, now, tx);
+        }
+        if is_narrow_untracked(s) {
+            return split::drive(s, tx);
+        }
+        split::on_wide(s, tx);
+        false
+    }
+}
+
+/// Escape closes an open narrow drawer.
+pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { key_impl(s, ev, tx) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = split::ready_module(s) {
+            return (m.key)(s, ev, tx);
+        }
+        split::key(s, ev)
+    }
+}
+
+/// Narrow session page switcher and active view wrapper.
+pub mod session {
+    use rune::El;
+    use session_view::palette::Pal;
+
+    use crate::App;
+
+    pub fn page(s: &App, p: &Pal, id: &str, conversation: impl FnOnce() -> El) -> El {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { opencode_feature_narrow::session::page(s, p, id, conversation) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            if let Some(m) = super::split::ready_tracked(s) {
+                let mut once = Some(conversation);
+                let mut call = || {
+                    let build = once.take()?;
+                    Some(build())
+                };
+                return (m.session_page)(s, p, id, &mut call);
+            }
+            super::split::render_session_page(s, p, conversation)
+        }
+    }
+}
+
+/// Narrow titlebar tabs trigger.
+pub mod tabs {
+    use rune::El;
+    use session_view::palette::Pal;
+
+    use crate::App;
+
+    pub fn trigger(s: &App, p: &Pal) -> El {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { super::tabs_trigger_impl(s, p) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            if let Some(m) = super::split::ready_tracked(s) {
+                return (m.tabs_trigger)(s, p);
+            }
+            super::split::render_tabs_trigger(s, p)
+        }
+    }
+}
+
+/// Narrow draggable drawer overlay layer.
+pub mod sheet {
+    use rune::{Cx, El};
+    use session_view::palette::Pal;
+
+    use crate::App;
+
+    pub fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { super::sheet_layer_impl(s, p, cx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            if let Some(m) = super::split::ready_tracked(s) {
+                return (m.sheet_layer)(s, p, cx);
+            }
+            super::split::render_sheet_layer(s)
+        }
+    }
+}
+
 impl App {
     pub fn narrow(&self) -> bool {
         narrow(self)
@@ -450,11 +646,30 @@ impl App {
             self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
             tx.blur();
         }
-        select_narrow_view(self, session, view, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        select_narrow_view_impl(self, session, view, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) {
+            (m.select_narrow_view)(self, session, view, tx);
+        } else {
+            split::enqueue_select_view(self, session, view, tx);
+        }
     }
 
     pub fn place_narrow(&mut self, session: &str, key: &str, was: (crate::panels::state::Visibility, bool)) -> bool {
-        if place_narrow(self, session, key) {
+        if !narrow(self) {
+            return false;
+        }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        let placed = place_narrow_impl(self, session, key);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let placed = if let Some(m) = split::ready_module(self) {
+            (m.place_narrow)(self, session, key)
+        } else {
+            split::enqueue_place_narrow(self, session, key);
+            true
+        };
+        if placed {
             if self.narrow_view() != CONVERSATION
                 && self.kernel.slots.untracked(&crate::find::FIND).input.focused
             {
@@ -468,11 +683,25 @@ impl App {
     }
 
     pub fn tabs_drawer(&mut self, event: TabsEvent, tx: &mut Tx) {
-        tabs_drawer(self, event, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        tabs_drawer_impl(self, event, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) {
+            (m.tabs_drawer)(self, event, tx);
+        } else {
+            split::enqueue_tabs(self, event, tx);
+        }
     }
 
     pub fn more_drawer(&mut self, event: MoreEvent, tx: &mut Tx) {
-        more_drawer(self, event, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        more_drawer_impl(self, event, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) {
+            (m.more_drawer)(self, event, tx);
+        } else {
+            split::enqueue_more(self, event, tx);
+        }
     }
 }
 
@@ -485,6 +714,11 @@ impl Feature<App> for NarrowFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            builder.add_setup("narrow.waker", split::setup_waker);
+            builder.add_close("narrow.close", split::on_close);
+        }
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("narrow.sheet")
                 .with_is_open(|s| crate::narrow::narrow(s))

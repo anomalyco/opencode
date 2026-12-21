@@ -5,6 +5,7 @@
 //! `committed`, and `any_failed` under one `Mutex` eliminates races between concurrent
 //! queue-first rewrites, async settlement callbacks, and cancellation.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, Weak};
 
 use opencode_feature_inbox::send_failed::Sent;
@@ -159,18 +160,59 @@ pub(crate) fn remove_in_flight(ledger: &Mutex<PersistLedger>, server: &ServerKey
     g.committed.retain(|(k, _, cid)| !(same_peer_key(k, server) && cid == id));
 }
 
-fn prune_sessions(ledger: &Mutex<PersistLedger>, server: &ServerKey, ids: &[String]) -> Vec<(String, String, String)> {
+const INDEX_THRESHOLD: usize = 16;
+
+fn contains_id(ids: &[String], id_set: Option<&HashSet<&str>>, sid: &str) -> bool {
+    match id_set {
+        Some(set) => set.contains(sid),
+        None => ids.iter().any(|id| id.as_str() == sid),
+    }
+}
+
+fn insert_delete_seen(seen: &mut Option<HashMap<String, HashSet<String>>>, base: &str, id: &str) {
+    let Some(map) = seen else { return };
+    if let Some(ids) = map.get_mut(base) {
+        ids.insert(id.to_owned());
+    } else {
+        map.insert(base.to_owned(), HashSet::from([id.to_owned()]));
+    }
+}
+
+fn has_delete(
+    del: &[(String, String, String)],
+    seen: &mut Option<HashMap<String, HashSet<String>>>,
+    base: &str,
+    id: &str,
+) -> bool {
+    if seen.is_none() && del.len() > INDEX_THRESHOLD {
+        *seen = Some(HashMap::new());
+        for (db, _, did) in del {
+            insert_delete_seen(seen, db, did);
+        }
+    }
+    match seen {
+        Some(map) => map.get(base).is_some_and(|ids| ids.contains(id)),
+        None => del.iter().any(|(db, _, did)| db == base && did == id),
+    }
+}
+
+fn prune_sessions(
+    ledger: &Mutex<PersistLedger>,
+    server: &ServerKey,
+    ids: &[String],
+    id_set: Option<&HashSet<&str>>,
+) -> Vec<(String, String, String)> {
     let mut g = lock(ledger);
     let mut removed = Vec::new();
     g.entries.retain(|e| {
         if !e.origin.token_alive() { return false; }
-        if same_peer_key(&e.origin.server, server) && ids.iter().any(|sid| sid == &e.sent.session) {
+        if same_peer_key(&e.origin.server, server) && contains_id(ids, id_set, &e.sent.session) {
             removed.push((e.durable_base.clone(), e.sent.session.clone(), e.sent.id.clone()));
             return false;
         }
         true
     });
-    g.committed.retain(|(k, ses, _)| !(same_peer_key(k, server) && ids.iter().any(|sid| sid == ses)));
+    g.committed.retain(|(k, ses, _)| !(same_peer_key(k, server) && contains_id(ids, id_set, ses)));
     removed
 }
 
@@ -198,40 +240,48 @@ pub(crate) fn cancel_for_server(s: &mut App, server: &ServerKey) {
 pub(crate) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String]) {
     let (touched, to_delete) = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) else { return };
+        let id_set: Option<HashSet<&str>> =
+            (ids.len() > INDEX_THRESHOLD).then(|| ids.iter().map(String::as_str).collect());
         let mut del: Vec<(String, String, String)> = Vec::new();
+        let mut del_seen: Option<HashMap<String, HashSet<String>>> = None;
         // Destructive collection strictly requires a live token AND matching peer server so
         // expired entries from another server can never trigger cross-server durable deletion.
         for a in &st.lazy.pending {
             if let PendingAction::Send(x) = a
                 && x.origin.token_alive()
                 && same_peer_key(&x.origin.server, server)
-                && ids.iter().any(|sid| sid == &x.sent.session)
+                && contains_id(ids, id_set.as_ref(), &x.sent.session)
                 && let Some(ref b) = x.durable_base
-                && !del.iter().any(|(db, _, id)| db == b && id == &x.sent.id)
+                && !has_delete(&del, &mut del_seen, b, &x.sent.id)
             {
+                insert_delete_seen(&mut del_seen, b, &x.sent.id);
                 del.push((b.clone(), x.sent.session.clone(), x.sent.id.clone()));
             }
         }
         for x in &st.lazy.stale_journaled {
             if x.origin.token_alive()
                 && same_peer_key(&x.origin.server, server)
-                && ids.iter().any(|sid| sid == &x.session)
-                && !del.iter().any(|(db, _, id)| db == &x.base && id == &x.id)
+                && contains_id(ids, id_set.as_ref(), &x.session)
+                && !has_delete(&del, &mut del_seen, &x.base, &x.id)
             {
+                insert_delete_seen(&mut del_seen, &x.base, &x.id);
                 del.push((x.base.clone(), x.session.clone(), x.id.clone()));
             }
         }
-        for (b, ses, id) in prune_sessions(&st.lazy.in_flight, server, ids) {
-            if !del.iter().any(|(db, _, did)| db == &b && did == &id) { del.push((b, ses, id)); }
+        for (b, ses, id) in prune_sessions(&st.lazy.in_flight, server, ids, id_set.as_ref()) {
+            if !has_delete(&del, &mut del_seen, &b, &id) {
+                insert_delete_seen(&mut del_seen, &b, &id);
+                del.push((b, ses, id));
+            }
         }
         let before = st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len();
-        st.lazy.stale_journaled.retain(|x| x.origin.token_alive() && !(same_peer_key(&x.origin.server, server) && ids.iter().any(|sid| sid == &x.session)));
-        st.lazy.failed_unjournaled.retain(|x| x.origin.token_alive() && !(same_peer_key(&x.origin.server, server) && ids.iter().any(|sid| sid == &x.entry.session)));
-        st.lazy.restored_context.retain(|x| !(same_peer_key(&x.server, server) && ids.iter().any(|sid| sid == &x.session)));
-        if st.lazy.last_sent_id.as_ref().is_some_and(|(k, ses, _)| same_peer_key(k, server) && ids.iter().any(|sid| sid == ses)) {
+        st.lazy.stale_journaled.retain(|x| x.origin.token_alive() && !(same_peer_key(&x.origin.server, server) && contains_id(ids, id_set.as_ref(), &x.session)));
+        st.lazy.failed_unjournaled.retain(|x| x.origin.token_alive() && !(same_peer_key(&x.origin.server, server) && contains_id(ids, id_set.as_ref(), &x.entry.session)));
+        st.lazy.restored_context.retain(|x| !(same_peer_key(&x.server, server) && contains_id(ids, id_set.as_ref(), &x.session)));
+        if st.lazy.last_sent_id.as_ref().is_some_and(|(k, ses, _)| same_peer_key(k, server) && contains_id(ids, id_set.as_ref(), ses)) {
             st.lazy.last_sent_id = None;
         }
-        st.lazy.pending.retain(|a| a.token_alive() && !(a.belongs_to_server(server) && a.session().is_some_and(|sid| ids.iter().any(|x| x == sid))));
+        st.lazy.pending.retain(|a| a.token_alive() && !(a.belongs_to_server(server) && a.session().is_some_and(|sid| contains_id(ids, id_set.as_ref(), sid))));
         (st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len() != before, del)
     };
     if touched { s.kernel.slots.touch(&INBOX_SPLIT); }

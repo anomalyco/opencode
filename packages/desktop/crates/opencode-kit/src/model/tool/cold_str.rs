@@ -45,53 +45,61 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+type TlsBufKey = std::thread::LocalKey<std::cell::RefCell<Vec<u8>>>;
+
 /// Returns a borrowed TLS scratch buffer when dropped, clearing its contents and freeing any
 /// one-off allocation above `ColdStr::MAX_RETAINED_TLS_SCRATCH_CAP` (or after a panic unwind).
 #[cfg(not(target_arch = "wasm32"))]
-struct ScratchGuard {
-    key: &'static std::thread::LocalKey<std::cell::RefCell<Vec<u8>>>,
-    buf: Vec<u8>,
-    from_tls: bool,
+struct ScratchGuard { key: &'static TlsBufKey, buf: Vec<u8>, from_tls: bool }
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for ScratchGuard {
+    fn drop(&mut self) { return_tls_scratch(self.key, std::mem::take(&mut self.buf), self.from_tls); }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl Drop for ScratchGuard {
-    fn drop(&mut self) {
-        let mut buf = std::mem::take(&mut self.buf);
-        buf.clear();
-        if !self.from_tls
-            || std::thread::panicking()
-            || buf.capacity() == 0
-            || buf.capacity() > ColdStr::MAX_RETAINED_TLS_SCRATCH_CAP
-        {
-            return;
-        }
-        self.key
-            .try_with(|cell| {
-                if let Ok(mut slot) = cell.try_borrow_mut() {
-                    *slot = buf;
-                }
-            })
-            .ok();
-    }
+#[inline(never)]
+fn take_tls_buf(key: &'static TlsBufKey) -> (Vec<u8>, bool) {
+    let (mut buf, from_tls) = key
+        .try_with(|c| c.try_borrow_mut().ok().map(|mut s| (std::mem::take(&mut *s), true)))
+        .ok().flatten().unwrap_or_default();
+    buf.clear();
+    (buf, from_tls)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn return_tls_scratch(key: &'static TlsBufKey, mut buf: Vec<u8>, from_tls: bool) {
+    buf.clear();
+    if !from_tls || std::thread::panicking() || buf.capacity() == 0 || buf.capacity() > ColdStr::MAX_RETAINED_TLS_SCRATCH_CAP { return; }
+    key.try_with(|c| { if let Ok(mut s) = c.try_borrow_mut() { *s = buf; } }).ok();
 }
 
 /// Takes a scratch `Vec<u8>` out of `key` for the duration of `f` so no `RefCell` borrow stays
 /// held across `f` (preventing re-entrant borrow panics), then returns it via `ScratchGuard`.
 #[cfg(not(target_arch = "wasm32"))]
-fn with_tls_scratch<R>(
-    key: &'static std::thread::LocalKey<std::cell::RefCell<Vec<u8>>>,
-    f: impl FnOnce(&mut Vec<u8>) -> R,
-) -> R {
-    let (mut buf, from_tls) = key
-        .try_with(|cell| match cell.try_borrow_mut() {
-            Ok(mut slot) => (std::mem::take(&mut *slot), true),
-            Err(_) => (Vec::new(), false),
-        })
-        .unwrap_or_else(|_| (Vec::new(), false));
-    buf.clear();
+#[inline]
+fn with_tls_scratch<R>(key: &'static TlsBufKey, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+    let (buf, from_tls) = take_tls_buf(key);
     let mut guard = ScratchGuard { key, buf, from_tls };
     f(&mut guard.buf)
+}
+
+enum DecodedStr<'a> {
+    Borrowed(&'a str),
+    Scratch { text: String, #[cfg(not(target_arch = "wasm32"))] from_tls: bool },
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for DecodedStr<'_> {
+    fn drop(&mut self) {
+        if let Self::Scratch { text, from_tls } = self {
+            return_tls_scratch(&ZSTD_DECOMPRESS_SCRATCH, std::mem::take(text).into_bytes(), *from_tls);
+        }
+    }
+}
+impl DecodedStr<'_> {
+    #[inline]
+    fn as_str(&self) -> &str { match self { Self::Borrowed(s) => s, Self::Scratch { text, .. } => text } }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -175,34 +183,23 @@ fn decompress_to_string(data: &[u8], raw_len: usize) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn utf8_prefix(out: Vec<u8>) -> Option<String> {
+fn utf8_prefix_or_buf(out: Vec<u8>) -> Result<String, Vec<u8>> {
     match String::from_utf8(out) {
-        Ok(s) => Some(s),
+        Ok(s) => Ok(s),
         Err(e) => {
             // Trailing partial UTF-8 codepoint (1..=3 B) is expected when stopping at `max_bytes`;
             // any interior invalid byte indicates stream corruption.
             let err = e.utf8_error();
             debug_assert!(err.error_len().is_none(), "ColdStr prefix UTF-8 corruption");
-            if err.error_len().is_some() { return None; }
-            let valid = err.valid_up_to();
             let mut bytes = e.into_bytes();
-            bytes.truncate(valid);
-            String::from_utf8(bytes).ok()
+            if err.error_len().is_some() { return Err(bytes); }
+            bytes.truncate(err.valid_up_to());
+            String::from_utf8(bytes).map_err(std::string::FromUtf8Error::into_bytes)
         }
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn utf8_prefix_str(bytes: &[u8]) -> Option<&str> {
-    match std::str::from_utf8(bytes) {
-        Ok(s) => Some(s),
-        Err(e) => {
-            debug_assert!(e.error_len().is_none(), "ColdStr prefix UTF-8 corruption");
-            if e.error_len().is_some() { return None; }
-            std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()
-        }
-    }
-}
+fn utf8_prefix(out: Vec<u8>) -> Option<String> { utf8_prefix_or_buf(out).ok() }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn decompress_prefix_with_buf(
@@ -594,54 +591,55 @@ impl ColdStr {
         }
     }
 
+    #[inline(never)]
+    fn decode_to_scratch(&self, max_bytes: usize) -> DecodedStr<'static> {
+        let Self::Compressed { raw_len, data } = self else { return DecodedStr::Borrowed(""); };
+        let (raw_len, full) = (*raw_len as usize, max_bytes >= *raw_len as usize);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (mut buf, from_tls) = take_tls_buf(&ZSTD_DECOMPRESS_SCRATCH);
+            let written = if full {
+                decompress_into_scratch(data, raw_len, &mut buf).filter(|&n| n == raw_len)
+            } else {
+                Self::reserve_tls_scratch(&mut buf, max_bytes.min(16_384));
+                decompress_prefix_into_buf(data, max_bytes, &mut buf)
+            };
+            let res = match written {
+                Some(n) => { buf.truncate(n); if full { String::from_utf8(buf).map_err(std::string::FromUtf8Error::into_bytes) } else { utf8_prefix_or_buf(buf) } }
+                None => Err(buf),
+            };
+            debug_assert!(res.is_ok(), "{}", if full { "ColdStr decompression failed" } else { "ColdStr prefix decompression failed" });
+            match res {
+                Ok(text) => DecodedStr::Scratch { text, from_tls },
+                Err(buf) => { return_tls_scratch(&ZSTD_DECOMPRESS_SCRATCH, buf, from_tls); DecodedStr::Borrowed("") }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let decoded = if full { decompress_to_string(data, raw_len) } else { decompress_prefix(data, max_bytes) };
+            debug_assert!(decoded.is_some(), "{}", if full { "ColdStr decompression failed" } else { "ColdStr prefix decompression failed" });
+            match decoded { Some(text) => DecodedStr::Scratch { text }, None => DecodedStr::Borrowed("") }
+        }
+    }
+
     /// Calls `f` with the uncompressed `&str`, reusing `ZSTD_DECOMPRESS_SCRATCH` on native so
     /// compressed reads skip a per-call `String` allocation while keeping `wasm32` scratch-free.
     #[inline]
     pub(crate) fn with_str<R>(&self, f: impl FnOnce(&str) -> R) -> R {
-        match self {
-            Self::Empty => f(""),
-            Self::Plain(s) | Self::Incompressible(s) => f(s),
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::Compressed { raw_len, data } => with_tls_scratch(&ZSTD_DECOMPRESS_SCRATCH, |scratch| {
-                let raw_len = *raw_len as usize;
-                let s = decompress_into_scratch(data, raw_len, scratch)
-                    .filter(|&n| n == raw_len)
-                    .and_then(|n| std::str::from_utf8(&scratch[..n]).ok());
-                debug_assert!(s.is_some(), "ColdStr decompression failed");
-                f(s.unwrap_or(""))
-            }),
-            #[cfg(target_arch = "wasm32")]
-            Self::Compressed { raw_len, data } => {
-                let decoded = decompress_to_string(data, *raw_len as usize);
-                debug_assert!(decoded.is_some(), "ColdStr decompression failed");
-                f(decoded.as_deref().unwrap_or(""))
-            }
-        }
+        let s = match self.as_plain_str() { Some(s) => DecodedStr::Borrowed(s), None => self.decode_to_scratch(usize::MAX) };
+        f(s.as_str())
     }
 
     /// Calls `f` with a bounded UTF-8 prefix (`<= max_bytes`), streaming only leading bytes into
     /// `ZSTD_DECOMPRESS_SCRATCH` on native when `max_bytes` is smaller than a compressed payload.
+    #[inline]
     pub(crate) fn with_prefix_str<R>(&self, max_bytes: usize, f: impl FnOnce(&str) -> R) -> R {
-        if max_bytes == 0 { return f(""); }
-        match self {
-            Self::Empty => f(""),
-            Self::Plain(s) | Self::Incompressible(s) => f(&s[..s.floor_char_boundary(s.len().min(max_bytes))]),
-            Self::Compressed { raw_len, .. } if max_bytes >= *raw_len as usize => self.with_str(f),
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::Compressed { data, .. } => with_tls_scratch(&ZSTD_DECOMPRESS_SCRATCH, |scratch| {
-                Self::reserve_tls_scratch(scratch, max_bytes.min(16_384));
-                let s = decompress_prefix_into_buf(data, max_bytes, scratch)
-                    .and_then(|n| utf8_prefix_str(&scratch[..n]));
-                debug_assert!(s.is_some(), "ColdStr prefix decompression failed");
-                f(s.unwrap_or(""))
-            }),
-            #[cfg(target_arch = "wasm32")]
-            Self::Compressed { data, .. } => {
-                let decoded = decompress_prefix(data, max_bytes);
-                debug_assert!(decoded.is_some(), "ColdStr prefix decompression failed");
-                f(decoded.as_deref().unwrap_or(""))
-            }
-        }
+        let s = match self.as_plain_str() {
+            Some(s) => DecodedStr::Borrowed(&s[..s.floor_char_boundary(s.len().min(max_bytes))]),
+            None if max_bytes == 0 => DecodedStr::Borrowed(""),
+            None => self.decode_to_scratch(max_bytes),
+        };
+        f(s.as_str())
     }
 
     /// Appends the uncompressed UTF-8 bytes of `self` directly into `dst`, skipping intermediate

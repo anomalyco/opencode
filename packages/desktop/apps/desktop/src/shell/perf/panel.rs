@@ -96,15 +96,18 @@ pub(super) fn can_fast_exit(slot: &super::WindowPerf, clock: f64) -> bool {
     if slot.wake_slot.get() != super::WakeSlot::Synced {
         return false;
     }
+    let Some(state) = slot.state.get() else {
+        return false;
+    };
     let PanelLifecycle::Visible { capture_lease, timer, published, control_sync, .. } =
-        slot.state.lifecycle()
+        state.lifecycle()
     else {
         return false;
     };
     if *control_sync != ControlSync::Clean || matches!(published, PublishedPhase::Initial) {
         return false;
     }
-    let frozen_now = slot.state.is_frozen();
+    let frozen_now = state.is_frozen();
     if matches!(capture_lease, CaptureLease::Live) && frozen_now {
         return false;
     }
@@ -120,7 +123,7 @@ pub(super) fn can_fast_exit(slot: &super::WindowPerf, clock: f64) -> bool {
         return false;
     }
     let ceil_rose = published.snapshot().and_then(|s| s.window.ceil_ms).is_some_and(|prev| {
-        let c = slot.state.ceil_ms();
+        let c = state.ceil_ms();
         c.is_finite() && c > prev
     });
     if ceil_rose {
@@ -134,7 +137,7 @@ pub(super) fn can_fast_exit(slot: &super::WindowPerf, clock: f64) -> bool {
         PerfPollClock::Polled { last_clock, last_drawn_seq, next_due_clock } => {
             clock >= last_clock
                 && clock + 1e-6 < next_due_clock
-                && (trailing_armed || slot.activity_seq.get() == last_drawn_seq)
+                && (trailing_armed || slot.activity_seq() == last_drawn_seq)
         }
         PerfPollClock::WakeArmed { last_clock, next_due_clock } => {
             clock >= last_clock && clock + 1e-6 < next_due_clock
@@ -158,15 +161,18 @@ pub(super) fn try_defer_live_poll(
     if slot.wake_slot.get() != super::WakeSlot::Synced {
         return false;
     }
+    let Some(state) = slot.state.get() else {
+        return false;
+    };
     let PanelLifecycle::Visible { capture_lease, timer, published, control_sync, .. } =
-        slot.state.lifecycle()
+        state.lifecycle()
     else {
         return false;
     };
     if *control_sync != ControlSync::Clean || matches!(published, PublishedPhase::Initial) {
         return false;
     }
-    let frozen_now = slot.state.is_frozen();
+    let frozen_now = state.is_frozen();
     if matches!(capture_lease, CaptureLease::Live) && frozen_now {
         return false;
     }
@@ -179,7 +185,7 @@ pub(super) fn try_defer_live_poll(
         return false;
     }
     let ceil_rose = published.snapshot().and_then(|s| s.window.ceil_ms).is_some_and(|prev| {
-        let c = slot.state.ceil_ms();
+        let c = state.ceil_ms();
         c.is_finite() && c > prev
     });
     if ceil_rose {
@@ -190,7 +196,7 @@ pub(super) fn try_defer_live_poll(
         &mut poll_clock,
         PerfPollEvent::CheckDefer {
             clock,
-            activity_seq: slot.activity_seq.get(),
+            activity_seq: slot.activity_seq(),
             frozen: frozen_now,
             app_changed,
             trailing_armed: matches!(*timer, IdleTimer::TrailingFlush { .. }),
@@ -222,7 +228,7 @@ pub(super) fn record_live_poll_clock(
     let mut poll_clock = slot.poll_clock.get();
     let effect = step_perf_poll_clock(
         &mut poll_clock,
-        PerfPollEvent::Completed { clock, activity_seq: slot.activity_seq.get(), wake_at },
+        PerfPollEvent::Completed { clock, activity_seq: slot.activity_seq(), wake_at },
     );
     slot.poll_clock.set(poll_clock);
     if let PerfPollEffect::Done(wake) = effect {
@@ -237,32 +243,32 @@ pub(crate) fn live_chart_source(app: &App, kind: PerfChartKind) -> Option<Rc<Plu
         return None;
     }
     let slot = app.kernel.slots.try_untracked(&PERF)?;
-    if slot.mode == PanelMode::Seeded || slot.state.is_frozen() {
+    let state = slot.state.get()?;
+    if slot.mode == PanelMode::Seeded || state.is_frozen() {
         return None;
     }
     let mut cell = slot.plugin_live.try_borrow_mut().ok()?;
-    let seq = slot.drawn_seq.get();
-    let live =
-        cell.get_or_insert_with(|| Rc::new(PluginLiveChart::new(&slot.state, seq, slot.budget_ms)));
-    live.sync(&slot.state, seq, false);
+    let seq = slot.drawn_seq();
+    let live = cell.get_or_insert_with(|| Rc::new(PluginLiveChart::new(state, seq, slot.budget_ms)));
+    live.sync(state, seq, false);
     Some(Rc::clone(live))
 }
 
 /// Returns this window's immutable published snapshot without starting collection or sampling OS.
 pub fn snapshot_for_window(app: &App) -> Rc<PerfSnapshot> {
     if let Some(slot) = app.kernel.slots.try_untracked(&PERF)
-        && let Some(panel) = slot.state.snapshot()
+        && let Some(state) = slot.state.get()
+        && let Some(panel) = state.snapshot()
     {
-        let observed = slot.mode == PanelMode::Seeded
-            || (slot.state.is_visible() && !slot.state.is_frozen());
+        let observed = slot.mode == PanelMode::Seeded || (state.is_visible() && !state.is_frozen());
         let pose = if slot.mode == PanelMode::Seeded {
             rune::present::PoseTelemetry::default()
         } else {
-            slot.pose_telemetry.snapshot(slot.state.is_frozen())
+            slot.pose_telemetry.snapshot(state.is_frozen())
         };
         // `PerfPanelState::fast_paths` is published together with `panel` (and synchronously by
         // `control`), so it stays live, frozen-pinned, or cleared in lockstep with the snapshot.
-        let fast_paths = slot.state.fast_paths();
+        let fast_paths = state.fast_paths();
         return Rc::new(PerfSnapshot::from_panel(
             panel,
             observed,
@@ -280,16 +286,16 @@ pub fn snapshot_for_window(app: &App) -> Rc<PerfSnapshot> {
 /// `Export Logs` emits complete `frames`, `recentFrames`, `spanMs`, and breach `spikes`.
 pub fn snapshot_for_export(app: &App) -> Rc<PerfSnapshot> {
     if let Some(slot) = app.kernel.slots.try_untracked(&PERF)
-        && let Some(published) = slot.state.snapshot()
+        && let Some(state) = slot.state.get()
+        && let Some(published) = state.snapshot()
     {
-        let observed = slot.mode == PanelMode::Seeded
-            || (slot.state.is_visible() && !slot.state.is_frozen());
+        let observed = slot.mode == PanelMode::Seeded || (state.is_visible() && !state.is_frozen());
         let panel = if slot.mode != PanelMode::Seeded
             && published.window.capture == rune_perf_monitor::Capture::Live
             && published.window.frames.is_empty()
         {
             let now = rune::time::Instant::now();
-            slot.state
+            state
                 .window_snapshot(now)
                 .map(|ws| {
                     Rc::new(rune_perf_monitor::ui::project_snapshot_with_origin(
@@ -308,9 +314,9 @@ pub fn snapshot_for_export(app: &App) -> Rc<PerfSnapshot> {
         let pose = if slot.mode == PanelMode::Seeded {
             rune::present::PoseTelemetry::default()
         } else {
-            slot.pose_telemetry.snapshot(slot.state.is_frozen())
+            slot.pose_telemetry.snapshot(state.is_frozen())
         };
-        let fast_paths = slot.state.fast_paths();
+        let fast_paths = state.fast_paths();
         return Rc::new(PerfSnapshot::from_panel(
             panel,
             observed,
@@ -395,7 +401,7 @@ fn handle_action_inner(app: &mut App, action: PerfAction, tx: &mut Tx) {
                 } else {
                     app.kernel.slots.get_or_default(&PERF)
                 };
-                slot.state.set_layout(layout);
+                slot.ensure_state().set_layout(layout);
                 slot.mode == PanelMode::Seeded
             };
             if !seeded && !crate::headless() {
@@ -408,7 +414,7 @@ fn handle_action_inner(app: &mut App, action: PerfAction, tx: &mut Tx) {
             }
         }
         PerfAction::SetStageMode(mode) => {
-            app.kernel.slots.get_or_default_mut_untracked(&PERF).state.set_stage_mode(mode);
+            app.kernel.slots.get_or_default_mut_untracked(&PERF).ensure_state().set_stage_mode(mode);
             invalidate_panel_or_instant(app, tx);
         }
         PerfAction::Control(cmd) => {
@@ -422,23 +428,24 @@ fn handle_action_inner(app: &mut App, action: PerfAction, tx: &mut Tx) {
         PerfAction::Close => hide_panel(app, tx),
         PerfAction::CopySummary => {
             let copied = app.kernel.slots.try_untracked(&PERF).and_then(|slot| {
-                let snap = slot.state.snapshot()?;
+                let state = slot.state.get()?;
+                let snap = state.snapshot()?;
                 let heap_live = snap.process.latest().and_then(|m| m.heap_live_bytes);
                 let res = (slot.mode != PanelMode::Seeded)
-                    .then(|| residency::export_snapshot(app, slot.frozen_residency.as_deref(), slot.state.is_frozen()))
+                    .then(|| residency::export_snapshot(app, slot.frozen_residency.as_deref(), state.is_frozen()))
                     .flatten();
                 // Gauges, owner rows, and `residencyLayerPools` all come from this one pair.
                 let gauges = residency::memory_gauges(slot.current_allocator(), heap_live, res.map(|s| s.residency()));
-                let spans = slot.state.recent_host_spans();
+                let spans = state.recent_host_spans();
                 let attr = PerfAttribution { spans: &spans, gauges: gauges.as_slice() };
                 let mut text = format_summary_text(Some(PANEL_TITLE), &snap, attr);
                 residency::append_summary(&mut text, res);
-                fast_paths::append_summary(&mut text, slot.state.fast_paths().as_ref());
+                fast_paths::append_summary(&mut text, state.fast_paths().as_ref());
                 let pose_tel = (slot.mode != PanelMode::Seeded)
-                    .then(|| slot.pose_telemetry.snapshot(slot.state.is_frozen()));
+                    .then(|| slot.pose_telemetry.snapshot(state.is_frozen()));
                 pose::append_summary(&mut text, pose_tel.as_ref());
                 let veto = (slot.mode != PanelMode::Seeded)
-                    .then(|| slot.timeline_veto.snapshot(slot.state.is_frozen()))
+                    .then(|| slot.timeline_veto.snapshot(state.is_frozen()))
                     .flatten();
                 timeline_veto::append_summary(&mut text, veto.as_ref());
                 Some(text)

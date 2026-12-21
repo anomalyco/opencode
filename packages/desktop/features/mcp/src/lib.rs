@@ -231,6 +231,22 @@ impl Mcp {
         self.toggles.len() != before
     }
 
+    /// Whether the MCPs dialog currently shows a non-closed error detail view for `(server, dir)`.
+    pub fn has_open_detail(&self, server: &ServerKey, dir: &str) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|o| o.server == *server && o.dir == dir && !matches!(o.detail, Detail::Closed))
+    }
+
+    /// Stores a fetched server list for `(server, dir)` and marks `tx` instant, without updating
+    /// an open error detail view. Callers should check [`Self::has_open_detail`] via an untracked
+    /// read first so replies for an open detail view route to [`apply_reply_on`] without bumping
+    /// reactive state.
+    pub fn insert_list(&mut self, server: &ServerKey, dir: String, list: Vec<McpServer>, tx: &mut Tx) {
+        tx.instant();
+        self.servers.insert((server.clone(), dir), list);
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -389,17 +405,11 @@ pub fn toggle_server_on(host: &mut dyn McpHost, server: ServerKey, dir: &str, na
 pub fn apply_list_reply_on(host: &mut dyn McpHost, server: &ServerKey, reply: McpReply, tx: &mut Tx) -> Option<McpReply> {
     match reply {
         McpReply::ServersListed { dir, result } => {
-            if let Ok(list) = result {
-                let open_detail = host
-                    .mcp_untracked()
-                    .and_then(|m| m.open.as_ref())
-                    .is_some_and(|o| o.server == *server && o.dir == dir && !matches!(o.detail, Detail::Closed));
-                if open_detail {
-                    return Some(McpReply::ServersListed { dir, result: Ok(list) });
-                }
-                tx.instant();
-                host.mcp_mut().servers.insert((server.clone(), dir), list);
+            let Ok(list) = result else { return None };
+            if host.mcp_untracked().is_some_and(|m| m.has_open_detail(server, &dir)) {
+                return Some(McpReply::ServersListed { dir, result: Ok(list) });
             }
+            host.mcp_mut().insert_list(server, dir, list, tx);
             None
         }
         McpReply::None => None,

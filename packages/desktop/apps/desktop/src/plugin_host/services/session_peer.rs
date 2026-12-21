@@ -229,9 +229,14 @@ fn server_endpoint_record(app: &App, window: bool, key: Option<String>) -> Optio
         None if window => crate::servers::runtime::active(app).clone(),
         None => ServerKey::sidecar(),
     };
-    let own = crate::servers::runtime::own_server();
-    let own_url = own.as_ref().map(|s| s.base.as_str());
     let live = live_server(app, &target);
+    if let Some(s) = live.as_ref().filter(|s| s.is_local() && !s.base.is_empty()) {
+        return Some(spec::ServerEndpointInfo { key: server_id(&target), url: sanitize_endpoint_url(&s.base)?, same_machine: true });
+    }
+    let own = crate::servers::runtime::own_server();
+    // Fixtures have no live server; do not hand back a synthetic URL when sidecar isn't live.
+    if target.is_sidecar() && live.is_none() && own.is_none() { return None; }
+    let own_url = own.as_ref().map(|s| s.base.as_str());
     let reg_list = crate::servers::registry::list(app);
     let reg = reg_list.iter().find(|e| e.key() == target).or_else(|| reg_list.iter().find(|e| same_peer_key(&e.key(), &target)));
     let raw_url = live
@@ -239,10 +244,6 @@ fn server_endpoint_record(app: &App, window: bool, key: Option<String>) -> Optio
         .map(|s| s.base.as_str())
         .or_else(|| reg.as_ref().and_then(|e| e.conn.http()).map(|h| h.url.as_str()))
         .filter(|u| !u.is_empty())?;
-    // Fixtures have no live server; do not hand back a synthetic URL when sidecar isn't live.
-    if target.is_sidecar() && live.is_none() && own.is_none() {
-        return None;
-    }
     let url = sanitize_endpoint_url(raw_url)?;
     let same_machine = reg.as_ref().is_some_and(|e| e.conn.local(own_url))
         || live.as_ref().is_some_and(|s| s.is_local());
@@ -279,15 +280,14 @@ pub(super) fn session_status_for(
             has_form = form.is_some();
         }
         if !has_form {
+            let (mut pending_slice, mut pending_by_id) = (None, None);
             for (sid, req_id) in requests {
                 if sid != &info.id && !app.descends(sid, &info.id) {
                     continue;
                 }
-                let (is_form, required) = match app.pending.iter().find(|p| p.id() == req_id) {
-                    Some(opencode_kit::model::Pending::Form { .. }) => (true, false),
-                    Some(opencode_kit::model::Pending::Permission { required, .. }) => (false, *required),
-                    None => (!req_id.starts_with("per"), false),
-                };
+                let pending = *pending_slice.get_or_insert_with(|| app.pending.as_slice());
+                let (is_form, required) =
+                    super::watch::classify_pending(pending, requests.len(), req_id, &mut pending_by_id);
                 if is_form {
                     has_form = true;
                 } else if !app

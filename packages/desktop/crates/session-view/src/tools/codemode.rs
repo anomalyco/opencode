@@ -97,6 +97,13 @@ fn called_chip(p: &Pal, name: &str) -> El {
 /// pure-JS scripts, streaming scripts, or >10 fan-out loops. Shows title + concise summary +
 /// optional Failed badge + `</>` view-code button. Only failures show their report inline.
 pub fn script_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { script_tool_impl(s, p, cx, c) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::render(s, p, cx, c, split_bridge::Kind::Script, opencode_i18n::t!("ui.timeline.script.title")) }
+}
+
+fn script_tool_impl<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, false);
     let sum = c.summary();
     let failed = c.script_failed();
@@ -570,7 +577,10 @@ fn mcp_tool_inner(s: &dyn ops::CodemodeOps, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) 
 /// when args overflow or contain nested values.
 #[inline]
 pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    mcp_tool_inner(s, p, cx, c)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { mcp_tool_inner(s, p, cx, c) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::render(s, p, cx, c, split_bridge::Kind::Mcp, opencode_i18n::t!("ui.timeline.codemode.called")) }
 }
 
 #[inline(never)]
@@ -639,11 +649,21 @@ fn codemode_search_tool_inner(s: &dyn ops::CodemodeOps, p: &Pal, cx: Ctx<'_>, c:
 /// `Loaded <namespace> tools` when filtering by namespace, or `Searched tools <query>`.
 #[inline]
 pub fn codemode_search_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    codemode_search_tool_inner(s, p, cx, c)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { codemode_search_tool_inner(s, p, cx, c) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::render(s, p, cx, c, split_bridge::Kind::Search, opencode_i18n::t!("ui.timeline.codemode.searchedTools")) }
 }
 
 /// Code Mode `llm()` row (`CodeModeLlmTool`, `codemode-tools.tsx:288-323`): `Model <subtitle> [×N]`.
 pub fn codemode_llm_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { codemode_llm_tool_impl(s, p, cx, c) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::render(s, p, cx, c, split_bridge::Kind::Llm, opencode_i18n::t!("ui.timeline.codemode.modelCall")) }
+}
+
+fn codemode_llm_tool_impl<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, false);
     let t = Trigger {
         title: opencode_i18n::t!("ui.timeline.codemode.modelCall").into(),
@@ -657,6 +677,13 @@ pub fn codemode_llm_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> 
 /// Repeated `read` call collapsed from a Code Mode loop (`RepeatedReadTool`,
 /// `codemode-tools.tsx:326-358`): `Read app.ts offset=1 limit=2 ×60`.
 pub fn repeated_read_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { repeated_read_tool_impl(s, p, cx, c) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::render(s, p, cx, c, split_bridge::Kind::RepeatedRead, opencode_i18n::t!("ui.tool.read")) }
+}
+
+fn repeated_read_tool_impl<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, false);
     let sum = c.summary();
     let t = Trigger {
@@ -667,4 +694,57 @@ pub fn repeated_read_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) ->
         ..Default::default()
     };
     still(trigger(s, p, cx, c, d, t, Press::None, None))
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub use super::execute::{CodemodeLoadState, has_request, register_host, set_load_state, take_requests};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub use split_bridge::install_split_hooks;
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::any::Any;
+    use std::cell::Cell;
+
+    use rune::El;
+
+    use super::{codemode_llm_tool_impl, codemode_search_tool_inner, mcp_tool_inner, repeated_read_tool_impl, script_tool_impl};
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+    use crate::tools::{Call, Ctx, execute};
+
+    #[derive(Clone, Copy)]
+    pub(super) enum Kind { Script, Mcp, Search, Llm, RepeatedRead }
+
+    type ToolRenderFn = fn(&dyn Any, &Pal, Ctx<'_>, &Call<'_>) -> El;
+
+    #[derive(Clone, Copy)]
+    struct SplitHooks { script: ToolRenderFn, mcp: ToolRenderFn, search: ToolRenderFn, llm: ToolRenderFn, repeated_read: ToolRenderFn }
+
+    thread_local! {
+        static HOOKS: Cell<Option<SplitHooks>> = const { Cell::new(None) };
+    }
+
+    fn script_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El { h.downcast_ref::<S>().map_or_else(rune::el, |s| script_tool_impl(s, p, cx, c)) }
+    fn mcp_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El { h.downcast_ref::<S>().map_or_else(rune::el, |s| mcp_tool_inner(s, p, cx, c)) }
+    fn search_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El { h.downcast_ref::<S>().map_or_else(rune::el, |s| codemode_search_tool_inner(s, p, cx, c)) }
+    fn llm_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El { h.downcast_ref::<S>().map_or_else(rune::el, |s| codemode_llm_tool_impl(s, p, cx, c)) }
+    fn repeated_read_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El { h.downcast_ref::<S>().map_or_else(rune::el, |s| repeated_read_tool_impl(s, p, cx, c)) }
+
+    pub fn install_split_hooks<S: TimelineHost>() -> bool {
+        let details_missed = execute::install_split_hooks::<S>();
+        HOOKS.set(Some(SplitHooks { script: script_hook::<S>, mcp: mcp_hook::<S>, search: search_hook::<S>, llm: llm_hook::<S>, repeated_read: repeated_read_hook::<S> }));
+        details_missed
+    }
+
+    pub(super) fn render<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, kind: Kind, label: &'static str) -> El {
+        if let Some(h) = HOOKS.get() {
+            let f = match kind { Kind::Script => h.script, Kind::Mcp => h.mcp, Kind::Search => h.search, Kind::Llm => h.llm, Kind::RepeatedRead => h.repeated_read };
+            return f(s, p, cx, c);
+        }
+        execute::request_load();
+        execute::unloaded_row::<S>(p, "cm-split-", c.id, label, 28.0)
+    }
 }

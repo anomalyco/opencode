@@ -95,6 +95,7 @@ pub fn cache() -> Option<PathBuf> {
 /// macOS keeps the folder it always had on dev (and under `RUNE_DIRS_ROOT`); each other channel's
 /// app id (`stable`, `beta`, `pr-<N>`, `debug`) names its own beside it, so two running channels
 /// never share one `motion.jsonl`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn logs() -> Option<PathBuf> {
     let app = app()?;
     #[cfg(target_os = "macos")]
