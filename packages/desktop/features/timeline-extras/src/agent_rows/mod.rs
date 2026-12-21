@@ -654,7 +654,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
             rows.next_prune_clock.set(Some((now_clock, now_clock + rem_ms / 1000.0)));
         }
     }
-    let Some(active_sid) = host.session_view_visible().then(|| host.active_session_id()).flatten() else {
+    let Some(active_sid) = (tx.window_visible() && host.session_view_visible()).then(|| host.active_session_id()).flatten() else {
         clear_and_disarm(host, tx);
         return false;
     };
