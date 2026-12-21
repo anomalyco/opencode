@@ -30,7 +30,8 @@ use crate::jobs::Apply;
 use crate::queue::split::lazy::{
     ItemOp, PendingAction, PendingDraft, PendingFirst, PendingItem, PendingOutboxAction,
     PendingReorder, PendingReplayStart, PendingSend, PendingSendFailed, PendingSendId,
-    PendingUnwithdraw, SendOp, is_stale, push_non_send, reload_or_toast, request_load, retry_load,
+    PendingUnwithdraw, RETRY_COOLDOWN_SECS, RetryState, SendOp, is_stale, push_non_send,
+    reload_or_toast, request_load, retry_load,
     record_failed_unjournaled, record_restored_context, take_failed_unjournaled,
     take_pending_send, take_pending_send_entry, take_stale_journaled,
 };
@@ -645,9 +646,6 @@ pub(crate) fn outbox_action(s: &mut App, id: &str, action: &str) {
     }
 }
 
-const RETRY_COOLDOWN_SECS: f64 = 5.0;
-thread_local! { static LAST_RETRY_AT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) }; }
-
 enum LoadRetry { Skip, Wait(f64), Now }
 
 fn inbox_load_retry(s: &App) -> LoadRetry {
@@ -656,11 +654,10 @@ fn inbox_load_retry(s: &App) -> LoadRetry {
     if !matches!(st.phase, LoadPhase::Failed { stale: false }) || st.slot.is_waiting_retry() { return LoadRetry::Skip; }
     let now = *s.clock;
     if !now.is_finite() { return LoadRetry::Skip; }
-    if let Some(prev) = LAST_RETRY_AT.with(std::cell::Cell::get) && prev.is_finite() && now >= prev && now - prev < RETRY_COOLDOWN_SECS {
-        return LoadRetry::Wait(RETRY_COOLDOWN_SECS - (now - prev));
+    match st.lazy.retry {
+        RetryState::Cooldown { until } if until.is_finite() && until > now && until - now <= RETRY_COOLDOWN_SECS => LoadRetry::Wait(until - now),
+        RetryState::Idle | RetryState::Cooldown { .. } => LoadRetry::Now,
     }
-    LAST_RETRY_AT.with(|c| c.set(Some(now)));
-    LoadRetry::Now
 }
 
 fn has_probe_hit(s: &App) -> bool { s.kernel.slots.try_untracked(&INBOX_SPLIT).is_some_and(|st| st.lazy.probe_hit.load(Ordering::Acquire) && !st.lazy.opened_outbox.is_empty()) }

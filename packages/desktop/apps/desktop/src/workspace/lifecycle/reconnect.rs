@@ -529,13 +529,13 @@ pub fn back(s: &mut App) {
     step_link(s, &server, Event::StreamUp, &mut Tx::default());
 }
 
-/// The server answered something: a connecting, reopening, suspect, slow, or call-intercepted link
-/// is fine. True when the header changed.
+/// The server answered something: a connecting, suspect, slow, or call-intercepted link is fine.
+/// True when the header changed.
 pub fn heard(s: &mut App) -> bool {
     let Some(server) = server_of(s) else { return false };
     if !matches!(
         s.services.server_links.state(&server),
-        Link::Connecting | Link::Reopening { .. } | Link::Suspect { .. } | Link::Slow { .. } | Link::Intercepted { .. }
+        Link::Connecting | Link::Suspect { .. } | Link::Slow { .. } | Link::Intercepted { .. }
     ) {
         return false;
     }
