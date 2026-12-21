@@ -296,9 +296,9 @@ impl<'a> TurnBuild<'a> {
         script_diffs: bool,
         flatten_cm: bool,
         turn_diffs: bool,
-    ) {
+    ) -> bool {
         match std::mem::take(self) {
-            Self::Idle => {}
+            Self::Idle => false,
             Self::Shell { start, steps } => {
                 turn_cache::rows(
                     host,
@@ -314,27 +314,26 @@ impl<'a> TurnBuild<'a> {
                     flatten_cm,
                     turn_diffs,
                 );
+                false
             }
             Self::Assistant {
                 start,
                 prefix_end,
                 steps,
-            } => {
-                turn_cache::rows(
-                    host,
-                    t,
-                    out,
-                    &steps,
-                    prefix_end,
-                    start,
-                    end,
-                    live,
-                    detail,
-                    script_diffs,
-                    flatten_cm,
-                    turn_diffs,
-                );
-            }
+            } => turn_cache::rows(
+                host,
+                t,
+                out,
+                &steps,
+                prefix_end,
+                start,
+                end,
+                live,
+                detail,
+                script_diffs,
+                flatten_cm,
+                turn_diffs,
+            ),
         }
     }
 
@@ -744,6 +743,8 @@ struct Open {
     reply: Option<MsgIx>,
     last_step: Option<MsgIx>,
     aborted: bool,
+    reply_emitted: bool,
+    can_reply: bool,
 }
 
 #[cfg(target_pointer_width = "64")]

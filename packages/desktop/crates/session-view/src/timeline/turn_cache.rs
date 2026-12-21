@@ -167,7 +167,7 @@ pub(super) fn rows(
     script_diffs: bool,
     flatten: bool,
     turn_diffs: bool,
-) {
+) -> bool {
     if end > start {
         out.push_turn(TurnMeta { start, end, live });
     }
@@ -175,7 +175,10 @@ pub(super) fn rows(
     // With grouped/hidden commentary, future calls can change placement before the suffix.
     // The ordinary fold remains the authority for those turns and for unversioned hosts.
     let tiles = host.tiles;
-    let is_reply = !matches!(t.messages.get(start), Some(Message::Note { .. }));
+    let is_reply = !matches!(t.messages.get(start), Some(Message::Note { .. }))
+        && t.messages
+            .get(start..end)
+            .is_some_and(|ms| ms.iter().any(|m| matches!(m, Message::Assistant(_))));
     let visible = &t.messages[..t.visible_len(host.revert)];
     let stopped = end == visible.len() && host.stopped;
     let phase = turns::Phase::of(steps, live, stopped);
@@ -190,7 +193,8 @@ pub(super) fn rows(
         } else {
             steps
         };
-        return chunks::phase_rows(
+        let before = out.pending.len();
+        chunks::phase_rows(
             &t.session,
             &mut out.pending,
             all,
@@ -203,6 +207,7 @@ pub(super) fn rows(
             tiles,
             is_reply,
         );
+        return is_reply && out.pending[before..].iter().any(RowSpec::is_reply_head);
     };
     let source_id = host.source_id;
     let msg_id = t.messages[start].id();
@@ -271,6 +276,11 @@ pub(super) fn rows(
         cursor = next;
         turn.chunks.push(chunk);
     }
+    let chunk_head = is_reply
+        && turn
+            .chunks
+            .iter()
+            .any(|c| c.rows.iter().any(RowSpec::is_reply_head));
     if let Some(first) = turn.chunks.iter().find_map(|c| c.rows.first()) {
         out.flush_pending(t, Some(first));
         for chunk in &turn.chunks {
@@ -279,6 +289,7 @@ pub(super) fn rows(
             }
         }
     }
+    let tail_before = out.pending.len();
     chunks::project_tail(
         &t.session,
         &mut out.pending,
@@ -294,12 +305,16 @@ pub(super) fn rows(
         tiles,
         is_reply && blocks == 0,
     );
+    let tail_head = is_reply
+        && !chunk_head
+        && out.pending[tail_before..].iter().any(RowSpec::is_reply_head);
     turn.version = version;
     let key = OwnedTurnKey(source_id, t.session.clone(), msg_id.to_owned());
     super::lru::ensure_rest_hook();
     TURNS.with_borrow_mut(|cache| {
         cache.insert_or_evict(key, turn);
     });
+    chunk_head || tail_head
 }
 
 const INDEX_THRESHOLD: usize = 16;

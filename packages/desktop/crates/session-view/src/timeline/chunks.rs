@@ -216,6 +216,22 @@ pub(super) fn project_tail(
     relocate_rows(&mut out[base..], start, from, blocks, false);
 }
 
+/// Whether a folded block carries at least one non-notice step (so a leading notice-only
+/// group or background completion report does not claim the assistant-reply heading).
+#[inline]
+fn block_has_assistant(b: &Block<'_>) -> bool {
+    match b {
+        Block::Group { steps, .. } | Block::Events { steps, .. } => {
+            steps.iter().any(|s| !matches!(s, Step::Notice(_)))
+        }
+        Block::Subagent { step, .. } => !matches!(step, Step::Notice(_)),
+        Block::Text { .. }
+        | Block::Question { .. }
+        | Block::Thought { .. }
+        | Block::Calls { .. } => true,
+    }
+}
+
 #[inline]
 fn entry_is_completed(steps: &[Entry<'_>], entry_idx: usize) -> bool {
     match steps.get(entry_idx) {
@@ -448,6 +464,10 @@ pub(super) fn phase_rows(
             };
             TurnRowKind::Fallback { fold }
         };
+        let reply_head = head && block_has_assistant(&b);
+        if reply_head {
+            head = false;
+        }
         let content = RowContent::Turn {
             start,
             end,
@@ -462,7 +482,7 @@ pub(super) fn phase_rows(
                         steps.iter().any(|st| st.tool_ref().is_some_and(|t| t.summary().has_mcp_app())),
                     _ => false,
                 },
-                reply_head: std::mem::take(&mut head),
+                reply_head,
                 shimmers,
             }),
         };

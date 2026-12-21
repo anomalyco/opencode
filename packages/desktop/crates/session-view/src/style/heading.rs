@@ -215,8 +215,7 @@ fn match_atx_heading(src: &str, rest_start: usize, end: usize) -> Option<(u8, &s
         stop = tail;
         while stop > start && matches!(bytes[stop - 1], b' ' | b'\t') { stop -= 1; }
     }
-    let level = match count { 1 => 1, 2 => 2, _ => 3 };
-    Some((level, &src[start..stop]))
+    Some((count as u8, &src[start..stop]))
 }
 
 fn match_setext_level(rest: &[u8]) -> Option<u8> {
