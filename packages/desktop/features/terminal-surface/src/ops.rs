@@ -12,8 +12,10 @@ use terminal::{RestoreState, TerminalConfig, TerminalSession};
 use crate::{
     FocusClaimEvent, HoverLink, StoryStageEvent, TabBackend, TabSession, TerminalJob, TerminalReply,
     TerminalSurfaceHost, TerminalTab, TerminalWorkspace, calls, dir_name, grid, links, mount, panel_key,
-    persist, rename, side_ops, workspace_key,
+    persist, side_ops, workspace_key,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::rename;
 
 pub fn server_id_str(host: &dyn TerminalSurfaceHost) -> &str {
     host.live_server().map_or("fixture", |srv| srv.base.as_str())
@@ -235,6 +237,8 @@ fn adjacent_key(order: &[&str], current: Option<&str>, offset: i32) -> Option<St
 
 /// Removes terminal `tab_id` and ends its shell; its tab has left, or leaves, the strip.
 pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    crate::split_bridge::cancel_for_tab(ws_key, tab_id);
     if let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key)
         && let Some(idx) = ws.tabs.iter().position(|t| t.id == tab_id)
     {
@@ -559,6 +563,9 @@ pub async fn execute_job(srv: &Server, job: TerminalJob) -> TerminalReply {
 pub fn apply_reply(host: &mut dyn TerminalSurfaceHost, reply: TerminalReply, tx: &mut Tx) {
     match reply {
         TerminalReply::Renamed { ws, pty_id, attempt, result } => {
+            #[cfg(target_arch = "wasm32")]
+            crate::split_bridge::apply_rename_reply(host, &ws, &pty_id, attempt, result, tx);
+            #[cfg(not(target_arch = "wasm32"))]
             rename::apply_rename_reply(host, &ws, &pty_id, attempt, result, tx);
         }
         TerminalReply::Removed { .. } => {}

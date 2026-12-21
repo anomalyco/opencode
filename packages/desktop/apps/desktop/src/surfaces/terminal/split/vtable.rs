@@ -106,7 +106,7 @@ pub(super) fn build() -> TerminalSurfaceModule {
         terminal_title: crate::plugin_host::native::terminal::title_impl,
         terminal_running: crate::plugin_host::native::terminal::running_impl,
         version: crate::plugin_host::native::terminal::version_impl,
-        screen_version: crate::plugin_host::native::terminal::screen_version_impl,
+        screen_version: screen_version_impl,
         is_quiet: is_quiet_impl,
         is_dirty: |s| s.kernel.slots.try_untracked(&TERMINAL).is_some_and(|t| t.dirty_flag.load(std::sync::atomic::Ordering::Acquire)),
         bump_connections: |s, d| if let Some(t) = s.kernel.slots.try_get_mut(&TERMINAL) { t.connections = t.connections.saturating_add(d); },
@@ -188,6 +188,16 @@ fn blur_find_impl(s: &mut App) -> bool {
         return true;
     }
     false
+}
+
+fn screen_version_impl(s: &App, session: &str) -> u64 {
+    let base = crate::plugin_host::native::terminal::screen_version_impl(s, session);
+    #[cfg(target_arch = "wasm32")]
+    {
+        base ^ feat::split_bridge::version().wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    base
 }
 
 fn speech_generation_impl(s: &App, wk: &str, id: &str) -> Option<u64> {

@@ -26,6 +26,8 @@ pub mod poll;
 pub mod rename;
 pub mod retained;
 pub mod side_ops;
+#[cfg(target_arch = "wasm32")]
+pub mod split_bridge;
 pub mod streams;
 pub mod touch_keys;
 

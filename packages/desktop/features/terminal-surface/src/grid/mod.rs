@@ -7,7 +7,7 @@ mod hover_cache;
 mod metrics;
 mod paint;
 mod pointer;
-mod quote;
+pub(crate) mod quote;
 mod rows;
 mod shell;
 
@@ -23,9 +23,7 @@ pub use self::metrics::{
 };
 use self::paint::{hovered_link_state, render_cursor, render_hovered_links};
 pub(crate) use self::pointer::poll_edge_scroll;
-use self::pointer::{
-    ViewportInput, attach_text_drag, attach_viewport_handlers, render_quote_bar, render_scrollbar,
-};
+use self::pointer::{ViewportInput, attach_text_drag, attach_viewport_handlers, render_scrollbar};
 pub use self::quote::{QuotePlace, QuoteSource};
 use self::rows::build_rows;
 pub use self::rows::{clear_idle_rows, trim_hidden_rows};
@@ -417,7 +415,7 @@ struct ViewportArgs<'a> {
 trait ViewportOps {
     fn wire_text_target(&self, target: El, tab: &TerminalTab, input: ViewportInput) -> El;
     fn attach_screen_island(&self, el: El, region: &RetainedRegion, cfg: ScreenIslandCfg) -> El;
-    fn render_quote_bar(&self, p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> El;
+    fn render_quote_bar(&self, p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> Option<El>;
     fn attach_viewport_handlers(&self, outer: El, input: ViewportInput) -> El;
     fn render_scrollbar(&self, p: &Pal, ws_key: &str, tab_id: &str, sb: &ScrollbarSnapshot, body_h: f32) -> El;
     fn attach_scrollbar_island(&self, el: El, region: &RetainedRegion, cfg: ScrollbarIslandCfg) -> El;
@@ -437,8 +435,8 @@ impl<H: TerminalSurfaceHost + 'static> ViewportOps for H {
         })
     }
 
-    fn render_quote_bar(&self, p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> El {
-        render_quote_bar::<H>(p, ws_key, tab_id, cell)
+    fn render_quote_bar(&self, p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> Option<El> {
+        quote::render_bar::<H>(p, ws_key, tab_id, cell)
     }
 
     fn attach_viewport_handlers(&self, outer: El, input: ViewportInput) -> El {
@@ -517,11 +515,9 @@ fn render_viewport_inner(
             ops.wire_text_target(el().w(clip_w).h(avail_h), tab, prep.text_input).child(screen_island);
         prep.canvas_base.child(rows_host)
     };
-    let quote = prep.quote_pos.map(|pos| {
-        (
-            pos,
-            ops.render_quote_bar(p, ws_key, &tab.id, (layout.cell_w, layout.cell_h)),
-        )
+    let quote = prep.quote_pos.and_then(|pos| {
+        ops.render_quote_bar(p, ws_key, &tab.id, (layout.cell_w, layout.cell_h))
+            .map(|bar| (pos, bar))
     });
     let canvas_layer = finish_canvas_layer(
         s,
