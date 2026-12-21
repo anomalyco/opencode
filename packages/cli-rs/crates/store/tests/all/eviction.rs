@@ -174,12 +174,179 @@ async fn evicting_an_in_flight_read_leaves_the_next_sync_invalidated() {
     })));
     let initial = data.message_sync(&id("ses_child"));
     requested.wait().await;
+    data.message_invalidate(&id("ses_child"));
+    let queued = data.message_sync(&id("ses_child"));
     data.evict(&id("ses_parent"));
     release.resolve(());
-    initial.await.unwrap();
+    let (first, second) = futures_util::future::join(initial, queued).await;
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert!(messages(&data, "ses_child").is_empty());
     data.message_sync(&id("ses_child")).await.unwrap();
     assert_eq!(requests.load(Ordering::SeqCst), 2);
     assert_eq!(messages(&data, "ses_child").len(), 1);
+}
+
+#[tokio::test(flavor = "local")]
+async fn deleted_sessions_active_and_queued_reads_cannot_clear_a_new_read() {
+    let (first, second, started, restarted) =
+        (Slot::<()>::default(), Slot::<()>::default(), Slot::<()>::default(), Slot::<()>::default());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let (w1, w2, s1, s2, count) = (first.clone(), second.clone(), started.clone(), restarted.clone(), requests.clone());
+    let data = fixture(Some(Arc::new(move |_req: &Req| {
+        let n = count.fetch_add(1, Ordering::SeqCst);
+        let wait = if n == 0 {
+            s1.resolve(());
+            w1.wait()
+        } else {
+            s2.resolve(());
+            w2.wait()
+        };
+        Some(
+            async move {
+                wait.await;
+                ok(json!({
+                    "data": [{ "id": "msg_page", "type": "user", "text": "page", "time": { "created": 0 } }],
+                    "cursor": {},
+                }))
+            }
+            .boxed(),
+        )
+    })));
+    let target = id("ses_child");
+    let active = data.message_sync(&target);
+    started.wait().await;
+    data.message_invalidate(&target);
+    let queued = data.message_sync(&target);
+    emit(
+        &data,
+        json!({
+            "id": "evt_delete", "created": 1, "type": "session.deleted",
+            "durable": { "aggregateID": "ses_child", "seq": 1, "version": 2 },
+            "data": { "sessionID": "ses_child" },
+        }),
+    );
+    data.remember(info("ses_child", None));
+    let replacement = data.message_sync(&target);
+    restarted.wait().await;
+    first.resolve(());
+    let (r1, r2) = futures_util::future::join(active, queued).await;
+    r1.unwrap();
+    r2.unwrap();
+    assert!(messages(&data, "ses_child").is_empty());
+    second.resolve(());
+    replacement.await.unwrap();
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert_eq!(messages(&data, "ses_child"), ["msg_page"]);
+}
+
+#[tokio::test(flavor = "local")]
+async fn late_older_page_cannot_publish_or_clear_replacement_after_evict_or_delete() {
+    for action in ["evict", "delete"] {
+        let (req1, req2, first, second) =
+            (Slot::<()>::default(), Slot::<()>::default(), Slot::<Reply>::default(), Slot::<Reply>::default());
+        let pages = Arc::new(AtomicUsize::new(0));
+        let (s1, s2, w1, w2, count) = (req1.clone(), req2.clone(), first.clone(), second.clone(), pages.clone());
+        let data = fixture(Some(Arc::new(move |req: &Req| {
+            req.param("cursor")?;
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                s1.resolve(());
+                Some(w1.wait())
+            } else {
+                s2.resolve(());
+                Some(w2.wait())
+            }
+        })));
+        let target = id("ses_child");
+        data.message_sync(&target).await.unwrap();
+        let stale = tokio::spawn(data.message_load_more(&target, opencode_store::LoadMore::default()));
+        req1.wait().await;
+        if action == "evict" {
+            data.evict(&target);
+        } else {
+            emit(
+                &data,
+                json!({
+                    "id": "evt_delete", "created": 1, "type": "session.deleted",
+                    "durable": { "aggregateID": "ses_child", "seq": 1, "version": 2 },
+                    "data": { "sessionID": "ses_child" },
+                }),
+            );
+        }
+        assert!(messages(&data, "ses_child").is_empty(), "{action}");
+        data.remember(info("ses_child", None));
+        data.message_sync(&target).await.unwrap();
+        let replacement = tokio::spawn(data.message_load_more(&target, opencode_store::LoadMore::default()));
+        req2.wait().await;
+        let page = |msg: &str| {
+            ok(json!({ "data": [{ "id": msg, "type": "user", "text": msg, "time": { "created": 0 } }], "cursor": {} }))
+        };
+        first.resolve(page("msg_stale"));
+        stale.await.unwrap().unwrap();
+        assert_eq!(messages(&data, "ses_child"), ["msg_page"], "{action}");
+        assert!(data.read(|state| state.messages_loading(&target) && state.has_more_messages(&target)), "{action}");
+        second.resolve(page("msg_older"));
+        replacement.await.unwrap().unwrap();
+        assert_eq!(messages(&data, "ses_child"), ["msg_older", "msg_page"], "{action}");
+        assert!(!data.read(|state| state.messages_loading(&target)), "{action}");
+        assert_eq!(pages.load(Ordering::SeqCst), 2, "{action}: stale load must not restart");
+    }
+}
+
+#[tokio::test(flavor = "local")]
+async fn session_moved_survives_concurrent_direct_and_family_reads() {
+    for children in [false, true] {
+        let mut child = info("ses_child", Some("ses_parent"));
+        child.location.directory = AbsolutePath("/old".into());
+        child.subpath = Some(RelativePath("old".into()));
+        let (requested, release) = (Slot::<()>::default(), Slot::<()>::default());
+        let (signal, wait, snapshot) = (requested.clone(), release.clone(), child.clone());
+        let data = fixture(Some(Arc::new(move |req: &Req| {
+            if req.path.ends_with("/ses_parent") {
+                return Some(async { ok(json!({ "data": info("ses_parent", None) })) }.boxed());
+            }
+            if req.path != "/api/session" && !req.path.ends_with("/ses_child") {
+                return None;
+            }
+            let list = req.path == "/api/session";
+            let (wait, snapshot) = (wait.wait(), snapshot.clone());
+            signal.resolve(());
+            Some(
+                async move {
+                    wait.await;
+                    ok(if list { json!({ "data": [snapshot], "cursor": {} }) } else { json!({ "data": snapshot }) })
+                }
+                .boxed(),
+            )
+        })));
+        let target = id("ses_child");
+        data.remember(child.clone());
+        data.session_invalidate(&target);
+        let reading =
+            if children { data.session_sync(&id("ses_parent"), true) } else { data.session_sync(&target, false) };
+        requested.wait().await;
+        emit(
+            &data,
+            json!({
+                "id": "evt_move", "created": 2, "type": "session.moved",
+                "durable": { "aggregateID": "ses_child", "seq": 2, "version": 1 },
+                "data": { "sessionID": "ses_child", "location": { "directory": "/new" }, "projectID": "new" },
+            }),
+        );
+        release.resolve(());
+        reading.await.unwrap();
+        data.read(|state| {
+            let current = state.session(&target).unwrap();
+            assert_eq!(current.location.directory.0, "/new", "children={children}");
+            assert_eq!(current.project_id.0, "new", "children={children}");
+            assert!(current.subpath.is_none(), "children={children}");
+        });
+        data.session_invalidate(&target);
+        data.session_sync(&target, false).await.unwrap();
+        assert_eq!(data.read(|state| state.session(&target).unwrap().location.directory.0.clone()), "/old");
+    }
 }
 
 async fn preserves_optimistic(mode: &'static str) {

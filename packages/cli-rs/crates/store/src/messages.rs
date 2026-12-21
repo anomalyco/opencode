@@ -1,5 +1,6 @@
 //! Paged transcripts and streaming message updates.
 
+use indexmap::IndexMap;
 use opencode_api::generated::*;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -68,6 +69,42 @@ pub(crate) enum StreamPart {
     Reasoning(i64),
 }
 
+impl StreamPart {
+    fn ordinal(self) -> i64 {
+        match self {
+            Self::Text(ordinal) | Self::Reasoning(ordinal) => ordinal,
+        }
+    }
+
+    fn key(self) -> PartKey {
+        match self {
+            Self::Text(ordinal) => PartKey::Text(ordinal),
+            Self::Reasoning(ordinal) => PartKey::Reasoning(ordinal),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamState {
+    Live,
+    Reloaded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum PartKey {
+    Text(i64),
+    Reasoning(i64),
+    Tool(String),
+    Unknown(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartChange {
+    Updated,
+    Ended,
+    Progress,
+}
+
 /// One session's loaded messages, oldest first, found by ID or by key.
 #[derive(Debug, Clone, Default)]
 pub struct Transcript {
@@ -77,8 +114,8 @@ pub struct Transcript {
     /// The position of each key's item, by key; `u32::MAX` once it left. The next key is its length.
     positions: Vec<u32>,
     index: HashMap<String, usize>,
-    /// Parts whose start we saw while their assistant was loaded.
-    streaming: HashSet<(MessageKey, StreamPart)>,
+    /// Parts whose start we saw while their assistant was loaded; untouched parts become `Reloaded` on a head read.
+    streaming: HashMap<(MessageKey, StreamPart), StreamState>,
     /// An idle marker was among the items since they were read.
     seen_idle: bool,
     /// The item a trim cut at, whose turn started among the items the trim dropped, and when that turn's prompt was
@@ -193,7 +230,7 @@ impl Transcript {
         }
         self.keys.retain(|key| self.positions[key.0 as usize] != u32::MAX);
         self.items.retain(keep);
-        self.streaming.retain(|(key, _)| self.positions[key.0 as usize] != u32::MAX);
+        self.streaming.retain(|(key, _), _| self.positions[key.0 as usize] != u32::MAX);
         self.index = HashMap::new();
         self.reindex(0);
         self.items.shrink_to_fit();
@@ -225,7 +262,7 @@ impl Transcript {
     pub(crate) fn upsert(&mut self, item: SessionMessageInfo) {
         match self.index.get(item.id()) {
             Some(&position) => {
-                self.streaming.retain(|(key, _)| *key != self.keys[position]);
+                self.streaming.retain(|(key, _), _| *key != self.keys[position]);
                 self.items[position] = item;
             }
             None => {
@@ -239,7 +276,7 @@ impl Transcript {
         let position = self.index.remove(id)?;
         self.items.remove(position);
         let key = self.keys.remove(position);
-        self.streaming.retain(|(stream, _)| *stream != key);
+        self.streaming.retain(|(stream, _), _| *stream != key);
         self.positions[key.0 as usize] = u32::MAX;
         self.reindex(position);
         Some(position)
@@ -265,7 +302,7 @@ impl Transcript {
             self.positions[key.0 as usize] = u32::MAX;
             self.index.remove(item.id());
         }
-        self.streaming.retain(|(key, _)| self.positions[key.0 as usize] != u32::MAX);
+        self.streaming.retain(|(key, _), _| self.positions[key.0 as usize] != u32::MAX);
         self.reindex(0);
     }
 
@@ -291,7 +328,7 @@ impl Transcript {
         for key in self.keys.drain(position..) {
             self.positions[key.0 as usize] = u32::MAX;
         }
-        self.streaming.retain(|(key, _)| self.positions[key.0 as usize] != u32::MAX);
+        self.streaming.retain(|(key, _), _| self.positions[key.0 as usize] != u32::MAX);
         for item in self.items.drain(position..) {
             self.index.remove(item.id());
         }
@@ -520,18 +557,18 @@ impl State {
         })
     }
 
-    /// Appends `item` unless present (`message.insert`).
-    pub(crate) fn insert_message(&mut self, session: &SessionID, item: SessionMessageInfo) {
+    /// Appends `item` unless present (`message.insert`); reports whether it inserted the row.
+    pub(crate) fn insert_message(&mut self, session: &SessionID, item: SessionMessageInfo) -> bool {
         // A session the store found missing shows nothing, whatever arrives late (model O9). A new row is newer than
         // a window that stops short of the newest.
         if self.is_missing(session) || !self.follows(session) || self.beyond_tail(session) {
-            return;
+            return false;
         }
         let key = self.sessions.entry(session);
         let record = &mut self.sessions[key];
         let transcript = record.transcript.get_or_insert_default();
         if !transcript.append(item) {
-            return;
+            return false;
         }
         if let Some(read) = &mut record.head_read
             && let Some(item) = transcript.items().last()
@@ -539,6 +576,7 @@ impl State {
             read.record_created(self.event_seq, item.id());
         }
         self.touch_key(key, Touched::SHAPE);
+        true
     }
 
     pub(crate) fn upsert_message(&mut self, session: &SessionID, item: SessionMessageInfo) {
@@ -566,6 +604,36 @@ impl State {
     pub(crate) fn created(&mut self, session: &SessionID, id: &str) {
         if let Some(read) = self.sessions.get_mut(session).and_then(|session| session.head_read.as_mut()) {
             read.record_created(self.event_seq, id);
+        }
+    }
+
+    /// Records an existing row edited while a head read is in flight.
+    fn mark_row_changed(&mut self, session: &SessionID, id: &SessionMessageID) {
+        if let Some(read) = self.sessions.get_mut(session).and_then(|session| session.head_read.as_mut()) {
+            read.record_touched(id.as_str());
+        }
+    }
+
+    /// True when a compaction settlement at `seq` or newer was already processed for `session`.
+    pub(crate) fn seen_compaction(&mut self, session: &SessionID, seq: i64) -> bool {
+        let record = self.sessions.get_or_insert(session);
+        if record.compaction_seq.is_some_and(|last| last >= seq) {
+            return true;
+        }
+        record.compaction_seq = Some(seq);
+        false
+    }
+
+    /// Marks the active head read for revalidation when a durable assistant event targets a row that is not loaded.
+    pub(crate) fn check_missed_assistant(&mut self, event: &V2Event) {
+        if self.event_seq.is_none() {
+            return;
+        }
+        let Some((session, message)) = assistant_target(event) else { return };
+        let Some(record) = self.sessions.get_mut(session) else { return };
+        let Some(read) = &mut record.head_read else { return };
+        if !record.transcript.as_ref().is_some_and(|transcript| transcript.contains(message.as_str())) {
+            read.missed = true;
         }
     }
 
@@ -657,23 +725,23 @@ impl State {
     /// nothing.
     ///
     /// The kept messages stay where they are, or move: a long transcript is never copied to be compared.
-    fn publish_head(&mut self, session: &SessionID, read: HeadRead, pages: HeadPages) -> bool {
+    fn publish_head(&mut self, session: &SessionID, mut read: HeadRead, pages: HeadPages) -> bool {
         let cuts = page_cuts(&pages.data, pages.next.clone(), pages.previous.clone(), false);
-        let seq = |id: &str| read.created.iter().find(|(created, _)| created == id).map(|(_, seq)| *seq);
-        // The stream saw the whole life of a row it created during the read, deltas included.
         let mut seen_fetched = HashSet::new();
         let mut fetched: Vec<_> = pages
             .data
             .into_iter()
             .filter(|item| seen_fetched.insert(item.id().to_owned()))
-            .map(|item| match seq(item.id()).and_then(|_| self.message(session, item.id())) {
-                Some(local) => local.clone(),
-                None => self.stored(item),
-            })
+            .map(|item| self.stored(item))
             .collect();
         fetched.reverse();
+        if let Some(fallback) = read.fallback.clone()
+            && let Some(SessionMessageInfo::Compaction(settled)) = self.message(session, &fallback).cloned()
+        {
+            reconcile_compaction_fallback(&mut fetched, &fallback, settled, &mut read);
+        }
         let ids: HashSet<String> = fetched.iter().map(|item| item.id().to_owned()).collect();
-        let mut refreshed: HashMap<String, SessionMessageInfo> =
+        let refreshed: HashMap<String, SessionMessageInfo> =
             pages.refreshed.into_iter().map(|(id, item)| (id, self.stored(item))).collect();
         // The pages the reader loaded stay when the fetched messages start inside them: the messages before that point
         // cannot have been removed, since a revert removes from its boundary to the end. `prefix` holds their
@@ -706,7 +774,10 @@ impl State {
             position.is_some_and(|position| prefix.binary_search(position).is_ok())
         };
         let mut kept = ids.clone();
-        let anchor = fetched.iter().filter_map(|item| seq(item.id())).min();
+        let anchor = fetched
+            .iter()
+            .filter_map(|item| read.created.iter().find(|(created, _)| created == item.id()).map(|(_, seq)| *seq))
+            .min();
         let mut streamed: Vec<&(String, i64)> =
             read.created.iter().filter(|(id, _)| !kept.contains(id) && !in_prefix(id)).collect();
         let unknown = read.overflowed || (next.is_some() && anchor.is_none() && !streamed.is_empty());
@@ -718,6 +789,29 @@ impl State {
             })
             .filter_map(|(id, _)| self.message(session, id).cloned())
             .collect();
+        // Merge live row updates into fetched and refreshed copies; unmerged server copies still replay `read.edits`.
+        let mut server_only = HashSet::new();
+        let mut missed = read.missed;
+        let created_ids: HashSet<&str> = read.created.iter().map(|(id, _)| id.as_str()).collect();
+        let mut merge = |item: SessionMessageInfo| {
+            let live = !read.overflowed && (read.touched.contains(item.id()) || created_ids.contains(item.id()));
+            match live.then(|| self.message(session, item.id())).flatten() {
+                Some(current) => {
+                    let (merged, did_merge) = merge_row(item, current, &read.parts, &mut missed);
+                    if !did_merge {
+                        server_only.insert(merged.id().to_owned());
+                    }
+                    merged
+                }
+                None => {
+                    server_only.insert(item.id().to_owned());
+                    item
+                }
+            }
+        };
+        let mut refreshed: HashMap<String, SessionMessageInfo> =
+            refreshed.into_iter().filter(|(id, _)| in_prefix(id)).map(|(id, item)| (id, merge(item))).collect();
+        let fetched: Vec<_> = fetched.into_iter().map(&mut merge).collect();
         // A read racing an admission must not wipe its local transcript row.
         let admitted: HashSet<&str> = self
             .pending(session)
@@ -797,12 +891,28 @@ impl State {
         // A replayed edit already asked for what it reads when it arrived.
         let mut ignored = Vec::new();
         for event in &read.edits {
-            self.apply(event, &mut ignored);
+            if should_replay(self, session, event, &server_only) {
+                self.apply(event, &mut ignored);
+            }
         }
-        // Even a replayed start may precede the snapshot: the empty part it left has no known prefix.
-        self.transcript_mut(session).streaming.clear();
+        // Reloaded streams wait for full values. Streams updated during the read retain their live status.
+        let transcript = self.transcript_mut(session);
+        let (items, positions) = (&transcript.items, &transcript.positions);
+        transcript.streaming.retain(|&(msg_key, part), state| {
+            let Some(&pos) = positions.get(msg_key.0 as usize).filter(|pos| **pos != u32::MAX) else {
+                return false;
+            };
+            let SessionMessageInfo::Assistant(assistant) = &items[pos as usize] else { return false };
+            if assistant.time.completed.is_some() {
+                return false;
+            }
+            if !read.parts.get(assistant.id.as_str()).is_some_and(|parts| parts.contains_key(&part.key())) {
+                *state = StreamState::Reloaded;
+            }
+            true
+        });
         self.add_cuts(key, cuts);
-        unknown
+        unknown || missed
     }
 
     /// Edits one loaded assistant message; drops the edit when it is not loaded (`editAssistant`).
@@ -812,20 +922,34 @@ impl State {
         message: &(impl AsRef<str> + ?Sized),
         f: impl FnOnce(&mut SessionMessageAssistant),
     ) {
-        self.edit_parts(session, message, |assistant, _, _| f(assistant));
+        self.edit_parts(session, message, |assistant, _, _, _| {
+            f(assistant);
+            true
+        });
     }
 
     fn edit_parts(
         &mut self,
         session: &(impl AsRef<str> + ?Sized),
         message: &(impl AsRef<str> + ?Sized),
-        f: impl FnOnce(&mut SessionMessageAssistant, MessageKey, &mut HashSet<(MessageKey, StreamPart)>),
+        f: impl FnOnce(
+            &mut SessionMessageAssistant,
+            MessageKey,
+            &mut HashMap<(MessageKey, StreamPart), StreamState>,
+            Option<&mut HeadRead>,
+        ) -> bool,
     ) {
         let Some((key, position)) = self.edited(session.as_ref(), message.as_ref()) else { return };
-        let Some(transcript) = &mut self.sessions[key].transcript else { return };
+        let record = &mut self.sessions[key];
+        let Some(transcript) = &mut record.transcript else { return };
         let SessionMessageInfo::Assistant(assistant) = &mut transcript.items[position] else { return };
         let message = transcript.keys[position];
-        f(assistant, message, &mut transcript.streaming);
+        if !f(assistant, message, &mut transcript.streaming, record.head_read.as_mut()) {
+            return;
+        }
+        if let Some(read) = &mut record.head_read {
+            read.record_touched(assistant.id.as_str());
+        }
         self.touch_message(key, message);
     }
 
@@ -852,16 +976,25 @@ impl State {
         session: &(impl AsRef<str> + ?Sized),
         message: &(impl AsRef<str> + ?Sized),
         tool: &str,
-        f: impl FnOnce(&mut SessionMessageAssistantTool),
+        durable: bool,
+        f: impl FnOnce(&mut SessionMessageAssistantTool, Option<&mut HeadRead>) -> Option<PartChange>,
     ) {
-        self.edit_assistant(session, message, |assistant| {
+        self.edit_parts(session, message, |assistant, _, _, mut read| {
             let part = assistant.content.iter_mut().rev().find_map(|part| match part {
                 SessionMessageAssistantContentItem::Tool(part) if part.id == tool => Some(part),
                 _ => None,
             });
-            if let Some(part) = part {
-                f(part);
+            let Some(part) = part else {
+                if durable && let Some(read) = read {
+                    read.missed = true;
+                }
+                return false;
+            };
+            let Some(change) = f(part, read.as_deref_mut()) else { return false };
+            if let Some(read) = read {
+                read.record_part(assistant.id.as_str(), PartKey::Tool(tool.to_owned()), change);
             }
+            true
         });
     }
 
@@ -874,6 +1007,9 @@ impl State {
         }
         let transcript = self.transcript_mut(session);
         if let Some(SessionMessageInfo::Assistant(existing)) = transcript.get_mut(&data.assistant_message_id.0) {
+            if existing.time.completed.is_some() || started <= existing.time.created {
+                return;
+            }
             existing.agent = data.agent.clone();
             existing.model = data.model.clone();
             existing.credential_id = data.credential_id.clone();
@@ -884,12 +1020,14 @@ impl State {
             existing.time.first_token = None;
             existing.time.streamed = None;
             existing.time.completed = None;
+            self.mark_row_changed(session, &data.assistant_message_id);
             self.message_changed(session, &data.assistant_message_id);
             return;
         }
         if let Some(current) = transcript.active_assistant() {
             current.time.completed = Some(event.created);
             let id = current.id.clone();
+            self.mark_row_changed(session, &id);
             self.message_changed(session, &id);
         }
         self.clear_retry(session);
@@ -944,78 +1082,165 @@ impl State {
         });
     }
 
-    /// A start the snapshot already holds (its `ordinal` counts the message's text parts) is skipped, so a replay
-    /// over a fresh page does not show the part twice.
-    pub(crate) fn on_text_started(&mut self, session: &SessionID, message: &SessionMessageID, ordinal: i64) {
-        self.edit_parts(session, message, |assistant, key, streaming| {
-            streaming.insert((key, StreamPart::Text(ordinal)));
-            let held = assistant
+    fn edit_fragment(
+        &mut self,
+        session: &(impl AsRef<str> + ?Sized),
+        message: &(impl AsRef<str> + ?Sized),
+        part: StreamPart,
+        created: f64,
+        update: FragmentUpdate<'_>,
+    ) {
+        self.edit_parts(session, message, |assistant, key, streaming, read| {
+            let Ok(ordinal) = usize::try_from(part.ordinal()) else { return false };
+            let is_text = matches!(part, StreamPart::Text(_));
+            let count = assistant
                 .content
                 .iter()
-                .filter(|part| matches!(part, SessionMessageAssistantContentItem::Text(_)))
+                .filter(|item| match item {
+                    SessionMessageAssistantContentItem::Text(_) => is_text,
+                    SessionMessageAssistantContentItem::Reasoning(_) => !is_text,
+                    _ => false,
+                })
                 .count();
-            if held as i64 > ordinal {
-                return;
+            if matches!(update, FragmentUpdate::Started) {
+                if ordinal < count {
+                    return false;
+                }
+                if ordinal > count {
+                    if let Some(read) = read {
+                        read.missed = true;
+                    }
+                    return false;
+                }
+                streaming.insert((key, part), StreamState::Live);
+                if let Some(read) = read {
+                    read.record_part(assistant.id.as_str(), part.key(), PartChange::Updated);
+                }
+                let item = match part {
+                    StreamPart::Text(_) => SessionMessageAssistantContentItem::Text(SessionMessageAssistantText {
+                        r#type: tag::Text,
+                        ..Default::default()
+                    }),
+                    StreamPart::Reasoning(_) => {
+                        SessionMessageAssistantContentItem::Reasoning(SessionMessageAssistantReasoning {
+                            r#type: tag::Reasoning,
+                            text: String::new(),
+                            native: None,
+                            time: Some(SessionMessageShellTime { created, completed: None }),
+                        })
+                    }
+                };
+                assistant.content.push(item);
+                return true;
             }
-            assistant.content.push(SessionMessageAssistantContentItem::Text(SessionMessageAssistantText {
-                r#type: tag::Text,
-                ..Default::default()
-            }));
+            let target = assistant
+                .content
+                .iter_mut()
+                .filter(|item| match item {
+                    SessionMessageAssistantContentItem::Text(_) => is_text,
+                    SessionMessageAssistantContentItem::Reasoning(_) => !is_text,
+                    _ => false,
+                })
+                .nth(ordinal);
+            if matches!(
+                target,
+                Some(SessionMessageAssistantContentItem::Reasoning(reasoning))
+                    if reasoning.time.as_ref().is_some_and(|time| time.completed.is_some())
+            ) {
+                return false;
+            }
+            match update {
+                FragmentUpdate::Started => unreachable!(),
+                FragmentUpdate::Delta(delta) => {
+                    let Some(target) = target else { return false };
+                    if assistant.time.completed.is_some() || ordinal + 1 != count {
+                        return false;
+                    }
+                    let text = match target {
+                        SessionMessageAssistantContentItem::Text(part) => &mut part.text,
+                        SessionMessageAssistantContentItem::Reasoning(part) => &mut part.text,
+                        _ => return false,
+                    };
+                    if streaming.get(&(key, part)) != Some(&StreamState::Live) && text.is_empty() {
+                        return false;
+                    }
+                    text.push_str(delta);
+                    if let Some(read) = read {
+                        read.record_part(assistant.id.as_str(), part.key(), PartChange::Updated);
+                    }
+                    true
+                }
+                FragmentUpdate::Ended(full) => {
+                    let reloaded = streaming.remove(&(key, part)) == Some(StreamState::Reloaded);
+                    let Some(target) = target else {
+                        if let Some(read) = read {
+                            read.missed = true;
+                            return false;
+                        }
+                        // A reload can replace a stream we saw start with just its empty placeholder.
+                        if reloaded
+                            && is_text
+                            && let Some(last) = last_text(assistant).filter(|p| p.text.is_empty())
+                        {
+                            last.text = full.to_owned();
+                            return true;
+                        }
+                        return false;
+                    };
+                    match target {
+                        SessionMessageAssistantContentItem::Text(part) => part.text = full.to_owned(),
+                        SessionMessageAssistantContentItem::Reasoning(part) => {
+                            part.text = full.to_owned();
+                            part.time = Some(SessionMessageShellTime {
+                                created: part.time.as_ref().map_or(created, |time| time.created),
+                                completed: Some(created),
+                            });
+                        }
+                        _ => return false,
+                    }
+                    if let Some(read) = read {
+                        read.record_part(assistant.id.as_str(), part.key(), PartChange::Ended);
+                    }
+                    true
+                }
+            }
         });
     }
 
+    pub(crate) fn on_text_started(&mut self, session: &SessionID, message: &SessionMessageID, ordinal: i64) {
+        self.edit_fragment(session, message, StreamPart::Text(ordinal), 0.0, FragmentUpdate::Started);
+    }
+
     pub(crate) fn on_text_ended(&mut self, data: &SessionTextEndedData) {
-        self.edit_parts(&data.session_id, &data.assistant_message_id, |assistant, key, streaming| {
-            streaming.remove(&(key, StreamPart::Text(data.ordinal)));
-            if let Some(part) = last_text(assistant) {
-                part.text.clone_from(&data.text);
-            }
-        });
+        let part = StreamPart::Text(data.ordinal);
+        self.edit_fragment(&data.session_id, &data.assistant_message_id, part, 0.0, FragmentUpdate::Ended(&data.text));
     }
 
     pub(crate) fn on_reasoning_started(&mut self, event: &SessionReasoningStarted) {
         let data = &event.data;
-        self.edit_parts(&data.session_id, &data.assistant_message_id, |assistant, key, streaming| {
-            streaming.insert((key, StreamPart::Reasoning(data.ordinal)));
-            let held = assistant
-                .content
-                .iter()
-                .filter(|part| matches!(part, SessionMessageAssistantContentItem::Reasoning(_)))
-                .count();
-            if held as i64 > data.ordinal {
-                return;
-            }
-            assistant.content.push(SessionMessageAssistantContentItem::Reasoning(SessionMessageAssistantReasoning {
-                r#type: tag::Reasoning,
-                text: String::new(),
-                native: None,
-                time: Some(SessionMessageShellTime { created: event.created, completed: None }),
-            }));
-        });
+        let part = StreamPart::Reasoning(data.ordinal);
+        self.edit_fragment(&data.session_id, &data.assistant_message_id, part, event.created, FragmentUpdate::Started);
     }
 
     pub(crate) fn on_reasoning_ended(&mut self, event: &SessionReasoningEnded) {
         let data = &event.data;
-        self.edit_parts(&data.session_id, &data.assistant_message_id, |assistant, key, streaming| {
-            streaming.remove(&(key, StreamPart::Reasoning(data.ordinal)));
-            let Some(reasoning) = last_reasoning(assistant) else { return };
-            reasoning.text.clone_from(&data.text);
-            reasoning.time = Some(SessionMessageShellTime {
-                created: reasoning.time.as_ref().map_or(event.created, |time| time.created),
-                completed: Some(event.created),
-            });
-        });
+        let part = StreamPart::Reasoning(data.ordinal);
+        let update = FragmentUpdate::Ended(&data.text);
+        self.edit_fragment(&data.session_id, &data.assistant_message_id, part, event.created, update);
     }
 
     pub(crate) fn on_tool_input_started(&mut self, event: &SessionToolInputStarted) {
         let data = &event.data;
-        self.edit_assistant(&data.session_id, &data.assistant_message_id, |assistant| {
+        self.edit_parts(&data.session_id, &data.assistant_message_id, |assistant, _, _, read| {
             if assistant
                 .content
                 .iter()
                 .any(|part| matches!(part, SessionMessageAssistantContentItem::Tool(tool) if tool.id == data.id))
             {
-                return;
+                return false;
+            }
+            if let Some(read) = read {
+                read.record_part(assistant.id.as_str(), PartKey::Tool(data.id.clone()), PartChange::Updated);
             }
             assistant.content.push(SessionMessageAssistantContentItem::Tool(SessionMessageAssistantTool {
                 r#type: tag::Tool,
@@ -1029,20 +1254,24 @@ impl State {
                     input: String::new(),
                 }),
             }));
+            true
         });
     }
 
     pub(crate) fn on_tool_input_ended(&mut self, data: &SessionToolInputEndedData) {
-        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, |tool| {
-            if let SessionMessageAssistantToolState::Streaming(state) = &mut tool.state {
-                state.input.clone_from(&data.text);
-            }
+        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, true, |tool, _| {
+            let SessionMessageAssistantToolState::Streaming(state) = &mut tool.state else { return None };
+            state.input.clone_from(&data.text);
+            Some(PartChange::Ended)
         });
     }
 
     pub(crate) fn on_tool_called(&mut self, event: &SessionToolCalled) {
         let data = &event.data;
-        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, |tool| {
+        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, true, |tool, _| {
+            if !matches!(tool.state, SessionMessageAssistantToolState::Streaming(_)) {
+                return None;
+            }
             tool.time.ran = Some(event.created);
             tool.executed = Some(data.executed);
             tool.state = SessionMessageAssistantToolState::Running(SessionMessageToolStateRunning {
@@ -1051,22 +1280,30 @@ impl State {
                 metadata: Default::default(),
                 data: None,
             });
+            Some(PartChange::Updated)
         });
     }
 
     pub(crate) fn on_tool_progress(&mut self, data: &SessionToolProgressData) {
-        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, |tool| {
-            if let SessionMessageAssistantToolState::Running(state) = &mut tool.state {
-                state.metadata.clone_from(&data.metadata);
-            }
+        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, false, |tool, _| {
+            let SessionMessageAssistantToolState::Running(state) = &mut tool.state else { return None };
+            state.metadata.clone_from(&data.metadata);
+            Some(PartChange::Progress)
         });
     }
 
     pub(crate) fn on_tool_success(&mut self, event: &SessionToolSuccess) {
         let data = &event.data;
         let omit = self.omit_file_data;
-        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, |tool| {
-            let SessionMessageAssistantToolState::Running(state) = &tool.state else { return };
+        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, true, |tool, read| {
+            let SessionMessageAssistantToolState::Running(state) = &tool.state else {
+                if matches!(tool.state, SessionMessageAssistantToolState::Streaming(_))
+                    && let Some(read) = read
+                {
+                    read.missed = true;
+                }
+                return None;
+            };
             let mut content = data.content.clone();
             if omit {
                 omit_file_data(&mut content);
@@ -1079,17 +1316,18 @@ impl State {
             });
             tool.executed = Some(data.executed || tool.executed == Some(true));
             tool.time.completed = Some(event.created);
+            Some(PartChange::Ended)
         });
     }
 
     pub(crate) fn on_tool_failed(&mut self, event: &SessionToolFailed) {
         let data = &event.data;
         let omit = self.omit_file_data;
-        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, |tool| {
+        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, true, |tool, _| {
             let input = match &tool.state {
                 SessionMessageAssistantToolState::Streaming(_) => Default::default(),
                 SessionMessageAssistantToolState::Running(state) => state.input.clone(),
-                _ => return,
+                _ => return None,
             };
             let mut content = data.content.clone();
             if omit && let Some(content) = &mut content {
@@ -1104,6 +1342,7 @@ impl State {
             });
             tool.executed = Some(data.executed || tool.executed == Some(true));
             tool.time.completed = Some(event.created);
+            Some(PartChange::Ended)
         });
     }
 
@@ -1130,6 +1369,7 @@ impl State {
         };
         if current.retry.take().is_some() {
             let id = current.id.clone();
+            self.mark_row_changed(session, &id);
             self.message_changed(session, &id);
         }
     }
@@ -1233,23 +1473,15 @@ impl State {
         self.event_seq = None;
         match delta {
             Delta::Fragment { session, message, part, delta } => {
-                self.edit_parts(session, message, |assistant, key, streaming| {
-                    let text = match part {
-                        StreamPart::Text(_) => last_text(assistant).map(|p| &mut p.text),
-                        StreamPart::Reasoning(_) => last_reasoning(assistant).map(|p| &mut p.text),
-                    };
-                    if let Some(text) = text
-                        && (!text.is_empty() || streaming.contains(&(key, part)))
-                    {
-                        text.push_str(delta);
-                    }
+                self.edit_fragment(session, message, part, 0.0, FragmentUpdate::Delta(delta));
+            }
+            Delta::ToolInput { session, message, tool, delta } => {
+                self.edit_tool(session, message, tool, false, |tool, _| {
+                    let SessionMessageAssistantToolState::Streaming(state) = &mut tool.state else { return None };
+                    state.input.push_str(delta);
+                    Some(PartChange::Updated)
                 });
             }
-            Delta::ToolInput { session, message, tool, delta } => self.edit_tool(session, message, tool, |tool| {
-                if let SessionMessageAssistantToolState::Streaming(state) = &mut tool.state {
-                    state.input.push_str(delta);
-                }
-            }),
             Delta::Compaction { session, text } => self.on_compaction_delta(session, text),
         }
     }
@@ -1272,7 +1504,7 @@ impl State {
     pub(crate) fn on_compaction_ended(&mut self, event: &SessionCompactionEnded) {
         let data = &event.data;
         let session = &data.session_id;
-        if !self.follows(session) {
+        if self.is_missing(session) || !self.follows(session) {
             return;
         }
         let transcript = self.transcript_mut(session);
@@ -1301,17 +1533,23 @@ impl State {
             let id = current.id.clone();
             let next = completed(id.clone(), current.metadata.clone(), current.time.clone());
             transcript.items_mut()[position] = next;
+            self.mark_row_changed(session, &id);
             self.message_changed(session, &id);
             return;
         }
-        let item = completed(from_event(&event.id), None, SessionInboxUserTime { created: event.created });
-        self.insert_message(session, item);
+        let id = from_event(&event.id);
+        let item = completed(id.clone(), None, SessionInboxUserTime { created: event.created });
+        if self.insert_message(session, item)
+            && let Some(read) = self.sessions.get_mut(session).and_then(|record| record.head_read.as_mut())
+        {
+            read.fallback.get_or_insert(id.0);
+        }
     }
 
     pub(crate) fn on_compaction_failed(&mut self, event: &SessionCompactionFailed) {
         let data = &event.data;
         let session = &data.session_id;
-        if !self.follows(session) {
+        if self.is_missing(session) || !self.follows(session) {
             return;
         }
         let transcript = self.transcript_mut(session);
@@ -1336,12 +1574,18 @@ impl State {
         };
         if let Some((position, current)) = running {
             transcript.items_mut()[position] = failed(current.id.clone(), current.metadata, current.time);
+            self.mark_row_changed(session, &current.id);
             self.message_changed(session, &current.id);
             return;
         }
         let id = data.input_id.clone().unwrap_or_else(|| from_event(&event.id));
-        let item = failed(id, event.metadata.clone(), SessionInboxUserTime { created: event.created });
-        self.insert_message(session, item);
+        let item = failed(id.clone(), event.metadata.clone(), SessionInboxUserTime { created: event.created });
+        if self.insert_message(session, item)
+            && data.input_id.is_none()
+            && let Some(read) = self.sessions.get_mut(session).and_then(|record| record.head_read.as_mut())
+        {
+            read.fallback.get_or_insert(id.0);
+        }
     }
 }
 
@@ -1359,25 +1603,29 @@ fn last_text(assistant: &mut SessionMessageAssistant) -> Option<&mut SessionMess
     })
 }
 
-fn last_reasoning(assistant: &mut SessionMessageAssistant) -> Option<&mut SessionMessageAssistantReasoning> {
-    assistant.content.iter_mut().rev().find_map(|part| match part {
-        SessionMessageAssistantContentItem::Reasoning(part)
-            if part.time.as_ref().is_none_or(|t| t.completed.is_none()) =>
-        {
-            Some(part)
-        }
-        _ => None,
-    })
+enum FragmentUpdate<'a> {
+    Started,
+    Delta(&'a str),
+    Ended(&'a str),
 }
 
+type PartChanges = HashMap<String, HashMap<PartKey, PartChange>>;
+
 /// What overtook one head read of a transcript (models M2): the rows events created, each with its event's
-/// `durable.seq`, and the durable edits in arrival order. Past [`OVERLAY_LIMIT`] records it overflows: the read then
-/// publishes its page alone and reads again.
+/// `durable.seq`, the durable edits in arrival order, and the rows and parts edited in place. Past
+/// [`OVERLAY_LIMIT`] records it overflows: the read then publishes its page alone and reads again.
 #[derive(Default)]
 pub(crate) struct HeadRead {
     ticket: u64,
     created: Vec<(String, i64)>,
     edits: Vec<V2Event>,
+    touched: HashSet<String>,
+    parts: PartChanges,
+    parts_len: usize,
+    /// Fallback row ID appended when a compaction settlement arrived before its running row was indexed.
+    fallback: Option<String>,
+    /// A durable event could not be applied against the loaded state; re-read once after this read settles.
+    missed: bool,
     overflowed: bool,
 }
 
@@ -1395,37 +1643,299 @@ impl HeadRead {
         }
     }
 
+    /// Records a row edited in place while this read is in flight.
+    fn record_touched(&mut self, id: &str) {
+        if self.overflowed || self.touched.contains(id) {
+            return;
+        }
+        if self.room() {
+            self.touched.insert(id.to_owned());
+        }
+    }
+
+    /// Records the latest change to one part of `message` while this read is in flight.
+    fn record_part(&mut self, message: &str, key: PartKey, change: PartChange) {
+        if self.overflowed {
+            return;
+        }
+        if let Some(parts) = self.parts.get_mut(message)
+            && let Some(existing) = parts.get_mut(&key)
+        {
+            *existing = change;
+            return;
+        }
+        if self.room() {
+            let entry = self.parts.entry(message.to_owned()).or_default();
+            if entry.insert(key, change).is_none() {
+                self.parts_len += 1;
+            }
+        }
+    }
+
     /// False once overflowed; it then records nothing more.
     fn room(&mut self) -> bool {
-        if !self.overflowed && self.created.len() + self.edits.len() >= OVERLAY_LIMIT {
+        let used = self.created.len() + self.edits.len() + self.touched.len() + self.parts_len;
+        if !self.overflowed && used >= OVERLAY_LIMIT {
             self.overflowed = true;
             self.created = Vec::new();
             self.edits = Vec::new();
+            self.touched = HashSet::new();
+            self.parts = HashMap::new();
+            self.parts_len = 0;
+            self.fallback = None;
         }
         !self.overflowed
     }
 }
 
-/// The session of a durable edit that only changes rows by ID, so replaying it onto a page is safe.
-fn edit_session(event: &V2Event) -> Option<&SessionID> {
+fn part_key(part: &SessionMessageAssistantContentItem, text: &mut i64, reasoning: &mut i64, index: usize) -> PartKey {
+    match part {
+        SessionMessageAssistantContentItem::Text(_) => {
+            let ordinal = *text;
+            *text += 1;
+            PartKey::Text(ordinal)
+        }
+        SessionMessageAssistantContentItem::Reasoning(_) => {
+            let ordinal = *reasoning;
+            *reasoning += 1;
+            PartKey::Reasoning(ordinal)
+        }
+        SessionMessageAssistantContentItem::Tool(tool) => PartKey::Tool(tool.id.clone()),
+        SessionMessageAssistantContentItem::Unknown(_) => PartKey::Unknown(index),
+    }
+}
+
+/// A read can miss a live transition and still know more about a sibling part. Match the same
+/// identities as the stream: a tool call ID, or a zero-based ordinal within text or reasoning.
+fn merge_assistant(
+    mut server: SessionMessageAssistant,
+    current: &SessionMessageAssistant,
+    changes: Option<&HashMap<PartKey, PartChange>>,
+) -> SessionMessageAssistant {
+    let mut content: IndexMap<PartKey, SessionMessageAssistantContentItem> = IndexMap::new();
+    let (mut text, mut reasoning) = (0, 0);
+    for (index, part) in std::mem::take(&mut server.content).into_iter().enumerate() {
+        content.insert(part_key(&part, &mut text, &mut reasoning, index), part);
+    }
+    if let Some(changes) = changes {
+        let (mut text, mut reasoning) = (0, 0);
+        for (index, part) in current.content.iter().enumerate() {
+            let key = part_key(part, &mut text, &mut reasoning, index);
+            let Some(&change) = changes.get(&key) else { continue };
+            let Some(read) = content.get_mut(&key) else {
+                content.insert(key, part.clone());
+                continue;
+            };
+            match (read, part) {
+                (
+                    read @ SessionMessageAssistantContentItem::Tool(_),
+                    SessionMessageAssistantContentItem::Tool(part_tool),
+                ) => {
+                    let SessionMessageAssistantContentItem::Tool(read_tool) = read else { unreachable!() };
+                    match (&mut read_tool.state, &part_tool.state) {
+                        (
+                            SessionMessageAssistantToolState::Completed(_) | SessionMessageAssistantToolState::Error(_),
+                            _,
+                        ) => {}
+                        (
+                            SessionMessageAssistantToolState::Running(_),
+                            SessionMessageAssistantToolState::Streaming(_),
+                        ) => {}
+                        (
+                            SessionMessageAssistantToolState::Streaming(read_state),
+                            SessionMessageAssistantToolState::Streaming(part_state),
+                        ) if read_state.input.len() > part_state.input.len() => {}
+                        (
+                            SessionMessageAssistantToolState::Running(read_state),
+                            SessionMessageAssistantToolState::Running(part_state),
+                        ) => {
+                            if change == PartChange::Progress {
+                                read_state.metadata.clone_from(&part_state.metadata);
+                            }
+                        }
+                        _ => *read = part.clone(),
+                    }
+                }
+                (SessionMessageAssistantContentItem::Tool(_), _)
+                | (_, SessionMessageAssistantContentItem::Tool(_))
+                | (SessionMessageAssistantContentItem::Unknown(_), _)
+                | (_, SessionMessageAssistantContentItem::Unknown(_)) => {}
+                (SessionMessageAssistantContentItem::Reasoning(read_part), _)
+                    if read_part.time.as_ref().is_some_and(|time| time.completed.is_some()) => {}
+                _ if server.time.completed.is_some() => {}
+                (
+                    SessionMessageAssistantContentItem::Text(read_part),
+                    SessionMessageAssistantContentItem::Text(live),
+                ) => {
+                    if change == PartChange::Ended || live.text.len() > read_part.text.len() {
+                        *read_part = live.clone();
+                    }
+                }
+                (
+                    SessionMessageAssistantContentItem::Reasoning(read_part),
+                    SessionMessageAssistantContentItem::Reasoning(live),
+                ) if change == PartChange::Ended || live.text.len() > read_part.text.len() => {
+                    *read_part = live.clone();
+                }
+                _ => {}
+            }
+        }
+    }
+    let first_token = server.time.first_token.or(current.time.first_token);
+    let streamed = server.time.streamed.or(current.time.streamed);
+    let retry = current.time.completed.is_some().then(|| current.retry.clone());
+    let mut latest = if server.time.completed.is_none() { current.clone() } else { server };
+    // A retry can be scheduled or cleared after the failed step has already settled.
+    if let Some(retry) = retry {
+        latest.retry = retry;
+    }
+    latest.time.first_token = first_token;
+    latest.time.streamed = streamed;
+    latest.content = content.into_values().collect();
+    latest
+}
+
+/// Merges a server row with a locally touched row of the same ID; returns whether `current` was merged in.
+fn merge_row(
+    server: SessionMessageInfo,
+    current: &SessionMessageInfo,
+    parts: &PartChanges,
+    missed: &mut bool,
+) -> (SessionMessageInfo, bool) {
+    match (server, current) {
+        (SessionMessageInfo::Assistant(server), SessionMessageInfo::Assistant(current)) => {
+            // A missed retry start means the live events may belong to a newer attempt.
+            // Revalidate once instead of merging content across attempts.
+            if server.time.created > current.time.created {
+                *missed = true;
+                // Keep an answer that already settled on screen until the fresh read arrives.
+                let row = if server.time.completed.is_none() && current.time.completed.is_some() {
+                    current.clone()
+                } else {
+                    server
+                };
+                return (SessionMessageInfo::Assistant(row), true);
+            }
+            if server.time.created < current.time.created {
+                return (SessionMessageInfo::Assistant(current.clone()), true);
+            }
+            let merged = merge_assistant(server, current, parts.get(current.id.as_str()));
+            (SessionMessageInfo::Assistant(merged), true)
+        }
+        (
+            SessionMessageInfo::Compaction(SessionMessageCompaction::Running(_)),
+            SessionMessageInfo::Compaction(current),
+        ) => (SessionMessageInfo::Compaction(current.clone()), true),
+        (server, _) => (server, false),
+    }
+}
+
+/// A late join can see a compaction settlement before its running row is indexed.
+/// Keep the start's identity and position, or drop the fallback and revalidate when the outcome already matches.
+fn reconcile_compaction_fallback(
+    fetched: &mut [SessionMessageInfo],
+    fallback: &str,
+    settled: SessionMessageCompaction,
+    read: &mut HeadRead,
+) {
+    let Some(at) = fetched.iter().rposition(|item| matches!(item, SessionMessageInfo::Compaction(_))) else {
+        return;
+    };
+    match (&fetched[at], settled) {
+        (
+            SessionMessageInfo::Compaction(SessionMessageCompaction::Running(row)),
+            SessionMessageCompaction::Completed(mut done),
+        ) => {
+            done.id = row.id.clone();
+            done.time = row.time.clone();
+            done.metadata = row.metadata.clone().or(done.metadata);
+            fetched[at] = SessionMessageInfo::Compaction(SessionMessageCompaction::Completed(done));
+            read.created.retain(|(id, _)| id != fallback);
+        }
+        (
+            SessionMessageInfo::Compaction(SessionMessageCompaction::Running(row)),
+            SessionMessageCompaction::Failed(mut failed),
+        ) => {
+            failed.id = row.id.clone();
+            failed.time = row.time.clone();
+            failed.metadata = row.metadata.clone().or(failed.metadata);
+            fetched[at] = SessionMessageInfo::Compaction(SessionMessageCompaction::Failed(failed));
+            read.created.retain(|(id, _)| id != fallback);
+        }
+        (SessionMessageInfo::Compaction(row), settled) if same_compaction_outcome(row, &settled) => {
+            // A previous compaction can have the same outcome. Let a fresh page resolve the identity.
+            read.created.retain(|(id, _)| id != fallback);
+            read.missed = true;
+        }
+        _ => {}
+    }
+}
+
+fn same_compaction_outcome(row: &SessionMessageCompaction, settled: &SessionMessageCompaction) -> bool {
+    match (row, settled) {
+        (SessionMessageCompaction::Completed(a), SessionMessageCompaction::Completed(b)) => {
+            a.id != b.id && a.reason == b.reason && a.summary == b.summary
+        }
+        (SessionMessageCompaction::Failed(a), SessionMessageCompaction::Failed(b)) => {
+            a.id != b.id && a.reason == b.reason && a.error.r#type == b.error.r#type
+        }
+        _ => false,
+    }
+}
+
+/// The session and assistant message ID of a durable assistant edit event (excluding `session.step.started`).
+fn assistant_target(event: &V2Event) -> Option<(&SessionID, &SessionMessageID)> {
     Some(match event {
-        V2Event::SessionShellEnded(event) => &event.data.session_id,
-        V2Event::SessionStepFirstToken(event) => &event.data.session_id,
-        V2Event::SessionStepStreamed(event) => &event.data.session_id,
-        V2Event::SessionStepEnded(event) => &event.data.session_id,
-        V2Event::SessionStepFailed(event) => &event.data.session_id,
-        V2Event::SessionTextStarted(event) => &event.data.session_id,
-        V2Event::SessionTextEnded(event) => &event.data.session_id,
-        V2Event::SessionReasoningStarted(event) => &event.data.session_id,
-        V2Event::SessionReasoningEnded(event) => &event.data.session_id,
-        V2Event::SessionToolInputStarted(event) => &event.data.session_id,
-        V2Event::SessionToolInputEnded(event) => &event.data.session_id,
-        V2Event::SessionToolCalled(event) => &event.data.session_id,
-        V2Event::SessionToolSuccess(event) => &event.data.session_id,
-        V2Event::SessionToolFailed(event) => &event.data.session_id,
-        V2Event::SessionRetryScheduled(event) => &event.data.session_id,
+        V2Event::SessionStepFirstToken(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionStepStreamed(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionStepEnded(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionStepFailed(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionTextStarted(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionTextEnded(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionReasoningStarted(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionReasoningEnded(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionToolInputStarted(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionToolInputEnded(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionToolCalled(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionToolDurable(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionToolSuccess(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionToolFailed(event) => (&event.data.session_id, &event.data.assistant_message_id),
+        V2Event::SessionRetryScheduled(event) => (&event.data.session_id, &event.data.assistant_message_id),
         _ => return None,
     })
+}
+
+/// Whether a recorded durable edit should replay onto an unmerged row returned by the head read.
+fn should_replay(state: &State, session: &SessionID, event: &V2Event, server_only: &HashSet<String>) -> bool {
+    if let V2Event::SessionShellEnded(event) = event {
+        return state.messages(session).iter().any(|item| {
+            matches!(item, SessionMessageInfo::Shell(shell) if shell.shell_id == event.data.shell.id)
+                && server_only.contains(item.id())
+        });
+    }
+    let Some((_, message)) = assistant_target(event) else { return false };
+    if !server_only.contains(message.as_str()) {
+        return false;
+    }
+    let Some(SessionMessageInfo::Assistant(assistant)) = state.message(session, message.as_str()) else {
+        return false;
+    };
+    assistant.time.completed.is_none()
+        || matches!(
+            event,
+            V2Event::SessionRetryScheduled(_) | V2Event::SessionToolSuccess(_) | V2Event::SessionToolFailed(_)
+        )
+}
+
+/// The session of a durable edit that only changes rows by ID, so replaying it onto a page is safe.
+fn edit_session(event: &V2Event) -> Option<&SessionID> {
+    if let V2Event::SessionShellEnded(event) = event {
+        return Some(&event.data.session_id);
+    }
+    if matches!(event, V2Event::SessionToolDurable(_)) {
+        return None;
+    }
+    assistant_target(event).map(|(session, _)| session)
 }
 
 impl State {
@@ -1450,7 +1960,9 @@ impl State {
         let pages = match result {
             Ok(pages) => pages,
             Err(error) => {
-                self.abandon_reattach(session);
+                if read.is_some() {
+                    self.abandon_reattach(session);
+                }
                 return self.evict_missing(&error);
             }
         };
@@ -1538,20 +2050,28 @@ impl State {
         // No view reads `messages_loading` (the transcript keeps its own flag), so it logs no change.
         record.loading = true;
         record.message_load = Some(token);
-        Some((token, Page { cursor, asc: record.cursor_asc, incarnation: record.incarnation }))
+        Some((token, Page { token, cursor, asc: record.cursor_asc, incarnation: record.incarnation }))
+    }
+
+    /// True while `token` is still the active older-page load of `session`.
+    pub(crate) fn owns_older(&self, session: &SessionID, token: u64) -> bool {
+        self.sessions.get(session).is_some_and(|session| session.message_load == Some(token))
     }
 
     /// Where a load that read from `page` goes on: `None` while `page` is current, so its pages publish; else from
-    /// the cursor a refresh left, `Some(None)` when none is left.
+    /// the cursor a refresh left, `Some(None)` when retired or no cursor is left.
     pub(crate) fn page_moved(&self, session: &SessionID, page: &Page) -> Option<Option<Page>> {
-        let record = self.sessions.get(session);
-        let current = record.and_then(|session| session.cursor.as_ref());
+        let Some(record) = self.sessions.get(session) else { return Some(None) };
+        if record.message_load != Some(page.token) {
+            return Some(None);
+        }
+        let current = record.cursor.as_ref();
         let incarnation = self.incarnation(session);
         if current == Some(&page.cursor) && incarnation == page.incarnation {
             return None;
         }
-        let asc = record.is_some_and(|session| session.cursor_asc);
-        Some(current.map(|cursor| Page { cursor: cursor.clone(), asc, incarnation }))
+        let asc = record.cursor_asc;
+        Some(current.map(|cursor| Page { token: page.token, cursor: cursor.clone(), asc, incarnation }))
     }
 
     /// Publishes older pages read from `page`, oldest last in `fetched`, while `page` is current; with `keep`, then
@@ -1581,18 +2101,20 @@ impl State {
         self.touch_key(key, Touched::SHAPE);
     }
 
-    /// Ends the older-page load `token` of `session`.
+    /// Ends the older-page load `token` of `session`, clearing `loading` only if it still owns the slot.
     pub(crate) fn end_older(&mut self, session: &SessionID, token: u64) {
         let Some(session) = self.sessions.get_mut(session) else { return };
-        session.loading = false;
-        session.message_load.take_if(|current| *current == token);
+        if session.message_load.take_if(|current| *current == token).is_some() {
+            session.loading = false;
+        }
     }
 }
 
-/// Where an older-page load reads from: a cursor of the transcript window it began in, and whether its pages list
-/// oldest first.
+/// Where an older-page load reads from: its load token, a cursor of the transcript window it began in, and whether its
+/// pages list oldest first.
 #[derive(Debug, Clone)]
 pub(crate) struct Page {
+    pub(crate) token: u64,
     pub(crate) cursor: String,
     pub(crate) asc: bool,
     pub(crate) incarnation: u64,
