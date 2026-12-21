@@ -146,7 +146,9 @@ pub fn clear_pending() -> bool {
 /// a fresh `SplitSlot` deadline. Returns `true` when a pending modal was cleared.
 pub fn cancel_pending() -> bool {
     let had = clear_pending();
-    let cleared_req = LOAD_REQ.replace(false) || RETRY_REQ.replace(false);
+    let cleared_load = LOAD_REQ.replace(false);
+    let cleared_retry = RETRY_REQ.replace(false);
+    let cleared_req = cleared_load || cleared_retry;
     let cur = LOAD_STATE.get();
     if matches!(cur, LoadState::Loading | LoadState::Failed { stale: false })
         || (cleared_req && cur == LoadState::Idle)
@@ -266,7 +268,7 @@ pub(super) fn view<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> 
         return (hooks.view)(s, p, cx);
     }
     subscribe_ready();
-    if !is_pending_open() {
+    if !is_pending_open() || !s.is_automations_open() {
         return Vec::new();
     }
     fallback_modal(s, p, cx, LOAD_STATE.get())

@@ -237,7 +237,7 @@ pub fn fix_in_session(s: &mut dyn AutomationsHost, entry: &source::Entry, tx: &m
 
 pub fn edit_modal_open(s: &dyn AutomationsHost) -> bool {
     #[cfg(target_arch = "wasm32")]
-    if edit::split_bridge::is_pending_open() {
+    if edit::split_bridge::is_pending_open() && s.is_automations_open() {
         return true;
     }
     matches!(s.automations().edit, edit::Edit::Open(_))

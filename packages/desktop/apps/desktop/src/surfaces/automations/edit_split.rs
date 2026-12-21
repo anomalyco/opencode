@@ -89,6 +89,7 @@ mod imp {
             return;
         }
         if let Some(driver) = s.kernel.slots.try_get_mut_untracked(&DRIVER) {
+            driver.disarm();
             *driver = HookSplitDriver::default();
         }
     }
@@ -136,13 +137,14 @@ mod imp {
             reset_unsettled_driver(s);
         }
         if !split_bridge::is_pending_open() {
+            on_close(s, Some(tx));
             reset_unsettled_driver(s);
             tx.cancel_wake(AUTOMATIONS_EDIT_WAKE_KEY);
             return false;
         }
         if !automations_visible(s) {
             on_close(s, Some(tx));
-            return false;
+            return true;
         }
         SPEC.poll(s, tx)
     }
@@ -152,9 +154,17 @@ mod imp {
         SPEC.setup_waker(s, waker);
     }
 
-    /// Drives a queued load request if the edit dialog was opened before the deliverer wake ran.
+    /// Drives a queued load request and cancels any pending edit open (loading or failed) once
+    /// Automations is no longer visible (for example after browser Back or opening Settings).
     pub(in super::super) fn poll_if_requested(s: &mut App, tx: &mut Tx) -> bool {
-        if !split_bridge::is_ready() && split_bridge::has_request() {
+        if split_bridge::is_ready() {
+            return false;
+        }
+        if split_bridge::is_pending_open() && !automations_visible(s) {
+            on_close(s, Some(tx));
+            return true;
+        }
+        if split_bridge::has_request() {
             return drive_poll(s, tx);
         }
         false
