@@ -308,6 +308,46 @@ impl BrowserHost {
         released
     }
 
+    /// Trims idle recycled `BgraPool` buffers and retained `DoubleBgra::history` rings across
+    /// every non-unthrottled, non-waking tab owned by this host (including visible static tabs and
+    /// `HiddenSnapshot::Retained` tabs), leaving `DoubleBgra::baseline` and displayed
+    /// `NativeSurface` frames intact.
+    ///
+    /// Drains the shared base64 `fallback_pool` only when no tab on this host is active or waking
+    /// (`visible_tabs`, `unthrottled_tabs`, `TabResidency::Active`, or `TabResidency::Waking`).
+    /// Intended for `FullRest` sweeps after [`Self::release_inactive_cpu_frames`]. Strictly
+    /// non-blocking (`try_lock`) with off-lock drops; takes `&self` so callers never dirty
+    /// `Tracked` wrappers.
+    pub fn trim_idle_cpu_pools(&self) {
+        #[cfg(feature = "engine")]
+        {
+            let Some(shared) = self
+                .cpu_slots
+                .try_lock()
+                .ok()
+                .and_then(|guard| guard.clone())
+            else {
+                return;
+            };
+            let mut tab_ids = Vec::new();
+            let mut any_active_tab = false;
+            for t in &self.tabs {
+                let is_unthrottled = self.unthrottled_tabs.contains(&t.id);
+                let is_waking = t.residency.is_waking();
+                if is_unthrottled || is_waking {
+                    any_active_tab = true;
+                    continue;
+                }
+                any_active_tab |=
+                    self.visible_tabs.contains(&t.id) || t.residency == TabResidency::Active;
+                tab_ids.push(t.id);
+            }
+            if !tab_ids.is_empty() || !any_active_tab {
+                shared.trim_idle_pools(&tab_ids, !any_active_tab);
+            }
+        }
+    }
+
     /// Tries to claim `preferred_id` process-wide for a restoring tab (Pass 1 of two-pass restore).
     pub fn try_claim_restored_tab_id(&mut self, preferred_id: u64) -> Option<u64> {
         if self.has_tab(preferred_id) {

@@ -368,6 +368,7 @@ fn run_tail_hooks_impl(
                     store.checkpoint_idle();
                 }
                 crate::surfaces::browser::rpc::trim_cold_captures(s);
+                Tracked::untracked(&s.workspace_panes.browser).host.trim_idle_cpu_pools();
             }
             let scheduler = s.kernel.scheduler.clone();
             if scheduler.rest_names().next().is_some() {
