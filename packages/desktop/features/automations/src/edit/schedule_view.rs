@@ -40,13 +40,13 @@ impl<H: AutomationsHost + 'static> ScheduleViewOps for PhantomData<H> {
 
     fn wire_once(&self, field: DateTimeField) -> DateTimeField {
         field
-            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.once)
+            .on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).once)
             .on_change(|s: &mut H, _| super::touched(s))
     }
 
     fn wire_every(&self, field: NumberField) -> NumberField {
         field
-            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.every)
+            .on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).every)
             .on_change(|s: &mut H, _| super::touched(s))
     }
 
@@ -60,13 +60,13 @@ impl<H: AutomationsHost + 'static> ScheduleViewOps for PhantomData<H> {
 
     fn wire_at(&self, field: TimeField) -> TimeField {
         field
-            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.at)
+            .on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).at)
             .on_change(|s: &mut H, _| super::touched(s))
     }
 
     fn wire_cron(&self, input: TextInput) -> TextInput {
         input
-            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.cron)
+            .on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).cron)
             .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
             .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
     }

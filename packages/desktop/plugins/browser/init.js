@@ -357,6 +357,7 @@ module.exports = plugin.defineWindow((ctx) => {
             Composer,
             Server,
             Popover,
+            Menu,
             Workspace,
             editor,
             deviceEnabled,

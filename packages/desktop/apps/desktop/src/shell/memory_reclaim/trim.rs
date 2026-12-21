@@ -381,6 +381,14 @@ pub(crate) fn prune_files_impl(s: &mut App, mode: SweepMode) {
 /// Trims cold `TurnDiffs` entries after an untracked `has_trimmable` pre-check so clean windows
 /// never bump `Tracked<TurnDiffs>`.
 pub(super) fn trim_turn_diffs(s: &mut App, mode: SweepMode) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { trim_turn_diffs_impl(s, mode); }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { super::maintenance::split::trim_turn_diffs(s, mode); }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn trim_turn_diffs_impl(s: &mut App, mode: SweepMode) {
     let full_rest = mode.is_full_rest();
     let active_sid = match Tracked::untracked(&s.route) {
         Route::Session { id, .. } => Some(id.as_str()),
