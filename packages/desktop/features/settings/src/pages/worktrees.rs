@@ -10,6 +10,8 @@ mod filter;
 mod inspect;
 mod list;
 mod runtime;
+#[cfg(target_arch = "wasm32")]
+pub mod split_bridge;
 
 use opencode_i18n::t;
 use opencode_kit::model::SessionInfo;
@@ -22,10 +24,50 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 
 pub use self::delete::{Effect, Event, Inspection, Machine, Phase, Preflight, Run, Scope, Skip, Target};
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::dialog::dialog;
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::inspect::relative_time;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::inspect::inspect_on_server;
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::runtime::{dispatch, poll};
+
+/// The confirmation open now, if any (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &rune::Cx<H>) -> Vec<El> {
+    split_bridge::dialog(s, p, cx)
+}
+
+/// `getRelativeTime` (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn relative_time(now: i64, then: i64) -> String {
+    split_bridge::relative_time(now, then)
+}
+
+/// Server-side worktree inspection (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn inspect_on_server(
+    srv: &opencode_kit::client::Server,
+    directory: &str,
+    project_worktree: &str,
+    active: Option<&str>,
+    linked: bool,
+) -> Option<Inspection> {
+    split_bridge::inspect_on_server(srv, directory, project_worktree, active, linked).await
+}
+
+/// Tells the deletes' machine `event` and runs what it asks for (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn dispatch(s: &mut dyn SettingsHost, event: Event) {
+    split_bridge::dispatch(s, event);
+}
+
+/// Fires the machine's due timers; true when one fired (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
+    split_bridge::poll(s, tx)
+}
 
 use self::filter::project_menu;
 use self::inspect::messages;
@@ -121,6 +163,18 @@ impl<H: SettingsHost + PopupHost + 'static> WorktreesOps for H {
 /// Worktrees, of project `only` alone on its own pages (`SettingsWorkspaces projectID`).
 #[inline]
 pub fn view_for<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, only: Option<&str>) -> El {
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::view_for(s, p, only)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        view_for_impl(s, p, only)
+    }
+}
+
+#[inline]
+fn view_for_impl<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, only: Option<&str>) -> El {
     view_for_inner(s, s, p, only)
 }
 
