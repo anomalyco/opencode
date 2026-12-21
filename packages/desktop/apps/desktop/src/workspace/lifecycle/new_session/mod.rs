@@ -563,6 +563,7 @@ impl App {
             self.list_children(id);
             self.window_opened(id);
             if let Some(dir) = self.session(id).map(|i| i.directory.clone()) {
+                self.remember_checkout(&dir);
                 crate::subagents::shells::list(self, &dir);
                 self.prefetch_review_vcs(&dir);
             }
