@@ -1,11 +1,11 @@
-//! Lazy WebAssembly split boundary (`#[rune::split("panel_chrome")]`) for `opencode-feature-panels`
+//! Lazy Wasm split boundary (`#[rune::split("panel_chrome")]`) for `opencode-feature-panels`
 //! open side-region chrome, pane frame/strip, context menus, and drag.
 //!
 //! Hosted in `AutomationsFeature::register` via `#[path = "panels_split.rs"]` from `adapter.rs`.
 //! Unsplit `wasm32` calls `install_eager` synchronously inside `add_setup` before Frame 0. Split
-//! `wasm32` registers `setup_waker` before Frame 0 (`0` new `App` fields, no poll system);
-//! closed Frame-0 views never allocate the slot or fetch the chunk. Transient failures retry with
-//! bounded backoff (`60s -> 300s`, up to 8 retries) while demand stays active; `SplitError::Stale` is terminal.
+//! `wasm32` registers `setup_waker` before Frame 0 (`0` new `App` fields, no poll system); closed
+//! views never allocate the slot or fetch the chunk. `SplitSlot` uses `max_retries(0)` (keeping its
+//! 15 s deadline) so `RetryState` owns the entire `60s -> 300s` policy (8 auto-retries = 9 attempts).
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -27,7 +27,7 @@ mod lazy {
     };
     use opencode_feature_panels::{SideMenu, bottom_open, side_open};
     use opencode_kernel::Slot;
-    use rune::{Tracked, Tx, WakeKey, Waker, split::{SplitSlot, slot}};
+    use rune::{Tracked, Tx, WakeKey, Waker, split::{DEFAULT_SPLIT_SLOT_OPTIONS, SplitSlot, slot_with}};
     use crate::{App, panels::SIDE};
     use crate::surfaces::split::{
         LoadPhase, WakeGate, arm_deadline, build_poll_waker, reload_browser_page,
@@ -37,7 +37,7 @@ mod lazy {
     /// Unique even ASCII `WakeKey` (`b"pnl_chrl"`, LSB `0`, disjoint from all other split wake keys).
     const PANEL_CHROME_SPLIT_WAKE_KEY: WakeKey = WakeKey::new(0x706e_6c5f_6368_726c);
     const SURFACE_NAME: &str = "panel chrome";
-    const MAX_RETRY_ATTEMPTS: u32 = 8;
+    const MAX_RETRY_ATTEMPTS: u8 = 8;
     const RETRY_BASE_SECS: f64 = 60.0;
     const RETRY_MAX_SECS: f64 = 300.0;
     static PANEL_CHROME_SPLIT: Slot<PanelChromeSplit> = Slot::new_untracked_mut();
@@ -52,58 +52,82 @@ mod lazy {
         pub(super) async fn load_panel_chrome_module() -> PanelChromeModule { build_module() }
     }
 
-    struct PanelChromeSplit {
-        slot: SplitSlot<PanelChromeModule>, phase: LoadPhase, schedule_poll: Option<Waker>,
-        wake_gate: Arc<WakeGate>, stale_waker_set: bool, failure_toast_shown: bool,
-        pending_retry: bool, retry_after: Option<f64>, retry_attempt: u32,
+    #[derive(Clone, Copy)]
+    enum RetryState {
+        Idle, InFlight { attempt: u8 }, Scheduled { after: f64, attempt: u8 },
+        Paused { attempt: u8 }, Exhausted { cooldown_until: Option<f64> }, Terminal,
     }
-    impl Default for PanelChromeSplit {
-        fn default() -> Self {
-            Self {
-                slot: slot(loader::load_panel_chrome_module).with_wake_key(PANEL_CHROME_SPLIT_WAKE_KEY),
-                phase: LoadPhase::Idle, schedule_poll: None, wake_gate: Arc::default(),
-                stale_waker_set: false, failure_toast_shown: false, pending_retry: false,
-                retry_after: None, retry_attempt: 0,
+    enum RetryEvent { StartInitial, StartRetry, Failed { stale: bool, now: f64 }, DemandDropped, Succeeded }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum RetryKind { None, Auto, Explicit }
+    #[derive(Clone, Copy)]
+    enum Outcome { Pending, Failed { stale: bool, show_toast: bool }, Ready(PanelChromeModule) }
+
+    fn finite_after(now: f64, delay: f64) -> Option<f64> { now.is_finite().then_some(now + delay).filter(|d| d.is_finite()) }
+    impl RetryState {
+        fn scheduled_after(self) -> Option<f64> { match self { Self::Scheduled { after, .. } => Some(after), _ => None } }
+        fn is_due(self, now: f64) -> bool { matches!(self, Self::Scheduled { after, .. } if now.is_finite() && now >= after) }
+        fn step(&mut self, event: RetryEvent) {
+            let cur = match *self {
+                Self::InFlight { attempt } | Self::Scheduled { attempt, .. } | Self::Paused { attempt } => attempt,
+                Self::Idle | Self::Exhausted { .. } | Self::Terminal => 0,
+            };
+            *self = match (*self, event) {
+                (Self::Terminal, _) | (_, RetryEvent::Succeeded | RetryEvent::Failed { stale: true, .. }) => Self::Terminal,
+                (_, RetryEvent::StartInitial) => Self::InFlight { attempt: 0 },
+                (_, RetryEvent::StartRetry) => Self::InFlight { attempt: cur },
+                (_, RetryEvent::Failed { stale: false, now }) if cur >= MAX_RETRY_ATTEMPTS => Self::Exhausted { cooldown_until: finite_after(now, RETRY_MAX_SECS) },
+                (_, RetryEvent::Failed { stale: false, now }) => {
+                    let delay = (RETRY_BASE_SECS * f64::from(1u32 << u32::from(cur.min(3)))).min(RETRY_MAX_SECS);
+                    finite_after(now, delay).map_or(Self::Exhausted { cooldown_until: None }, |after| Self::Scheduled { after, attempt: cur.saturating_add(1) })
+                }
+                (Self::Scheduled { attempt, .. }, RetryEvent::DemandDropped) => Self::Paused { attempt },
+                (state, RetryEvent::DemandDropped) => state,
+            };
+        }
+        fn on_demand(&mut self, now: f64) -> bool {
+            match *self {
+                Self::Paused { .. } => true,
+                Self::Exhausted { cooldown_until: Some(after) } if now.is_finite() && now >= after => true,
+                Self::Exhausted { cooldown_until: Some(after) } => { *self = Self::Scheduled { after, attempt: 0 }; false }
+                Self::Idle | Self::InFlight { .. } | Self::Scheduled { .. } | Self::Exhausted { cooldown_until: None } | Self::Terminal => false,
             }
         }
     }
 
-    #[derive(Clone, Copy)]
-    enum Outcome { Pending, Failed { stale: bool, show_toast: bool }, Ready(PanelChromeModule) }
+    struct PanelChromeSplit {
+        slot: SplitSlot<PanelChromeModule>, phase: LoadPhase, retry: RetryState,
+        schedule_poll: Option<Waker>, wake_gate: Arc<WakeGate>, stale_waker_set: bool, failure_toast_shown: bool,
+    }
+    impl Default for PanelChromeSplit {
+        fn default() -> Self {
+            Self {
+                slot: slot_with(DEFAULT_SPLIT_SLOT_OPTIONS.with_max_retries(0), loader::load_panel_chrome_module).with_wake_key(PANEL_CHROME_SPLIT_WAKE_KEY),
+                phase: LoadPhase::Idle, retry: RetryState::Idle, schedule_poll: None,
+                wake_gate: Arc::default(), stale_waker_set: false, failure_toast_shown: false,
+            }
+        }
+    }
 
     fn slot_ref(s: &App) -> Option<&PanelChromeSplit> { s.kernel.slots.try_untracked(&PANEL_CHROME_SPLIT) }
     fn slot_mut(s: &mut App) -> Option<&mut PanelChromeSplit> { s.kernel.slots.try_get_mut_untracked(&PANEL_CHROME_SPLIT) }
     fn slot_init(s: &mut App) -> &mut PanelChromeSplit { s.kernel.slots.get_or_default_mut_untracked(&PANEL_CHROME_SPLIT) }
-    fn is_due(due: Option<f64>, now: f64) -> bool { due.is_none_or(|d| !d.is_finite() || (now.is_finite() && now >= d)) }
+    fn slot_due(due: Option<f64>, now: f64) -> bool { due.is_none_or(|d| !d.is_finite() || (now.is_finite() && now >= d)) }
     fn is_stale(st: &PanelChromeSplit) -> bool { matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true) }
-    fn retry_due(st: &PanelChromeSplit, now: f64) -> bool { matches!(st.phase, LoadPhase::Failed { stale: false }) && st.pending_retry && is_due(st.retry_after, now) }
-    fn has_demand(s: &App) -> bool {
-        s.kernel.slots.try_untracked(&SIDE).is_some_and(|side| side.menu.is_open() || side.pane_drag.active() || side_open(s) || bottom_open(s))
-    }
-    fn dismiss_open_menu(s: &mut App) {
-        if s.kernel.slots.try_untracked(&SIDE).is_some_and(|side| side.menu.is_open()) { s.kernel.slots.get_mut(&SIDE).menu = SideMenu::Closed; }
-    }
+    fn has_demand(s: &App) -> bool { s.kernel.slots.try_untracked(&SIDE).is_some_and(|side| side.menu.is_open() || side.pane_drag.active() || side_open(s) || bottom_open(s)) }
+    fn dismiss_open_menu(s: &mut App) { if s.kernel.slots.try_untracked(&SIDE).is_some_and(|side| side.menu.is_open()) { s.kernel.slots.get_mut(&SIDE).menu = SideMenu::Closed; } }
     fn repaint(s: &App, tx: &mut Tx) { s.kernel.slots.touch(&SIDE); tx.invalidate_memos_by_prefix(""); tx.instant(); }
-    fn next_wake(st: &PanelChromeSplit) -> Option<f64> {
-        if (st.slot.is_loading() && !st.slot.is_waiting_retry()) || (st.phase.is_requested() && st.slot.is_waiting_retry()) { return st.slot.next_wake_at(); }
-        (matches!(st.phase, LoadPhase::Failed { stale: false }) && st.pending_retry).then_some(st.retry_after).flatten()
-    }
     fn wake_from_panels() { if let Some(wake) = HOST_WAKE.with(|c| c.borrow().clone()) { wake(); } }
     fn reload_from_panels() { let _reloaded = reload_browser_page(); }
-    fn new_poll_waker(s: &App) -> Waker {
-        let built = build_poll_waker(s, poll);
-        HOST_WAKE.with(|c| *c.borrow_mut() = Some(Arc::clone(&built)));
-        built
+    fn next_wake(st: &PanelChromeSplit) -> Option<f64> {
+        if (st.slot.is_loading() && !st.slot.is_waiting_retry()) || (st.phase.is_requested() && st.slot.is_waiting_retry()) { return st.slot.next_wake_at(); }
+        matches!(st.phase, LoadPhase::Failed { stale: false }).then(|| st.retry.scheduled_after()).flatten()
     }
-    fn attach_waker(st: &mut PanelChromeSplit, schedule: Waker) {
-        st.wake_gate.disarm(); st.schedule_poll = Some(Arc::clone(&schedule)); st.slot.set_waker(schedule);
-    }
+    fn new_poll_waker(s: &App) -> Waker { let built = build_poll_waker(s, poll); HOST_WAKE.with(|c| *c.borrow_mut() = Some(Arc::clone(&built))); built }
+    fn attach_waker(st: &mut PanelChromeSplit, schedule: Waker) { st.wake_gate.disarm(); st.schedule_poll = Some(Arc::clone(&schedule)); st.slot.set_waker(schedule); }
     fn settle(s: &mut App, tx: &mut Tx) {
         HOST_WAKE.with(|c| *c.borrow_mut() = None);
-        if let Some(st) = slot_mut(s) {
-            st.wake_gate.disarm(); st.schedule_poll = None; st.slot.clear_waker();
-            (st.pending_retry, st.retry_after) = (false, None);
-        }
+        if let Some(st) = slot_mut(s) { st.wake_gate.disarm(); st.schedule_poll = None; st.slot.clear_waker(); st.retry = RetryState::Terminal; }
         tx.cancel_wake(PANEL_CHROME_SPLIT_WAKE_KEY);
     }
     fn sync_wake(s: &App, tx: &mut Tx, due: Option<f64>, now: f64) {
@@ -114,7 +138,7 @@ mod lazy {
         match valid { Some(d) => tx.wake_at_key(PANEL_CHROME_SPLIT_WAKE_KEY, d), None => tx.cancel_wake(PANEL_CHROME_SPLIT_WAKE_KEY) }
     }
 
-    pub(super) fn setup_waker(s: &mut App, waker: Waker) {
+    pub(in super::super) fn setup_waker(s: &mut App, waker: Waker) {
         if is_ready() || slot_ref(s).is_some_and(|st| st.phase == LoadPhase::Initialized) { return; }
         rune::split::set_stale_build_waker(waker);
         let schedule = new_poll_waker(s);
@@ -124,7 +148,7 @@ mod lazy {
             if !has_request() && let LoadPhase::Failed { stale } = st.phase { set_load_state(LoadState::Failed { stale }); }
             !matches!(st.phase, LoadPhase::Failed { stale: true }) && (is_stale(st) || st.phase.is_requested()
                 || st.slot.is_loading() || st.slot.is_waiting_retry() || st.slot.value().is_some()
-                || slot_failed_stale(&st.slot).is_some() || st.pending_retry)
+                || slot_failed_stale(&st.slot).is_some() || st.retry.scheduled_after().is_some())
         });
         if pending || has_request() { schedule(); }
     }
@@ -132,9 +156,7 @@ mod lazy {
     fn ensure_waker(s: &mut App) {
         register_host(wake_from_panels, reload_from_panels);
         let (needs_poll, needs_stale) = slot_ref(s).map_or((true, true), |st| (st.schedule_poll.is_none(), !st.stale_waker_set));
-        if needs_stale && let Some(w) = Tracked::untracked(&s.waker).clone() {
-            rune::split::set_stale_build_waker(w); slot_init(s).stale_waker_set = true;
-        }
+        if needs_stale && let Some(w) = Tracked::untracked(&s.waker).clone() { rune::split::set_stale_build_waker(w); slot_init(s).stale_waker_set = true; }
         if !needs_poll { return; }
         let existing = HOST_WAKE.with(|c| c.borrow().clone());
         let schedule = existing.unwrap_or_else(|| new_poll_waker(s));
@@ -144,39 +166,31 @@ mod lazy {
     fn record_failure(st: &mut PanelChromeSplit, stale: bool, now: f64, changed: bool) -> (bool, Outcome) {
         let transitioned = st.phase != LoadPhase::Failed { stale };
         st.phase = LoadPhase::Failed { stale }; st.wake_gate.disarm(); set_load_state(LoadState::Failed { stale });
-        if stale { (st.pending_retry, st.retry_after) = (false, None); }
-        else if !now.is_finite() || st.retry_attempt >= MAX_RETRY_ATTEMPTS {
-            (st.pending_retry, st.retry_attempt) = (false, 0);
-            st.retry_after = now.is_finite().then(|| now + RETRY_MAX_SECS).filter(|d| d.is_finite());
-        } else {
-            let delay = (RETRY_BASE_SECS * f64::from(1u32 << st.retry_attempt.min(3))).min(RETRY_MAX_SECS);
-            st.retry_after = Some(now + delay).filter(|d| d.is_finite());
-            st.pending_retry = st.retry_after.is_some();
-            st.retry_attempt = st.retry_attempt.saturating_add(1);
-        }
+        if transitioned { st.retry.step(RetryEvent::Failed { stale, now }); }
         let show_toast = transitioned && !st.failure_toast_shown;
         st.failure_toast_shown |= show_toast;
         (changed || transitioned, Outcome::Failed { stale, show_toast })
     }
 
-    fn needs_poll_step(st: &PanelChromeSplit, load_req: bool, retry_req: bool, demand: bool, now: f64) -> bool {
+    fn needs_poll_step(st: &PanelChromeSplit, load_req: bool, retry: RetryKind, demand: bool, now: f64) -> bool {
         let (waiting, failed_stale) = (st.slot.is_waiting_retry(), slot_failed_stale(&st.slot));
         let recorded = match st.phase { LoadPhase::Failed { stale } => Some(stale), _ => None };
-        let want_start = !waiting && ((load_req && st.phase == LoadPhase::Idle) || (retry_req && recorded == Some(false))
-            || (demand && retry_due(st, now)) || (st.phase.is_requested() && (st.slot.is_idle() || failed_stale == Some(false))));
-        want_start || (!waiting && st.slot.is_loading()) || (waiting && is_due(st.slot.next_wake_at(), now))
+        let retry_ready = recorded == Some(false) && (retry != RetryKind::None || (demand && st.retry.is_due(now)));
+        let want_start = !waiting && ((load_req && st.phase == LoadPhase::Idle) || retry_ready
+            || (st.phase.is_requested() && (st.slot.is_idle() || failed_stale == Some(false))));
+        want_start || (!waiting && st.slot.is_loading()) || (waiting && slot_due(st.slot.next_wake_at(), now))
             || (failed_stale.is_some() && failed_stale != recorded) || st.slot.value().is_some()
     }
 
-    fn step_slot(st: &mut PanelChromeSplit, load_req: bool, retry_req: bool, demand: bool, tx: &mut Tx) -> (bool, Outcome) {
+    fn step_slot(st: &mut PanelChromeSplit, load_req: bool, retry: RetryKind, demand: bool, tx: &mut Tx) -> (bool, Outcome) {
         let now = tx.clock();
         if is_stale(st) { return record_failure(st, true, now, false); }
         let mut changed = false;
         if st.phase == LoadPhase::Idle && load_req {
-            (st.phase, changed) = (LoadPhase::Requested { retry: false }, true); set_load_state(LoadState::Loading);
-        } else if matches!(st.phase, LoadPhase::Failed { stale: false }) && (retry_req || (demand && retry_due(st, now))) {
-            (st.pending_retry, st.retry_after, st.phase, changed) = (false, None, LoadPhase::Requested { retry: true }, true);
-            st.failure_toast_shown &= !retry_req; st.wake_gate.disarm(); set_load_state(LoadState::Loading);
+            st.retry.step(RetryEvent::StartInitial); (st.phase, changed) = (LoadPhase::Requested { retry: false }, true); set_load_state(LoadState::Loading);
+        } else if matches!(st.phase, LoadPhase::Failed { stale: false }) && (retry != RetryKind::None || (demand && st.retry.is_due(now))) {
+            st.retry.step(RetryEvent::StartRetry); (st.phase, changed) = (LoadPhase::Requested { retry: true }, true);
+            st.failure_toast_shown &= retry != RetryKind::Explicit; st.wake_gate.disarm(); set_load_state(LoadState::Loading);
         }
         let waiting = st.slot.is_waiting_retry();
         let drove = match (st.phase, waiting) {
@@ -186,11 +200,11 @@ mod lazy {
         };
         changed |= drove;
         let wait_now = st.slot.is_waiting_retry();
-        if !drove && ((!wait_now && st.slot.is_loading()) || (wait_now && is_due(st.slot.next_wake_at(), tx.clock())) || st.slot.value().is_some()) {
+        if !drove && ((!wait_now && st.slot.is_loading()) || (wait_now && slot_due(st.slot.next_wake_at(), tx.clock())) || st.slot.value().is_some()) {
             changed |= st.slot.poll(tx);
         }
         if let Some(module) = st.slot.value().copied() {
-            (st.phase, st.failure_toast_shown, st.retry_attempt) = (LoadPhase::Initialized, false, 0);
+            st.retry.step(RetryEvent::Succeeded); (st.phase, st.failure_toast_shown) = (LoadPhase::Initialized, false);
             return (true, Outcome::Ready(module));
         }
         slot_failed_stale(&st.slot).map_or((changed, Outcome::Pending), |stale| record_failure(st, stale, tx.clock(), changed))
@@ -198,25 +212,23 @@ mod lazy {
 
     fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if is_ready() || slot_ref(s).is_some_and(|st| st.phase == LoadPhase::Initialized) { settle(s, tx); return false; }
-        let (load_req, mut retry_req) = take_requests();
+        let (load_req, explicit_retry) = take_requests();
         let (now, demand) = (tx.clock(), has_demand(s));
         if slot_ref(s).is_some_and(|st| matches!(st.phase, LoadPhase::Failed { stale: true })) {
             set_load_state(LoadState::Failed { stale: true }); dismiss_open_menu(s); settle(s, tx); return false;
         }
-        if let Some(st) = slot_mut(s) && matches!(st.phase, LoadPhase::Failed { stale: false }) {
-            if load_req && !retry_req && !st.pending_retry {
-                if is_due(st.retry_after, now) { retry_req = true; } else { st.pending_retry = true; }
-            } else if !retry_req && !demand && retry_due(st, now) {
-                (st.pending_retry, st.retry_after) = (false, None); st.wake_gate.disarm(); set_load_state(LoadState::Idle);
-            }
+        let mut retry = if explicit_retry { RetryKind::Explicit } else { RetryKind::None };
+        if let Some(st) = slot_mut(s) && matches!(st.phase, LoadPhase::Failed { stale: false }) && retry == RetryKind::None {
+            if load_req && st.retry.on_demand(now) { retry = RetryKind::Auto; }
+            else if !demand && st.retry.is_due(now) { st.retry.step(RetryEvent::DemandDropped); st.wake_gate.disarm(); set_load_state(LoadState::Idle); }
         }
         match slot_ref(s) {
-            None if !load_req && !retry_req => return false,
-            Some(st) if !needs_poll_step(st, load_req, retry_req, demand, now) => { sync_wake(s, tx, next_wake(st), now); return false; }
+            None if !load_req && retry == RetryKind::None => return false,
+            Some(st) if !needs_poll_step(st, load_req, retry, demand, now) => { sync_wake(s, tx, next_wake(st), now); return false; }
             _ => {}
         }
         ensure_waker(s);
-        let (changed, outcome) = step_slot(slot_init(s), load_req, retry_req, demand, tx);
+        let (changed, outcome) = step_slot(slot_init(s), load_req, retry, demand, tx);
         match outcome {
             Outcome::Ready(module) => {
                 (module.install_hooks)(); let deferred = take_deferred_rendered(); settle(s, tx);

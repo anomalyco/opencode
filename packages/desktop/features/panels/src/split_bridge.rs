@@ -217,7 +217,6 @@ pub(crate) fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<E
     if let Some(h) = HOOKS.get() { return (h.context_menus)(host, p); }
     if matches!(LOAD_STATE.get(), LoadState::Failed { stale: true }) { return Vec::new(); }
     defer_load(true);
-    if matches!(LOAD_STATE.get(), LoadState::Failed { stale: false }) { request_retry(); }
     let scrim = el().key("side-menu-backdrop").transition(Transition::none()).absolute(0.0, 0.0)
         .w_full().h_full().focusable(false).a11y_hidden().press_focuses_below()
         .on_press(|s: &mut H, tx: &mut Tx| dismiss_menu(s, tx))
