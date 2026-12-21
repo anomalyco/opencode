@@ -422,7 +422,8 @@ impl RestoreHost for App {
 
     fn open_restored_settings(&mut self, tab: &str) {
         self.set_settings_open(true);
-        self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).page = crate::settings::pages::Page::parse(tab);
+        // `secrets` is a retired page: land on General. `Page::parse` keeps the id free for a plugin's own page.
+        self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).page = crate::settings::pages::Page::parse(if tab == "secrets" { "general" } else { tab });
         crate::plugin_host::dormant::wake_settings(self);
     }
 

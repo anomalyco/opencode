@@ -239,6 +239,26 @@ const images: ReadonlyArray<Case<ImageModel>> = [
 
 const decisions: ReadonlyArray<Case<DecisionModel>> = [
   {
+    name: "azure",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/azure/decisions")
+      return model("gpt-6-luna", { ...shared, resourceName: "fixture", apiKey: "azure-key" })
+    },
+    url: "https://fixture.openai.azure.com/openai/v1/decisions?api-version=v1",
+    auth: ["api-key", "azure-key"],
+    provider: "azure",
+  },
+  {
+    name: "google-vertex",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/google-vertex/decisions")
+      return model("gemini-decision-2", { ...shared, project: "fixture", location: "global", accessToken: "token" })
+    },
+    url: "https://aiplatform.googleapis.com/v1beta1/projects/fixture/locations/global/decisions",
+    auth: ["authorization", "Bearer token"],
+    provider: "google-vertex",
+  },
+  {
     name: "typesafe-ai",
     load: async () => {
       const { model } = await import("@opencode/ai/providers/typesafe-ai/decisions")

@@ -87,12 +87,13 @@ enum Phase {
     Flushing { attempt: Attempt, goal: FlushGoal, queued_empty: bool },
 }
 
+#[derive(Clone, Copy)]
 enum ControlEvent {
     TimerFired(Attempt),
     FlushRequested,
     CloseRequested,
     WriteSucceeded(Attempt),
-    WriteFailed { attempt: Attempt, error: String },
+    WriteFailed(Attempt),
 }
 
 #[derive(Clone, Copy)]
@@ -117,14 +118,15 @@ struct ScheduleSpec {
     failures: u32,
 }
 
+#[derive(Clone, Copy)]
 enum Transition {
     Keep,
     SetGoal(FlushGoal),
-    ToClosed(Option<String>),
+    ToClosed { report_error: bool },
     ToIdle,
     Flush(FlushSpec),
     ScheduleQueued(ScheduleSpec),
-    RetryMerged(String),
+    RetryMerged,
 }
 
 fn flush_pending(attempt: Attempt, failures: u32, goal: FlushGoal) -> Transition {
@@ -138,7 +140,7 @@ fn flush_queued(attempt: Attempt, goal: FlushGoal) -> Transition {
 #[inline(never)]
 fn plan_control(seq: &mut Seq, phase: Phase, event: ControlEvent, delay_ms: u64) -> Transition {
     match (phase, event) {
-        (Phase::Idle, ControlEvent::CloseRequested) => Transition::ToClosed(None),
+        (Phase::Idle, ControlEvent::CloseRequested) => Transition::ToClosed { report_error: false },
         (Phase::Scheduled { attempt, failures }, ControlEvent::TimerFired(fired)) if fired == attempt => {
             flush_pending(seq.next(), failures, FlushGoal::KeepOpen)
         }
@@ -154,7 +156,7 @@ fn plan_control(seq: &mut Seq, phase: Phase, event: ControlEvent, delay_ms: u64)
         (Phase::Flushing { .. }, ControlEvent::CloseRequested) => Transition::SetGoal(FlushGoal::Close),
         (Phase::Flushing { attempt, goal, queued_empty }, ControlEvent::WriteSucceeded(done)) if done == attempt => {
             match (goal, queued_empty) {
-                (FlushGoal::Close, true) => Transition::ToClosed(None),
+                (FlushGoal::Close, true) => Transition::ToClosed { report_error: false },
                 (FlushGoal::KeepOpen | FlushGoal::FlushAgain, true) => Transition::ToIdle,
                 (FlushGoal::Close, false) => flush_queued(seq.next(), FlushGoal::Close),
                 (FlushGoal::FlushAgain, false) => flush_queued(seq.next(), FlushGoal::KeepOpen),
@@ -163,14 +165,14 @@ fn plan_control(seq: &mut Seq, phase: Phase, event: ControlEvent, delay_ms: u64)
                 }
             }
         }
-        (Phase::Flushing { attempt, goal, .. }, ControlEvent::WriteFailed { attempt: done, error })
+        (Phase::Flushing { attempt, goal, .. }, ControlEvent::WriteFailed(done))
             if done == attempt =>
         {
             // The database is closing with the app; there is no later write to retry with.
             if goal == FlushGoal::Close {
-                Transition::ToClosed(Some(error))
+                Transition::ToClosed { report_error: true }
             } else {
-                Transition::RetryMerged(error)
+                Transition::RetryMerged
             }
         }
         _ => Transition::Keep,
@@ -187,15 +189,16 @@ fn plan_retry(seq: &mut Seq, failures: u32, delay_ms: u64, merged_empty: bool) -
     Some(ScheduleSpec { attempt, delay_ms: backoff, failures: failures + 1 })
 }
 
+#[inline(never)]
 pub fn step<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehindState<K, V>, event: WriteBehindEvent<K, V>, delay_ms: u64) -> Effects<WriteBehindEffect<K, V>> {
-    let control = match event {
+    let (control, failed_error) = match event {
         WriteBehindEvent::Set { key, value } => return apply_set(seq, state, key, value, delay_ms),
         WriteBehindEvent::Drop(matches) => return apply_drop(state, matches),
-        WriteBehindEvent::TimerFired { attempt } => ControlEvent::TimerFired(attempt),
-        WriteBehindEvent::FlushRequested => ControlEvent::FlushRequested,
-        WriteBehindEvent::CloseRequested => ControlEvent::CloseRequested,
-        WriteBehindEvent::WriteSucceeded { attempt } => ControlEvent::WriteSucceeded(attempt),
-        WriteBehindEvent::WriteFailed { attempt, error } => ControlEvent::WriteFailed { attempt, error },
+        WriteBehindEvent::TimerFired { attempt } => (ControlEvent::TimerFired(attempt), None),
+        WriteBehindEvent::FlushRequested => (ControlEvent::FlushRequested, None),
+        WriteBehindEvent::CloseRequested => (ControlEvent::CloseRequested, None),
+        WriteBehindEvent::WriteSucceeded { attempt } => (ControlEvent::WriteSucceeded(attempt), None),
+        WriteBehindEvent::WriteFailed { attempt, error } => (ControlEvent::WriteFailed(attempt), Some(error)),
     };
     let phase = match &*state {
         WriteBehindState::Idle => Phase::Idle,
@@ -213,9 +216,12 @@ pub fn step<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
             }
             Effects::none()
         }
-        Transition::ToClosed(error) => {
+        Transition::ToClosed { report_error } => {
             *state = WriteBehindState::Closed;
-            error.map_or_else(Effects::none, |e| Effects::one(WriteBehindEffect::ReportError(e)))
+            match (report_error, failed_error) {
+                (true, Some(e)) => Effects::one(WriteBehindEffect::ReportError(e)),
+                _ => Effects::none(),
+            }
         }
         Transition::ToIdle => {
             *state = WriteBehindState::Idle;
@@ -233,7 +239,8 @@ pub fn step<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
             let WriteBehindState::Flushing(f) = std::mem::take(state) else { return Effects::none() };
             Effects::one(arm_timer(state, f.queued, spec))
         }
-        Transition::RetryMerged(error) => {
+        Transition::RetryMerged => {
+            let Some(error) = failed_error else { return Effects::none() };
             let WriteBehindState::Flushing(f) = std::mem::take(state) else { return Effects::none() };
             let report = WriteBehindEffect::ReportError(error);
             // The caller already saw these rows saved, so they are written again; rows set since then win.
@@ -255,8 +262,10 @@ fn apply_set<K: Hash + Eq, V>(seq: &mut Seq, state: &mut WriteBehindState<K, V>,
             Effects::one(WriteBehindEffect::RejectClosed)
         }
         WriteBehindState::Idle => {
+            let mut pending = IndexMap::new();
+            pending.insert(key, value);
             let spec = ScheduleSpec { attempt: seq.next(), delay_ms, failures: 0 };
-            Effects::one(arm_timer(state, IndexMap::from([(key, value)]), spec))
+            Effects::one(arm_timer(state, pending, spec))
         }
         WriteBehindState::Scheduled(s) => {
             s.pending.insert(key, value);
@@ -288,6 +297,7 @@ fn apply_drop<K, V>(state: &mut WriteBehindState<K, V>, matches: Matcher<K, V>) 
     Effects::none()
 }
 
+#[inline(never)]
 fn arm_timer<K, V>(state: &mut WriteBehindState<K, V>, pending: IndexMap<K, V>, spec: ScheduleSpec) -> WriteBehindEffect<K, V> {
     *state = WriteBehindState::Scheduled(Box::new(Scheduled { pending, attempt: spec.attempt, failures: spec.failures }));
     WriteBehindEffect::ArmTimer { attempt: spec.attempt, delay_ms: spec.delay_ms }

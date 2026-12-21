@@ -18,7 +18,6 @@ pub mod projects;
 pub mod providers;
 pub mod roles;
 mod route;
-pub mod secrets;
 pub mod servers;
 pub mod shortcuts;
 pub mod sidebar_nav;
@@ -52,8 +51,6 @@ pub struct State {
     pub models_reveal: models::Reveal,
     /// Per-server cached global agent models and visible subagents (`opencode#69420`).
     pub roles: roles::State,
-    /// Per-server write-only environment secrets (`opencode#68325`).
-    pub secrets: secrets::State,
     /// Active drag-to-toggle paint state on Settings > Models (`opencode#67754`).
     pub models_paint: opencode_ui::model_paint::PaintTracker,
 
@@ -111,7 +108,6 @@ impl State {
         self.project.name.focused = false;
         self.project.startup.focused = false;
         self.project.rename.focused = false;
-        self.secrets.blur();
     }
 }
 
@@ -128,11 +124,8 @@ pub const LINE: TextStyle = TextStyle::new(13.0, 440.0).lh(24.0);
 /// Shows `page` (Desktop's `surface.select`): resets ephemeral page UI state and kicks off loads
 /// for pages that read from the server.
 pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
-    let server_key = host.settings_pages().server.key.clone();
     let page = if page == Page::Roles && !host.settings().model_roles() {
         Page::Models
-    } else if page == Page::Secrets && host.env_secrets_flag(&server_key) == Some(false) {
-        Page::General
     } else {
         page
     };
@@ -166,9 +159,6 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
             host.sync_catalogs(None);
             roles::load(host);
         }
-        Page::Secrets => {
-            secrets::load(host);
-        }
         Page::Extensions => {
             extensions::load(host);
         }
@@ -201,9 +191,6 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     if host.settings_pages().page == Page::Models && page != Page::Models {
         models::cancel_reveal(host);
         host.settings_pages_mut().models_paint.reset();
-    }
-    if host.settings_pages().page == Page::Secrets && page != Page::Secrets {
-        host.settings_pages_mut().secrets.close_editor();
     }
     if host.settings_pages().page == Page::About {
         let now = host.clock();
@@ -692,14 +679,11 @@ pub(crate) fn pal_key(p: &Pal) -> (usize, u64, bool, bool, bool, u16) {
     (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp())
 }
 
-/// Resolves the effective page rendered by [`view`], folding disabled gated pages to their
-/// fallbacks (`Roles -> Models`, `Secrets -> General`).
+/// Resolves the effective page rendered by [`view`], falling back to Models when Roles is disabled.
 pub(crate) fn resolved_page(s: &dyn SettingsHost) -> Page {
     let st = s.settings_pages();
     if st.page == Page::Roles && !s.settings().model_roles() {
         Page::Models
-    } else if st.page == Page::Secrets && s.env_secrets_flag(&st.server.key) == Some(false) {
-        Page::General
     } else {
         st.page.clone()
     }
@@ -720,7 +704,6 @@ fn unavailable_page_meta(s: &dyn SettingsHost, page: &Page) -> Option<(&'static 
         Page::Providers => ("settings-providers-page", t!("settings.providers.title"), t!("settings.providers.description")),
         Page::Models => ("settings-models-page", t!("settings.models.title"), t!("settings.models.description")),
         Page::Roles => ("settings-roles-page", t!("settings.roles.title"), t!("settings.roles.description")),
-        Page::Secrets => ("settings-secrets-page", t!("settings.secrets.title"), t!("settings.secrets.description")),
         Page::Extensions => ("settings-extensions-page", t!("settings.tab.extensions"), t!("settings.extensions.description")),
         Page::Worktrees => ("settings-workspaces-page", t!("settings.tab.workspaces"), t!("settings.workspaces.description")),
         _ => ("settings-projects-page", t!("settings.projects.title"), t!("settings.projects.description")),
@@ -738,7 +721,6 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         Page::Providers => providers::view(s, p),
         Page::Models => models::view(s, p),
         Page::Roles => roles::view(s, p),
-        Page::Secrets => secrets::view(s, p),
         Page::Extensions => extensions::view(s, p),
         Page::Projects => projects::view(s, p),
         Page::Worktrees => worktrees::view(s, p),

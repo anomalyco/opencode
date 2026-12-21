@@ -465,9 +465,7 @@ fn launch_prompt_inner(
         .is_some_and(|i| !i.text.trim().is_empty()));
     let refs = opencode_kit::mention::user_path_attachments(local);
     let files = opencode_kit::model::user_files(local);
-    let has_bubble = has_text
-        || !opencode_kit::model::user_comments(local).is_empty()
-        || (refs.is_empty() && files.is_empty() && opencode_kit::model::user_secrets(local).is_empty());
+    let has_bubble = has_text || !opencode_kit::model::user_comments(local).is_empty() || (refs.is_empty() && files.is_empty());
     let fades = &s.working_state().fades;
     if files.iter().any(|f| f.is_image()) { fades.launch_attachments(local); }
     // Pending owns its own presence fade. Only a real opening flight can hold Working.

@@ -107,7 +107,7 @@ struct LinesCall<'a> {
     ink: Option<Color>,
     layout: LineLayout,
     cached: Option<&'a PreparedLines>,
-    assistive: bool,
+    a11y_label: Option<&'static str>,
 }
 
 struct TriplePressArgs {
@@ -145,7 +145,7 @@ mod ops {
         fn is_copied(&self, key: &str) -> bool;
         fn assistive(&self) -> bool;
         fn build_lines(&self, p: &Pal, a: LinesCall<'_>) -> (El, f32);
-        fn build_tree(&self, p: &Pal, lines: &Rc<[TreeLine]>, layout: LineLayout, assistive: bool) -> (El, f32);
+        fn build_tree(&self, p: &Pal, lines: &Rc<[TreeLine]>, layout: LineLayout, a11y_label: Option<&'static str>) -> (El, f32);
         fn oversized_banner(&self, p: &Pal, ov: &OversizedZone, layout: LineLayout) -> El;
         fn wire_triple_press(&self, viewport: El, a: TriplePressArgs) -> El;
         fn build_scroller(&self, p: &Pal, key: String, gutter_w: f32, viewport: El, body: El) -> El;
@@ -158,10 +158,10 @@ mod ops {
         fn is_copied(&self, key: &str) -> bool { crate::copied::is_copied(self, key) }
         fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
         fn build_lines(&self, p: &Pal, a: LinesCall<'_>) -> (El, f32) {
-            build_lines::<S>(p, a.raw, a.lang, a.ink, a.layout, a.cached, a.assistive)
+            build_lines::<S>(p, a.raw, a.lang, a.ink, a.layout, a.cached, a.a11y_label)
         }
-        fn build_tree(&self, p: &Pal, lines: &Rc<[TreeLine]>, layout: LineLayout, assistive: bool) -> (El, f32) {
-            build_tree_lines::<S>(p, lines, layout, assistive)
+        fn build_tree(&self, p: &Pal, lines: &Rc<[TreeLine]>, layout: LineLayout, a11y_label: Option<&'static str>) -> (El, f32) {
+            build_tree_lines::<S>(p, lines, layout, a11y_label)
         }
         fn oversized_banner(&self, p: &Pal, ov: &OversizedZone, layout: LineLayout) -> El {
             oversized_banner::<S>(p, &ov.session, &ov.call_id, ov.bytes, layout)
@@ -210,27 +210,27 @@ fn zone_inner(s: &dyn ops::ZoneOps, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, 
     let copy_key = format!("copy-execute-{}-{}", spec.id, spec.part);
     let done = s.is_copied(&copy_key);
 
-    let assistive = s.assistive();
+    let a11y_label = s.assistive().then_some(spec.region_label);
     let (top_banner, scroll_body, viewport_max_h, overflows_x, allow_triple) = match content {
         ZoneContent::Plain(raw) => {
-            let (rows, min_w) = s.build_lines(p, LinesCall { raw, lang: None, ink: None, layout: f.layout, cached: spec.lines, assistive });
+            let (rows, min_w) = s.build_lines(p, LinesCall { raw, lang: None, ink: None, layout: f.layout, cached: spec.lines, a11y_label });
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Syntax { raw, lang, limit } => {
-            let (rows, min_w) = s.build_lines(p, LinesCall { raw, lang: Some((lang, limit)), ink: None, layout: f.layout, cached: spec.lines, assistive });
+            let (rows, min_w) = s.build_lines(p, LinesCall { raw, lang: Some((lang, limit)), ink: None, layout: f.layout, cached: spec.lines, a11y_label });
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Ink { raw, color } => {
-            let (rows, min_w) = s.build_lines(p, LinesCall { raw, lang: None, ink: Some(color), layout: f.layout, cached: spec.lines, assistive });
+            let (rows, min_w) = s.build_lines(p, LinesCall { raw, lang: None, ink: Some(color), layout: f.layout, cached: spec.lines, a11y_label });
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Tree(lines) => {
-            let (rows, min_w) = s.build_tree(p, lines, f.layout, assistive);
+            let (rows, min_w) = s.build_tree(p, lines, f.layout, a11y_label);
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Oversized(ov) => {
             let banner = s.oversized_banner(p, &ov, f.layout);
-            let (rows, min_w) = build_oversized_preview(p, &ov.first, &ov.last, f.layout, assistive);
+            let (rows, min_w) = build_oversized_preview(p, &ov.first, &ov.last, f.layout, a11y_label);
             let vp_h = (spec.max_h - OVERSIZED_BANNER_H).max(LINE_H + 2.0 * PAD_Y);
             (Some(banner), rows, vp_h, min_w - spec.dialog_w > 0.5, false)
         }

@@ -1,15 +1,17 @@
 //! Safe function-pointer hook table, load-state tracking, and unloaded placeholders for the
 //! `#[rune::split("console_logs")]` WebAssembly chunk (`tools/log.rs`, `tools/console/slot.rs`,
+//! `tools/console/open_card.rs`'s expanded console cards, large-output excerpts, and `HIGHLIGHT_CACHE`,
 //! and `tools/console/shell_notice.rs`'s `event_open` check and `shell_console` view; the small
 //! `FINISHED_INDEX` lookup stays eager so `resolve_output`, `finished_stamp`, and `shell_event`
 //! status tags remain exact and `O(1)` before load or after failure).
 //!
 //! Inherits `#![forbid(unsafe_code)]` from `session_view`'s crate root. Installed once from
 //! `apps/desktop` via `DetailsSplitBridge::console_logs_install_*` after `console_logs` loads so
-//! unloaded Frame-0 builds retain zero static edges into `LOG_CACHE`, `LAST_SLOT`, chunk scanning,
+//! unloaded Frame-0 builds retain zero static edges into `LOG_CACHE`, `HIGHLIGHT_CACHE`, `LAST_SLOT`, chunk scanning,
 //! `tools::plain::linked`, or `timeline::shell_event_row_shape`.
 
 use std::any::{Any, TypeId};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -18,11 +20,15 @@ use std::sync::Arc;
 
 use rune::{Color, El, TextStyle, Tracked, Tx, col, el, row, text};
 
+use super::super::console::{
+    self, CommandFold, ConsoleFold, OpenConsoleArgs, ScriptConsoleArgs, open_card,
+};
+use super::super::{Call, Ctx, Display, output_len};
 use crate::TimelineHost;
 use crate::diagram::DetailsSplitBridge;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{TOOL_CODE, UI, readable};
+use crate::style::{MD, TOOL_CODE, UI, readable};
 
 const MAX_LOG_H: f32 = 240.0;
 const SAMPLE_BYTES: usize = 4096;
@@ -58,8 +64,24 @@ struct LogHooks {
     error: fn(&Pal, &str) -> El,
 }
 
+type CopyAction = Rc<dyn Fn(&mut dyn Any) -> Option<String>>;
+type OpenCardScriptFn = fn(&dyn Any, &Pal, ScriptConsoleArgs<'_>, CopyAction, CopyAction) -> El;
+
+#[derive(Clone, Copy)]
+struct OpenCardHooks {
+    host: TypeId,
+    highlight_cache_bytes: fn() -> usize,
+    rest_trim: fn(bool),
+    large_output_excerpt: fn(&Pal, &rune_knobs::Knobs, &str, bool) -> Option<El>,
+    job_output: fn(&dyn Any, &Pal, Ctx<'_>, &Call<'_>, Display) -> El,
+    console: fn(&dyn Any, &Pal, OpenConsoleArgs<'_>) -> El,
+    script_console: OpenCardScriptFn,
+    output_view: fn(&Pal, &str, &str, &str, bool) -> El,
+}
+
 thread_local! {
     static HOOKS: Cell<Option<LogHooks>> = const { Cell::new(None) };
+    static OPEN_CARD_HOOKS: Cell<Option<OpenCardHooks>> = const { Cell::new(None) };
     static READY_GEN: Tracked<()> = Tracked::new(());
     static MEMO_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
     static LOAD_STATE: Cell<ConsoleLogsLoadState> = const { Cell::new(ConsoleLogsLoadState::Idle) };
@@ -115,6 +137,50 @@ fn rows_shared_hook<S: TimelineHost>(p: &Pal, a: LogRowsArgs<'_>) -> El {
 
 fn error_hook<S: TimelineHost>(p: &Pal, raw: &str) -> El {
     super::error_impl::<S>(p, raw)
+}
+
+fn wrap_copy<S: TimelineHost>(f: impl Fn(&mut S) -> Option<String> + 'static) -> CopyAction {
+    Rc::new(move |host: &mut dyn Any| {
+        let s = host.downcast_mut::<S>()?;
+        f(s)
+    })
+}
+
+fn job_output_hook<S: TimelineHost>(
+    h: &dyn Any,
+    p: &Pal,
+    cx: Ctx<'_>,
+    c: &Call<'_>,
+    d: Display,
+) -> El {
+    h.downcast_ref::<S>()
+        .map_or_else(col, |s| open_card::job_output(s, p, cx, c, d))
+}
+
+fn console_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, args: OpenConsoleArgs<'_>) -> El {
+    h.downcast_ref::<S>()
+        .map_or_else(col, |s| open_card::open_console(s, p, args))
+}
+
+fn script_console_hook<S: TimelineHost>(
+    h: &dyn Any,
+    p: &Pal,
+    args: ScriptConsoleArgs<'_>,
+    copy_code: CopyAction,
+    copy_result: CopyAction,
+) -> El {
+    let Some(s) = h.downcast_ref::<S>() else { return col() };
+    open_card::script_console(
+        s,
+        p,
+        args,
+        move |app: &mut S| copy_code(app),
+        move |app: &mut S| copy_result(app),
+    )
+}
+
+fn output_view_hook<S: TimelineHost>(p: &Pal, session: &str, id: &str, raw: &str, shell: bool) -> El {
+    open_card::output_view_opt::<S>(p, session, Some(id), raw, None, shell)
 }
 
 // Hook-registration and readiness bridge anchored on `DetailsSplitBridge` so `tools::log`,
@@ -178,6 +244,20 @@ impl DetailsSplitBridge {
             error: error_hook::<S>,
         }));
         (DEFERRED_RENDERED.replace(false), DEFERRED_EVENT_OPEN.replace(false))
+    }
+
+    #[doc(hidden)]
+    pub fn console_logs_install_open_card<S: TimelineHost>() {
+        OPEN_CARD_HOOKS.set(Some(OpenCardHooks {
+            host: TypeId::of::<S>(),
+            highlight_cache_bytes: open_card::highlight_cache_bytes,
+            rest_trim: open_card::rest_trim,
+            large_output_excerpt: open_card::large_output_excerpt,
+            job_output: job_output_hook::<S>,
+            console: console_hook::<S>,
+            script_console: script_console_hook::<S>,
+            output_view: output_view_hook::<S>,
+        }));
     }
 }
 
@@ -332,6 +412,127 @@ pub(super) fn rows_shared<S: TimelineHost>(
     let (lines, est_h) = estimate_log_box(raw, height);
     defer_load();
     unloaded_log_box(p, "log-rows", lines, est_h, height)
+}
+
+#[inline]
+pub(in crate::tools) fn open_card_highlight_cache_bytes() -> usize {
+    OPEN_CARD_HOOKS.get().map_or(0, |h| (h.highlight_cache_bytes)())
+}
+
+#[inline]
+pub(in crate::tools) fn open_card_rest_trim(full_rest: bool) {
+    if let Some(h) = OPEN_CARD_HOOKS.get() {
+        (h.rest_trim)(full_rest);
+    }
+}
+
+pub(in crate::tools) fn open_card_large_output_excerpt<'a>(
+    p: &Pal,
+    knobs: &rune_knobs::Knobs,
+    session: &str,
+    id: &str,
+    d: Display,
+    out: impl FnOnce() -> Cow<'a, str>,
+) -> Option<El> {
+    if let Some(h) = OPEN_CARD_HOOKS.get() {
+        return (h.large_output_excerpt)(p, knobs, &out(), d.shutting);
+    }
+    let body = col().key("excerpt").w_full().pt(4.0).child(unloaded_shell_body(
+        p,
+        None,
+        None,
+        None,
+        d.open().then(|| hash_key(b'l', session, id)),
+    ));
+    Some(crate::disclosure::body_slot(crate::disclosure::reveal(knobs, body), d.shutting))
+}
+
+pub(in crate::tools) fn open_card_job_output<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    cx: Ctx<'_>,
+    c: &Call<'_>,
+    d: Display,
+) -> El {
+    if let Some(h) = OPEN_CARD_HOOKS.get()
+        && h.host == TypeId::of::<S>()
+    {
+        return (h.job_output)(s, p, cx, c, d);
+    }
+    let stack = if output_len(c) > 0 {
+        unloaded_shell_body(p, None, None, None, d.open().then(|| hash_key(b'j', cx.session, c.id)))
+    } else {
+        col().key("bash-body").w_full()
+    };
+    console::console_shell(p, stack, ConsoleFold::Job(d), false)
+}
+
+pub(in crate::tools) fn open_card_console<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    args: OpenConsoleArgs<'_>,
+) -> El {
+    if let Some(h) = OPEN_CARD_HOOKS.get()
+        && h.host == TypeId::of::<S>()
+    {
+        return (h.console)(s, p, args);
+    }
+    let (cmd, fold, retry_key) = match args.command {
+        Some((cmd, d, _)) => (
+            Some(cmd),
+            ConsoleFold::Command(CommandFold::new(crate::disclosure::springing(s), s.knobs(), d)),
+            d.open().then(|| hash_key(b'l', args.session, args.id)),
+        ),
+        None => (None, ConsoleFold::Static, None),
+    };
+    let stack = if cmd.is_some() || !args.out.is_empty() {
+        unloaded_shell_body(p, cmd, (!args.out.is_empty()).then_some(args.out), None, retry_key)
+    } else {
+        col().key("bash-body").w_full()
+    };
+    console::console_shell(p, stack, fold, false)
+}
+
+pub(in crate::tools) fn open_card_script_console<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    args: ScriptConsoleArgs<'_>,
+    copy_code: impl Fn(&mut S) -> Option<String> + 'static,
+    copy_result: impl Fn(&mut S) -> Option<String> + 'static,
+) -> El {
+    if let Some(h) = OPEN_CARD_HOOKS.get()
+        && h.host == TypeId::of::<S>()
+    {
+        return (h.script_console)(s, p, args, wrap_copy(copy_code), wrap_copy(copy_result));
+    }
+    let failed = matches!(args.result, Some((_, true)));
+    let stack = if args.code.is_some() || args.result.is_some() {
+        unloaded_shell_body(p, args.code, args.result.map(|(raw, _)| raw), None, None)
+    } else {
+        col().key("bash-body").w_full()
+    };
+    console::console_shell(p, stack, ConsoleFold::Static, failed)
+}
+
+pub(in crate::tools) fn open_card_output_view<S: TimelineHost>(
+    p: &Pal,
+    session: &str,
+    id: &str,
+    raw: &str,
+    shell: bool,
+) -> El {
+    if let Some(h) = OPEN_CARD_HOOKS.get()
+        && h.host == TypeId::of::<S>()
+    {
+        return (h.output_view)(p, session, id, raw, shell);
+    }
+    let (font, ink, lh) = if shell { (TOOL_CODE, p.muted, DEFAULT_LINE_H) } else { (MD, p.text, 22.4) };
+    if raw.strip_suffix('\n').unwrap_or(raw).is_empty() {
+        return readable(p, text(String::new()).font(font).color(ink)).w_full().min_h(lh);
+    }
+    let (lines, est_h) = estimate_log_box(raw, lh);
+    defer_load();
+    unloaded_log_box(p, "log-rows", lines, est_h, lh).w_full()
 }
 
 pub(super) fn error<S: TimelineHost>(p: &Pal, raw: &str) -> El {

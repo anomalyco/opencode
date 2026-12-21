@@ -466,6 +466,64 @@ pub async fn probe(http: &HttpBase) -> ProbeResult {
     probe_with(http, PROBE_TIMEOUT, PROBE_RETRIES, PROBE_RETRY_DELAY).await
 }
 
+enum ProbeStep {
+    Done(ProbeResult),
+    Retry(Duration),
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn classify_probe_attempt(
+    url: &str,
+    res: Result<Option<ServerInfo>, RequestError>,
+    count: &mut u32,
+    retries: u32,
+    delay: Duration,
+    deadline: Instant,
+) -> ProbeStep {
+    match res {
+        Ok(Some(info)) => {
+            clear_intercepted(url);
+            ProbeStep::Done(ProbeResult::Healthy { version: Some(info.version), hostname: info.hostname })
+        }
+        Ok(None) => ProbeStep::Done(ProbeResult::Unreachable),
+        Err(RequestError::Intercepted(_)) => {
+            note_intercepted(url);
+            ProbeStep::Done(ProbeResult::Unauthorized)
+        }
+        Err(RequestError::Status(401 | 403)) => {
+            clear_intercepted(url);
+            ProbeStep::Done(ProbeResult::Unauthorized)
+        }
+        Err(RequestError::Transport(_)) if *count < retries => {
+            *count += 1;
+            let wait = delay * *count;
+            if Instant::now() + wait >= deadline {
+                ProbeStep::Done(ProbeResult::Unreachable)
+            } else {
+                ProbeStep::Retry(wait)
+            }
+        }
+        Err(_) => ProbeStep::Done(ProbeResult::Unreachable),
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_info(res: Result<Option<ServerInfo>, RequestError>) -> Result<ServerInfo, RequestError> {
+    res?.ok_or_else(|| RequestError::body("no version"))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn probe_server(http: &HttpBase) -> crate::client::Server {
+    http.apply_auth(crate::client::Server::anonymous(http.url.trim_end_matches('/')))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_fetch_info(
+    res: Result<Option<ServerInfo>, crate::wire_error::WireError>,
+) -> Result<Option<ServerInfo>, RequestError> {
+    res.map_err(RequestError::from)
+}
+
 pub async fn probe_with(http: &HttpBase, timeout: Duration, retries: u32, delay: Duration) -> ProbeResult {
     let deadline = Instant::now() + timeout;
     let mut count = 0;
@@ -474,45 +532,26 @@ pub async fn probe_with(http: &HttpBase, timeout: Duration, retries: u32, delay:
         if left.is_zero() {
             return ProbeResult::Unreachable;
         }
-        match fetch_info(http, left).await {
-            Ok(Some(info)) => {
-                clear_intercepted(&http.url);
-                return ProbeResult::Healthy { version: Some(info.version), hostname: info.hostname };
-            }
-            Ok(None) => return ProbeResult::Unreachable,
-            Err(RequestError::Intercepted(_)) => {
-                note_intercepted(&http.url);
-                return ProbeResult::Unauthorized;
-            }
-            Err(RequestError::Status(401 | 403)) => {
-                clear_intercepted(&http.url);
-                return ProbeResult::Unauthorized;
-            }
-            Err(RequestError::Transport(_)) if count < retries => {
-                count += 1;
-                let wait = delay * count;
-                if Instant::now() + wait >= deadline {
-                    return ProbeResult::Unreachable;
-                }
-                crate::async_task::sleep_async(wait).await;
-            }
-            Err(_) => return ProbeResult::Unreachable,
+        let res = fetch_info(http, left).await;
+        match classify_probe_attempt(&http.url, res, &mut count, retries, delay, deadline) {
+            ProbeStep::Done(result) => return result,
+            ProbeStep::Retry(wait) => crate::async_task::sleep_async(wait).await,
         }
     }
 }
 
 /// `/api/info` itself, for a caller that wants more than health.
 pub async fn info(http: &HttpBase, timeout: Duration) -> Result<ServerInfo, RequestError> {
-    fetch_info(http, timeout).await?.ok_or_else(|| RequestError::body("no version"))
+    finish_info(fetch_info(http, timeout).await)
 }
 
 /// `GET <url>/api/info` with Basic auth when the endpoint has a password, streamed directly into
 /// [`ServerInfo`] without building a `serde_json::Value` DOM.
 async fn fetch_info(http: &HttpBase, timeout: Duration) -> Result<Option<ServerInfo>, RequestError> {
-    let base = http.url.trim_end_matches('/');
-    let server = http.apply_auth(crate::client::Server::anonymous(base));
-    server
+    let server = probe_server(http);
+    let res = server
         .get_json_within_with("/api/info", timeout, ServerInfo::parse_json_bytes)
-        .await
-        .map_err(RequestError::from)
+        .await;
+    drop(server);
+    finish_fetch_info(res)
 }

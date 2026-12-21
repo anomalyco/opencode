@@ -2,13 +2,47 @@
 //! capacity shrinking, and export-time heap accounting.
 
 use std::cell::Cell;
-use std::collections::{HashSet, VecDeque};
-use std::hash::Hash;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasher, Hash};
 
 use opencode_kit::model::{SessionInfo, SharedStr};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::SHRINK_HEADROOM;
+
+/// Minimum receipt count before allocating a boxed SipHash index for `Page::receipts`.
+const RECEIPT_INDEX_THRESHOLD: usize = 8;
+
+/// Bounded SipHash side index for `Page::receipts` (`<= 512` entries, allocated lazily above
+/// [`RECEIPT_INDEX_THRESHOLD`] and dropped once receipts fall back to or below that threshold).
+#[derive(Clone, Default)]
+struct ReceiptIndex {
+    prompts: HashSet<SharedStr>,
+    sessions: HashMap<SharedStr, u16>,
+}
+
+impl ReceiptIndex {
+    fn from_receipts(receipts: &VecDeque<(SharedStr, SharedStr)>) -> Self {
+        let mut prompts = HashSet::with_capacity(receipts.len());
+        let mut sessions = HashMap::with_capacity(receipts.len());
+        for (sid, pid) in receipts {
+            prompts.insert(pid.clone());
+            *sessions.entry(sid.clone()).or_insert(0) += 1;
+        }
+        Self { prompts, sessions }
+    }
+}
+
+fn decrement_session(sessions: &mut HashMap<SharedStr, u16>, sid: &str) -> bool {
+    if let Some(count) = sessions.get_mut(sid)
+        && *count > 1
+    {
+        *count -= 1;
+        return false;
+    }
+    sessions.remove(sid);
+    true
+}
 
 /// Per-server clean-check stamp for `prune_sessions_on_reclaim`: skips O(N) family-graph builds
 /// when `sessions_structural_version`, `tabs_version`, and the kept-set inputs are unchanged.
@@ -28,7 +62,8 @@ pub struct Page {
     /// Kept separate from `active_ms` because the server pages by `time.updated`.
     pub(super) range: Option<(i64, i64)>,
     pub(super) sends: FxHashMap<String, SendTime>,
-    pub(super) receipts: VecDeque<(String, String)>,
+    pub(super) receipts: VecDeque<(SharedStr, SharedStr)>,
+    receipt_index: Option<Box<ReceiptIndex>>,
     pub(super) clean_reclaim: Cell<Option<CleanReclaimStamp>>,
 }
 
@@ -40,10 +75,17 @@ pub(super) enum SendTime {
     CaughtUp(i64),
 }
 
-fn shrink_map<K: Eq + Hash, V>(map: &mut FxHashMap<K, V>) {
+fn shrink_map<K: Eq + Hash, V, S: BuildHasher>(map: &mut HashMap<K, V, S>) {
     let target = map.len().saturating_add(SHRINK_HEADROOM);
     if map.capacity() > target.saturating_add(32) {
         map.shrink_to(target);
+    }
+}
+
+fn shrink_set<K: Eq + Hash, S: BuildHasher>(set: &mut HashSet<K, S>) {
+    let target = set.len().saturating_add(SHRINK_HEADROOM);
+    if set.capacity() > target.saturating_add(32) {
+        set.shrink_to(target);
     }
 }
 
@@ -72,8 +114,19 @@ impl Page {
             .saturating_add(
                 self.receipts
                     .capacity()
-                    .saturating_mul(size_of::<(String, String)>()),
+                    .saturating_mul(size_of::<(SharedStr, SharedStr)>()),
             );
+        if let Some(idx) = &self.receipt_index {
+            total = total
+                .saturating_add(size_of::<ReceiptIndex>())
+                .saturating_add(idx.prompts.capacity().saturating_mul(size_of::<SharedStr>() + 1))
+                .saturating_add(
+                    idx.sessions.capacity().saturating_mul(size_of::<(SharedStr, u16)>() + 1),
+                );
+            for sid in idx.sessions.keys() {
+                total = total.saturating_add(sid.heap_bytes(seen_bytes));
+            }
+        }
         for k in self.entries.keys() {
             total = total.saturating_add(k.heap_bytes(seen_bytes));
         }
@@ -81,28 +134,40 @@ impl Page {
             total = total.saturating_add(k.capacity());
         }
         for (sid, pid) in &self.receipts {
-            total = total.saturating_add(sid.capacity()).saturating_add(pid.capacity());
+            total = total
+                .saturating_add(sid.heap_bytes(seen_bytes))
+                .saturating_add(pid.heap_bytes(seen_bytes));
         }
         total
     }
 
     pub(super) fn listed(&mut self, list: &[SessionInfo]) {
         self.entries.clear();
+        if list.is_empty() {
+            shrink_map(&mut self.entries);
+            self.range = None;
+            return;
+        }
         let target = list.len().saturating_add(SHRINK_HEADROOM);
         if self.entries.capacity() > target.saturating_add(32) {
             self.entries.shrink_to(target);
+        } else {
+            self.entries.reserve(list.len());
         }
         let mut min = i64::MAX;
         let mut max = i64::MIN;
+        let has_sends = !self.sends.is_empty();
         for session in list {
-            self.observe(session);
+            if has_sends {
+                self.observe(session);
+            }
             self.entries
                 .insert(session.id.clone(), (session.active_ms(), session.idle.unwrap_or(0)));
             let key = server_ms(session);
             min = min.min(key);
             max = max.max(key);
         }
-        self.range = (!list.is_empty()).then_some((min, max));
+        self.range = Some((min, max));
     }
 
     /// Whether `record_info(info)` would advance an indexed session's `idle` recency.
@@ -159,28 +224,63 @@ impl Page {
     /// Returns `false` when `prompt` was already recorded.
     pub fn accepted(&mut self, session: &str, prompt: &str, sent_at: i64, raw: i64) -> bool {
         // The enqueue and HTTP receipt can land in either order, even across a list reload.
-        if self.receipts.iter().any(|(_, id)| id == prompt) {
+        let dup = match &self.receipt_index {
+            Some(idx) => idx.prompts.contains(prompt),
+            None => self.receipts.iter().any(|(_, id)| id.as_str() == prompt),
+        };
+        if dup {
             return false;
         }
-        self.receipts.push_back((session.to_owned(), prompt.to_owned()));
-        if self.receipts.len() > 512
-            && let Some((old, _)) = self.receipts.pop_front()
-            && !self.receipts.iter().any(|(session, _)| session == &old)
-        {
-            self.sends.remove(&old);
+        if let Some(idx) = self.receipt_index.as_deref_mut() {
+            let sid = SharedStr::new(session);
+            let pid = SharedStr::new(prompt);
+            idx.prompts.insert(pid.clone());
+            if let Some(count) = idx.sessions.get_mut(session) {
+                *count += 1;
+            } else {
+                idx.sessions.insert(sid.clone(), 1);
+            }
+            self.receipts.push_back((sid, pid));
+        } else {
+            self.receipts.push_back((SharedStr::new(session), SharedStr::new(prompt)));
+            if self.receipts.len() > RECEIPT_INDEX_THRESHOLD {
+                self.receipt_index = Some(Box::new(ReceiptIndex::from_receipts(&self.receipts)));
+            }
         }
-        let previous = match self.sends.get(session) {
-            Some(SendTime::Accepted { server_activity_at, .. }) => *server_activity_at,
-            Some(SendTime::CaughtUp(time)) => *time,
-            None => 0,
-        };
-        let server_activity_at = raw
-            .max(previous)
-            .max(self.entries.get(session).map_or(0, |&(t, _)| t));
-        self.sends.insert(
-            session.to_owned(),
-            SendTime::Accepted { sent_at, server_activity_at },
-        );
+        if self.receipts.len() > 512
+            && let Some((old_sid, old_pid)) = self.receipts.pop_front()
+        {
+            let remove_send = match self.receipt_index.as_deref_mut() {
+                Some(idx) => {
+                    idx.prompts.remove(old_pid.as_str());
+                    let gone = decrement_session(&mut idx.sessions, old_sid.as_str());
+                    if gone {
+                        shrink_map(&mut idx.sessions);
+                    }
+                    gone
+                }
+                None => !self.receipts.iter().any(|(s, _)| s == &old_sid),
+            };
+            if remove_send {
+                self.sends.remove(old_sid.as_str());
+            }
+        }
+        let entry_time = self.entries.get(session).map_or(0, |&(t, _)| t);
+        if let Some(slot) = self.sends.get_mut(session) {
+            let previous = match *slot {
+                SendTime::Accepted { server_activity_at, .. } => server_activity_at,
+                SendTime::CaughtUp(time) => time,
+            };
+            *slot = SendTime::Accepted {
+                sent_at,
+                server_activity_at: raw.max(previous).max(entry_time),
+            };
+        } else {
+            self.sends.insert(
+                session.to_owned(),
+                SendTime::Accepted { sent_at, server_activity_at: raw.max(0).max(entry_time) },
+            );
+        }
         true
     }
 
@@ -234,13 +334,31 @@ impl Page {
     }
 
     pub(super) fn has_evicted_sends(&self, evicted: &FxHashSet<SharedStr>) -> (bool, bool) {
-        if evicted.is_empty() {
+        if evicted.is_empty() || !self.has_sends_or_receipts() {
             return (false, false);
         }
-        (
-            self.sends.keys().any(|id| self.can_prune_evicted_send(id, evicted)),
-            self.receipts.iter().any(|(sid, _)| self.can_prune_evicted_send(sid, evicted)),
-        )
+        let prune_sends = if evicted.len() < self.sends.len() {
+            evicted.iter().any(|id| {
+                self.sends
+                    .get(id.as_str())
+                    .is_some_and(|st| !matches!(st, SendTime::Accepted { .. }))
+            })
+        } else {
+            self.sends.iter().any(|(id, st)| {
+                !matches!(st, SendTime::Accepted { .. }) && evicted.contains(id.as_str())
+            })
+        };
+        let prune_receipts = match &self.receipt_index {
+            Some(idx) if evicted.len() < idx.sessions.len() => evicted.iter().any(|id| {
+                idx.sessions.contains_key(id.as_str())
+                    && !matches!(self.sends.get(id.as_str()), Some(SendTime::Accepted { .. }))
+            }),
+            Some(idx) => {
+                idx.sessions.keys().any(|sid| self.can_prune_evicted_send(sid.as_str(), evicted))
+            }
+            None => self.receipts.iter().any(|(sid, _)| self.can_prune_evicted_send(sid, evicted)),
+        };
+        (prune_sends, prune_receipts)
     }
 
     pub(super) fn prune_dead_entries(&mut self, live: &FxHashSet<SharedStr>) {
@@ -259,13 +377,25 @@ impl Page {
     ) {
         if prune_receipts {
             let sends = &self.sends;
-            self.receipts.retain(|(sid, _)| {
-                !(evicted.contains(sid.as_str())
-                    && !matches!(sends.get(sid.as_str()), Some(SendTime::Accepted { .. })))
+            let index = &mut self.receipt_index;
+            self.receipts.retain(|(sid, pid)| {
+                let drop_row = evicted.contains(sid.as_str())
+                    && !matches!(sends.get(sid.as_str()), Some(SendTime::Accepted { .. }));
+                if drop_row && let Some(idx) = index.as_deref_mut() {
+                    idx.prompts.remove(pid.as_str());
+                    decrement_session(&mut idx.sessions, sid.as_str());
+                }
+                !drop_row
             });
             let target = self.receipts.len().saturating_add(SHRINK_HEADROOM);
             if self.receipts.capacity() > target.saturating_add(32) {
                 self.receipts.shrink_to(target);
+            }
+            if self.receipts.len() <= RECEIPT_INDEX_THRESHOLD {
+                self.receipt_index = None;
+            } else if let Some(idx) = &mut self.receipt_index {
+                shrink_set(&mut idx.prompts);
+                shrink_map(&mut idx.sessions);
             }
         }
         if prune_sends {

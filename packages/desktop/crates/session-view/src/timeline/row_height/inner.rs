@@ -511,6 +511,7 @@ pub(super) fn shape(
         part,
         live: false,
         pt,
+        ..
     } = &r.content
     else {
         return None;

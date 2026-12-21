@@ -168,6 +168,7 @@ pub(crate) fn rest_trim_impl(has_active: bool, full_rest: bool) {
 
 pub(crate) fn cache_bytes_impl() -> usize {
     FOLD_THRESHOLDS.with(|c| c.try_borrow().map_or(0, |m| m.table_bytes()))
+        .saturating_add(crate::user_quotes::cache_bytes())
 }
 
 /// Like [`viewport_for`] for settled [`opencode_kit::model::ProseText`], avoiding `ColdStr`

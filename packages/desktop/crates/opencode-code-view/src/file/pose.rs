@@ -84,13 +84,22 @@ impl CodeDocState {
     ///
     /// Unwrapped text (two-axis scroll, edge fade and a sticky gutter) never is.
     pub fn pose_scroll_candidate(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::pose_scroll_candidate(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.pose_scroll_candidate_impl()
+    }
+
+    pub(super) fn pose_scroll_candidate_impl(&self) -> bool {
         self.content.is_text()
             && self.wrap()
             && self.line_count() > 0
             && !self.find_open()
             && self.selection().is_none()
             && !self.line_gesture_active()
-            && !self.has_pending_highlights()
+            && !self.has_pending_highlights_impl()
     }
 
     /// [`Self::pose_scroll_candidate`] whose rows overflow the measured viewport now: the live
@@ -105,6 +114,15 @@ impl CodeDocState {
     /// identities, a settled syntax chunk, selection or overflow flip (`rev`), Find's state, wrap,
     /// and the viewport width the rows wrap to. O(1): no line, chunk or document scan.
     pub fn pose_scroll_key(&self) -> u64 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::pose_scroll_key(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.pose_scroll_key_impl()
+    }
+
+    pub(super) fn pose_scroll_key_impl(&self) -> u64 {
         let m = &self.scroll;
         let mut h = DefaultHasher::new();
         (

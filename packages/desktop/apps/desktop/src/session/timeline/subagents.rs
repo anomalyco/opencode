@@ -14,6 +14,8 @@
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod jump_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod reveal_split;
 mod split;
 
 use std::cell::Cell;
@@ -602,6 +604,8 @@ impl Feature<App> for SubagentsFeature {
         builder.add_setup("subagents.split_waker", split::setup_waker);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         builder.add_setup("timeline_jump.waker", jump_split::setup_waker);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        builder.add_setup("line_reveal.waker", reveal_split::setup_waker);
         builder.register_slot(&split::SUBAGENTS_SPLIT);
         builder.register_slot(&SHELLS);
         builder.register_slot(&WORKING_JOBS);

@@ -43,7 +43,7 @@ use rune::machine::Seq;
 use rune::{Chord, Cx, Direction, El, KeyEvent, RetainedRegion, TextEdit, Tx, WakeKey, Waker};
 
 pub use actions::{close, close_with_tx, key, nav, open, open_archived_search, open_command_search, open_file_search, open_mode, open_session_search, open_with_tx, run_action};
-pub(crate) use actions::{nav_or_shortcut, prefetch, row_drag, row_key, row_pointer_move, unhide_and_close};
+pub(crate) use actions::{clear_query, nav_or_shortcut, prefetch, row_drag, row_key, row_pointer_move, unhide_and_close};
 pub use entries::{
     ARCHIVED_SEARCH_ID, Action, COMMAND_SEARCH_ID, COMMON, COMMON_VIEW, Entry, HOME_COMMON, MATCHES, Move, RECENT, RECENT_SESSIONS, active, entries, matches, merged_roots, merged_roots_for, move_for, project_label,
     rank, target,
@@ -364,8 +364,10 @@ pub struct Switcher {
     pub phase: SwitcherPhase,
     pub mode: SwitcherMode,
     pub search: TextEdit,
-    /// The project the session tabs are narrowed to (`scope.rs`), kept from tab to tab.
+    /// The project the search is narrowed to (`scope.rs`), kept from tab to tab.
     pub(crate) filter: Option<scope::ProjectFilter>,
+    /// Explicit inline project-filter picker state (`scope.rs`), saving the prior tab and query.
+    pub(crate) pick: Option<scope::Pick>,
     /// The lit row: the first until the keys or the pointer choose one, and the first again
     /// for each new query (`SearchList`).
     pub(crate) active: Highlight,
@@ -421,6 +423,11 @@ pub struct Switcher {
 impl Switcher {
     pub fn is_open(&self) -> bool {
         matches!(self.phase, SwitcherPhase::Open { .. })
+    }
+
+    /// Whether the unified dialog is currently showing the inline project-filter picker.
+    pub fn is_picking_project(&self, unified: bool) -> bool {
+        unified && (self.pick.is_some() || scope::inline_token_in(self).is_some())
     }
 
     /// True when the switcher is open, has a pending fixture find or active archive-restore timer,

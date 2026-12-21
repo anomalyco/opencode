@@ -44,10 +44,9 @@ pub(super) fn apply(tx: &Connection, batch: &Batch, now: i64, touched: &HashMap<
                 let (changed, doc_bytes) = match value {
                     None => (sql::put_document(tx, key, None)?, key.len()),
                     Some(text) => {
-                        let (stored, chunks) = sql::encode_text(text);
-                        for (id, data) in &chunks {
+                        let stored = sql::encode_text_with(text, &mut |id, data| {
                             if touched.get(id).is_some_and(|t| now - t < BLOB_GRACE_MS / 2) {
-                                continue;
+                                return Ok(());
                             }
                             if sql::insert_blob(tx, id, data, now)? {
                                 stats::record_blob(data.len());
@@ -55,8 +54,9 @@ pub(super) fn apply(tx: &Connection, batch: &Batch, now: i64, touched: &HashMap<
                                 sql::touch_blob(tx, id, now)?;
                                 stats::record_blob(0);
                             }
-                            fresh.push(id.clone());
-                        }
+                            fresh.push(id.to_owned());
+                            Ok(())
+                        })?;
                         let len = key.len() + stored.len();
                         (sql::put_document(tx, key, Some(&stored))?, len)
                     }

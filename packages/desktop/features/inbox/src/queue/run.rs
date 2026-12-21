@@ -520,7 +520,6 @@ fn remap_fixture_queued_edit(inbox: &mut opencode_kit::model::Inbox, e: &EditOp)
         }
         let had_payload = opencode_kit::model::inbox_payload(old).is_some();
         let comments = opencode_kit::model::user_comments(old).to_vec();
-        let secrets = opencode_kit::model::user_secrets(old).to_vec();
         if *old == e.original {
             let _ = opencode_kit::model::parse_inbox_item(&serde_json::json!({
                 "id": next,
@@ -553,14 +552,10 @@ fn remap_fixture_queued_edit(inbox: &mut opencode_kit::model::Inbox, e: &EditOp)
                 opencode_kit::model::set_user_comments(next, comments);
             }
         }
-        if !secrets.is_empty() && opencode_kit::model::user_secrets(next).is_empty() {
-            opencode_kit::model::set_user_secrets(next, secrets);
-        }
         opencode_kit::model::forget_inbox_payload(old);
         opencode_kit::model::set_user_files(old, Vec::new());
         opencode_kit::mention::set_user_path_attachments(old, Vec::new());
         opencode_kit::model::set_user_comments(old, Vec::new());
-        opencode_kit::model::set_user_secrets(old, Vec::new());
     }
 }
 

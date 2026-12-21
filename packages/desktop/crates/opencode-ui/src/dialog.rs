@@ -142,11 +142,28 @@ pub fn first_match_span(s: &str, q: &str, accent: Color) -> Option<Span> {
     if trimmed.is_empty() || s.is_empty() {
         return None;
     }
-    let (lower, needle) = (s.to_lowercase(), trimmed.to_lowercase());
-    match lower.find(&needle) {
-        Some(at) if !needle.is_empty() && lower.len() == s.len() => Some(Span::new(at, at + needle.len()).color(accent)),
-        _ => None,
+    if s.is_ascii() && trimmed.is_ascii() {
+        let (hay, needle) = (s.as_bytes(), trimmed.as_bytes());
+        if needle.len() > hay.len() {
+            return None;
+        }
+        let first = needle[0];
+        let at = hay
+            .windows(needle.len())
+            .position(|w| w[0].eq_ignore_ascii_case(&first) && w.eq_ignore_ascii_case(needle))?;
+        return Some(Span::new(at, at + needle.len()).color(accent));
     }
+    let (lower, needle) = (s.to_lowercase(), trimmed.to_lowercase());
+    if needle.is_empty() || lower.len() != s.len() {
+        return None;
+    }
+    let at = lower.find(&needle)?;
+    let end = at + needle.len();
+    // Mixed-width folds (e.g. 'İ' + 'ẞ') can preserve byte length while shifting UTF-8 offsets.
+    if !s.is_char_boundary(at) || !s.is_char_boundary(end) {
+        return None;
+    }
+    Some(Span::new(at, end).color(accent))
 }
 
 /// Renders `s` with fade truncation and the first case-insensitive match of `q` in `accent` (`SearchHighlight`).

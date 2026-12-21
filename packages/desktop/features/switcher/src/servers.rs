@@ -268,7 +268,7 @@ pub(crate) fn open(host: &mut dyn SwitcherHost, open_frame: u64) -> (Vec<Remote>
     }
     let asked = Listed::asked(mode);
     let waker = host.waker();
-    let include_used = mode == SwitcherMode::QuickOpen || (mode == SwitcherMode::All && host.unified_search());
+    let include_used = mode == SwitcherMode::QuickOpen || (host.unified_search() && mode != SwitcherMode::Commands);
     let remotes: Vec<Remote> = host
         .recent_remote_server_seeds(mode == SwitcherMode::Archived, include_used, RECENT_REMOTE_SEEDS)
         .into_iter()
@@ -281,7 +281,7 @@ pub(crate) fn open(host: &mut dyn SwitcherHost, open_frame: u64) -> (Vec<Remote>
 /// Upgrades any recent-only remote snapshots to their full cached root-session slices while
 /// preserving each remote's in-flight search source, fetch handle, and delta overrides.
 /// Returns `true` when any remote's shared slice pointer or tag changed.
-fn ensure_full(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
+pub(crate) fn ensure_full(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
     let was = host.switcher().remote_seeds;
     if matches!(was, RemoteSeeds::Ready) {
         return false;
@@ -290,7 +290,7 @@ fn ensure_full(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
         tx.cancel_wake(REMOTE_SEEDS_WAKE_KEY);
     }
     let mode = host.switcher().mode;
-    let include_used = mode == SwitcherMode::QuickOpen || (mode == SwitcherMode::All && host.unified_search());
+    let include_used = mode == SwitcherMode::QuickOpen || (host.unified_search() && mode != SwitcherMode::Commands);
     let seeds = host.shared_remote_server_seeds(mode == SwitcherMode::Archived, include_used);
     let sw = host.switcher_mut();
     sw.remote_seeds = RemoteSeeds::Ready;
@@ -522,6 +522,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
         }
     }
     let h: &dyn SwitcherHost = host;
+    let picking = crate::scope::picking(h);
     let q = h.switcher().query();
     let mut landed: Vec<(usize, Reply<SessionInfo>)> = Vec::new();
     let mut needs_mut = false;
@@ -537,7 +538,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                 tx.wake_at(due);
             }
         }
-        if !needs_mut && r.source.query() != Some(q) {
+        if !needs_mut && !picking && r.source.query() != Some(q) {
             needs_mut = true;
         }
     }
@@ -546,7 +547,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
     }
     let mut changed = upgraded_visible;
     let q = q.to_owned();
-    if host.switcher().mode == SwitcherMode::Archived
+    if (host.switcher().mode == SwitcherMode::Archived || (host.switcher().mode == SwitcherMode::Sessions && host.unified_search()))
         && !matches!(host.switcher().remote_seeds, RemoteSeeds::Ready)
         && landed.iter().any(|(_, r)| matches!(&r.items, Ok(items) if !items.is_empty()))
     {
@@ -612,7 +613,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
         let fx = search::step(&mut seq, &mut r.source, search::Event::Tick { now });
         run(r, fx, project, tx);
         // `search::step` ignores same-query `Event::Query` even when `!ask`.
-        if r.source.query() != Some(q.as_str()) {
+        if !picking && r.source.query() != Some(q.as_str()) {
             let ask = ask_base && ok && filter.as_ref().is_none_or(|f| f.server == r.server);
             let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
             let fx = search::step(&mut seq, &mut r.source, search::Event::Query { query: q.clone(), ask, wait, now });

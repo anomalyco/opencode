@@ -599,6 +599,7 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
                         });
                     }
                     if !has {
+                        tab.retained.clear_held_keys();
                         let _ = retained::apply_ime_effects(
                             tab.retained.step_ime(ImeSyncEvent::Hidden),
                             tx,

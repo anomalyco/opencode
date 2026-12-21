@@ -504,7 +504,7 @@ fn grid_row(
             let x0 = f32::from(col_idx) * cell_w;
             let x1 = x0 + f32::from(cell.width.max(1)) * cell_w;
             let ym = (cell_h * 0.52).round();
-            shape = shape.line([x0, ym], [x1, ym], 1.0, LineCap::Butt, fg);
+            shape = shape.segment([x0, ym], [x1, ym], 1.0, LineCap::Butt, fg);
             shape_ops += 1;
         }
         if !matches!(cell.underline, UnderlineKind::None | UnderlineKind::Single) {

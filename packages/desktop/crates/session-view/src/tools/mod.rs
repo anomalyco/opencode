@@ -25,7 +25,6 @@ pub(crate) mod plain;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod save;
 pub mod script;
-pub mod secret;
 mod trigger_inner;
 
 use opencode_kit::model::{ToolPayload, ToolStatus, ToolSummary};
@@ -109,6 +108,11 @@ pub(crate) fn raw_output<S: TimelineHost>(s: &S, session: &str, id: &str) -> Opt
     console::with_call(s, session, id, |c| {
         console::current_output(s, &c).into_owned()
     })
+}
+
+#[inline]
+pub(crate) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> bool {
+    execute::can_view_code(s, session, id)
 }
 
 /// Unchanged lines around each change in a diff of two texts: jsdiff's default, which Desktop's

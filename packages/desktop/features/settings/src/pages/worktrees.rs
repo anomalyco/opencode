@@ -48,6 +48,8 @@ pub struct State {
     pub delete: Machine,
     /// Its timers on the app clock (ms).
     timers: Vec<(i64, Due)>,
+    /// Currently armed keyed wake `(target_ms, due_clock)` (`Cell` avoids dirtying the slot).
+    armed_wake: std::cell::Cell<Option<(i64, f64)>>,
     /// The toolbar's project menu (`projectFilter`), back to All projects each time the page opens.
     pub filter: Filter,
 }

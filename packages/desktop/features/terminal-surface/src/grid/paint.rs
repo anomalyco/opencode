@@ -1,7 +1,7 @@
 //! The grid's painted overlays: finished-command marks in the margin, the phase-locked cursor,
 //! hovered link underlines, and the input method's composition.
 
-use rune::{El, LineCap, Shape, Span, TextStyle, canvas, el, rich};
+use rune::{El, LineCap, Shape, Span, TextStyle, el, rich};
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::with_u64_key;
 use terminal::{CursorShape, TerminalSnapshot};
@@ -64,13 +64,10 @@ pub(super) fn render_cursor(
     let x = f32::from(snap.cursor.col) * cell_w;
     let y = f32::from(snap.cursor.row.saturating_sub(row_offset)) * cell_h;
     let cur_w = if snap.cursor.wide_tail { cell_w * 2.0 } else { cell_w };
-    let color = snap.cursor_color.to_rune();
-
-    let mut shape = Shape::new();
-    if !focused || snap.cursor.shape == CursorShape::HollowBlock {
+    let has_area = cur_w.is_finite() && cur_w > 0.0 && cell_h.is_finite() && cell_h > 0.0;
+    let shape = if !focused || snap.cursor.shape == CursorShape::HollowBlock {
         if !focused || lit {
-            let stroke = p.text.alpha(0.75);
-            shape = shape.stroke_with(
+            Shape::with_capacity(1).with_fixed_arity().stroke_with(
                 vec![
                     [0.5, 0.5],
                     [cur_w - 0.5, 0.5],
@@ -80,35 +77,43 @@ pub(super) fn render_cursor(
                 true,
                 1.0,
                 LineCap::Butt,
-                stroke,
-            );
-        }
-    } else if lit {
-        match snap.cursor.shape {
-            CursorShape::Bar => {
-                shape = shape.fill(
-                    vec![[0.0, 0.0], [2.0, 0.0], [2.0, cell_h], [0.0, cell_h]],
-                    color,
-                );
+                p.text.alpha(0.75),
+            )
+        } else {
+            // Direct-ribbon stroke expansion (`ribbon.rs:374-376`) emits 12 triangles (4 quads +
+            // 4 bevel joins) when inner clearance `dim - 2.0` exceeds `0.001 * (dim - 1.0)`.
+            let ribbon_ok = has_area
+                && cur_w - 2.0 > (cur_w - 1.0) * 1e-3
+                && cell_h - 2.0 > (cell_h - 1.0) * 1e-3;
+            let slots = if ribbon_ok { 12 } else { 1 };
+            let mut hidden = Shape::with_capacity(slots);
+            for _ in 0..slots {
+                hidden = hidden.hidden();
             }
+            hidden
+        }
+    } else if lit && has_area {
+        let color = snap.cursor_color.to_rune();
+        let base = Shape::with_capacity(1).with_fixed_arity();
+        match snap.cursor.shape {
+            CursorShape::Bar => base.segment([1.0, 0.0], [1.0, cell_h], 2.0, LineCap::Butt, color),
             CursorShape::Underline => {
                 let uy = (cell_h - 2.0).max(0.0);
-                shape = shape.fill(
-                    vec![[0.0, uy], [cur_w, uy], [cur_w, cell_h], [0.0, cell_h]],
-                    color,
-                );
+                let uh = cell_h.min(2.0);
+                let mid_y = uy + uh * 0.5;
+                base.segment([0.0, mid_y], [cur_w, mid_y], uh, LineCap::Butt, color)
             }
-            CursorShape::Block | CursorShape::HollowBlock => {
-                shape = shape.fill(
-                    vec![[0.0, 0.0], [cur_w, 0.0], [cur_w, cell_h], [0.0, cell_h]],
-                    color.alpha(0.42),
-                );
+            CursorShape::Block => {
+                let mid_x = cur_w * 0.5;
+                base.segment([mid_x, 0.0], [mid_x, cell_h], cur_w, LineCap::Butt, color.alpha(0.42))
             }
+            CursorShape::HollowBlock => base.hidden(),
         }
-    }
+    } else {
+        Shape::with_capacity(1).hidden()
+    };
 
-    canvas(shape)
-        .key("terminal-cursor")
+    el().key("terminal-cursor")
         // The caret a reader follows is the screen's text selection; this draws it.
         .a11y_hidden()
         .absolute(x, y)
@@ -116,6 +121,7 @@ pub(super) fn render_cursor(
         .instant_changes()
         .transition(rune::Transition::none())
         .inert()
+        .shape(shape)
 }
 
 /// The composition over the cells from the cursor on, on the terminal's background so the cells

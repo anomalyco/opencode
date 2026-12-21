@@ -23,6 +23,7 @@ import type { RuntimeInfo } from "./model.js"
 import { Npm } from "@opencode/util/npm"
 import { isRecord } from "@opencode/util/record"
 import { Provider } from "./provider.js"
+import { acceptsLiteLLMToken, isLiteLLMProvider } from "./oauth/litellm.js"
 import { ProviderPackages } from "./provider-packages.js"
 
 export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailableError>()(
@@ -377,7 +378,9 @@ const CONNECTION_SETTINGS: Record<string, { package: string; keys: ReadonlyArray
 }
 
 const foreignConnectionKeys = (model: RuntimeInfo, specifier: string) => {
-  const connection = CONNECTION_SETTINGS[model.providerID]
+  // A provider declared with `canonical` copies its canonical provider's settings, so it takes the same exclusions.
+  const id = model.canonical ?? model.providerID
+  const connection = Object.hasOwn(CONNECTION_SETTINGS, id) ? CONNECTION_SETTINGS[id] : undefined
   return connection === undefined || specifier.startsWith(connection.package) ? [] : connection.keys
 }
 
@@ -624,6 +627,18 @@ export const layer = Layer.effect(
                 apiKey: Provider.isAISDK(selectedVariant.package) ? AISDK.IDENTITY_KEY : false,
               },
             }
+      const providerScope = {
+        id: selectedVariant.providerID,
+        canonical: selectedVariant.canonical ?? provider?.canonical,
+      }
+      if (isLiteLLMProvider(providerScope) && credential?.type === "oauth" && credential.methodID === "browser") {
+        // Resolve template placeholders before comparing the proxy URL with the one saved on the sign-in.
+        const resolved = yield* prepareProviderSettings(runtimeInfo, runtimeInfo.settings ?? {})
+        if (!acceptsLiteLLMToken(credential, resolved.baseURL, providerScope))
+          return yield* new Integration.AuthorizationError({
+            cause: new Error(`Sign in to ${selected.providerID} for its configured LiteLLM proxy.`),
+          })
+      }
       return {
         provider,
         credential,

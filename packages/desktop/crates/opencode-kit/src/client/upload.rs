@@ -11,6 +11,7 @@ use rune_core::time::Instant;
 use serde_json::Value;
 
 use super::{Server, encode_component, message_id};
+use crate::async_task::BoxFuture;
 use crate::wire_error::WireKind;
 
 /// Maximum time an upload waits for HTTP response headers and body after the request body finishes
@@ -87,107 +88,122 @@ impl Server {
         }
     }
 
-    async fn upload_inner(&self, directory: &str, name: &str, body: &mut (dyn Read + Send), size: u64, sent: &mut (dyn FnMut(u64) -> bool + Send)) -> Result<String, UploadError> {
-        // What Desktop's request rejects with (`destination.ts:60-64`): its status, or nothing more.
-        let failed = |status: Option<u16>| UploadError::failed(status.map_or_else(|| "Upload failed".to_owned(), |n| format!("Upload failed with status {n}")));
-        let info = self.get("/api/info").await.map_err(|e| match e.kind {
-            WireKind::Status { status: status @ (401 | 403), .. } => UploadError::Unauthorized(status),
-            WireKind::Redirected { status, .. } => UploadError::Redirected(status),
-            WireKind::NotOpenCode { status, ref what } if (200..300).contains(&status) && what.contains("text/html") => UploadError::Redirected(status),
-            _ => UploadError::failed(e.to_string()),
-        })?;
-        let tmp = info["paths"]["tmp"].as_str().ok_or_else(|| UploadError::failed("GET /api/info: no paths.tmp"))?;
-        let target = format!("{}/uploads/{}/{name}", tmp.trim_end_matches('/'), message_id());
-        let path = format!(
-            "/api/experimental/fs/write?location%5Bdirectory%5D={}&path={}",
-            encode_component(directory),
-            encode_component(&target)
-        );
-        let agent = self.agent();
-        #[cfg(target_arch = "wasm32")]
-        let timeout = Some(UPLOAD_RESPONSE_TIMEOUT);
-        #[cfg(not(target_arch = "wasm32"))]
-        let timeout = None;
-        let req = self.dress(agent.post(self.endpoint_url(&path)), &[], timeout);
-        #[cfg(not(target_arch = "wasm32"))]
-        let req = req
-            .config()
-            .max_idle_age(super::http::WRITE_IDLE_REUSE)
-            .timeout_connect(Some(UPLOAD_CONNECT_TIMEOUT))
-            .timeout_recv_response(Some(UPLOAD_RESPONSE_TIMEOUT))
-            .timeout_per_read(Some(UPLOAD_PER_READ_TIMEOUT))
-            .build();
-        let req = req
-            .header("Content-Type", "application/octet-stream")
-            .header("Content-Length", size.to_string());
-        let mut reader = Progress { body, sent: 0, report: sent, stopped: false };
-        self.invalidate_inflight_gets();
-        #[cfg(not(target_arch = "wasm32"))]
-        let result = req.send(ureq::SendBody::from_reader(&mut reader));
-        #[cfg(target_arch = "wasm32")]
-        let result = req.send_async(ureq::SendBody::from_reader(&mut reader)).await;
-        self.invalidate_inflight_gets();
-        if reader.stopped {
-            return Err(UploadError::Aborted);
-        }
-        let mut resp = result.map_err(|e| match e {
-            ureq::Error::Timeout(_) => UploadError::failed("Upload timed out waiting for server response"),
-            _ => failed(None),
-        })?;
-        let status = resp.status().as_u16();
-        if (300..400).contains(&status) {
-            return Err(UploadError::Redirected(status));
-        }
-        if matches!(status, 401 | 403) {
+    // Outlined behind `BoxFuture` (`Pin<Box<dyn Future>>`, `+ Send` on native,
+    // `!Send`-compatible on `wasm32`) so `upload` and `upload_tagged` share one compiled
+    // state machine. `body` and `sent` keep separate `'b: 'a` and `'s: 'a` bounds because
+    // `&'a mut dyn ...` is invariant in its trait-object lifetime.
+    #[cold]
+    #[inline(never)]
+    fn upload_inner<'a, 'b: 'a, 's: 'a>(
+        &'a self,
+        directory: &'a str,
+        name: &'a str,
+        body: &'a mut (dyn Read + Send + 'b),
+        size: u64,
+        sent: &'a mut (dyn FnMut(u64) -> bool + Send + 's),
+    ) -> BoxFuture<'a, Result<String, UploadError>> {
+        Box::pin(async move {
+            // What Desktop's request rejects with (`destination.ts:60-64`): its status, or nothing more.
+            let failed = |status: Option<u16>| UploadError::failed(status.map_or_else(|| "Upload failed".to_owned(), |n| format!("Upload failed with status {n}")));
+            let info = self.get("/api/info").await.map_err(|e| match e.kind {
+                WireKind::Status { status: status @ (401 | 403), .. } => UploadError::Unauthorized(status),
+                WireKind::Redirected { status, .. } => UploadError::Redirected(status),
+                WireKind::NotOpenCode { status, ref what } if (200..300).contains(&status) && what.contains("text/html") => UploadError::Redirected(status),
+                _ => UploadError::failed(e.to_string()),
+            })?;
+            let tmp = info["paths"]["tmp"].as_str().ok_or_else(|| UploadError::failed("GET /api/info: no paths.tmp"))?;
+            let target = format!("{}/uploads/{}/{name}", tmp.trim_end_matches('/'), message_id());
+            let path = format!(
+                "/api/experimental/fs/write?location%5Bdirectory%5D={}&path={}",
+                encode_component(directory),
+                encode_component(&target)
+            );
+            let agent = self.agent();
             #[cfg(target_arch = "wasm32")]
-            {
-                let ct = resp
-                    .headers()
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_owned();
-                let www_authenticate = resp
-                    .headers()
-                    .get("www-authenticate")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_owned);
-                let (bytes, _) = resp.into_body().into_parts();
-                if super::web::handle_auth_response(
-                    self,
-                    super::web::AuthResponse {
-                        status,
-                        from_info: false,
-                        redirected: false,
-                        content_type: &ct,
-                        www_authenticate: www_authenticate.as_deref(),
-                        body: super::web::AuthBody::Bytes(&bytes),
-                    },
-                ) {
-                    return Err(UploadError::Redirected(status));
-                }
+            let timeout = Some(UPLOAD_RESPONSE_TIMEOUT);
+            #[cfg(not(target_arch = "wasm32"))]
+            let timeout = None;
+            let req = self.dress(agent.post(self.endpoint_url(&path)), &[], timeout);
+            #[cfg(not(target_arch = "wasm32"))]
+            let req = req
+                .config()
+                .max_idle_age(super::http::WRITE_IDLE_REUSE)
+                .timeout_connect(Some(UPLOAD_CONNECT_TIMEOUT))
+                .timeout_recv_response(Some(UPLOAD_RESPONSE_TIMEOUT))
+                .timeout_per_read(Some(UPLOAD_PER_READ_TIMEOUT))
+                .build();
+            let req = req
+                .header("Content-Type", "application/octet-stream")
+                .header("Content-Length", size.to_string());
+            let mut reader = Progress { body, sent: 0, report: sent, stopped: false };
+            self.invalidate_inflight_gets();
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = req.send(ureq::SendBody::from_reader(&mut reader));
+            #[cfg(target_arch = "wasm32")]
+            let result = req.send_async(ureq::SendBody::from_reader(&mut reader)).await;
+            self.invalidate_inflight_gets();
+            if reader.stopped {
+                return Err(UploadError::Aborted);
             }
-            return Err(UploadError::Unauthorized(status));
-        }
-        if !(200..300).contains(&status) {
-            return Err(failed(Some(status)));
-        }
-        let content_type = resp
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        if content_type.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("text/html")) {
-            return Err(UploadError::Redirected(status));
-        }
-        let text = read_response_bounded(resp.body_mut(), reader.sent, reader.report)?;
-        let v: Value = crate::json::from_str(&text).map_err(|_| failed(None))?;
-        let written = v["data"]["path"].as_str().map(str::to_owned).ok_or_else(|| failed(None))?;
-        crate::servers::fs::invalidate_file(&self.base, directory, &target);
-        if written != target {
-            crate::servers::fs::invalidate_file(&self.base, directory, &written);
-        }
-        Ok(written)
+            let mut resp = result.map_err(|e| match e {
+                ureq::Error::Timeout(_) => UploadError::failed("Upload timed out waiting for server response"),
+                _ => failed(None),
+            })?;
+            let status = resp.status().as_u16();
+            if (300..400).contains(&status) {
+                return Err(UploadError::Redirected(status));
+            }
+            if matches!(status, 401 | 403) {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let ct = resp
+                        .headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    let www_authenticate = resp
+                        .headers()
+                        .get("www-authenticate")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let (bytes, _) = resp.into_body().into_parts();
+                    if super::web::handle_auth_response(
+                        self,
+                        super::web::AuthResponse {
+                            status,
+                            from_info: false,
+                            redirected: false,
+                            content_type: &ct,
+                            www_authenticate: www_authenticate.as_deref(),
+                            body: super::web::AuthBody::Bytes(&bytes),
+                        },
+                    ) {
+                        return Err(UploadError::Redirected(status));
+                    }
+                }
+                return Err(UploadError::Unauthorized(status));
+            }
+            if !(200..300).contains(&status) {
+                return Err(failed(Some(status)));
+            }
+            let content_type = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if content_type.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("text/html")) {
+                return Err(UploadError::Redirected(status));
+            }
+            let text = read_response_bounded(resp.body_mut(), reader.sent, reader.report)?;
+            let v: Value = crate::json::from_str(&text).map_err(|_| failed(None))?;
+            let written = v["data"]["path"].as_str().map(str::to_owned).ok_or_else(|| failed(None))?;
+            crate::servers::fs::invalidate_file(&self.base, directory, &target);
+            if written != target {
+                crate::servers::fs::invalidate_file(&self.base, directory, &written);
+            }
+            Ok(written)
+        })
     }
 }
 

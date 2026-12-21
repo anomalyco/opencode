@@ -343,12 +343,14 @@ fn spec_sig_inner(
     if !skips_dynamic {
         ctx.dynamic_hash.hash(&mut h);
     }
+    (ctx.assistive && r.is_reply_head()).hash(&mut h);
     match &r.content {
         RowContent::TurnText {
             message,
             part,
             live: false,
             pt,
+            ..
         } => {
             if (host.is_turn_text_settling)(&r.key) {
                 return None;

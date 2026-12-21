@@ -103,7 +103,6 @@ impl ProjectsHost for App {
         fn sort_projects(&mut self);
         fn select_tab(&mut self, uid: &str, tx: &mut Tx);
         fn draft_dir(&self) -> &str;
-        fn set_draft_dir(&mut self, dir: String);
         fn close_settings(&mut self);
     }
     crate::kernel::forward_self_to!(crate::status_toast =>
@@ -183,6 +182,11 @@ impl ProjectsHost for App {
 
     fn default_dir(&self) -> &str {
         &self.default_dir
+    }
+
+    // Registering a project folder isn't an explicit choice of its main checkout.
+    fn set_draft_dir(&mut self, dir: String) {
+        self.update_draft_dir(dir);
     }
 
     fn set_default_dir(&mut self, dir: String) {
@@ -339,7 +343,7 @@ impl ProjectsHost for App {
                 crate::servers::runtime::switch(self, server);
             }
             if self.draft_dir() != dir {
-                self.set_draft_dir(dir);
+                self.set_draft_project(dir);
             } else if switching {
                 self.save_tabs();
             }

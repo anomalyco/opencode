@@ -40,25 +40,17 @@ use opencode_i18n::t;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     Attach,
-    Secret,
     Commands,
     Context,
     Shell,
 }
 
 impl Item {
-    fn visible(env_secrets: bool) -> Vec<Item> {
-        if env_secrets {
-            vec![Item::Attach, Item::Secret, Item::Commands, Item::Context, Item::Shell]
-        } else {
-            vec![Item::Attach, Item::Commands, Item::Context, Item::Shell]
-        }
-    }
+    pub const ALL: [Item; 4] = [Item::Attach, Item::Commands, Item::Context, Item::Shell];
 
     fn key(self) -> &'static str {
         match self {
             Item::Attach => "attach",
-            Item::Secret => "secret",
             Item::Commands => "commands",
             Item::Context => "context",
             Item::Shell => "shell",
@@ -68,7 +60,6 @@ impl Item {
     fn label(self) -> &'static str {
         match self {
             Item::Attach => t!("ui.promptInput.attachments"),
-            Item::Secret => t!("settings.secrets.action.add"),
             Item::Commands => t!("ui.promptInput.commands"),
             Item::Context => t!("ui.promptInput.context"),
             Item::Shell => t!("ui.promptInput.shell"),
@@ -78,7 +69,6 @@ impl Item {
     fn keycaps(self) -> Vec<String> {
         match self {
             Item::Attach => crate::keymap::Bind::Attach.keycaps(),
-            Item::Secret => Vec::new(),
             Item::Commands => vec!["/".into()],
             Item::Context => vec!["@".into()],
             Item::Shell => vec!["!".into()],
@@ -120,20 +110,20 @@ pub enum MenuEffect {
     FocusTrigger { ring: bool },
 }
 
-pub fn step_menu(menu: &mut Menu, items: &[Item], event: MenuEvent) -> Option<MenuEffect> {
+pub fn step_menu(menu: &mut Menu, event: MenuEvent) -> Option<MenuEffect> {
     match (*menu, event) {
         (Menu::Closed, MenuEvent::Opened { keyboard }) => {
-            *menu = Menu::Open { active: keyboard.then(|| items.first().copied()).flatten(), keyboard };
+            *menu = Menu::Open { active: keyboard.then(|| Item::ALL.first().copied()).flatten(), keyboard };
             None
         }
         (Menu::Open { keyboard, .. }, MenuEvent::Lit(item)) => {
             *menu = Menu::Open { active: Some(item), keyboard };
             None
         }
-        (Menu::Open { active, keyboard }, MenuEvent::Step(d)) if !items.is_empty() => {
-            let n = items.len() as i64;
-            let at = active.and_then(|i| items.iter().position(|x| *x == i)).map_or(if d > 0 { -1 } else { 0 }, |p| p as i64);
-            *menu = Menu::Open { active: Some(items[(at + d).rem_euclid(n) as usize]), keyboard };
+        (Menu::Open { active, keyboard }, MenuEvent::Step(d)) => {
+            let n = Item::ALL.len() as i64;
+            let at = active.and_then(|i| Item::ALL.iter().position(|x| *x == i)).map_or(if d > 0 { -1 } else { 0 }, |p| p as i64);
+            *menu = Menu::Open { active: Some(Item::ALL[(at + d).rem_euclid(n) as usize]), keyboard };
             None
         }
         (Menu::Open { keyboard, .. }, MenuEvent::Closed(why)) => {
@@ -251,10 +241,9 @@ impl App {
     }
 
     fn add_menu_impl(&mut self, event: MenuEvent, tx: &mut Tx) {
-        let items = Item::visible(crate::session::meta::flags::env_secrets_for_composer(self));
         let slot: &mut AddMenu = &mut *self.kernel.slots.get_mut(&ADD_MENU);
         slot.active_plugin = None;
-        if let Some(MenuEffect::FocusTrigger { ring }) = step_menu(&mut slot.menu, &items, event) {
+        if let Some(MenuEffect::FocusTrigger { ring }) = step_menu(&mut slot.menu, event) {
             self.composer.focused = false;
             tx.focus("add", ring);
         }
@@ -290,7 +279,6 @@ impl App {
         self.close_add_menu(Close::Picked, tx);
         match item {
             Item::Attach => self.pick_attachment(tx),
-            Item::Secret => crate::session::composer::secrets::open_add(self, "", tx),
             Item::Commands => self.open_commands(tx),
             Item::Context => self.open_context(tx),
             Item::Shell => {
@@ -405,7 +393,7 @@ impl App {
     }
 
     fn move_add_active(&mut self, step: Option<i64>, end: bool) {
-        let items = Item::visible(crate::session::meta::flags::env_secrets_for_composer(self));
+        let items = Item::ALL;
         let plugins: Vec<String> = crate::plugin_host::commands::composer_add_menu_items(self).into_iter().filter(|x| x.2).map(|x| x.0).collect();
         let total = items.len() + plugins.len();
         if total == 0 { return; }
@@ -656,7 +644,7 @@ fn menu_impl(s: &App, p: &Pal) -> Option<[El; 2]> {
     } else if let Some(active) = s.kernel.slots.get(&ADD_MENU).active() {
         menu = menu.active_descendant(format!("add-{}", active.key()));
     }
-    for item in Item::visible(crate::session::meta::flags::env_secrets_for_composer(s)) {
+    for item in Item::ALL {
         if item == Item::Commands {
             menu = menu.child(rune::hairline(p.border_muted).key("add-separator").my(4.0).mx(-2.0));
         }
@@ -670,12 +658,9 @@ fn menu_impl(s: &App, p: &Pal) -> Option<[El; 2]> {
                 })
                 .on_press(move |s: &mut App, tx: &mut Tx| s.choose_add(item, tx))
                 .child(text(item.label()).font(UI).color(p.text)).child(spacer())
-                .children({
-                    let caps = item.keycaps();
-                    (!caps.is_empty()).then(|| {
-                        let tone = if active { opencode_ui::keycap::Tone::Selected } else { opencode_ui::keycap::Tone::Row };
-                        opencode_ui::keycap::chord(p, caps, opencode_ui::keycap::Size::Md, tone).key("shortcut")
-                    })
+                .child({
+                    let tone = if active { opencode_ui::keycap::Tone::Selected } else { opencode_ui::keycap::Tone::Row };
+                    opencode_ui::keycap::chord(p, item.keycaps(), opencode_ui::keycap::Size::Md, tone).key("shortcut")
                 }),
         );
     }

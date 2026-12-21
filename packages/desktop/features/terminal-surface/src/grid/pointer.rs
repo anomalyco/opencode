@@ -676,6 +676,7 @@ fn handle_quote_press(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: 
 
 pub(super) fn attach_viewport_handlers<H: TerminalSurfaceHost + 'static>(outer: El, input: ViewportInput) -> El {
     let key_in = (input.ws_key.clone(), input.tab_id.clone(), input.narrow);
+    let key_up_in = key_in.clone();
     let drag_in = input.clone();
     let wheel_in = input.clone();
     let menu_in = input.clone();
@@ -683,6 +684,7 @@ pub(super) fn attach_viewport_handlers<H: TerminalSurfaceHost + 'static>(outer: 
     let (wk_leave, tid_leave) = (input.ws_key, input.tab_id);
     outer
         .on_key(move |app: &mut H, ev: &KeyEvent, tx: &mut Tx| handle_key(app, &key_in.0, &key_in.1, key_in.2, ev, tx))
+        .on_key_up(move |app: &mut H, ev: &KeyEvent, tx: &mut Tx| side_ops::key_up_terminal_in(app, &key_up_in.0, &key_up_in.1, key_up_in.2, ev, tx))
         .on_drag(move |app: &mut H, d: &mut Drag, tx: &mut Tx| handle_drag(app, &drag_in, d, tx))
         .on_wheel(move |app: &mut H, ev: WheelEvent, tx: &mut Tx| handle_wheel(app, &wheel_in, ev, tx))
         .on_secondary_press_local(move |app: &mut H, p: PointerEvent, tx: &mut Tx| handle_secondary_press(app, &menu_in, p, tx))
