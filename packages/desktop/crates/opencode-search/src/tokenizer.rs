@@ -179,11 +179,83 @@ where
     ControlFlow::Continue(())
 }
 
-type Emit<'a> = dyn FnMut(&str, Range<usize>, bool) -> ControlFlow<()> + 'a;
+pub(crate) type Emit<'a> = dyn FnMut(&str, Range<usize>, bool) -> ControlFlow<()> + 'a;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) type UnicodeFn = for<'s, 'r, 'e> fn(&'s str, Mode, &'r mut Emit<'e>) -> ControlFlow<()>;
 
 #[cold]
 #[inline(never)]
 fn tokenize_unicode_cold(text: &str, mode: Mode, emit: &mut Emit<'_>) -> ControlFlow<()> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        match crate::unicode_ops() {
+            Some(ops) => (ops.tokenize)(text, mode, emit),
+            None => tokenize_unicode_fallback(text, mode, emit),
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        tokenize_unicode_impl(text, mode, emit)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn tokenize_unicode_fallback(text: &str, mode: Mode, emit: &mut Emit<'_>) -> ControlFlow<()> {
+    let mut scratch = String::new();
+    let mut chars = text.char_indices().peekable();
+    let mut emit_lower = |range: Range<usize>, colocated: bool| {
+        let slice = &text[range.clone()];
+        if slice.is_ascii() {
+            emit_ascii_slice(text, range, colocated, &mut scratch, emit)
+        } else {
+            scratch.clear();
+            scratch.extend(slice.chars().flat_map(char::to_lowercase));
+            emit(scratch.as_str(), range, colocated)
+        }
+    };
+    while let Some((start, first)) = chars.next() {
+        if !first.is_alphanumeric() {
+            continue;
+        }
+        let mut part = start;
+        let mut prev = first;
+        let mut end = start + first.len_utf8();
+        while let Some(&(p, c)) = chars.peek() {
+            if !c.is_alphanumeric() {
+                break;
+            }
+            let after = p + c.len_utf8();
+            if prev.is_numeric() != c.is_numeric()
+                || (c.is_uppercase()
+                    && (prev.is_lowercase()
+                        || (prev.is_uppercase()
+                            && text[after..].chars().next().is_some_and(char::is_lowercase))))
+            {
+                emit_lower(part..p, false)?;
+                if part == start && mode == Mode::Document {
+                    let mut run_end = after;
+                    for (rp, rc) in text[after..].char_indices() {
+                        if !rc.is_alphanumeric() {
+                            break;
+                        }
+                        run_end = after + rp + rc.len_utf8();
+                    }
+                    emit_lower(start..run_end, true)?;
+                }
+                part = p;
+            }
+            chars.next();
+            prev = c;
+            end = after;
+        }
+        emit_lower(part..end, false)?;
+    }
+    ControlFlow::Continue(())
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn tokenize_unicode_impl(text: &str, mode: Mode, emit: &mut Emit<'_>) -> ControlFlow<()> {
     let bytes = text.as_bytes();
     let mut scratch = String::new();
     // One run buffer for the whole text, cleared per non-ASCII-bounded run.

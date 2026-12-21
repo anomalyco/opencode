@@ -14,8 +14,19 @@ pub struct Query {
 }
 
 impl Query {
+    #[inline]
     pub fn new(query: &str) -> Self {
+        if query.is_empty() {
+            return Self { tight: String::new(), terms: Vec::new() };
+        }
+        Self::new_non_empty(query)
+    }
+
+    fn new_non_empty(query: &str) -> Self {
         let mut text = normalized(query, true);
+        if text.is_empty() {
+            return Self { tight: text, terms: Vec::new() };
+        }
         let mut terms = Vec::new();
         for word in text.split_whitespace() {
             // Keep short IDs (o3, 4o, r1) and sizes (7B) intact. Reordering
