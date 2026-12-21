@@ -22,23 +22,12 @@ const BUILTIN_UI: &str = "rune-ui";
 thread_local! {
     /// The host's own view of the code block a plugin renders now, for `ui.genUi` to place.
     static NATIVE: RefCell<Option<El>> = const { RefCell::new(None) };
-    /// Active `(plugin_idx, spec_id)` stack guarding against recursive `ui.markdown` re-entry.
-    static ACTIVE: RefCell<Vec<(usize, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 struct RestoreNative(Option<El>);
 impl Drop for RestoreNative {
     fn drop(&mut self) {
         NATIVE.set(self.0.take());
-    }
-}
-
-struct ActiveGuard;
-impl Drop for ActiveGuard {
-    fn drop(&mut self) {
-        ACTIVE.with_borrow_mut(|v| {
-            v.pop();
-        });
     }
 }
 
@@ -281,11 +270,12 @@ fn markdown_code_block_in(
     let props_hash = ph.finish();
     let _restore_native = RestoreNative(NATIVE.replace(None));
     for (i, spec_id, f) in candidates {
-        if ACTIVE.with_borrow(|v| v.iter().any(|(pi, id)| *pi == i && id == &spec_id)) {
+        let Some(vm) = plugins.list[i].adopted_script() else {
+            continue;
+        };
+        if vm.is_entered() || vm.vm_id().is_some_and(cx::is_vm_active) || cx::is_vm_active(f.vm_id()) {
             continue;
         }
-        ACTIVE.with_borrow_mut(|v| v.push((i, spec_id.clone())));
-        let _guard = ActiveGuard;
         let built = with_stack_key_parts(&["code:", &spec_id, ":", sid_str, ":", key], |surf| {
             render_opt_lazy(app, p, i, surf, &f, props_hash, || {
                 map([

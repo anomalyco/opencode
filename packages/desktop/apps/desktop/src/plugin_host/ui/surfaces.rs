@@ -66,8 +66,12 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     let script = engine::as_script(vm)?;
     let half = &plugin.half;
     let chrome = surface.starts_with("slot:");
-    let optional = chrome || surface.starts_with("code:");
+    let is_code = surface.starts_with("code:");
+    let optional = chrome || is_code;
     let settings_page = surface.starts_with("page:");
+    if is_code && (script.is_entered() || vm.vm_id().is_some_and(cx::is_vm_active)) {
+        return None;
+    }
     let is_window = surface.starts_with("window:");
     if half.failed.borrow().contains(surface) {
         return settings_page.then(|| page_error_card(p, &plugin.manifest.id, &plugin.manifest.name, None));
@@ -132,7 +136,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         let (res, rec) = crate::shell::perf::spans::record_opt(
             perf_spans.as_ref(), crate::shell::perf::spans::VIEW_PLUGIN_SURFACE, perf_label,
             || cx::recording(|| cx::rendering_surface(&id, surface, &props, || super::tooltip::with_surface(surface, || {
-                cx::enter(app, || script.render_fn::<App>(surface, version, p.dark, f, std::slice::from_ref(&props)))
+                cx::enter(app, || cx::enter_vm(vm.vm_id(), || script.render_fn::<App>(surface, version, p.dark, f, std::slice::from_ref(&props))))
             }))),
         );
         let ran = script.metrics().renders > before;
@@ -311,7 +315,7 @@ fn bench(app: &App, p: &Pal, script: &Script, surface: &str, f: &JsFn, props: &O
         let mut times = Vec::with_capacity(1000);
         for n in 0..1000u64 {
             let start = rune::time::Instant::now();
-            let run = || cx::enter(app, || script.render_fn::<App>(&id, n ^ seed, p.dark, f, std::slice::from_ref(props)));
+            let run = || cx::enter(app, || cx::enter_vm(script.vm_id(), || script.render_fn::<App>(&id, n ^ seed, p.dark, f, std::slice::from_ref(props))));
             let built = if warm { rune::memo::as_next_build(run) } else { run() };
             let us = start.elapsed().as_secs_f64() * 1e6;
             match built {

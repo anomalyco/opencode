@@ -370,8 +370,8 @@ pub(crate) fn frame_scoped<S: TimelineHost>(
     scope: &str, code_index_offset: usize, streaming: bool,
 ) -> El {
     if S::has_markdown_code_blocks() {
-        let key = format!("{scope}:{}", d.index + code_index_offset);
-        if let Some(custom) = S::markdown_code_block(p, "mermaid", &key, d.source, streaming && d.open) {
+        let key = format!("mermaid:{scope}:{}", d.index + code_index_offset);
+        if let Some(custom) = S::markdown_code_block(p, "mermaid", &key, d.source, streaming) {
             return custom;
         }
     }

@@ -581,17 +581,6 @@ struct CodeCardMeta<'a> {
 }
 
 #[inline]
-pub(super) fn diff_card<S: TimelineHost>(
-    p: &Pal, card: El, d: &rune_kit::DiffFrame<'_>, scope: &str, streaming: bool,
-) -> El {
-    let key = format!("{scope}:diff:{}", d.index);
-    let live = streaming && d.open;
-    S::markdown_code_block(p, "diff", &key, d.source, live)
-        .or_else(|| S::markdown_code_block(p, "patch", &key, d.source, live))
-        .unwrap_or(card)
-}
-
-#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn code_card<S: TimelineHost>(
     p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, copied: &[String], wrap_default: bool,
@@ -608,7 +597,7 @@ fn code_card_inner(p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, m: &CodeCardM
         && let Some(lang) = c.language.filter(|l| !l.is_empty())
     {
         let key = format!("{}:{abs_index}", m.scope);
-        if let Some(custom) = (fns.code_block)(p, lang, &key, c.source, m.streaming && c.open) {
+        if let Some(custom) = (fns.code_block)(p, lang, &key, c.source, m.streaming) {
             return custom;
         }
     }

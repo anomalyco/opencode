@@ -19,6 +19,7 @@ use rune_kit::{Markdown, MarkdownStyle};
 use crate::TimelineHost;
 use crate::palette::Pal;
 
+mod diff;
 mod heading;
 mod outline;
 mod reasoning;
@@ -143,8 +144,8 @@ pub(crate) struct MarkdownExtras<'a> {
     pub code_links: Option<CodeLinks>,
     pub code_wrap: CodeWrap,
     pub link_opts: MarkdownLinkOpts,
-    pub selectable: bool,
-    pub streaming: bool,
+    pub selectable: bool, pub streaming: bool,
+    pub diff_index_offset: usize, pub diff_src: &'a str,
 }
 
 fn clear_code_links_cache_on_rest() {
@@ -366,7 +367,7 @@ struct MarkdownWireHooks<'a> {
     code_frame: &'a dyn Fn(Markdown, CodeFrameSpec) -> Markdown,
     on_link: &'a dyn Fn(Markdown, LinkWireSpec) -> Markdown,
     diagram_frame: &'a dyn Fn(Markdown, Pal, Rc<MarkdownStyle>, Rc<str>, usize, bool) -> Markdown,
-    diff_frame: Option<&'a dyn Fn(Markdown, Pal, Rc<str>, bool) -> Markdown>,
+    diff_frame: Option<&'a dyn Fn(Markdown, Pal, Rc<str>, usize, bool, &str) -> Markdown>,
     code_blocks_ver: u64,
     link_help: outline::LinkHelpFns,
     on_link_secondary: &'a dyn Fn(Markdown, SecondaryLinkSpec) -> Markdown,
@@ -379,7 +380,7 @@ fn configure_markdown_inner(
 ) -> Markdown {
     let MarkdownExtras {
         style, highlights, copied, tips, has_session_refs, may_have_links, has_fence,
-        code_links, code_wrap, link_opts, selectable, streaming,
+        code_links, code_wrap, link_opts, selectable, streaming, diff_index_offset, diff_src,
     } = extras;
     let style = style.math_scale(crate::scroller::device_scale());
     let pal = *p;
@@ -408,7 +409,7 @@ fn configure_markdown_inner(
         ));
     }
     if let Some(diff_frame) = hooks.diff_frame {
-        md = diff_frame(md, pal, Rc::clone(&wrap_scope), streaming);
+        md = diff_frame(md, pal, Rc::clone(&wrap_scope), diff_index_offset, streaming, diff_src);
     }
     if may_have_links || code_links.is_some() || !tips.is_empty() {
         md = outline::apply_markdown_link_help(md, code_links.as_ref(), code_key, tips, hooks.link_help);
@@ -428,8 +429,8 @@ fn configure_markdown_inner(
 fn configure_markdown_offset<S: TimelineHost>(
     p: &Pal, md: Markdown, extras: MarkdownExtras<'_>, code_index_offset: usize,
 ) -> Markdown {
-    let diff_hook = |md: Markdown, pal: Pal, scope: Rc<str>, streaming: bool| {
-        md.diff_frame(move |card, d| wrap::diff_card::<S>(&pal, card, d, &scope, streaming))
+    let diff_hook = |md: Markdown, pal: Pal, scope: Rc<str>, off: usize, streaming: bool, src: &str| {
+        diff::attach::<S>(md, pal, scope, off, streaming, src)
     };
     configure_markdown_inner(p, md, extras, code_index_offset, &MarkdownWireHooks {
         code_frame: &|md, c| md.code_frame(move |card, block| {
@@ -443,7 +444,7 @@ fn configure_markdown_offset<S: TimelineHost>(
             })
         },
         diagram_frame: &|md, pal, full, scope, off, streaming| md.diagram_frame(move |card, d| crate::diagram::frame_scoped::<S>(&pal, card, d, &full, &scope, off, streaming)),
-        diff_frame: if S::has_diff_code_blocks() { Some(&diff_hook as &dyn Fn(Markdown, Pal, Rc<str>, bool) -> Markdown) } else { None },
+        diff_frame: if S::has_diff_code_blocks() { Some(&diff_hook as &dyn Fn(Markdown, Pal, Rc<str>, usize, bool, &str) -> Markdown) } else { None },
         code_blocks_ver: S::active_code_blocks_version(),
         link_help: outline::LinkHelpFns { has_chip_preview: S::HAS_CHIP_PREVIEW, version: S::reply_link_help_version, lookup: S::reply_link_help },
         on_link_secondary: &|md, l| if l.code_links.is_none() && l.message.is_none() {
@@ -517,9 +518,9 @@ pub(crate) use self::outline::{reply_heading_offset, reply_heading_offset_split,
 #[derive(Clone, Copy)]
 pub(crate) struct SplitMarkdownOpts {
     pub(crate) table_key: Option<crate::table_fmt::TableCacheKey>,
-    pub(crate) code_index_offset: usize,
+    pub(crate) code_index_offset: usize, pub(crate) diff_index_offset: usize,
     pub(crate) heading_level_offset: u8,
-    pub(crate) windowed: bool,
+    pub(crate) windowed: bool, pub(crate) reply_streaming: bool,
 }
 
 /// Whether a timeline Markdown block inside a vertical scrollport may window `> 32` blocks/rows.
@@ -601,9 +602,9 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost>(
         stream_key,
         SplitMarkdownOpts {
             table_key,
-            code_index_offset: 0,
+            code_index_offset: 0, diff_index_offset: 0,
             heading_level_offset,
-            windowed: false,
+            windowed: false, reply_streaming: streaming,
         },
     )
 }
@@ -681,7 +682,7 @@ fn markdown_plugin_inner(
                 session: None,
                 message: None,
             },
-            selectable: a.selectable, streaming: a.streaming,
+            selectable: a.selectable, streaming: a.streaming, diff_index_offset: 0, diff_src: a.src,
         },
         0,
     );

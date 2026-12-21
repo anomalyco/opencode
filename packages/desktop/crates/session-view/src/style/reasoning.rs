@@ -431,9 +431,9 @@ mod ops {
                 CodeWrap::scoped(args.part_scope), args.hints, args.stream_key,
                 SplitMarkdownOpts {
                     table_key,
-                    code_index_offset: 0,
+                    code_index_offset: 0, diff_index_offset: 0,
                     heading_level_offset: heading_offset,
-                    windowed,
+                    windowed, reply_streaming: args.streaming,
                 },
             )
         }
@@ -649,9 +649,9 @@ fn try_render_reasoning_split(
                         table_doc_key,
                         crate::table_fmt::StreamRole::Prefix,
                     )),
-                    code_index_offset: 0,
+                    code_index_offset: 0, diff_index_offset: 0,
                     heading_level_offset: heading_offset,
-                    windowed,
+                    windowed, reply_streaming: true,
                 },
             )
             .key(prefix_key.to_owned())
@@ -684,8 +684,9 @@ fn try_render_reasoning_split(
                     crate::table_fmt::StreamRole::Tail,
                 )),
                 code_index_offset: info.settled_source_fences,
+                diff_index_offset: info.settled_fences.saturating_sub(info.settled_source_fences),
                 heading_level_offset: heading_offset,
-                windowed,
+                windowed, reply_streaming: true,
             },
         )
         .key("md-tail");

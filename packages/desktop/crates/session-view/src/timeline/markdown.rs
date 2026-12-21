@@ -605,9 +605,9 @@ fn markdown_view_outlined(
                 stream_key: whole_stream_key,
                 opts: crate::style::SplitMarkdownOpts {
                     table_key,
-                    code_index_offset: 0,
+                    code_index_offset: 0, diff_index_offset: 0,
                     heading_level_offset,
-                    windowed: allow_windowed && whole,
+                    windowed: allow_windowed && whole, reply_streaming: streaming,
                 },
             },
             &get_msg_rc,

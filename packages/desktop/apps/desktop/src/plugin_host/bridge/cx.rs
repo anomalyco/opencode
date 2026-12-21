@@ -17,6 +17,7 @@ pub use opencode_plugin_runtime::ui_nodes::{rendering, rendering_surface};
 thread_local! {
     static APP: Cell<*const App> = const { Cell::new(std::ptr::null()) };
     static VIEW_APP: Cell<(*const App, Option<*const str>)> = const { Cell::new((std::ptr::null(), None)) };
+    static ACTIVE_VMS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     static READS: RefCell<Option<Vec<Dep>>> = const { RefCell::new(None) };
 }
 
@@ -81,6 +82,28 @@ pub(crate) fn with_view_app<R>(f: impl FnOnce(&App, Option<&str>) -> R) -> Optio
     // `for<'a, 'b> FnOnce(&'a App, Option<&'b str>) -> R` prevents either reference from escaping.
     let (app, session) = unsafe { (&*p, sid.map(|sp| &*sp)) };
     Some(f(app, session))
+}
+
+/// Marks plugin VM `vm_id` active for the dynamic extent of `f` (panic-safe, nestable across
+/// distinct VMs) so nested `ui.markdown` renders never re-enter the same VM.
+pub(crate) fn enter_vm<R>(vm_id: Option<u64>, f: impl FnOnce() -> R) -> R {
+    let Some(id) = vm_id else { return f() };
+    struct Pop;
+    impl Drop for Pop {
+        fn drop(&mut self) {
+            ACTIVE_VMS.with_borrow_mut(|v| {
+                v.pop();
+            });
+        }
+    }
+    ACTIVE_VMS.with_borrow_mut(|v| v.push(id));
+    let _pop = Pop;
+    f()
+}
+
+/// Whether plugin VM `vm_id` is currently active on this thread's render stack.
+pub(crate) fn is_vm_active(vm_id: u64) -> bool {
+    ACTIVE_VMS.with_borrow(|v| v.contains(&vm_id))
 }
 
 /// Something a plugin asked the app to do, carried out after the entry returns.

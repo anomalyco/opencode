@@ -761,7 +761,7 @@ fn try_render_split_inner(s: &dyn ops::SplitOps, p: &Pal, a: TrySplitArgs<'_>) -
                 src: settled, fade: 0.0, streaming: false, animate, style: style.clone(),
                 copied: Rc::clone(&copied), get_msg_rc, make_media, tips, dir: prompt, wrap,
                 hints: Some(info.settled_hints), stream_key: prefix_sk,
-                split_opts: SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0, heading_level_offset: heading_offset, windowed },
+                split_opts: SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0, diff_index_offset: 0, heading_level_offset: heading_offset, windowed, reply_streaming: true },
             }).key(prefix_key)
         })
     });
@@ -775,7 +775,7 @@ fn try_render_split_inner(s: &dyn ops::SplitOps, p: &Pal, a: TrySplitArgs<'_>) -
         src: tail, fade, streaming: true, animate, style: style.clone(), copied, get_msg_rc,
         make_media, tips, dir: info.tail_dir.or(prompt), wrap: tail_wrap,
         hints: Some(info.tail_hints), stream_key: tail_stream_key,
-        split_opts: SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences, heading_level_offset: heading_offset, windowed },
+        split_opts: SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences, diff_index_offset: info.settled_fences.saturating_sub(info.settled_source_fences), heading_level_offset: heading_offset, windowed, reply_streaming: true },
     }).key("md-tail");
     let tail_el = if info.seam_mt > 0.0 { tail_el.mt(info.seam_mt) } else { tail_el };
     Some(col().w_full().child(prefix_el).child(tail_el))
