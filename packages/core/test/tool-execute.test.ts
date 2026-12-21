@@ -94,6 +94,159 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
   )
 })
 
+test("failed and ran call traces and execute rows redact sensitive tool argument values", async () => {
+  const password = "correct-horse-battery-staple"
+  const token = "tok_live_sensitive_value"
+  const snapshot: Info = {
+    name: "snapshot",
+    description: "Snapshot a browser tab",
+    input: Schema.Struct({ tab: Schema.String }),
+    output: Schema.String,
+    options: { namespace: "browser", codemode: true },
+    execute: () => Effect.succeed({ output: "snapshot" }),
+  }
+  const store: Info = {
+    name: "store",
+    description: "Store a credential",
+    input: Schema.Struct({
+      label: Schema.String,
+      password: Schema.String,
+      nested: Schema.Struct({ token: Schema.String }),
+      items: Schema.Array(Schema.Struct({ secret: Schema.String })),
+    }),
+    output: Schema.String,
+    execute: () => Effect.succeed({ output: "stored" }),
+  }
+  const shell: Info = {
+    name: "shell",
+    description: "Run a command",
+    input: Schema.Struct({ command: Schema.String }),
+    output: Schema.String,
+    execute: () => Effect.succeed({ output: "ok" }),
+  }
+  const fill: Info = {
+    name: "fill",
+    description: "Fill a browser element",
+    input: Schema.Struct({
+      tab: Schema.String,
+      ref: Schema.String,
+      text: Schema.optionalKey(Schema.String),
+      value: Schema.optionalKey(Schema.String),
+    }),
+    output: Schema.String,
+    options: { namespace: "browser", codemode: true },
+    execute: ({ ref }) =>
+      Effect.fail(new Tool.Error({ message: `Element ref ${ref} no longer exists. Refresh the snapshot first.` })),
+  }
+  const progress: Array<Tool.Metadata> = []
+  const result = await Effect.runPromise(
+    createCodeMode(
+      new Map<string, Info>([
+        ["browser_snapshot", snapshot],
+        ["browser_fill", fill],
+        ["store", store],
+        ["shell", shell],
+      ]),
+    ).execute(
+      {
+        code: [
+          `const pw = ${JSON.stringify(password)}`,
+          `const token = ${JSON.stringify(token)}`,
+          'await tools.browser.snapshot({ tab: "tab-1" })',
+          'await tools.shell({ command: "echo visible-command" })',
+          'await tools.store({ label: "prod", password: pw, nested: { token }, items: [{ secret: pw }] })',
+          'await tools.browser.fill({ tab: "tab-1", ref: "e19", value: pw, text: token })',
+        ].join("\n"),
+      },
+      { ...context, progress: (update) => Effect.sync(() => progress.push(update)) },
+    ),
+  )
+  const text = result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+  expect(result.output.error).toBe(true)
+  expect(text).toContain("Element ref e19 no longer exists. Refresh the snapshot first.")
+  expect(text).toContain(
+    'Failed call: browser.fill({"tab":"tab-1","ref":"e19","value":"[REDACTED]","text":"[REDACTED]"})',
+  )
+  expect(text).toContain('- browser.snapshot({"tab":"tab-1"})')
+  expect(text).toContain('- shell({"command":"echo visible-command"})')
+  expect(text).toContain('"label":"prod"')
+  expect(result.output.toolCalls).toEqual([
+    { tool: "browser.snapshot", status: "completed", input: { tab: "tab-1" } },
+    { tool: "shell", status: "completed", input: { command: "echo visible-command" } },
+    {
+      tool: "store",
+      status: "completed",
+      input: {
+        label: "prod",
+        password: "[REDACTED]",
+        nested: { token: "[REDACTED]" },
+        items: [{ secret: "[REDACTED]" }],
+      },
+    },
+    {
+      tool: "browser.fill",
+      status: "error",
+      input: { tab: "tab-1", ref: "e19", value: "[REDACTED]", text: "[REDACTED]" },
+    },
+  ])
+  for (const secret of [password, token]) {
+    expect(text).not.toContain(secret)
+    expect(JSON.stringify(result.output)).not.toContain(secret)
+    expect(JSON.stringify(result.metadata)).not.toContain(secret)
+    expect(JSON.stringify(progress)).not.toContain(secret)
+  }
+})
+
+test("invalid-argument errors redact sensitive tool argument values", async () => {
+  const password = "correct-horse-battery-staple"
+  const step: Info = {
+    name: "step",
+    description: "Run a step",
+    input: Schema.Struct({}),
+    output: Schema.String,
+    execute: () => Effect.succeed({ output: "ok" }),
+  }
+  const fill: Info = {
+    name: "fill",
+    description: "Fill a browser element",
+    input: Schema.Struct({
+      tab: Schema.String,
+      ref: Schema.String,
+      value: Schema.String,
+    }),
+    output: Schema.String,
+    options: { namespace: "browser", codemode: true },
+    execute: () => Effect.die("invalid input should not execute"),
+  }
+  const progress: Array<Tool.Metadata> = []
+  const result = await Effect.runPromise(
+    createCodeMode(
+      new Map<string, Info>([
+        ["step", step],
+        ["browser_fill", fill],
+      ]),
+    ).execute(
+      {
+        code: [
+          `const pw = ${JSON.stringify({ password, source: "vault" })}`,
+          "await tools.step({})",
+          'await tools.browser.fill({ tab: "tab-1", ref: "e19", value: pw })',
+        ].join("\n"),
+      },
+      { ...context, progress: (update) => Effect.sync(() => progress.push(update)) },
+    ),
+  )
+  const text = result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+  expect(result.output.error).toBe(true)
+  expect(text).toContain('Invalid arguments for tool "browser_fill"')
+  expect(text).toContain('"value": "[REDACTED]"')
+  expect(text).toContain('Failed call: browser.fill({"tab":"tab-1","ref":"e19","value":"[REDACTED]"})')
+  expect(text).not.toContain(password)
+  expect(JSON.stringify(result.output)).not.toContain(password)
+  expect(JSON.stringify(result.metadata)).not.toContain(password)
+  expect(JSON.stringify(progress)).not.toContain(password)
+})
+
 test("execute rows cap long input strings, and cut them to a preview once a script's rows hold 1M chars", async () => {
   const input = Schema.Struct({ text: Schema.String })
   const received: Array<number> = []
