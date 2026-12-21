@@ -51,11 +51,12 @@ impl QrSplit {
         self.slot.set_waker(waker);
     }
 
+    fn is_active(&self) -> bool {
+        self.slot.is_loading() || self.slot.is_waiting_retry()
+    }
+
     fn needs_poll(&self) -> bool {
-        self.slot.is_loading()
-            || self.slot.is_waiting_retry()
-            || self.requested
-            || self.scan_gen.is_some()
+        self.is_active() || self.requested || self.scan_gen.is_some()
     }
 
     fn start(&mut self, tx: &mut Tx) -> bool {
@@ -104,11 +105,19 @@ fn record_failed(scan_gen: u64, stale: bool) {
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn wake_for_poll(s: &App) {
+    super::split::wake_app(s);
+}
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+fn wake_for_poll(_s: &App) {}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn finish_request(s: &mut App, changed: bool, tx: &mut Tx) {
     if ready_module(s).is_some() {
         poll(s, tx);
     } else if changed {
-        super::split::wake_app(s);
+        wake_for_poll(s);
     }
 }
 
@@ -135,6 +144,11 @@ pub(super) fn needs_poll(s: &App) -> bool {
 
 /// Polls the `connect_qr` split slot, publishes the loaded vtable to [`LOADED_QR`], and notifies
 /// `connect_screen` when an active scan generation settles in failure.
+///
+/// If a scan was cancelled while loading or awaiting retry backoff (`!requested && scan_gen.is_none()`),
+/// resets the active slot with the real `tx` before calling `slot.poll(tx)` so no automatic retry
+/// fires and any armed wake timer is cancelled (preserving the attached `app_waker` and leaving
+/// `Idle`, `Ready`, and `Failed` slots untouched).
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if !needs_poll(s) {
         return false;
@@ -143,6 +157,12 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else {
             return false;
         };
+        if !st.qr.requested && st.qr.scan_gen.is_none() {
+            if st.qr.is_active() {
+                st.qr.slot.reset(tx);
+            }
+            return false;
+        }
         let mut changed = false;
         if st.qr.requested {
             changed |= st.qr.start(tx);
@@ -220,12 +240,20 @@ pub(crate) fn request_qr_decoder(s: &mut App, scan_gen: u64, tx: &mut Tx) {
 }
 
 /// Clears the active software-QR waiter when a scanner stops or closes so a cancelled scan neither
-/// starts a deferred `connect_qr` fetch in [`poll`] nor surfaces a failure callback.
+/// starts a deferred `connect_qr` fetch in [`poll`] nor surfaces a failure callback. Wakes [`poll`]
+/// if a load or retry backoff is currently active so [`SplitSlot::reset`] runs promptly with `tx`.
 pub(crate) fn cancel_qr_scan(s: &mut App, scan_gen: u64) {
-    let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else { return };
-    if st.qr.scan_gen == Some(scan_gen) {
+    let active = {
+        let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else { return };
+        if st.qr.scan_gen != Some(scan_gen) {
+            return;
+        }
         st.qr.scan_gen = None;
         st.qr.requested = false;
+        st.qr.is_active()
+    };
+    if active {
+        wake_for_poll(s);
     }
 }
 
