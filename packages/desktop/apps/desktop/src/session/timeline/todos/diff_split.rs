@@ -1,336 +1,70 @@
 //! Lazy WebAssembly code-splitting boundary (`#[rune::split("diff_render")]`) for
-//! `session_view`'s inline diff renderer (`tools/diff/{render,band,keys}.rs`), diff preparation
-//! cache (`tools/diff_cache{,/chunks,/key,/plans}.rs`), and turn-diff card view (`turn_diff.rs`).
-//!
-//! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
-//! unsplit web builds bypass this module completely. `TimelineExtrasFeature::register` installs the
-//! `setup_waker` hook before Frame 0 so the first expanded inline diff or visible turn-diff card
-//! queues a single coalesced `jobs.poll` pass via `App::deliverer()`, downloads `diff_render`,
-//! installs the `Copy` function-pointer hook tables inside `session_view`, advances the readiness
-//! tokens, and invalidates cached memos once if any unloaded placeholder rendered.
+//! `session_view`'s inline diff renderer, diff preparation cache, and turn-diff card view.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
-use std::any::Any;
-use std::cell::{Cell, RefCell};
-use std::sync::Arc;
-
 use opencode_kernel::Slot;
-use rune::split::{SplitSlot, slot};
-use rune::tracked::Paused;
-use rune::{Tracked, Tx, WakeKey, Waker};
+use rune::{Tx, WakeKey, Waker};
 use session_view::diagram::DetailsSplitBridge;
 use session_view::turn_diff::DiffRenderLoadState;
 
 use crate::App;
-use crate::surfaces::split::{
-    LoadPhase, WakeGate, arm_deadline, build_poll_waker, reload_browser_page, slot_failed_stale,
-    toast_load_failure, wake_app,
+use crate::surfaces::split::hook_driver::{
+    HookFuture, HookMode, HookSplitDriver, HookSplitLocal, HookSplitSpec, StaleToast,
+    reload_or_toast,
 };
 
-/// Unique even ASCII `WakeKey` (`b"diff_rnd"`, LSB `0`, disjoint from `cold_pack`'s odd `| 1`
-/// hashed keys, dynamic `0x0100_...`/`0x0200_...` allocators, and all other split wake keys).
+/// Unique even ASCII `WakeKey` (`b"diff_rnd"`, LSB `0`).
 const DIFF_RENDER_WAKE_KEY: WakeKey = WakeKey::new(0x6469_6666_5f72_6e64);
 const SURFACE_NAME: &str = "Diff view";
 
-/// Per-window split slot (`0` new `App` fields; populated lazily on first expanded diff request).
-static DIFF_RENDER_SPLIT: Slot<DiffRenderSplit> = Slot::new_untracked_mut();
+static DIFF_RENDER_SPLIT: Slot<HookSplitDriver> = Slot::new_untracked_mut();
+thread_local! { static LOCAL: HookSplitLocal = const { HookSplitLocal::new() }; }
 
-thread_local! {
-    static HOST_WAKE: RefCell<Option<Waker>> = const { RefCell::new(None) };
-    static CLOSED: Cell<bool> = const { Cell::new(false) };
-    static NEEDS_CANCEL_WAKE: Cell<bool> = const { Cell::new(false) };
-}
+static SPEC: HookSplitSpec = HookSplitSpec {
+    slot: &DIFF_RENDER_SPLIT,
+    local: &LOCAL,
+    wake_key: DIFF_RENDER_WAKE_KEY,
+    load: load_boxed,
+    poll_fn: poll,
+    register_host: || {
+        DetailsSplitBridge::register_diff_render_host::<App>(|| SPEC.wake(), |h| reload_or_toast(h, SURFACE_NAME));
+    },
+    has_request: DetailsSplitBridge::has_diff_render_request,
+    take_requests: DetailsSplitBridge::take_diff_render_requests,
+    set_loading: || DetailsSplitBridge::set_diff_render_state(DiffRenderLoadState::Loading),
+    set_failed: |stale| DetailsSplitBridge::set_diff_render_state(DiffRenderLoadState::Failed { stale }),
+    on_close_discard: None,
+    mode: HookMode::Retryable {
+        surface: SURFACE_NAME,
+        stale_toast: StaleToast::Once,
+        on_failed: None,
+        on_retry_pending: None,
+    },
+};
 
-/// `Copy` vtable containing the hook installer returned across `#[rune::split("diff_render")]`.
-#[derive(Clone, Copy)]
-pub(super) struct DiffRenderModule {
-    install_hooks: fn() -> bool,
-}
-
-fn install_hooks_impl() -> bool {
+fn install_hooks(_: &mut App, tx: &mut Tx) {
     DetailsSplitBridge::install_diff_cache_hooks();
     DetailsSplitBridge::install_diff_render_hooks();
-    DetailsSplitBridge::install_turn_diff_hooks::<App>()
-}
-
-fn build_module() -> DiffRenderModule {
-    DiffRenderModule { install_hooks: install_hooks_impl }
+    let deferred = DetailsSplitBridge::install_turn_diff_hooks::<App>();
+    DetailsSplitBridge::set_diff_render_state(DiffRenderLoadState::Ready);
+    if deferred { tx.invalidate_memos_by_prefix(""); }
+    tx.instant();
 }
 
 mod loader {
-    use super::{DiffRenderModule, build_module};
+    use super::install_hooks;
+    use crate::surfaces::split::hook_driver::HookModule;
 
     #[rune::split("diff_render")]
-    pub(super) async fn load_diff_render_module() -> DiffRenderModule {
-        build_module()
-    }
+    pub(super) async fn load_diff_render_module() -> HookModule { HookModule(install_hooks) }
 }
 
-struct DiffRenderSplit {
-    slot: SplitSlot<DiffRenderModule>,
-    phase: LoadPhase,
-    schedule_poll: Option<Waker>,
-    wake_gate: Arc<WakeGate>,
-    stale_waker_set: bool,
-    failure_toast_shown: bool,
-}
+fn load_boxed() -> HookFuture { Box::pin(loader::load_diff_render_module()) }
+fn poll(s: &mut App, tx: &mut Tx) -> bool { SPEC.poll(s, tx) }
 
-impl Default for DiffRenderSplit {
-    fn default() -> Self {
-        Self {
-            slot: slot(loader::load_diff_render_module).with_wake_key(DIFF_RENDER_WAKE_KEY),
-            phase: LoadPhase::Idle,
-            schedule_poll: None,
-            wake_gate: Arc::default(),
-            stale_waker_set: false,
-            failure_toast_shown: false,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Outcome {
-    Pending,
-    Failed { stale: bool, show_toast: bool },
-    Ready(DiffRenderModule),
-}
-
-fn slot_ref(s: &App) -> Option<&DiffRenderSplit> {
-    s.kernel.slots.try_untracked(&DIFF_RENDER_SPLIT)
-}
-
-fn slot_mut(s: &mut App) -> Option<&mut DiffRenderSplit> {
-    s.kernel.slots.try_get_mut_untracked(&DIFF_RENDER_SPLIT)
-}
-
-fn slot_init(s: &mut App) -> &mut DiffRenderSplit {
-    s.kernel.slots.get_or_default_mut_untracked(&DIFF_RENDER_SPLIT)
-}
-
-fn wake_from_session_view() {
-    let wake = HOST_WAKE.with(|cell| cell.borrow().clone());
-    if let Some(wake) = wake {
-        wake();
-    }
-}
-
-fn reload_diff_render(host: &mut dyn Any) {
-    if !reload_browser_page() && let Some(s) = host.downcast_mut::<App>() {
-        toast_load_failure(s, SURFACE_NAME, true);
-    }
-}
-
-/// Wires the `jobs.poll`-backed `App::deliverer()` waker before Frame 0 so cold-start diff
-/// renders trigger loading without adding an unflagged scheduled poll system.
-pub(super) fn setup_waker(s: &mut App, waker: Waker) {
-    CLOSED.set(false);
-    NEEDS_CANCEL_WAKE.set(false);
-    rune::split::set_stale_build_waker(waker);
-    let schedule = {
-        let _paused = Paused::new();
-        build_poll_waker(s, poll)
-    };
-    HOST_WAKE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&schedule)));
-    let pending_slot = if let Some(st) = slot_mut(s) {
-        st.schedule_poll = Some(Arc::clone(&schedule));
-        st.stale_waker_set = true;
-        st.slot.set_waker(Arc::clone(&schedule));
-        st.phase.is_requested()
-            || st.slot.value().is_some()
-            || st.slot.is_waiting_retry()
-            || slot_failed_stale(&st.slot).is_some()
-    } else {
-        false
-    };
-    DetailsSplitBridge::register_diff_render_host::<App>(wake_from_session_view, reload_diff_render);
-    if pending_slot || DetailsSplitBridge::has_diff_render_request() {
-        schedule();
-    }
-}
-
-pub(super) fn on_close(s: &mut App) {
-    HOST_WAKE.with(|cell| *cell.borrow_mut() = None);
-    let _discarded = DetailsSplitBridge::take_diff_render_requests();
-    CLOSED.set(true);
-    NEEDS_CANCEL_WAKE.set(true);
-    if let Some(st) = slot_mut(s) {
-        st.wake_gate.disarm();
-        st.slot.clear_waker();
-        st.schedule_poll = None;
-    }
-}
-
-fn ensure_waker(s: &mut App) {
-    DetailsSplitBridge::register_diff_render_host::<App>(wake_from_session_view, reload_diff_render);
-    let (needs_poll, needs_stale) = slot_ref(s)
-        .map_or((true, true), |st| (st.schedule_poll.is_none(), !st.stale_waker_set));
-    if needs_stale && let Some(w) = Tracked::untracked(&s.waker).clone() {
-        rune::split::set_stale_build_waker(w);
-        slot_init(s).stale_waker_set = true;
-    }
-    if !needs_poll {
-        return;
-    }
-    let existing = HOST_WAKE.with(|cell| cell.borrow().clone());
-    let schedule = existing.unwrap_or_else(|| {
-        let _paused = Paused::new();
-        let built = build_poll_waker(s, poll);
-        HOST_WAKE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&built)));
-        built
-    });
-    let st = slot_init(s);
-    st.schedule_poll = Some(Arc::clone(&schedule));
-    st.slot.set_waker(schedule);
-}
-
-fn sync_wake(s: &App, tx: &mut Tx, due: Option<f64>, now: f64) {
-    let valid = due.filter(|d| d.is_finite());
-    if let Some(st) = slot_ref(s) {
-        match st.schedule_poll.as_ref() {
-            Some(schedule) => arm_deadline(&st.wake_gate, schedule, valid, now),
-            None => st.wake_gate.disarm(),
-        }
-    }
-    if let Some(d) = valid {
-        tx.wake_at_key(DIFF_RENDER_WAKE_KEY, d);
-    } else {
-        tx.cancel_wake(DIFF_RENDER_WAKE_KEY);
-    }
-}
-
-fn drive_requested(st: &mut DiffRenderSplit, tx: &mut Tx) -> bool {
-    let LoadPhase::Requested { retry } = st.phase else { return false };
-    if st.slot.is_idle() {
-        st.phase = LoadPhase::Requested { retry: false };
-        return st.slot.load(tx);
-    }
-    if retry && slot_failed_stale(&st.slot) == Some(false) {
-        st.phase = LoadPhase::Requested { retry: false };
-        return st.slot.retry(tx);
-    }
-    false
-}
-
-fn record_failure(st: &mut DiffRenderSplit, stale: bool, changed: bool) -> (bool, Outcome) {
-    let transitioned = st.phase != LoadPhase::Failed { stale };
-    st.phase = LoadPhase::Failed { stale };
-    st.wake_gate.disarm();
-    DetailsSplitBridge::set_diff_render_state(DiffRenderLoadState::Failed { stale });
-    let show_toast = transitioned && !st.failure_toast_shown;
-    st.failure_toast_shown |= show_toast;
-    (changed || transitioned, Outcome::Failed { stale, show_toast })
-}
-
-fn step_slot(s: &mut App, load_req: bool, retry_req: bool, tx: &mut Tx) -> (bool, Outcome) {
-    let st = slot_init(s);
-    if matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true) {
-        return record_failure(st, true, false);
-    }
-    let mut changed = false;
-    if st.phase == LoadPhase::Idle && load_req {
-        st.phase = LoadPhase::Requested { retry: false };
-        DetailsSplitBridge::set_diff_render_state(DiffRenderLoadState::Loading);
-        changed = true;
-    } else if retry_req && matches!(st.phase, LoadPhase::Failed { stale: false }) {
-        st.failure_toast_shown = false;
-        st.wake_gate.disarm();
-        st.phase = LoadPhase::Requested { retry: true };
-        DetailsSplitBridge::set_diff_render_state(DiffRenderLoadState::Loading);
-        changed = true;
-    }
-    let drove = drive_requested(st, tx);
-    changed |= drove;
-    if !drove && (st.slot.is_loading() || st.slot.is_waiting_retry() || st.slot.value().is_some()) {
-        changed |= st.slot.poll(tx);
-    }
-    if let Some(module) = st.slot.value().copied() {
-        st.phase = LoadPhase::Initialized;
-        st.failure_toast_shown = false;
-        st.wake_gate.disarm();
-        return (true, Outcome::Ready(module));
-    }
-    if let Some(stale) = slot_failed_stale(&st.slot) {
-        return record_failure(st, stale, changed);
-    }
-    (changed, Outcome::Pending)
-}
-
-fn needs_poll_step(st: Option<&DiffRenderSplit>, load_req: bool, retry_req: bool, now: f64) -> bool {
-    let Some(st) = st else { return load_req || retry_req };
-    if st.phase == LoadPhase::Initialized {
-        return false;
-    }
-    let active_load = st.slot.is_loading() && !st.slot.is_waiting_retry();
-    let backoff_due = st.slot.is_waiting_retry()
-        && st.slot.next_wake_at().is_none_or(|d| !d.is_finite() || (now.is_finite() && now >= d));
-    let failed_stale = slot_failed_stale(&st.slot);
-    let recorded_stale = match st.phase {
-        LoadPhase::Failed { stale } => Some(stale),
-        LoadPhase::Idle | LoadPhase::Requested { .. } | LoadPhase::Initialized => None,
-    };
-    let failed_unreported = failed_stale.is_some() && failed_stale != recorded_stale;
-    let needs_drive = (load_req && st.phase == LoadPhase::Idle)
-        || (retry_req && matches!(st.phase, LoadPhase::Failed { stale: false }))
-        || (st.phase.is_requested() && (st.slot.is_idle() || failed_stale == Some(false)));
-    needs_drive || active_load || backoff_due || failed_unreported || st.slot.value().is_some()
-}
-
-fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    if CLOSED.get() {
-        let _discarded = DetailsSplitBridge::take_diff_render_requests();
-        if NEEDS_CANCEL_WAKE.replace(false) {
-            if let Some(st) = slot_ref(s) {
-                st.wake_gate.disarm();
-            }
-            tx.cancel_wake(DIFF_RENDER_WAKE_KEY);
-        }
-        return false;
-    }
-    let (load_req, retry_req) = DetailsSplitBridge::take_diff_render_requests();
-    let now = tx.clock();
-    if !needs_poll_step(slot_ref(s), load_req, retry_req, now) {
-        let rearm = slot_ref(s)
-            .filter(|st| st.phase != LoadPhase::Initialized && st.slot.is_waiting_retry())
-            .and_then(|st| st.slot.next_wake_at());
-        sync_wake(s, tx, rearm, now);
-        return false;
-    }
-    ensure_waker(s);
-    let (changed, outcome) = step_slot(s, load_req, retry_req, tx);
-    match outcome {
-        Outcome::Ready(module) => {
-            let deferred = (module.install_hooks)();
-            DetailsSplitBridge::set_diff_render_state(DiffRenderLoadState::Ready);
-            if deferred {
-                tx.invalidate_memos_by_prefix("");
-            }
-            sync_wake(s, tx, None, tx.clock());
-            tx.instant();
-            wake_app(s);
-            true
-        }
-        Outcome::Failed { stale, show_toast } => {
-            sync_wake(s, tx, None, tx.clock());
-            if show_toast {
-                toast_load_failure(s, SURFACE_NAME, stale);
-            }
-            if changed {
-                wake_app(s);
-            }
-            changed
-        }
-        Outcome::Pending => {
-            let due = slot_ref(s)
-                .filter(|st| st.slot.is_loading() || st.slot.is_waiting_retry())
-                .and_then(|st| st.slot.next_wake_at());
-            sync_wake(s, tx, due, tx.clock());
-            if changed {
-                wake_app(s);
-            }
-            changed
-        }
-    }
-}
+/// Wires the `jobs.poll`-backed `App::deliverer()` waker before Frame 0 with no poll system.
+pub(super) fn setup_waker(s: &mut App, waker: Waker) { SPEC.setup_waker(s, waker); }
+pub(super) fn on_close(s: &mut App) { SPEC.on_close(s); }
