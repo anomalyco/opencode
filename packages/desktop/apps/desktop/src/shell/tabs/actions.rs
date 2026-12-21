@@ -433,6 +433,7 @@ impl App {
 
     fn dispose_empty_draft_state(&mut self, id: String) {
         self.forget_draft_history(&id);
+        crate::view::forget_editor_scroll(self, &id);
         self.kernel.slots.get_mut(&crate::restore::RESTORE).clear_draft_memory(&id);
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(id, session_view::composer::mode::Mode::Normal);
     }
@@ -552,6 +553,7 @@ impl App {
         crate::view::sidebar::rows::start_at_top(self, tx);
         self.promote_draft_blobs(&draft, id);
         self.forget_draft_history(&draft);
+        crate::view::forget_editor_scroll(self, &draft);
         self.save_tabs();
         Some(draft)
     }
