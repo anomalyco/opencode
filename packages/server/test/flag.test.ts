@@ -42,6 +42,7 @@ it.live("reports full_codemode on by default in dev builds", () =>
         env_secrets: false,
         sidebar_multi_select: true,
         no_project: true,
+        side_questions: false,
       },
     })
   }),
@@ -56,13 +57,17 @@ it.live("reports full_codemode off by default in releases", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
+      side_questions: false,
     })
   }),
 )
 
 it.live("follows the project's opencode.json", () =>
   Effect.gen(function* () {
-    const on = yield* request({ channel: "latest", project: { experimental: { full_codemode: true } } })
+    const on = yield* request({
+      channel: "latest",
+      project: { experimental: { full_codemode: true, side_questions: true } },
+    })
     const off = yield* request({ channel: "dev", project: { experimental: { full_codemode: false } } })
     expect(on.body.data).toEqual({
       full_codemode: true,
@@ -70,6 +75,7 @@ it.live("follows the project's opencode.json", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
+      side_questions: true,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
@@ -77,6 +83,7 @@ it.live("follows the project's opencode.json", () =>
       env_secrets: false,
       sidebar_multi_select: true,
       no_project: true,
+      side_questions: false,
     })
   }),
 )
@@ -85,7 +92,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
   Effect.gen(function* () {
     const on = yield* request({
       channel: "latest",
-      overrides: "full_codemode",
+      overrides: "full_codemode,side_questions",
       project: { experimental: { full_codemode: false } },
     })
     const off = yield* request({ channel: "dev", overrides: "-full_codemode" })
@@ -95,6 +102,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
+      side_questions: true,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
@@ -102,6 +110,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       env_secrets: false,
       sidebar_multi_select: true,
       no_project: true,
+      side_questions: false,
     })
   }),
 )
@@ -115,6 +124,8 @@ it.live("only reports allowlisted flags", () =>
       "env_secrets",
       "sidebar_multi_select",
       "no_project",
+      "side_questions",
     ])
+    expect(result.body.data.side_questions).toBe(false)
   }),
 )

@@ -29,6 +29,7 @@ pub const FLAGS: &[&str] = &[
     "rich_media",
     "mcp_apps",
     "no_project",
+    "side_questions",
     "sidebar_multi_select",
     "env_secrets",
 ];
@@ -38,6 +39,7 @@ pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
     "codemode_wait",
     "env_secrets",
+    "side_questions",
     "model_speeds",
     "idle_compaction",
 ];
