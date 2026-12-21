@@ -131,14 +131,16 @@ def _has_hashlib_md4() -> bool:
 
 @functools.lru_cache(maxsize=1)
 def _load_libcrypto_md4() -> Callable[[bytes, int, ctypes.Array[ctypes.c_char]], int | None] | None:
-    """Load and RFC-1320 self-test OpenSSL's direct `MD4` C symbol, or return None."""
+    """Load and RFC-1320 self-test OpenSSL's direct `MD4` C symbol on Linux, or return None."""
+    if not sys.platform.startswith("linux"):
+        return None
+    candidates = ["libcrypto.so.3", "libcrypto.so.1.1"]
     try:
         found = ctypes.util.find_library("crypto")
-    except OSError:
+    except (OSError, AttributeError, TypeError):
         found = None
-    candidates = [found] if found else []
-    if sys.platform != "win32":
-        candidates.extend(n for n in ("libcrypto.so.3", "libcrypto.so.1.1") if n not in candidates)
+    if found and found not in candidates:
+        candidates.append(found)
     nul_block = bytes(0 if i % 11 == 0 else (i * 73 + 19) & 0xFF for i in range(64))
     vectors = (
         (b"", bytes.fromhex("31d6cfe0d16ae931b73c59d7e0c089c0")),
@@ -153,7 +155,7 @@ def _load_libcrypto_md4() -> Callable[[bytes, int, ctypes.Array[ctypes.c_char]],
             fn.restype = ctypes.c_void_p
             if all(fn(msg, len(msg), out) and out.raw == expected for msg, expected in vectors):
                 return fn
-        except (OSError, AttributeError):
+        except (OSError, AttributeError, TypeError):
             continue
     return None
 
