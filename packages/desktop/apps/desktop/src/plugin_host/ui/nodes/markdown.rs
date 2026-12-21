@@ -66,7 +66,7 @@ fn collect_highlights(source: &str, items: Option<&[Data]>) -> Vec<(Range<usize>
                 }
             }
             Data::Map(_) => {
-                let (Some(raw_start), Some(raw_end)) = (as_usize(&item.get("start")), as_usize(&item.get("end"))) else {
+                let (Some(raw_start), Some(raw_end)) = (as_usize(item.get("start")), as_usize(item.get("end"))) else {
                     continue;
                 };
                 let start = source.floor_char_boundary(raw_start.min(len));
@@ -142,6 +142,33 @@ fn hash_highlights(items: Option<&[Data]>, h: &mut PairHasher) {
     }
 }
 
+/// Matches `rune_kit`'s `renderers::may_have_math_fence` escape guard for entity-encoded or
+/// backslash-escaped fence language labels (e.g. ```` ```m&#97;th ```` or ```` ```\math ````)
+/// that `rune_kit::math::may_have_math` does not scan for, while keeping plain fences whose
+/// bodies contain `&` or `\` memoized.
+fn fence_info_has_escape(src: &str) -> bool {
+    for marker in ["```", "~~~"] {
+        let fence_byte = marker.as_bytes()[0];
+        let mut rem = src;
+        while let Some(pos) = rem.find(marker) {
+            let after = &rem[pos + 3..];
+            let skip = after.bytes().take_while(|&b| b == fence_byte).count();
+            let rest = &after[skip..];
+            let line_end = rest.find('\n').unwrap_or(rest.len());
+            let word = rest[..line_end]
+                .trim()
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .next()
+                .unwrap_or("");
+            if word.contains(['&', '\\']) {
+                return true;
+            }
+            rem = &rest[line_end..];
+        }
+    }
+    false
+}
+
 /// 128-bit `RandomState`-seeded SipHash digest of every input read by [`build_markdown`].
 ///
 /// Window environment inputs (`dark`, scale, reduced motion, contrast, sRGB blend) and active
@@ -165,11 +192,16 @@ fn markdown_digest(
     )
         .hash(&mut h);
     opencode_i18n::locale().id().hash(&mut h);
+    // Include `code_blocks_ver` and `syntax::web_ready_generation()` unconditionally because
+    // indented code blocks have no fence markers yet still run `code_card` (which renders
+    // language-independent plugin actions).
     (
         f32_bits(opencode_ui::scroller::device_scale()),
         rune::text::font_epoch(),
         opencode_ui::style::hover_none(),
         link_help_ver,
+        code_blocks_ver,
+        rune_kit::syntax::web_ready_generation(),
     )
         .hash(&mut h);
     (f32_bits(input.width), input.ink, input.body_font, input.selectable, input.streaming)
@@ -179,9 +211,7 @@ fn markdown_digest(
     if has_fence {
         (
             1u8,
-            code_blocks_ver,
             session_view::diagram::shown_id(),
-            rune_kit::syntax::web_ready_generation(),
             rune_kit::mermaid::web_ready_generation(),
             rune_kit::markdown::renderer_generation(),
         )
@@ -248,21 +278,19 @@ pub(super) fn markdown(a: &mut NodeArgs) -> Result<El, String> {
         return Ok(build_markdown(&input, Some(on_link)));
     }
     let has_fence = source.contains("```") || source.contains("~~~");
-    let link_help_ver = (!streaming && !rune_kit::math::may_have_math(source))
+    let may_have_math =
+        rune_kit::math::may_have_math(source) || (has_fence && fence_info_has_escape(source));
+    let link_help_ver = (!streaming && !may_have_math)
         .then(<App as TimelineHost>::reply_link_help_version)
         .flatten();
     // Skip whole-doc memoization while streaming (avoids churning `MemoCache` with one-shot
     // prefixes), when math may rasterize asynchronously (`rune_kit::math::poll_*`), when link
     // tooltips have no host version, or when a fenced block can invoke a plugin `AddCodeBlock`
-    // surface (which may capture live `Press` handlers or wake deferred plugins).
+    // surface (indented code blocks have `language == None` and never invoke `AddCodeBlock`).
     if let Some(link_help_ver) = link_help_ver
         && !(has_fence && <App as TimelineHost>::has_markdown_code_blocks())
     {
-        let code_blocks_ver = if has_fence {
-            <App as TimelineHost>::active_code_blocks_version()
-        } else {
-            0
-        };
+        let code_blocks_ver = <App as TimelineHost>::active_code_blocks_version();
         let digest = markdown_digest(&input, link_help_ver, has_fence, code_blocks_ver);
         return Ok(rune::memo::cached(digest, || build_markdown(&input, None)));
     }

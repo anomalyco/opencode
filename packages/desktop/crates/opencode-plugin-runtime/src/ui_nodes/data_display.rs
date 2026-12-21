@@ -341,11 +341,23 @@ fn build_table_row(b: &TableBody<'_>, idx: usize, r: &Data, rk: &str, hover: boo
     tr
 }
 
-fn build_table_rows(b: &TableBody<'_>) -> El {
+fn build_table_rows(b: &TableBody<'_>, a: Option<&NodeArgs>) -> El {
     let mut group = col().w_full().role("rowgroup");
     for (idx, r) in b.rows.iter().take(MAX_TABLE_ROWS).enumerate() {
         let rk = row_key_for(r, b.row_key, idx);
-        group = group.child(build_table_row(b, idx, r, &rk, false));
+        let mut tr = build_table_row(b, idx, r, &rk, a.is_some());
+        if let Some(a) = a {
+            tr = a.on_press_with(
+                tr,
+                "onRowPress",
+                vec![
+                    ("key", Data::String(rk)),
+                    ("row", r.clone()),
+                    ("index", Data::Integer(idx as i64)),
+                ],
+            );
+        }
+        group = group.child(tr);
     }
     group
 }
@@ -442,23 +454,12 @@ pub(super) fn table(a: &mut NodeArgs) -> Result<El, String> {
             striped,
             compact,
         };
-        if has_press {
-            for (idx, r) in rows.iter().take(MAX_TABLE_ROWS).enumerate() {
-                let rk = row_key_for(r, row_key_field, idx);
-                let tr = build_table_row(&body, idx, r, &rk, true);
-                out = out.child(a.on_press_with(
-                    tr,
-                    "onRowPress",
-                    vec![
-                        ("key", Data::String(rk)),
-                        ("row", r.clone()),
-                        ("index", Data::Integer(idx as i64)),
-                    ],
-                ));
-            }
+        let body_el = if has_press {
+            build_table_rows(&body, Some(&*a))
         } else {
-            out = out.child(rune::memo::cached(table_rows_digest(&body), || build_table_rows(&body)));
-        }
+            rune::memo::cached(table_rows_digest(&body), || build_table_rows(&body, None))
+        };
+        out = out.child(body_el);
     }
     Ok(out)
 }
