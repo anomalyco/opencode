@@ -261,6 +261,28 @@ describe("search tools", () => {
     ),
   )
 
+  for (const [pattern, reason] of [
+    ["foo\\nbar", "is not allowed in a regex"],
+    ["a{1000}{1000}{1000}", "exceeds size limit"],
+  ] as const)
+    it.live(`reports a grep pattern ripgrep rejects without a parse error: ${pattern}`, () =>
+      withTempDir((tmp) =>
+        withTools(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "a.txt"), "foo\nbar\n"))
+            const result = yield* executeTool(registry, call("grep", { pattern }))
+            expect(result).toMatchObject({
+              status: "error",
+              error: { type: "tool.execution" },
+            })
+            if (result.status !== "error" || !result.error) return
+            expect(result.error.message).toStartWith("Invalid regex pattern:")
+            expect(result.error.message).toContain(reason)
+          }),
+        ),
+      ),
+    )
+
   it.live("requires external_directory approval for external grep files and directories", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => Promise.all([tmpdir(), tmpdir()])),

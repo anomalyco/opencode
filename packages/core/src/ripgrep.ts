@@ -131,8 +131,12 @@ const normalizePath = (value: string, environment: Environment.Interface) => {
   return path.replace(/^(?:\.\/)+/u, "").replace(/^\/+/u, "")
 }
 
+// rg also rejects patterns that parse: a literal "\n" without multiline mode, and a regex that compiles too large.
 const isInvalidPattern = (stderr: string) =>
-  stderr.includes("regex parse error") || stderr.includes("error parsing regex")
+  stderr.includes("regex parse error") ||
+  stderr.includes("error parsing regex") ||
+  stderr.includes("is not allowed in a regex") ||
+  stderr.includes("exceeds size limit")
 
 const layer = Layer.effect(
   Service,
