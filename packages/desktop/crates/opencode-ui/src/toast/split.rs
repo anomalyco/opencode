@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 use rune::{El, KeyEvent, Tracked, Tx, col, row, text};
 
 use super::state::{Pulse, cancel_wake_host, dismiss_id};
-use super::{Entry, STACK, Shown, ToastHost};
+use super::{Entry, STACK, Shown, ToastAction, ToastHost};
 use crate::focus::FocusExt as _;
 use crate::palette::Pal;
 use crate::widgets::{BODY, BODY_MED};
@@ -116,11 +116,16 @@ fn failed_stale() -> Option<bool> {
     }
 }
 
-fn fallback_button(p: &Pal, key: &'static str, label: &'static str, primary: bool) -> El {
+#[inline]
+fn has_unrenderable_custom<S: ToastHost>(s: &S, entry: &Entry<S::CustomAction>) -> bool {
+    matches!(&entry.action, Some(ToastAction::Custom(c)) if s.custom_action_meta(c).label.is_empty())
+}
+
+fn fallback_button(p: &Pal, key: String, label: String, primary: bool) -> El {
     let base = row()
         .key(key)
         .role("button")
-        .label_static(label)
+        .label(label.clone())
         .h(24.0)
         .px(9.0)
         .radius(4.0)
@@ -138,33 +143,84 @@ fn fallback_button(p: &Pal, key: &'static str, label: &'static str, primary: boo
         .child(text(label).font(BODY_MED).color(p.text))
 }
 
+fn fallback_actions<S: ToastHost>(
+    s: &S,
+    p: &Pal,
+    id: u64,
+    entry: &Entry<S::CustomAction>,
+    reload: Option<fn()>,
+) -> Vec<El> {
+    let mut buttons = Vec::new();
+    if let Some(ToastAction::Custom(custom)) = &entry.action {
+        let meta = s.custom_action_meta(custom);
+        let payload = custom.clone();
+        buttons.push(fallback_button(p, meta.key.to_owned(), meta.label, true).on_press(
+            move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                s.on_custom_action(id, payload.clone(), tx);
+                if s.toast().stack.entries().is_empty() {
+                    cancel_wake_host(s, tx);
+                }
+            },
+        ));
+    } else if entry.action.is_none() {
+        for (i, button) in entry.buttons.iter().enumerate() {
+            let key = button.key.map(str::to_owned).unwrap_or_else(|| format!("toast-action-{i}"));
+            let payload = button.action.clone();
+            buttons.push(
+                fallback_button(p, key, button.label.clone(), !button.secondary).on_press(
+                    move |s: &mut S, tx: &mut Tx| {
+                        tx.instant();
+                        s.on_custom_action(id, payload.clone(), tx);
+                        if s.toast().stack.entries().is_empty() {
+                            cancel_wake_host(s, tx);
+                        }
+                    },
+                ),
+            );
+        }
+    }
+    if buttons.is_empty() && let Some(trigger) = reload {
+        buttons.push(
+            fallback_button(
+                p,
+                "toast-fallback-reload".to_owned(),
+                opencode_i18n::t!("rune.plugins.reload").to_owned(),
+                true,
+            )
+            .on_press(move |_: &mut S, tx: &mut Tx| {
+                tx.instant();
+                trigger();
+            }),
+        );
+    }
+    buttons.push(
+        fallback_button(
+            p,
+            "toast-fallback-dismiss".to_owned(),
+            opencode_i18n::t!("ui.common.dismiss").to_owned(),
+            false,
+        )
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            tx.instant();
+            dismiss_id(s, id);
+            s.on_dismissed(id, tx);
+            if s.toast().stack.entries().is_empty() {
+                cancel_wake_host(s, tx);
+            }
+        }),
+    );
+    buttons
+}
+
 fn fallback_card<S: ToastHost>(
+    s: &S,
     p: &Pal,
     id: u64,
     entry: &Entry<S::CustomAction>,
     reload: Option<fn()>,
 ) -> El {
-    let dismiss_btn = fallback_button(
-        p,
-        "toast-fallback-dismiss",
-        opencode_i18n::t!("ui.common.dismiss"),
-        false,
-    )
-    .on_press(move |s: &mut S, tx: &mut Tx| {
-        dismiss_id(s, id);
-        s.on_dismissed(id, tx);
-        if s.toast().stack.entries().is_empty() {
-            cancel_wake_host(s, tx);
-        }
-        tx.instant();
-    });
-    let reload_btn = reload.map(|trigger| {
-        fallback_button(p, "toast-fallback-reload", opencode_i18n::t!("rune.plugins.reload"), true)
-            .on_press(move |_: &mut S, tx: &mut Tx| {
-                tx.instant();
-                trigger();
-            })
-    });
+    let actions = fallback_actions(s, p, id, entry, reload);
     let body = entry
         .description
         .as_deref()
@@ -185,7 +241,7 @@ fn fallback_card<S: ToastHost>(
         .children(body.map(|line| {
             text(line.to_owned()).font(BODY).color(p.muted).wrap_anywhere().w_full()
         }))
-        .child(row().gap(8.0).pt(2.0).wrap().children(reload_btn).child(dismiss_btn))
+        .child(row().w_full().gap(8.0).pt(2.0).flex_wrap().children(actions))
 }
 
 fn fallback_view<S: ToastHost>(s: &S, p: &Pal, stale: bool) -> Option<El> {
@@ -197,8 +253,10 @@ fn fallback_view<S: ToastHost>(s: &S, p: &Pal, stale: bool) -> Option<El> {
         .iter()
         .rev()
         .filter_map(|e| match &e.options {
-            Shown::Status(entry) => Some(fallback_card::<S>(p, e.id, entry, reload)),
-            Shown::Uploads => None,
+            Shown::Status(entry) if !has_unrenderable_custom(s, entry) => {
+                Some(fallback_card(s, p, e.id, entry, reload))
+            }
+            Shown::Status(_) | Shown::Uploads => None,
         })
         .take(3)
         .collect();
@@ -330,7 +388,10 @@ pub(super) fn key<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if !s.toast().stack.entries().is_empty() {
         if LOAD_FAILED.get() {
-            return super::state::key_ready(s, ev, tx);
+            let s_ref: &S = s;
+            let can_dismiss =
+                s_ref.toast().current().is_some_and(|e| !has_unrenderable_custom(s_ref, e));
+            return can_dismiss && super::state::key_ready(s, ev, tx);
         }
         request_load();
     }
