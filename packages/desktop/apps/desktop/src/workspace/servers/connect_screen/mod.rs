@@ -355,15 +355,20 @@ fn sync_stamp(s: &App) -> SyncStamp {
     )
 }
 
-/// Evaluates the official route fallback condition (`routes.tsx:125-138`): when no controllable
-/// local server is active (web builds, explicit remote-only launches, or local server disabled),
-/// inspect the FULL configured server registry (`registry::list`, not `visible`): show when zero
-/// servers are configured or when the lone configured HTTP server is signed out (`401`).
+/// Evaluates the official route fallback condition (`routes.tsx:125-138`): when this run has no
+/// local server slot (web builds or explicit `--server` / `OPENCODE_SERVER_URL` launches), inspect
+/// the FULL configured server registry (`registry::list`, not `visible`): show when zero servers
+/// are configured or when the lone configured HTTP server is signed out (`401`).
+///
+/// Native Desktop runs that own a local server slot stay inside `shell()` even when the local
+/// server is disabled (including `--no-local-server` / `OPENCODE_NO_LOCAL_SERVER`), so
+/// `no_servers_connected_home` (`Enable local server` / `Add server`), the Windows titlebar menu
+/// (`Help → Export Logs…`), and `Ctrl+,` Settings (rendered inside `shell()`) remain reachable.
 fn needs_screen(s: &App) -> Option<Option<String>> {
     if !s.live() {
         return None;
     }
-    if super::has_local_server_slot() && !super::local_server_disabled() {
+    if super::has_local_server_slot() {
         return None;
     }
     let all = super::registry::list(s);
