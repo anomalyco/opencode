@@ -101,7 +101,7 @@ pub(crate) const ANIM_STREAM_LIMITS: ImageLimits = ImageLimits::new()
 
 /// Maximum pixel count (width × height) for inline timeline animations kept animated via
 /// `load_scaled_with_limits`. Above this (e.g. a 4K animated WebP), thumbnails decode frame 0
-/// still (mip 0 only) via `load_scaled_with_limits` and animate on demand in the lightbox viewer.
+/// still via `load_scaled` and full animation plays on demand in the lightbox viewer.
 const MAX_INLINE_ANIM_PIXELS: u64 = 2_000_000;
 
 /// Current display scale factor for thumbnail sizing, clamped to a safe range.
@@ -150,19 +150,19 @@ pub(crate) fn dimensions(bytes: &[u8]) -> Option<[u32; 2]> {
     super::sniff::dimensions(bytes)
 }
 
-/// Decoded RGBA8 mip-0 weight in bytes for a thumbnail downscaled to fit `max_px` square
-/// (still thumbnails skip sub-mips via `with_mips(false)`). Falls back to a conservative
-/// estimate when header dimensions aren't readable (e.g. SVG/AVIF) until `image.size()` lands.
+/// Decoded RGBA8 + linear-light mip-chain weight in bytes for an image downscaled to fit
+/// `max_px` square. Falls back to a conservative estimate when header dimensions aren't readable
+/// (e.g. SVG/AVIF) until `image.size()` lands.
 pub(crate) fn scaled_weight(size: Option<[u32; 2]>, max_px: u32) -> usize {
     let Some([w, h]) = size else {
         let side = max_px.min(512) as usize;
-        return (side * side * 4).max(64 * 1024);
+        return (side * side * 16 / 3).max(64 * 1024);
     };
     let scale_dim = |small: u32, big: u32| ((f64::from(small) * f64::from(max_px)) / f64::from(big)).round().clamp(1.0, f64::from(max_px)) as usize;
     let (nw, nh) = if max_px == 0 || w.max(h) <= max_px { (w as usize, h as usize) }
         else if w >= h { (max_px as usize, scale_dim(h, w)) }
         else { (scale_dim(w, h), max_px as usize) };
-    nw.saturating_mul(nh).saturating_mul(4).max(4096)
+    (nw.saturating_mul(nh).saturating_mul(16) / 3).max(4096)
 }
 
 /// Whether `image` is a native streamed animation retaining an internal `Arc<[u8]>` clone of its
@@ -494,9 +494,8 @@ pub(crate) fn md_effective_pt(size: Option<[u32; 2]>, max_pt: f32) -> f32 {
     }
 }
 
-/// Only still display rasters may release their CPU pixels. Pre-sized still thumbnails
-/// (including `> MAX_INLINE_ANIM_PIXELS` frame-0 fallbacks) skip sub-mip pyramids; keep SVG
-/// badges at natural size and preserve the streaming animation path (`load_full` keeps mips).
+/// Only still display rasters may release their CPU mips. Keep SVG badges at natural
+/// size and preserve both the streaming and frame-zero-only animation paths.
 pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, size: Option<[u32; 2]>, max_pt: f32, scale: f32, display: Retention) -> (Image, Thumb) {
     let max_px = target_px(max_pt, scale);
     // A content hit returns the existing handle without adopting this allocation.
@@ -506,21 +505,20 @@ pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, si
         let image = cache.load_scaled_with_limits(bytes.clone(), max_pt, scale, limits);
         (image, Arc::strong_count(bytes) > before)
     };
-    let still = ImageLimits::new().with_mips(false);
     let (image, retention, retained_by_rune) = if mime == "image/svg+xml" || is_svg_bytes(bytes) {
         (cache.load(bytes.clone()), Retention::Fixed, false)
     } else if is_animated_bytes(bytes, mime) {
         let (image, retained) = if size.is_some_and(|[w, h]| u64::from(w) * u64::from(h) <= MAX_INLINE_ANIM_PIXELS) {
             limited(ANIM_STREAM_LIMITS)
         } else {
-            (cache.load_scaled_with_limits(bytes.clone(), max_pt, scale, still), false)
+            (cache.load_scaled(bytes.clone(), max_pt, scale), false)
         };
         (image, Retention::Fixed, retained)
     } else if display == Retention::Gpu {
-        let (image, retained) = limited(still.with_gpu_only(true));
+        let (image, retained) = limited(ImageLimits::new().with_gpu_only(true));
         (image, display, retained)
     } else {
-        (cache.load_scaled_with_limits(bytes.clone(), max_pt, scale, still), display, false)
+        (cache.load_scaled(bytes.clone(), max_pt, scale), display, false)
     };
     let target = Decode { max_px, estimate: scaled_weight(size, max_px), retention, retained_by_rune };
     (image, Thumb { target, resize: Resize::Direct })
