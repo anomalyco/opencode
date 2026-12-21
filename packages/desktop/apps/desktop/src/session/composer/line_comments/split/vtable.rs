@@ -1,6 +1,7 @@
 //! Plain-function-pointer vtable and `#[rune::split("annotations")]` boundary payload for
-//! `opencode-feature-annotations`, plus the split-`wasm32` shadowing `Notes` wrapper that keeps
-//! `impl LineNotes<App>` for upstream `host::Notes` out of `workspace_code` and `main.wasm`.
+//! `opencode-feature-annotations::line_comments`, plus the split-`wasm32` shadowing `Notes`
+//! wrapper that keeps `impl LineNotes<App>` for upstream `host::Notes` out of `workspace_code`
+//! and `main.wasm`. Text-selection quote adapters live in `#[rune::split("composer_quote")]`.
 
 #![deny(unsafe_code)]
 
@@ -14,14 +15,14 @@ use opencode_code_view::notes::{Handoff, LineNotes};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use opencode_feature_annotations::line_comments::Surface;
 use opencode_feature_annotations::line_comments::{self, Discarded, Range, Spot, machine, selection};
-use opencode_feature_annotations::quote::comment::{Anchor, Config, FieldEvent};
-use opencode_feature_annotations::quote::{self, SelectionUpdate, SendResult};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_feature_annotations::quote::comment::Anchor;
+use opencode_feature_annotations::quote::comment::{Config, FieldEvent};
 use opencode_kit::model::CommentOrigin;
 use opencode_kit::servers::ServerKey;
-use rune::{Cx, El, Mods, SelectionChange, TextMark, Tx, Waker};
+use rune::{Cx, El, Mods, Tx, Waker};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use rune_kit::diff::Side;
-use serde_json::Value;
 use session_view::palette::Pal;
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -41,7 +42,6 @@ pub(crate) struct AddCommentArgs {
     pub(crate) origin: Option<CommentOrigin>,
 }
 
-type MarkdownSelectionFn = for<'a> fn(&mut App, &str, &str, &str, SelectionUpdate<'a>, &mut Tx);
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 type NotesTextSelectionFn = fn(&Notes, &mut App, &str, bool, Option<(&str, Range, bool)>, &mut Tx);
 
@@ -85,44 +85,19 @@ pub(crate) struct AnnotationsModule {
     pub(super) lc_selection_toolbar: fn(&App, &Pal, &mut Cx<App>) -> Option<El>,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(super) notes: NotesVtable,
-    pub(crate) quote_chips: fn(&App, &Pal) -> Vec<El>,
-    pub(crate) quote_editor_modifiers: fn(&mut App, Mods, &mut Tx) -> bool,
-    pub(crate) quote_editor_view: fn(&App, &Pal, &mut Cx<App>) -> Option<El>,
+    /// No-op placeholder kept for untouched `pending::replay_open`; `composer_quote` owns quote editors.
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(crate) quote_editor_open: fn(&mut App, u64, Option<Anchor>),
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(crate) quote_editor_close: fn(&mut App, bool),
-    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-    pub(crate) quote_add: fn(&mut App, bool, &mut Tx),
-    pub(crate) quote_can_quote: fn(&App, &str) -> bool,
-    pub(crate) quote_can_quote_active_markdown: fn(&App) -> bool,
-    pub(crate) quote_dismiss: fn(&mut App, &mut Tx) -> bool,
-    pub(crate) quote_markdown_selection_changed: MarkdownSelectionFn,
-    pub(crate) quote_marks: fn(&App) -> Vec<TextMark>,
-    pub(crate) quote_poll: fn(&mut App, f64, &mut Tx) -> bool,
-    pub(crate) quote_active_markdown: fn(&mut App, &mut Tx) -> bool,
-    pub(crate) quote_selected: fn(&mut App, &str, &mut Tx),
-    pub(crate) quote_selected_from: fn(&mut App, &str, Value, bool, Option<Anchor>, &mut Tx),
-    pub(crate) quote_selected_in: fn(&App, &str) -> Option<String>,
-    pub(crate) quote_selection_changed: fn(&mut App, &SelectionChange, &mut Tx),
-    pub(crate) quote_send_result: fn(&mut App, &str, SendResult),
-    pub(crate) quote_toolbar: fn(&App, &Pal, &mut Cx<App>) -> Option<El>,
-    pub(crate) quote_typed: fn(&mut App, &mut Tx),
+    pub(super) quote_editor_open: fn(&mut App, u64, Option<Anchor>),
 }
 
 fn init_state_impl(s: &mut App, waker: Option<Waker>) {
     if let Some(w) = waker {
-        quote::setup(s, w.clone());
         line_comments::setup(s, w);
     }
 }
 
 fn add_comment_impl(s: &mut App, a: AddCommentArgs, tx: &mut Tx) {
     line_comments::add_comment_with_id(s, &a.server, &a.sid, a.id, a.file, a.selection, a.comment, a.origin, tx);
-}
-
-fn markdown_selection_impl(s: &mut App, sid: &str, path: &str, scroll_key: &str, up: SelectionUpdate<'_>, tx: &mut Tx) {
-    quote::markdown_selection_changed(s, sid, path, scroll_key, up, tx);
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -170,29 +145,8 @@ pub(super) fn build_module() -> AnnotationsModule {
         lc_selection_toolbar: selection::toolbar::<App>,
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         notes: build_notes_vtable(),
-        quote_chips: quote::cards::chips::<App>,
-        quote_editor_modifiers: |s, mods, tx| quote::editor::modifiers(s, mods, tx),
-        quote_editor_view: quote::editor::view::<App>,
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        quote_editor_open: |s, key, anchor| quote::editor::open(s, key, anchor),
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        quote_editor_close: |s, focus| quote::editor::close(s, focus),
-        #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-        quote_add: |s, comment, tx| quote::add(s, comment, tx),
-        quote_can_quote: |s, selected| quote::can_quote(s, selected),
-        quote_can_quote_active_markdown: |s| quote::can_quote_active_markdown(s),
-        quote_dismiss: |s, tx| quote::dismiss(s, tx),
-        quote_markdown_selection_changed: markdown_selection_impl,
-        quote_marks: |s| quote::marks(s),
-        quote_poll: |s, now, tx| quote::poll(s, now, tx),
-        quote_active_markdown: |s, tx| quote::quote_active_markdown(s, tx),
-        quote_selected: |s, selected, tx| quote::quote_selected(s, selected, tx),
-        quote_selected_from: |s, selected, src, c, a, tx| quote::quote_selected_from(s, selected, src, c, a, tx),
-        quote_selected_in: |s, msg| quote::selected_in(s, msg),
-        quote_selection_changed: |s, change, tx| quote::selection_changed(s, change, tx),
-        quote_send_result: |s, id, res| quote::send_result(s, id, res),
-        quote_toolbar: quote::toolbar::<App>,
-        quote_typed: |s, tx| quote::typed(s, tx),
+        quote_editor_open: |_, _, _| {},
     }
 }
 
