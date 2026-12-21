@@ -605,10 +605,24 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     const { McpOAuth } = yield* Effect.promise(() => import("./oauth.js"))
     const fetch = yield* McpOAuth.loggedFetch({ server, directory: options.directory })
     const dialed = McpTarget.dialUrl(target.url, target.config.codemode)
+    const scope = yield* Effect.scope
+    const auth = options.authProvider
+    const onUnauthorized = auth?.onUnauthorized?.bind(auth)
     const open = Effect.fnUntraced(function* (url: URL, protocol: ConfigMCP.Protocol, startup?: number) {
+      let bearer: string | undefined
       session.transport = new StreamableHTTPClientTransport(url, {
         requestInit: target.config.headers ? { headers: target.config.headers } : undefined,
-        authProvider: options.authProvider,
+        // Subscription cancellation runs before the client finalizer. Neither it nor a legacy DELETE
+        // should start a refresh that shutdown can interrupt after the issuer rotates the token.
+        authProvider: auth && {
+          token: async () => {
+            if (scope.state._tag !== "Closed") bearer = await auth.token()
+            return bearer
+          },
+          get onUnauthorized() {
+            return scope.state._tag === "Closed" ? undefined : onUnauthorized
+          },
+        },
         fetch,
       })
       return yield* initialize(session.transport, protocol, startup)

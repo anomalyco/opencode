@@ -15,6 +15,7 @@ import { TestClock } from "effect/testing"
 import { isRecord } from "@opencode/util/record"
 import { hostEnvironmentLayer } from "../fixture/environment"
 import { tmpdir } from "../fixture/tmpdir"
+import { serve } from "./fixture/http"
 
 // OAuth against one configurable server playing the MCP endpoint, its protected resource metadata and its
 // authorization server, each row one behavior the spec or a real server requires.
@@ -939,6 +940,56 @@ describe("MCP OAuth refresh", () => {
       const server = authServer(row.server)
       await using saved = await processes(server.url, { ...row.saved?.(server), config: row.config?.(server) })
       await row.run(server, saved).finally(() => server.server.stop(true))
+    })
+
+  for (const era of ["modern", "legacy"] as const)
+    test(`closing a ${era} connection does not rotate the refresh token (#71902)`, async () => {
+      const server = authServer()
+      await using saved = await processes(server.url)
+      const deleted: Array<string | null> = []
+      const lookups: Promise<string | undefined>[] = []
+      await saved.first
+        .runPromise(
+          Effect.gen(function* () {
+            const fixture = yield* serve({ era })
+            fixture.intercept((request) => {
+              if (request.method === "DELETE") deleted.push(request.headers.get("authorization"))
+              return undefined
+            })
+            const endpoint = target(remote(fixture.url, { client_id: "client" }))
+            const credentials = yield* Credential.Service
+            const provider = yield* McpOAuth.connectProvider({
+              server: "test",
+              target: endpoint,
+              credential: yield* credentials.get(id),
+            })
+            const authProvider = {
+              ...provider,
+              token: () => {
+                const token = provider.token()
+                lookups.push(token)
+                return token
+              },
+            }
+            const client = yield* McpClient.connect({
+              server: "test",
+              target: endpoint,
+              directory: import.meta.dir,
+              authProvider,
+            })
+            yield* client.tools()
+            if (era === "modern") expect(fixture.seen.methods).toContain("subscriptions/listen")
+            const discovery = { authorizationServer: server.origin, resource: fixture.url }
+            yield* credentials.update(id, {
+              value: credential({ url: fixture.url, expires: 1, metadata: { discovery } }).value,
+            })
+          }).pipe(Effect.scoped, Effect.provide(hostEnvironmentLayer)),
+        )
+        // Subscription cancellation is fire-and-forget. Wait for any token lookups it started.
+        .then(() => Promise.all(lookups))
+        .finally(() => server.server.stop(true))
+      expect(server.state.tokens).toEqual([])
+      expect(deleted).toEqual(era === "legacy" ? ["Bearer a1"] : [])
     })
 
   test("asks nothing of a server that refuses a connection with no credential", async () => {
