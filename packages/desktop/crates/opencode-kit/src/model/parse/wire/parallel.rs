@@ -701,7 +701,7 @@ mod native {
                 Ok(())
             } else {
                 self.submit_batch_inner(buf, ranges, &mut emit)?;
-                self.finish_batch_inner(&mut emit)
+                self.finish_batch(emit)
             };
             if buf.capacity() == 0 && self.spare_buf.capacity() > 0 {
                 std::mem::swap(buf, &mut self.spare_buf);
