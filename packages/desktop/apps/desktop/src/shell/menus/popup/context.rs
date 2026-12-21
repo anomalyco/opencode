@@ -74,7 +74,7 @@ pub(crate) fn refresh_pending_image_menu(s: &mut App, tx: &mut Tx) {
     {
         return;
     }
-    show_with(s, pending.at, pending.anchor, pending.drawn, true, tx);
+    super::split::show_context(s, pending.at, pending.anchor, pending.drawn, true, tx);
 }
 
 /// Snapshotted message metadata captured when a message menu opens, avoiding per-frame
@@ -313,10 +313,13 @@ pub fn open(s: &mut App, at: MenuAt, press: PointerPress, tx: &mut Tx) {
 
 /// [`open`] at `anchor`, drawn on every platform when `drawn` (the storybook's still).
 pub fn show(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     show_with(s, at, anchor, drawn, false, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    super::split::show_context(s, at, anchor, drawn, false, tx);
 }
 
-fn show_with(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, from_refresh: bool, tx: &mut Tx) {
+pub(super) fn show_with(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, from_refresh: bool, tx: &mut Tx) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     let _unused_refresh = from_refresh;
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
