@@ -14,12 +14,13 @@ pub(crate) use shell_notice::{
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use rune::{Color, El, col, text};
+use rune::{Color, El, Tx, col, row, text};
 
 use super::log;
 use super::plain::one_line;
 use super::{Call, Ctx, Display, Phase, Press, Trigger, body, disclosure, output, trigger};
 use crate::TimelineHost;
+use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{INSTANT, TOOL_CODE, readable};
 
@@ -85,10 +86,7 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         console_command: !command.is_empty() && inline, tag: outcome(c), ..Default::default()
     };
     if out_len > log::INLINE {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        let card = open_card::large_output_shell(s, p, cx, c, d, out_len);
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        let card = log::split_bridge::open_card_large_output(s, p, cx, c, d, out_len);
+        let card = large_output_shell(s, p, cx, c, d, out_len);
         return shell_hover_wrap(trigger(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None), card);
     }
     // Open, the console starts the small gap under the trigger's line, which ends 6 above the
@@ -107,6 +105,70 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let slot = crate::disclosure::body_slot(crate::disclosure::reveal(s.knobs(), body(card, false, GAP)), !d.open());
     // The moving viewport crosses the trigger. Keep the trigger clickable for a reversal.
     shell_hover_wrap(line.paint_order(1), slot)
+}
+
+fn large_output_shell<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    cx: Ctx<'_>,
+    c: &Call<'_>,
+    d: Display,
+    out_len: usize,
+) -> El {
+    // Size and the recovery action are useful even while shut. Opening this card changes
+    // only its two actual excerpts, never mounts another scrolling console or its chrome.
+    let partial = c.summary().truncated || d.phase != Phase::Completed;
+    let (session, id) = (cx.session.to_owned(), c.id.to_owned());
+    let action = large_output_action_face(p, partial).on_press(move |s: &mut S, tx: &mut Tx| {
+        if partial {
+            if let Some(value) = super::raw_output(s, &session, &id) {
+                tx.copy(value);
+            }
+        } else {
+            s.save_tool_output(&session, &id, tx)
+        }
+    });
+    let excerpt = if d.mounted() {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        {
+            open_card::large_output_excerpt(
+                p,
+                s.knobs(),
+                &shell_notice::current_output(s, Some(cx.session), c),
+                d.shutting,
+            )
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            log::split_bridge::open_card_large_output_excerpt(
+                p,
+                s.knobs(),
+                cx.session,
+                c.id,
+                d,
+                || shell_notice::current_output(s, Some(cx.session), c),
+            )
+        }
+    } else {
+        None
+    };
+    large_output_card(p, out_len, partial, action, excerpt)
+}
+
+#[inline(never)]
+fn large_output_action_face(p: &Pal, partial: bool) -> El {
+    let save = if partial { format!("{} · {}", opencode_i18n::t!("ui.message.copy"), opencode_i18n::t!("plugin.file.view.preview")) } else { opencode_i18n::t!("rune.scale.save").into() };
+    row().key(if partial { "copy-preview" } else { "save-raw" }).role("button").label(save.clone())
+        .focusable(true).focus_default(p).px(8.0).min_h(28.0).center().radius(6.0).fill(p.layer2).hover(p.hover)
+        .child(text(save).font(crate::style::UI_MED).color(p.text))
+}
+
+#[inline(never)]
+fn large_output_card(p: &Pal, out_len: usize, partial: bool, action: El, excerpt: Option<El>) -> El {
+    let measure = format!("{}{} B", if partial { "≥ " } else { "" }, opencode_i18n::integer(out_len as i64));
+    let label = opencode_i18n::t!("rune.scale.tooLarge", size = measure);
+    let summary = row().key("size").w_full().gap(8.0).center_y().child(text(label).font(crate::style::UI).color(p.muted).wrap()).child(action);
+    col().key("large-output").w_full().padding(12.0).fill(p.bg_base).child(summary).children(excerpt)
 }
 
 #[inline(never)]
