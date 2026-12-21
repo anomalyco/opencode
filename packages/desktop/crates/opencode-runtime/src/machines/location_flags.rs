@@ -11,12 +11,84 @@
 
 use std::borrow::{Borrow, Cow};
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use opencode_kit::client::FlagsOutcome;
 use opencode_kit::servers::ServerKey;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
+
+/// Minimum slice and probe count before indexing `keep_servers` with SipHash.
+const INDEX_THRESHOLD: usize = 8;
+
+type StrPair<'a> = (&'a str, &'a str);
+type CowPair<'a> = (&'a str, Cow<'a, str>);
+type AliasMap = FxHashMap<(ServerKey, String), String>;
+
+enum ServerLookup<'a> { Slice(&'a [ServerKey]), Set(HashSet<&'a str>) }
+impl<'a> ServerLookup<'a> {
+    fn new(servers: &'a [ServerKey], probes: usize) -> Self {
+        if servers.len() > INDEX_THRESHOLD && probes > INDEX_THRESHOLD {
+            let mut set = HashSet::with_capacity(servers.len());
+            set.extend(servers.iter().map(ServerKey::as_str));
+            Self::Set(set)
+        } else {
+            Self::Slice(servers)
+        }
+    }
+    fn contains(&self, server: &ServerKey) -> bool {
+        match self { Self::Slice(s) => s.contains(server), Self::Set(set) => set.contains(server.as_str()) }
+    }
+}
+
+fn has_cow_pair<'a>(set: &HashSet<CowPair<'a>>, srv: &'a str, dir: &'a str) -> bool {
+    !set.is_empty() && set.contains(&(srv, Cow::Borrowed(dir)))
+}
+fn has_str_pair<'a>(set: &HashSet<StrPair<'a>>, srv: &'a str, dir: &'a str) -> bool {
+    !set.is_empty() && set.contains(&(srv, dir))
+}
+
+#[derive(Default)]
+struct LiveDirs<'a> {
+    /// Normalized `live_dirs` without an alias entry (live as both normalized request and key).
+    unaliased: HashSet<CowPair<'a>>,
+    /// Normalized `live_dirs` that resolve through an alias (live as normalized request only).
+    aliased_norms: HashSet<CowPair<'a>>,
+}
+impl<'a> LiveDirs<'a> {
+    fn build<'s>(aliases: &'s AliasMap, keep: &ServerLookup<'_>, live_dirs: &'a [(ServerKey, String)], need_targets: bool) -> (Self, HashSet<StrPair<'s>>) {
+        let (mut unaliased, mut aliased_norms, mut alias_targets) = (HashSet::new(), HashSet::new(), HashSet::new());
+        for (srv, raw) in live_dirs {
+            if !keep.contains(srv) { continue; }
+            let Some(norm) = normalize_dir(raw) else { continue; };
+            // When `need_targets` is false, callers only query `has_norm` (the union of both sets).
+            if !need_targets || aliases.is_empty() { unaliased.insert((srv.as_str(), norm)); continue; }
+            let key: (&str, &str) = (srv.as_str(), &norm);
+            let alias_hit = aliases.get_key_value(&key as &dyn PairRef).map(|((s, _), c)| (s.as_str(), c.as_str()));
+            if let Some(target) = alias_hit {
+                aliased_norms.insert((srv.as_str(), norm));
+                alias_targets.insert(target);
+            } else {
+                unaliased.insert((srv.as_str(), norm));
+            }
+        }
+        (Self { unaliased, aliased_norms }, alias_targets)
+    }
+    fn has_norm(&self, srv: &str, dir: &str) -> bool { has_cow_pair(&self.unaliased, srv, dir) || has_cow_pair(&self.aliased_norms, srv, dir) }
+    fn has_unaliased(&self, srv: &str, dir: &str) -> bool { has_cow_pair(&self.unaliased, srv, dir) }
+}
+
+fn is_dir_entry_kept(
+    k: &Key, e: &FlagEntry, defaults: &FxHashMap<ServerKey, String>, shown: &FxHashMap<ServerKey, Key>,
+    live: &LiveDirs<'_>, alias_targets: &HashSet<StrPair<'_>>,
+) -> bool {
+    let Some(dir) = k.directory.as_deref() else { return true; };
+    matches!(e, FlagEntry::Pending { .. })
+        || defaults.get(&k.server).map(String::as_str) == Some(dir)
+        || shown.get(&k.server) == Some(k)
+        || live.has_unaliased(k.server.as_str(), dir)
+        || has_str_pair(alias_targets, k.server.as_str(), dir)
+}
 
 /// Backoff bounds, in seconds of the app clock.
 const BASE_RETRY: f64 = 2.0;
@@ -204,34 +276,50 @@ impl LocationFlags {
 
     /// Updates a cached boolean flag on `server`'s default location when already loaded.
     pub fn set_cached_default(&mut self, server: &ServerKey, name: &str, enabled: bool) {
-        let key = self.resolve_key(server, None);
-        if let Some(FlagEntry::Loaded(map)) = self.entries.get_mut(&key) { map.insert(name.to_owned(), enabled); }
+        let dir = self.defaults.get(server).map(String::as_str);
+        let lookup = (server.as_str(), dir);
+        if let Some(FlagEntry::Loaded(map)) = self.entries.get_mut(&lookup as &dyn KeyRef) {
+            if let Some(slot) = map.get_mut(name) {
+                *slot = enabled;
+            } else {
+                map.insert(name.to_owned(), enabled);
+            }
+        }
     }
 
-    /// What `Event::Ensure` would do, without changing anything.
-    fn plan(&self, server: &ServerKey, raw_dir: Option<&str>, now: f64) -> (Key, bool, Plan) {
-        let key = self.resolve_key(server, raw_dir);
-        let reopened = self.shown.get(server) != Some(&key);
-        let plan = match self.entries.get(&key) {
+    /// What `Event::Ensure` would do, without allocating a `Key` or changing anything.
+    fn plan_ref<'a>(
+        &'a self,
+        server: &ServerKey,
+        raw_dir: Option<&'a str>,
+        now: f64,
+    ) -> (Option<Cow<'a, str>>, bool, Plan) {
+        let dir = self.resolve_dir(server, raw_dir);
+        let reopened = self
+            .shown
+            .get(server)
+            .is_none_or(|k| k.server != *server || k.directory.as_deref() != dir.as_deref());
+        let lookup = (server.as_str(), dir.as_deref());
+        let plan = match self.entries.get(&lookup as &dyn KeyRef) {
             None => Plan::Fetch(0),
             Some(FlagEntry::Retry { due, attempt, .. }) if now >= *due => Plan::Fetch(*attempt),
             Some(FlagEntry::Retry { due, .. }) if reopened => Plan::Wake(*due),
             Some(FlagEntry::Dormant(_) | FlagEntry::Missing(_)) if reopened => Plan::Fetch(0),
             Some(_) => Plan::Nothing,
         };
-        (key, reopened, plan)
+        (dir, reopened, plan)
     }
 
     /// What `Event::EnsureDefault` would do for `server`'s default location, without touching `shown`.
-    fn plan_default(&self, server: &ServerKey, now: f64) -> (Key, Plan) {
-        let key = self.resolve_key(server, None);
-        let plan = match self.entries.get(&key) {
+    fn plan_default_ref(&self, server: &ServerKey, now: f64) -> Plan {
+        let dir = self.defaults.get(server).map(String::as_str);
+        let lookup = (server.as_str(), dir);
+        match self.entries.get(&lookup as &dyn KeyRef) {
             None => Plan::Fetch(0),
             Some(FlagEntry::Retry { due, attempt, .. }) if now >= *due => Plan::Fetch(*attempt),
             Some(FlagEntry::Dormant(_)) => Plan::Fetch(0),
             Some(_) => Plan::Nothing,
-        };
-        (key, plan)
+        }
     }
 
     /// Whether `event` would change anything, so callers only take the tracked slot then.
@@ -240,10 +328,10 @@ impl LocationFlags {
         let active = |e: &FlagEntry| !matches!(e, FlagEntry::Dormant(_) | FlagEntry::Missing(_));
         match event {
             Event::Ensure { server, raw_dir, .. } => {
-                let (_, reopened, plan) = self.plan(server, raw_dir.as_deref(), now);
+                let (_, reopened, plan) = self.plan_ref(server, raw_dir.as_deref(), now);
                 reopened || plan != Plan::Nothing
             }
-            Event::EnsureDefault(server) => self.plan_default(server, now).1 != Plan::Nothing,
+            Event::EnsureDefault(server) => self.plan_default_ref(server, now) != Plan::Nothing,
             Event::Hidden(server) => self.shown.contains_key(server),
             Event::Answered { .. } => true,
             Event::ConfigUpdated { server, raw_dir: Some(raw) } => self.entry(server, Some(raw)).is_some() || self.any(server, pending),
@@ -251,35 +339,6 @@ impl LocationFlags {
             Event::ServerReconnected(server) => self.shown.contains_key(server) || self.any(server, active),
             Event::LocationShutdown { server, raw_dir } => self.entry(server, Some(raw_dir)).is_some() || self.any(server, pending),
         }
-    }
-
-    fn live_key_sets(
-        &self,
-        keep_servers: &[ServerKey],
-        live_dirs: &[(ServerKey, String)],
-    ) -> (FxHashSet<Key>, FxHashSet<(ServerKey, String)>) {
-        let mut live_keys = FxHashSet::with_capacity_and_hasher(live_dirs.len() + self.defaults.len() + self.shown.len(), Default::default());
-        let mut live_norms = FxHashSet::with_capacity_and_hasher(live_dirs.len(), Default::default());
-        for (srv, raw) in live_dirs {
-            if !keep_servers.contains(srv) {
-                continue;
-            }
-            if let Some(norm) = normalize_dir(raw) {
-                live_norms.insert((srv.clone(), norm.into_owned()));
-            }
-            live_keys.insert(self.resolve_key(srv, Some(raw)));
-        }
-        for (srv, canon) in &self.defaults {
-            if keep_servers.contains(srv) {
-                live_keys.insert(Key { server: srv.clone(), directory: Some(canon.clone()) });
-            }
-        }
-        for (srv, key) in &self.shown {
-            if keep_servers.contains(srv) {
-                live_keys.insert(key.clone());
-            }
-        }
-        (live_keys, live_norms)
     }
 
     pub fn has_prunable(&self, keep_servers: &[ServerKey], live_dirs: &[(ServerKey, String)]) -> bool {
@@ -292,45 +351,89 @@ impl LocationFlags {
         {
             return true;
         }
-        if self.shown.keys().any(|srv| !keep_servers.contains(srv))
-            || self.defaults.keys().any(|srv| !keep_servers.contains(srv))
+        let active_len = self.shown.len() + self.defaults.len() + self.entries.len() + self.aliases.len();
+        if active_len == 0 {
+            return !self.raw_dirs.is_empty();
+        }
+        let keep = ServerLookup::new(keep_servers, active_len + live_dirs.len());
+        if self.shown.keys().any(|srv| !keep.contains(srv))
+            || self.defaults.keys().any(|srv| !keep.contains(srv))
         {
             return true;
         }
-        let (live_keys, live_norms) = self.live_key_sets(keep_servers, live_dirs);
-        let kept_entry = |k: &Key, e: &FlagEntry| {
-            keep_servers.contains(&k.server)
-                && (k.directory.is_none() || live_keys.contains(k) || matches!(e, FlagEntry::Pending { .. }))
-        };
-        self.entries.iter().any(|(k, e)| !kept_entry(k, e))
-            || self.raw_dirs.keys().any(|k| !self.entries.get(k).is_some_and(|e| kept_entry(k, e)))
-            || self.aliases.iter().any(|((srv, req), canon)| {
-                if !keep_servers.contains(srv) {
-                    return true;
-                }
-                if live_norms.contains(&(srv.clone(), req.clone())) {
-                    return false;
-                }
-                let target = Key { server: srv.clone(), directory: Some(canon.clone()) };
-                !self.entries.get(&target).is_some_and(|e| kept_entry(&target, e))
+        let mut need_live_entries = false;
+        for (k, e) in &self.entries {
+            if !keep.contains(&k.server) {
+                return true;
+            }
+            if let Some(dir) = k.directory.as_deref()
+                && !matches!(e, FlagEntry::Pending { .. })
+                && self.defaults.get(&k.server).map(String::as_str) != Some(dir)
+                && self.shown.get(&k.server) != Some(k)
+            {
+                need_live_entries = true;
+            }
+        }
+        if self.raw_dirs.keys().any(|k| !self.entries.contains_key(k)) {
+            return true;
+        }
+        let mut need_live_aliases = false;
+        for ((srv, _), canon) in &self.aliases {
+            if !keep.contains(srv) {
+                return true;
+            }
+            let target = (srv.as_str(), Some(canon.as_str()));
+            if !self.entries.contains_key(&target as &dyn KeyRef) {
+                need_live_aliases = true;
+            }
+        }
+        if !need_live_entries && !need_live_aliases {
+            return false;
+        }
+        if live_dirs.is_empty() {
+            return true;
+        }
+        let (live, alias_targets) =
+            LiveDirs::build(&self.aliases, &keep, live_dirs, need_live_entries);
+        if need_live_entries
+            && self.entries.iter().any(|(k, e)| {
+                !is_dir_entry_kept(k, e, &self.defaults, &self.shown, &live, &alias_targets)
+            })
+        {
+            return true;
+        }
+        need_live_aliases
+            && self.aliases.iter().any(|((srv, req), canon)| {
+                let target = (srv.as_str(), Some(canon.as_str()));
+                !self.entries.contains_key(&target as &dyn KeyRef)
+                    && !live.has_norm(srv.as_str(), req.as_str())
             })
     }
 
     pub fn prune_dead(&mut self, keep_servers: &[ServerKey], live_dirs: &[(ServerKey, String)]) -> bool {
-        let (live_keys, live_norms) = self.live_key_sets(keep_servers, live_dirs);
         let before = self.entries.len() + self.aliases.len() + self.defaults.len() + self.raw_dirs.len() + self.shown.len();
-        self.shown.retain(|srv, _| keep_servers.contains(srv));
-        self.defaults.retain(|srv, _| keep_servers.contains(srv));
-        self.entries.retain(|k, e| {
-            keep_servers.contains(&k.server)
-                && (k.directory.is_none() || live_keys.contains(k) || matches!(e, FlagEntry::Pending { .. }))
-        });
-        self.raw_dirs.retain(|k, _| self.entries.contains_key(k));
-        self.aliases.retain(|(srv, req), canon| {
-            keep_servers.contains(srv)
-                && (live_norms.contains(&(srv.clone(), req.clone()))
-                    || self.entries.contains_key(&Key { server: srv.clone(), directory: Some(canon.clone()) }))
-        });
+        if before > 0 {
+            let keep = ServerLookup::new(keep_servers, before - self.raw_dirs.len() + live_dirs.len());
+            self.shown.retain(|srv, _| keep.contains(srv));
+            self.defaults.retain(|srv, _| keep.contains(srv));
+            let need_targets = !self.entries.is_empty();
+            let (live, alias_targets) = if need_targets || !self.aliases.is_empty() {
+                LiveDirs::build(&self.aliases, &keep, live_dirs, need_targets)
+            } else {
+                (LiveDirs::default(), HashSet::new())
+            };
+            let (defaults, shown) = (&self.defaults, &self.shown);
+            self.entries.retain(|k, e| keep.contains(&k.server) && is_dir_entry_kept(k, e, defaults, shown, &live, &alias_targets));
+            drop(alias_targets);
+            let entries = &self.entries;
+            self.raw_dirs.retain(|k, _| entries.contains_key(k));
+            self.aliases.retain(|(srv, req), canon| {
+                keep.contains(srv) && (live.has_norm(srv.as_str(), req.as_str()) || {
+                    let target = (srv.as_str(), Some(canon.as_str()));
+                    entries.contains_key(&target as &dyn KeyRef)
+                })
+            });
+        }
         shrink_flag_map(&mut self.entries);
         shrink_flag_map(&mut self.aliases);
         shrink_flag_map(&mut self.defaults);
@@ -425,12 +528,18 @@ fn retry_delay(attempt: u8) -> f64 {
 pub fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
     match event {
         Event::Ensure { server, raw_dir } => {
-            let (key, _, plan) = state.plan(&server, raw_dir.as_deref(), now);
-            state.shown.insert(server, key.clone());
+            let (dir, reopened, plan) = state.plan_ref(&server, raw_dir.as_deref(), now);
+            if !reopened && plan == Plan::Nothing {
+                return Vec::new();
+            }
+            let key = Key { server: server.clone(), directory: dir.map(Cow::into_owned) };
             match plan {
-                Plan::Nothing => Vec::new(),
-                Plan::Wake(due) => vec![Effect::WakeAt(due)],
+                Plan::Nothing => { state.shown.insert(server, key); Vec::new() }
+                Plan::Wake(due) => { if reopened { state.shown.insert(server, key); } vec![Effect::WakeAt(due)] }
                 Plan::Fetch(attempt) => {
+                    if reopened {
+                        state.shown.insert(server, key.clone());
+                    }
                     let previous = state.entries.remove(&key).and_then(FlagEntry::take_previous);
                     if let Some(raw) = &raw_dir {
                         state.raw_dirs.entry(key.clone()).or_insert_with(|| raw.clone());
@@ -440,17 +549,15 @@ pub fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
                 }
             }
         }
-        Event::EnsureDefault(server) => {
-            let (key, plan) = state.plan_default(&server, now);
-            match plan {
-                Plan::Nothing => Vec::new(),
-                Plan::Wake(due) => vec![Effect::WakeAt(due)],
-                Plan::Fetch(attempt) => {
-                    let previous = state.entries.remove(&key).and_then(FlagEntry::take_previous);
-                    vec![state.fetch(key, None, attempt, previous, Vec::new())]
-                }
+        Event::EnsureDefault(server) => match state.plan_default_ref(&server, now) {
+            Plan::Nothing => Vec::new(),
+            Plan::Wake(due) => vec![Effect::WakeAt(due)],
+            Plan::Fetch(attempt) => {
+                let key = state.resolve_key(&server, None);
+                let previous = state.entries.remove(&key).and_then(FlagEntry::take_previous);
+                vec![state.fetch(key, None, attempt, previous, Vec::new())]
             }
-        }
+        },
         Event::Hidden(server) => {
             state.shown.remove(&server);
             Vec::new()
@@ -532,11 +639,13 @@ pub fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
             // background tab directories do not boot cold server Locations.
             let shown = state.shown.get(&server).cloned();
             let mut effects = Vec::new();
-            for key in state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_) | FlagEntry::Missing(_))) {
-                if shown.as_ref() != Some(&key)
-                    && let Some(entry) = state.entries.remove(&key)
+            for (key, entry) in &mut state.entries {
+                if key.server == server
+                    && shown.as_ref() != Some(key)
+                    && !matches!(entry, FlagEntry::Dormant(_) | FlagEntry::Missing(_))
                 {
-                    state.entries.insert(key, FlagEntry::Dormant(entry.take_previous()));
+                    let previous = std::mem::replace(entry, FlagEntry::Dormant(None)).take_previous();
+                    *entry = FlagEntry::Dormant(previous);
                 }
             }
             if let Some(key) = shown {
@@ -563,9 +672,13 @@ pub fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
             Vec::new()
         }
         Event::ConnectionReplaced(server) => {
-            for key in state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_) | FlagEntry::Missing(_))) {
-                let previous = state.entries.remove(&key).and_then(FlagEntry::take_previous);
-                state.entries.insert(key, FlagEntry::Retry { due: now, attempt: 0, previous });
+            for (key, entry) in &mut state.entries {
+                if key.server == server
+                    && !matches!(entry, FlagEntry::Dormant(_) | FlagEntry::Missing(_))
+                {
+                    let previous = std::mem::replace(entry, FlagEntry::Dormant(None)).take_previous();
+                    *entry = FlagEntry::Retry { due: now, attempt: 0, previous };
+                }
             }
             Vec::new()
         }

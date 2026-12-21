@@ -6,11 +6,14 @@
 //! `"navigation.pins"` in Desktop's exact JSON shape.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use serde_json::{Value, json};
+
+/// Minimum collection size before building a transient SipHash index.
+const INDEX_THRESHOLD: usize = 8;
 
 /// Group color palette shared with tab groups (`TAB_GROUP_COLORS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -230,20 +233,13 @@ impl PinsDoc {
         if !self.is_pinned(r) {
             return false;
         }
-        let mut next = Vec::with_capacity(self.items.len());
-        for item in self.items.drain(..) {
-            match item {
-                PinItem::Session(s) if &s == r => {}
-                PinItem::Session(s) => next.push(PinItem::Session(s)),
-                PinItem::Group(mut g) => {
-                    g.sessions.retain(|s| s != r);
-                    if !g.sessions.is_empty() {
-                        next.push(PinItem::Group(g));
-                    }
-                }
+        self.items.retain_mut(|item| match item {
+            PinItem::Session(s) => *s != *r,
+            PinItem::Group(g) => {
+                g.sessions.retain(|s| s != r);
+                !g.sessions.is_empty()
             }
-        }
-        self.items = next;
+        });
         self.prune_collapsed();
         true
     }
@@ -251,25 +247,59 @@ impl PinsDoc {
     /// Puts the pins in `order` in that order, in the places they hold now, leaving every other
     /// pin where it is (New navigation's Pinned section, `shell/navigation/pin_drag.rs`).
     pub fn reorder(&mut self, order: &[PinRef]) -> bool {
-        let distinct = order.iter().enumerate().all(|(i, r)| !order[..i].contains(r));
-        if !distinct || !order.iter().all(|r| self.is_pinned(r)) {
+        if order.len() <= 1 {
             return false;
         }
+        let order_set = if order.len() > INDEX_THRESHOLD {
+            let mut set: HashMap<&PinRef, bool> = HashMap::with_capacity(order.len());
+            if order.iter().any(|r| set.insert(r, false).is_some()) {
+                return false;
+            }
+            let mut matched = 0usize;
+            let want = order.len();
+            for r in self.refs() {
+                if let Some(hit) = set.get_mut(r)
+                    && !*hit
+                {
+                    *hit = true;
+                    matched += 1;
+                    if matched == want {
+                        break;
+                    }
+                }
+            }
+            if matched != want {
+                return false;
+            }
+            Some(set)
+        } else {
+            let distinct = order.iter().enumerate().all(|(i, r)| !order[..i].contains(r));
+            if !distinct || !order.iter().all(|r| self.is_pinned(r)) {
+                return false;
+            }
+            None
+        };
         let mut next = order.iter();
         let mut changed = false;
-        let mut place = |r: &mut PinRef| {
-            if order.contains(&*r)
-                && let Some(n) = next.next()
-                && *n != *r
-            {
-                *r = n.clone();
-                changed = true;
-            }
-        };
         for item in &mut self.items {
-            match item {
-                PinItem::Session(r) => place(r),
-                PinItem::Group(g) => g.sessions.iter_mut().for_each(&mut place),
+            let slice = match item {
+                PinItem::Session(r) => std::slice::from_mut(r),
+                PinItem::Group(g) => g.sessions.as_mut_slice(),
+            };
+            for r in slice {
+                let in_order = match &order_set {
+                    Some(set) => set.contains_key(&*r),
+                    None => order.contains(&*r),
+                };
+                if in_order && let Some(n) = next.next() {
+                    if *n != *r {
+                        *r = n.clone();
+                        changed = true;
+                    }
+                    if next.as_slice().is_empty() {
+                        return changed;
+                    }
+                }
             }
         }
         changed
@@ -277,14 +307,16 @@ impl PinsDoc {
 
     /// Starts a new group holding `r`, placed where `r` was pinned or at the end.
     pub fn create_group(&mut self, r: PinRef, id: String, name: String, color: PinColor) -> bool {
-        let created = PinItem::Group(PinGroup { id, name, color, sessions: vec![r.clone()] });
-        if let Some(pos) = self.items.iter().position(|item| matches!(item, PinItem::Session(s) if s == &r)) {
-            self.items[pos] = created;
-            self.prune_collapsed();
-            return true;
+        let pos = self
+            .items
+            .iter()
+            .position(|item| matches!(item, PinItem::Session(s) if s == &r));
+        if let Some(pos) = pos {
+            self.items[pos] = PinItem::Group(PinGroup { id, name, color, sessions: vec![r] });
+        } else {
+            self.unpin(&r);
+            self.items.push(PinItem::Group(PinGroup { id, name, color, sessions: vec![r] }));
         }
-        self.unpin(&r);
-        self.items.push(created);
         self.prune_collapsed();
         true
     }
@@ -335,9 +367,7 @@ impl PinsDoc {
             return false;
         };
         let PinItem::Group(g) = self.items.remove(pos) else { return false };
-        for (offset, r) in g.sessions.into_iter().enumerate() {
-            self.items.insert(pos + offset, PinItem::Session(r));
-        }
+        self.items.splice(pos..pos, g.sessions.into_iter().map(PinItem::Session));
         self.prune_collapsed();
         true
     }
@@ -383,23 +413,37 @@ impl PinsDoc {
     /// group collapses all.
     pub fn toggle_group(&mut self, group_id: &str) -> bool {
         let was_open = !self.collapsed.get(group_id).copied().unwrap_or(false);
+        let mut group_count = 0usize;
+        let mut matches = true;
+        for g in self.groups() {
+            group_count += 1;
+            if self.collapsed.get(&g.id).copied() != Some(was_open || g.id != group_id) {
+                matches = false;
+                break;
+            }
+        }
+        if matches && self.collapsed.len() <= group_count && self.all_collapsed_known(group_count) {
+            return false;
+        }
         let mut next = BTreeMap::new();
         for g in self.groups() {
             next.insert(g.id.clone(), was_open || g.id != group_id);
-        }
-        if self.collapsed == next {
-            return false;
         }
         self.collapsed = next;
         true
     }
 
     pub fn next_color(&self) -> PinColor {
-        let existing: Vec<PinColor> = self.groups().map(|g| g.color).collect();
+        let mut used = 0u8;
+        let mut count = 0usize;
+        for g in self.groups() {
+            count += 1;
+            used |= 1u8 << (g.color as u8);
+        }
         AUTO_COLORS
             .into_iter()
-            .find(|c| !existing.contains(c))
-            .unwrap_or(AUTO_COLORS[existing.len() % AUTO_COLORS.len()])
+            .find(|c| used & (1u8 << (*c as u8)) == 0)
+            .unwrap_or(AUTO_COLORS[count % AUTO_COLORS.len()])
     }
 
     pub fn next_name(&self) -> String {
@@ -428,9 +472,43 @@ impl PinsDoc {
         t!("tabs.groups.unnamed", number = count + 1)
     }
 
+    fn all_collapsed_known(&self, group_count: usize) -> bool {
+        if self.collapsed.is_empty() {
+            return true;
+        }
+        if group_count > INDEX_THRESHOLD && self.collapsed.len() > INDEX_THRESHOLD {
+            let mut ids: HashSet<&str> = HashSet::with_capacity(group_count);
+            ids.extend(self.groups().map(|g| g.id.as_str()));
+            self.collapsed.keys().all(|id| ids.contains(id.as_str()))
+        } else {
+            self.collapsed.keys().all(|id| self.groups().any(|g| g.id == *id))
+        }
+    }
+
     fn prune_collapsed(&mut self) {
-        let ids: BTreeSet<String> = self.groups().map(|g| g.id.clone()).collect();
-        self.collapsed.retain(|id, _| ids.contains(id));
+        if self.collapsed.is_empty() {
+            return;
+        }
+        let items = &self.items;
+        let collapsed = &mut self.collapsed;
+        let group_count = items.iter().filter(|item| matches!(item, PinItem::Group(_))).count();
+        if group_count == 0 {
+            collapsed.clear();
+            return;
+        }
+        if group_count > INDEX_THRESHOLD && collapsed.len() > INDEX_THRESHOLD {
+            let mut ids: HashSet<&str> = HashSet::with_capacity(group_count);
+            for item in items {
+                if let PinItem::Group(g) = item {
+                    ids.insert(g.id.as_str());
+                }
+            }
+            collapsed.retain(|id, _| ids.contains(id.as_str()));
+        } else {
+            collapsed.retain(|id, _| {
+                items.iter().any(|item| matches!(item, PinItem::Group(g) if g.id == *id))
+            });
+        }
     }
 }
 
