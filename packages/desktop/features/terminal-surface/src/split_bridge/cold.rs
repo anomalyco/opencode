@@ -1,71 +1,45 @@
 //! Cold submodule bindings reachable exclusively through [`super::install_for`].
+//!
+//! Every entry point bounds `H: 'static` only (never `TerminalSurfaceHost`) so `terminal_overlays`
+//! cannot emit an `<App as TerminalSurfaceHost>` vtable relocation into `shared.wasm`.
 
 #![forbid(unsafe_code)]
 
 use std::any::Any;
 
 use opencode_ui::palette::Pal;
-use rune::{Cx, El, el};
+use rune::{Cx, El};
 
-use super::{OverlayHooks, fallback};
+use super::{OverlayHooks, core_ops, fallback};
 use crate::grid::quote;
-use crate::{TerminalSurfaceHost, find, links, menu, narrow, osc8, paste, rename, touch_keys};
+use crate::{find, links, menu, narrow, osc8, paste, touch_keys};
 
-fn osc8_dialog_hook<H: TerminalSurfaceHost + 'static>(
-    host: &dyn Any,
-    p: &Pal,
-    cx: &dyn Any,
-) -> Vec<El> {
-    let (Some(s), Some(cx)) = (host.downcast_ref::<H>(), cx.downcast_ref::<Cx<H>>()) else {
+fn osc8_dialog_hook<H: 'static>(host: &dyn Any, p: &Pal, cx: &dyn Any) -> Vec<El> {
+    let Some(cx) = cx.downcast_ref::<Cx<H>>() else {
         return Vec::new();
     };
-    osc8::dialog_impl(s, p, cx)
+    osc8::dialog_any::<H>(host, p, cx)
 }
 
-fn paste_dialog_hook<H: TerminalSurfaceHost + 'static>(
-    host: &dyn Any,
-    p: &Pal,
-    cx: &dyn Any,
-) -> Vec<El> {
-    let (Some(s), Some(cx)) = (host.downcast_ref::<H>(), cx.downcast_ref::<Cx<H>>()) else {
+fn paste_dialog_hook<H: 'static>(host: &dyn Any, p: &Pal, cx: &dyn Any) -> Vec<El> {
+    let Some(cx) = cx.downcast_ref::<Cx<H>>() else {
         return Vec::new();
     };
-    paste::dialog_impl(s, p, cx)
+    paste::dialog_any::<H>(host, p, cx)
 }
 
-fn touch_keys_bar_hook<H: TerminalSurfaceHost + 'static>(
-    host: &dyn Any,
-    p: &Pal,
-    wk: &str,
-    tab_id: &str,
-) -> El {
-    let Some(s) = host.downcast_ref::<H>() else {
+fn touch_keys_bar_hook<H: 'static>(host: &dyn Any, p: &Pal, wk: &str, tab_id: &str) -> El {
+    if core_ops::as_host(host).is_none() {
         return fallback::touch_keys(p);
-    };
-    touch_keys::bar_impl(s, p, wk, tab_id)
+    }
+    touch_keys::bar_any::<H>(host, p, wk, tab_id)
 }
 
-fn narrow_view_hook<H: TerminalSurfaceHost + 'static>(
-    host: &dyn Any,
-    p: &Pal,
-    sid: &str,
-) -> El {
-    let Some(s) = host.downcast_ref::<H>() else {
-        return el();
-    };
-    narrow::view_impl(s, p, sid)
+fn narrow_view_hook<H: 'static>(host: &dyn Any, p: &Pal, sid: &str) -> El {
+    narrow::view_any::<H>(host, p, sid)
 }
 
-fn rename_field_hook<H: TerminalSurfaceHost + 'static>(
-    host: &dyn Any,
-    p: &Pal,
-    id: &str,
-) -> Option<El> {
-    let s = host.downcast_ref::<H>()?;
-    rename::field(s, p, id)
-}
-
-pub(super) fn build<H: TerminalSurfaceHost + 'static>() -> OverlayHooks {
+pub(super) fn build<H: 'static>() -> OverlayHooks {
     OverlayHooks {
         find_open: find::open_impl,
         find_bar: find::bar_impl::<H>,
@@ -79,10 +53,5 @@ pub(super) fn build<H: TerminalSurfaceHost + 'static>() -> OverlayHooks {
         quote_bar: quote::render_bar_impl::<H>,
         quote_origin: quote::origin_impl,
         links_follow: links::follow_with_flags,
-        rename_field: rename_field_hook::<H>,
-        rename_menu: rename::menu,
-        rename_start: rename::start,
-        rename_poll: rename::poll,
-        rename_reply: rename::apply_rename_reply,
     }
 }

@@ -1,18 +1,24 @@
 //! Safe function-pointer hook table, load-state tracking, and unloaded fallbacks for the lazy
 //! `terminal_overlays` WebAssembly chunk (`find`, `menu`, `osc8`, `paste` dialog, `touch_keys` UI,
-//! `narrow`, `grid::quote` toolbar/origin, `links::follow` + `browser_policy::osc8_display`, and
-//! `rename` UI/actions).
+//! `narrow`, `grid::quote` toolbar/origin, and `links::follow` + `browser_policy::osc8_display`).
+//! Inline tab `rename` stays directly in the lazy `terminal_surface` chunk so `rename.rs` stays
+//! untouched and `terminal_overlays` never pins `TerminalSurfaceHost` or `ops::close_terminal_tab`
+//! into `shared.wasm`.
 //!
 //! Compiled strictly under `target_arch = "wasm32"` because `opencode-feature-terminal-surface`
 //! has no `build.rs` check-cfg for split web builds. Native builds bypass this module completely.
-//! `opencode-desktop` calls [`install_for`] synchronously before Frame 0 on unsplit web builds and
-//! exclusively from its `terminal_overlays` split loader on split builds.
+//! `opencode-desktop` calls [`install_core_for`] before Frame 0 on unsplit web builds and from its
+//! `terminal_surface` split loader before enabling `terminal_overlays`, and calls [`install_for`]
+//! before Frame 0 on unsplit builds and from its `terminal_overlays` split loader on split builds.
 
 #![forbid(unsafe_code)]
 
 mod cold;
+pub(crate) mod core_ops;
 mod fallback;
 mod pending;
+
+pub use self::core_ops::{TerminalCoreOps, install_core_for, replay_pending_host};
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -25,8 +31,8 @@ use terminal::TerminalSnapshot;
 
 use crate::grid::QuoteSource;
 use self::pending::{
-    PendingAction, capture_active_origin, capture_link_token, capture_workspace_active,
-    tab_is_active_routed, tab_is_visible_routed, tab_label_matches_origin,
+    PendingAction, capture_link_token, capture_workspace_active, tab_is_active_routed,
+    tab_is_visible_routed,
 };
 use crate::{TerminalSurfaceHost, TerminalTab, rename};
 
@@ -50,12 +56,6 @@ type NarrowViewHook = fn(&dyn Any, &Pal, &str) -> El;
 type QuoteBarHook = fn(&Pal, &str, &str, (f32, f32)) -> El;
 type QuoteOriginHook = fn(&TerminalSnapshot, QuoteSource, f32, u16) -> Option<El>;
 type LinksFollowHook = fn(&mut dyn TerminalSurfaceHost, &str, &str, (u16, u16), (bool, bool), &mut Tx);
-type RenameFieldHook = fn(&dyn Any, &Pal, &str) -> Option<El>;
-type RenameMenuHook = fn(&mut dyn TerminalSurfaceHost, &str, PointerPress, &mut Tx);
-type RenameStartHook = fn(&mut dyn TerminalSurfaceHost, &str, rename::Source, &mut Tx);
-type RenamePollHook = fn(&mut dyn TerminalSurfaceHost, &mut Tx) -> bool;
-type RenameReplyHook =
-    fn(&mut dyn TerminalSurfaceHost, &str, &str, Attempt, Result<PersistentPtyInfo, String>, &mut Tx);
 type ReloadHook = fn(&mut dyn Any);
 type CancelHook = fn(&mut dyn Any, &mut Tx);
 
@@ -73,11 +73,6 @@ pub(super) struct OverlayHooks {
     pub(super) quote_bar: QuoteBarHook,
     pub(super) quote_origin: QuoteOriginHook,
     pub(super) links_follow: LinksFollowHook,
-    pub(super) rename_field: RenameFieldHook,
-    pub(super) rename_menu: RenameMenuHook,
-    pub(super) rename_start: RenameStartHook,
-    pub(super) rename_poll: RenamePollHook,
-    pub(super) rename_reply: RenameReplyHook,
 }
 
 thread_local! {
@@ -406,16 +401,6 @@ pub fn replay_pending(host: &mut dyn TerminalSurfaceHost, narrow_layout: bool, t
         {
             (hooks.menu_open)(host, &wk, &tid, press, tx);
         }
-        PendingAction::TabMenu { wk, id, origin_active, press }
-            if tab_label_matches_origin(host, &wk, &id, origin_active.as_deref(), narrow_layout) =>
-        {
-            (hooks.rename_menu)(host, &id, press, tx);
-        }
-        PendingAction::RenameStart { wk, id, origin_active, source }
-            if tab_label_matches_origin(host, &wk, &id, origin_active.as_deref(), narrow_layout) =>
-        {
-            (hooks.rename_start)(host, &id, source, tx);
-        }
         PendingAction::FollowLink { wk, tid, origin_active, pos, flags, snap }
             if tab_is_visible_routed(host, &wk, &tid, origin_active.as_deref(), narrow_layout)
                 && capture_link_token(host, &wk, &tid, pos.1) == Some(snap) =>
@@ -648,7 +633,16 @@ pub(crate) fn rename_field<H: TerminalSurfaceHost + 'static>(
     p: &Pal,
     id: &str,
 ) -> Option<El> {
-    HOOKS.get().and_then(|hooks| (hooks.rename_field)(s, p, id))
+    rename::field(s, p, id)
+}
+
+/// Drops any single-slot buffered overlay action superseded by an immediate tab menu or inline
+/// rename (matching the previous latest-wins `PendingAction` overwrite semantics).
+fn clear_superseded_pending() {
+    if !is_ready() && PENDING.with(|cell| cell.borrow_mut().take().is_some()) {
+        touch_ready();
+        wake_or_request_reset();
+    }
 }
 
 pub(crate) fn rename_menu(
@@ -657,14 +651,8 @@ pub(crate) fn rename_menu(
     press: PointerPress,
     tx: &mut Tx,
 ) {
-    if let Some(hooks) = HOOKS.get() {
-        (hooks.rename_menu)(host, id, press, tx);
-        return;
-    }
-    let Some((wk, origin_active)) = capture_active_origin(host) else {
-        return;
-    };
-    queue_action(PendingAction::TabMenu { wk, id: id.to_owned(), origin_active, press });
+    clear_superseded_pending();
+    rename::menu(host, id, press, tx);
 }
 
 pub(crate) fn rename_start(
@@ -673,18 +661,12 @@ pub(crate) fn rename_start(
     source: rename::Source,
     tx: &mut Tx,
 ) {
-    if let Some(hooks) = HOOKS.get() {
-        (hooks.rename_start)(host, id, source, tx);
-        return;
-    }
-    let Some((wk, origin_active)) = capture_active_origin(host) else {
-        return;
-    };
-    queue_action(PendingAction::RenameStart { wk, id: id.to_owned(), origin_active, source });
+    clear_superseded_pending();
+    rename::start(host, id, source, tx);
 }
 
 pub(crate) fn rename_poll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
-    HOOKS.get().is_some_and(|hooks| (hooks.rename_poll)(host, tx))
+    rename::poll(host, tx)
 }
 
 pub(crate) fn apply_rename_reply(
@@ -695,7 +677,5 @@ pub(crate) fn apply_rename_reply(
     answer: Result<PersistentPtyInfo, String>,
     tx: &mut Tx,
 ) {
-    if let Some(hooks) = HOOKS.get() {
-        (hooks.rename_reply)(host, ws, id, attempt, answer, tx);
-    }
+    rename::apply_rename_reply(host, ws, id, attempt, answer, tx);
 }
