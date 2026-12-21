@@ -87,6 +87,7 @@ describe("shell", () => {
         expect(ShellSelect.resolve({ priority: "config" })).toBe(shell)
         await fs.unlink(shell)
         expect(ShellSelect.environment()).toBe(fallback)
+        expect(ShellSelect.resolve({ priority: "config" })).toBe(fallback)
       })
     })
   }

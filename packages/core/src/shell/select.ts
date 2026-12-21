@@ -192,7 +192,8 @@ export function resolve(input: ResolveInput, configShell?: string, options?: Opt
   if (configShell) return select(configShell, options, filter, bin)
   if (options?.gitbash) return select(process.env.SHELL, options, filter, bin)
   const cached = input.priority === "compat" ? defaultCompatible : defaultConfigured
-  if (cached && cached.bin === bin) return cached.value
+  // A shell removed since it was cached must not leave terminals spawning a missing path.
+  if (cached && cached.bin === bin && executable(cached.value, undefined, bin)) return cached.value
   const value = environment(bin, filter)
   if (input.priority === "compat") defaultCompatible = { bin, value }
   if (input.priority === "config") defaultConfigured = { bin, value }
