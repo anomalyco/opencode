@@ -8,12 +8,12 @@
 //! the clipboard in the press, so a press goes straight to `copied`, and a press again restarts
 //! its time (`copy.requested` from `copied`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use rune::machine::Effects;
-use rune::{El, Tx, row};
+use rune::{El, Tx, WakeKey, row};
 
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
@@ -25,6 +25,9 @@ pub const SHOW: f64 = 2.0;
 pub const GROW: f32 = 0.15;
 /// The tick's starting scale.
 pub const FROM: f32 = 0.7;
+
+/// Unique even ASCII `WakeKey` (`b"copy_tcp"`, LSB `0`) for copy-button tick expiry.
+const COPIED_WAKE_KEY: WakeKey = WakeKey::new(0x636f_7079_5f74_6370);
 
 /// One button's feedback; a button not listed is `idle`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -134,6 +137,8 @@ pub struct Copied {
     stamp: u64,
     /// Interior-mutable so clicks 1-2 and non-primary resets never bump `Tracked<Copied>`.
     clicks: RefCell<ZoneClicks>,
+    /// Earliest copy-tick expiry deadline currently armed under `COPIED_WAKE_KEY`.
+    armed_wake: Cell<Option<f64>>,
 }
 
 impl Default for Copied {
@@ -144,7 +149,31 @@ impl Default for Copied {
             keys: empty_keys(),
             stamp: 0,
             clicks: RefCell::new(ZoneClicks::default()),
+            armed_wake: Cell::new(None),
         }
+    }
+}
+
+fn earliest_finite_due(copied: &Copied) -> Option<f64> {
+    copied
+        .ticks
+        .values()
+        .filter_map(|Feedback::Copied { until }| until.is_finite().then_some(*until))
+        .reduce(f64::min)
+}
+
+fn sync_wake(copied: &Copied, due: Option<f64>, tx: &mut Tx) {
+    if let Some(at) = due.filter(|d| d.is_finite()) {
+        let clock = tx.clock();
+        if copied.armed_wake.get().is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits()) {
+            return;
+        }
+        copied.armed_wake.set(Some(at));
+        tx.wake_at_key(COPIED_WAKE_KEY, at);
+        return;
+    }
+    if copied.armed_wake.take().is_some() {
+        tx.cancel_wake(COPIED_WAKE_KEY);
     }
 }
 
@@ -436,7 +465,11 @@ pub(crate) fn icon_button<S: TimelineHost>(
 /// Drops the ticks whose time is up, and wakes for the next.
 #[inline]
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    if s.copied_state().is_empty() {
+    let copied = s.copied_state();
+    if copied.is_empty() {
+        if copied.armed_wake.get().is_some() {
+            sync_wake(copied, None, tx);
+        }
         return false;
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -463,9 +496,10 @@ pub(crate) fn apply_pending_copy<S: TimelineHost>(
     if !secs.is_finite() || secs <= 0.0 {
         return false;
     }
-    for Effect::WakeAt(due) in s.copied_state_mut().step_for(session, key, Event::Copied { now, secs }) {
-        tx.wake_at(due);
-    }
+    let copied = s.copied_state_mut();
+    let _effects = copied.step_for(session, key, Event::Copied { now, secs });
+    let next = earliest_finite_due(copied);
+    sync_wake(copied, next, tx);
     true
 }
 
@@ -500,7 +534,7 @@ mod ops {
     use rune::{El, LiveRegion, Spring, SpringPair, Transition, Tx, icon};
     use rune_theme_opencode::icons as ic;
 
-    use super::{ClickEffect, ClickEvent, Copied, Effect, Event, FROM, GROW, SHOW};
+    use super::{ClickEffect, ClickEvent, Copied, Event, FROM, GROW, SHOW, earliest_finite_due, sync_wake};
     use crate::TimelineHost;
 
     /// Dyn-compatible host boundary for stateful copy helpers so `copied_state_mut` is only
@@ -551,9 +585,10 @@ mod ops {
     pub(super) fn mark_copied(s: &mut dyn CopiedOps, key: &str, tx: &mut Tx) {
         let event = Event::Copied { now: s.clock(), secs: SHOW };
         let sid = s.active_session_id().map(str::to_owned);
-        for Effect::WakeAt(due) in s.copied_state_mut().step_for(sid.as_deref(), key, event) {
-            tx.wake_at(due);
-        }
+        let copied = s.copied_state_mut();
+        let _effects = copied.step_for(sid.as_deref(), key, event);
+        let next = earliest_finite_due(copied);
+        sync_wake(copied, next, tx);
         tx.announce(opencode_i18n::t!("ui.message.copied"), LiveRegion::Polite);
     }
 
@@ -668,17 +703,20 @@ mod ops {
 
     #[inline(never)]
     pub(super) fn poll(s: &mut dyn CopiedOps, now: f64, tx: &mut Tx) -> bool {
-        let Some(due) = s.copied_state().next_due() else {
+        let copied = s.copied_state();
+        let Some(due) = copied.next_due() else {
+            sync_wake(copied, None, tx);
             return false;
         };
         if due.is_finite() && now + 1e-9 < due {
-            tx.wake_at(due);
+            sync_wake(copied, Some(due), tx);
             return false;
         }
-        let before = s.copied_state().ticks.len();
-        for Effect::WakeAt(due) in s.copied_state_mut().step("", Event::Tick { now }) {
-            tx.wake_at(due);
-        }
-        s.copied_state().ticks.len() != before
+        let before = copied.ticks.len();
+        let copied = s.copied_state_mut();
+        let _effects = copied.step("", Event::Tick { now });
+        let next = earliest_finite_due(copied);
+        sync_wake(copied, next, tx);
+        copied.ticks.len() != before
     }
 }
