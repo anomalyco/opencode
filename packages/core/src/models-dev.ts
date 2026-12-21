@@ -974,6 +974,7 @@ async function gunzipJson(input: string): Promise<unknown> {
 function isSnapshotArray(value: unknown): value is readonly Snapshot[] {
   return (
     Array.isArray(value) &&
+    value.length > 0 &&
     value.every((item) => {
       if (typeof item !== "object" || item === null || !("info" in item) || !("models" in item)) return false
       return (
@@ -1222,9 +1223,9 @@ export const layer = (options?: Options) =>
             const response = yield* fetchApi()
             if (!response) return []
             const catalog = yield* decodeCatalog(response.text)
-            if (Object.keys(catalog).length === 0) return []
             const dateCosts: DateCost[] = []
             const snapshots = yield* normalize(catalog, dateCosts)
+            if (snapshots.length === 0) return []
             yield* writeCache(snapshots, dateCosts, response.etag, bodyDigest(response.text))
             return applyDateCosts(snapshots, dateCosts, utcDay())
           }),
@@ -1268,12 +1269,13 @@ export const layer = (options?: Options) =>
               }
               if (!response || !digest) return
               const catalog = yield* decodeCatalog(response.text)
-              if (Object.keys(catalog).length === 0) {
+              const dateCosts: DateCost[] = []
+              const snapshots = yield* normalize(catalog, dateCosts)
+              // A nonempty response (e.g. an error object) can still have no usable providers.
+              if (snapshots.length === 0) {
                 yield* Effect.logWarning("Ignored empty models.dev catalog")
                 return
               }
-              const dateCosts: DateCost[] = []
-              const snapshots = yield* normalize(catalog, dateCosts)
               yield* writeCache(snapshots, dateCosts, response.etag, digest)
               memory.pending = { snapshots, dateCosts }
               yield* invalidate
