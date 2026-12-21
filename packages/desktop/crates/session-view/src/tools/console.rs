@@ -43,30 +43,6 @@ pub(in crate::tools) struct ScriptConsoleArgs<'a> {
     pub(in crate::tools) result: Option<(&'a str, bool)>,
 }
 
-/// A claimed job has no follow-up notice. Keep its result one click away without
-/// expanding or decompressing the output when the row is folded.
-pub fn job_result<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    let d = Display::of(s, cx, c, true);
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if !d.open() && log::split_bridge::has_seen() {
-        log::split_bridge::forget_seen(log::split_bridge::hash_key(b'j', cx.session, c.id));
-    }
-    let failed = c.summary().wait_output() == opencode_kit::model::WaitOutput::FailedResult;
-    let t = Trigger {
-        title: opencode_i18n::t!("rune.session.jobResult").into(),
-        tag: failed.then(|| (opencode_i18n::t!("ui.toolErrorCard.failed").to_owned(), true)),
-        ..Default::default()
-    };
-    let line = trigger(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None);
-    disclosure(s, line, d, || {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        let card = open_card::job_output(s, p, cx, c, d);
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        let card = log::split_bridge::open_card_job_output(s, p, cx, c, d);
-        body(card, false, GAP)
-    })
-}
-
 /// A shell call: "Shell" and its command on one line; open, the console. It opens while it
 /// runs, its output streaming in.
 pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
@@ -322,7 +298,6 @@ const VIRTUAL_CHUNK_BYTES: usize = 1024;
 pub(in crate::tools) enum ConsoleFold {
     Static,
     Command(CommandFold),
-    Job(Display),
 }
 
 #[inline(never)]
@@ -351,17 +326,6 @@ pub(in crate::tools) fn console_shell(p: &Pal, mut stack: El, fold: ConsoleFold,
         stack = f.shift(stack, 0.0, -f.dy);
         if !f.display.mounted() {
             return shell.padding(ring).inert().child(viewport.child(stack));
-        }
-    } else if let ConsoleFold::Job(d) = fold {
-        // Only standalone results end at calls_row's trigger inset. Keep both
-        // arcs on that edge, fading the ink inside the stationary surface.
-        let inset = crate::style::TRIGGER_INSET;
-        shell = shell.growth_card(inset, 0.0);
-        viewport = viewport.growth_card(inset + ring, 0.0).fill(p.layer1)
-            .clip_fade(0.0, 0.0, 0.0, PAD_Y).clip_fade_while_moving();
-        if d.shutting {
-            // Keep the scroller mounted for a reversal without accepting input.
-            shell = shell.inert();
         }
     }
     let viewport = viewport.corners([inner; 4]).clip_corners([inner; 4]);

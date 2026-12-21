@@ -696,18 +696,7 @@ impl RowSpec {
                 }
             }),
         };
-        let row = self.wrap_row_ops(s, None, el, WrapOpts { body_open: Some(open), ..WrapOpts::new(self.streaming) });
-        // Claimed results are standalone calls. Their inner clip feathers the
-        // ink; retain the closing row clip without fading the rim a second time.
-        if !self.streaming
-            && steps.first().and_then(crate::turns::Step::tool_ref).is_some_and(|t| {
-                t.name == "wait" && *t.status == opencode_kit::model::ToolStatus::Completed
-            })
-            && self.shutting_in(s.expanded())
-        {
-            return row.fold_feather(0.0);
-        }
-        row
+        self.wrap_row_ops(s, None, el, WrapOpts { body_open: Some(open), ..WrapOpts::new(self.streaming) })
     }
 
     #[inline(never)]
