@@ -784,6 +784,6 @@ fn active_main_tab_key(s: &App) -> Option<String> {
     if side {
         crate::tabs::sections::is_tab_visible(s, uid).then(|| format!("sec-tab-{uid}"))
     } else {
-        Some(format!("t-{uid}"))
+        Some(format!("t-{uid}/pill"))
     }
 }
