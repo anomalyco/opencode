@@ -737,9 +737,9 @@ pub(super) fn markdown_styled_wrap_split_inner(p: &Pal, a: WrapSplitArgs<'_>) ->
             },
         };
         let has_fence = hints.map_or_else(
-            || md_src.contains("```") || md_src.contains("~~~"),
-            |h| h.has_fence,
-        ) && super::wrap::may_have_mermaid_diagram(md_src);
+            || (md_src.contains("```") || md_src.contains("~~~")) && super::wrap::may_have_mermaid_diagram(md_src),
+            |h| h.has_fence && h.has_mermaid,
+        );
         let role = split_opts.table_key.map(|key| key.role);
         let split = matches!(
             role,

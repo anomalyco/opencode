@@ -155,12 +155,15 @@ impl TextScan {
     /// Builds [`crate::style::MarkdownHints`] from this scan's pre-computed content flags.
     #[inline]
     pub(in crate::timeline) fn markdown_hints(self) -> crate::style::MarkdownHints {
+        let has_fence = self.has(FLAG_FENCE);
         crate::style::MarkdownHints {
             has_pipe: self.has(FLAG_PIPE),
             has_img: self.has(FLAG_IMG),
             has_link: self.has(FLAG_LINK),
             has_ses_raw: self.has(FLAG_SES_RAW),
-            has_fence: self.has(FLAG_FENCE),
+            has_fence,
+            // `FLAG_DISPLAY_MATH` also latches on `&`/`\`-escaped fence info tags (e.g. `merm&#97;id`).
+            has_mermaid: self.has(FLAG_MERMAID) || (has_fence && self.has(FLAG_DISPLAY_MATH)),
         }
     }
 }
