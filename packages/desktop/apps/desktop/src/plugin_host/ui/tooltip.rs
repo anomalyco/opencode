@@ -194,13 +194,70 @@ pub(crate) struct TooltipRuntime {
     last_route_ver: Cell<u64>,
 }
 
+const MAX_SPARE_SURFACES: usize = 4;
+const MAX_SPARE_SURFACE_BYTES: usize = 256;
+
+/// Bounded reusable TLS stack of `(surface_key, anchor_seq)` frames for nested plugin renders.
+/// Active entries live in `stack[..depth]`; pooled spares in `stack[depth..]` are capped at
+/// [`MAX_SPARE_SURFACES`] entries and [`MAX_SPARE_SURFACE_BYTES`] bytes each (`<= 1 KiB` text).
+struct SurfaceStack {
+    stack: Vec<(String, u32)>,
+    depth: usize,
+}
+
+impl SurfaceStack {
+    const fn new() -> Self {
+        Self { stack: Vec::new(), depth: 0 }
+    }
+
+    fn current(&self) -> Option<&(String, u32)> {
+        self.depth.checked_sub(1).and_then(|i| self.stack.get(i))
+    }
+
+    fn current_mut(&mut self) -> Option<&mut (String, u32)> {
+        self.depth.checked_sub(1).and_then(|i| self.stack.get_mut(i))
+    }
+
+    fn push(&mut self, surface: &str) {
+        if let Some((slot, seq)) = self.stack.get_mut(self.depth) {
+            slot.clear();
+            slot.push_str(surface);
+            *seq = 0;
+        } else {
+            self.stack.push((surface.to_owned(), 0));
+        }
+        self.depth += 1;
+    }
+
+    fn pop(&mut self) {
+        let Some(prev) = self.depth.checked_sub(1) else {
+            return;
+        };
+        self.depth = prev;
+        if let Some((slot, seq)) = self.stack.get_mut(prev) {
+            slot.clear();
+            if slot.capacity() > MAX_SPARE_SURFACE_BYTES {
+                slot.shrink_to(MAX_SPARE_SURFACE_BYTES);
+            }
+            *seq = 0;
+        }
+        let max_len = prev.saturating_add(MAX_SPARE_SURFACES);
+        if self.stack.len() > max_len {
+            self.stack.truncate(max_len);
+            if self.stack.capacity() > max_len.saturating_mul(2) {
+                self.stack.shrink_to(max_len);
+            }
+        }
+    }
+}
+
 thread_local! {
-    static SURFACE_CTX: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
+    static SURFACE_CTX: RefCell<SurfaceStack> = const { RefCell::new(SurfaceStack::new()) };
 }
 
 /// Borrows the currently rendering plugin surface key, or `""` outside a render, without cloning.
 pub(crate) fn with_current_surface<R>(f: impl FnOnce(&str) -> R) -> R {
-    SURFACE_CTX.with_borrow(|ctx| f(ctx.as_ref().map_or("", |(s, _)| s.as_str())))
+    SURFACE_CTX.with_borrow(|ctx| f(ctx.current().map_or("", |(s, _)| s.as_str())))
 }
 
 /// Returns the currently rendering plugin surface key, or an empty string outside a render.
@@ -210,18 +267,19 @@ pub(crate) fn current_surface() -> String {
 
 /// Scopes deterministic anchor keys for `ui.tooltip` calls within one surface render.
 pub(crate) fn with_surface<R>(surface: &str, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<(String, u32)>);
-    impl Drop for Restore {
+    struct SurfaceGuard;
+    impl Drop for SurfaceGuard {
         fn drop(&mut self) {
-            SURFACE_CTX.set(self.0.take());
+            SURFACE_CTX.with_borrow_mut(SurfaceStack::pop);
         }
     }
-    let _restore = Restore(SURFACE_CTX.replace(Some((surface.to_owned(), 0))));
+    SURFACE_CTX.with_borrow_mut(|ctx| ctx.push(surface));
+    let _guard = SurfaceGuard;
     f()
 }
 
 fn current_surface_and_anchor(plugin: &str, user_key: Option<&str>) -> (String, String) {
-    SURFACE_CTX.with_borrow_mut(|ctx| match ctx {
+    SURFACE_CTX.with_borrow_mut(|ctx| match ctx.current_mut() {
         Some((surface, seq)) => {
             let suffix = match user_key {
                 Some(k) => k.to_owned(),
@@ -417,13 +475,15 @@ pub(in crate::plugin_host) fn on_key_impl(app: &mut App, ev: &rune::KeyEvent, tx
 
 /// Clears any tooltip owned by plugin `id` when that plugin stops or swaps VMs.
 pub(crate) fn clear_plugin(app: &mut App, id: &str) {
-    let prefix = format!("plugin-tip-{id}-");
-    app.kernel
-        .slots
-        .untracked(&TOOLTIP)
-        .dismissed_forced
-        .borrow_mut()
-        .retain(|k| !k.starts_with(&prefix));
+    if !app.kernel.slots.untracked(&TOOLTIP).dismissed_forced.borrow().is_empty() {
+        let prefix = format!("plugin-tip-{id}-");
+        app.kernel
+            .slots
+            .untracked(&TOOLTIP)
+            .dismissed_forced
+            .borrow_mut()
+            .retain(|k| !k.starts_with(&prefix));
+    }
     let matches_plugin = app.kernel.slots.untracked(&TOOLTIP).state.plugin() == Some(id);
     if !matches_plugin {
         return;
