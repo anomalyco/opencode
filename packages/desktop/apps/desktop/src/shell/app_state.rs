@@ -84,6 +84,8 @@ pub struct TimelineFx {
     pub line_hold: rune::Tracked<line_reveal::Hold>,
     /// The copy button showing its tick (`copied.rs`).
     pub copied: rune::Tracked<copied::Copied>,
+    /// Messages the reader switched from edited text back to the original (`message_display.rs`).
+    pub message_display: rune::Tracked<session_view::message_display::MessageDisplayToggles>,
     /// The diagrams replies show, and the one open full size (`diagram`).
     pub diagram: rune::Tracked<diagram::Diagrams>,
     /// Where each session's timeline stands against its end (`jump.rs`).

@@ -21,6 +21,7 @@
 pub mod aux_windows;
 mod feature;
 pub(crate) mod bridge;
+pub mod message_display;
 pub mod native;
 pub(crate) mod runtime;
 mod scopes;
@@ -69,6 +70,7 @@ pub use servers::{
     ServerRec, all as contributed_servers, authenticating as server_authenticating, changed as servers_changed,
     connect as connect_server, cover as server_cover, row as server_row, stage as servers_stage,
 };
+pub use message_display::{edit_for as message_display_edit, version as message_display_version};
 pub use sources::{Origin, Tier};
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub use surfaces::dialog_card;

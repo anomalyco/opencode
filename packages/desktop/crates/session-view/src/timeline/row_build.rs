@@ -82,12 +82,14 @@ impl RowSpec {
     pub(super) fn host_version<S: TimelineHost>(&self, s: &S, session: &str) -> u64 {
         use std::hash::{DefaultHasher, Hasher};
         let find = s.find_row_version(&self.key);
-        if !matches!(&self.content, RowContent::Turn { detail, .. } if detail.has_mcp_app) {
+        let display = s.message_display_version();
+        let mcp = matches!(&self.content, RowContent::Turn { detail, .. } if detail.has_mcp_app);
+        if display == 0 && !mcp {
             return find;
         }
         let mut h = DefaultHasher::new();
-        let enabled = s.mcp_apps_enabled(session);
-        (find, enabled, enabled.then(|| s.mcp_apps_stamp(session))).hash(&mut h);
+        let enabled = mcp.then(|| s.mcp_apps_enabled(session));
+        (find, display, enabled, enabled.map(|_| s.mcp_apps_stamp(session))).hash(&mut h);
         h.finish()
     }
 
@@ -137,6 +139,7 @@ impl RowSpec {
         let (t, proj, ctx, cx, shell, cache) = (a.t, a.proj, a.ctx, a.cx, a.shell, a.cache);
         let pending::PromptLayout { above, below, top } = layout;
         let Message::User { id, text, .. } = &t.messages[message] else { return None };
+        if s.message_display_edit(&t.session, id).is_some() { return None; }
         if s.user_glow_or_menu(id) || !model::user_comments(id).is_empty() { return None; }
         let scan = crate::user_markdown::scan_prose(text);
         if ctx.fold_user && !scan.is_active() && text.may_have_session_id() { return None; }
@@ -165,7 +168,7 @@ impl RowSpec {
             (quotes, fold_spring),
             [fold.viewport.to_bits(), top.to_bits()],
             (s.user_status_version(id), md_aux, s.footer_stamp(t, id)),
-            (turn, more),
+            (turn, more, s.message_footer_version()),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);
         if let Some(w) = cache && !ctx.assistive && !open && !shutting && !needs_vp && !scan.needs_block_width() {
@@ -449,6 +452,7 @@ mod ops {
     use crate::working::Working;
 
     pub(super) trait RowBuildOps: 'static {
+        fn message_display_edit(&self, session: &str, id: &str) -> Option<std::sync::Arc<str>>;
         fn user_glow_or_menu(&self, id: &str) -> bool;
         fn user_mentions_hash(&self, id: &str, text: &ProseText) -> u64;
         fn expanded(&self) -> &Disclosures;
@@ -513,6 +517,7 @@ mod ops {
     const _: Option<&dyn RowBuildOps> = None;
 
     impl<S: TimelineHost> RowBuildOps for S {
+        fn message_display_edit(&self, session: &str, id: &str) -> Option<std::sync::Arc<str>> { <S as TimelineHost>::message_display_edit(self, session, id) }
         fn user_glow_or_menu(&self, id: &str) -> bool { <S as TimelineHost>::user_glow_at(self, id).is_some() || <S as TimelineHost>::user_menu_open_on(self, id) }
         fn user_mentions_hash(&self, id: &str, text: &ProseText) -> u64 { stamp_cache::user_mentions_hash(self, id, text) }
         fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
@@ -523,7 +528,7 @@ mod ops {
         fn footer_stamp(&self, t: &Transcript, id: &str) -> u64 { parts::footer_stamp(self, t, id) }
         fn store_cache(&self, a: StoreRowArgs<'_>) { stamp_cache::store(self, a.t, a.r, a.proj, a.ctx, a.write, a.ver_hash, a.dep_end, a.hold_math, false, None, Box::new([])); }
         fn build_wrapped_user(&self, p: &Pal, a: WrappedUserArgs<'_>) -> El {
-            a.spec.wrap_turn(self, a.turn, a.more, a.text, super::super::user_bubble(self, p, a.session, a.id, a.text, a.run, 0.0, PromptPosition::Delivered, None))
+            a.spec.wrap_turn(self, a.turn, a.more, a.text, super::super::user_bubble(self, p, a.session, a.id, a.text, a.run, 0.0, PromptPosition::Delivered, None, None, false))
         }
         fn gap_height(&self, height: f32, divider: Option<Beside>) -> f32 { RowSpec::gap_height(self, height, divider) }
         fn gap_el(&self, height: f32, divider: Option<Beside>) -> El { RowSpec::gap_el(self, height, divider) }

@@ -752,4 +752,17 @@ impl session_view::TimelineHost for App {
     fn message_footer_version(&self) -> u64 {
         plugin_host::message_footer_version(self)
     }
+    fn message_display_edit(&self, session: &str, message_id: &str) -> Option<std::sync::Arc<str>> {
+        plugin_host::message_display_edit(session, message_id)
+    }
+    fn message_display_shows_original(&self, session: &str, message_id: &str) -> bool {
+        self.timeline_fx.message_display.shows_original(session, message_id)
+    }
+    fn toggle_message_display(&mut self, session: &str, message_id: &str) {
+        self.timeline_fx.message_display.toggle(session, message_id);
+    }
+    fn message_display_version(&self) -> u64 {
+        plugin_host::message_display_version()
+            ^ self.timeline_fx.message_display.version().rotate_left(32)
+    }
 }

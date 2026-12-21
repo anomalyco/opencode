@@ -1,7 +1,9 @@
 //! Memoized and unmemoized row builders for assistant text parts (`RowContent::TurnText`).
 
+use std::borrow::Cow;
+
 use opencode_kit::model::{self, Message, Part, Transcript};
-use rune::{El, col};
+use rune::{El, col, row};
 
 use super::RowShell;
 use super::super::group_hash::RowMemoContext;
@@ -58,7 +60,41 @@ impl RowSpec {
         proj: &Projection,
         scan: Option<TextScan>,
     ) -> El {
-        let (message, full_len) = (t.messages[mi].id(), body.len());
+        let message = t.messages[mi].id();
+        if let Some(edited) = s.message_display_edit(&t.session, message) {
+            let show_original = s.message_display_shows_original(&t.session, message);
+            let last_text = match &t.messages[mi] {
+                Message::Assistant(a) => a.parts.iter().rposition(|p| matches!(p, Part::Text { .. })),
+                _ => None,
+            };
+            let anchor = last_text == Some(part);
+            let shown: Cow<'_, str> = if show_original {
+                match &t.messages[mi] {
+                    Message::Assistant(a) => match &a.parts[part] {
+                        Part::Text { text } => text.as_cow(),
+                        _ => Cow::Borrowed(body),
+                    },
+                    _ => Cow::Borrowed(body),
+                }
+            } else if anchor {
+                Cow::Borrowed(edited.as_ref())
+            } else {
+                Cow::Borrowed("")
+            };
+            let shown_body = shown.as_ref();
+            let body_scan = Some(text_scan(None, None, shown_body, false));
+            return self.text_row_shown(
+                s,
+                p,
+                t,
+                TextRowShownArgs {
+                    mi, part, shown_body, full_len: shown_body.len(), reveal: 1.0, live: false, streaming: false, pt,
+                    footer: footer_text(t, mi, part), room: 0.0, body_scan, proof: None, resolved_chips: None,
+                    display_toggle: anchor.then_some(show_original),
+                },
+            );
+        }
+        let (message, full_len) = (message, body.len());
         let (paced, reveal) = s.line_hold().presentation(&t.session, message, part, fade);
         let shown_body = paced.filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
         let streaming = live || paced.is_some() || s.working_state().settling_row(&t.session, &self.key, message, part);
@@ -68,12 +104,13 @@ impl RowSpec {
         self.text_row_shown(s, p, t, TextRowShownArgs {
             mi, part, shown_body, full_len, reveal, live, streaming, pt,
             footer: footer_text(t, mi, part), room, body_scan, proof, resolved_chips: None,
+            display_toggle: None,
         })
     }
 
     #[inline(never)]
     fn text_row_shown(&self, s: &dyn ops::TurnTextOps, p: &Pal, t: &Transcript, a: TextRowShownArgs<'_>) -> El {
-        let TextRowShownArgs { mi, part, shown_body, full_len, reveal, live, streaming, pt, footer, room, body_scan, proof, resolved_chips } = a;
+        let TextRowShownArgs { mi, part, shown_body, full_len, reveal, live, streaming, pt, footer, room, body_scan, proof, resolved_chips, display_toggle } = a;
         let (message, prompt) = (t.messages[mi].id(), prompt_dir(t, mi));
         let stream_key = s.for_text_part(StreamKeyArgs {
             session: &t.session, message, part, row_key: &self.key,
@@ -94,7 +131,17 @@ impl RowSpec {
         let md_el = if facts.trim > 0.0 { md_el.mb(-facts.trim) } else { md_el };
         let landing = s.working_state().settling_owner_for(&t.session, &self.key, message, part)
             .or_else(|| streaming.then(|| s.row_owner(&t.session, &self.key, message, part)).flatten());
-        let body_el = col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el);
+        let mut body_el = col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el);
+        if let Some(showing_original) = display_toggle {
+            body_el = body_el.child(
+                row()
+                    .key("display-toggle-row")
+                    .w_full()
+                    .justify_end()
+                    .mt(4.0)
+                    .child(s.message_display_toggle(p, &t.session, message, showing_original)),
+            );
+        }
         let row = s.wrap_text(self, WrapTextArgs { max_w, pl, streaming, landing, el: body_el });
         let row = if streaming && facts.trim > 0.0 && !facts.release_floor
             && !s.reduced_motion() && !s.software_decorative_reduced()
@@ -123,6 +170,9 @@ impl RowSpec {
     fn memo_turn_text_row_inner(&self, s: &dyn ops::TurnTextOps, p: &Pal, t: &Transcript, a: MemoTextArgs<'_>) -> Option<El> {
         let MemoTextArgs { proj, ctx, cx, shell, cache, message, part, live, pt } = a;
         let Message::Assistant(a) = &t.messages[message] else { return None };
+        if s.message_display_edit(&t.session, &a.id).is_some() {
+            return None;
+        }
         let Some(Part::Text { text: body }) = a.parts.get(part) else { return None };
         let fade = ctx.fade;
         let (paced, reveal) = s.line_hold().presentation(&t.session, &a.id, part, fade);
@@ -200,7 +250,7 @@ impl RowSpec {
             let shown_body = paced_slice.map_or(full.as_ref(), |n| &full[..n]);
             let shown_args = TextRowShownArgs {
                 mi: message, part, shown_body, full_len: body.len(), reveal, live, streaming, pt,
-                footer, room, body_scan: Some(body_scan), proof, resolved_chips,
+                footer, room, body_scan: Some(body_scan), proof, resolved_chips, display_toggle: None,
             };
             if has_math {
                 rune_kit::math::collect(&self.key, || self.text_row_shown(s, p, t, shown_args))
@@ -236,6 +286,7 @@ struct TextRowShownArgs<'a> {
     mi: usize, part: usize, shown_body: &'a str, full_len: usize, reveal: f32, live: bool,
     streaming: bool, pt: f32, footer: bool, room: f32, body_scan: Option<TextScan>,
     proof: Option<model::TextAppendProof>, resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
+    display_toggle: Option<bool>,
 }
 
 struct MemoTextArgs<'a> {
@@ -280,6 +331,8 @@ mod ops {
     use crate::working::{LandingOwner, Working};
 
     pub(super) trait TurnTextOps: 'static {
+        fn message_display_edit(&self, session: &str, message: &str) -> Option<std::sync::Arc<str>>;
+        fn message_display_toggle(&self, p: &Pal, session: &str, message: &str, showing_original: bool) -> El;
         fn for_text_part(&self, a: StreamKeyArgs<'_>) -> Option<StreamSourceKey>;
         fn transcript_media(&self) -> bool;
         fn reply_index_contains(&self, session: &str, msg: &str) -> bool;
@@ -311,6 +364,12 @@ mod ops {
     const _: Option<&dyn TurnTextOps> = None;
 
     impl<S: TimelineHost> TurnTextOps for S {
+        fn message_display_edit(&self, session: &str, message: &str) -> Option<std::sync::Arc<str>> {
+            <S as TimelineHost>::message_display_edit(self, session, message)
+        }
+        fn message_display_toggle(&self, p: &Pal, session: &str, message: &str, showing_original: bool) -> El {
+            crate::message_display::toggle_button(self, p, session, message, showing_original)
+        }
         fn for_text_part(&self, a: StreamKeyArgs<'_>) -> Option<StreamSourceKey> {
             super::super::stream_key::for_text_part(self, a.session, a.message, a.part, a.row_key, a.displayed_len, a.full_len, a.streaming, a.proof)
         }

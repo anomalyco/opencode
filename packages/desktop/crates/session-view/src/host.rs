@@ -545,6 +545,20 @@ pub trait TimelineHost: Sized + 'static {
     fn message_footer_version(&self) -> u64 {
         0
     }
+    /// Replacement text a context-edit plugin wants shown in place of `message_id`'s content.
+    fn message_display_edit(&self, _session: &str, _message_id: &str) -> Option<std::sync::Arc<str>> {
+        None
+    }
+    /// Whether the reader toggled `message_id` to show its original text instead of the edit.
+    fn message_display_shows_original(&self, _session: &str, _message_id: &str) -> bool {
+        false
+    }
+    /// Toggles `message_id` between its edited and original display text.
+    fn toggle_message_display(&mut self, _session: &str, _message_id: &str) {}
+    /// Invalidation stamp for message display overrides and original/edited toggles.
+    fn message_display_version(&self) -> u64 {
+        0
+    }
     /// Row key briefly pulse-highlighted on `session` after a programmatic timeline jump.
     fn timeline_highlighted_row(&self, _session: &str) -> Option<&str> {
         None

@@ -55,6 +55,8 @@ struct BubbleCall<'a> {
     run: Place,
     glow: f32,
     position: PromptPosition,
+    edited: Option<&'a str>,
+    show_original: bool,
 }
 
 mod ops {
@@ -71,6 +73,9 @@ mod ops {
     use crate::user_markdown::UserMarkdownScan;
 
     pub(super) trait PendingOps: 'static {
+        fn message_display_edit(&self, session: &str, id: &str) -> Option<std::sync::Arc<str>>;
+        fn message_display_shows_original(&self, session: &str, id: &str) -> bool;
+        fn message_footer_version(&self) -> u64;
         fn user_glow_or_menu(&self, id: &str) -> bool;
         fn user_menu_open_on(&self, id: &str) -> bool;
         fn expanded(&self) -> &Disclosures;
@@ -97,6 +102,13 @@ mod ops {
     const _: Option<&dyn PendingOps> = None;
 
     impl<S: TimelineHost> PendingOps for S {
+        fn message_display_edit(&self, session: &str, id: &str) -> Option<std::sync::Arc<str>> {
+            <S as TimelineHost>::message_display_edit(self, session, id)
+        }
+        fn message_display_shows_original(&self, session: &str, id: &str) -> bool {
+            <S as TimelineHost>::message_display_shows_original(self, session, id)
+        }
+        fn message_footer_version(&self) -> u64 { <S as TimelineHost>::message_footer_version(self) }
         fn user_glow_or_menu(&self, id: &str) -> bool {
             <S as TimelineHost>::user_glow_at(self, id).is_some()
                 || <S as TimelineHost>::user_menu_open_on(self, id)
@@ -134,7 +146,7 @@ mod ops {
             crate::user_parts::quotes_on_message(self, p, session, id, text, pending)
         }
         fn user_bubble(&self, p: &Pal, a: BubbleCall<'_>, cards: Option<El>) -> El {
-            user_bubble(self, p, a.session, a.id, a.text, a.run, a.glow, a.position, cards)
+            user_bubble(self, p, a.session, a.id, a.text, a.run, a.glow, a.position, cards, a.edited, a.show_original)
         }
         fn wrap(&self, spec: &RowSpec, el: El) -> El { spec.wrap(self, el) }
         fn wrap_turn(&self, spec: &RowSpec, turn: (usize, usize), more: bool, text: &str, bubble: El) -> El {
@@ -231,7 +243,8 @@ fn memo_user_row_inner(
     let Message::User { id, text, .. } = &c.t.messages[message] else {
         return None;
     };
-    if s.user_glow_or_menu(id)
+    if s.message_display_edit(&c.t.session, id).is_some()
+        || s.user_glow_or_menu(id)
         || !model::user_comments(id).is_empty()
         || !opencode_kit::mention::user_mentions(id).is_empty()
         || text.may_have_session_id()
@@ -265,7 +278,7 @@ fn memo_user_row_inner(
         pf.quotes_spring,
         [pf.fold.viewport.to_bits(), top.to_bits()],
         (s.user_status_version(id), md_aux, s.footer_stamp(c.t, id)),
-        (turn, more),
+        (turn, more, s.message_footer_version()),
     );
     let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);
     if let Some(w) = c.cache
@@ -289,6 +302,8 @@ fn memo_user_row_inner(
                 run,
                 glow: 0.0,
                 position: PromptPosition::Delivered,
+                edited: None,
+                show_original: false,
             },
             None,
         );
@@ -339,7 +354,7 @@ fn memo_pending_row_inner(
         let run = Place { above, below, top, fold: pf.fold };
         let bubble = s.user_bubble(
             p,
-            BubbleCall { session: &c.t.session, id, text: &label, run, glow: 0.0, position },
+            BubbleCall { session: &c.t.session, id, text: &label, run, glow: 0.0, position, edited: None, show_original: false },
             None,
         );
         s.wrap(c.spec, bubble)
@@ -359,27 +374,36 @@ fn build_user_unmemoized_inner(
     let Message::User { id, text, .. } = &t.messages[message] else {
         unreachable!()
     };
-    let text_cow = text.as_cow();
+    let original = text.as_cow();
+    let edited = s.message_display_edit(&t.session, id);
+    let show_original = s.message_display_shows_original(&t.session, id);
+    let text_cow = match (&edited, show_original) {
+        (Some(edit), false) => std::borrow::Cow::Borrowed(edit.as_ref()),
+        _ => original,
+    };
+    let body = text_cow.as_ref();
     let glow = s.glow_for(id);
-    let fold = unmemoized_prompt_fold(s, &t.session, id, &text_cow);
+    let fold = unmemoized_prompt_fold(s, &t.session, id, body);
     let run = Place { above, below, top, fold };
-    let cards = s.quotes_on_message(p, &t.session, id, &text_cow, false);
+    let cards = s.quotes_on_message(p, &t.session, id, body, false);
     let bubble = s.user_bubble(
         p,
         BubbleCall {
             session: &t.session,
             id,
-            text: &text_cow,
+            text: body,
             run,
             glow,
             position: PromptPosition::Delivered,
+            edited: edited.as_deref(),
+            show_original,
         },
         cards,
     );
     if !s.assistive() {
         return s.wrap(spec, bubble);
     }
-    s.wrap_turn(spec, turn_of(t, message), s.more_above(&t.session), &text_cow, bubble)
+    s.wrap_turn(spec, turn_of(t, message), s.more_above(&t.session), body, bubble)
 }
 
 #[inline(never)]
@@ -401,7 +425,7 @@ fn build_pending_unmemoized_inner(
             let run = Place { above, below, top, fold };
             s.user_bubble(
                 p,
-                BubbleCall { session: &t.session, id, text: &label, run, glow: 0.0, position },
+                BubbleCall { session: &t.session, id, text: &label, run, glow: 0.0, position, edited: None, show_original: false },
                 cards,
             )
         }

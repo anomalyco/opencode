@@ -178,6 +178,12 @@ impl RowSpec {
         span: TurnSpan,
         row: &TurnRow,
     ) -> Option<El> {
+        if t.messages[span.start..span.end]
+            .iter()
+            .any(|message| matches!(message, Message::Assistant(a) if s.message_display_edit(&t.session, &a.id).is_some()))
+        {
+            return None;
+        }
         inner::memo_turn_row(
             s,
             p,

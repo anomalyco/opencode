@@ -18,6 +18,7 @@ pub mod arrivals;
 pub mod compaction;
 pub mod composer;
 pub mod copied;
+pub mod message_display;
 pub mod diagram;
 pub mod disclosure;
 pub mod experiments;

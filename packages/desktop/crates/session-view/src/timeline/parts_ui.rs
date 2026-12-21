@@ -139,6 +139,7 @@ pub(super) fn wrap_bubble_row(
     face: El,
     status: Option<El>,
     footer: Option<El>,
+    plugin_footer: Option<El>,
     over: f32,
     moving_fold: bool,
     definite_width: bool,
@@ -164,6 +165,9 @@ pub(super) fn wrap_bubble_row(
     // Use the existing space before the reply. The footer must not size the bubble or its row.
     if let Some(footer) = footer.filter(|_| status.is_none() && !moving_fold) {
         lane = lane.child(footer);
+    }
+    if let Some(plugin_footer) = plugin_footer {
+        lane = lane.child(plugin_footer);
     }
     let c = col().w_full().pt(over).child(lane);
     match status {
