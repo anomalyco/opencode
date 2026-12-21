@@ -1,7 +1,7 @@
 //! Vertical session tab rail.
 
 use opencode_store::Location;
-use opencode_ui::theme::tint;
+use opencode_tui_ui::theme::tint;
 use opentui::app::{AnimationTick, Tick};
 use opentui::input::{MouseButton, MouseEvent, MouseEventKind};
 use unicode_width::UnicodeWidthStr;
@@ -10,7 +10,8 @@ use super::marquee::{self, Marquee};
 use super::model::{self, NEW_SESSION_TAB_TITLE, Tab};
 use super::pulse::{self, Pulse};
 use super::strip::{
-    FADE_WIDTH, MarkerFade, draw_chars, fade, feedback, hold, indicator, paint_pulse, spinner_fps, step, take_width,
+    FADE_WIDTH, MarkerFade, draw_chars, fade, feedback, hold, hold_kitty_tick, indicator, paint_pulse,
+    release_tab_spinner, spinner_fps, step, tab_spinner_cell, take_width,
 };
 use super::{Status, Unread};
 use crate::frame::layout::SESSION_TABS_COMPACT_BREAKPOINT;
@@ -52,7 +53,7 @@ impl Component for Tooltip {
         let background = theme.background.raised.base;
         let base = theme.background.base;
         let inner = (width as usize).saturating_sub(2);
-        let title = crate::routes::session::messages::skill::truncate_width(&title, inner);
+        let title = opencode_tui_ui::locale::truncate_width(&title, inner);
         let detail: String = take_width(&detail, inner).collect();
         let cells = width as usize;
         painter.text(0, 0, &"▄".repeat(cells), Style::new().fg(background).bg(base));
@@ -83,6 +84,9 @@ pub struct Rail {
     spins: RefCell<HashMap<String, u64>>,
     /// The rail's ticks while a spinner shows and while a pulse moves.
     spin: RefCell<Option<AnimationTick>>,
+    drawn: Rc<Cell<u64>>,
+    kitty_tick: Rc<RefCell<Option<opencode_tui_ui::motion::ActivityTick>>>,
+    sprites_claimed: Cell<bool>,
     pulse: RefCell<Option<AnimationTick>>,
     /// The hovered tab's scrolling title.
     marquee: Marquee,
@@ -115,6 +119,9 @@ pub fn new(app: &App, tui: Weak<Tui>) -> Custom<Rail> {
             fades: RefCell::default(),
             spins: RefCell::default(),
             spin: RefCell::default(),
+            drawn: Rc::new(Cell::new(0)),
+            kitty_tick: Rc::default(),
+            sprites_claimed: Cell::new(false),
             pulse: RefCell::default(),
             marquee: Marquee::default(),
             titles: RefCell::default(),
@@ -135,7 +142,7 @@ pub fn new(app: &App, tui: Weak<Tui>) -> Custom<Rail> {
                 let compact = rail.compact(rect.width as u32);
                 rail.row_at(compact, y).is_some() || (compact && y == 1)
             });
-            hover.mouse_pointer(opencode_ui::click_pointer(clickable));
+            hover.mouse_pointer(opencode_tui_ui::click_pointer(clickable));
         }
     })
 }
@@ -158,6 +165,11 @@ pub fn forget(app: &App, rail: &Custom<Rail>, tooltip: &Custom<Tooltip>) {
         rail.pulses.borrow_mut().clear();
         rail.fades.borrow_mut().clear();
         rail.spins.borrow_mut().clear();
+        let old = rail.kitty_tick.borrow_mut().take();
+        drop(old);
+        if let Some(tui) = rail.tui.upgrade() {
+            release_tab_spinner(&tui, &rail.sprites_claimed);
+        }
         rail.marquee.reset(app);
         rail.hovered = None;
         rail.scroll.set(0);
@@ -291,7 +303,7 @@ impl Rail {
     fn hover_marquee(&self, app: &App, tui: &Tui, session: Option<&str>) {
         match session.and_then(|session| self.titles.borrow().get(session).cloned().map(|title| (session, title))) {
             Some((session, (title, width))) => {
-                let animations = opencode_ui::motion::enabled(tui.config().info.animations);
+                let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
                 self.marquee.enter(app, session, &title, width, animations);
             }
             None => {
@@ -402,6 +414,16 @@ fn session_text(state: &opencode_store::State, tab: &Tab) -> (String, String) {
     (title, detail)
 }
 
+impl Drop for Rail {
+    fn drop(&mut self) {
+        let old = self.kitty_tick.borrow_mut().take();
+        drop(old);
+        if let Some(tui) = self.tui.upgrade() {
+            release_tab_spinner(&tui, &self.sprites_claimed);
+        }
+    }
+}
+
 impl Component for Rail {
     fn paint(&self, painter: &mut Painter<'_>) {
         let Some(tui) = self.tui.upgrade() else { return };
@@ -409,7 +431,7 @@ impl Component for Rail {
         let width = painter.width();
         let height = painter.height() as i32;
         let compact = self.compact(width);
-        let animations = opencode_ui::motion::enabled(tui.config().info.animations);
+        let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
         let numbers = matches!(tui.config().tabs.indicators, opencode_local::cli_config::TabsIndicators::Numbers);
         let background = theme.background.raised.base;
         let selected_bg = theme.background.action.primary.selected;
@@ -455,7 +477,9 @@ impl Component for Rail {
         let mut pulses = self.pulses.borrow_mut();
         let mut markers = self.fades.borrow_mut();
         let mut spins = self.spins.borrow_mut();
+        self.drawn.set(tui.app.frame_number());
         let mut spinning = Vec::new();
+        let mut used_kitty = false;
         let now = tui.app.now();
 
         let mut titles = HashMap::new();
@@ -549,11 +573,28 @@ impl Component for Rail {
                 } else {
                     feedback.unwrap_or(if runs { active_number } else { foreground })
                 };
-                let mut style = Style::new().fg(color);
-                if item.selected {
-                    style = style.bold();
+                let kitty_cell = if !numbers && status.attention.is_none() && status.runs() {
+                    let spinner_ink = if item.selected {
+                        theme.text.base
+                    } else if unread {
+                        unread_glyph
+                    } else {
+                        feedback.unwrap_or(active_number)
+                    };
+                    tab_spinner_cell(&tui, animations, spinner_ink, pulse_bg, &self.sprites_claimed)
+                } else {
+                    None
+                };
+                if let Some((cell, fg)) = kitty_cell {
+                    used_kitty = true;
+                    painter.text((width as i32 - 1) / 2, y, cell, Style::new().fg(fg));
+                } else {
+                    let mut style = Style::new().fg(color);
+                    if item.selected {
+                        style = style.bold();
+                    }
+                    painter.text((width as i32 - glyph.width() as i32) / 2, y, &glyph, style);
                 }
-                painter.text((width as i32 - glyph.width() as i32) / 2, y, &glyph, style);
                 continue;
             }
 
@@ -668,11 +709,22 @@ impl Component for Rail {
             } else {
                 number
             };
-            let mut style = Style::new().fg(indicator_color);
-            if item.selected {
-                style = style.bold();
+            let kitty_cell = if !numbers && status.attention.is_none() && status.runs() {
+                let spinner_ink = if !item.selected && unread { unread_glyph } else { active_number };
+                tab_spinner_cell(&tui, animations, spinner_ink, pulse_bg, &self.sprites_claimed)
+            } else {
+                None
+            };
+            if let Some((cell, fg)) = kitty_cell {
+                used_kitty = true;
+                painter.text(number_width as i32 - 1, y, cell, Style::new().fg(fg));
+            } else {
+                let mut style = Style::new().fg(indicator_color);
+                if item.selected {
+                    style = style.bold();
+                }
+                painter.text(number_width as i32 - glyph.width() as i32, y, &glyph, style);
             }
-            painter.text(number_width as i32 - glyph.width() as i32, y, &glyph, style);
             let resting = (width as usize).saturating_sub(prefix + 1).max(1);
             let title_width = if hovered { resting.saturating_sub(1).max(1) } else { resting };
             let scrolling = marquee_session.as_deref() == Some(session);
@@ -737,7 +789,12 @@ impl Component for Rail {
         drop((pulses, spins));
         // Both tick only while the rail is drawn. The compact rail has no pulses: its spinners tick 12.5 frames a
         // second. The clock shares the full rail's frames: 20 a second while a tab runs.
-        hold(&self.spin, spin, || {
+        if !used_kitty {
+            release_tab_spinner(&tui, &self.sprites_claimed);
+        }
+        let kitty_active = used_kitty && spin;
+        hold_kitty_tick(&tui, kitty_active, &self.drawn, &self.kitty_tick);
+        hold(&self.spin, spin && !kitty_active, || {
             tui.frame.rail.on_animation_tick(
                 spinner_fps(),
                 bind!(tui.weak(), |tui, _, tick: Tick| {
@@ -834,6 +891,7 @@ impl Component for Rail {
         match event.kind {
             MouseEventKind::Moved => {
                 self.hover(cx.app(), &tui, compact, y, i32::from(event.y), on_close);
+                crate::frame::pointer::seen(&tui, event);
                 true
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -851,6 +909,7 @@ impl Component for Rail {
                     *top -= delta;
                 }
                 self.hover(cx.app(), &tui, compact, y, i32::from(event.y), on_close);
+                crate::frame::pointer::seen(&tui, event);
                 true
             }
             MouseEventKind::Down(MouseButton::Middle) => {

@@ -54,7 +54,7 @@ export const Definitions = {
   "app.toggle.file_context": keybind("none", "Toggle file context"),
   "app.toggle.diffwrap": keybind("none", "Toggle diff wrapping"),
   "app.toggle.paste_summary": keybind("none", "Toggle paste summary"),
-  "command.palette.show": keybind("ctrl+p", "List available commands"),
+  "command.palette.show": keybind("ctrl+p,ctrl+shift+p,super+k", "List available commands"),
   "help.show": keybind("none", "Open help dialog"),
   "docs.open": keybind("none", "Open documentation"),
   "opencode.settings": keybind("none", "Open settings"),
@@ -120,6 +120,7 @@ export const Definitions = {
   "session.tab.reopen": keybind("ctrl+shift+t", "Reopen last closed session tab"),
   "session.timeline": keybind("<leader>g", "Show session timeline"),
   "session.find": keybind("<leader>f,super+f", "Find in session"),
+  "session.media.view": keybind("<leader>i", "View session media"),
   "session.fork": keybind("none", "Fork session from message"),
   "session.rename": keybind("ctrl+r", "Rename session"),
   "session.delete": keybind("ctrl+d", "Delete session"),
@@ -178,8 +179,6 @@ export const Definitions = {
   "agent.cycle.reverse": keybind("none", "Previous agent"),
   "variant.cycle": keybind("ctrl+t", "Cycle model variants"),
   "variant.list": keybind("none", "List model variants"),
-  "speed.cycle": keybind("none", "Cycle model speeds"),
-  "speed.list": keybind("none", "List model speeds"),
 
   "session.page.up": keybind("pageup,ctrl+alt+b,kppageup", "Scroll messages up by one page"),
   "session.page.down": keybind("pagedown,ctrl+alt+f,kppagedown", "Scroll messages down by one page"),
@@ -191,8 +190,8 @@ export const Definitions = {
   "session.last": keybind("ctrl+alt+g,end,kpend", "Navigate to last message"),
   "session.message.next": keybind("none", "Navigate to next message"),
   "session.message.previous": keybind("none", "Navigate to previous message"),
-  "session.message.user.next": keybind("none", "Navigate to next user message"),
-  "session.message.user.previous": keybind("none", "Navigate to previous user message"),
+  "session.message.user.next": keybind("super+alt+]", "Navigate to next user message"),
+  "session.message.user.previous": keybind("super+alt+[", "Navigate to previous user message"),
   "session.messages_last_user": keybind("alt+end", "Navigate to last user message"),
   "messages.copy": keybind("<leader>y", "Copy message"),
   "session.undo": keybind("<leader>u", "Undo message"),
@@ -307,6 +306,10 @@ export const Definitions = {
   "which-key.page.down": keybind("ctrl+alt+pagedown", "Page which-key down"),
   "which-key.home": keybind("ctrl+alt+home", "Jump to first which-key binding"),
   "which-key.end": keybind("ctrl+alt+end", "Jump to last which-key binding"),
+
+  "media.pip.toggle": keybind("<leader>p", "Play or pause the picture-in-picture video"),
+  "media.pip.expand": keybind("<leader>o", "Open the picture-in-picture video in the media viewer"),
+  "media.pip.close": keybind("none", "Close the picture-in-picture video"),
 } satisfies Record<string, Definition>
 
 type KeybindName = keyof typeof Definitions

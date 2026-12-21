@@ -100,6 +100,8 @@ export function isV1(catalog: Record<string, unknown>) {
 export function toV2(catalog: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(catalog).flatMap(([key, value]) => {
+      // A catalog mixing both shapes keeps its v2 providers as they are.
+      if (Option.isNone(HasNpm(value))) return [[key, value] as const]
       const provider = Option.getOrUndefined(decodeProvider(value))
       if (!provider) return []
       const models = Object.entries(provider.models).flatMap(([id, value]) => {

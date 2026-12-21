@@ -561,8 +561,9 @@ export function architectCss(layout: ArchitectLayout, footerRow: RunningFooter, 
     return `@page { margin: ${mm(m.top)} ${m.right.toFixed(3)}mm ${mm(m.bottom)} ${mm(m.left)}; ${logo} ${footer} ${grid} }
     [data-site]:has([data-legal-print="architect"]) { --edge-shift: ${shift.toFixed(3)}mm; }`
   }
-  return `@media print {
-  ${pageRule(page.height, sheets.a4)}
+  // No @media print wrapper: legal-print.tsx puts this in a <style media="print">, as Safari 18 drops
+  // nested rules under @media print when it prints.
+  return `${pageRule(page.height, sheets.a4)}
   @media (max-height: 285mm) { ${pageRule(279.4, sheets.letter)} }
   @page legal-cover { margin: 0; @top-left { content: none } @top-center { content: none } @top-right { content: none } @bottom-left { content: none } @bottom-center { content: none } @bottom-right { content: none } @left-middle { content: none } @top-left-corner { content: none } @top-right-corner { content: none } @bottom-left-corner { content: none } @bottom-right-corner { content: none } }
   ${architectCoverCss(layout)}
@@ -581,6 +582,5 @@ export function architectCss(layout: ArchitectLayout, footerRow: RunningFooter, 
         : ""
     }
     ${dividerCss(divider, layout)}
-  }
-}`
+  }`
 }

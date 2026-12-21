@@ -162,12 +162,15 @@ fn sessions() -> Vec<MemoryRoute> {
         MemoryRoute::json("GET", "/api/session/ses_p/message", 200, &json!({ "data": blocked(), "cursor": {} })),
         MemoryRoute::json(
             "GET",
-            "/api/session/ses_p/permission",
+            "/api/permission/request",
             200,
-            &json!({ "data": [{
-                "id": "per_1", "sessionID": "ses_p", "action": "read", "resources": ["elsewhere"],
-                "source": { "type": "tool", "messageID": "msg_2", "id": "call_b" },
-            }] }),
+            &support::list(
+                DIRECTORY,
+                json!([{
+                    "id": "per_1", "sessionID": "ses_p", "action": "read", "resources": ["elsewhere"],
+                    "source": { "type": "tool", "messageID": "msg_2", "id": "call_b" },
+                }]),
+            ),
         ),
         MemoryRoute::json("GET", "/api/session/:id/message", 200, &json!({ "data": [], "cursor": {} })),
     ];
@@ -222,7 +225,7 @@ fn animations_off() -> Value {
 }
 
 fn medium_verbosity() -> Value {
-    json!({ "animations": false, "session": { "verbosity": "medium" } })
+    json!({ "animations": false, "session": { "verbosity": "high" } })
 }
 
 use support::session_route;

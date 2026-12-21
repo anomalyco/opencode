@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 /// Bounds filesystem work per paste; the byte budget also bounds the staged data.
 const MAX_PASTED_FILEPATHS: usize = 32;
+/// What one paste may attach in all, a video as much as any file.
 pub const MAX_LOCAL_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
 
 /// A pasted file, ready to become a prompt part.
@@ -14,33 +15,36 @@ pub const MAX_LOCAL_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
 pub enum Resolved {
     /// An SVG: its text is pasted as `[SVG: name]`.
     Text { content: String, filename: String },
-    /// An image or PDF as a `data:` URI, with the absolute path it came from.
+    /// An image, PDF or video as a `data:` URI, with the absolute path it came from.
     File { uri: String, filename: String, path: String },
 }
 
 /// Whether `text` names files [`resolve`] could attach: one path with an attachable extension, or several
-/// that all have one. Reads nothing.
-pub fn may_attach(text: &str, windows: bool) -> bool {
+/// that all have one; with `video`, videos too. Reads nothing.
+pub fn may_attach(text: &str, windows: bool, video: bool) -> bool {
     let pasted = text.trim();
     let filepath = normalize_pasted_filepath(pasted, windows);
     if is_web_url(&filepath) {
         return false;
     }
-    if mime(&filepath).is_some() {
+    let attachable = |path: &str| mime(path).is_some() || (video && video_mime(path).is_some());
+    if attachable(&filepath) {
         return true;
     }
     let paths = parse_pasted_filepaths(pasted, windows);
-    paths.len() > 1 && paths.iter().all(|path| mime(path).is_some())
+    paths.len() > 1 && paths.iter().all(|path| attachable(path))
 }
 
 /// `resolvePastedAttachments`: the files `text` names, or `None` when it is not a paste of attachable files.
-/// Several paths attach only when every one of them reads, within one shared byte budget.
-pub fn resolve(text: &str, windows: bool) -> Option<Vec<Resolved>> {
+/// Several paths attach only when every one of them reads, within one shared byte budget. With `video`, videos
+/// attach too.
+pub fn resolve(text: &str, windows: bool, video: bool) -> Option<Vec<Resolved>> {
     let pasted = text.trim();
     let filepath = normalize_pasted_filepath(pasted, windows);
     if is_web_url(&filepath) {
         return None;
     }
+    let read_local_attachment = |path: &str, max: u64| read_pasted(path, max, video);
     let attachments = match read_local_attachment(&filepath, MAX_LOCAL_ATTACHMENT_BYTES) {
         Some(attachment) => vec![(filepath, attachment)],
         None => {
@@ -66,6 +70,9 @@ pub fn resolve(text: &str, windows: bool) -> Option<Vec<Resolved>> {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                let absolute = std::path::absolute(&filepath)
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| filepath.clone());
                 match attachment {
                     Local::Text(content) => Resolved::Text { content, filename },
                     Local::Binary(mime, content) => Resolved::File {
@@ -74,9 +81,7 @@ pub fn resolve(text: &str, windows: bool) -> Option<Vec<Resolved>> {
                             base64::engine::general_purpose::STANDARD.encode(content)
                         ),
                         filename,
-                        path: std::path::absolute(&filepath)
-                            .map(|path| path.to_string_lossy().into_owned())
-                            .unwrap_or(filepath),
+                        path: absolute,
                     },
                 }
             })
@@ -95,7 +100,9 @@ pub fn data_uri(uri: &str) -> Option<Vec<u8>> {
 
 /// `promptFilesForServer`: the files a submit sends. The captured bytes go either way, since a server may not
 /// reach the source file; a local server also gets the file's URL.
-pub fn files_for_server(entry: &Value, local: bool) -> Value {
+/// A file under `kept` is the TUI's own copy of a restored video, not a source, so it goes without one. The `server`
+/// history records stays in the TUI.
+pub fn files_for_server(entry: &Value, local: bool, kept: Option<&Path>) -> Value {
     let Some(files) = entry.get("files").and_then(Value::as_array) else {
         return entry.get("files").cloned().unwrap_or(Value::Null);
     };
@@ -104,10 +111,14 @@ pub fn files_for_server(entry: &Value, local: bool) -> Value {
             .iter()
             .map(|file| {
                 let mut file = file.clone();
+                if let Some(file) = file.as_object_mut() {
+                    file.shift_remove("server");
+                }
                 let path = file
                     .as_object_mut()
-                    .and_then(|file| file.remove("path"))
-                    .and_then(|path| path.as_str().map(str::to_owned));
+                    .and_then(|file| file.shift_remove("path"))
+                    .and_then(|path| path.as_str().map(str::to_owned))
+                    .filter(|path| kept.is_none_or(|kept| Path::new(path).parent() != Some(kept)));
                 // `pathToFileURL` resolves first, so on Windows a rooted path without a drive takes the working
                 // directory's.
                 if let Some(path) = path.filter(|_| local)
@@ -124,10 +135,17 @@ pub fn files_for_server(entry: &Value, local: bool) -> Value {
 /// `promptAttachmentLabel`: an image already attached with the same URI and metadata keeps its label;
 /// otherwise the next `[Image N]` or `[PDF N]`.
 pub fn label(files: &[Value], uri: &str, name: Option<&str>) -> Result<String, String> {
+    let video = uri.starts_with("file:") && !uri.contains(['\n', '\r']) && {
+        let lower = uri.to_ascii_lowercase();
+        [".mp4", ".mov", ".m4v"].iter().any(|extension| lower.ends_with(extension))
+    };
     let kind = if uri.starts_with("data:image/") {
         "Image"
     } else if uri.starts_with("data:application/pdf;") {
         "PDF"
+    } else if uri.starts_with("data:video/") || video {
+        // A pasted local video stays a file until the prompt is sent.
+        "Video"
     } else {
         return Err(format!("Unsupported inline attachment: {uri}"));
     };
@@ -200,6 +218,50 @@ impl Local {
     }
 }
 
+/// `readPastedAttachment`: with `video`, a video within `max` bytes; otherwise [`read_local_attachment`]. The paste
+/// reads it on a worker, so typing does not wait for it (RM-prompt-video).
+fn read_pasted(path: &str, max: u64, video: bool) -> Option<Local> {
+    if !video || video_mime(path).is_none() {
+        return read_local_attachment(path, max);
+    }
+    let bytes = read_bounded(path, max)?;
+    Some(Local::Binary(video_mime(path)?, bytes))
+}
+
+/// `oversizedPastedVideo`: the video that takes a paste of otherwise attachable files over the attachment limit, so
+/// the paste stays text; `None` when the file that crosses the limit is not a video.
+pub fn oversized_video(text: &str, windows: bool) -> Option<String> {
+    let pasted = text.trim();
+    for files in [vec![normalize_pasted_filepath(pasted, windows)], parse_pasted_filepaths(pasted, windows)] {
+        let sizes: Option<Vec<u64>> = files
+            .iter()
+            .map(|file| {
+                (mime(file).is_some() || video_mime(file).is_some()).then_some(())?;
+                std::fs::metadata(file).ok().filter(std::fs::Metadata::is_file).map(|info| info.len())
+            })
+            .collect();
+        let Some(sizes) = sizes.filter(|_| !files.is_empty()) else { continue };
+        let mut total = 0;
+        let over = files.iter().zip(&sizes).find(|(_, size)| {
+            total += **size;
+            total > MAX_LOCAL_ATTACHMENT_BYTES
+        });
+        return over.filter(|(file, _)| video_mime(file).is_some()).map(|(file, _)| file.clone());
+    }
+    None
+}
+
+/// The video types a prompt attaches by extension.
+fn video_mime(path: &str) -> Option<&'static str> {
+    let extension = Path::new(path).extension()?.to_string_lossy().to_lowercase();
+    Some(match extension.as_str() {
+        "m4v" => "video/x-m4v",
+        "mov" => "video/quicktime",
+        "mp4" => "video/mp4",
+        _ => return None,
+    })
+}
+
 /// `readLocalAttachment`: images and PDFs by extension, within `max` bytes; SVGs as text.
 fn read_local_attachment(path: &str, max: u64) -> Option<Local> {
     let mime = mime(path)?;
@@ -247,6 +309,11 @@ pub fn normalize_pasted_filepath(value: &str, windows: bool) -> String {
     }
     if windows {
         return raw.to_owned();
+    }
+    if let [drive, b':', b'\\' | b'/', ..] = raw.as_bytes()
+        && drive.is_ascii_alphabetic()
+    {
+        return format!("/mnt/{}/{}", char::from(drive.to_ascii_lowercase()), raw[3..].replace('\\', "/"));
     }
     // `raw.replace(/\\(.)/g, "$1")`: `.` stops at line terminators.
     let mut out = String::with_capacity(raw.len());
@@ -366,6 +433,13 @@ mod tests {
     // Windows paste shapes, which no test on another system reaches: drive and UNC file URLs, and `\` as a separator.
     #[test]
     fn windows_pastes_normalize_and_split_as_typescript_does() {
+        for (path, windows, expected) in [
+            (r"C:\Users\me\a.png", false, "/mnt/c/Users/me/a.png"),
+            (r#""D:/shots/one image.png""#, false, "/mnt/d/shots/one image.png"),
+            (r"C:\Users\me\a.png", true, r"C:\Users\me\a.png"),
+        ] {
+            assert_eq!(normalize_pasted_filepath(path, windows), expected);
+        }
         assert_eq!(normalize_pasted_filepath("file:///C:/Users/a.png", true), "C:\\Users\\a.png");
         assert_eq!(normalize_pasted_filepath("file://host/share/a.png", true), "\\\\host\\share\\a.png");
         assert_eq!(
@@ -386,7 +460,7 @@ mod tests {
     #[test]
     fn a_rooted_path_takes_the_working_directorys_drive() {
         let entry = json!({ "files": [{ "uri": "data:image/png;base64,AA", "path": "/tmp/a b.png" }] });
-        let uri = files_for_server(&entry, true)[0]["source"]["uri"].as_str().unwrap().to_owned();
+        let uri = files_for_server(&entry, true, None)[0]["source"]["uri"].as_str().unwrap().to_owned();
         assert!(uri.starts_with("file:///") && uri.ends_with(":/tmp/a%20b.png"), "{uri}");
     }
 }

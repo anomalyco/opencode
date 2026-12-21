@@ -3,21 +3,19 @@ import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AI, ai, Media } from "../../src/effect.js"
 import type { ImageRequestInput } from "../../src/image.js"
-import { MiniMax } from "../../src/providers.js"
+import { MiniMax } from "../../src/providers/minimax.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 
-const minimax = MiniMax.configure({ apiKey: "test" })
+const minimax = MiniMax.minimax({ apiKey: "test" })
+const image = (id: string) => minimax.image(id, { api: "minimax-images" })
 const imageResponse = JSON.stringify({ data: { image_urls: ["https://cdn.minimax.test/a.jpeg"] } })
 
 /** The JSON body MiniMax receives for a request. */
-const sent = (
-  request: Omit<ImageRequestInput<ReturnType<typeof minimax.image>>, "model" | "prompt">,
-  model = "image-01",
-) =>
+const sent = (request: Omit<ImageRequestInput<ReturnType<typeof image>>, "model" | "prompt">, model = "image-01") =>
   Effect.gen(function* () {
     let body: unknown
-    yield* ai.image.generate({ model: minimax.image(model), prompt: "test", ...request }).pipe(
+    yield* ai.image.generate({ model: image(model), prompt: "test", ...request }).pipe(
       Effect.provide(
         AI.layer.pipe(
           Layer.provide(
@@ -33,12 +31,12 @@ const sent = (
   })
 
 const failure = (
-  request: Omit<ImageRequestInput<ReturnType<typeof minimax.image>>, "model" | "prompt">,
+  request: Omit<ImageRequestInput<ReturnType<typeof image>>, "model" | "prompt">,
   model = "image-01",
   response = imageResponse,
 ) =>
   ai.image
-    .generate({ model: minimax.image(model), prompt: "test", ...request })
+    .generate({ model: image(model), prompt: "test", ...request })
     .pipe(
       Effect.provide(
         AI.layer.pipe(Layer.provide(fixedResponse(response, { headers: { "content-type": "application/json" } }))),
@@ -50,28 +48,29 @@ describe("MiniMax Images", () => {
   it.effect("generates through the MiniMax image API", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: MiniMax.configure({
+        model: MiniMax.minimax({
           apiKey: "test",
           baseURL: "https://api.minimax.test/v1",
-          http: { headers: { "x-default": "yes" }, body: { configured: true } },
-        }).image("image-01"),
+          headers: { "x-default": "yes" },
+          body: { configured: true },
+        }).image("image-01", { api: "minimax-images" }),
         prompt: "A girl stands by the library window",
         n: 2,
         aspect: "16:9",
         images: [Media.url("https://example.test/face.jpg")],
-        providerOptions: { responseFormat: "url", response_format: "base64", promptOptimizer: true, seed: 7 },
+        native: { responseFormat: "url", response_format: "base64", promptOptimizer: true, seed: 7 },
         http: { headers: { "x-request": "yes" }, body: { future_option: "http" } },
       })
 
       expect(response.images).toHaveLength(2)
-      expect(yield* response.images[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+      expect(yield* ai.bytes(response.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
       // MiniMax documents that output URLs expire after 24 hours; the test clock starts at 0.
       expect(response.images[1].source).toEqual({
         type: "url",
         url: "https://cdn.minimax.test/b.jpeg",
         expiresAt: 24 * 60 * 60 * 1000,
       })
-      expect(response.providerMetadata).toEqual({ minimax: { id: "trace-1", successCount: 2, failedCount: 0 } })
+      expect(response.native).toEqual({ minimax: { id: "trace-1", successCount: 2, failedCount: 0 } })
     }).pipe(
       Effect.provide(
         AI.layer.pipe(
@@ -115,7 +114,7 @@ describe("MiniMax Images", () => {
   it.effect("asks for base64 by default and keeps an explicit url format", () =>
     Effect.gen(function* () {
       expect(yield* sent({})).toEqual({ model: "image-01", prompt: "test", response_format: "base64" })
-      expect(yield* sent({ providerOptions: { responseFormat: "url" } })).toMatchObject({ response_format: "url" })
+      expect(yield* sent({ native: { responseFormat: "url" } })).toMatchObject({ response_format: "url" })
     }),
   )
 
@@ -161,11 +160,11 @@ describe("MiniMax Images", () => {
   it.effect("fails with the closest size when MiniMax can't honor the shape", () =>
     Effect.gen(function* () {
       const tooLarge = yield* failure({ aspect: "16:9", resolution: "4K" })
-      expect(tooLarge.reason._tag).toBe("UnsupportedOperation")
+      expect(tooLarge.reason._tag).toBe("Unsupported")
       expect(tooLarge.message).toContain("closest size it takes is 2048x1152 (16:9)")
 
       const live = yield* failure({ aspect: "5:4" }, "image-01-live")
-      expect(live.reason._tag).toBe("UnsupportedOperation")
+      expect(live.reason._tag).toBe("Unsupported")
       expect(live.message).toContain("image-01-live can't render 5:4; the closest size it takes is 1152x864 (4:3)")
 
       const liveWide = yield* failure({ aspect: "21:9" }, "image-01-live")
@@ -187,12 +186,12 @@ describe("MiniMax Images", () => {
       const images = yield* failure({
         images: [Media.url("https://example.test/a.jpg"), Media.url("https://example.test/b.jpg")],
       })
-      expect(images.reason._tag).toBe("UnsupportedOperation")
+      expect(images.reason._tag).toBe("Unsupported")
 
-      const both = yield* failure({ aspect: "16:9", providerOptions: { width: 1024, height: 512 } })
+      const both = yield* failure({ aspect: "16:9", native: { width: 1024, height: 512 } })
       expect(both.reason._tag).toBe("InvalidRequest")
 
-      expect(yield* sent({ providerOptions: { width: 1024, height: 512 } })).toMatchObject({ width: 1024, height: 512 })
+      expect(yield* sent({ native: { width: 1024, height: 512 } })).toMatchObject({ width: 1024, height: 512 })
     }),
   )
 
@@ -202,9 +201,9 @@ describe("MiniMax Images", () => {
         [1002, "RateLimit"],
         [1004, "Authentication"],
         [1008, "QuotaExceeded"],
-        [1026, "ContentPolicy"],
+        [1026, "ContentFilter"],
         [2013, "InvalidRequest"],
-        [9999, "ProviderInternal"],
+        [9999, "Provider"],
       ] as const
       yield* Effect.forEach(cases, ([code, tag]) =>
         failure(
@@ -223,10 +222,10 @@ describe("MiniMax Images", () => {
           base_resp: { status_code: 0, status_msg: "success" },
         }),
       )
-      expect(blocked.reason._tag).toBe("ContentPolicy")
+      expect(blocked.reason._tag).toBe("ContentFilter")
 
       const empty = yield* failure({}, "image-01", JSON.stringify({ data: {}, base_resp: { status_code: 0 } }))
-      expect(empty.reason._tag).toBe("InvalidProviderOutput")
+      expect(empty.reason._tag).toBe("InvalidOutput")
     }),
   )
 })

@@ -3,7 +3,7 @@ export * as Iroh from "./iroh.js"
 import type { BiStream, Endpoint, Incoming } from "@number0/iroh"
 import { Context, Effect, Option, Semaphore } from "effect"
 import { Identity } from "./identity.js"
-import loadBinding from "./iroh-binding.js"
+import loadBinding, { type Binding } from "./iroh-binding.js"
 import { Link } from "./link.js"
 import { Machines } from "./machines.js"
 
@@ -36,28 +36,40 @@ export const Testing = Context.Reference<{
   readonly watch: (endpoint: Endpoint) => void
 }>("@opencode/MachineIroh/Testing", { defaultValue: () => ({ offline: false, load: loadBinding, watch: () => {} }) })
 
+export interface ListenOptions {
+  /**
+   * Custom Iroh relay server URLs (`http://` or `https://`), `false` or `[]` to disable relays (direct UDP only),
+   * or `undefined` to use n0's public relays.
+   */
+  readonly relays?: ReadonlyArray<string> | false
+}
+
 /**
  * Binds the home's endpoint with the home key and serves every link that arrives on it, each as the WebSocket route
  * serves one, until the scope closes. `admit` is asked before each connection, as the route reads its flag on each
  * upgrade. Fails when the binding is missing or cannot bind; links then keep coming over WebSockets only.
  */
-export const listen = Effect.fn("Iroh.listen")(function* (admit: Effect.Effect<boolean>) {
+export const listen = Effect.fn("Iroh.listen")(function* (admit: Effect.Effect<boolean>, options?: ListenOptions) {
   const testing = yield* Testing
   const identity = yield* Identity.Service
   const services = yield* Effect.context<Machines.Service | Identity.Service>()
   const binding = yield* Effect.tryPromise(() => testing.load())
   if (!binding) return yield* Effect.fail(new Error("no Iroh build for this platform"))
-  const builder = binding.Endpoint.builder()
-  // The development default: n0's public relays and address lookup.
-  if (testing.offline) {
-    builder.applyMinimal()
-    builder.bindAddr("127.0.0.1:0")
-  } else builder.applyN0()
-  builder.secretKey(Array.from(yield* identity.seed()))
-  builder.alpns([ALPN])
+  const seed = Array.from(yield* identity.seed())
+  const builder = yield* Effect.try(() => {
+    const builder = binding.Endpoint.builder()
+    configureBuilder(builder, binding, testing.offline, options?.relays)
+    builder.secretKey(seed)
+    builder.alpns([ALPN])
+    return builder
+  })
   const endpoint = yield* Effect.acquireRelease(
     Effect.tryPromise(() => builder.bind()),
     (endpoint) => Effect.promise(() => endpoint.close()),
+  )
+  const machines = yield* Machines.Service
+  machines.configureRelays(
+    !testing.offline && Array.isArray(options?.relays) && options.relays.length > 0 ? "custom" : "public",
   )
   testing.watch(endpoint)
   const handshakes = Semaphore.makeUnsafe(MAX_HANDSHAKES)
@@ -72,6 +84,27 @@ export const listen = Effect.fn("Iroh.listen")(function* (admit: Effect.Effect<b
   )
   return endpoint
 })
+
+function configureBuilder(
+  builder: ReturnType<Binding["Endpoint"]["builder"]>,
+  binding: Binding,
+  offline: boolean,
+  relays: ReadonlyArray<string> | false | undefined,
+) {
+  if (offline) {
+    builder.applyMinimal()
+    builder.bindAddr("127.0.0.1:0")
+    return
+  }
+  if (relays === false || (Array.isArray(relays) && relays.length === 0)) {
+    builder.applyN0DisableRelay()
+    return
+  }
+  // applyN0() must precede relayMode(): Endpoint.builder() starts empty without a crypto provider or pkarr discovery,
+  // and calling applyN0() afterwards silently overwrites the custom relay map with n0 defaults.
+  builder.applyN0()
+  if (relays !== undefined) builder.relayMode(binding.RelayMode.customFromUrls([...relays]))
+}
 
 const flush = (stream: BiStream) =>
   Effect.tryPromise(async () => {
@@ -150,7 +183,8 @@ export const carrier = (stream: BiStream, drop: () => void): Link.Carrier => {
         const read = new Uint8Array(yield* Effect.tryPromise(() => stream.recv.read(CHUNK)))
         if (read.length === 0) return yield* new Link.Closed()
         if (held.length - end < read.length) {
-          const next = new Uint8Array(Math.max(length, end - offset + read.length))
+          const needed = Math.max(length, end - offset + read.length)
+          const next = held.length >= needed ? held : new Uint8Array(needed)
           next.set(held.subarray(offset, end))
           held = next
           end -= offset
@@ -161,26 +195,28 @@ export const carrier = (stream: BiStream, drop: () => void): Link.Carrier => {
       }
     })
   return {
-    send: (message) => {
-      const framed = new Uint8Array(2 + message.length)
-      new DataView(framed.buffer).setUint16(0, message.length)
-      framed.set(message, 2)
-      return Effect.tryPromise(() => {
-        // Avoid the iterator: an indexed copy is ~22x faster than Array.from for 64 KiB in Bun.
-        const bytes = new Array<number>(framed.length)
-        for (let i = 0; i < framed.length; i++) bytes[i] = framed[i]
+    send: (message) =>
+      Effect.tryPromise(() => {
+        // Avoid the iterator and an intermediate Uint8Array: write the 2-byte length prefix + payload directly.
+        const bytes = new Array<number>(2 + message.length)
+        bytes[0] = (message.length >>> 8) & 0xff
+        bytes[1] = message.length & 0xff
+        for (let i = 0; i < message.length; i++) bytes[i + 2] = message[i]
         return stream.send.writeAll(bytes)
       }).pipe(
         Effect.timeout(STALL),
         Effect.catchCause(() => Effect.sync(drop)),
-      )
-    },
+      ),
     receive: Effect.gen(function* () {
       yield* fill(2)
       const length = (held[offset] << 8) | held[offset + 1]
       yield* fill(2 + length)
       const message = held.slice(offset + 2, offset + 2 + length)
       offset += 2 + length
+      if (offset === end) {
+        offset = 0
+        end = 0
+      }
       return message
     }).pipe(Effect.mapError(() => new Link.Closed())),
   }

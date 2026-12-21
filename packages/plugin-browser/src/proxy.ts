@@ -29,6 +29,18 @@ export type StreamTransport = {
   onReset?(listener: () => void): () => void
 }
 
+export type RejectedRequest = {
+  readonly method: "HTTP" | "CONNECT" | "WS"
+  readonly host: string
+  readonly port: number
+  readonly error: Error
+}
+
+export type ProxyOptions = {
+  /** Invoked when the proxy actually writes a 502 Bad Gateway response (never on client cancellations). */
+  readonly onRejected?: (rejection: RejectedRequest) => void
+}
+
 export type ProxyTransport = Transport | StreamTransport
 export type Proxy = Awaited<ReturnType<typeof make>>
 
@@ -42,7 +54,23 @@ function isStreamTransport(transport: ProxyTransport): transport is StreamTransp
 }
 
 // Desktop-only leaf. This listener is never loaded by the server plugin.
-export async function make(transport: ProxyTransport) {
+export async function make(transport: ProxyTransport, options?: ProxyOptions) {
+  const reportRejected = (
+    method: RejectedRequest["method"],
+    rawUrl: string | undefined,
+    connectMethod: boolean,
+    error: unknown,
+  ) => {
+    if (!options?.onRejected || !BrowserProxyMachine.admits(state)) return
+    const err = asError(error)
+    if (err.name === "AbortError") return
+    const dest = parseRawHostPort(rawUrl, connectMethod)
+    try {
+      options.onRejected({ method, host: dest.host, port: dest.port, error: err })
+    } catch {
+      // Diagnostic observers must never disrupt proxy error handling.
+    }
+  }
   const username = randomBytes(16).toString("hex")
   const password = randomBytes(32).toString("hex")
   const expected = Buffer.from(`Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`)
@@ -119,10 +147,7 @@ export async function make(transport: ProxyTransport) {
       scheduling: "lifo",
     })
     // Intercept async socket creation so each pooled socket dials through the attachment's tunnel.
-    const createConnection = (
-      _options: unknown,
-      callback?: (error: Error | null, socket?: Duplex) => void,
-    ) => {
+    const createConnection = (_options: unknown, callback?: (error: Error | null, socket?: Duplex) => void) => {
       const abort = new AbortController()
       if (!callback) throw new Error("Browser proxy pool requires async createConnection callback")
       void connect(destination, abort.signal).then(
@@ -152,7 +177,8 @@ export async function make(transport: ProxyTransport) {
 
   const server = createServer({ maxHeaderSize: 64 * 1024 }, (incoming, response) => {
     void forward(incoming, response, agentForOrigin, authorized).catch((error: unknown) => {
-      if (!response.headersSent) {
+      if (!response.headersSent && !response.destroyed) {
+        reportRejected("HTTP", incoming.url, false, error)
         const body = error instanceof Error ? error.message.slice(0, 256) : "Bad Gateway"
         response.writeHead(502, {
           connection: "close",
@@ -233,9 +259,12 @@ export async function make(transport: ProxyTransport) {
       } finally {
         socket.off("close", cancel)
       }
-    })().catch(() => {
+    })().catch((error: unknown) => {
       opened?.destroy()
-      if (!socket.destroyed) socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      if (!socket.destroyed) {
+        reportRejected(connectMethod ? "CONNECT" : "WS", incoming.url, connectMethod, error)
+        socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      }
     })
   }
   server.on("connect", (incoming, socket, head) => upgrade(incoming, socket, head, true))
@@ -387,6 +416,19 @@ function target(url: URL) {
     host: url.hostname.replace(/^\[|\]$/g, ""),
     port: url.port ? Number(url.port) : url.protocol === "https:" || url.protocol === "wss:" ? 443 : 80,
   })
+}
+
+function parseRawHostPort(
+  rawUrl: string | undefined,
+  connectMethod: boolean,
+): { readonly host: string; readonly port: number } {
+  const url = parseURL(connectMethod ? `https://${rawUrl ?? ""}` : rawUrl)
+  if (!url) return { host: "invalid", port: 0 }
+  const port = url.port ? Number(url.port) : url.protocol === "https:" || url.protocol === "wss:" ? 443 : 80
+  return {
+    host: url.hostname.replace(/^\[|\]$/g, "") || "invalid",
+    port: Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : 0,
+  }
 }
 
 class TunnelSocket extends Duplex {

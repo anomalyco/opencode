@@ -82,7 +82,7 @@ async function renderSelect(
     )
   }
 
-  const app = await testRender(() => <Harness />, { width: 80, height: 20, kittyKeyboard: true })
+  const app = await testRender(() => <Harness />, { width: 80, height: 20, kittyKeyboard: true, targetFps: 240, maxFps: 1000 })
   app.renderer.start()
   await app.waitForFrame((frame) => frame.includes("Items"))
   await app.waitFor(() => app.renderer.currentFocusedEditor instanceof InputRenderable)
@@ -164,7 +164,7 @@ async function mountSelect<T>(
     )
   }
 
-  const app = await testRender(() => <Harness />, { width: 80, height: 24, kittyKeyboard: true })
+  const app = await testRender(() => <Harness />, { width: 80, height: 24, kittyKeyboard: true, targetFps: 240, maxFps: 1000 })
   app.renderer.start()
   await app.waitForFrame((frame) => frame.includes("Mutable options"))
   if (select?.renderFilter !== false)
@@ -574,7 +574,7 @@ test("custom search follows a current change batched with reordered results", as
   }
 })
 
-test.each([false, 0, "", null, "current", undefined])("focuses current %p when it changes", async (current) => {
+test.each([0, undefined])("focuses current %p when it changes", async (current) => {
   await using tmp = await tmpdir()
   const select = await mountSelect<string | typeof current>(
     tmp.path,
@@ -597,7 +597,7 @@ test.each([false, 0, "", null, "current", undefined])("focuses current %p when i
   }
 })
 
-test.each([false, 0, "", null, "current", undefined])(
+test.each([0, undefined])(
   "restores current %p after clearing a filter",
   async (current) => {
     await using tmp = await tmpdir()

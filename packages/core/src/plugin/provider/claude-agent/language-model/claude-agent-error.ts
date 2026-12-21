@@ -6,6 +6,10 @@ export class Failure extends Error {
   constructor(
     message: string,
     readonly limited: boolean,
+    /** How long until the refused usage window resets, when Claude Code reported one. */
+    readonly retryAfterMs?: number,
+    /** The rejected usage window Claude Code reported, as JSON, so plugins can read it without parsing the message. */
+    readonly body?: string,
   ) {
     super(message)
   }
@@ -46,8 +50,12 @@ export function make() {
         ? ` Resets at ${new Date(rejected.resetsAt * 1000).toLocaleString(undefined, { timeZoneName: "short" })}.`
         : ""
     const text = limit + reset
+    const retryAfterMs =
+      limited && rejected?.resetsAt ? Math.max(0, Math.ceil(rejected.resetsAt * 1000 - Date.now())) : undefined
 
-    if (text) return new Failure(text, limited)
+    const body = limited && rejected ? JSON.stringify(rejected) : undefined
+
+    if (text) return new Failure(text, limited, retryAfterMs, body)
     if (status) return new Failure(`Claude Code could not finish its reply (HTTP ${status})`, limited)
     return new Failure("Claude Code could not finish its reply", limited)
   }

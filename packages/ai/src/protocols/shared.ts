@@ -3,14 +3,10 @@ import { Effect, Option, Predicate, Schema, SchemaGetter, SchemaTransformation }
 import { Headers, HttpClientRequest } from "effect/http"
 import { Media } from "../media.js"
 import {
-  InvalidProviderOutputError,
-  InvalidRequestError,
-  UnsupportedOperationError,
   AIError,
   AssistantMessage,
   type LLMRequest,
   SystemMessage,
-  ToolDefinition,
   ToolMessage,
   type ContentPart,
   MediaPart,
@@ -21,14 +17,18 @@ import {
   type ToolCallPart,
   type ToolEntry,
   type ToolResultPart,
+  Usage,
 } from "../schema/index.js"
 import { Json, decodeJson, encodeJson } from "../utils/json.js"
 import { isRecord } from "../utils/record.js"
-import { foldTools, toolsUpdate, withdrawnTools } from "../tool-updates.js"
+import { flattenTools, foldTools, toolsUpdate, withdrawnTools } from "../tool-updates.js"
+import { reportedCode } from "../utils/provider-codes.js"
 export { Json, decodeJson, encodeJson, isRecord }
+export { flattenTools }
 
 const isJson = Schema.is(Schema.Json)
 export const JsonObject = Schema.Record(Schema.String, Schema.Unknown)
+export type JsonObject = typeof JsonObject.Type
 export const optionalArray = <const S extends Schema.Top>(schema: S) => Schema.optional(Schema.Array(schema))
 export const optionalNull = <const S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema))
 /** Optional provider field where an explicit `null` means absent, so decoding never yields `null`. */
@@ -70,12 +70,15 @@ const decodeCopilotBilling = Schema.decodeUnknownOption(CopilotBilling)
  */
 export const reportedBilling = (usage: unknown, ...frames: ReadonlyArray<unknown>) => {
   const reported = Option.getOrUndefined(Schema.decodeUnknownOption(ReportedBilling)(usage))?.cost
-  if (reported !== undefined) return { cost: reported }
+  if (reported !== undefined) return { cost: charged(reported) }
   const nanoAiu = frames
     .map((frame) => Option.getOrUndefined(decodeCopilotBilling(frame))?.copilot_usage.total_nano_aiu)
     .find((value) => value !== undefined)
-  return nanoAiu === undefined ? {} : { cost: nanoAiu / 100_000_000_000 }
+  return nanoAiu === undefined ? {} : { cost: charged(nanoAiu / 100_000_000_000) }
 }
+
+/** USD a host reported it charged, as `Usage.cost`. */
+export const charged = (usd: number) => ({ usd, source: "provider" as const })
 
 /**
  * The filter that blocked a response, from maps keyed by filter name: Azure's `content_filter_results`
@@ -172,12 +175,50 @@ export const totalTokens = (
  *
  * If `total` is `undefined`, returns `undefined` (we don't fabricate
  * counts). If `subtrahend` is `undefined`, returns `total` unchanged. The
- * provider-native breakdown stays available on `Usage.providerMetadata` for debugging.
+ * provider-native breakdown stays available on `Usage.native` for debugging.
  */
 export const subtractTokens = (total: number | undefined, subtrahend: number | undefined): number | undefined => {
   if (total === undefined) return undefined
   if (subtrahend === undefined) return total
   return Math.max(0, total - subtrahend)
+}
+
+/**
+ * An image, audio or video flow of token meters from the counts a provider reported. A missing or zero count gets no
+ * meter, so a modality the request didn't use leaves no empty entry.
+ */
+export const tokenFlow = (input: number | undefined, output: number | undefined) => {
+  const meter = (tokens: number | undefined) => (tokens === undefined || tokens <= 0 ? undefined : { tokens })
+  return meter(input) === undefined && meter(output) === undefined
+    ? undefined
+    : { input: meter(input), output: meter(output) }
+}
+
+/** Image, audio and video token flows from per-modality counts, as Gemini and Interactions report them. */
+export const modalityUsage = (
+  input: ReadonlyArray<ModalityTokens> | undefined,
+  output: ReadonlyArray<ModalityTokens> | undefined,
+) => {
+  const count = (counts: ReadonlyArray<ModalityTokens> | undefined, modality: string) =>
+    (counts ?? [])
+      .filter((item) => item.modality.toLowerCase() === modality)
+      .reduce((sum, item) => sum + (item.tokens ?? 0), 0)
+  const flow = (modality: string) => tokenFlow(count(input, modality), count(output, modality))
+  return { image: flow("image"), audio: flow("audio"), video: flow("video") }
+}
+
+interface ModalityTokens {
+  readonly modality: string
+  readonly tokens?: number
+}
+
+/** xAI reports what it charged as `cost_in_usd_ticks`, ten-billionths of a USD. */
+const XAIBilling = Schema.Struct({ cost_in_usd_ticks: billedAmount })
+
+/** The USD an xAI media endpoint reported in its raw `usage`, as a `Usage`; undefined when it reported none. */
+export const xaiUsage = (usage: unknown) => {
+  const ticks = Option.getOrUndefined(Schema.decodeUnknownOption(XAIBilling)(usage))?.cost_in_usd_ticks
+  return ticks === undefined ? undefined : new Usage({ cost: charged(ticks / 10_000_000_000) })
 }
 
 /**
@@ -202,7 +243,7 @@ export const fitThinkingBudget = (budget: number, maxTokens: number | undefined,
 
 export const eventError = (route: string, message: string, body?: string, cause?: unknown) =>
   new AIError({
-    reason: new InvalidProviderOutputError({ route, message, body, cause }),
+    reason: new AIError.InvalidOutput({ route, message, body, cause, code: reportedCode(body, undefined) }),
   })
 
 export const parseJson = (route: string, input: string, message: string) =>
@@ -304,15 +345,8 @@ export const mediaReference = (
  * Lift a tool-result file into a `MediaPart`. Tool files carry either a data URL, a URI, or raw base64 in
  * `uri`; the declared `mime` wins over any data-URL prefix so tool authors control the type the model sees.
  */
-export const toolFileMedia = (item: Tool.FileContent): MediaPart => {
-  const parsed = Media.parseDataUrl(item.uri)
-  const asset = parsed
-    ? Media.from({ ...parsed.source, mediaType: item.mime })
-    : item.uri.includes("://")
-      ? Media.url(item.uri, { mediaType: item.mime })
-      : Media.base64(item.uri, item.mime)
-  return MediaPart.make(asset, { filename: item.name })
-}
+export const toolFileMedia = (item: Tool.FileContent): MediaPart =>
+  MediaPart.make(Media.fromToolFile(item), { filename: item.name })
 
 export const toolResultText = (part: ToolResultPart) => {
   if (part.result.type === "text") return String(part.result.value)
@@ -340,7 +374,7 @@ export const errorText = (error: unknown) => {
  */
 export const invalidRequest = (message: string, cause?: unknown) =>
   new AIError({
-    reason: new InvalidRequestError({ message, cause }),
+    reason: new AIError.InvalidRequest({ message, cause }),
   })
 
 /**
@@ -357,7 +391,7 @@ export const unsupportedOperation = (input: {
   readonly cause?: unknown
 }) =>
   new AIError({
-    reason: new UnsupportedOperationError({
+    reason: new AIError.Unsupported({
       operation: input.operation,
       message: input.message,
       provider: input.provider,
@@ -365,21 +399,6 @@ export const unsupportedOperation = (input: {
       cause: input.cause,
     }),
   })
-
-/**
- * Lower namespaces to flat definitions for protocols without a native
- * namespace construct. Leaf names join their namespace path with `_` because
- * `.` is not broadly accepted in provider tool names. A no-op on tools `flattenRequest` already flattened; adapters call
- * it to type their tools.
- */
-export const flattenTools = (tools: ReadonlyArray<ToolEntry>, path: ReadonlyArray<string> = []) => {
-  const flat = tools.flatMap((tool): ReadonlyArray<ToolDefinition> => {
-    if (tool.type === "namespace") return flattenTools(tool.tools, [...path, tool.name])
-    if (path.length === 0) return [tool]
-    return [new ToolDefinition({ ...tool, name: [...path, tool.name].join("_") })]
-  })
-  return [...new Map(flat.map((tool) => [tool.name, tool])).values()]
-}
 
 /**
  * The request as a protocol without native namespaces sees it: tools, tool updates, past calls and a forced choice all
@@ -416,15 +435,6 @@ export const flattenRequest = (request: LLMRequest): LLMRequest => {
     messages,
     toolChoice: flattenToolChoice(request.toolChoice, all, declared),
   }
-}
-
-/**
- * @deprecated Routes without native namespaces already receive flattened requests; use `flattenRequest`. Removed in
- * the next minor.
- */
-export const flattenToolRequest = (request: LLMRequest) => {
-  const flat = flattenRequest(request)
-  return { tools: flattenTools(flat.tools), request: flat }
 }
 
 // A forced choice names a namespaced tool by its path (`crm.lookup`); point it at the flattened definition.
@@ -489,7 +499,7 @@ const formatContentTypes = (types: ReadonlyArray<ContentType>) => {
 export const supportsContent = <const Type extends ContentType>(
   part: ContentPart,
   types: ReadonlyArray<Type>,
-): part is Extract<ContentPart, { readonly type: Type }> => (types as ReadonlyArray<ContentType>).includes(part.type)
+): part is Extract<ContentPart, { readonly type: Type }> => types.some((type) => type === part.type)
 
 export const unsupportedContent = (
   route: string,
@@ -537,14 +547,9 @@ const buildJsonPost = (
  * send JSON with a stale content type. The body is passed pre-encoded so
  * routes can choose between
  * `Schema.encodeSync(payload)` and `ProviderShared.encodeJson(payload)`.
- * A `zstd` or `gzip` encoding compresses the body and sets `content-encoding`;
+ * A `zstd` or `gzip` encoding compresses the body off the JS event loop via async `node:zlib`, so large
+ * multimodal payloads do not stall concurrent sessions, PTYs, or UI streams, and sets `content-encoding`;
  * it falls back to plain JSON when the runtime has no zlib.
- */
-export const jsonPost = (input: JsonPostInput) => buildJsonPost(input, compressBody(input.body, input.encoding))
-
-/**
- * Effectful variant of `jsonPost` that runs gzip/zstd compression off the JS event loop via async `node:zlib`
- * so large multimodal payloads do not stall concurrent sessions, PTYs, or UI streams.
  */
 export const jsonPostEffect = (input: JsonPostInput) =>
   Effect.map(compressBodyAsync(input.body, input.encoding), (compressed) => buildJsonPost(input, compressed))
@@ -552,25 +557,13 @@ export const jsonPostEffect = (input: JsonPostInput) =>
 const fastGzipThreshold = 2 * 1024 * 1024
 const gzipOptions = (text: string) => (text.length > fastGzipThreshold ? { level: 1 } : {})
 
-function compressBody(text: string, encoding: RequestEncoding | undefined) {
-  if (encoding === undefined || encoding === "none") return undefined
-  // Looked up at call time instead of imported: a runtime without node:zlib or its zstd export
-  // (browsers, older Node, some workerd setups) sends plain JSON rather than failing to load this module.
-  const zlib = globalThis.process?.getBuiltinModule?.("node:zlib")
-  try {
-    const body = encoding === "zstd" ? zlib?.zstdCompressSync?.(text) : zlib?.gzipSync(text, gzipOptions(text))
-    return body && { encoding, body }
-  } catch {
-    // Compression is an optimization, so a failure sends plain JSON instead of failing the request.
-    return undefined
-  }
-}
-
-function compressBodyAsync(
+export function compressBodyAsync(
   text: string,
   encoding: RequestEncoding | undefined,
 ): Effect.Effect<{ readonly encoding: RequestEncoding; readonly body: Uint8Array } | undefined> {
   if (encoding === undefined || encoding === "none") return Effect.succeed(undefined)
+  // Looked up at call time instead of imported: a runtime without node:zlib or its zstd export
+  // (browsers, older Node, some workerd setups) sends plain JSON rather than failing to load this module.
   const zlib = globalThis.process?.getBuiltinModule?.("node:zlib")
   if (!zlib) return Effect.succeed(undefined)
   return Effect.callback((resume) => {

@@ -95,7 +95,7 @@ const calls = createFetch((url) => {
   if (url.pathname === "/api/info") return json(INFO)
   if (url.pathname === "/api/pair")
     return pairFails
-      ? json({ _tag: "ServiceUnavailable", message: "Pairing is disabled" }, { status: 503 })
+      ? json({ _tag: "ForbiddenError", message: "Blocked by configuration policy: remote access is turned off" }, { status: 403 })
       : json({ code: "XK7Q2M", expires_in: 600 })
   if (url.pathname === "/api/mcp") return json({ location, data: servers })
   if (url.pathname === "/api/plugin") return json({ location, data: PLUGINS })

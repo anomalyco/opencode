@@ -36,6 +36,8 @@ impl History {
         let file = state.clone();
         writer.run(move || {
             let mut history = jsonl::History::load(&file);
+            // The kept videos no entry names go once both files are read and rewritten.
+            super::media::prune_prompt_media(&file, std::time::SystemTime::now());
             let Ok(mut memory) = slot.lock() else { return };
             for entry in memory.early.take().unwrap_or_default() {
                 history.append(entry);
@@ -50,8 +52,9 @@ impl History {
         cursor.step(memory.history.entries(), direction, input, current)
     }
 
-    /// `append(entry)`: in memory at once, and written after the load and every earlier entry.
-    pub fn append(&self, _app: &App, entry: Value) {
+    /// `append(entry)`: in memory at once, and written after the load and every earlier entry. The written entry keeps
+    /// its videos as files (`persistablePrompt`), which replaces the one in memory once they are written.
+    pub fn append(&self, _app: &App, entry: Value, server: String) {
         let Ok(mut memory) = self.memory.lock() else { return };
         let added = memory.history.append(entry.clone());
         if let Some(early) = memory.early.as_mut().filter(|_| added) {
@@ -59,8 +62,15 @@ impl History {
         }
         drop(memory);
         let Some((state, writer)) = self.file.clone().filter(|_| added) else { return };
+        let memory = self.memory.clone();
         writer.run(move || {
-            if let Err(error) = jsonl::save_history(&state, &entry) {
+            let persisted = super::media::persistable(&entry, &state, &server);
+            if persisted != entry
+                && let Ok(mut memory) = memory.lock()
+            {
+                memory.history.replace(&entry, persisted.clone());
+            }
+            if let Err(error) = jsonl::save_history(&state, &persisted) {
                 log::warn!("prompt-history.jsonl: {error}");
             }
         });

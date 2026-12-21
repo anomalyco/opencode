@@ -16,7 +16,6 @@ fn fake(text: String) -> Fake {
         "/api/session" => (200, json!({ "data": [], "cursor": {} })),
         "/api/session/ses_p" => (200, json!({ "data": session() })),
         "/api/session/ses_p/message" => (200, json!({ "data": messages(&text), "cursor": {} })),
-        "/api/session/ses_p/permission" => (200, json!({ "data": [] })),
         _ => support::not_found(),
     })
 }
@@ -320,6 +319,7 @@ fn the_tui_disposes_its_plugins_as_it_exits() {
         args: opencode_tui::Args { version: "9.9.9".to_owned(), ..opencode_tui::Args::default() },
         keep: Box::new(()),
         plugins: None,
+        resume_token: None,
     };
     opencode_tui::app::run_on(app, launch, |tui| {
         opencode_tui::plugins::host::add(tui, abi::Plugin { id: "exiting", setup: exiting }.into());
@@ -351,6 +351,7 @@ fn a_headless_tui_refuses_a_program_in_the_foreground() {
         args: opencode_tui::Args::default(),
         keep: Box::new(()),
         plugins: None,
+        resume_token: None,
     };
     opencode_tui::app::run_on(app, launch, |tui| {
         opencode_tui::plugins::host::add(tui, abi::Plugin { id: "running", setup: running }.into());
@@ -391,6 +392,7 @@ fn exit_with_a_saving_plugin() {
         args: opencode_tui::Args::default(),
         keep: Box::new(()),
         plugins: None,
+        resume_token: None,
     };
     opencode_tui::app::run_on(app, launch, |tui| {
         opencode_tui::plugins::host::add(tui, abi::Plugin { id: "saving", setup: saving }.into());
@@ -551,13 +553,15 @@ fn a_second_failure_goes_ahead_of_the_plugin_toasts_that_wait() {
     // `plugins changed` is chatty's toast of each failure, which waits as the burst does: of the seven that waited, the
     // first failure's and `chat 0` to `chat 2` went.
     assert_eq!(shown, ["Plugin failed: second", "chat 3", "chat 4", "chat 5", "plugins changed"]);
-    assert_eq!(opencode_ui::toast::PLUGIN_WAITING, 4);
+    assert_eq!(opencode_tui_ui::toast::PLUGIN_WAITING, 4);
     // A plugin's toast that comes while another's shows and more wait takes its turn behind them.
-    h.tui.toasts.show(opencode_ui::toast::ToastOptions::new(opencode_ui::toast::Variant::Info, "host").keep());
+    h.tui.toasts.show(opencode_tui_ui::toast::ToastOptions::new(opencode_tui_ui::toast::Variant::Info, "host").keep());
     h.tui.keymap.dispatch("chatty.burst", None);
     h.app.advance(Duration::from_millis(1));
     h.tui.toasts.dismiss();
-    h.tui.toasts.show_behind_kept(opencode_ui::toast::ToastOptions::new(opencode_ui::toast::Variant::Info, "late"));
+    h.tui
+        .toasts
+        .show_behind_kept(opencode_tui_ui::toast::ToastOptions::new(opencode_tui_ui::toast::Variant::Info, "late"));
     assert_eq!(title(&h).as_deref(), Some("chat 2"));
 }
 
@@ -576,7 +580,7 @@ fn a_plugin_toast_never_hides_the_report_of_a_failure() {
     let screen = h.wait_for("Plugin failed: boomer");
     assert!(!screen.contains("plugins changed"), "{screen}");
     assert!(h.tui.toasts.pending() > 0, "the plugin's toast waits behind it");
-    h.app.advance(opencode_ui::toast::DEFAULT_DURATION);
+    h.app.advance(opencode_tui_ui::toast::DEFAULT_DURATION);
     h.wait_for("plugins changed");
 }
 

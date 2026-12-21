@@ -256,6 +256,12 @@ describe("Patch", () => {
     expect(Patch.derive("no-newline.txt", [{ oldLines: ["old"], newLines: ["new"] }], "old").content).toBe("new\n")
   })
 
+  test("preserves a trailing blank line", () => {
+    expect(Patch.derive("untouched.txt", [], "a\n\n").content).toBe("a\n\n")
+    expect(Patch.derive("update.txt", [{ oldLines: ["a"], newLines: ["b"] }], "a\n\n").content).toBe("b\n\n")
+    expect(Patch.derive("multiple.txt", [{ oldLines: ["a"], newLines: ["b"] }], "a\n\n\n").content).toBe("b\n\n\n")
+  })
+
   test("disambiguates updates with change context", () => {
     expect(
       Patch.derive(
@@ -275,6 +281,15 @@ describe("Patch", () => {
       Patch.derive("unicode.txt", [{ oldLines: ['He said "hello"'], newLines: ['He said "hi"'] }], "He said “hello”\n")
         .content,
     ).toBe('He said "hi"\n')
+  })
+
+  test("matches canonically equivalent context and old lines without rewriting the rest of the file", () => {
+    const result = Patch.derive(
+      "coffee.txt",
+      [{ changeContext: "café", oldLines: ["the\u0301"], newLines: ["tea"] }],
+      "cafe\u0301\nthé\n",
+    )
+    expect(result.content).toBe("cafe\u0301\ntea\n")
   })
 
   test("matches Unicode minus signs and spaces", () => {

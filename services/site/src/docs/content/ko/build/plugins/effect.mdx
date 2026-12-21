@@ -279,7 +279,7 @@ effect: (ctx) =>
   }),
 ```
 
-스키마: [`Agent.Info`](/api#schema-Agent.Info).
+스키마: [`Agent.Info`](/build/api#schema-Agent.Info).
 
 ```ts
 interface AgentEditor {
@@ -354,7 +354,7 @@ yield* ctx.provider.transform((editor) => {
 })
 ```
 
-스키마: [`Provider.Info`](/api#schema-Provider.Info), [`Model.Info`](/api#schema-Model.Info).
+스키마: [`Provider.Info`](/build/api#schema-Provider.Info), [`Model.Info`](/build/api#schema-Model.Info).
 
 ```ts
 interface ProviderRecord {
@@ -430,7 +430,7 @@ effect: (ctx) =>
   }),
 ```
 
-스키마: [`Model.Info`](/api#schema-Model.Info).
+스키마: [`Model.Info`](/build/api#schema-Model.Info).
 
 ```ts
 interface ModelEditor {
@@ -491,8 +491,8 @@ effect: (ctx) =>
   }),
 ```
 
-스키마: [`Command.Info`](/api#schema-Command.Info),
-[`Session.Inbox.Delivery`](/api#schema-Session.Inbox.Delivery).
+스키마: [`Command.Info`](/build/api#schema-Command.Info),
+[`Session.Inbox.Delivery`](/build/api#schema-Session.Inbox.Delivery).
 
 ```ts
 interface CommandInvocation {
@@ -588,8 +588,8 @@ effect: (ctx) =>
   }),
 ```
 
-스키마: [`Integration.Info`](/api#schema-Integration.Info), [`Integration.Method`](/api#schema-Integration.Method),
-[`Connection.Info`](/api#schema-Connection.Info), [`Form.Answer`](/api#schema-Form.Answer).
+스키마: [`Integration.Info`](/build/api#schema-Integration.Info), [`Integration.Method`](/build/api#schema-Integration.Method),
+[`Connection.Info`](/build/api#schema-Connection.Info), [`Form.Answer`](/build/api#schema-Form.Answer).
 
 ```ts
 type IntegrationOAuthAuthorization = {
@@ -672,8 +672,8 @@ effect: (ctx) =>
   }),
 ```
 
-스키마: [`Mcp.Server`](/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/api#schema-Mcp.LocalConfigEncoded),
-[`Mcp.RemoteConfigEncoded`](/api#schema-Mcp.RemoteConfigEncoded).
+스키마: [`Mcp.Server`](/build/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/build/api#schema-Mcp.LocalConfigEncoded),
+[`Mcp.RemoteConfigEncoded`](/build/api#schema-Mcp.RemoteConfigEncoded).
 
 ```ts
 interface MCPEditor {
@@ -717,7 +717,7 @@ effect: (ctx) =>
   }),
 ```
 
-스키마: [`Plugin.Info`](/api#schema-Plugin.Info), [`Plugin.Source`](/api#schema-Plugin.Source).
+스키마: [`Plugin.Info`](/build/api#schema-Plugin.Info), [`Plugin.Source`](/build/api#schema-Plugin.Source).
 
 ```ts
 interface PluginApi<E = never> {
@@ -758,8 +758,8 @@ effect: (ctx) =>
   }),
 ```
 
-스키마: [`Reference.Info`](/api#schema-Reference.Info), [`Reference.LocalSource`](/api#schema-Reference.LocalSource),
-[`Reference.GitSource`](/api#schema-Reference.GitSource).
+스키마: [`Reference.Info`](/build/api#schema-Reference.Info), [`Reference.LocalSource`](/build/api#schema-Reference.LocalSource),
+[`Reference.GitSource`](/build/api#schema-Reference.GitSource).
 
 ```ts
 interface ReferenceEditor {
@@ -859,10 +859,10 @@ effect: (ctx) =>
   }),
 ```
 
-스키마: [`Session.Info`](/api#schema-Session.Info), [`Model.Ref`](/api#schema-Model.Ref),
-[`Session.Inbox.User`](/api#schema-Session.Inbox.User),
-[`Session.Inbox.Synthetic`](/api#schema-Session.Inbox.Synthetic),
-[`InstructionEntry.Info`](/api#schema-InstructionEntry.Info).
+스키마: [`Session.Info`](/build/api#schema-Session.Info), [`Model.Ref`](/build/api#schema-Model.Ref),
+[`Session.Inbox.User`](/build/api#schema-Session.Inbox.User),
+[`Session.Inbox.Synthetic`](/build/api#schema-Session.Inbox.Synthetic),
+[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info).
 
 ```ts
 type SessionDomain = Pick<
@@ -922,7 +922,7 @@ effect: (ctx) =>
   }),
 ```
 
-스키마: [`Skill.Info`](/api#schema-Skill.Info).
+스키마: [`Skill.Info`](/build/api#schema-Skill.Info).
 
 ```ts
 interface SkillEditor {
@@ -1037,8 +1037,8 @@ yield* ctx.tool.transform((editor) => {
 
 각 모델 요청은 도구 스냅샷을 캡처합니다. 다시 로드와 등록 해제는 다음 스냅샷부터 적용되며 이미 요청이 캡처한 정의나 실행기에는 영향을 주지 않습니다. 실행기가 클로저로 변경 가능한 플러그인 데이터를 참조하면 이후 변경 사항도 반영됩니다. 값을 정의에 고정해야 한다면 변환 안에서 그 값을 캡처하세요.
 
-스키마: [`Tool.Content`](/api#schema-Tool.Content), [`Tool.TextContent`](/api#schema-Tool.TextContent),
-[`Tool.FileContent`](/api#schema-Tool.FileContent).
+스키마: [`Tool.Content`](/build/api#schema-Tool.Content), [`Tool.TextContent`](/build/api#schema-Tool.TextContent),
+[`Tool.FileContent`](/build/api#schema-Tool.FileContent).
 
 ```ts
 interface ToolEditor {
@@ -1099,8 +1099,8 @@ effect: (ctx) =>
 
 제공자는 선택적으로 `init(scope)`를 구현해 `scope.worktree`에 저장소를 만들 수 있습니다. 초기화는 감지된 저장소 유형이 아니라 ID로 제공자를 선택합니다(기본은 Git). 위치에 아직 저장소가 없어도 `init`이 있는 제공자를 등록하세요. OpenCode는 호출 전에 디렉터리가 있고 저장소가 없는지 확인한 뒤 프로젝트를 다시 찾습니다. 새 저장소 형식은 이 콜백 외에 탐색 지원이 더 필요합니다.
 
-스키마: [`Vcs.Info`](/api#schema-Vcs.Info), [`Vcs.FileStatus`](/api#schema-Vcs.FileStatus),
-[`FileDiff.Info`](/api#schema-FileDiff.Info).
+스키마: [`Vcs.Info`](/build/api#schema-Vcs.Info), [`Vcs.FileStatus`](/build/api#schema-Vcs.FileStatus),
+[`FileDiff.Info`](/build/api#schema-FileDiff.Info).
 
 ```ts
 interface VcsEditor {
@@ -1156,8 +1156,8 @@ effect: (ctx) =>
   }),
 ```
 
-스키마: [`WebSearch.Provider`](/api#schema-WebSearch.Provider),
-[`WebSearch.Result`](/api#schema-WebSearch.Result).
+스키마: [`WebSearch.Provider`](/build/api#schema-WebSearch.Provider),
+[`WebSearch.Result`](/build/api#schema-WebSearch.Result).
 
 ```ts
 interface WebSearchDefinition {
@@ -1209,7 +1209,7 @@ effect: (ctx) =>
   }),
 ```
 
-스키마: [`V2EventEncoded`](/api#schema-V2EventEncoded).
+스키마: [`V2EventEncoded`](/build/api#schema-V2EventEncoded).
 
 ```ts
 type EventType = Exclude<OpenCodeEvent["type"], "server.connected">

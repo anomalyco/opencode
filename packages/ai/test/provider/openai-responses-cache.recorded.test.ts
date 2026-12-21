@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { AI, ai } from "../../src/effect.js"
+import { ai } from "../../src/effect.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import { LARGE_CACHEABLE_SYSTEM } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 
-const model = OpenAI.configure({
+const model = OpenAI.openai({
   apiKey: process.env.OPENAI_API_KEY ?? "fixture",
-}).responses("gpt-4.1-mini")
+}).model("gpt-4.1-mini")
 
 // OpenAI caches prefixes automatically once they cross the 1024-token threshold;
 // `CacheHint` is a no-op for the wire body. The stable signal is the
@@ -24,12 +24,12 @@ const cacheRequest = ai.request({
 
 // GPT-6.2 never caches top-level `instructions`; a system prompt this size caches only as a developer message.
 const frontierRequest = ai.request({
-  model: OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).responses("gpt-6.2-sol"),
+  model: OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).model("gpt-6.2-sol"),
   system: LARGE_CACHEABLE_SYSTEM,
   prompt: "Say hi.",
   maxTokens: 64,
   affinity: "recorded-cache-test-gpt-6-2",
-  providerOptions: { reasoningEffort: "low" },
+  native: { reasoningEffort: "low" },
 })
 
 const recorded = recordedTests({
@@ -45,20 +45,20 @@ const recorded = recordedTests({
 describe("OpenAI Responses cache recorded", () => {
   recorded.effect.with("reports cached_tokens on identical second call", { tags: ["cache"] }, () =>
     Effect.gen(function* () {
-      const first = yield* AI.generate(cacheRequest)
+      const first = yield* ai.generate(cacheRequest)
       expect(first.usage?.cacheReadInputTokens ?? 0).toBeGreaterThanOrEqual(0)
 
-      const second = yield* AI.generate(cacheRequest)
+      const second = yield* ai.generate(cacheRequest)
       expect(second.usage?.cacheReadInputTokens ?? 0).toBeGreaterThan(0)
     }),
   )
 
   recorded.effect.with("caches the system prompt on gpt-6.2-sol", { tags: ["cache"] }, () =>
     Effect.gen(function* () {
-      const first = yield* AI.generate(frontierRequest)
+      const first = yield* ai.generate(frontierRequest)
       expect(first.usage?.cacheWriteInputTokens ?? 0).toBeGreaterThan(1024)
 
-      const second = yield* AI.generate(frontierRequest)
+      const second = yield* ai.generate(frontierRequest)
       expect(second.usage?.cacheReadInputTokens ?? 0).toBeGreaterThan(1024)
     }),
   )

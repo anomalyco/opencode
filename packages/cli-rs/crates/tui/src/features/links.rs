@@ -13,7 +13,9 @@ pub fn install(tui: &Rc<Tui>) {
         match event.kind {
             // The root's shape reaches every widget without one of its own, such as transcript text.
             MouseEventKind::Moved => {
-                tui.app.root().mouse_pointer(opencode_ui::click_pointer(link_at(&tui.app, event.x, event.y).is_some()));
+                tui.app
+                    .root()
+                    .mouse_pointer(opencode_tui_ui::click_pointer(link_at(&tui.app, event.x, event.y).is_some()));
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 pressed.set(plain.then_some((event.x, event.y)));
@@ -62,7 +64,7 @@ pub fn link_at(app: &App, x: u16, y: u16) -> Option<String> {
 
 /// `openUrl`: http and https links only, in the system browser.
 pub fn open_url(input: &str) -> Result<(), String> {
-    open(&opencode_ui::open::web_url(input)?)
+    open(&opencode_tui_ui::open::web_url(input)?)
 }
 
 pub fn open_path(path: &str) -> Result<(), String> {
@@ -73,7 +75,7 @@ fn open(target: &str) -> Result<(), String> {
     if testing::record(target) {
         return Ok(());
     }
-    spawn(opencode_ui::open::command(target)).map(drop)
+    spawn(opencode_tui_ui::open::command(target)).map(drop)
 }
 
 /// Starts `command` and waits for it off the UI thread, so the exited opener does not stay a zombie.

@@ -1,12 +1,15 @@
+import fs from "node:fs/promises"
+import path from "node:path"
 import { describe, expect, spyOn } from "bun:test"
 import { InMemoryTransport, type JSONRPCMessage } from "@modelcontextprotocol/client"
 import { McpClient } from "@opencode/core/mcp/client"
 import { Cause, Clock, Effect, Exit, Fiber, Layer, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { hostEnvironmentLayer } from "../fixture/environment"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
-import { remote, until, world } from "./harness"
+import { remote, stdio, until, world } from "./harness"
 
 const it = testEffect(hostEnvironmentLayer)
 
@@ -457,5 +460,24 @@ describe("MCP event subscriptions", () => {
         yield* server.opened
         expect(streams).toEqual([null, "j1"])
       }),
+  )
+
+  testEffect(Layer.empty).live("revive a dropped server when they open", () =>
+    Effect.gen(function* () {
+      const pids = path.join((yield* tmpdirScoped()).path, "pids")
+      const started = Effect.promise(() => fs.readFile(pids, "utf8")).pipe(
+        Effect.map((text) => text.trim().split("\n").map(Number)),
+      )
+      const place = yield* (yield* world).open({
+        servers: { fixture: stdio({ era: "modern", events: true }, { pids }) },
+      })
+      yield* place.settled("fixture")
+      for (const pid of yield* started) process.kill(pid, "SIGKILL")
+      yield* until("the dropped connection", place.status("fixture"), (status) => status?.status === "failed")
+
+      yield* place.mcp.subscribe("fixture", { name: "job.finished" })
+      yield* until("the revived connection", place.status("fixture"), (status) => status?.status === "connected")
+      expect(yield* started).toHaveLength(2)
+    }),
   )
 })

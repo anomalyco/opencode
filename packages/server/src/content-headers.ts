@@ -16,6 +16,7 @@ export function download(input: { readonly path?: string; readonly mime: string 
       : input.mime,
     "content-disposition": disposition(input.path === undefined ? "" : path.basename(input.path)),
     "content-security-policy": CONTENT_SECURITY_POLICY,
+    "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
   }
 }

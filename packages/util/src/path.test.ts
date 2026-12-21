@@ -5,8 +5,12 @@ import {
   getDirectory,
   getFilename,
   getFilenameTruncated,
+  isMachinePath,
+  machineFileURL,
+  parseMachinePath,
   truncateMiddle,
 } from "./path.js"
+import machinePaths from "../test/fixtures/machine-paths.json" with { type: "json" }
 
 describe("client paths", () => {
   test("reads POSIX and Windows paths with the same rules", () => {
@@ -102,5 +106,41 @@ describe("comparablePathKey", () => {
     expect(comparablePathKey("\\\\Server\\Share\\Repo\\")).toBe("//server/share/repo")
     expect(comparablePathKey("/Users/Example/Repo/")).toBe("/Users/Example/Repo")
     expect(comparablePathKey("/")).toBe("/")
+  })
+})
+
+describe("machine paths", () => {
+  // Shared with the other clients: `url` is the `path` query value machineFileURL sends.
+  const cases = machinePaths.cases as ReadonlyArray<
+    { text: string; machine: string; path: string; url: string } | { text: string; valid: false }
+  >
+  const accepted = cases.flatMap((item) => ("valid" in item ? [] : [item]))
+  const refused = cases.flatMap((item) => ("valid" in item ? [item] : []))
+
+  test.each(accepted.map((item) => [item.text, item] as const))("parses %j", (text, item) => {
+    expect(parseMachinePath(text)).toEqual({ machine: item.machine, path: item.path })
+    expect(isMachinePath(text)).toBe(true)
+    const url = new URL(machineFileURL("http://h", text)!)
+    expect(url.pathname).toBe("/api/experimental/machine/file/read")
+    expect(url.searchParams.get("path")).toBe(item.url)
+  })
+
+  test.each(refused.map((item) => item.text))("rejects %j", (text) => {
+    expect(parseMachinePath(text)).toBeUndefined()
+    expect(isMachinePath(text)).toBe(false)
+    expect(machineFileURL("http://h", text)).toBeUndefined()
+  })
+
+  test("builds read and list URLs with forward slashes for Windows paths", () => {
+    expect(machineFileURL("http://127.0.0.1:4096/", "win:C:\\Users\\rootk\\with space\\a.txt")).toBe(
+      "http://127.0.0.1:4096/api/experimental/machine/file/read?path=win%3AC%3A%2FUsers%2Frootk%2Fwith+space%2Fa.txt",
+    )
+    expect(machineFileURL("http://h/base", "win:~\\files", "list")).toBe(
+      "http://h/base/api/experimental/machine/file/list?path=win%3A%7E%2Ffiles",
+    )
+    expect(machineFileURL("http://h", "lnx:/tmp/a\\b#c.txt")).toBe(
+      "http://h/api/experimental/machine/file/read?path=lnx%3A%2Ftmp%2Fa%5Cb%23c.txt",
+    )
+    expect(machineFileURL("http://h", "/tmp/a.txt")).toBeUndefined()
   })
 })

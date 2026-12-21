@@ -67,7 +67,7 @@ describe("Shell on the process daemon", () => {
               timeoutDeadline: expect.any(Number),
             },
           })
-          expect(request?.env).toMatchObject({ TERM: "xterm-256color", OPENCODE_TERMINAL: "1" })
+          expect(request?.env).toMatchObject({ TERM: "dumb", OPENCODE_TERMINAL: "1" })
           expect(request?.env).not.toHaveProperty("OPENCODE_TEST_REMOVED")
           expect(request?.env).not.toHaveProperty("OPENCODE_TEST_UNSET")
           expect(info).toMatchObject({ status: "running", pid: 1001, cwd: path.join(env.directory, "sub") })
@@ -331,7 +331,7 @@ describe("Shell on the process daemon", () => {
           expect(env.daemon.processes[0]?.pipe?.metadata).not.toHaveProperty("timeoutDeadline")
           expect(yield* shell.result(info)).toMatchObject({
             info: { status: "timeout" },
-            capture: { output: "(no output)" },
+            capture: { output: "" },
           })
           // Like a spawned command, it records how the stopped process ended.
           expect((yield* shell.result(info)).info).toMatchObject({ signal: "SIGKILL" })
@@ -642,7 +642,7 @@ describe("Shell on a real process daemon", () => {
           expect(yield* shell.result(info)).toMatchObject({
             info: { status: "exited", exit: 0 },
             capture: {
-              output: `unset|xterm-256color|${realpathSync(directory)}\ntail`,
+              output: `unset|dumb|${realpathSync(directory)}\ntail`,
             },
           })
         }).pipe(

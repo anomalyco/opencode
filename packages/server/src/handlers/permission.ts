@@ -52,7 +52,17 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
                 source: ctx.payload.source,
                 agent: ctx.payload.agent,
               })
-              .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
+              .pipe(
+                Effect.catchTag("Session.NotFoundError", missingSession),
+                Effect.catchTag(
+                  "Permission.AlreadyExistsError",
+                  (error) =>
+                    new ConflictError({
+                      resource: error.requestID,
+                      message: `Permission request already pending: ${error.requestID}`,
+                    }),
+                ),
+              ),
           }
         }),
       )
@@ -60,6 +70,10 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
         "session.permission.list",
         Effect.fnUntraced(function* (ctx) {
           const session = yield* sessionInfo(sessions, ctx.params.sessionID)
+          // Pending permissions live in memory, so a Session without live capabilities has none.
+          // Listing must not boot its Location: clients poll whole subagent trees, including
+          // deleted worktrees.
+          if (instances.live && !(yield* instances.live(session))) return { data: [] }
           const requests = yield* Permission.Service.use((permission) =>
             permission.forSession(ctx.params.sessionID),
           ).pipe(instances.provide(session), locationErrors)

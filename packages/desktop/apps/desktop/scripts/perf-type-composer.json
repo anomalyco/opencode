@@ -1,0 +1,49 @@
+{
+  "events": [
+    {
+      "t": 0.3,
+      "type": "tap",
+      "key": "prompt"
+    },
+    {
+      "t": 0.5,
+      "type": "type",
+      "text": "Can you also check the reconnect jitter and explain what the retry loop does when the server pauses?",
+      "every": 0.03
+    },
+    {
+      "t": 3.8,
+      "type": "key",
+      "name": "z",
+      "cmd": true
+    },
+    {
+      "t": 4.1,
+      "type": "key",
+      "name": "z",
+      "cmd": true,
+      "shift": true
+    },
+    {
+      "t": 4.4,
+      "type": "key",
+      "name": "a",
+      "cmd": true
+    },
+    {
+      "t": 4.6,
+      "type": "key",
+      "name": "Backspace"
+    },
+    {
+      "t": 4.9,
+      "type": "paste",
+      "text": "First line of pasted note.\nSecond line verifying multiline wrapping.\nThird line — with ‘quotes’…"
+    },
+    {
+      "t": 5.8,
+      "type": "mark",
+      "name": "end"
+    }
+  ]
+}

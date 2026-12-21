@@ -93,6 +93,8 @@ pub enum Check {
     NonEmpty,
     /// `parseServerURL`: an HTTP(S) URL without credentials, query or fragment, without trailing slashes.
     ServerUrl,
+    /// `inferServerURL`: an HTTP(S) URL as typed, or a host, which gets a scheme.
+    ServerHost,
 }
 
 impl Flag {
@@ -263,7 +265,7 @@ const SERVER_TEXT: &str = "Connect to a server URL instead of the background ser
 const SESSION_TEXT: &str = "Session ID to continue, or to create if it does not exist";
 
 const STANDALONE: Flag = boolean("standalone", STANDALONE_TEXT);
-const SERVER: Flag = string("server", SERVER_TEXT);
+const SERVER: Flag = string("server", SERVER_TEXT).check(Check::ServerHost);
 const PRINT_LOGS: Flag = boolean("print-logs", "Print logs to stderr (server logs require --standalone)");
 const SERVER_FLAGS: &[Flag] = &[STANDALONE, SERVER];
 
@@ -287,7 +289,7 @@ const YOLO: Param = Param::Flag(boolean("yolo", "").hidden());
 const DANGEROUSLY: Param = Param::Flag(boolean("dangerously-skip-permissions", "").hidden());
 const CONTINUE: Param = Param::Flag(boolean("continue", "Continue the last session").alias(&["c"]));
 const SESSION: Param = Param::Flag(string("session", SESSION_TEXT).alias(&["s"]));
-const PROMPT: Param = Param::Flag(string("prompt", "Prompt to use"));
+const PROMPT: Param = Param::Flag(string("prompt", "Prompt to use").alias(&["p"]));
 const NO_PLUGINS: Param =
     Param::Flag(boolean("no-plugins", "Start with no external plugins (script, TypeScript)").own());
 const AGENT: Param = Param::Flag(string("agent", "Agent to use"));
@@ -327,6 +329,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
         Spec::new("upgrade", "Upgrade OpenCode to the latest or a specific version").alias("update").params(&[
             Param::Arg(optional("target", "Version to upgrade to (with or without a leading v)")),
             Param::Flag(choice("method", "Installation method to use", UPGRADE_METHODS).alias(&["m"])),
+            Param::Flag(boolean("check", "Only report whether a newer release exists").own()),
         ]),
         Spec::new("uninstall", "Uninstall OpenCode, keeping session data, configuration, and state").params(&[
             Param::Flag(boolean("dry-run", "Show what would be removed without removing")),
@@ -539,7 +542,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
         ]),
         Spec::new("serve", "Start the v2 API and web server").params(&[
             Param::Flag(string("hostname", "")),
-            Param::Flag(int("port", "")),
+            Param::Flag(int("port", "").check(Check::Between(0, 65_535))),
             Param::Flag(
                 string("cors", "Additional allowed CORS origin (repeat for multiple origins)")
                     .check(Check::NonEmpty)
@@ -676,11 +679,14 @@ pub enum Command {
     Serve(ServeArgs),
 }
 
-// `upgrade`, `uninstall`, `plugin`, and `serve` run the TypeScript CLI with the process arguments, which parses
-// them again.
 #[derive(Debug)]
-pub struct UpgradeArgs;
+pub struct UpgradeArgs {
+    pub target: Option<String>,
+    pub method: Option<String>,
+    pub check: bool,
+}
 
+// `uninstall`, `plugin`, and `serve` run the TypeScript CLI with the process arguments, which parses them again.
 #[derive(Debug)]
 pub struct UninstallArgs;
 
@@ -955,8 +961,7 @@ pub enum MachineCommand {
     Add(MachineAddArgs),
     List,
     Remove(MachineRemoveArgs),
-    /// Runs in the TypeScript CLI, which gets the arguments as given.
-    Update,
+    Update(MachineUpdateArgs),
 }
 
 #[derive(Debug)]
@@ -969,6 +974,15 @@ pub struct MachineAddArgs {
 #[derive(Debug)]
 pub struct MachineRemoveArgs {
     pub name: String,
+}
+
+#[derive(Debug)]
+pub struct MachineUpdateArgs {
+    pub name: Option<String>,
+    pub all: bool,
+    pub to: Option<String>,
+    pub force: bool,
+    pub wait: bool,
 }
 
 #[derive(Debug)]
@@ -1023,7 +1037,11 @@ fn permissions(values: &mut Values) -> PermissionFlags {
 fn command(path: &[&str], v: &mut Values) -> Option<Command> {
     Some(match path {
         [] => return None,
-        ["upgrade"] => Command::Upgrade(UpgradeArgs),
+        ["upgrade"] => Command::Upgrade(UpgradeArgs {
+            target: v.string("target"),
+            method: v.string("method"),
+            check: v.flag("check"),
+        }),
         ["uninstall"] => Command::Uninstall(UninstallArgs),
         ["acp"] => Command::Acp(AcpArgs { login: v.flag("login") }),
         ["api"] => Command::Api(ApiArgs {
@@ -1170,7 +1188,13 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
                     replace: v.flag("replace"),
                 })),
                 ["list"] => Some(MachineCommand::List),
-                ["update"] => Some(MachineCommand::Update),
+                ["update"] => Some(MachineCommand::Update(MachineUpdateArgs {
+                    name: v.string("name"),
+                    all: v.flag("all"),
+                    to: v.string("to"),
+                    force: v.flag("force"),
+                    wait: v.flag("wait"),
+                })),
                 _ => Some(MachineCommand::Remove(MachineRemoveArgs { name: v.text("name") })),
             },
         }),

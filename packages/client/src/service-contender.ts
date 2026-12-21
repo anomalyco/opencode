@@ -4,14 +4,22 @@ import type { EnsureTiming } from "./service-timing.js"
 export type ServiceContender = {
   readonly child: ChildProcess
   readonly error: () => Error | undefined
-  readonly closed: () => boolean
+  readonly exited: () => boolean
   readonly stderr: () => string
   readonly release: () => void
 }
 
 const stderrLimit = 8 * 1024
+// A process the server started can inherit its stderr and keep it open after the server exits, so
+// stderr may never close. Wait this long after exit for the last output, then stop waiting for EOF.
+const stderrDrain = 100
 // Set by the AppImage runtime for Desktop itself. Tools that inherit them can mistake Desktop's AppImage for their own.
 const appImageEnv = Object.fromEntries(["APPIMAGE", "APPDIR", "ARGV0", "OWD"].map((key) => [key, undefined]))
+// STATUS_ILLEGAL_INSTRUCTION: how Windows reports what Unix reports as SIGILL.
+const windowsIllegalInstruction = 0xc000001d
+// An illegal instruction at startup almost always means the CPU lacks instructions the Bun runtime needs.
+const unsupportedCpuHint =
+  ". If this happens on every start, this CPU may be too old for OpenCode: https://opencode.ai/docs/troubleshooting#illegal-instruction-at-startup"
 
 export function spawnServiceContender(
   command: string,
@@ -25,7 +33,7 @@ export function spawnServiceContender(
     env: { ...process.env, ...appImageEnv, ...env },
   })
   let error: Error | undefined
-  let closed = false
+  let exited = false
   let stderr = Buffer.alloc(0)
   const onStderr = (chunk: Buffer) => {
     const tail = chunk.subarray(-stderrLimit)
@@ -39,14 +47,19 @@ export function spawnServiceContender(
   child.once("error", (cause) => {
     error = new Error("Failed to start server", { cause })
   })
+  child.once("exit", () => {
+    setTimeout(() => {
+      exited = true
+    }, stderrDrain).unref()
+  })
   child.once("close", () => {
-    closed = true
+    exited = true
   })
   child.unref()
   return {
     child,
     error: () => error,
-    closed: () => closed,
+    exited: () => exited,
     stderr: () => stderr.toString("utf8").trim(),
     release: () => {
       child.stderr?.off("data", onStderr)
@@ -123,14 +136,20 @@ function contenderFailure(contender: ServiceContender) {
   const error = contender.error()
   if (error !== undefined) return error
   if (contender.child.exitCode !== null && contender.child.exitCode !== 0)
-    return startupError(`Server process exited with code ${contender.child.exitCode}`, contender.stderr())
+    return startupError(
+      `Server process exited with code ${contender.child.exitCode}${contender.child.exitCode === windowsIllegalInstruction ? unsupportedCpuHint : ""}`,
+      contender.stderr(),
+    )
   if (contender.child.signalCode !== null)
-    return startupError(`Server process terminated by ${contender.child.signalCode}`, contender.stderr())
+    return startupError(
+      `Server process terminated by ${contender.child.signalCode}${contender.child.signalCode === "SIGILL" ? unsupportedCpuHint : ""}`,
+      contender.stderr(),
+    )
   return undefined
 }
 
 export function contenderFinished(contender: ServiceContender) {
-  return contender.error() !== undefined || contender.closed()
+  return contender.error() !== undefined || contender.exited()
 }
 
 function startupError(message: string, stderr: string) {

@@ -6,7 +6,7 @@ import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpaw
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Database } from "@opencode/core/database/database"
-import { Environments } from "@opencode/core/environment/environments"
+import { Environments } from "@opencode/core/environments"
 import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { EnvironmentPath } from "@opencode/core/environment/path"
@@ -637,7 +637,9 @@ describe("Environments", () => {
           yield* shell.wait(customStarted.id)
           expect(customStarted.shell).toBe("/bin/dash")
           expect(customSpawns).toHaveLength(1)
-          expect(ChildProcess.isStandardCommand(customSpawns[0]) && customSpawns[0].command).toBe("/bin/dash")
+          // The file-writing wrapper is always sh; the provider shell runs the command inside it.
+          expect(ChildProcess.isStandardCommand(customSpawns[0]) && customSpawns[0].command).toBe("sh")
+          expect(ChildProcess.isStandardCommand(customSpawns[0]) && customSpawns[0].args).toContain("/bin/dash")
           expect(customCalls).toEqual(["create", "connect"])
         }).pipe(Effect.provide(layer))
       }),

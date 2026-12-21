@@ -59,6 +59,10 @@ export function Header(props: { githubStars: string; links?: readonly HeaderLink
   const language = useLanguage()
   const [menuOpen, setMenuOpen] = createSignal(false)
   const [menuViewport, setMenuViewport] = createSignal(false)
+  // Desktop links that don't fit wrap onto a clipped second row (index.css); the menu button then stays, so they're
+  // still reachable.
+  const [crowded, setCrowded] = createSignal(false)
+  let list: HTMLUListElement | undefined
   const links = createMemo(
     () =>
       props.links ?? [
@@ -83,9 +87,19 @@ export function Header(props: { githubStars: string; links?: readonly HeaderLink
     onCleanup(() => media.removeEventListener("change", update))
   })
 
+  onMount(() => {
+    const target = list
+    if (!target) return
+    const observer = new ResizeObserver(() => setCrowded(target.scrollHeight > target.clientHeight))
+    // The links too, whose widths change as the font loads while the clipped list keeps its own.
+    observer.observe(target)
+    Array.from(target.children).forEach((item) => observer.observe(item))
+    onCleanup(() => observer.disconnect())
+  })
+
   createEffect(() => {
     if (!menuOpen()) return
-    if (!menuViewport()) return
+    if (!menuViewport() && !crowded()) return
     if (typeof document === "undefined") return
     const page = document.querySelector<HTMLElement>('[data-page="stats"]')
     const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth
@@ -103,7 +117,11 @@ export function Header(props: { githubStars: string; links?: readonly HeaderLink
   })
 
   return (
-    <header data-component="top" data-menu-open={menuOpen() ? "true" : undefined}>
+    <header
+      data-component="top"
+      data-menu-open={menuOpen() ? "true" : undefined}
+      data-nav-crowded={crowded() ? "true" : undefined}
+    >
       <div data-slot="header-bar">
         <ProductLockup
           href={localHref(props.brandHref ?? import.meta.env.BASE_URL)}
@@ -112,7 +130,7 @@ export function Header(props: { githubStars: string; links?: readonly HeaderLink
           link={(path) => (path === "/data" ? localHref(import.meta.env.BASE_URL) : path)}
         />
         <nav data-component="section-nav" aria-label={i18n.t("header.sectionNavLabel")}>
-          <ul>
+          <ul ref={list}>
             <For each={links()}>
               {(link) => (
                 <li>

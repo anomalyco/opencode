@@ -36,7 +36,7 @@ const phone = Effect.fn(function* () {
   const keys = createECDH("prime256v1")
   keys.generateKeys()
   const registered = yield* list.register(Push.DeviceID.make(id), {
-    callbackURL: `${PushList.relays[0]}/v2/notify/ok`,
+    callbackURL: "https://relay.example.com/v2/notify/ok",
     expiresAt: Date.now() + 86_400_000,
     publicKey: keys.getPublicKey("base64"),
     platform: "android",

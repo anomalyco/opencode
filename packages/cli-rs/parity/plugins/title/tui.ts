@@ -1,6 +1,6 @@
 // The P0b title plugin, TypeScript side: `/p0btitle` sets the terminal title, as an npm plugin does with
 // `renderer.setTerminalTitle`. parity/scenarios/P.0b/fixture.ts installs this file and its opencode-native twin, the
-// script plugin beside it (`host.setTitle`), in one `plugins` directory: TS loads `tui.ts`, Rust loads `init.ts`.
+// script plugin beside it (`host.setTitle`), in one `plugins` directory: TS loads `tui.ts`, Rust loads `init.js`.
 import type { Context } from "../../../../plugin/src/tui/plugin"
 
 export default {

@@ -45,7 +45,7 @@ export default define((setup) => {
   })
 })
 "#;
-    let sources = Sources::from_files([("plugin.toml", "id = \"test.page\""), ("init.ts", init)]);
+    let sources = Sources::from_files([("plugin.toml", "id = \"test.page\""), ("init.js", init)]);
     let h = home(define(&sources, None).unwrap().0);
     h.tui.navigate(Route::Plugin { id: "test.page".into(), name: "page".into() });
     h.wait_for_all(&["cards built", "builds 1"]);
@@ -67,7 +67,7 @@ export default define((setup) => {
   setup.slot({ path: "home.footer" }, () => show(text("spinner claim")))
 })
 "#;
-    let sources = Sources::from_files([("plugin.toml", "id = \"test.spin\""), ("init.ts", init)]);
+    let sources = Sources::from_files([("plugin.toml", "id = \"test.spin\""), ("init.js", init)]);
     let h = home(define(&sources, None).unwrap().0);
     h.wait_for("spinner claim");
     _ = h.tui.keymap.dispatch("spin", None);
@@ -90,7 +90,7 @@ fn a_configured_script_plugin_does_not_load_with_no_plugins() {
         let dir = config.join("plugins").join("hello");
         std::fs::create_dir_all(&dir).unwrap();
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin/examples/script/hello");
-        for file in ["plugin.toml", "init.ts"] {
+        for file in ["plugin.toml", "init.js"] {
             std::fs::copy(example.join(file), dir.join(file)).unwrap();
         }
         let target = dir.to_string_lossy().into_owned();
@@ -133,10 +133,11 @@ export default define((setup) => {
   })
 })
 "#;
-    let sources = Sources::from_files([("plugin.toml", "id = \"test.ask\""), ("init.ts", init)]);
+    let sources = Sources::from_files([("plugin.toml", "id = \"test.ask\""), ("init.js", init)]);
     let h = home(define(&sources, None).unwrap().0);
     frames(&h);
-    let options = opencode_ui::dialog::DialogOptions::new(opencode_ui::dialog::DialogSize::Medium).key("host.approval");
+    let options =
+        opencode_tui_ui::dialog::DialogOptions::new(opencode_tui_ui::dialog::DialogSize::Medium).key("host.approval");
     h.tui.dialogs.replace(|cx| opentui::prelude::View::new(&cx.app), None, options);
     _ = h.tui.keymap.dispatch("ask", None);
     h.wait_for("answer=undefined");

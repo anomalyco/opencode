@@ -144,6 +144,25 @@ test("Permission.site saves a web URL's site as written, and only the URL itself
     expect(Permission.site(url)).toEqual([])
 })
 
+test("grants artifact_publish only through an allow that names it", () => {
+  const all = { action: "*", resource: "*", effect: "allow" } as const
+  const named = { action: "artifact_publish", resource: "console:*", effect: "allow" } as const
+  const publish = (...rules: Permission.Rule[]) =>
+    Permission.evaluate("artifact_publish", "console:org_1:private", rules).effect
+  expect(publish(all)).toBe("ask")
+  expect(publish(all, named)).toBe("allow")
+  expect(publish(named, { action: "*", resource: "*", effect: "deny" })).toBe("deny")
+  expect(publish(named, { action: "artifact_*", resource: "*", effect: "ask" })).toBe("ask")
+  expect(Permission.evaluate("read", "src/index.ts", [all]).effect).toBe("allow")
+})
+
+test("leaves artifact_publish out of the rules a blanket allow scopes", () => {
+  const policy = Permission.Policy.fromRules([{ action: "*", resource: "console:*", effect: "allow" }])
+  expect(Permission.Policy.scopedRules(policy, "artifact_publish")).toEqual([])
+  expect(Permission.Policy.relevant(policy, "artifact_publish")).toEqual([])
+  expect(Permission.Policy.scopedRules(policy, "read")).toHaveLength(1)
+})
+
 describe("Permission.isActionDenied", () => {
   const rule = (action: string, resource: string, effect: Permission.Rule["effect"]): Permission.Rule => ({
     action,
@@ -507,19 +526,40 @@ describe("Permission", () => {
         expect((yield* service.ask(assertion({ resources: ["box:/work/src/public/readme.md"] }))).effect).toBe("allow")
         expect((yield* service.ask(assertion({ resources: ["box:/work/src/PUBLIC/secret.md"] }))).effect).toBe("deny")
 
-        const sandboxOpts = (win: boolean) =>
+        const sandboxOpts = (options?: Environment.Driver["options"]) =>
           Permission.evaluateOptions.pipe(
             Effect.provideService(
               Environment.Service,
               Environment.workspace(Workspace.ID.make("wrk_1"), {
                 ...Environment.makeMemoryDriver(),
-                ...(win ? { options: { path: path.win32 } } : {}),
+                ...(options ? { options } : {}),
               }),
             ),
           )
-        expect([yield* sandboxOpts(false), yield* sandboxOpts(true)]).toEqual([
+        expect([
+          yield* sandboxOpts(),
+          yield* sandboxOpts({ path: path.win32 }),
+          yield* sandboxOpts({ caseInsensitive: true }),
+          yield* Permission.evaluateOptions.pipe(
+            Effect.provideService(
+              Location.Service,
+              Location.Service.of(
+                location({ directory: AbsolutePath.make("/work"), workspaceID: Workspace.ID.make("wrk_1") }),
+              ),
+            ),
+            Effect.provideService(
+              Environment.Service,
+              Environment.make(Environment.localID, Environment.makeMemoryDriver(), {
+                local: true,
+                caseInsensitive: true,
+              }),
+            ),
+          ),
+        ]).toEqual([
           { caseInsensitive: false },
           { caseInsensitive: true },
+          { caseInsensitive: true },
+          { caseInsensitive: false },
         ])
       }).pipe(Effect.provide(bareLayer))
     }),
@@ -731,6 +771,22 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("lets an Allow always grant artifact_publish where a blanket allow doesn't", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+      const service = yield* Permission.Service
+      const publish = assertion({ action: "artifact_publish", resources: ["console:org_1:private"] })
+      expect(yield* service.allows(publish)).toBe(false)
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({
+        projectID: Project.ID.global,
+        action: "artifact_publish",
+        resources: ["console:org_1:private"],
+      })
+      expect(yield* service.allows(publish)).toBe(true)
+    }),
+  )
+
   it.effect("resolves an asked permission once", () =>
     Effect.gen(function* () {
       yield* setup()
@@ -813,6 +869,61 @@ describe("Permission", () => {
           },
         ],
       })
+    }),
+  )
+
+  it.effect("rejects a duplicate pending request ID without replacing the original", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const first = yield* service.ask(assertion({ id: Permission.ID.create("per_duplicate") }))
+      expect(first).toEqual({ id: Permission.ID.create("per_duplicate"), effect: "ask" })
+      const duplicate = yield* Effect.flip(service.ask(assertion({ id: Permission.ID.create("per_duplicate") })))
+      expect(duplicate).toMatchObject({
+        _tag: "Permission.AlreadyExistsError",
+        requestID: "per_duplicate",
+      })
+      expect((yield* service.list()).map((request) => request.id)).toEqual([Permission.ID.create("per_duplicate")])
+      expect((yield* service.get(Permission.ID.create("per_duplicate")))?.id).toBe(
+        Permission.ID.create("per_duplicate"),
+      )
+    }),
+  )
+
+  it.effect("keeps evaluating allow and deny rules after closing prompts", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "read", resource: "*", effect: "allow" },
+        { action: "read", resource: "private", effect: "deny" },
+      ])
+      const service = yield* Permission.Service
+      yield* service.close
+      yield* service.assert(assertion())
+      expect(yield* service.allows(assertion())).toBe(true)
+      const denied = assertion({ resources: ["private"] })
+      expect(yield* service.allows(denied)).toBe(false)
+      expect(yield* service.assert(denied).pipe(Effect.flip)).toBeInstanceOf(Permission.BlockedError)
+    }),
+  )
+
+  it.effect("cancels pending and new prompts on location shutdown", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber } = yield* waitForRequest()
+      yield* service.close
+      const pending = yield* Fiber.await(fiber)
+      const late = yield* service.assert(assertion()).pipe(Effect.exit)
+      for (const exit of [pending, late]) {
+        expect(exit._tag).toBe("Failure")
+        if (exit._tag === "Failure")
+          expect(
+            exit.cause.reasons.some(
+              (reason) => Cause.isDieReason(reason) && reason.defect instanceof Permission.CancelledError,
+            ),
+          ).toBe(true)
+      }
+      expect(yield* service.list()).toEqual([])
+      expect(yield* service.ask(assertion())).toMatchObject({ effect: "deny" })
     }),
   )
 

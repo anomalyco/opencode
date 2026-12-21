@@ -2,7 +2,11 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
 import { OpenCode } from "@opencode/client"
-import { Effect } from "effect"
+import { Artifact } from "@opencode/core/artifact"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Location } from "@opencode/schema/location"
+import { AbsolutePath } from "@opencode/schema/schema"
+import { Context, Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { serveRoutes } from "./fixture/routes"
@@ -44,9 +48,14 @@ export default {
         id: "s3",
         name: "S3 Static",
         capabilities: ["static"],
+        audiences: ["public"],
+        defaultAudience: "public",
         prompt: "Artifacts go to a static S3 bucket.",
+        async destination() {
+          return "s3:bucket"
+        },
         async create(input) {
-          store.set(input.id, Object.fromEntries(Object.entries(input.files).map(([k, v]) => [k, decoder.decode(v)])))
+          store.set(input.id, Object.fromEntries(Object.entries(input.assets).map(([k, v]) => [k, decoder.decode(v.bytes)])))
           return { url: "https://artifacts.example.test/" + input.id + "/" }
         },
         async read(id) {
@@ -54,7 +63,7 @@ export default {
           return Object.fromEntries(Object.entries(item).map(([k, v]) => [k, encoder.encode(v)]))
         },
         async update(id, input) {
-          store.set(id, Object.fromEntries(Object.entries(input.files).map(([k, v]) => [k, decoder.decode(v)])))
+          store.set(id, Object.fromEntries(Object.entries(input.assets).map(([k, v]) => [k, decoder.decode(v.bytes)])))
           return { url: "https://artifacts.example.test/" + id + "/" }
         },
         async delete(id) {
@@ -92,7 +101,7 @@ export default {
     const api = client(handler)
     yield* server.pluginsLoaded(enabled)
 
-    yield* Effect.promise(async () => {
+    const remoteID = yield* Effect.promise(async () => {
       // Disabled location returns ForbiddenError
       await expect(
         api.experimental.artifacts.list({ location: { directory: disabled } }),
@@ -101,8 +110,8 @@ export default {
       // Providers list includes built-in local (default) and plugin-registered s3
       const providers = await api.experimental.artifacts.providers({ location: { directory: enabled } })
       expect(providers.data).toEqual([
-        { id: "local", name: "Local", capabilities: ["static"], default: true },
-        { id: "s3", name: "S3 Static", capabilities: ["static"], default: false },
+        { id: "local", name: "Local", capabilities: ["static"], audiences: ["local"], defaultAudience: "local", default: true },
+        { id: "s3", name: "S3 Static", capabilities: ["static"], audiences: ["public"], defaultAudience: "public", default: false },
       ])
 
       const session = await api.session.create({ location: { directory: enabled } })
@@ -214,6 +223,38 @@ export default {
         api.experimental.artifacts.get({ artifactID: created.data.id, location: { directory: enabled } }),
       ).rejects.toMatchObject({
         _tag: "ArtifactNotFoundError",
+      })
+
+      return remote.data.id
+    })
+
+    // Updating an artifact whose provider is no longer registered returns 404 ProviderNotFoundError
+    yield* Effect.gen(function* () {
+      const artifacts = yield* Artifact.Service
+      yield* artifacts.transform((editor) => editor.remove(Artifact.ProviderID.make("s3")))
+    }).pipe(
+      Effect.provide(
+        Context.get(server.context, LocationServiceMap.Service).get(
+          Location.Ref.make({ directory: AbsolutePath.make(enabled) }),
+        ),
+      ),
+    )
+
+    yield* Effect.promise(async () => {
+      const missingProvider = await handler(
+        new Request(
+          `http://opencode.local/api/experimental/artifacts/${encodeURIComponent(remoteID)}?location%5Bdirectory%5D=${encodeURIComponent(enabled)}`,
+          {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ files: { "index.html": "<p>v2</p>" } }),
+          },
+        ),
+      )
+      expect(missingProvider.status).toBe(404)
+      expect(await missingProvider.json()).toMatchObject({
+        _tag: "ProviderNotFoundError",
+        providerID: "s3",
       })
     })
   }),

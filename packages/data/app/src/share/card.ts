@@ -33,6 +33,8 @@ export type ShareChart =
       // A row to highlight, such as a new model where it lands: it takes the leader's colour and the bold, the rest
       // go faint, and the video doesn't step through the rows.
       pinned?: number
+      // A top ten (Benchmarks, Model Speed): its rows set closer where that keeps all of them on the card.
+      compact?: boolean
     }
   | {
       // The leaderboard's top three: each with its place, model, provider, tokens and change, and its provider's logo
@@ -1405,7 +1407,7 @@ function drawRanked(
   focus: Focus,
   time: number,
 ) {
-  const { rows, row, size, pinned: highlighted } = rankedRows(chart, box)
+  const { rows, row, size, gap, pinned: highlighted } = rankedRows(chart, box)
   rows.forEach((item, index) => {
     const y = box.y + index * row
     const delay = (index / Math.max(1, rows.length - 1)) * 0.45
@@ -1428,7 +1430,7 @@ function drawRanked(
     ctx.font = `${pinned || (index === focus.index && focus.amount > 0.5) ? 700 : 400} ${size}px ${font}`
     ctx.fillStyle = mix(colors.text, colors.faint, dim)
     ctx.fillText(truncate(ctx, item.label, box.width - 72 - valueWidth - 32), box.x + 72, y + size)
-    const bar = y + size + 18
+    const bar = y + size + gap
     ctx.fillStyle = colors.track
     ctx.fillRect(box.x + 72, bar, box.width - 72, 10)
     ctx.fillStyle = mix(index === (highlighted ?? 0) ? colors.lead : colors.accent, colors.idle, dim)
@@ -1930,12 +1932,14 @@ function drawVersus(
 }
 
 function rankedRows(chart: Extract<ShareChart, { kind: "ranked" }>, box: Box) {
-  const fit = Math.max(1, Math.floor(box.height / 72))
+  // 46px a row at the closest, the bar 10px under the type, as tight as the 26px rows go and stay legible.
+  const compact = !!chart.compact && box.height < chart.rows.length * 72 && box.height >= chart.rows.length * 46
+  const fit = compact ? chart.rows.length : Math.max(1, Math.floor(box.height / 72))
   // A highlighted row past the ones that fit takes the last of them, so it's always on the card.
   const late = chart.pinned !== undefined && chart.pinned >= fit
   const rows = late ? [...chart.rows.slice(0, fit - 1), chart.rows[chart.pinned!]!] : chart.rows.slice(0, fit)
   const row = Math.min(112, box.height / Math.max(1, rows.length))
-  return { rows, row, size: row >= 96 ? 30 : 26, pinned: late ? fit - 1 : chart.pinned }
+  return { rows, row, size: row >= 96 ? 30 : 26, gap: compact ? 10 : 18, pinned: late ? fit - 1 : chart.pinned }
 }
 
 function drawFooter(

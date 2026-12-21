@@ -10,7 +10,7 @@ and the session progress indicator render it. Other loading states use \`Loader\
 ### Behavior
 - One element painted through a CSS mask whose frames are a pre-rendered 90 fps APNG, so it runs no CSS animation and
   every spinner on screen shares one loop and stays in phase.
-- Reduced motion freezes it on a still pose.
+- Keeps animating under reduced motion so active work never reads as stalled.
 
 ### Accessibility
 - Use alongside text or aria-live regions to convey loading state.

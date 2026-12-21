@@ -4,9 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use opencode_ui::dialog::DialogKeymap;
-use opencode_ui::keymap::{Keybinds, Options};
-use opencode_ui::theme::{Catalog, Theme, ThemeMode};
+use opencode_tui_ui::dialog::DialogKeymap;
+use opencode_tui_ui::keymap::{Keybinds, Options};
+use opencode_tui_ui::theme::{Catalog, Theme, ThemeMode};
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 
@@ -1161,7 +1161,7 @@ fn a_native_library_is_skipped_and_never_asked_about() {
 fn a_build_without_script_says_it_has_no_script_plugin_support() {
     let project = Project::new();
     write(&project.global().join("plugin.toml"), "id = \"hello\"\n");
-    write(&project.global().join("init.ts"), "export default () => {}\n");
+    write(&project.global().join("init.js"), "export default () => {}\n");
     let (host, registry) = (host(), Registry::define(Vec::new(), []));
     project.loader(Vec::new()).reconcile(&dynamic(&host), &registry);
     let skipped = Status::Skipped(crate::SKIPPED_NO_SCRIPT.to_owned());
@@ -1182,8 +1182,9 @@ fn the_loader_picks_carrier_by_entry_extension_and_script_wins_without_entry() {
         assert_eq!(carrier(&dir), expected, "{name}");
     };
     check("empty", &[], None);
-    check("ts", &[("plugin.toml", "id = \"ts\"\n"), ("init.ts", "")], Some(Carrier::Script));
     check("js", &[("plugin.toml", "id = \"js\"\n"), ("init.js", "")], Some(Carrier::Script));
+    // A `.ts` entry still picks the script carrier, which then refuses it as JavaScript only.
+    check("ts", &[("plugin.toml", "id = \"ts\"\n"), ("init.ts", "")], Some(Carrier::Script));
     check("luau-only", &[("plugin.toml", "id = \"luau\"\n"), ("init.luau", "")], Some(Carrier::Luau));
     check("both", &[("plugin.toml", "id = \"both\"\n"), ("init.luau", ""), ("init.ts", "")], Some(Carrier::Script));
     check(
@@ -1196,6 +1197,21 @@ fn the_loader_picks_carrier_by_entry_extension_and_script_wins_without_entry() {
         &[("plugin.toml", "id = \"x\"\nentry = \"main.luau\"\n"), ("init.ts", "")],
         Some(Carrier::Luau),
     );
+    // The desktop app's manifest names a 1.x contract; any other contract stays the script carrier's to refuse.
+    let desktop = "id = \"x\"\nname = \"X\"\nversion = \"0.1.0\"\ncontract = \"1.14\"\n\n[[stores]]\nname = \"s\"\n";
+    check("desktop", &[("plugin.toml", desktop), ("init.js", "")], None);
+    check("desktop-luau", &[("plugin.toml", "id = \"x\"\ncontract = '1.0'\n"), ("init.luau", "")], None);
+    check("native", &[("plugin.toml", "id = \"x\"\ncontract = \"2.0\"\n"), ("init.js", "")], Some(Carrier::Script));
+    check("unknown", &[("plugin.toml", "id = \"x\"\ncontract = \"3.0\"\n"), ("init.js", "")], Some(Carrier::Script));
+    check(
+        "in-table",
+        &[("plugin.toml", "id = \"x\"\n[t]\ncontract = \"1.0\"\n"), ("init.js", "")],
+        Some(Carrier::Script),
+    );
+    check("commented", &[("plugin.toml", "contract = \"1.20\" # desktop\n"), ("init.js", "")], None);
+    check("spoof", &[("plugin.toml", "entry = \"a.js\" # \"b.luau\"\n"), ("init.luau", "")], Some(Carrier::Script));
+    check("bare-1", &[("plugin.toml", "contract = \"1\"\n"), ("init.js", "")], Some(Carrier::Script));
+    check("bad-1", &[("plugin.toml", "contract = \"1.bad\"\n"), ("init.js", "")], Some(Carrier::Script));
 }
 
 #[cfg(script)]
@@ -1255,7 +1271,7 @@ pub(crate) mod script_loader_tests {
 
         // Save a broken edit: previous version stays active, failure reports syntax error.
         fs::write(
-            dir.join("init.ts"),
+            dir.join("init.js"),
             "export default define((setup) => {
 ",
         )
@@ -1264,14 +1280,14 @@ pub(crate) mod script_loader_tests {
         let status = entry(&registry.entries(), &target).status.clone();
         let Status::Failed(error) = status else { panic!("{status:?}") };
         assert!(
-            error.starts_with("example.script-hello: init.ts:") && error.ends_with("(previous version still active)"),
+            error.starts_with("example.script-hello: init.js:") && error.ends_with("(previous version still active)"),
             "{error}"
         );
         assert!(footer_text(&host, &registry).contains("hello"));
 
         // Fix it: new version activates and draws updated text.
-        let fixed = fs::read_to_string(script_example("hello").join("init.ts")).unwrap().replace("\"hello\"", "\"hi\"");
-        fs::write(dir.join("init.ts"), fixed).unwrap();
+        let fixed = fs::read_to_string(script_example("hello").join("init.js")).unwrap().replace("\"hello\"", "\"hi\"");
+        fs::write(dir.join("init.js"), fixed).unwrap();
         assert!(settle_script(&loader, &host, &registry));
         assert_eq!(entry(&registry.entries(), &target).status, Status::Active);
         let text = footer_text(&host, &registry);
@@ -1322,7 +1338,7 @@ pub(crate) mod script_loader_tests {
         assert_eq!(decisions.decision(&tree), None);
 
         // Editing after approval holds it back and unloads the running build.
-        fs::write(dir.join("init.ts"), "throw new Error('not approved')").unwrap();
+        fs::write(dir.join("init.js"), "throw new Error('not approved')").unwrap();
         assert!(unhashed(&|| settle_script(&loader, &host, &registry)));
         assert_eq!(status(), Status::Pending);
     }
@@ -1334,14 +1350,14 @@ pub(crate) mod script_loader_tests {
         let dir = temp.path().join("plugin");
         install_script("hello", &dir);
         fs::write(
-            temp.path().join("outside.ts"),
+            temp.path().join("outside.js"),
             "export const x = 1
 ",
         )
         .unwrap();
-        std::os::unix::fs::symlink(dir.join("init.ts"), dir.join("inside.ts")).unwrap();
+        std::os::unix::fs::symlink(dir.join("init.js"), dir.join("inside.js")).unwrap();
         assert!(crate::script::read(&dir).is_ok(), "a link inside the directory is read");
-        std::os::unix::fs::symlink(temp.path().join("outside.ts"), dir.join("outside.ts")).unwrap();
+        std::os::unix::fs::symlink(temp.path().join("outside.js"), dir.join("outside.js")).unwrap();
         let error = crate::script::read(&dir).unwrap_err();
         assert!(error.contains("a link out of the plugin directory"), "{error}");
     }
@@ -1371,10 +1387,10 @@ pub(crate) mod script_loader_tests {
 /// `text` as the transcript draws Markdown: in the host's theme, with the registry's fence renderers.
 pub(crate) fn fence_view(host: &dyn Host, registry: &crate::Registry, text: &str) -> opentui::widget::Markdown {
     let theme = host.theme();
-    let syntax = opencode_ui::code::syntax_theme(&theme);
+    let syntax = opencode_tui_ui::code::syntax_theme(&theme);
     let renderers = registry.code_blocks({
         let theme = theme.clone();
         Rc::new(move || theme.clone())
     });
-    opencode_ui::markdown::view(host.app(), &theme, &syntax, &renderers, true, false).set_markdown(text)
+    opencode_tui_ui::markdown::view(host.app(), &theme, &syntax, &renderers, true, false).set_markdown(text)
 }

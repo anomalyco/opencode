@@ -1,0 +1,46 @@
+{
+  "events": [
+    {
+      "t": 0.4,
+      "type": "tap",
+      "key": "model"
+    },
+    {
+      "t": 0.9,
+      "type": "type",
+      "text": "open",
+      "every": 0.06
+    },
+    {
+      "t": 1.5,
+      "type": "key",
+      "name": "Down"
+    },
+    {
+      "t": 1.8,
+      "type": "key",
+      "name": "Enter"
+    },
+    {
+      "t": 2.8,
+      "type": "tap",
+      "key": "model"
+    },
+    {
+      "t": 3.3,
+      "type": "type",
+      "text": "opus",
+      "every": 0.06
+    },
+    {
+      "t": 4,
+      "type": "key",
+      "name": "Enter"
+    },
+    {
+      "t": 5.8,
+      "type": "mark",
+      "name": "end"
+    }
+  ]
+}

@@ -71,11 +71,6 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Persiste
   ptyID: Pty.ID,
 }) {}
 
-export class ProcessNotFoundError extends Schema.TaggedError<ProcessNotFoundError>()(
-  "PersistentPty.ProcessNotFoundError",
-  { processID: Schema.Number },
-) {}
-
 export class InvalidCwdError extends Schema.TaggedError<InvalidCwdError>()("PersistentPty.InvalidCwdError", {
   cwd: Schema.String,
   message: Schema.String,
@@ -175,8 +170,6 @@ export interface Interface {
   readonly createPipe: (input: CreatePipeInput) => Effect.Effect<PipeInfo, UnavailableError | RequestError>
   /** Resolves when the process exits, on its own connection with no timeout; interrupting closes it. */
   readonly waitPipe: (id: number) => Effect.Effect<PipeExit, UnavailableError | RequestError>
-  /** `ProcessNotFoundError` for an unknown id, a PTY, or when no daemon is running. */
-  readonly getPipe: (id: number) => Effect.Effect<PipeInfo, ProcessNotFoundError | UnavailableError>
   /** Signals the process group without forgetting the process; `waitPipe` then reports the signal. */
   readonly signalPipe: (id: number, signal: Signal) => Effect.Effect<void, UnavailableError | RequestError>
   /** Replaces the stored metadata. */
@@ -458,12 +451,6 @@ const makeLayer = (options: Options = {}) =>
         return toPipeExit(yield* daemon.wait(id).pipe(Effect.mapError(pipeError)))
       })
 
-      const getPipe = Effect.fn("PersistentPty.getPipe")(function* (id: number) {
-        const found = yield* lookup(daemon, id).pipe(Effect.mapError(unavailable))
-        if (found?.mode !== "pipe") return yield* new ProcessNotFoundError({ processID: id })
-        return toPipeInfo(found)
-      })
-
       const pipeCommand = (value: object) =>
         Effect.gen(function* () {
           const response = yield* daemon.request(value).pipe(Effect.mapError(pipeError))
@@ -506,7 +493,6 @@ const makeLayer = (options: Options = {}) =>
         attach,
         createPipe,
         waitPipe,
-        getPipe,
         signalPipe,
         setPipeMetadata,
         terminatePipe,

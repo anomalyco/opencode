@@ -17,7 +17,7 @@
   {"path":"/api/session/ses_im/inbox","json":{"data":[]}}
  ],
  "steps": [
-  {"checkpoint":"open","until":"run echo $HOME.","deviation":[{"file":"P2-latex-inline","cells":191},{"file":"F16-plugin-fence-margin","cells":262}],"fixture":"P.2/inline-math/open"}
+  {"checkpoint":"open","until":"run echo $HOME.","deviation":[{"file":"F16-plugin-fence-margin","cells":397},{"file":"P2-latex-opentui-tex","cells":2}],"fixture":"P.2/inline-math/open"}
  ],
  "requests": {
   "writes": [],
@@ -25,6 +25,7 @@
    {"method":"GET","path":"/api/agent","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/command","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/config","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":[]},
+   {"method":"GET","path":"/api/experimental/flag","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":{}}},
    {"method":"GET","path":"/api/experimental/job","query":{"descendants":["true"],"sessionID":["ses_im"],"status":["running"]},"status":200,"json":{"data":[]}},
    {"method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200,"json":{"status":"completed"}},
    {"method":"GET","path":"/api/experimental/session/ses_im/terminal","query":{},"status":200,"json":{"data":[]}},

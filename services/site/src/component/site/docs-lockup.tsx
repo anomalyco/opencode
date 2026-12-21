@@ -39,12 +39,12 @@ export function DocsLockup(props: { inline?: "sidebar" | "topbar"; home?: string
 }
 
 /**
- * The flat docs section sub-links in the header (Overview, CLI, Build, API, Console, plus V1):
+ * The flat docs section sub-links in the header (Overview, CLI, Build, Console, plus V1):
  * aligned with the article column on desktop, and a sticky horizontal strip under the top bar on
  * phones and tablets.
  */
 export function DocsSectionLinks(props: {
-  /** The current section's key (`docs`, `cli`, `build`, `api`, `console`), not its translated name. */
+  /** The current section's key (`docs`, `cli`, `build`, `console`), not its translated name. */
   current: string
   v1?: boolean
   v1Href?: string

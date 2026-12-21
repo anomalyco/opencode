@@ -238,7 +238,7 @@ fn parked(carrier: Carrier) {
         Carrier::Script => {
             let sources = opencode_plugin::script::Sources::from_files([
                 ("plugin.toml", "id = \"test.parked\""),
-                ("init.ts", &parked_script_ts()),
+                ("init.js", &parked_script()),
             ]);
             opencode_plugin::script::define(&sources, None).unwrap().0
         }
@@ -749,7 +749,7 @@ impl Probe {
             let init = script_probe(row, mark);
             let sources = opencode_plugin::script::Sources::from_files([
                 ("plugin.toml", "id = \"test.probe\""),
-                ("init.ts", &init),
+                ("init.js", &init),
             ]);
             let definition = opencode_plugin::script::define(&sources, None).unwrap().0;
             opencode_tui::plugins::host::add(&harness.tui, definition);
@@ -1075,7 +1075,7 @@ fn storage_seen(harness: &Harness, field: &str) -> Vec<serde_json::Value> {
 }
 
 #[cfg(script)]
-fn parked_script_ts() -> String {
+fn parked_script() -> String {
     let page = serde_json::to_string(&page()).unwrap();
     format!(
         r#"import {{ define }} from "opencode:plugin"
