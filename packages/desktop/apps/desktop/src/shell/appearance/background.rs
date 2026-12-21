@@ -272,6 +272,18 @@ fn starts_with_digit(s: &str) -> bool {
     s.bytes().next().is_some_and(|b| b.is_ascii_digit())
 }
 
+fn is_all_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_bare_execute_call_key(key: &str) -> bool {
+    key == "calls-more" || key.strip_prefix("call-").is_some_and(is_all_digits)
+}
+
+fn is_static_tool_key(seg: &str) -> bool {
+    matches!(seg, "calls-more" | "files-shown" | "files-tail" | "open-file" | "open-full")
+}
+
 fn is_flattened_part_stem(rest: &str, part_id: &str) -> bool {
     rest.strip_prefix(part_id)
         .is_some_and(|tail| tail == ":error" || tail.strip_prefix(":call:").is_some_and(starts_with_digit))
@@ -291,9 +303,18 @@ fn matches_change_stem(rest: &str, msg_id: &str, part_id: &str) -> bool {
         })
 }
 
+fn matches_any_blocking_execute(reply: &Assistant, pred: impl Fn(&str, &str) -> bool) -> bool {
+    let msg_id = reply.id.as_str();
+    reply.parts.iter().filter_map(is_blocking_execute).any(|part_id| pred(msg_id, part_id))
+}
+
 fn key_matches_execute(key: &str, msg_id: &str, part_id: &str) -> bool {
+    if is_static_tool_key(key) {
+        return false;
+    }
     if let Some(rest) = key
         .strip_prefix("p-")
+        .or_else(|| key.strip_prefix("c-ev-"))
         .or_else(|| key.strip_prefix("c-"))
         .or_else(|| key.strip_prefix("tool-"))
         .or_else(|| key.strip_prefix("open-"))
@@ -313,42 +334,88 @@ fn key_matches_execute(key: &str, msg_id: &str, part_id: &str) -> bool {
         .is_some_and(|rest| matches_change_stem(rest, msg_id, part_id))
 }
 
-fn seg_is_flattened_execute(seg: &str, part_id: &str) -> bool {
-    seg.strip_prefix("p-")
-        .or_else(|| seg.strip_prefix("c-ev-"))
-        .or_else(|| seg.strip_prefix("c-"))
-        .or_else(|| seg.strip_prefix("a-"))
-        .or_else(|| seg.strip_prefix("step-"))
-        .or_else(|| seg.strip_prefix("tm-"))
-        .is_some_and(|rest| is_flattened_part_stem(rest, part_id))
+#[derive(Clone, Copy)]
+enum SegOwner<'a> {
+    Part(&'a str),
+    ExactPart(&'a str),
+    Change(&'a str),
+    Other,
 }
 
-fn seg_is_execute_container(seg: &str, msg_id: &str, part_id: &str) -> bool {
-    if seg_is_flattened_execute(seg, part_id) {
-        return true;
+fn step_owner(seg: &str) -> Option<SegOwner<'_>> {
+    if is_static_tool_key(seg) {
+        return None;
     }
     if let Some(rest) = seg
-        .strip_prefix("p-")
+        .strip_prefix("tool-")
+        .or_else(|| seg.strip_prefix("open-"))
+        .or_else(|| seg.strip_prefix("p-"))
         .or_else(|| seg.strip_prefix("step-"))
         .or_else(|| seg.strip_prefix("tm-"))
-        .or_else(|| seg.strip_prefix("calls-"))
-        .or_else(|| seg.strip_prefix("script-output-"))
+        .or_else(|| seg.strip_prefix("reads-"))
+        .or_else(|| seg.strip_prefix("skills-"))
+        .or_else(|| seg.strip_prefix("a-"))
     {
-        return rest == part_id;
+        return Some(SegOwner::Part(rest));
     }
-    seg.strip_prefix("change-")
+    if let Some(rest) = seg
+        .strip_prefix("calls-")
+        .or_else(|| seg.strip_prefix("script-output-"))
+        .or_else(|| seg.strip_prefix("output-row-"))
+    {
+        return Some(SegOwner::ExactPart(rest));
+    }
+    if let Some(rest) = seg
+        .strip_prefix("change-")
         .or_else(|| seg.strip_prefix("patch-"))
         .or_else(|| seg.strip_prefix("files-"))
         .or_else(|| seg.strip_prefix("run-"))
-        .is_some_and(|rest| matches_change_stem(rest, msg_id, part_id))
+    {
+        return Some(SegOwner::Change(rest));
+    }
+    if let Some(rest) = seg.strip_prefix("file-") {
+        return rest
+            .rsplit_once('-')
+            .is_some_and(|(base, idx)| !base.is_empty() && is_all_digits(idx))
+            .then_some(SegOwner::Change(rest));
+    }
+    (seg.starts_with("work-")
+        || seg.starts_with("r-")
+        || seg.starts_with("notice-")
+        || seg.starts_with("text-"))
+        .then_some(SegOwner::Other)
 }
 
-fn path_matches_execute(path: &str, leaf: &str, msg_id: &str, part_id: &str) -> bool {
-    if leaf == "view-code" {
-        return path.split('/').any(|seg| seg_is_flattened_execute(seg, part_id));
+/// Walks `path` innermost-to-outermost so sibling steps inside a shared `c-{part}:call:0` group
+/// are judged by their own step key rather than the outer group wrapper, and direct `view-code`
+/// buttons stay excluded.
+fn path_targets_blocking_execute(path: &str, leaf: &str, reply: &Assistant) -> bool {
+    let is_view_code = leaf == "view-code";
+    for seg in path.split('/').rev() {
+        if seg == "timeline" || seg == "steps-box" {
+            return false;
+        }
+        if let Some(owner) = step_owner(seg) {
+            return matches_any_blocking_execute(reply, |msg_id, part_id| match owner {
+                SegOwner::Part(rest) if is_view_code => is_flattened_part_stem(rest, part_id),
+                SegOwner::Part(rest) => {
+                    matches_part_stem(rest, part_id) || matches_change_stem(rest, msg_id, part_id)
+                }
+                SegOwner::ExactPart(rest) => !is_view_code && rest == part_id,
+                SegOwner::Change(rest) => !is_view_code && matches_change_stem(rest, msg_id, part_id),
+                SegOwner::Other => false,
+            });
+        }
+        if !is_view_code
+            && let Some(rest) = seg.strip_prefix("c-ev-").or_else(|| seg.strip_prefix("c-"))
+            && matches_any_blocking_execute(reply, |msg_id, part_id| {
+                matches_part_stem(rest, part_id) || matches_change_stem(rest, msg_id, part_id)
+            })
+        {
+            return true;
+        }
     }
-    key_matches_execute(leaf, msg_id, part_id)
-        || path.split('/').any(|seg| seg_is_execute_container(seg, msg_id, part_id))
+    false
 }
 
 /// Identifies when focus (or the command palette's pending return target) sits on the hint or an
@@ -367,23 +434,31 @@ fn focus_origin(host: &dyn AppearanceHost, session: &str, tx: &Tx) -> Option<Bac
         return None;
     }
     let (_, reply) = blocking_step(host, session)?;
-    let msg_id = reply.id.as_str();
-    reply
-        .parts
-        .iter()
-        .filter_map(is_blocking_execute)
-        .any(|part_id| {
-            restore.as_deref().is_some_and(|key| key_matches_execute(key, msg_id, part_id))
-                || match (path, leaf) {
-                    (Some(p), l) => {
-                        let target = l.or_else(|| p.rsplit('/').next()).unwrap_or("");
-                        path_matches_execute(p, target, msg_id, part_id)
-                    }
-                    (None, Some(l)) => key_matches_execute(l, msg_id, part_id),
-                    (None, None) => false,
-                }
-        })
-        .then_some(BackgroundFocusOrigin::BlockingExecuteRow)
+    if let Some(key) = restore.as_deref() {
+        if matches_any_blocking_execute(reply, |msg_id, part_id| {
+            key_matches_execute(key, msg_id, part_id)
+        }) {
+            return Some(BackgroundFocusOrigin::BlockingExecuteRow);
+        }
+        // `Switcher` stores only the bare leaf key (`tx.focused()`), so on palette restore
+        // `calls-more` / `call-{n}` cannot distinguish another `execute` row or details sheet.
+        if is_bare_execute_call_key(key)
+            && reply.parts.iter().any(|p| is_blocking_execute(p).is_some())
+        {
+            return Some(BackgroundFocusOrigin::BlockingExecuteRow);
+        }
+    }
+    let matched = match (path, leaf) {
+        (Some(p), l) => {
+            let target = l.or_else(|| p.rsplit('/').next()).unwrap_or("");
+            path_targets_blocking_execute(p, target, reply)
+        }
+        (None, Some(l)) => matches_any_blocking_execute(reply, |msg_id, part_id| {
+            key_matches_execute(l, msg_id, part_id)
+        }),
+        (None, None) => false,
+    };
+    matched.then_some(BackgroundFocusOrigin::BlockingExecuteRow)
 }
 
 /// ⌃B and the hint: moves the open session's blocking work, reporting a failure.

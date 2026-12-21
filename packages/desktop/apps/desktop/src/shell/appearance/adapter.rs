@@ -7,7 +7,7 @@
 use opencode_feature_settings::preferences::{PreferenceRow, SwitchWrite};
 use opencode_feature_settings::{ReduceMotion, Renderer, Settings, TextRenderer};
 use opencode_kit::client::Write;
-use opencode_kit::model::Transcript;
+use opencode_kit::model::{Pending, Transcript};
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::Menu;
 #[cfg(not(target_arch = "wasm32"))]
@@ -410,7 +410,17 @@ impl AppearanceHost for App {
     }
 
     fn handoff_background_focus(&mut self, session: &str, origin: BackgroundFocusOrigin, tx: &mut Tx) {
-        if self.active_session_id() != Some(session) || self.settings_open() {
+        let on_active = matches!(
+            &*self.route,
+            Route::Session { server, id }
+                if id.as_str() == session
+                    && (!self.live()
+                        || crate::servers::runtime::same_peer_key(
+                            server,
+                            crate::servers::runtime::active(self),
+                        ))
+        );
+        if !on_active || self.settings_open() {
             return;
         }
         let ring = tx.by_keys() || tx.focus_visible();
@@ -425,21 +435,19 @@ impl AppearanceHost for App {
             tx.focus("timeline", ring);
             return;
         }
-        let on_active = !matches!(
-            &*self.route,
-            Route::Session { server, .. }
-                if self.live()
-                    && !crate::servers::runtime::same_peer_key(
-                        server,
-                        crate::servers::runtime::active(self),
-                    )
-        );
         let auto_focus = crate::auto_focus_composer(tx);
-        if on_active && self.dock_shown() && auto_focus {
-            blur_competing_fields(self);
-            session_view::dock::focus(self, tx);
-        } else if on_active
-            && self.has_composer()
+        if let Some(req) = self.dock_request() {
+            let busy_form = matches!(
+                req,
+                Pending::Form { id, .. }
+                    if <App as session_view::dock::DockHost>::dock_busy(self, id)
+            );
+            if auto_focus && !busy_form {
+                blur_competing_fields(self);
+                session_view::dock::focus(self, tx);
+                return;
+            }
+        } else if self.has_composer()
             && !crate::location_missing::replaces_composer(self)
             && auto_focus
         {
@@ -448,15 +456,15 @@ impl AppearanceHost for App {
                 self.composer.focused = true;
             }
             tx.focus("prompt", ring);
+            return;
+        }
+        if Tracked::untracked(&self.composer).focused {
+            self.composer.focused = false;
+        }
+        if assistive {
+            tx.focus("timeline", ring);
         } else {
-            if Tracked::untracked(&self.composer).focused {
-                self.composer.focused = false;
-            }
-            if assistive {
-                tx.focus("timeline", ring);
-            } else {
-                tx.focus(format!("scroll-{session}"), ring);
-            }
+            tx.focus(format!("scroll-{session}"), ring);
         }
     }
 }
