@@ -57,12 +57,10 @@ pub fn diagram_frame(card: El) -> El {
 
 /// Let the gesture arena reject drags and scrolls. Only keyboard and accessibility
 /// activation go through `on_press`; a pointer press must not also open the lightbox.
+#[inline]
 pub fn zoomable<S: 'static>(p: &Pal, card: El, open: impl Fn(&mut S, &mut rune::Tx) + Clone + 'static) -> El {
     let tap = open.clone();
-    card.role("button")
-        .focusable(true)
-        .focus_default(p)
-        .cursor(rune::Cursor::ZoomIn)
+    zoomable_card(p, card)
         .on_gesture_arena(
             |arena| {
                 arena.add(rune::TapRecognizer::new());
@@ -78,6 +76,14 @@ pub fn zoomable<S: 'static>(p: &Pal, card: El, open: impl Fn(&mut S, &mut rune::
                 open(s, tx);
             }
         })
+}
+
+#[inline(never)]
+fn zoomable_card(p: &Pal, card: El) -> El {
+    card.role("button")
+        .focusable(true)
+        .focus_default(p)
+        .cursor(rune::Cursor::ZoomIn)
 }
 
 pub fn badge(p: &Pal, label: impl Into<String>) -> El {

@@ -435,7 +435,13 @@ impl DiffSyntax {
         Some(built)
     }
 
+    #[inline]
     pub(crate) fn poll(&self, mut near: impl FnMut(u32, u32) -> bool) -> bool {
+        self.poll_inner(&mut near)
+    }
+
+    #[inline(never)]
+    fn poll_inner(&self, near: &mut dyn FnMut(u32, u32) -> bool) -> bool {
         let mut g = self.0.borrow_mut();
         let (files, d) = &mut *g;
         if d.sync_web_syntax_gen() { return true; }
