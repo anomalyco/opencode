@@ -13,7 +13,7 @@ use crate::shell::navigation::row_actions::{ACTION_BTN, ACTION_GAP, ActionRow, a
 use opencode_feature_settings::new_navigation::RowAction;
 use crate::tabs::sections::{self as sec, LIVE};
 use opencode_i18n::t;
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use rune::{Drag, PointerPress};
 use rune_kit::shell::TabItemStatus;
 
@@ -508,8 +508,7 @@ fn build_pill(
         None if preview_only => status.map(|st| cut(tail_box().child(in_slot(st)))),
         None => {
             let close_uid: Rc<str> = uid.map_or_else(|| Rc::from(m.uid), Rc::clone);
-            let close = row()
-                .key(format!("sec-close-{}", m.uid))
+            let close = with_prefixed_key("sec-close-", m.uid, |k| row().key(k))
                 .role("button")
                 .label(close_tab_label(&m.face.title))
                 .focusable(true)
@@ -675,7 +674,7 @@ fn build_tab_row(
     let built = build_pill(s, p, m, Some(&uid), ctx.sidebar_w, touch_cap, ctx.show_hints, ctx.hover_none, editing, false, None, false, place.bare);
     let row_h = built.row_h;
     let anchor: Rc<str> = with_prefixed_key("sec-tab-", m.uid, |k| Rc::from(k));
-    let layout_key = format!("row:{}", m.uid);
+    let layout_uid = Rc::clone(&uid);
     let show_draft = m.has_draft && !is_editing;
     let mut r = built
         .pill
@@ -695,7 +694,8 @@ fn build_tab_row(
         .hover_group_focus()
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
             tx.live_only();
-            s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert(layout_key.clone(), r);
+            let mut rects = s.kernel.slots.untracked(&LIVE).rects.borrow_mut();
+            with_prefixed_key("row:", &layout_uid, |k| if let Some(entry) = rects.get_mut(k) { *entry = r; } else { rects.insert(k.to_owned(), r); });
         });
     if !is_editing {
         let (press_uid, middle_uid, hover_uid, drag_uid, menu_uid) =
@@ -720,7 +720,7 @@ fn build_tab_row(
             .on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| super::menu::tab(s, &menu_uid, press, tx));
     }
     let mut slot = el()
-        .key(slot_key.to_owned())
+        .key(slot_key)
         .w_full()
         .h(row_h + super::REACH * 2.0)
         .py(super::REACH)
@@ -730,7 +730,7 @@ fn build_tab_row(
     // moved within the list (into or out of a section) has no partner to fly from: it fades out
     // where it was and in where it lands (`row_motion`).
     if !place.moved {
-        slot = slot.matched(format!("{}-{}", crate::view::tab_strip::MATCHED, m.uid));
+        slot = with_stack_key_parts(&[crate::view::tab_strip::MATCHED, "-", m.uid], |k| slot.matched(k));
     }
     slot = slot
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
