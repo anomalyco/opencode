@@ -41,9 +41,42 @@ pub fn draw_special_underline(
     }
 }
 
-/// Arm weights of U+2500..=U+257F, up, right, down, left: `0` none, `L` light, `H` heavy, `D`
-/// double; `.` for the dashes, arcs and diagonals drawn on their own.
-const BOX: [&str; 128] = [
+const fn box_arm(b: u8) -> u8 {
+    match b {
+        b'0' => 0,
+        b'L' => 1,
+        b'H' => 2,
+        b'D' => 3,
+        _ => panic!("invalid box-drawing arm"),
+    }
+}
+
+const fn box_lut(specs: [&str; 128]) -> [u8; 128] {
+    let mut out = [0u8; 128];
+    let mut i = 0usize;
+    while i < 128 {
+        let bytes = specs[i].as_bytes();
+        out[i] = if bytes.len() == 1 && bytes[0] == b'.' {
+            0
+        } else if bytes.len() == 4 {
+            let bits = box_arm(bytes[0])
+                | (box_arm(bytes[1]) << 2)
+                | (box_arm(bytes[2]) << 4)
+                | (box_arm(bytes[3]) << 6);
+            assert!(bits != 0, "empty box-drawing spec; use '.'");
+            bits
+        } else {
+            panic!("invalid box-drawing spec")
+        };
+        i += 1;
+    }
+    out
+}
+
+/// Arm weights of U+2500..=U+257F packed two bits per arm (`up | right<<2 | down<<4 | left<<6`):
+/// `0` none, `1` (`L`) light, `2` (`H`) heavy, `3` (`D`) double; `0` (`.`) for the dashes, arcs
+/// and diagonals drawn on their own.
+static BOX: [u8; 128] = box_lut([
     "0L0L", "0H0H", "L0L0", "H0H0", ".", ".", ".", ".", ".", ".", ".", ".", "0LL0", "0HL0", "0LH0", "0HH0",
     "00LL", "00LH", "00HL", "00HH", "LL00", "LH00", "HL00", "HH00", "L00L", "L00H", "H00L", "H00H", "LLL0", "LHL0", "HLL0", "LLH0",
     "HLH0", "HHL0", "LHH0", "HHH0", "L0LL", "L0LH", "H0LL", "L0HL", "H0HL", "H0LH", "L0HH", "H0HH", "0LLL", "0LLH", "0HLL", "0HLH",
@@ -52,7 +85,7 @@ const BOX: [&str; 128] = [
     "0D0D", "D0D0", "0DL0", "0LD0", "0DD0", "00LD", "00DL", "00DD", "LD00", "DL00", "DD00", "L00D", "D00L", "D00D", "LDL0", "DLD0",
     "DDD0", "L0LD", "D0DL", "D0DD", "0DLD", "0LDL", "0DDD", "LD0D", "DL0L", "DD0D", "LDLD", "DLDL", "DDDD", ".", ".", ".",
     ".", ".", ".", ".", "000L", "L000", "0L00", "00L0", "000H", "H000", "0H00", "00H0", "0H0L", "L0H0", "0L0H", "H0L0",
-];
+]);
 
 /// Draws `ch` into the cell at `x` (`w` by `h` points, `s` device pixels a point) as geometry,
 /// for box drawing (U+2500..=U+257F), block elements (U+2580..=U+259F), Braille (U+2800..=U+28FF)
@@ -67,9 +100,9 @@ pub fn draw_cell_art(shape: &mut Shape, ch: char, x: f32, w: f32, h: f32, s: f32
     let heavy = (light * 2.0).max(light + 1.0);
     let mut p = Px { shape, x, s, color };
     match c {
-        0x2500..=0x257F => match BOX[(c - 0x2500) as usize].as_bytes() {
-            [u, r, d, l] => p.arms([*u, *r, *d, *l].map(|b| match b { b'L' => 1, b'H' => 2, b'D' => 3, _ => 0 }), wp, hp, light, heavy),
-            _ => p.special(c, wp, hp, light, heavy),
+        0x2500..=0x257F => match BOX[(c - 0x2500) as usize] {
+            0 => p.special(c, wp, hp, light, heavy),
+            bits => p.arms([bits & 3, (bits >> 2) & 3, (bits >> 4) & 3, bits >> 6], wp, hp, light, heavy),
         },
         0x2580..=0x259F => p.block(c, wp, hp),
         0x2800..=0x28FF => p.braille(c - 0x2800, wp, hp),
