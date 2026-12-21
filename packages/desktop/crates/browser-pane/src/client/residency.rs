@@ -219,14 +219,22 @@ impl BrowserHost {
         true
     }
 
-    /// Releases retained CPU frame buffers (`ByteFrame` or `Pixels`) on tabs that are already
-    /// inactive without a Frame-0 snapshot (`Hidden { snapshot: Dropped }`, `Frozen`, or
-    /// `Hibernated`), reclaiming late in-flight `CpuFrame`s that raced a surface clear.
+    /// Releases retained CPU frame buffers (`ByteFrame` or `Pixels`) and residual
+    /// `SharedCpuSlots` on tabs that are already inactive without a Frame-0 snapshot
+    /// (`Hidden { snapshot: Dropped }`, `Frozen`, or `Hibernated`), reclaiming late in-flight
+    /// `CpuFrame`s and SHM allocations that raced a surface clear, then trims idle `BgraPool`
+    /// and delta-history buffers.
     ///
     /// Leaves GPU-backed shared textures, visible/unthrottled tabs, and `HiddenSnapshot::Retained`
     /// Frame-0 snapshots untouched. Takes `&self` so callers never dirty `Tracked` wrappers.
     pub fn release_inactive_cpu_frames(&self) -> usize {
         let can_wake_hidden = !self.is_connected() || self.caps.tab_lifecycle();
+        #[cfg(feature = "engine")]
+        let shared_cpu_slots = self
+            .cpu_slots
+            .try_lock()
+            .ok()
+            .and_then(|guard| guard.clone());
         let mut released = 0usize;
         for t in &self.tabs {
             if self.visible_tabs.contains(&t.id)
@@ -249,10 +257,24 @@ impl BrowserHost {
                 }
                 | TabResidency::Waking => false,
             };
-            if eligible && t.surface.release_cpu_frame() {
+            if !eligible {
+                continue;
+            }
+            if t.surface.release_cpu_frame() {
                 self.forget_dmabuf_pool(t.id);
                 released += 1;
+                continue;
             }
+            #[cfg(feature = "engine")]
+            if let Some(shared) = shared_cpu_slots.as_ref()
+                && shared.try_release_tab(t.id)
+            {
+                released += 1;
+            }
+        }
+        #[cfg(feature = "engine")]
+        if let Some(shared) = shared_cpu_slots {
+            shared.trim_idle_pools();
         }
         released
     }

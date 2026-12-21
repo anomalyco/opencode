@@ -249,6 +249,14 @@ impl CpuSlotsState {
         Some(removed)
     }
 
+    fn release_tab(&mut self, tab_id: u64) -> Option<TabCpuSlots> {
+        let removed = self.remove_tab(tab_id)?;
+        if self.enabled {
+            send_reset(&self.tx, tab_id, removed.generation);
+        }
+        Some(removed)
+    }
+
     fn deny(&self, tab_id: u64, request_id: u64, reason: &str) {
         self.tx
             .send(HostMsg::CpuShmDeny { tab_id, request_id, reason: reason.to_owned() })
@@ -611,15 +619,42 @@ impl SharedCpuSlots {
         self.fallback_pool.clear_if_active();
         let removed = {
             let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let removed = s.remove_tab(tab_id);
-            if let Some(ref tab) = removed
-                && s.enabled
-            {
-                send_reset(&s.tx, tab_id, tab.generation);
-            }
-            removed
+            s.release_tab(tab_id)
         };
         drop(removed);
+    }
+
+    /// Non-blocking [`Self::release_tab`] for UI-thread maintenance sweeps. Returns `true` when
+    /// host-owned slots for `tab_id` were removed and dropped outside the mutex.
+    pub(crate) fn try_release_tab(&self, tab_id: u64) -> bool {
+        let removed = {
+            let Ok(mut s) = self.state.try_lock() else {
+                return false;
+            };
+            s.release_tab(tab_id)
+        };
+        let released = removed.is_some();
+        drop(removed);
+        released
+    }
+
+    /// Drains idle recycled BGRA buffers across `fallback_pool` and every active tab's
+    /// `DoubleBgra` pool, and reclaims retained `DoubleBgra::history` capacity, deferring all
+    /// buffer drops until after the mutex guards are released. Non-blocking (`try_lock`) so the
+    /// UI thread never stalls on `rune-browser-rx`.
+    pub(crate) fn trim_idle_pools(&self) {
+        let mut bufs = Vec::new();
+        let mut histories = Vec::new();
+        self.fallback_pool.try_drain_idle(&mut bufs);
+        if let Ok(mut s) = self.state.try_lock() {
+            for tab in s.tabs.values_mut() {
+                if let StagingBuffer::Bgra(double_bgra) = &mut tab.staging {
+                    double_bgra.try_trim_idle(&mut bufs, &mut histories);
+                }
+            }
+        }
+        drop(histories);
+        drop(bufs);
     }
 
     /// Approximate Rust heap bytes retained by CPU OSR staging buffers (`DoubleBgra` baseline,
