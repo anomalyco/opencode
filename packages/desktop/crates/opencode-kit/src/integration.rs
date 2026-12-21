@@ -340,6 +340,8 @@ pub fn with_location_query(path: &str, dir: Option<&str>) -> String {
     format!("{path}{sep}location%5Bdirectory%5D={}", encode_component(dir))
 }
 
+type PluginResponse = (u16, Option<Value>, String);
+
 impl Server {
     /// A request whose failure says what the server said (`{ message }`), else its status.
     pub async fn call(&self, method: &'static str, path: &str, body: Option<Value>) -> Result<Value, String> {
@@ -390,7 +392,7 @@ impl Server {
         directory: Option<&'a str>,
         headers: &'a [(String, String)],
         timeout: Option<Duration>,
-    ) -> crate::async_task::BoxFuture<'a, Result<(u16, Option<Value>, String), String>> {
+    ) -> crate::async_task::BoxFuture<'a, Result<PluginResponse, String>> {
         Box::pin(async move {
             let path = with_location_query(path, directory);
             // Match `session_ops.rs` (`write_form`), `packages/client/src/solid/data.ts:201`, and

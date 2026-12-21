@@ -554,9 +554,9 @@ impl Server {
     /// Posts the already-prepared command or prompt body after [`Self::apply_choice`].
     pub(crate) async fn post_prepared(&self, session: &str, prompt: &Prompt, request: Prepared) -> Result<Option<String>, WireError> {
         match request {
-            Prepared::Command(body) => self.write_bytes_boxed(&format!("/api/session/{session}/command"), body, Expect::Command).await.map(|_| None),
+            Prepared::Command(body) => self.write_bytes(&format!("/api/session/{session}/command"), body, Expect::Command).await.map(|_| None),
             Prepared::Prompt(body) => {
-                let v = self.write_bytes_boxed(&format!("/api/session/{session}/prompt"), body, Expect::Prompt(prompt.id.as_deref())).await?;
+                let v = self.write_bytes(&format!("/api/session/{session}/prompt"), body, Expect::Prompt(prompt.id.as_deref())).await?;
                 rune_core::marks::mark("net.answered");
                 Ok(v["data"]["id"].as_str().map(str::to_owned))
             }
@@ -662,7 +662,7 @@ impl Server {
     }
     #[inline(never)] fn admit_first_prompt_boxed<'a>(&'a self, id: &'a str, directory: &'a str, prompt: &'a Prompt) -> crate::async_task::BoxFuture<'a, Result<(), WireError>> { Box::pin(async move {
         let prompt = self.with_mentions(Some(directory), id, prompt).await;
-        match self.write_bytes_boxed(&format!("/api/session/{id}/prompt"), prompt.body_bytes(), Expect::Prompt(prompt.id.as_deref())).await {
+        match self.write_bytes(&format!("/api/session/{id}/prompt"), prompt.body_bytes(), Expect::Prompt(prompt.id.as_deref())).await {
             Ok(_) => Ok(()),
             Err(e) => {
                 // A lost reply may be the only missing part of a successful first turn.
