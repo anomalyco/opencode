@@ -170,12 +170,12 @@ impl Server {
         self.write("POST", &format!("/api/session/{session}/compact"), Some(body)).await.map(|_| ())
     }
 
-    /// What Desktop's Export saves: `{ info, messages }`, the messages oldest first in pages of
-    /// 200, with the file name it gives it. Shrinks page `limit` (`200 -> 50 -> 10 -> 1`, raising
-    /// the single-message inline budget to `SINGLE_MESSAGE_INLINE_LIMIT` at `limit == 1`) when a
-    /// screenshot-heavy page exceeds `MESSAGE_INLINE_LIMIT` (32 MiB), without sending
+    /// Fetches session `info` and every message page for an export, messages oldest first in
+    /// pages of 200. Shrinks page `limit` (`200 -> 50 -> 10 -> 1`, raising the single-message
+    /// inline budget to `SINGLE_MESSAGE_INLINE_LIMIT` at `limit == 1`) when a screenshot-heavy
+    /// page exceeds `MESSAGE_INLINE_LIMIT` (32 MiB), without sending
     /// `X-OpenCode-Capabilities: experimental-media-uri` so exports stay self-contained.
-    pub async fn export_session(&self, session: &str) -> Result<(String, String), WireError> {
+    pub async fn export_payload(&self, session: &str) -> Result<(Value, Vec<Value>), WireError> {
         let mut v = self.get_json(&format!("/api/session/{session}"), None, Duration::from_secs(60)).await.map(|(v, _)| v)?;
         let info = if let Some(data) = v.as_object_mut().and_then(|m| m.remove("data")) {
             data
@@ -220,6 +220,12 @@ impl Server {
                 break;
             }
         }
+        Ok((info, messages))
+    }
+
+    /// What Desktop's Export saves: `{ info, messages }`, with the file name it gives it.
+    pub async fn export_session(&self, session: &str) -> Result<(String, String), WireError> {
+        let (info, messages) = self.export_payload(session).await?;
         let name = export_filename(&info, session);
         let json = serde_json::to_string_pretty(&ExportPayload { info: &info, messages: &messages })
             .map_err(|e| WireError::new("GET", &format!("/api/session/{session}/message"), WireKind::Other(e.to_string())))?;
