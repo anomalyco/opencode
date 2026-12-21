@@ -5,23 +5,24 @@
 //! change; a plugin that made none of them costs one map lookup.
 
 mod dispatch;
+mod index;
 
 pub use dispatch::{baseline, fire_watched, sync_editor_watches};
+pub(super) use index::{SessionIndex, classify_pending};
 
-#[cfg(feature = "perf-monitor")]
-use std::collections::HashSet;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 #[cfg(feature = "perf-monitor")]
 use std::sync::Arc;
 
 use opencode_kit::model::SharedStr;
 use rune_psychoscript::Data;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
+use index::is_subtree_running;
+use super::map;
 use super::session::Stamp;
 use super::store::{contract_generation, store_version};
-use super::{map, session_version};
 use crate::App;
 
 fn hash(v: impl Hash) -> u64 {
@@ -285,17 +286,40 @@ fn route_changed_payload(app: &App) -> Data {
     payload
 }
 
+/// Runs `f` with the thread-local scratch key buffer (falling back to a fresh `String` on
+/// re-entrant borrows), clearing it and trimming capacity past 512 bytes back to 256.
+fn with_key_buf<R>(f: impl FnOnce(&mut String) -> R) -> R {
+    KEY_BUF.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut buf) => {
+            buf.clear();
+            let out = f(&mut buf);
+            buf.clear();
+            if buf.capacity() > 512 {
+                buf.shrink_to(256);
+            }
+            out
+        }
+        Err(_) => {
+            let mut buf = String::new();
+            f(&mut buf)
+        }
+    })
+}
+
 /// Formats `"{prefix}{a}{sep}{b}"` into a thread-local buffer to avoid per-lookup `String` allocs.
 pub(super) fn with_scoped_key<R>(prefix: &str, a: &str, sep: char, b: &str, f: impl FnOnce(&str) -> R) -> R {
-    KEY_BUF.with(|cell| match cell.try_borrow_mut() {
-        Ok(mut buf) => { buf.clear(); buf.push_str(prefix); buf.push_str(a); buf.push(sep); buf.push_str(b); let out = f(buf.as_str()); if buf.capacity() > 512 { buf.clear(); buf.shrink_to(256); } out }
-        Err(_) => f(&format!("{prefix}{a}{sep}{b}")),
+    with_key_buf(|buf| {
+        buf.push_str(prefix);
+        buf.push_str(a);
+        buf.push(sep);
+        buf.push_str(b);
+        f(buf.as_str())
     })
 }
 
 fn with_record_key<R>(app: &App, plugin: &str, f: impl FnOnce(&str) -> R) -> R {
     match app.plugins.list.iter().find(|p| p.manifest.id == plugin).and_then(|p| p.half.server.as_deref()).filter(|s| !s.is_empty()) {
-        Some(srv) => with_scoped_key("srv:", srv, '/', plugin, f), None => f(plugin),
+        Some(srv) => f(opencode_plugin_runtime::sources::secret_owner(plugin, Some(srv)).as_ref()), None => f(plugin),
     }
 }
 
@@ -315,22 +339,23 @@ fn routed_changed_version(app: &App) -> u64 {
     ver
 }
 
-fn routed_changed_payload(app: &App) -> Data {
+fn routed_changed_payload(app: &App, cached_inputs: &mut Option<SessionInputs>) -> Data {
     let Some(id) = app.active_session_id() else {
         return Data::Nil;
     };
     let route = Stamp::of(&app.route);
-    let inputs = SessionInputs::read(app);
+    let inputs = cached_inputs.get_or_insert_with(|| SessionInputs::read(app));
     if let Some(hit) = ROUTED_PAYLOAD_CACHE.with_borrow(|slot| {
         slot.as_ref()
-            .filter(|c| c.route == route && c.inputs == inputs)
+            .filter(|c| c.route == route && c.inputs == *inputs)
             .map(|c| c.payload.clone())
     }) {
         return hit;
     }
     let payload = session_data(app, id);
+    let stored = inputs.clone();
     ROUTED_PAYLOAD_CACHE.with_borrow_mut(|slot| {
-        *slot = Some(CachedRoutedPayload { route, inputs, payload: payload.clone() });
+        *slot = Some(CachedRoutedPayload { route, inputs: stored, payload: payload.clone() });
     });
     payload
 }
@@ -422,9 +447,14 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
 }
 
 /// Payload fired when [`observe_version`] moved for signal `name` of plugin `plugin`.
-fn observe_payload(app: &App, plugin: &str, name: &str) -> Data {
+fn observe_payload(
+    app: &App,
+    plugin: &str,
+    name: &str,
+    cached_inputs: &mut Option<SessionInputs>,
+) -> Data {
     match name {
-        "Sessions.RoutedChanged" => routed_changed_payload(app),
+        "Sessions.RoutedChanged" => routed_changed_payload(app, cached_inputs),
         "Composer.PickerChanged" => app
             .composer_ext
             .pickers
@@ -474,18 +504,6 @@ fn observe_payload(app: &App, plugin: &str, name: &str) -> Data {
             }
         }
     }
-}
-
-/// Running sessions and their ancestors (up to 32 levels), precomputed once per bulk
-/// `Sessions.Changed` sweep so each catalog session checks a set instead of walking parents.
-pub(super) fn running_ancestors(app: &App) -> FxHashSet<&str> {
-    let mut out = FxHashSet::default();
-    for r in app.running.iter() {
-        for cur in std::iter::successors(Some(r.as_str()), |cur| app.session(cur)?.parent.as_deref()).take(32) {
-            out.insert(cur);
-        }
-    }
-    out
 }
 
 pub(super) fn sessions_dep_hash(app: &App) -> u64 {
@@ -554,11 +572,17 @@ fn ensure_sweep<'s>(
     &cache.entries[last]
 }
 
+struct SweepScratch<'a> {
+    sessions: &'a [opencode_kit::model::SessionInfo],
+    session_ids: Option<FxHashSet<&'a str>>,
+    running: Option<HashSet<&'a str>>,
+    cache_running: bool,
+}
+
 fn refresh_sweep_row<'a>(
     entry: &mut ServerSweepEntry,
-    app: &App,
-    sessions_untracked: &'a [opencode_kit::model::SessionInfo],
-    session_ids: &mut Option<FxHashSet<&'a str>>,
+    app: &'a App,
+    scratch: &mut SweepScratch<'a>,
     id: &str,
     mark_open: bool,
 ) -> bool {
@@ -566,16 +590,14 @@ fn refresh_sweep_row<'a>(
     match app.session_index(id) {
         Some(idx)
             if entry.rows.get(idx).is_some_and(|&(h, _)| h == id_hash)
-                && sessions_untracked.get(idx).is_some_and(|s| s.id == id) =>
+                && scratch.sessions.get(idx).is_some_and(|s| s.id == id) =>
         {
             if mark_open && !entry.open_windows.contains(id) {
-                entry.open_windows.insert(sessions_untracked[idx].id.clone());
+                entry.open_windows.insert(scratch.sessions[idx].id.clone());
             }
-            let next_v = super::session::session_version_for(
-                app,
-                &sessions_untracked[idx],
-                app.subtree_running(id),
-            );
+            let busy = is_subtree_running(app, id, &mut scratch.running, scratch.cache_running);
+            let next_v =
+                super::session::session_version_for(app, &scratch.sessions[idx], busy);
             let old_v = entry.rows[idx].1;
             if old_v != next_v {
                 entry.list_hash ^= mix_row_hash(idx, old_v) ^ mix_row_hash(idx, next_v);
@@ -584,20 +606,24 @@ fn refresh_sweep_row<'a>(
             true
         }
         Some(_) => false,
-        None if sessions_untracked.is_empty() => true,
-        None if sessions_untracked.len() <= 8 => !sessions_untracked.iter().any(|s| s.id == id),
-        None => !session_ids
-            .get_or_insert_with(|| {
-                let mut set = FxHashSet::with_capacity_and_hasher(
-                    sessions_untracked.len(),
-                    Default::default(),
-                );
-                for s in sessions_untracked {
-                    set.insert(s.id.as_str());
-                }
-                set
-            })
-            .contains(id),
+        None if scratch.sessions.is_empty() => true,
+        None if scratch.sessions.len() <= 8 => !scratch.sessions.iter().any(|s| s.id == id),
+        None => {
+            let sessions = scratch.sessions;
+            !scratch
+                .session_ids
+                .get_or_insert_with(|| {
+                    let mut set = FxHashSet::with_capacity_and_hasher(
+                        sessions.len(),
+                        Default::default(),
+                    );
+                    for s in sessions {
+                        set.insert(s.id.as_str());
+                    }
+                    set
+                })
+                .contains(id)
+        }
     }
 }
 
@@ -631,17 +657,29 @@ fn try_incremental_sweep(entry: &mut ServerSweepEntry, app: &App, inputs: &Sessi
     } else {
         Vec::new()
     };
-    let mut session_ids: Option<FxHashSet<&str>> = None;
+    let cw = ctx_changed.then(|| rune::Tracked::untracked(&app.context_windows));
+    let srv = inputs.server.as_str();
+    let mut queries = edited_ids.len();
+    if queries < 2 && let Some(cw) = cw {
+        queries += cw.server_ids(srv).take(2 - queries).count();
+        if queries < 2 {
+            queries += entry.open_windows.iter().filter(|rid| !cw.contains(srv, rid.as_str())).take(2 - queries).count();
+        }
+    }
+    let mut scratch = SweepScratch {
+        sessions: sessions_untracked,
+        session_ids: None,
+        running: None,
+        cache_running: queries > 1,
+    };
     for id in edited_ids {
-        if !refresh_sweep_row(entry, app, sessions_untracked, &mut session_ids, id, false) {
+        if !refresh_sweep_row(entry, app, &mut scratch, id, false) {
             return false;
         }
     }
-    if ctx_changed {
-        let srv = inputs.server.as_str();
-        let cw = rune::Tracked::untracked(&app.context_windows);
+    if let Some(cw) = cw {
         for id in cw.server_ids(srv) {
-            if !refresh_sweep_row(entry, app, sessions_untracked, &mut session_ids, id, true) {
+            if !refresh_sweep_row(entry, app, &mut scratch, id, true) {
                 return false;
             }
         }
@@ -653,7 +691,7 @@ fn try_incremental_sweep(entry: &mut ServerSweepEntry, app: &App, inputs: &Sessi
         }
         for rid in &removed_open {
             entry.open_windows.remove(rid);
-            if !refresh_sweep_row(entry, app, sessions_untracked, &mut session_ids, rid, false) {
+            if !refresh_sweep_row(entry, app, &mut scratch, rid, false) {
                 return false;
             }
         }
@@ -663,69 +701,6 @@ fn try_incremental_sweep(entry: &mut ServerSweepEntry, app: &App, inputs: &Sessi
     }
     entry.inputs = inputs.clone();
     true
-}
-
-type DirCache<'a> = FxHashMap<(&'a str, &'a str), Option<&'a str>>;
-enum FamilyCosts<'a> { Small(FxHashMap<&'a str, f64>), Parents(FxHashSet<&'a str>), Direct }
-/// Precomputed per-batch lookup tables shared by `rebuild_sweep_entry` and `Sessions.List`/`Open`.
-pub(super) struct SessionIndex<'a> {
-    running: FxHashSet<&'a str>, proj_by_id: FxHashMap<&'a str, &'a opencode_kit::model::Project>,
-    dir_cache: DirCache<'a>, req_flags: FxHashMap<&'a str, u8>, costs: FamilyCosts<'a>,
-}
-
-impl<'a> SessionIndex<'a> {
-    pub(super) fn new(app: &'a App) -> Self {
-        let mut proj_by_id: FxHashMap<&'a str, &'a opencode_kit::model::Project> = FxHashMap::with_capacity_and_hasher(app.projects.len(), Default::default());
-        for p in app.projects.iter() { proj_by_id.entry(p.id.as_str()).or_insert(p); }
-        let mut req_flags: FxHashMap<&'a str, u8> = FxHashMap::default();
-        if !app.requests.is_empty() {
-            let sent = app.kernel.slots.get(&crate::permission::PERMISSION_SENT).for_server(app.checkout.active_untracked());
-            for (sid, req_id) in app.requests.iter() {
-                let (is_form, required) = match app.pending.iter().find(|p| p.id() == req_id) {
-                    Some(opencode_kit::model::Pending::Form { .. }) => (true, false),
-                    Some(opencode_kit::model::Pending::Permission { required, .. }) => (false, *required),
-                    None => (!req_id.starts_with("per"), false),
-                };
-                if !is_form && (sent.busy(req_id) || (app.auto_accepts(sid) && !required)) { continue; }
-                let (sub_bit, root_bit) = if is_form { (0b0010u8, 0b1000u8) } else { (0b0001u8, 0b0100u8) };
-                for anc in std::iter::successors(Some(sid.as_str()), |cur| app.session_untracked(cur)?.parent.as_deref()).take(32) { *req_flags.entry(anc).or_insert(0) |= sub_bit; }
-                *req_flags.entry(app.root_of(sid.as_str())).or_insert(0) |= root_bit;
-            }
-        }
-        Self { running: running_ancestors(app), proj_by_id, dir_cache: FxHashMap::default(), req_flags, costs: build_family_costs(&app.sessions) }
-    }
-
-    pub(super) fn canonical(&self, app: &'a App, info: &'a opencode_kit::model::SessionInfo) -> &'a opencode_kit::model::SessionInfo {
-        if matches!(self.costs, FamilyCosts::Direct) { app.session(info.id.as_str()).unwrap_or(info) } else { info }
-    }
-
-    pub(super) fn fields(&mut self, app: &'a App, info: &'a opencode_kit::model::SessionInfo, t: Option<&'a opencode_kit::model::Transcript>) -> super::session::SessionFields<'a> {
-        let id = info.id.as_str();
-        let (busy, (failed, err_status)) = (self.running.contains(id), super::session::last_assistant_failure(t));
-        let f = self.req_flags.get(id).copied().unwrap_or(0);
-        let (has_perm, has_form) = if info.parent.is_none() && f & 0b1100 != 0 { (f & 0b0100 != 0, f & 0b1000 != 0) } else { (f & 0b0001 != 0, f & 0b0010 != 0) };
-        let status = if has_perm { "waiting-permission" } else if has_form { "waiting-question" } else if busy { "busy" } else if failed || info.outcome_str() == Some("failed") { "error" } else { "idle" };
-        let proj_id = super::session::resolve_project_id_fast(app, info, &self.proj_by_id, &mut self.dir_cache);
-        let cost = match &self.costs { FamilyCosts::Direct => app.session_cost_untracked(id), FamilyCosts::Small(t) if info.parent.is_none() => t.get(id).copied().unwrap_or(info.cost), FamilyCosts::Parents(p) if info.parent.is_none() && p.contains(id) => app.session_cost_untracked(id), FamilyCosts::Small(_) | FamilyCosts::Parents(_) => info.cost };
-        super::session::SessionFields { t, busy, status, err_status, proj_id, cost }
-    }
-}
-
-fn build_family_costs(sessions: &[opencode_kit::model::SessionInfo]) -> FamilyCosts<'_> {
-    let mut row_by_id: FxHashMap<&str, usize> = FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
-    for (i, s) in sessions.iter().enumerate() { if row_by_id.insert(s.id.as_str(), i).is_some() { return FamilyCosts::Direct; } }
-    if sessions.len() >= crate::session_catalog::THRESHOLD { return FamilyCosts::Parents(sessions.iter().filter_map(|s| s.parent.as_deref()).collect()); }
-    if !sessions.iter().any(|s| s.parent.is_some()) { return FamilyCosts::Parents(FxHashSet::default()); }
-    let mut levels: FxHashMap<usize, Vec<f64>> = FxHashMap::default();
-    for s in sessions.iter().filter(|s| s.parent.is_some()) {
-        let mut parent = s.parent.as_deref();
-        for depth in 0..32 {
-            let Some(&i) = parent.and_then(|p| row_by_id.get(p)) else { break };
-            parent = sessions[i].parent.as_deref();
-            if parent.is_none() { let d = levels.entry(i).or_default(); if d.len() <= depth { d.resize(depth + 1, -0.0_f64); } d[depth] += s.cost; break; }
-        }
-    }
-    FamilyCosts::Small(levels.into_iter().map(|(i, d)| (sessions[i].id.as_str(), d.iter().fold(sessions[i].cost, |sum, &v| sum + v))).collect())
 }
 
 fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &SessionInputs) {
@@ -781,11 +756,9 @@ fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &
     entry.list_hash = list_hash;
 }
 
-/// A session as `Data`, the record `Sessions:Get` returns.
-pub fn session_data(app: &App, id: &str) -> Data {
-    let Some(info) = app.session(id) else { return Data::Nil };
-    let busy = app.subtree_running(info.id.as_str());
-    let t = rune::Tracked::untracked(&app.transcripts).get(info.id.as_str());
+fn session_data_for(app: &App, info: &opencode_kit::model::SessionInfo, busy: bool, version: u64) -> Data {
+    let id = info.id.as_str();
+    let t = rune::Tracked::untracked(&app.transcripts).get(id);
     let status = super::session::session_status_for(app, info, busy, super::session::has_assistant_failure(t));
     map([
         ("id", Data::String(info.id.to_string())),
@@ -793,7 +766,14 @@ pub fn session_data(app: &App, id: &str) -> Data {
         ("title", Data::String(info.title.to_string())),
         ("busy", Data::Bool(busy)),
         ("status", Data::String(status.to_owned())),
-        ("version", Data::Integer((session_version(app, id) >> 11) as i64)),
+        ("version", Data::Integer((version >> 11) as i64)),
         ("cost", Data::Number(app.session_cost(id))),
     ])
+}
+
+/// A session as `Data`, the record `Sessions:Get` returns.
+pub fn session_data(app: &App, id: &str) -> Data {
+    let Some(info) = app.session(id) else { return Data::Nil };
+    let busy = app.subtree_running(info.id.as_str());
+    session_data_for(app, info, busy, super::session::session_version_for(app, info, busy))
 }

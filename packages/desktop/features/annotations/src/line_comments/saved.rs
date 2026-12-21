@@ -16,6 +16,7 @@ use super::{LineComment, LineCommentsHost, Range, resolve_bucket};
 
 pub const NAMESPACE: &str = "opencode.comments";
 pub const KEY_PREFIX: &str = "comments:";
+const INDEX_THRESHOLD: usize = 16;
 
 pub fn key(server: &ServerKey, session: &str) -> String {
     let srv = server.as_str();
@@ -41,6 +42,12 @@ pub struct Saved {
     legacy_on_disk: HashMap<String, ServerKey>,
     /// Servers permanently forgotten before the initial read landed, preventing resurrection.
     forgotten_servers: Vec<ServerKey>,
+    /// `(server, session)` pairs cleared before the initial read landed; loaded rows are dropped
+    /// and deleted instead of resurrected.
+    cleared_sessions: Vec<(ServerKey, String)>,
+    /// `(server, session, id)` comments deleted before the initial read landed; matching loaded
+    /// comments are filtered out and storage is updated once the read lands.
+    deleted_ids: Vec<(ServerKey, String, String)>,
     phase: Phase,
 }
 
@@ -85,6 +92,20 @@ impl Saved {
             .capacity()
             .saturating_mul(size_of::<ServerKey>())
             .saturating_add(self.forgotten_servers.iter().fold(0usize, |a, srv| a.saturating_add(srv.as_str().len())));
+        let cleared_b = self
+            .cleared_sessions
+            .capacity()
+            .saturating_mul(size_of::<(ServerKey, String)>())
+            .saturating_add(self.cleared_sessions.iter().fold(0usize, |a, (srv, sid)| {
+                a.saturating_add(srv.as_str().len()).saturating_add(sid.capacity())
+            }));
+        let deleted_b = self
+            .deleted_ids
+            .capacity()
+            .saturating_mul(size_of::<(ServerKey, String, String)>())
+            .saturating_add(self.deleted_ids.iter().fold(0usize, |a, (srv, sid, id)| {
+                a.saturating_add(srv.as_str().len()).saturating_add(sid.capacity()).saturating_add(id.capacity())
+            }));
         let phase_b = match &self.phase {
             Phase::Reading(slot) => slot.try_lock().ok().and_then(|g| {
                 g.as_ref().map(|loaded| {
@@ -110,7 +131,7 @@ impl Saved {
             }).unwrap_or(0),
             Phase::Unread | Phase::Read => 0,
         };
-        dirty_b.saturating_add(legacy_b).saturating_add(forgotten_b).saturating_add(phase_b)
+        dirty_b.saturating_add(legacy_b).saturating_add(forgotten_b).saturating_add(cleared_b).saturating_add(deleted_b).saturating_add(phase_b)
     }
 
     /// `(server, sid)`'s list changed.
@@ -138,10 +159,97 @@ impl Saved {
         !matches!(self.phase, Phase::Read) && !self.forgotten_servers.iter().any(|f| same_peer(f, server))
     }
 
+    pub(super) fn has_deleted_ids(&self) -> bool {
+        !self.deleted_ids.is_empty()
+    }
+
+    pub(super) fn needs_clear_fence(
+        &self,
+        server: &ServerKey,
+        sid: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) -> bool {
+        !matches!(self.phase, Phase::Read)
+            && !self.forgotten_servers.iter().any(|f| same_peer(f, server))
+            && !self.cleared_sessions.iter().any(|(cs, csid)| csid == sid && same_peer(cs, server))
+    }
+
+    pub(super) fn needs_delete_fence(
+        &self,
+        server: &ServerKey,
+        sid: &str,
+        id: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) -> bool {
+        !matches!(self.phase, Phase::Read)
+            && !self.forgotten_servers.iter().any(|f| same_peer(f, server))
+            && !self.cleared_sessions.iter().any(|(cs, csid)| csid == sid && same_peer(cs, server))
+            && !self.deleted_ids.iter().any(|(ds, dsid, did)| dsid == sid && did == id && same_peer(ds, server))
+    }
+
+    pub(super) fn push_cleared_session(&mut self, server: &ServerKey, sid: &str) {
+        if !matches!(self.phase, Phase::Read) {
+            self.cleared_sessions.push((server.clone(), sid.to_owned()));
+        }
+    }
+
+    pub(super) fn push_deleted_comment(&mut self, server: &ServerKey, sid: &str, id: &str) {
+        if !matches!(self.phase, Phase::Read) {
+            self.deleted_ids.push((server.clone(), sid.to_owned(), id.to_owned()));
+        }
+    }
+
+    pub(super) fn record_cleared_session(
+        &mut self,
+        server: &ServerKey,
+        sid: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) {
+        if matches!(self.phase, Phase::Read)
+            || self.forgotten_servers.iter().any(|f| same_peer(f, server))
+        {
+            return;
+        }
+        self.deleted_ids.retain(|(ds, dsid, _)| !(dsid == sid && same_peer(ds, server)));
+        if !self.cleared_sessions.iter().any(|(cs, csid)| csid == sid && same_peer(cs, server)) {
+            self.cleared_sessions.push((server.clone(), sid.to_owned()));
+        }
+    }
+
+    pub(super) fn record_deleted_comment(
+        &mut self,
+        server: &ServerKey,
+        sid: &str,
+        id: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) {
+        if matches!(self.phase, Phase::Read)
+            || self.forgotten_servers.iter().any(|f| same_peer(f, server))
+            || self.cleared_sessions.iter().any(|(cs, csid)| csid == sid && same_peer(cs, server))
+        {
+            return;
+        }
+        if !self.deleted_ids.iter().any(|(ds, dsid, did)| dsid == sid && did == id && same_peer(ds, server)) {
+            self.deleted_ids.push((server.clone(), sid.to_owned(), id.to_owned()));
+        }
+    }
+
+    pub(super) fn unrecord_deleted_comment(
+        &mut self,
+        server: &ServerKey,
+        sid: &str,
+        id: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) {
+        self.deleted_ids.retain(|(ds, dsid, did)| !(dsid == sid && did == id && same_peer(ds, server)));
+    }
+
     pub(super) fn record_forgotten(&mut self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
-        if self.needs_forget_filter(server, same_peer) {
+        if self.needs_forget_filter(server, &same_peer) {
             self.forgotten_servers.push(server.clone());
         }
+        self.cleared_sessions.retain(|(cs, _)| !same_peer(cs, server));
+        self.deleted_ids.retain(|(ds, _, _)| !same_peer(ds, server));
     }
 }
 
@@ -213,8 +321,40 @@ pub fn decode(v: &Value) -> Vec<LineComment> {
 fn merge_loaded(target: &mut Vec<LineComment>, loaded: Vec<LineComment>) {
     // Comments written meanwhile keep their place after the stored ones.
     let mut fresh = std::mem::replace(target, loaded);
-    fresh.retain(|c| !target.iter().any(|x| x.id == c.id));
+    if !fresh.is_empty() && target.len() > INDEX_THRESHOLD {
+        let seen: HashSet<&str> = target.iter().map(|x| x.id.as_str()).collect();
+        fresh.retain(|c| !seen.contains(c.id.as_str()));
+    } else {
+        fresh.retain(|c| !target.iter().any(|x| x.id == c.id));
+    }
     target.extend(fresh);
+}
+
+fn is_cleared_session(
+    host: &dyn LineCommentsHost,
+    cleared: &[(ServerKey, String)],
+    index: Option<&HashMap<&str, Vec<&ServerKey>>>,
+    server: &ServerKey,
+    sid: &str,
+) -> bool {
+    match index {
+        Some(map) => map.get(sid).is_some_and(|servers| servers.iter().any(|&cs| host.same_peer_key(cs, server))),
+        None => cleared.iter().any(|(cs, csid)| csid == sid && host.same_peer_key(cs, server)),
+    }
+}
+
+fn is_deleted_comment(
+    host: &dyn LineCommentsHost,
+    deleted: &[(ServerKey, String, String)],
+    index: Option<&HashMap<(&str, &str), Vec<&ServerKey>>>,
+    server: &ServerKey,
+    sid: &str,
+    id: &str,
+) -> bool {
+    match index {
+        Some(map) => map.get(&(sid, id)).is_some_and(|servers| servers.iter().any(|&ds| host.same_peer_key(ds, server))),
+        None => deleted.iter().any(|(ds, dsid, did)| dsid == sid && did == id && host.same_peer_key(ds, server)),
+    }
 }
 
 pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
@@ -271,17 +411,69 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
         }
         Action::Land(loaded) => {
             let mut delete_keys = Vec::new();
-            let forgotten = std::mem::take(&mut host.line_comments_mut().saved.forgotten_servers);
-            for (server, sid, list) in loaded.scoped {
-                if forgotten.iter().any(|f| host.same_peer_key(f, &server)) {
+            let (forgotten, cleared, deleted) = {
+                let saved = &mut host.line_comments_mut().saved;
+                (
+                    std::mem::take(&mut saved.forgotten_servers),
+                    std::mem::take(&mut saved.cleared_sessions),
+                    std::mem::take(&mut saved.deleted_ids),
+                )
+            };
+            let has_rows = !loaded.scoped.is_empty() || (forgotten.is_empty() && !loaded.legacy.is_empty());
+            let cleared_by_sid: Option<HashMap<&str, Vec<&ServerKey>>> =
+                (has_rows && cleared.len() > INDEX_THRESHOLD).then(|| {
+                    let mut map: HashMap<&str, Vec<&ServerKey>> = HashMap::new();
+                    for (cs, csid) in &cleared {
+                        map.entry(csid.as_str()).or_default().push(cs);
+                    }
+                    map
+                });
+            let deleted_by_key: Option<HashMap<(&str, &str), Vec<&ServerKey>>> =
+                (has_rows && deleted.len() > INDEX_THRESHOLD).then(|| {
+                    let mut map: HashMap<(&str, &str), Vec<&ServerKey>> = HashMap::new();
+                    for (ds, dsid, did) in &deleted {
+                        map.entry((dsid.as_str(), did.as_str())).or_default().push(ds);
+                    }
+                    map
+                });
+            for (server, sid, mut list) in loaded.scoped {
+                let is_forgotten = forgotten.iter().any(|f| host.same_peer_key(f, &server));
+                let is_cleared = !is_forgotten
+                    && is_cleared_session(host, &cleared, cleared_by_sid.as_ref(), &server, &sid);
+                if is_forgotten || is_cleared {
                     delete_keys.push(key(&server, &sid));
                     let norm = host.normalize_peer_key(&server);
                     if norm != server {
                         delete_keys.push(key(&norm, &sid));
                     }
+                    if is_cleared {
+                        let bucket = resolve_bucket(host, &server);
+                        let lc = host.line_comments_mut();
+                        if lc.by_server.get(&bucket).and_then(|m| m.get(&sid)).is_some_and(|s| !s.list.is_empty()) {
+                            lc.saved.touch(&bucket, &sid);
+                        }
+                    }
                     continue;
                 }
+                let before_len = list.len();
+                if !deleted.is_empty() {
+                    let ro: &dyn LineCommentsHost = &*host;
+                    list.retain(|c| !is_deleted_comment(ro, &deleted, deleted_by_key.as_ref(), &server, &sid, &c.id));
+                }
+                let filtered = list.len() != before_len;
                 if list.is_empty() {
+                    if filtered {
+                        delete_keys.push(key(&server, &sid));
+                        let norm = host.normalize_peer_key(&server);
+                        if norm != server {
+                            delete_keys.push(key(&norm, &sid));
+                        }
+                        let bucket = resolve_bucket(host, &server);
+                        let lc = host.line_comments_mut();
+                        if lc.by_server.get(&bucket).and_then(|m| m.get(&sid)).is_some_and(|s| !s.list.is_empty()) {
+                            lc.saved.touch(&bucket, &sid);
+                        }
+                    }
                     continue;
                 }
                 let bucket = resolve_bucket(host, &server);
@@ -291,23 +483,39 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                 if bucket != server {
                     lc.saved.touch(&bucket, &sid);
                     delete_keys.push(key(&server, &sid));
+                } else if filtered {
+                    lc.saved.touch(&bucket, &sid);
                 }
             }
             // Server removal drops tabs before `forget_server_state` runs; if any server was
             // permanently removed while this boot read was in flight, leave legacy unscoped rows
             // untouched rather than misassigning a removed server's row to a surviving server.
             if forgotten.is_empty() {
-                for (sid, list) in loaded.legacy {
+                for (sid, mut list) in loaded.legacy {
                     let Some(server) = host.legacy_comment_server(&sid) else {
                         continue;
                     };
+                    if is_cleared_session(host, &cleared, cleared_by_sid.as_ref(), &server, &sid) {
+                        list.clear();
+                    } else if !deleted.is_empty() {
+                        let ro: &dyn LineCommentsHost = &*host;
+                        list.retain(|c| !is_deleted_comment(ro, &deleted, deleted_by_key.as_ref(), &server, &sid, &c.id));
+                    }
                     let bucket = resolve_bucket(host, &server);
                     let lc = host.line_comments_mut();
                     if !list.is_empty() {
                         let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.clone()).or_default();
                         session.mutate_list(|target| {
+                            let mut seen: Option<HashSet<String>> = None;
                             for c in list {
-                                if !target.iter().any(|x| x.id == c.id) {
+                                if seen.is_none() && target.len() > INDEX_THRESHOLD {
+                                    seen = Some(target.iter().map(|x| x.id.clone()).collect());
+                                }
+                                let is_new = match &mut seen {
+                                    Some(set) => set.insert(c.id.clone()),
+                                    None => !target.iter().any(|x| x.id == c.id),
+                                };
+                                if is_new {
                                     target.push(c);
                                 }
                             }

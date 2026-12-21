@@ -79,7 +79,21 @@ fn secret_card_frame(p: &Pal, call_id: &str, header: El, bottom: El) -> El {
 }
 
 /// Renders the `request_secret` tool row (`SecretRequestTool`).
+#[inline]
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
+    crate::dock::secret::split_bridge::tool_view(s, p, session, id, status, payload)
+}
+
+/// Renders the `request_secret` tool row (`SecretRequestTool`).
+#[inline]
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
+    view_impl(s, p, session, id, status, payload)
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(crate) fn view_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
     let (input, metadata) = (payload.input(), payload.metadata());
     let err = payload.summary().error().filter(|_| *status == ToolStatus::Error);
     if *status == ToolStatus::Error && !is_cancelled_secret_error(&metadata, err) {

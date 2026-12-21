@@ -179,8 +179,17 @@ it.live("serves a local plugin's Psychoscript GUI manifest, and reloads it alone
     yield* plugins.activate([edited])
 
     expect(edited.revision).toBe(first.revision)
-    expect((yield* plugins.gui(id))?.revision).not.toBe(served?.revision)
+    const afterManifest = (yield* plugins.gui(id))?.revision
+    expect(afterManifest).not.toBe(served?.revision)
     expect(updates.length).toBe(published + 1)
+
+    // Editing a GUI script inside the folder also bumps revision and publishes plugin.updated without restarting server.
+    yield* Effect.promise(() => writeFile(path.join(directory, "init.js"), "// edited\n"))
+    const scriptEdited = yield* load
+    yield* plugins.activate([scriptEdited])
+    expect(scriptEdited.revision).toBe(first.revision)
+    expect((yield* plugins.gui(id))?.revision).not.toBe(afterManifest)
+    expect(updates.length).toBe(published + 2)
     expect(yield* Effect.promise(() => Bun.file(starts).text())).toBe("x")
   }).pipe(Effect.scoped),
 )

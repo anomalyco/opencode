@@ -81,13 +81,55 @@ fn named_app_icon(_id: &str, _dark: bool) -> Option<&'static Icon> {
     None
 }
 
-/// The toolbar's split button for `rel` (`split-button-v2`): 28 pt tall with 6 pt corners and a
-/// 1 pt `border-muted` ring; the remembered app's 16 pt mark opens it, the chevron lists the rest.
-pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
-    s: &H,
+mod open_in_ops {
+    use opencode_ui::palette::Pal;
+    use opencode_ui::popup::{MenuButton as _, PopupHost};
+    use rune::{El, Tx};
+
+    use super::open_in_toolbar_menu;
+    use crate::FilesHost;
+
+    pub(super) trait OpenInOps: 'static {
+        fn host_app_icon(&self, p: &Pal, id: &str) -> Option<El>;
+        fn menu_open(&self, anchor: &str) -> bool;
+        fn wire_main(&self, btn: El, rel: String) -> El;
+        fn wire_menu(&self, btn: El, rel: String, anchor: String) -> El;
+    }
+
+    const _: Option<&dyn OpenInOps> = None;
+
+    impl<H: FilesHost + PopupHost + 'static> OpenInOps for H {
+        fn host_app_icon(&self, p: &Pal, id: &str) -> Option<El> {
+            <H as PopupHost>::app_icon(self, p, id)
+        }
+
+        fn menu_open(&self, anchor: &str) -> bool {
+            <H as PopupHost>::popup(self).open_at(anchor)
+        }
+
+        fn wire_main(&self, btn: El, rel: String) -> El {
+            btn.on_press(move |s: &mut H, tx: &mut Tx| {
+                tx.instant();
+                <H as FilesHost>::open_in_launch_current(s, &rel, false, false);
+            })
+        }
+
+        fn wire_menu(&self, btn: El, rel: String, anchor: String) -> El {
+            let menu_anchor = anchor.clone();
+            btn.menu_button(menu_anchor, move |s: &mut H, tx: &mut Tx| {
+                open_in_toolbar_menu(s, &rel, &anchor, tx);
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn open_in_button_inner(
+    s: &dyn FilesHost,
     p: &Pal,
     key: &'static str,
     rel: &str,
+    ops: &dyn open_in_ops::OpenInOps,
 ) -> Option<El> {
     // No app opens a file outside the session's folder; its menu still shows it in the file
     // manager. A skill's virtual file is on no disk (official `gui-plugins/src/file/open-in-app.tsx:101-107`).
@@ -101,39 +143,39 @@ pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
     let mark = match named_app_icon(cur.icon, p.dark) {
         _ if cur.busy => Loader::new().size(14.0).build(&kit(p)),
         Some(glyph) => icon(glyph, 16.0),
-        None => s.app_icon(p, cur.icon).unwrap_or_else(|| el().size(16.0, 16.0)),
+        None => ops.host_app_icon(p, cur.icon).unwrap_or_else(|| el().size(16.0, 16.0)),
     };
-    let main = with_prefixed_key(key, "-run", |k| el().key(k))
-        .size(28.0, 28.0)
-        .center()
-        .hover(p.hover)
-        .press(p.pressed)
-        .role("button")
-        .label(opencode_i18n::t!("plugin.file.open.ariaLabel", app = cur.label))
-        .help(opencode_i18n::t!("plugin.file.open.ariaLabel", app = cur.label))
-        .layer_opacity(if cur.busy { 0.5 } else { 1.0 })
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            tx.instant();
-            s.open_in_launch_current(&rel_main, false, false);
-        })
+    let main = ops
+        .wire_main(
+            with_prefixed_key(key, "-run", |k| el().key(k))
+                .size(28.0, 28.0)
+                .center()
+                .hover(p.hover)
+                .press(p.pressed)
+                .role("button")
+                .label(opencode_i18n::t!("plugin.file.open.ariaLabel", app = cur.label))
+                .help(opencode_i18n::t!("plugin.file.open.ariaLabel", app = cur.label))
+                .layer_opacity(if cur.busy { 0.5 } else { 1.0 }),
+            rel_main,
+        )
         .child(mark);
     let main = opencode_ui::focus::split_half(main, p, 6.0, false);
-    let open = s.popup().open_at(&chevron_key);
-    let menu_anchor = chevron_key.clone();
-    let chev = el()
-        .key(chevron_key)
-        .size(20.0, 28.0)
-        .center()
-        .fill(if open { p.hover } else { Color::TRANSPARENT })
-        .hover(p.hover)
-        .press(p.pressed)
-        .role("button")
-        .label_static(opencode_i18n::t!("plugin.file.open.menu"))
-        .help(opencode_i18n::t!("plugin.file.open.menu"))
-        .layer_opacity(if cur.busy { 0.5 } else { 1.0 })
-        .menu_button(menu_anchor, move |s: &mut H, tx: &mut Tx| {
-            open_in_toolbar_menu(s, &rel_menu, &anchor, tx);
-        })
+    let open = ops.menu_open(&chevron_key);
+    let chev = ops
+        .wire_menu(
+            el().key(chevron_key)
+                .size(20.0, 28.0)
+                .center()
+                .fill(if open { p.hover } else { Color::TRANSPARENT })
+                .hover(p.hover)
+                .press(p.pressed)
+                .role("button")
+                .label_static(opencode_i18n::t!("plugin.file.open.menu"))
+                .help(opencode_i18n::t!("plugin.file.open.menu"))
+                .layer_opacity(if cur.busy { 0.5 } else { 1.0 }),
+            rel_menu,
+            anchor,
+        )
         .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon));
     let chev = opencode_ui::focus::split_half(chev, p, 6.0, true);
     // Outer corners are rounded directly on `main` ([6, 0, 0, 6]) and `chev` ([0, 6, 6, 0]) via
@@ -148,6 +190,18 @@ pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
             .child(main)
             .child(chev),
     )
+}
+
+/// The toolbar's split button for `rel` (`split-button-v2`): 28 pt tall with 6 pt corners and a
+/// 1 pt `border-muted` ring; the remembered app's 16 pt mark opens it, the chevron lists the rest.
+#[inline]
+pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
+    s: &H,
+    p: &Pal,
+    key: &'static str,
+    rel: &str,
+) -> Option<El> {
+    open_in_button_inner(s, p, key, rel, s)
 }
 
 fn on_copy_content(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {

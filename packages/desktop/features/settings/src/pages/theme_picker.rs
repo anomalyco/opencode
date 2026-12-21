@@ -11,6 +11,7 @@ use opencode_ui::theme_swatch;
 use opencode_ui::themes;
 use rune::{
     Align, Color, Cursor, El, EscapeBand, Key, KeyEvent, Side, TextEdit, TextStyle, Transition, Tx,
+    WakeKey,
     col, el, icon, row, rule, text,
 };
 use rune_theme_opencode::icons as ic;
@@ -30,6 +31,15 @@ pub const INPUT_KEY: &str = "settings-theme-picker-input";
 
 const TRIGGER_TEXT: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 const OPTION_TEXT: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+/// Keyed wake for hover warmup/settle preview timers (`0x0700_0C00_...`, even, disjoint).
+const THEME_PICKER_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0C00_0000_0000);
+
+fn state_due(state: &State) -> Option<f64> {
+    match state {
+        State::Open { preview, .. } => preview.next_due(),
+        State::Closed => None,
+    }
+}
 
 fn theme_matches(theme: &themes::Info, query_lower: &str) -> bool {
     query_lower.is_empty()
@@ -62,10 +72,19 @@ fn option_key(id: &str) -> String {
 }
 
 pub fn dispatch(host: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
+    let was_due = state_due(&host.settings_pages().theme_picker).is_some();
     let effects = host.settings_pages_mut().theme_picker.step(event);
+    let mut armed = false;
     for eff in effects {
         match eff {
-            Effect::WakeAt(due) => tx.wake_at(due),
+            Effect::WakeAt(due) => {
+                if due.is_finite() {
+                    armed = true;
+                    tx.wake_at_key(THEME_PICKER_WAKE_KEY, due);
+                } else {
+                    tx.cancel_wake(THEME_PICKER_WAKE_KEY);
+                }
+            }
             Effect::ThemeSelect(id) => host.set_theme(&id, tx),
             Effect::FocusInput => tx.focus(INPUT_KEY, false),
             Effect::FocusTrigger => tx.focus(TRIGGER_KEY, true),
@@ -76,6 +95,9 @@ pub fn dispatch(host: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
             }
             Effect::OverlayClosed => host.on_overlay_closed(OVERLAY_ID),
         }
+    }
+    if was_due && !armed && state_due(&host.settings_pages().theme_picker).is_none() {
+        tx.cancel_wake(THEME_PICKER_WAKE_KEY);
     }
 }
 
@@ -90,15 +112,15 @@ pub fn dispose(host: &mut dyn SettingsHost) {
 
 /// Advances hover warmup / settle timers so live theme previews apply smoothly.
 pub fn poll(host: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
-    let due = match &host.settings_pages().theme_picker {
-        State::Open { preview, .. } => preview.next_due(),
-        State::Closed => None,
-    };
-    let Some(due) = due else {
+    let Some(due) = state_due(&host.settings_pages().theme_picker) else {
         return false;
     };
+    if !due.is_finite() {
+        tx.cancel_wake(THEME_PICKER_WAKE_KEY);
+        return false;
+    }
     if now + 1e-6 < due {
-        tx.wake_at(due);
+        tx.wake_at_key(THEME_PICKER_WAKE_KEY, due);
         return false;
     }
     let before = host
@@ -128,13 +150,20 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     else {
         return false;
     };
+    if query.is_composing() {
+        return false;
+    }
     let no_mod = !(ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd);
-    let nav = match &ev.key {
-        Key::Down if no_mod => Some(NavDir::Next),
-        Key::Up if no_mod => Some(NavDir::Prev),
-        Key::Home if no_mod && query.text.is_empty() => Some(NavDir::First),
-        Key::End if no_mod && query.text.is_empty() => Some(NavDir::Last),
-        _ => None,
+    let nav = if let Some(step) = popover::nav_step_tx(ev, false, tx) {
+        Some(if step > 0 { NavDir::Next } else { NavDir::Prev })
+    } else if no_mod && query.text.is_empty() {
+        match &ev.key {
+            Key::Home => Some(NavDir::First),
+            Key::End => Some(NavDir::Last),
+            _ => None,
+        }
+    } else {
+        None
     };
     if let Some(direction) = nav {
         let filtered_ids = filtered_theme_ids(&query.text);

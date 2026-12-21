@@ -156,6 +156,8 @@ fn scope_matches_server(scope_key: &str, server: &ServerKey) -> bool {
 
 /// Drops open secret drafts (clearing their secret values) and attached secret chips for `server`.
 pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    crate::location_missing::split::lazy::cancel_for_server(app, server);
     if app.kernel.slots.try_untracked(&COMPOSER_SECRETS).is_some_and(|s| s.has_server(server)) {
         app.kernel.slots.get_mut(&COMPOSER_SECRETS).forget_server(server);
     }
@@ -236,6 +238,21 @@ fn restore_composer_focus(s: &mut App, tx: &mut Tx) {
 
 /// Opens the inline secret bar in `Add` mode with optional initial name.
 pub(crate) fn open_add(s: &mut App, initial_name: &str, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (crate::location_missing::split::eager_module().secrets_open_add)(s, initial_name, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = crate::location_missing::split::ready_module(s) {
+        let key = scope_key(s);
+        crate::location_missing::split::lazy::cancel_secret(s, &key);
+        (m.secrets_open_add)(s, initial_name, tx);
+    } else {
+        tx.instant();
+        let key = scope_key(s);
+        crate::location_missing::split::lazy::enqueue_secret_add(s, key, initial_name, tx);
+    }
+}
+
+pub(crate) fn open_add_ready(s: &mut App, initial_name: &str, tx: &mut Tx) {
     tx.instant();
     let key = scope_key(s);
     let project_id = current_project_id(s);
@@ -255,6 +272,21 @@ pub(crate) fn open_from_command(s: &mut App, raw_args: &str, tx: &mut Tx) {
 
 /// Opens the inline secret bar in `Rotate` mode for an attached secret chip.
 pub(crate) fn open_rotate(s: &mut App, secret: AttachedSecret, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (crate::location_missing::split::eager_module().secrets_open_rotate)(s, secret, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = crate::location_missing::split::ready_module(s) {
+        let key = scope_key(s);
+        crate::location_missing::split::lazy::cancel_secret(s, &key);
+        (m.secrets_open_rotate)(s, secret, tx);
+    } else {
+        tx.instant();
+        let key = scope_key(s);
+        crate::location_missing::split::lazy::enqueue_secret_rotate(s, key, secret, tx);
+    }
+}
+
+pub(crate) fn open_rotate_ready(s: &mut App, secret: AttachedSecret, tx: &mut Tx) {
     tx.instant();
     let key = scope_key(s);
     let bar = BarState::new_rotate(&secret.name, secret.scope, secret.project_id);
@@ -277,18 +309,36 @@ pub(crate) fn hash_payload(s: &App, h: &mut std::hash::DefaultHasher) -> bool {
     for chip in chips {
         (&chip.name, chip.scope.as_str(), &chip.project_id).hash(h);
     }
-    draft.is_some() || !chips.is_empty()
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let pending = if s.kernel.slots.version(&COMPOSER_SECRETS) == 0 {
+        0u8.hash(h);
+        false
+    } else {
+        crate::location_missing::split::lazy::hash_pending_secret(s, &key, h)
+    };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    let pending = false;
+    draft.is_some() || pending || !chips.is_empty()
 }
 
 pub(crate) fn has_open_draft(s: &App) -> bool {
     let key = scope_key(s);
-    s.kernel.slots.get(&COMPOSER_SECRETS).draft(&key).is_some()
+    if s.kernel.slots.get(&COMPOSER_SECRETS).draft(&key).is_some() {
+        return true;
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if s.kernel.slots.version(&COMPOSER_SECRETS) != 0 {
+        return crate::location_missing::split::lazy::has_pending_secret(s, &key);
+    }
+    false
 }
 
 pub(crate) fn cancel(s: &mut App, tx: &mut Tx) {
     tx.instant();
     let key = scope_key(s);
     s.kernel.slots.get_mut(&COMPOSER_SECRETS).close(&key);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    crate::location_missing::split::lazy::cancel_secret(s, &key);
     restore_composer_focus(s, tx);
 }
 
@@ -435,6 +485,33 @@ fn bar_mut(s: &mut App) -> Option<&mut BarState> {
 
 /// Inline secret bar shown above composer attachments while a draft is open.
 pub(crate) fn bar_view(s: &App, p: &Pal) -> Option<El> {
+    if s.kernel.slots.version(&COMPOSER_SECRETS) == 0 {
+        let _sub = s.kernel.slots.get(&COMPOSER_SECRETS);
+        return None;
+    }
+    if !crate::session::meta::flags::env_secrets_for_composer(s) {
+        return None;
+    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        (crate::location_missing::split::eager_module().secrets_bar_view)(s, p)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = crate::location_missing::split::lazy::ready_tracked(s) {
+            if let Some(view) = (m.secrets_bar_view)(s, p) {
+                return Some(view);
+            }
+            let key = scope_key(s);
+            return crate::location_missing::split::lazy::render_secrets_bar(s, p, &key, false);
+        }
+        let key = scope_key(s);
+        let has_draft = s.kernel.slots.get(&COMPOSER_SECRETS).draft(&key).is_some();
+        crate::location_missing::split::lazy::render_secrets_bar(s, p, &key, has_draft)
+    }
+}
+
+pub(crate) fn bar_view_ready(s: &App, p: &Pal) -> Option<El> {
     if !crate::session::meta::flags::env_secrets_for_composer(s) {
         return None;
     }
@@ -452,6 +529,32 @@ pub(crate) fn bar_view(s: &App, p: &Pal) -> Option<El> {
 
 /// Attached secret chips shown in the composer's attachment strip (`editor.tsx:957-983`).
 pub(crate) fn chips(s: &App, p: &Pal) -> Vec<El> {
+    if s.kernel.slots.version(&COMPOSER_SECRETS) == 0 {
+        let _sub = s.kernel.slots.get(&COMPOSER_SECRETS);
+        return Vec::new();
+    }
+    if !crate::session::meta::flags::env_secrets_for_composer(s) {
+        return Vec::new();
+    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        (crate::location_missing::split::eager_module().secrets_chips)(s, p)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = crate::location_missing::split::lazy::ready_tracked(s) {
+            return (m.secrets_chips)(s, p);
+        }
+        let key = scope_key(s);
+        let count = s.kernel.slots.get(&COMPOSER_SECRETS).attached(&key).len();
+        if count == 0 {
+            return Vec::new();
+        }
+        crate::location_missing::split::lazy::render_secrets_chips(s, p, count)
+    }
+}
+
+pub(crate) fn chips_ready(s: &App, p: &Pal) -> Vec<El> {
     if !crate::session::meta::flags::env_secrets_for_composer(s) {
         return Vec::new();
     }

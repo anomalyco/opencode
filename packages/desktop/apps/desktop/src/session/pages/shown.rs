@@ -582,7 +582,11 @@ impl crate::App {
                         self.reload_session(&id);
                     }
                 }
-                self.step_history(&id, super::machines::HistoryEvent::Discarded { sent: &cursor, now: rune::time::Instant::now() }, tx)
+                let changed = self.step_history(&id, super::machines::HistoryEvent::Discarded { sent: &cursor, now: rune::time::Instant::now() }, tx);
+                if changed && rune::Tracked::untracked(&self.timeline_fx.ends).due(&id) {
+                    tx.wake_after(std::time::Duration::ZERO);
+                }
+                changed
             }
             super::bridge::ReadOf::One => false,
         }

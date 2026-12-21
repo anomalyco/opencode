@@ -58,6 +58,7 @@ impl App {
             && !self.kernel.slots.get(&crate::quote::QUOTE).any()
             && !attach.has_pending_reads_for(server, draft)
             && !attach.has_pending_uploads_for(server, draft)
+            && !attachments::has_pending_for_composer(self)
             && !self.has_pending_draft_blobs()
     }
 
@@ -108,7 +109,7 @@ impl App {
                 .composer_ext
                 .attach
                 .has_pending_uploads_for(active_server, active_draft);
-            if pending_reads || self.has_pending_draft_blobs() {
+            if pending_reads || self.has_pending_draft_blobs() || attachments::has_pending_for_composer(self) {
                 crate::status_toast::say(
                     self,
                     opencode_i18n::t!("rune.send.loadingAttachments.title"),
@@ -218,6 +219,7 @@ impl App {
                 .composer_ext
                 .attach
                 .has_pending_reads_for(active_server, prev_key.as_deref())
+                || attachments::has_pending_for_composer(self)
             {
                 crate::status_toast::say(
                     self,
@@ -279,7 +281,7 @@ impl App {
         let trimmed = wire.text.trim();
         let has_slash_args = trimmed.contains(char::is_whitespace);
         let is_local_slash = matches!(trimmed.split_whitespace().next(), Some("/cd" | "/secret"));
-        if self.run_slash(&wire.text, tx) {
+        if self.run_slash_with_mode(&wire.text, mode, tx) {
             if has_slash_args && !is_local_slash && self.composer.text.is_empty() {
                 if session_view::TimelineHost::smooth_timeline(self)
                     && !session_view::TimelineHost::reduced_motion(self)
@@ -369,6 +371,7 @@ impl App {
                 }
             }
         });
+        let saved_context = if command.is_none() { self.composer_ext.attach.context.clone() } else { Vec::new() };
         let context: Vec<_> = if command.is_none() { commented.chain(crate::add_selection::take(self)).collect() } else { Vec::new() };
         let text = match &command {
             Some((_, args)) => args.clone(),
@@ -452,7 +455,11 @@ impl App {
                 if clear_draft {
                     self.cancel_pending_draft_blobs(&id);
                 }
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                if !saved_context.is_empty() { crate::queue::split::attach_pending_context(self, &local, saved_context); }
                 crate::plugin_host::composer_submitted(self, Some(id.clone()), sub_dir.clone(), sub_mode);
+            } else if !saved_context.is_empty() {
+                self.composer_ext.attach.context.extend(saved_context);
             }
             if queue {
                 // Sent in place, the reader stays where they are.
@@ -510,7 +517,13 @@ impl App {
                 if starting && journal {
                     // The start runs its phases and hands the prompt to the outbox (`new_session`).
                     let paths=sent.paths.clone();
-                    if !self.begin_start(&id, sent, prompt, tx) {self.composer_ext.attach.paths.extend(paths);return;}
+                    if !self.begin_start(&id, sent, prompt, tx) {
+                        self.composer_ext.attach.paths.extend(paths);
+                        self.composer_ext.attach.context.extend(saved_context);
+                        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                        crate::queue::split::seal_replay_start(self, !matches!(origin, PromptOrigin::Comment(_)));
+                        return;
+                    }
                 } else {
                     let w = if starting {
                         self.start_write(id.clone(), prompt)
@@ -522,10 +535,12 @@ impl App {
                     if journal {
                         let paths=sent.paths.clone();
                         rune::marks::mark("send.enqueue");
-                        if !self.enqueue_prompt(sent,w) {self.composer_ext.attach.paths.extend(paths);return;}
+                        if !self.enqueue_prompt(sent,w) {self.composer_ext.attach.paths.extend(paths);self.composer_ext.attach.context.extend(saved_context);return;}
+                        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                        if !saved_context.is_empty() { crate::queue::split::attach_pending_context(self, &local, saved_context); }
                         rune::marks::mark("send.enqueued");
                     } else {
-                        if !self.write(w) {self.composer_ext.attach.paths.extend(sent.paths);return;}
+                        if !self.write(w) {self.composer_ext.attach.paths.extend(sent.paths);self.composer_ext.attach.context.extend(saved_context);return;}
                         self.unsent.note(sent);
                         self.composer_ext.attach.echoes.push((id.clone(), local.clone(), text.clone()));
                     }

@@ -1,5 +1,6 @@
 //! Cached side-region projection from panel providers and stored per-session tabs.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -160,18 +161,32 @@ pub(super) fn resolve_side_region_for(
     // Strip order: pinned first, then stored `first` tabs, then regular stored tabs.
     let mut strip: Vec<ResolvedEntry> = Vec::with_capacity(entries.len());
     strip.extend(entries.iter().filter(|e| e.tab.pinned).cloned());
+    let unpinned_index: Option<HashMap<&str, usize>> = (entries.len() > 16).then(|| {
+        let mut map = HashMap::with_capacity(entries.len());
+        for (idx, entry) in entries.iter().enumerate() {
+            if !entry.tab.pinned {
+                map.entry(entry.key.as_str()).or_insert(idx);
+            }
+        }
+        map
+    });
     for want_first in [true, false] {
         for key in &stored.all {
             if !host.side_tab_on_active_server(key) {
                 continue;
             }
-            if let Some(entry) = entries.iter().find(|e| e.key == *key && !e.tab.pinned)
+            let found = match &unpinned_index {
+                Some(index) => index.get(key.as_str()).map(|&idx| &entries[idx]),
+                None => entries.iter().find(|e| e.key == *key && !e.tab.pinned),
+            };
+            if let Some(entry) = found
                 && entry.tab.first == want_first
             {
                 strip.push(entry.clone());
             }
         }
     }
+    drop(unpinned_index);
 
     let active = if let Some(act) = stored.active.as_deref()
         && strip.iter().any(|e| e.key == act)

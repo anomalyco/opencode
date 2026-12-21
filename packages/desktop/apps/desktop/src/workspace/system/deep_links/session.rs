@@ -53,6 +53,9 @@ pub const SESSION_LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_ROOT_HOPS: usize = 32;
 
+#[cfg(not(target_arch = "wasm32"))]
+const SESSION_INDEX_MIN: usize = 16;
+
 /// Per-window explicit state machine for sequential cross-server session deep-link lookups
 /// (`openSession`, `packages/app/src/shell/deep-links/deep-links.tsx:101-148`, `opencode#67608`).
 #[derive(Default)]
@@ -328,9 +331,35 @@ pub(super) fn poll_session_lookups(s: &mut App, tx: &mut Tx) -> bool {
             s.close_settings();
             crate::servers::runtime::switch(s, &server);
             // Remember fetched session and parent chain so root_of resolves to the root tab.
-            for info in fetched {
-                if !s.sessions.iter().any(|existing| existing.id == info.id) {
-                    s.sessions.push(info);
+            if fetched.len() > 1 && s.sessions.len() > SESSION_INDEX_MIN {
+                let keep = {
+                    let mut missing: HashSet<&str> =
+                        fetched.iter().map(|info| info.id.as_str()).collect();
+                    for existing in &*s.sessions {
+                        missing.remove(existing.id.as_str());
+                        if missing.is_empty() {
+                            break;
+                        }
+                    }
+                    (!missing.is_empty()).then(|| {
+                        fetched
+                            .iter()
+                            .map(|info| missing.remove(info.id.as_str()))
+                            .collect::<Vec<_>>()
+                    })
+                };
+                if let Some(keep) = keep {
+                    for (info, add) in fetched.into_iter().zip(keep) {
+                        if add {
+                            s.sessions.push(info);
+                        }
+                    }
+                }
+            } else {
+                for info in fetched {
+                    if !s.sessions.iter().any(|existing| existing.id == info.id) {
+                        s.sessions.push(info);
+                    }
                 }
             }
             s.open(&session_id, tx);

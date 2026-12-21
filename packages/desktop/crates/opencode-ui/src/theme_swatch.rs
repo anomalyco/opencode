@@ -44,7 +44,7 @@ fn swatch_from_hex(b: [u32; 5]) -> ThemeSwatch {
 }
 
 /// Bundled theme swatches `(id, dark, light)` matching `packages/ui/src/theme/swatch.ts`.
-const BUNDLED: &[(&str, [u32; 5], [u32; 5])] = &[
+static BUNDLED: &[(&str, [u32; 5], [u32; 5])] = &[
     ("alabaster", band(0x0e1415, 0x1b2122, 0x262d2e, 0x71ade7, 0xcc8bc9), band(0xe7e7e7, 0xf7f7f7, 0xdfdfdf, 0x325cc0, 0x7a3e9d)),
     ("amoled", band(0x000000, 0x0e0e0e, 0x191919, 0xb388ff, 0xff4081), band(0xe0e0e0, 0xf0f0f0, 0xd8d8d8, 0x6200ff, 0xff0080)),
     ("aura", band(0x15141b, 0x222129, 0x2e2d35, 0xa277ff, 0xff6767), band(0xe6dff2, 0xf5f0ff, 0xded8ea, 0x996df5, 0xd94f4f)),

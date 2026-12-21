@@ -127,6 +127,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
         _ => {
             struct ConsoleHost {
                 own: Rc<str>,
+                privileged: bool,
             }
             impl ConsoleHost {
                 fn push(&self, ctx: &mut HostCtx<'_>, level: LogLevel, args: Vec<Val>) -> JsResult<()> {
@@ -146,10 +147,16 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
                     self.push(ctx, LogLevel::Error, arg0)
                 }
                 fn lines(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::ConsoleLine>>> {
+                    if !self.privileged {
+                        return Ok(Vec::new().into());
+                    }
                     cx::read(Dep::Console);
                     with_app("Console.Lines", |app| Ok(console::lines(app).into()))
                 }
                 fn clear(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
+                    if !self.privileged {
+                        return Ok(());
+                    }
                     console::clear();
                     crate::plugin_host::bump();
                     Ok(())
@@ -160,6 +167,14 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
                     plugin_id: String,
                     source: String,
                 ) -> JsResult<Encoded<spec::ConsoleEvalResult>> {
+                    if !self.privileged {
+                        return Ok(spec::ConsoleEvalResult {
+                            ok: false,
+                            value: None,
+                            error: Some("Console.Eval requires a privileged or dev plugin tier".into()),
+                        }
+                        .into());
+                    }
                     let result = with_app("Console.Eval", |app| {
                         Ok(if !super::diag::debug_build() {
                             Err("The console's command bar runs in local and beta builds only".to_owned())
@@ -176,7 +191,9 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
                     Ok(spec::ConsoleEvalResult { ok, value, error }.into())
                 }
             }
-            let host = Rc::new(ConsoleHost { own: vmx.half.id.clone() });
+            let privileged = vmx.half.kind == Kind::Window
+                && opencode_plugin_runtime::capabilities::is_privileged_tier(vmx.half.tier);
+            let host = Rc::new(ConsoleHost { own: vmx.half.id.clone(), privileged });
             console_binding::register(ctx, obj, spec_half(vmx.half.kind), host)
         }
     }
@@ -250,7 +267,7 @@ impl store_binding::Service for StoreHost {
 }
 
 fn store_owner(vmx: &Rc<Vmx>) -> Rc<str> {
-    match opencode_plugin_runtime::sources::record_key(&vmx.half.id, vmx.half.server.as_deref()) {
+    match opencode_plugin_runtime::sources::secret_owner(&vmx.half.id, vmx.half.server.as_deref()) {
         std::borrow::Cow::Borrowed(_) => vmx.half.id.clone(),
         std::borrow::Cow::Owned(k) => Rc::from(k),
     }

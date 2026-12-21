@@ -3,6 +3,7 @@
 //! and memory-reclaim state machines extracted from `apps/desktop`.
 
 pub mod archive_trail;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod aux_window;
 pub mod boot_notice;
 pub mod composer_undo;

@@ -86,7 +86,7 @@ fn fast_channels_clean(s: &App) -> bool {
             matches!(
                 side.pane_flight.get(),
                 crate::panels::state::flight::PaneFlight::Idle
-            )
+            ) && !side.any_slot_arming()
         });
     if !side_flight_idle
         || crate::view::sidebar::dock_arming(s)
@@ -388,7 +388,9 @@ pub(crate) fn try_certify_fast_exit(
         && !*Tracked::untracked(&s.gestures.home_open)
         && !crate::key_sequence::is_pending(s)
         && crate::connect::split::is_idle(s)
+        && crate::find::split::is_idle(s)
         && crate::glitch::split_is_idle(s)
+        && crate::model_picker::split::is_idle(s)
         && !crate::plugin_host::runtime::engine::needs_poll(s)
         && fast_channels_clean(s)
         && crate::shell::perf::can_fast_exit(s, now)

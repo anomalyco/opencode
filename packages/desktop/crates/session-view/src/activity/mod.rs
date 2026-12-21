@@ -9,6 +9,7 @@ pub mod label;
 pub mod notice_glyph;
 pub mod rules;
 pub(crate) mod script_notice;
+pub(crate) mod shell_event;
 pub mod tiles;
 
 use rune::{Color, El, TextStyle, row, text};

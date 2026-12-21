@@ -5,6 +5,7 @@
 //! card that shows the file. 8 apart, wrapping, flush right in the bubble's `min(82%, 64ch)`.
 
 use std::borrow::Cow;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use opencode_kit::model::{self, Attachment, Message, Part};
@@ -216,29 +217,60 @@ pub(super) fn group_tool_image_ids(steps: &[crate::turns::Step<'_>]) -> Vec<Stri
     tools
 }
 
+fn find_tool_files<'a>(messages: &'a [Message], tool_id: &str) -> Option<&'a [Attachment]> {
+    messages.iter().find_map(|m| {
+        let step = match m {
+            Message::Assistant(a) => Some(a),
+            Message::Note { step, .. } => Some(&**step),
+            _ => None,
+        };
+        step?.parts.iter().find_map(|part| match part {
+            Part::Tool(t) if &*t.id == tool_id => Some(t.files()),
+            _ => None,
+        })
+    })
+}
+
+/// Content/identity fingerprint of the attachment slices matched by `tools` in `messages`.
+pub(super) fn tool_images_stamp(messages: &[Message], tools: &[String]) -> u64 {
+    let mut h = DefaultHasher::new();
+    for tool_id in tools {
+        match find_tool_files(messages, tool_id) {
+            Some(files) => {
+                (true, files.len()).hash(&mut h);
+                for f in files {
+                    (f.mime.as_str(), f.name.as_str(), f.bytes.as_ptr() as usize, f.bytes.len(), f.media.as_deref()).hash(&mut h);
+                }
+            }
+            None => false.hash(&mut h),
+        }
+    }
+    h.finish()
+}
+
+/// Fingerprint of `metadata.secrets` on user message `id` (`set_user_secrets` does not bump
+/// `prompt_extras_generation`).
+pub(super) fn user_secrets_stamp(id: &str) -> u64 {
+    let secrets = model::user_secrets(id);
+    if secrets.is_empty() { return 0; }
+    let mut h = DefaultHasher::new();
+    secrets.len().hash(&mut h);
+    for sec in secrets.iter() {
+        (sec.name.as_str(), sec.scope).hash(&mut h);
+    }
+    h.finish()
+}
+
 /// One combined gallery for all image-returning tool calls in a group, placed `--timeline-gap-s`
 /// (16 pt) below the group row's 6 pt bottom overhang (`timeline-next.css:757-759`,
 /// `context-group.tsx:370-373`).
 pub(super) fn tool_images<S: TimelineHost>(s: &S, p: &Pal, messages: &[Message], tools: &[String]) -> El {
-    let find = |tool_id: &str| -> Option<&[Attachment]> {
-        messages.iter().find_map(|m| {
-            let step = match m {
-                Message::Assistant(a) => Some(a),
-                Message::Note { step, .. } => Some(&**step),
-                _ => None,
-            };
-            step?.parts.iter().find_map(|part| match part {
-                Part::Tool(t) if &*t.id == tool_id => Some(t.files()),
-                _ => None,
-            })
-        })
-    };
     let files: Cow<'_, [Attachment]> = if let [only] = tools {
-        Cow::Borrowed(find(only).unwrap_or(&[]))
+        Cow::Borrowed(find_tool_files(messages, only).unwrap_or(&[]))
     } else {
         let mut combined = Vec::new();
         for tool_id in tools {
-            if let Some(f) = find(tool_id) {
+            if let Some(f) = find_tool_files(messages, tool_id) {
                 combined.extend(f.iter().cloned());
             }
         }

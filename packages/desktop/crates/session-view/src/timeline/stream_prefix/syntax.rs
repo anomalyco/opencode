@@ -459,8 +459,8 @@ pub(super) fn scan_hints(s: &str) -> MarkdownHints {
     }
 }
 
-/// First strong directional character on a prose line (matching Unicode UAX #9 P2/P3) plus whether
-/// the line contains any RTL strong character.
+/// Prose direction of a line (`rune_kit::markdown::prose_dir` on non-ASCII lines, ASCII fast path
+/// otherwise) plus whether the line contains any RTL strong character.
 pub(super) fn line_dir_and_rtl(s: &str) -> (Option<rune::Direction>, bool) {
     if s.is_ascii() {
         return (
@@ -470,19 +470,9 @@ pub(super) fn line_dir_and_rtl(s: &str) -> (Option<rune::Direction>, bool) {
             false,
         );
     }
-    let (mut first, mut has_rtl) = (None, false);
-    for ch in s.chars() {
-        let cp = ch as u32;
-        if (0x0590..=0x08FF).contains(&cp) || (0xFB1D..=0xFEFC).contains(&cp) {
-            has_rtl = true;
-            if first.is_none() {
-                first = Some(rune::Direction::Rtl);
-            }
-        } else if ch.is_alphabetic() && first.is_none() {
-            first = Some(rune::Direction::Ltr);
-        }
-    }
-    (first, has_rtl)
+    let dir = rune_kit::markdown::prose_dir(s);
+    let has_rtl = dir == Some(rune::Direction::Rtl) || super::super::parts::has_rtl(s);
+    (dir, has_rtl)
 }
 
 pub(super) fn merge(all: &mut MarkdownHints, add: MarkdownHints) {

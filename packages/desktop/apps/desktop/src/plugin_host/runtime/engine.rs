@@ -6,6 +6,9 @@
 //! `main.wasm`. On native desktop and unsplit `-Dev` web builds, [`SplitSlot::load`] resolves
 //! synchronously in zero frames.
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod theme_icons;
+
 use std::any::Any;
 use std::cell::Cell;
 #[cfg(feature = "perf-monitor")]
@@ -133,6 +136,10 @@ pub(crate) struct EngineSplit {
 
 impl Default for EngineSplit {
     fn default() -> Self {
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        opencode_plugin_runtime::icons::register_theme_icon_lookup(
+            opencode_plugin_runtime::icons::lookup_all_theme_icons,
+        );
         Self {
             slot: slot(load_psychoscript_engine),
             phase: EnginePhase::Idle,
@@ -204,6 +211,10 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) tooltip_poll: fn(&mut App, &mut Tx) -> bool,
     pub(crate) dnd_overlay: fn(&App, &Pal) -> Vec<El>,
     pub(crate) dnd_on_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
+    pub(crate) dnd_clear_plugin: fn(&mut App, &str),
+    pub(crate) split_pane_dep_version: fn(&App, &str) -> u64,
+    pub(crate) split_pane_clear_plugin: fn(&mut App, &str),
+    pub(crate) trim_code_node_cache: fn(bool) -> bool,
     pub(crate) prompt_view: fn(&App, &Pal, &Cx<App>) -> Vec<El>,
     pub(crate) prompt_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     pub(crate) prompt_dismiss: fn(&mut App, &mut Tx),
@@ -274,6 +285,10 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
         tooltip_poll: ui::tooltip::poll_impl,
         dnd_overlay: ui::dnd::overlay_impl,
         dnd_on_key: ui::dnd::on_key_impl,
+        dnd_clear_plugin: ui::dnd::clear_plugin,
+        split_pane_dep_version: ui::split_pane::dep_version_impl,
+        split_pane_clear_plugin: ui::split_pane::clear_plugin,
+        trim_code_node_cache: ui::code_node::trim_cache,
         prompt_view: ui::prompt_dialog::view_impl,
         prompt_key: ui::prompt_dialog::key_impl,
         prompt_dismiss: ui::prompt_dialog::dismiss_impl,

@@ -65,6 +65,14 @@ pub(crate) const WIRE_PAGE_PARALLEL_MIN_BYTES: usize = parallel::PARALLEL_MIN_BY
 
 /// Decodes a message page (or single-message `/message/:id` response) from raw UTF-8 JSON bytes.
 pub fn parse_wire_page(bytes: &[u8]) -> Result<WireMessagePage, serde_json::Error> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if bytes.len() >= parallel::PARALLEL_MIN_BYTES {
+        if let Some(sanitized) = crate::json::sanitize_lone_surrogates(bytes) {
+            return parse_wire_page_shared_clean(Arc::new(sanitized));
+        }
+        let text = std::str::from_utf8(bytes).map_err(de::Error::custom)?;
+        return parse_wire_page_str(text);
+    }
     crate::json::parse_utf8_with(bytes, parse_wire_page_str)
 }
 
@@ -80,6 +88,11 @@ pub(crate) fn parse_wire_page_shared(bytes: Arc<Vec<u8>>) -> Result<WireMessageP
         }
         None => bytes,
     };
+    parse_wire_page_shared_clean(bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_wire_page_shared_clean(bytes: Arc<Vec<u8>>) -> Result<WireMessagePage, serde_json::Error> {
     let text = std::str::from_utf8(&bytes).map_err(de::Error::custom)?;
     if text.len() >= parallel::PARALLEL_MIN_BYTES
         && let Some((ranges, next_cursor)) = scan_wire_page_parallel(text)
@@ -111,7 +124,7 @@ fn parse_wire_page_str(text: &str) -> Result<WireMessagePage, serde_json::Error>
     {
         let mut stubs = Vec::with_capacity(ranges.len());
         let mut items: Vec<(i64, Option<SharedStr>, Message)> = Vec::new();
-        if parallel::decode_str_slice(text, &ranges, |env| {
+        if parallel::decode_str_slice(text, ranges, |env| {
             push_page_envelope(&mut stubs, &mut items, env);
         })
         .is_some()
@@ -140,14 +153,7 @@ fn push_page_envelope(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn scan_wire_page_parallel(text: &str) -> Option<(Vec<(usize, usize)>, Option<String>)> {
-    use stream::{ScanOutcome, scan_value_end};
-
-    fn skip_ws(b: &[u8], mut i: usize) -> usize {
-        while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\r' | b'\n') {
-            i += 1;
-        }
-        i
-    }
+    use stream::{ScanOutcome, scan_value_end, skip_ws};
 
     fn scan_array(b: &[u8], mut i: usize) -> Option<(Vec<(usize, usize)>, usize)> {
         if *b.get(i)? != b'[' {

@@ -272,6 +272,38 @@ impl PickerHost for App {
     fn picker_project_lead(&self, p: &Pal, key: &str, label: &str) -> Option<El> {
         Some(crate::icons::badge(self, p, self.project(key), label))
     }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    fn apply_menu_effect(&mut self, effect: menu::Effect, tx: &mut Tx) {
+        if crate::model_picker::split::ready_module(self).is_some() {
+            crate::model_picker::split::apply_menu_effect_now(self, effect, tx);
+            return;
+        }
+        if let Some(kind) = self.composer_ext.pickers.open() {
+            self.composer.focused = false;
+            crate::model_picker::split::on_direct_open(self, kind, effect, tx);
+            return;
+        }
+        crate::model_picker::split::cancel_pending(self);
+        crate::model_picker::split::apply_menu_effect_now(self, effect, tx);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    fn close_picker_with(&mut self, reason: menu::CloseReason, tx: &mut Tx) {
+        crate::model_picker::split::close_picker_with(self, reason, tx);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+impl App {
+    /// Split-aware picker keyboard handler: routes open-picker keys through `pickers_overlay`
+    /// while handling closed-picker shortcuts synchronously without loading the chunk.
+    pub(crate) fn picker_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        crate::model_picker::split::picker_key(self, ev, tx)
+    }
+
+    /// Split-aware provider-filtered model picker entrypoint.
+    pub(crate) fn open_model_picker_for_provider(&mut self, provider: &str, tx: &mut Tx) {
+        crate::model_picker::split::open_model_picker_for_provider(self, provider, tx);
+    }
 }
 
 impl App {

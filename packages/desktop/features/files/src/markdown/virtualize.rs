@@ -22,7 +22,7 @@ use rustc_hash::FxHashSet;
 
 pub(super) use self::copy::format_plain_range;
 use self::copy::truncated_copy_fallback;
-use super::cache::{self, HeightTable, PreparedDoc, VirtualSlot};
+use super::cache::{self, DocRecall, HeightTable, MountGuard, PreparedDoc, VirtualSlot};
 use super::index::fences::FenceSyntaxCache;
 use super::index::{RowEntry, VirtualDoc};
 use super::tables::TablePlanCache;
@@ -203,8 +203,117 @@ fn finish_stack_body(
     }
 }
 
+struct BodyArgs<'a> {
+    p: &'a Pal,
+    sid: &'a str,
+    path: &'a str,
+    shown: PropertiesShown,
+    paths: Option<&'a crate::code_paths::CodePaths>,
+    slot: &'a VirtualSlot,
+    frame: ReadFrame,
+}
+
+struct VirtualAttach {
+    vdoc: Rc<VirtualDoc>,
+    heights: Rc<RefCell<HeightTable>>,
+    recall: Rc<DocRecall>,
+    tables: Rc<RefCell<TablePlanCache>>,
+    fences: Rc<RefCell<FenceSyntaxCache>>,
+    ctx: Rc<SharedRowCtx>,
+    mount_guard: Rc<MountGuard>,
+}
+
+mod body_ops {
+    use std::marker::PhantomData;
+    use std::rc::Rc;
+
+    use opencode_ui::palette::Pal;
+    use rune::El;
+
+    use super::{
+        DEFAULT_BLOCK_ESTIMATE, PropertiesShown, VirtualAttach, estimate_virtual_row,
+        render_virtual_row,
+    };
+    use crate::FilesHost;
+    use crate::frontmatter::Property;
+
+    pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
+
+    pub(super) const fn wire<H: FilesHost + 'static>() -> Wire<H> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait BodyOps: 'static {
+        fn attach_virtual(&self, stack: El, a: VirtualAttach) -> El;
+        fn frontmatter(&self, p: &Pal, sid: &str, path: &str, list: &[Property], shown: PropertiesShown) -> El;
+    }
+
+    const _: Option<&dyn BodyOps> = None;
+
+    impl<H: FilesHost + 'static> BodyOps for Wire<H> {
+        fn attach_virtual(&self, stack: El, a: VirtualAttach) -> El {
+            let count = a.vdoc.rows.len();
+            let (key_vdoc, est_vdoc) = (Rc::clone(&a.vdoc), Rc::clone(&a.vdoc));
+            let (est_heights, est_tables, vis_recall) =
+                (Rc::clone(&a.heights), Rc::clone(&a.tables), Rc::clone(&a.recall));
+            let (env_stamp, table_layout_stamp, read_w) =
+                (a.ctx.env_stamp, a.ctx.table_layout_stamp, a.ctx.read_w);
+            stack
+                .on_visible_rows(move |_: &mut H, range| {
+                    vis_recall.note_visible(range);
+                    false
+                })
+                .virtual_rows_key_with(
+                    count,
+                    DEFAULT_BLOCK_ESTIMATE,
+                    move |_: &H, row_idx, emit| key_vdoc.emit_row_key(row_idx, emit),
+                    move |s: &H, row_idx: usize| -> El {
+                        let _keep_mounted = &a.mount_guard;
+                        render_virtual_row::<H>(
+                            s, &a.ctx, &a.vdoc, &a.heights, &a.recall, &a.tables, &a.fences, row_idx,
+                        )
+                    },
+                )
+                .virtual_row_estimates(move |_: &H, row_idx: usize| -> Option<f32> {
+                    estimate_virtual_row(
+                        &est_vdoc, &est_heights, &est_tables, env_stamp, table_layout_stamp, read_w, row_idx,
+                    )
+                })
+        }
+
+        fn frontmatter(&self, p: &Pal, sid: &str, path: &str, list: &[Property], shown: PropertiesShown) -> El {
+            crate::frontmatter::view::<H>(p, sid, path, list, shown)
+        }
+    }
+}
+
+#[inline(never)]
+fn build_body_inner(ops: &dyn body_ops::BodyOps, a: BodyArgs<'_>) -> El {
+    let vdoc = Rc::clone(&a.slot.doc);
+    let mount_guard = a.slot.recall.acquire_mount();
+    let ctx = prepare_body_ctx(a.p, a.sid, a.path, a.paths, a.slot, a.frame);
+    let stack = ops.attach_virtual(
+        stack_base(&vdoc),
+        VirtualAttach {
+            vdoc: Rc::clone(&vdoc),
+            heights: Rc::clone(&a.slot.heights),
+            recall: Rc::clone(&a.slot.recall),
+            tables: Rc::clone(&a.slot.tables),
+            fences: Rc::clone(&a.slot.fences),
+            ctx: Rc::clone(&ctx),
+            mount_guard,
+        },
+    );
+    let frontmatter = a.slot
+        .properties
+        .as_deref()
+        .map(|list| ops.frontmatter(a.p, a.sid, a.path, list, a.shown));
+    finish_stack_body(stack, vdoc, &ctx, frontmatter)
+}
+
 /// Builds the virtualized Markdown body (with optional leading frontmatter properties) inside the
 /// outer reading column.
+#[inline]
 pub(super) fn build_body<H: FilesHost + 'static>(
     p: &Pal,
     sid: &str,
@@ -214,72 +323,7 @@ pub(super) fn build_body<H: FilesHost + 'static>(
     slot: &VirtualSlot,
     frame: ReadFrame,
 ) -> El {
-    let vdoc = Rc::clone(&slot.doc);
-    let heights = Rc::clone(&slot.heights);
-    let recall = Rc::clone(&slot.recall);
-    let tables = Rc::clone(&slot.tables);
-    let fences = Rc::clone(&slot.fences);
-    let mount_guard = recall.acquire_mount();
-    let ctx = prepare_body_ctx(p, sid, path, paths, slot, frame);
-    let count = vdoc.rows.len();
-
-    let key_vdoc = Rc::clone(&vdoc);
-    let (est_vdoc, est_heights, est_tables) =
-        (Rc::clone(&vdoc), Rc::clone(&heights), Rc::clone(&tables));
-    let (env_stamp, table_layout_stamp, read_w) =
-        (ctx.env_stamp, ctx.table_layout_stamp, ctx.read_w);
-    let estimate_fn = move |_: &H, row_idx: usize| -> Option<f32> {
-        estimate_virtual_row(
-            &est_vdoc,
-            &est_heights,
-            &est_tables,
-            env_stamp,
-            table_layout_stamp,
-            read_w,
-            row_idx,
-        )
-    };
-
-    let (build_vdoc, build_heights, build_recall, build_tables, build_fences, build_ctx) = (
-        Rc::clone(&vdoc),
-        Rc::clone(&heights),
-        Rc::clone(&recall),
-        Rc::clone(&tables),
-        Rc::clone(&fences),
-        Rc::clone(&ctx),
-    );
-    let build_fn = move |s: &H, row_idx: usize| -> El {
-        let _keep_mounted = &mount_guard;
-        render_virtual_row::<H>(
-            s,
-            &build_ctx,
-            &build_vdoc,
-            &build_heights,
-            &build_recall,
-            &build_tables,
-            &build_fences,
-            row_idx,
-        )
-    };
-
-    let vis_recall = Rc::clone(&recall);
-    let stack = stack_base(&vdoc)
-        .on_visible_rows(move |_: &mut H, range| {
-            vis_recall.note_visible(range);
-            false
-        })
-        .virtual_rows_key_with(
-            count,
-            DEFAULT_BLOCK_ESTIMATE,
-            move |_: &H, row_idx, emit| key_vdoc.emit_row_key(row_idx, emit),
-            build_fn,
-        )
-        .virtual_row_estimates(estimate_fn);
-    let frontmatter = slot
-        .properties
-        .as_deref()
-        .map(|list| crate::frontmatter::view::<H>(p, sid, path, list, shown));
-    finish_stack_body(stack, vdoc, &ctx, frontmatter)
+    build_body_inner(&body_ops::wire::<H>(), BodyArgs { p, sid, path, shown, paths, slot, frame })
 }
 
 /// Stack buffer holding `"mdr-{pane_tag:016x}-{row_idx}-inner"` (`<= 47` bytes on 64-bit) so

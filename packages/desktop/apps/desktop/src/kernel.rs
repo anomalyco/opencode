@@ -289,7 +289,7 @@ pub fn build() -> Kernel<App> {
             })
         };
     }
-    b.register_overlay(pal_overlay!("overlay.pickers", layer::SURFACE_POPOVER, |s, p| opencode_pickers::view::layer(s, &p)).with_is_open(|s| s.composer_ext.pickers.open().is_some() || s.composer_ext.pickers.manage.is_some()).above("narrow.sheet"));
+    crate::model_picker::register_overlay(&mut b);
     b.register_overlay(
         pal_overlay!("overlay.diagram", layer::MEDIA_LIGHTBOX, |s, p, cx| crate::diagram::view(s, &p, cx))
             .with_is_open(|s| rune::Tracked::untracked(&s.timeline_fx.diagram).is_open()).above("overlay.attachments.viewer")
@@ -305,7 +305,7 @@ pub fn build() -> Kernel<App> {
     // open context/dropdown menu takes Escape and navigation keys before every other overlay.
     b.register_overlay(pal_overlay!("overlay.chip_preview", layer::CHROME_POPUP, |s, p, cx| (!s.popup.is_open()).then(|| session_view::session_chips::preview::view(s, &p, cx)).flatten().into_iter().collect()).with_is_open(|s| !s.popup.is_open() && s.kernel.slots.get(&crate::app::CHIP_PREVIEW).is_open()));
     b.register_overlay(
-        pal_overlay!("overlay.popup", layer::CHROME_POPUP, |s, p| crate::popup::view(s, &p))
+        pal_overlay!("overlay.popup", layer::CHROME_POPUP, |s, p| crate::popup::layer(s, &p))
             .above("overlay.tab_preview")
             .above("overlay.chip_preview")
             .with_key(crate::popup::key),
@@ -572,7 +572,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // An equation finished rendering: this window's rows that drew it build again.
     b.schedule(stage::DERIVE_TIMELINE, "timeline.math", |s, _, _| { let c = session_view::poll_math(s); if c { crate::files::markdown::note_math_changed(); } c });
     b.schedule(stage::DERIVE_TIMELINE, "chip_preview.poll", |s, now, tx| session_view::session_chips::preview::poll(s, now, tx));
-    b.schedule(stage::DERIVE_TIMELINE, "model_picker.hover", |s, now, tx| crate::model_picker::hover::poll(s, now, tx));
+    crate::model_picker::register_systems(b);
 
     // ── Phase 3: React ───────────────────────────────────────────────────────────────────────────
     // Precaution: `browser.poll` fires `Browser.Picked` into plugins; run after review/files/terminal.

@@ -11,9 +11,9 @@ struct TypeTag<'a> {
     ty: Cow<'a, str>,
 }
 
-/// Defines a `"type"`-tagged `snake_case` IPC enum that keeps Serde's `Serialize` layout
-/// while decoding from `&[u8]` via a borrowed tag peek, avoiding `ContentDeserializer`.
-macro_rules! define_type_tagged_enum {
+/// Defines a `"type"`-tagged `snake_case` IPC enum for the host-to-engine direction,
+/// emitting only Serde's `Serialize` layout without a reverse `from_json_slice` decoder.
+macro_rules! define_type_tagged_serialize_enum {
     (
         $(#[$enum_meta:meta])*
         $vis:vis enum $name:ident {
@@ -41,6 +41,41 @@ macro_rules! define_type_tagged_enum {
                 })?,
             )*
         }
+    };
+}
+
+/// Defines a `"type"`-tagged `snake_case` IPC enum for the engine-to-host direction,
+/// decoding from `&[u8]` via a borrowed tag peek (avoiding `ContentDeserializer`) without
+/// emitting a reverse `Serialize` impl. Field-level Serde options use `@serde(...)` after any
+/// `///` or `#[...]` attributes so they attach only to the generated `Fields` helper structs.
+macro_rules! define_type_tagged_deserialize_enum {
+    (
+        $(#[$enum_meta:meta])*
+        $vis:vis enum $name:ident {
+            $(
+                $(#[$var_meta:meta])*
+                $tag:literal => $var:ident $({
+                    $(
+                        $(#[$field_meta:meta])*
+                        $(@serde($($field_serde:tt)*))?
+                        $field:ident : $ty:ty
+                    ),* $(,)?
+                })?
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$enum_meta])*
+        $vis enum $name {
+            $(
+                $(#[$var_meta])*
+                $var $({
+                    $(
+                        $(#[$field_meta])*
+                        $field: $ty,
+                    )*
+                })?,
+            )*
+        }
 
         impl $name {
             /// Decodes a `"type"`-tagged JSON object directly into its variant without
@@ -52,9 +87,9 @@ macro_rules! define_type_tagged_enum {
                 let peek: super::TypeTag<'_> = serde_json::from_str(text)?;
                 match peek.ty.as_ref() {
                     $(
-                        $tag => define_type_tagged_enum!(
+                        $tag => define_type_tagged_deserialize_enum!(
                             @decode $name, $var, text,
-                            $({ $($(#[$field_meta])* $field: $ty),* })?
+                            $({ $($(#[serde($($field_serde)*)])? $field: $ty),* })?
                         ),
                     )*
                     other => Err(serde::de::Error::unknown_variant(other, VARIANTS)),
@@ -141,7 +176,7 @@ pub fn pack_mods(m: Mods) -> u8 {
     bits
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PointerBtn {
     #[default]
@@ -262,48 +297,6 @@ pub enum PreviewSpec {
         scope: RemoteScope,
     },
     Artifact { artifact_id: String, path: String },
-}
-
-impl<'de> Deserialize<'de> for PreviewSpec {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(variant_identifier, rename_all = "snake_case")]
-        enum Tag {
-            Local,
-            Remote,
-            Artifact,
-        }
-        #[derive(Deserialize)]
-        struct Raw {
-            kind: Tag,
-            root: Option<String>,
-            session_prefix: Option<String>,
-            document: Option<String>,
-            artifact_id: Option<String>,
-            path: Option<String>,
-        }
-        let raw = Raw::deserialize(deserializer)?;
-        match raw.kind {
-            Tag::Local => Ok(Self::Local {
-                root: raw.root.ok_or_else(|| serde::de::Error::missing_field("root"))?,
-                document: raw.document.ok_or_else(|| serde::de::Error::missing_field("document"))?,
-            }),
-            Tag::Remote => Ok(Self::Remote {
-                root: raw.root.ok_or_else(|| serde::de::Error::missing_field("root"))?,
-                session_prefix: raw
-                    .session_prefix
-                    .ok_or_else(|| serde::de::Error::missing_field("session_prefix"))?,
-                document: raw.document.ok_or_else(|| serde::de::Error::missing_field("document"))?,
-                scope: RemoteScope::default(),
-            }),
-            Tag::Artifact => Ok(Self::Artifact {
-                artifact_id: raw
-                    .artifact_id
-                    .ok_or_else(|| serde::de::Error::missing_field("artifact_id"))?,
-                path: raw.path.ok_or_else(|| serde::de::Error::missing_field("path"))?,
-            }),
-        }
-    }
 }
 
 /// An element chosen with the visual element picker (`Overlay.setInspectMode`), ready to insert

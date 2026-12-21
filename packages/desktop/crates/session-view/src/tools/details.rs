@@ -78,10 +78,35 @@ mod ops {
     use crate::disclosure::Disclosures;
     use crate::palette::Pal;
 
-    pub(super) trait DetailsOps: 'static {
+    /// Lightweight state-only boundary for `is_open`, `on_key`, and closed-state `overlay`
+    /// checks so the eager `main.wasm` path never emits the heavy UI `<S as DetailsOps>` vtable.
+    pub(super) trait DetailsStateOps: 'static {
         fn active_session_id(&self) -> Option<&str>;
         fn expanded(&self) -> &Disclosures;
         fn expanded_mut(&mut self) -> &mut Disclosures;
+        fn transcript_source_id(&self) -> u64;
+        fn transcript_version(&self, session: &str) -> Option<u64>;
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+    }
+
+    const _: Option<&dyn DetailsStateOps> = None;
+
+    impl<S: TimelineHost> DetailsStateOps for S {
+        fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
+        fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+        fn expanded_mut(&mut self) -> &mut Disclosures { <S as TimelineHost>::expanded_mut(self) }
+        fn transcript_source_id(&self) -> u64 { <S as TimelineHost>::transcript_source_id(self) }
+        fn transcript_version(&self, session: &str) -> Option<u64> {
+            <S as TimelineHost>::transcript_version(self, session)
+        }
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) {
+            let _visited = <S as TimelineHost>::with_transcript(self, session, f);
+        }
+    }
+
+    pub(super) trait DetailsOps: 'static {
+        fn active_session_id(&self) -> Option<&str>;
+        fn expanded(&self) -> &Disclosures;
         fn transcript_source_id(&self) -> u64;
         fn transcript_version(&self, session: &str) -> Option<u64>;
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
@@ -98,7 +123,6 @@ mod ops {
     impl<S: TimelineHost> DetailsOps for S {
         fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
         fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
-        fn expanded_mut(&mut self) -> &mut Disclosures { <S as TimelineHost>::expanded_mut(self) }
         fn transcript_source_id(&self) -> u64 { <S as TimelineHost>::transcript_source_id(self) }
         fn transcript_version(&self, session: &str) -> Option<u64> {
             <S as TimelineHost>::transcript_version(self, session)
@@ -126,7 +150,7 @@ mod ops {
 pub fn is_open<S: TimelineHost>(s: &S) -> bool { is_open_inner(s) }
 
 #[inline(never)]
-fn is_open_inner(s: &dyn ops::DetailsOps) -> bool {
+fn is_open_inner(s: &dyn ops::DetailsStateOps) -> bool {
     let Some(session) = s.active_session_id() else { return false };
     let mut ids = s.expanded().iter().filter_map(|k| strip_key(k, session));
     let Some(first) = ids.next() else { return false };
@@ -149,7 +173,7 @@ fn is_open_inner(s: &dyn ops::DetailsOps) -> bool {
 pub fn on_key<S: TimelineHost>(s: &mut S, ev: &KeyEvent, _tx: &mut Tx) -> bool { on_key_inner(s, ev) }
 
 #[inline(never)]
-fn on_key_inner(s: &mut dyn ops::DetailsOps, ev: &KeyEvent) -> bool {
+fn on_key_inner(s: &mut dyn ops::DetailsStateOps, ev: &KeyEvent) -> bool {
     if ev.key != Key::Escape || ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd {
         return false;
     }
@@ -375,6 +399,13 @@ fn clear_details_cache() {
 }
 
 pub(super) fn clear_on_rest() {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    clear_on_rest_impl();
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    split_bridge::clear_on_rest_hook();
+}
+
+fn clear_on_rest_impl() {
     clear_details_cache();
     chrome::clear_char_widths();
 }
@@ -382,6 +413,13 @@ pub(super) fn clear_on_rest() {
 /// Approximate UI-thread heap bytes retained in `DETAILS_CACHE` (`CHAR_WIDTHS` is an inline `Copy`
 /// `Cell<Option<CharWidths>>` with `0` heap bytes).
 pub(super) fn cache_bytes() -> usize {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { cache_bytes_impl() }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::cache_bytes() }
+}
+
+fn cache_bytes_impl() -> usize {
     DETAILS_CACHE
         .try_with(|cell| {
             let Ok(slot) = cell.try_borrow() else { return 0 };
@@ -406,6 +444,13 @@ fn ensure_details_rest_hook() {
 }
 
 fn cached_has_call(source: u64, session: &str, transcript_version: u64, id: &str) -> Option<bool> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { cached_has_call_impl(source, session, transcript_version, id) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::cached_has_call(source, session, transcript_version, id) }
+}
+
+fn cached_has_call_impl(source: u64, session: &str, transcript_version: u64, id: &str) -> Option<bool> {
     DETAILS_CACHE.with(|cell| {
         let Ok(slot) = cell.try_borrow() else { return None };
         let entry = slot.as_ref()?;
@@ -479,7 +524,7 @@ fn resolve_prepared(s: &dyn ops::DetailsOps, session: &str, id: &str, m: &Metric
 }
 
 #[inline(never)]
-fn close_overlay_inner(s: &mut dyn ops::DetailsOps) {
+fn close_overlay_inner(s: &mut dyn ops::DetailsStateOps) {
     let sid = s.active_session_id().map(str::to_owned);
     s.expanded_mut().retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:"));
 }
@@ -491,7 +536,10 @@ fn on_close_press<S: TimelineHost>(s: &mut S, _tx: &mut Tx) { close_overlay_inne
 /// The open dialog, over the whole window: a scrim, and the Editor Sheet dialog.
 #[inline]
 pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
-    overlay_inner(s, p, &|| cx.layout_size("zoomed").or_else(|| cx.layout_size("window")).unwrap_or([1280.0, 820.0]))
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { overlay_inner(s, p, &|| cx.layout_size("zoomed").or_else(|| cx.layout_size("window")).unwrap_or([1280.0, 820.0])) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::overlay(s, p, cx) }
 }
 
 #[inline(never)]
@@ -647,4 +695,65 @@ fn find(t: &opencode_kit::model::Transcript, id: &str) -> Option<Details> {
         }
         _ => None,
     })
+}
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::any::Any;
+    use std::cell::Cell;
+    use rune::{Cx, El, Tx};
+    use super::{cache_bytes_impl, cached_has_call_impl, clear_details_cache, clear_on_rest_impl, close_overlay_inner, is_open_inner, overlay_inner};
+    use crate::TimelineHost;
+    use crate::diagram::{DetailsSplitBridge, LightboxLoadState, lightbox_state, request_lightbox_load, subscribe_lightbox_ready, unloaded_lightbox_overlay};
+    use crate::palette::Pal;
+
+    #[derive(Clone, Copy)]
+    struct SplitHooks {
+        #[allow(clippy::type_complexity)]
+        overlay: fn(&dyn Any, &Pal, &dyn Fn() -> [f32; 2]) -> Vec<El>,
+        clear_cache: fn(),
+        clear_on_rest: fn(),
+        cache_bytes: fn() -> usize,
+        cached_has_call: fn(u64, &str, u64, &str) -> Option<bool>,
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<SplitHooks>> = const { Cell::new(None) };
+        static WAS_OPEN: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn overlay_impl<S: TimelineHost>(h: &dyn Any, p: &Pal, ws: &dyn Fn() -> [f32; 2]) -> Vec<El> {
+        h.downcast_ref::<S>().map_or_else(Vec::new, |s| overlay_inner(s, p, ws))
+    }
+
+    impl DetailsSplitBridge {
+        #[doc(hidden)]
+        pub fn install_for<S: TimelineHost>() {
+            HOOKS.set(Some(SplitHooks {
+                overlay: overlay_impl::<S>,
+                clear_cache: clear_details_cache,
+                clear_on_rest: clear_on_rest_impl,
+                cache_bytes: cache_bytes_impl,
+                cached_has_call: cached_has_call_impl,
+            }));
+        }
+    }
+
+    fn close_overlay_tx<S: TimelineHost>(s: &mut S, tx: &mut Tx) { close_overlay_inner(s); tx.instant(); }
+    pub(super) fn clear_on_rest_hook() { if let Some(h) = HOOKS.get() { (h.clear_on_rest)(); } }
+    pub(super) fn cache_bytes() -> usize { HOOKS.get().map_or(0, |h| (h.cache_bytes)()) }
+    pub(super) fn cached_has_call(src: u64, sid: &str, ver: u64, id: &str) -> Option<bool> { HOOKS.get().and_then(|h| (h.cached_has_call)(src, sid, ver, id)) }
+
+    pub(super) fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
+        if !is_open_inner(s) {
+            if WAS_OPEN.replace(false) && let Some(h) = HOOKS.get() { (h.clear_cache)(); }
+            return Vec::new();
+        }
+        subscribe_lightbox_ready();
+        if let Some(h) = HOOKS.get() {
+            WAS_OPEN.set(true);
+            return (h.overlay)(s, p, &|| cx.layout_size("zoomed").or_else(|| cx.layout_size("window")).unwrap_or([1280.0, 820.0]));
+        }
+        if lightbox_state() == LightboxLoadState::Idle { request_lightbox_load(); }
+        unloaded_lightbox_overlay(p, "tool-details-split", "tool details", close_overlay_tx::<S>)
+    }
 }

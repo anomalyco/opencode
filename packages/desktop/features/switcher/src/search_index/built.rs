@@ -127,7 +127,7 @@ impl Built {
             let archived = match scope {
                 Scope::CommandTitles | Scope::Sessions => false,
                 Scope::Palette { archived } => *archived,
-                Scope::Home { .. } => return Vec::new(),
+                Scope::Project { .. } | Scope::Home { .. } => return Vec::new(),
             };
             return self.recent[usize::from(archived)].iter().take(limit).map(|&i| (0, self.rows[i as usize].active_ms, self.id(i as usize).into())).collect();
         }
@@ -157,20 +157,21 @@ impl Built {
 
     fn rank(&self, scope: &Scope, q: &str, limit: usize) -> Vec<(i32, i64, usize)> {
         let project = match scope {
-            Scope::Home { project: Some(p) } => Some(self.projects.iter().position(|x| &**x == p).map_or(u32::MAX - 1, |i| i as u32)),
+            Scope::Home { project: Some(p) } | Scope::Project { project: p, .. } => Some(self.projects.iter().position(|x| &**x == p).map_or(u32::MAX - 1, |i| i as u32)),
             _ => None,
         };
         let within = |r: &Row| match scope {
             Scope::CommandTitles => !r.archived,
             Scope::Palette { archived } => r.archived == *archived,
             Scope::Sessions => true,
+            Scope::Project { archived, .. } => project.is_some_and(|p| r.project == p) && archived.is_none_or(|a| r.archived == a),
             Scope::Home { .. } => !r.archived && project.is_none_or(|p| r.project == p),
         };
         // The palette matches titles; Home titles and projects.
         let context = |i: usize| within(&self.rows[i]).then(|| (0, self.rows[i].active_ms));
         match scope {
             Scope::CommandTitles => self.arena.ranked_titles(q, limit, context),
-            Scope::Palette { .. } | Scope::Sessions => self.arena.ranked_scored_in(q, limit, 1, context),
+            Scope::Palette { .. } | Scope::Sessions | Scope::Project { .. } => self.arena.ranked_scored_in(q, limit, 1, context),
             Scope::Home { .. } => self.arena.ranked_scored_in(q, limit, 2, context),
         }
     }

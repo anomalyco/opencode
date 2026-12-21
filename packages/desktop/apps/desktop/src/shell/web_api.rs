@@ -233,18 +233,8 @@ pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
         |f| f.input.focused,
         |f| f.input.focused = false,
     );
-    changed |= blur_slot(
-        s,
-        &crate::switcher::SWITCHER,
-        |sw| sw.search.focused,
-        |sw| sw.search.focused = false,
-    );
-    changed |= blur_slot(
-        s,
-        &crate::project_switcher::PROJECT_SWITCHER,
-        |ps| ps.search.focused,
-        |ps| ps.search.focused = false,
-    );
+    changed |= crate::workspace::search::split::blur(s, crate::workspace::search::split::Target::Switcher);
+    changed |= crate::workspace::search::split::blur(s, crate::workspace::search::split::Target::Project);
     // Modal rename dialog uses explicit Save/Cancel actions (no blur-commit); leave inline
     // `m.edit` to Rune's own editor blur handling.
     changed |= blur_slot(
@@ -363,12 +353,7 @@ pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
             }
         },
     );
-    changed |= blur_slot(
-        s,
-        &crate::automations::AUTOMATIONS,
-        |a| a.query.focused,
-        |a| a.query.focused = false,
-    );
+    changed |= crate::automations::split::blur_query(s);
     if crate::plugin_host::field_focused(s) {
         crate::plugin_host::blur_fields(s);
         changed = true;

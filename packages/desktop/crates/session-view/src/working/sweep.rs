@@ -20,7 +20,16 @@ pub fn width(label: &str) -> f32 {
 /// comes in from the left at once rather than waiting out of sight for a shared rhythm. Still
 /// in its weak ink when motion is reduced (Rune holds an endless slide at its midpoint, which
 /// would park the light mid-word).
+#[inline]
 pub fn shimmer<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { shimmer_impl(s, p, words, font) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { super::split_bridge::shimmer(s, p, words, font) }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn shimmer_impl<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle) -> El {
     let (weak, strong) = colors(p);
     if s.reduced_motion() || s.software_decorative_reduced() {
         let active_font = if font == UI { UI_MED } else { font };
@@ -113,7 +122,16 @@ pub(super) fn pass_phase(t: f64, since: f64, period: f64) -> f32 {
 /// First pass of `StatusLane` (packages/session-ui/src/timeline-next/status-line.tsx).
 /// Uncover the letters at the speed of the highlight. The soft edge runs off the last
 /// glyph without consuming any of the space reserved for the heading or hint.
+#[inline]
 pub(crate) fn reveal<S: TimelineHost>(s: &S, fades: Option<&super::Fades>, words: &str, word: El) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { reveal_impl(s, fades, words, word) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { super::split_bridge::reveal(s, fades, words, word) }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn reveal_impl<S: TimelineHost>(s: &S, fades: Option<&super::Fades>, words: &str, word: El) -> El {
     let edge = opencode_ui::roll::EDGE_X;
     let reverse = s.knobs().get(&WORKING_DIRECTION) > 0.5;
     // Keep the same padded slot through handoff. Its edge has to follow

@@ -347,6 +347,8 @@ pub fn prepare(origin: &Origin, m: &Manifest) -> Result<Prepared, String> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod dir_resync;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::dir_resync::DirResyncWatcher;

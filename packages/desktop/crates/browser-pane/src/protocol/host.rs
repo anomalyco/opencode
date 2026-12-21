@@ -8,11 +8,7 @@ use super::{
     RemoteProxyConfig, SitePermissionEntry, WireCookie,
 };
 
-fn default_frame_accepted() -> bool {
-    true
-}
-
-define_type_tagged_enum! {
+define_type_tagged_serialize_enum! {
     #[derive(Clone, Debug, Serialize)]
     pub enum HostMsg {
         "hello" => Hello {
@@ -162,7 +158,6 @@ define_type_tagged_enum! {
             tab_id: u64,
             pool: u64,
             frame_id: u64,
-            #[serde(default = "default_frame_accepted")]
             accepted: bool,
         },
         /// Linux: this app can't import the engine's dmabufs; it paints BGRA from now on.
@@ -193,7 +188,6 @@ define_type_tagged_enum! {
             generation: u64,
             slot: u32,
             seq: u64,
-            #[serde(default = "default_frame_accepted")]
             accepted: bool,
             #[serde(default, skip_serializing_if = "std::ops::Not::not")]
             need_keyframe: bool,

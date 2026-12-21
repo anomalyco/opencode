@@ -274,15 +274,24 @@ pub(super) fn finish_reasoning_body(section: El, top_offset: f32, closing: bool)
     crate::disclosure::body_slot(section, closing)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct LinkHelpFns {
+    pub(super) has_chip_preview: bool,
+    pub(super) version: fn() -> Option<u64>,
+    pub(super) lookup: fn(&str) -> Option<String>,
+}
+
 #[inline(never)]
-pub(super) fn apply_markdown_link_help<S: crate::TimelineHost>(
+pub(super) fn apply_markdown_link_help(
     mut md: Markdown,
     code_links: Option<&CodeLinks>,
     code_key: Option<u64>,
     tips: Rc<[(String, String)]>,
+    host: LinkHelpFns,
 ) -> Markdown {
     use crate::user_parts::{session_of_link, session_of_raw_link};
-    if let Some(ver) = S::reply_link_help_version() {
+    let LinkHelpFns { has_chip_preview, version, lookup } = host;
+    if let Some(ver) = version() {
         md = md.link_help_key((code_key, &*tips, ver, opencode_i18n::locale().id()));
     }
     // A verified inline-code path shows its resolved target when workspace suffix search
@@ -290,13 +299,13 @@ pub(super) fn apply_markdown_link_help<S: crate::TimelineHost>(
     // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
     // NEVER suppress their hover URL.
     if code_links.is_none() && tips.is_empty() {
-        md.link_help(|url| {
+        md.link_help(move |url| {
             if session_of_raw_link(url).is_some()
-                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
+                || (has_chip_preview && session_of_link(url).is_some())
             {
                 None
             } else {
-                S::reply_link_help(url)
+                lookup(url)
             }
         })
     } else {
@@ -308,14 +317,14 @@ pub(super) fn apply_markdown_link_help<S: crate::TimelineHost>(
                 return tip.clone();
             }
             if session_of_raw_link(url).is_some()
-                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
+                || (has_chip_preview && session_of_link(url).is_some())
             {
                 return None;
             }
             tips.iter()
                 .find(|(l, _)| l == url)
                 .map(|(_, t)| t.clone())
-                .or_else(|| S::reply_link_help(url))
+                .or_else(|| lookup(url))
         })
     }
 }
@@ -382,6 +391,7 @@ pub(super) struct MarkdownBaseSpec<'a> {
     pub(super) stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     pub(super) edit_state: crate::table_fmt::StreamEditState,
     pub(super) split: bool,
+    pub(super) prefix: bool,
     pub(super) windowed: bool,
     pub(super) scope: &'a str,
 }
@@ -411,6 +421,8 @@ pub(super) fn build_markdown_base(spec: MarkdownBaseSpec<'_>) -> Markdown {
     );
     let base = if !spec.split && !spec.scope.is_empty() {
         base.key(format!("{}-markdown", spec.scope))
+    } else if spec.windowed && spec.prefix && !spec.scope.is_empty() {
+        base.key(format!("{}-md-prefix", spec.scope))
     } else {
         base
     };
@@ -742,6 +754,7 @@ pub(super) fn markdown_styled_wrap_split_inner(p: &Pal, a: WrapSplitArgs<'_>) ->
             stream_key,
             edit_state: enhanced.stream_edit_state(),
             split,
+            prefix: matches!(role, Some(crate::table_fmt::StreamRole::Prefix)),
             windowed: split_opts.windowed,
             scope: &code_wrap.scope,
         });
@@ -760,7 +773,7 @@ pub(super) fn markdown_styled_wrap_split_inner(p: &Pal, a: WrapSplitArgs<'_>) ->
                 code_links,
                 code_wrap: code_wrap.bind_stream_slice(code_ok, role, md_src.len()),
                 link_opts,
-                selectable: true,
+                selectable: true, streaming: streaming || split_opts.reply_streaming, diff_index_offset: split_opts.diff_index_offset, diff_src: md_src,
             },
             split_opts.code_index_offset,
         );

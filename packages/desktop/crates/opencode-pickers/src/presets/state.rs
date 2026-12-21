@@ -50,6 +50,8 @@ pub struct PresetMenuState {
     pub active: String,
     pub tweak: FxHashMap<String, Preset>,
     pub(super) speed_menu: SpeedMenu,
+    /// Where a row last saw the pointer, in window points ([`super::details::row_pointed`]).
+    pub(super) pointer: std::cell::Cell<Option<[f32; 2]>>,
     /// The one list's Recent models (`super::list`), as they stood when the menu opened: a click
     /// applies a row with the menu open, and the rows must not move under the pointer.
     pub recent: Vec<String>,
@@ -61,6 +63,7 @@ impl PresetMenuState {
         self.active.clear();
         self.tweak.clear();
         self.speed_menu.step(SpeedEvent::Close);
+        self.pointer.set(None);
         self.recent.clear();
     }
 }

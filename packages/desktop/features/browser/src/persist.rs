@@ -28,49 +28,92 @@ mod native {
         !*b
     }
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Serialize)]
     #[serde(rename_all = "camelCase")]
     struct PersistedBrowserTabs {
-        #[serde(default)]
         v: u32,
-        #[serde(default)]
         tabs: Vec<PersistedBrowserTab>,
     }
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Serialize)]
     #[serde(rename_all = "camelCase")]
     struct PersistedBrowserTab {
         id: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         server: Option<String>,
         session_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         strip_session_id: Option<String>,
         url: String,
-        #[serde(default)]
         title: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         zoom: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         remote_server_id: Option<String>,
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(skip_serializing_if = "is_false")]
         agent_driven: bool,
     }
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Serialize)]
     #[serde(rename_all = "camelCase")]
     struct PersistedBrowserIcons {
-        #[serde(default)]
         v: u32,
-        #[serde(default)]
         icons: BTreeMap<String, PersistedBrowserIcon>,
     }
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Serialize)]
     #[serde(rename_all = "camelCase")]
     struct PersistedBrowserIcon {
         url: String,
         icon: String,
+    }
+
+    // `serde::Deserializer<'de> for &'de Value` yields `&'de str` directly for already-decoded
+    // `Value::String` values and map keys, so `&'a str` avoids allocations even inside `Option` and
+    // `BTreeMap` keys (where `#[serde(borrow)]` on `Cow<'a, str>` still allocates in `serde_derive`).
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BorrowedBrowserTabs<'a> {
+        #[serde(default)]
+        v: u32,
+        #[serde(default, borrow)]
+        tabs: Vec<BorrowedBrowserTab<'a>>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BorrowedBrowserTab<'a> {
+        id: u64,
+        #[serde(default)]
+        server: Option<&'a str>,
+        session_id: &'a str,
+        #[serde(default)]
+        strip_session_id: Option<&'a str>,
+        url: &'a str,
+        #[serde(default)]
+        title: &'a str,
+        #[serde(default)]
+        zoom: Option<f64>,
+        #[serde(default)]
+        remote_server_id: Option<&'a str>,
+        #[serde(default)]
+        agent_driven: bool,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BorrowedBrowserIcons<'a> {
+        #[serde(default)]
+        v: u32,
+        #[serde(default, borrow)]
+        icons: BTreeMap<&'a str, BorrowedBrowserIcon<'a>>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BorrowedBrowserIcon<'a> {
+        url: &'a str,
+        icon: &'a str,
     }
 
     fn is_persistable_tab(tab: &BrowserTab) -> bool {
@@ -97,20 +140,20 @@ mod native {
         }
     }
 
-    fn resolve_restored_server(app: &dyn BrowserSurfaceHost, entry: &PersistedBrowserTab) -> ServerKey {
-        if let Some(raw) = entry.server.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    fn resolve_restored_server(app: &dyn BrowserSurfaceHost, entry: &BorrowedBrowserTab<'_>) -> ServerKey {
+        if let Some(raw) = entry.server.map(str::trim).filter(|s| !s.is_empty()) {
             return ServerKey::new(raw);
         }
-        if let Some(raw) = entry.remote_server_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(raw) = entry.remote_server_id.map(str::trim).filter(|s| !s.is_empty()) {
             return ServerKey::new(raw);
         }
         if let Some(srv) = app.open_or_closed_tab_server(
-            &entry.session_id,
-            entry.strip_session_id.as_deref().filter(|s| !s.is_empty()),
+            entry.session_id,
+            entry.strip_session_id.filter(|s| !s.is_empty()),
         ) {
             return srv;
         }
-        app.browser_server_for_session(Some(&entry.session_id))
+        app.browser_server_for_session(Some(entry.session_id))
     }
 
     fn visit_persistable_browser_tabs<'a>(
@@ -175,25 +218,25 @@ mod native {
         if value.is_null() {
             return false;
         }
-        let Ok(doc) = serde_json::from_value::<PersistedBrowserTabs>(value.clone()) else {
+        let Ok(doc) = BorrowedBrowserTabs::deserialize(value) else {
             return false;
         };
         if doc.v != SCHEMA_VERSION || doc.tabs.is_empty() {
             return false;
         }
-        struct PendingRestore {
-            entry: PersistedBrowserTab,
+        struct PendingRestore<'a> {
+            entry: BorrowedBrowserTab<'a>,
             owner_srv: ServerKey,
             strip_sid: String,
             claimed_id: Option<u64>,
         }
         let mut seen_ids: FxHashSet<u64> = FxHashSet::default();
-        let mut pending: Vec<PendingRestore> = Vec::new();
+        let mut pending: Vec<PendingRestore<'_>> = Vec::new();
         for entry in doc.tabs.into_iter().take(MAX_PERSISTED_TABS) {
             if entry.id == 0
                 || entry.session_id.is_empty()
                 || !seen_ids.insert(entry.id)
-                || browser_pane::destination_origin(&entry.url).is_none()
+                || browser_pane::destination_origin(entry.url).is_none()
             {
                 continue;
             }
@@ -202,12 +245,12 @@ mod native {
                 let b = app.browser_untracked();
                 b.restored_id_map.contains_key(&entry.id)
                     || (b.host.tab(entry.id).is_some()
-                        && b.tabs_for(&owner_srv, &entry.session_id).is_some_and(|ids| ids.contains(&entry.id)))
+                        && b.tabs_for(&owner_srv, entry.session_id).is_some_and(|ids| ids.contains(&entry.id)))
             };
             if already_present {
                 continue;
             }
-            let strip_sid = app.strip_session_for_browser_tab(&owner_srv, &entry.session_id, entry.strip_session_id.as_deref(), entry.id);
+            let strip_sid = app.strip_session_for_browser_tab(&owner_srv, entry.session_id, entry.strip_session_id, entry.id);
             if let Some(strip_sid) = strip_sid {
                 pending.push(PendingRestore { entry, owner_srv, strip_sid, claimed_id: None });
             }
@@ -226,7 +269,7 @@ mod native {
             let actual_id = item
                 .claimed_id
                 .unwrap_or_else(|| app.browser_mut().host.alloc_restored_tab_id());
-            let context = match item.entry.remote_server_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let context = match item.entry.remote_server_id.map(str::trim).filter(|s| !s.is_empty()) {
                 Some(server_id) => ContextKind::RemoteServer {
                     server_id: server_id.to_owned(),
                     proxy: None,
@@ -236,8 +279,8 @@ mod native {
             app.browser_mut().host.restore_hibernated_tab_with_id(
                 actual_id,
                 RestoredTab {
-                    url: item.entry.url,
-                    title: item.entry.title,
+                    url: item.entry.url.to_owned(),
+                    title: item.entry.title.to_owned(),
                     favicon: None,
                     zoom: item.entry.zoom,
                     context,
@@ -245,7 +288,7 @@ mod native {
                 },
             );
             let vec = app.browser_mut().session_tabs
-                .entry((item.owner_srv, item.entry.session_id))
+                .entry((item.owner_srv, item.entry.session_id.to_owned()))
                 .or_default();
             if !vec.contains(&actual_id) {
                 vec.push(actual_id);
@@ -267,7 +310,7 @@ mod native {
 
     fn apply_browser_tab_icons(app: &mut dyn BrowserSurfaceHost, icons: &Value) {
         if !icons.is_null()
-            && let Ok(doc) = serde_json::from_value::<PersistedBrowserIcons>(icons.clone())
+            && let Ok(doc) = BorrowedBrowserIcons::deserialize(icons)
             && doc.v == SCHEMA_VERSION
         {
             let mut to_apply: Vec<(u64, String)> = Vec::new();
@@ -284,9 +327,9 @@ mod native {
                         continue;
                     }
                     let same_origin = browser_pane::destination_origin(&tab.url)
-                        .is_some_and(|o| browser_pane::destination_origin(&item.url).as_deref() == Some(o.as_str()));
+                        .is_some_and(|o| browser_pane::destination_origin(item.url).as_deref() == Some(o.as_str()));
                     if same_origin {
-                        to_apply.push((actual_id, item.icon));
+                        to_apply.push((actual_id, item.icon.to_owned()));
                     }
                 }
             }

@@ -25,7 +25,7 @@ use crate::{RestoreHost, RestoreRoute, RestoreVersions};
 
 mod previews;
 
-pub use previews::Previews;
+pub use previews::{Previews, save_departed_session};
 use previews::{EncodeGuard, EncodedPreview, KeptOlder, KeptPreview, PreviewEncodeEffect, PreviewEncodeEvent, WorkerOutcome};
 
 /// A preview stays inside the boot record's first read (64 KiB pages).

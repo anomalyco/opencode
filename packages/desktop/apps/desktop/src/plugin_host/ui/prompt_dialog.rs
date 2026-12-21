@@ -129,21 +129,16 @@ pub(in crate::plugin_host) fn key_impl(app: &mut App, ev: &KeyEvent, tx: &mut Tx
     let on_cancel = tx.focused() == Some(CANCEL_BTN_KEY);
     match &active.kind {
         ActivePromptDialogKind::Select { spec, filter, .. } => {
-            if unmodified && !filter.as_deref().is_some_and(TextEdit::is_composing) {
-                let visible = filtered_indices(&spec.options, filter.as_deref());
-                match ev.key {
-                    Key::Up | Key::Down if !ev.mods.shift => {
-                        let delta = if ev.key == Key::Up { -1 } else { 1 };
-                        dispatch(app, PromptDialogEvent::MoveSelection(delta), Some(tx));
-                        return true;
+            if !filter.as_deref().is_some_and(TextEdit::is_composing) {
+                if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+                    dispatch(app, PromptDialogEvent::MoveSelection(step as i32), Some(tx));
+                    return true;
+                }
+                if unmodified && ev.key == Key::Enter && !on_cancel {
+                    if !filtered_indices(&spec.options, filter.as_deref()).is_empty() {
+                        dispatch(app, PromptDialogEvent::Accept, Some(tx));
                     }
-                    Key::Enter if !on_cancel => {
-                        if !visible.is_empty() {
-                            dispatch(app, PromptDialogEvent::Accept, Some(tx));
-                        }
-                        return true;
-                    }
-                    _ => {}
+                    return true;
                 }
             }
             false

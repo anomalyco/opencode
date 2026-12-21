@@ -39,7 +39,7 @@ pub fn resolve_server_key(key: &str) -> ServerKey {
     }
 }
 
-pub(super) fn origin_matches_key(origin: &str, key: &ServerKey) -> bool {
+pub(crate) fn origin_matches_key(origin: &str, key: &ServerKey) -> bool {
     let norm = origin.trim_end_matches('/');
     if key.is_sidecar() {
         crate::servers::runtime::own_server().is_some_and(|s| s.base.trim_end_matches('/') == norm)
@@ -162,13 +162,16 @@ pub(crate) fn peer_session_value(
     }
     if !crate::servers::runtime::signed_out(key)
         && let Some(peer) = crate::servers::runtime::peer(key)
-        && let Some(Some((info, busy, msgs))) = peer.with_data(|sessions, running, transcripts| {
-            sessions.iter().find(|s| s.id == id).map(|s| {
-                (s.clone(), running.contains(s.id.as_str()), transcripts.get(s.id.as_str()).map(|t| t.messages.len()))
-            })
-        })
     {
-        return peer_session_record(ctx, key, &info, busy, msgs).map(TypedVal::some);
+        let found = peer.with_data(|sessions, running, transcripts| {
+            sessions.iter().find(|s| s.id == id).map(|s| {
+                let msgs = transcripts.get(s.id.as_str()).map(|t| t.messages.len());
+                peer_session_record(ctx, key, s, running.contains(s.id.as_str()), msgs)
+            })
+        });
+        if let Some(Some(res)) = found {
+            return res.map(TypedVal::some);
+        }
     }
     if let Some(tab) = app.tabs.iter().find(|t| !t.is_draft() && same_peer_key(&t.server, key) && t.id == id) {
         return other_server_session(ctx, app, tab).map(TypedVal::some);
@@ -189,22 +192,19 @@ pub(crate) fn push_peer_sessions(
     let Some(peer) = crate::servers::runtime::peer(key) else {
         return Ok(());
     };
-    let rows: Vec<_> = peer
-        .with_data(|sessions, running, transcripts| {
-            sessions
-                .iter()
-                .filter(|s| dir_filter.is_none_or(|d| s.directory == d))
-                .map(|s| {
-                    (s.clone(), running.contains(s.id.as_str()), transcripts.get(s.id.as_str()).map(|t| t.messages.len()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    items.reserve(rows.len());
-    for (info, busy, msgs) in rows {
-        items.push(peer_session_record(ctx, key, &info, busy, msgs)?);
-    }
-    Ok(())
+    peer.with_data(|sessions, running, transcripts| {
+        let count = match dir_filter {
+            Some(dir) => sessions.iter().filter(|s| s.directory == dir).count(),
+            None => sessions.len(),
+        };
+        items.reserve(count);
+        for s in sessions.iter().filter(|s| dir_filter.is_none_or(|d| s.directory == d)) {
+            let msgs = transcripts.get(s.id.as_str()).map(|t| t.messages.len());
+            items.push(peer_session_record(ctx, key, s, running.contains(s.id.as_str()), msgs)?);
+        }
+        Ok(())
+    })
+    .unwrap_or(Ok(()))
 }
 
 /// Strips any embedded userinfo (username/password) from a server URL so credentials never leak.
@@ -229,9 +229,14 @@ fn server_endpoint_record(app: &App, window: bool, key: Option<String>) -> Optio
         None if window => crate::servers::runtime::active(app).clone(),
         None => ServerKey::sidecar(),
     };
-    let own = crate::servers::runtime::own_server();
-    let own_url = own.as_ref().map(|s| s.base.as_str());
     let live = live_server(app, &target);
+    if let Some(s) = live.as_ref().filter(|s| s.is_local() && !s.base.is_empty()) {
+        return Some(spec::ServerEndpointInfo { key: server_id(&target), url: sanitize_endpoint_url(&s.base)?, same_machine: true });
+    }
+    let own = crate::servers::runtime::own_server();
+    // Fixtures have no live server; do not hand back a synthetic URL when sidecar isn't live.
+    if target.is_sidecar() && live.is_none() && own.is_none() { return None; }
+    let own_url = own.as_ref().map(|s| s.base.as_str());
     let reg_list = crate::servers::registry::list(app);
     let reg = reg_list.iter().find(|e| e.key() == target).or_else(|| reg_list.iter().find(|e| same_peer_key(&e.key(), &target)));
     let raw_url = live
@@ -239,10 +244,6 @@ fn server_endpoint_record(app: &App, window: bool, key: Option<String>) -> Optio
         .map(|s| s.base.as_str())
         .or_else(|| reg.as_ref().and_then(|e| e.conn.http()).map(|h| h.url.as_str()))
         .filter(|u| !u.is_empty())?;
-    // Fixtures have no live server; do not hand back a synthetic URL when sidecar isn't live.
-    if target.is_sidecar() && live.is_none() && own.is_none() {
-        return None;
-    }
     let url = sanitize_endpoint_url(raw_url)?;
     let same_machine = reg.as_ref().is_some_and(|e| e.conn.local(own_url))
         || live.as_ref().is_some_and(|s| s.is_local());
@@ -270,41 +271,40 @@ pub(super) fn session_status_for(
     busy: bool,
     has_error: bool,
 ) -> &'static str {
-    let (mut has_perm, mut has_form) = if info.parent.is_none() {
-        let (perm, form) = app.family_requests(&info.id);
-        (perm.is_some(), form.is_some())
-    } else {
-        (false, false)
-    };
-    if !has_perm && !has_form {
-        for (sid, req_id) in app.requests.iter() {
-            if sid != &info.id && !app.descends(sid, &info.id) {
-                continue;
-            }
-            let (is_form, required) = match app.pending.iter().find(|p| p.id() == req_id) {
-                Some(opencode_kit::model::Pending::Form { .. }) => (true, false),
-                Some(opencode_kit::model::Pending::Permission { required, .. }) => (false, *required),
-                None => (!req_id.starts_with("per"), false),
-            };
-            if is_form {
-                has_form = true;
-            } else if !app
-                .kernel
-                .slots
-                .get(&crate::permission::PERMISSION_SENT)
-                .for_server(app.checkout.active_untracked())
-                .busy(req_id)
-                && (!app.auto_accepts(sid) || required)
-            {
-                has_perm = true;
+    let requests = &*app.requests;
+    if !requests.is_empty() {
+        let mut has_form = false;
+        if info.parent.is_none() {
+            let (perm, form) = app.family_requests(&info.id);
+            if perm.is_some() { return "waiting-permission"; }
+            has_form = form.is_some();
+        }
+        if !has_form {
+            let (mut pending_slice, mut pending_by_id) = (None, None);
+            for (sid, req_id) in requests {
+                if sid != &info.id && !app.descends(sid, &info.id) {
+                    continue;
+                }
+                let pending = *pending_slice.get_or_insert_with(|| app.pending.as_slice());
+                let (is_form, required) =
+                    super::watch::classify_pending(pending, requests.len(), req_id, &mut pending_by_id);
+                if is_form {
+                    has_form = true;
+                } else if !app
+                    .kernel
+                    .slots
+                    .get(&crate::permission::PERMISSION_SENT)
+                    .for_server(app.checkout.active_untracked())
+                    .busy(req_id)
+                    && (!app.auto_accepts(sid) || required)
+                {
+                    return "waiting-permission";
+                }
             }
         }
+        if has_form { return "waiting-question"; }
     }
-    if has_perm {
-        "waiting-permission"
-    } else if has_form {
-        "waiting-question"
-    } else if busy {
+    if busy {
         "busy"
     } else if has_error || info.outcome_str() == Some("failed") {
         "error"
@@ -340,27 +340,30 @@ fn peer_session_record(
         model.map_or("", |m| m.variant.as_str()),
         &info.agent,
     ));
-    TypedVal::snapshot(ctx, &format!("session:{}:{}", server_id(key), info.id), version, || {
-        let has_model = model.is_some_and(|m| !m.id.is_empty());
-        Ok(spec::Session {
-            id: info.id.to_string(),
-            server_id: server_id(key),
-            directory: info.directory.clone(),
-            title: info.title.to_string(),
-            parent_id: info.parent.as_deref().map(str::to_owned),
-            project_id: (!info.project.is_empty() && info.project != "global")
-                .then(|| info.project.as_str().to_owned()),
-            agent: (!info.agent.is_empty()).then(|| info.agent.as_str().to_owned()),
-            variant: model.and_then(|m| (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone())),
-            busy,
-            version: (version >> 11) as i64,
-            provider_id: has_model.then(|| model.map(|m| m.provider.clone()).unwrap_or_default()),
-            model_id: has_model.then(|| model.map(|m| m.id.clone()).unwrap_or_default()),
-            created: Some(info.created as f64),
-            updated: Some(info.updated as f64),
-            messages: messages.map(|m| m as i64),
-            status: Some(status),
-            ..Default::default()
+    let srv = server_id_str(key);
+    with_stack_key_parts(&["session:", srv, ":", info.id.as_str()], |slot| {
+        TypedVal::snapshot(ctx, slot, version, || {
+            let has_model = model.is_some_and(|m| !m.id.is_empty());
+            Ok(spec::Session {
+                id: info.id.to_string(),
+                server_id: srv.to_owned(),
+                directory: info.directory.clone(),
+                title: info.title.to_string(),
+                parent_id: info.parent.as_deref().map(str::to_owned),
+                project_id: (!info.project.is_empty() && info.project != "global")
+                    .then(|| info.project.as_str().to_owned()),
+                agent: (!info.agent.is_empty()).then(|| info.agent.as_str().to_owned()),
+                variant: model.and_then(|m| (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone())),
+                busy,
+                version: (version >> 11) as i64,
+                provider_id: has_model.then(|| model.map(|m| m.provider.clone()).unwrap_or_default()),
+                model_id: has_model.then(|| model.map(|m| m.id.clone()).unwrap_or_default()),
+                created: Some(info.created as f64),
+                updated: Some(info.updated as f64),
+                messages: messages.map(|m| m as i64),
+                status: Some(status),
+                ..Default::default()
+            })
         })
     })
 }
@@ -474,7 +477,7 @@ impl servers_binding::Service for ServersHost {
         let Some(Some(target)) = scoped_server_key(self.half.server.as_deref(), Some(key.as_str())) else {
             return Err(super::JsError::runtime("Remote plugin cannot target another server"));
         };
-        cx::ask(&self.half.id, cx::Request::RunCommand { id: format!("server:{}", target.as_str()), input: None });
+        cx::ask(&self.half.id, cx::Request::ConnectServer(target.as_str().to_owned()));
         Ok(())
     }
 
@@ -638,7 +641,7 @@ pub fn model_version(app: &App, provider: &str, model: &str) -> u64 {
     with_stack_key_parts(&[provider, ":", model], |key| model_version_with_key(app, provider, model, key))
 }
 
-struct ModelsHost;
+struct ModelsHost(Option<std::sync::Arc<str>>);
 
 impl models_binding::Service for ModelsHost {
     fn get(
@@ -647,6 +650,7 @@ impl models_binding::Service for ModelsHost {
         provider_id: String,
         model_id: String,
     ) -> JsResult<Encoded<spec::ModelInfo>> {
+        super::require_active_server(self.0.as_deref(), "Models.Get")?;
         let m = with_app("Models.Get", |app| {
             let p = &app.composer_ext.pickers.catalog;
             let has_provider = p.models.has_provider(&provider_id);
@@ -681,6 +685,7 @@ impl models_binding::Service for ModelsHost {
         // Encode directly instead of rooting a per-server `TypedVal::snapshot("models:<srv>")`
         // array in the VM heap; callers (`plugins/usage`) scan transiently and drop the list.
         let list = with_app("Models.List", |app| {
+            if !super::origin_matches_app(self.0.as_deref(), app) { return Ok(Vec::new()); }
             let p = &app.composer_ext.pickers.catalog;
             let infos = app.provider_infos(None).unwrap_or_default();
             let integrations: rustc_hash::FxHashMap<&str, &str> = infos
@@ -707,7 +712,7 @@ impl models_binding::Service for ModelsHost {
 
 pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let window = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
-    models_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(ModelsHost))?;
+    models_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(ModelsHost(vmx.half.server.clone())))?;
     let v = vmx.clone();
     method(ctx, obj, models_binding::KEY_SET_BADGES.as_str(), move |ctx, args| {
         const KEY_PROV: Key = Key::new("providerId");
@@ -718,6 +723,7 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
         if !window {
             return Err(JsError::runtime("Models.SetBadges is only available in the window half"));
         }
+        super::require_active_server(v.half.server.as_deref(), "Models.SetBadges")?;
         let badges = arg_val(args, 0);
         let len = ctx
             .array_len(badges)
@@ -758,6 +764,7 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
         if !window {
             return Err(JsError::runtime("Models.SetGoUsage is only available in the window half"));
         }
+        super::require_active_server(v.half.server.as_deref(), "Models.SetGoUsage")?;
         let go_val = arg_val(args, 0);
         let parsed = if go_val.is_nullish() {
             None

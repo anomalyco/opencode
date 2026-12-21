@@ -660,7 +660,15 @@ pub fn show_pages(id: u64, from: usize, to: usize) {
             let ticket = open.page_ticket;
             open.bitmaps.insert(
                 page,
-                PageSlot { bitmap: None, asked_size: Some([pw, ph]), ticket, paint_epoch: 0, failed: false },
+                PageSlot {
+                    bitmap: None,
+                    asked_size: Some([pw, ph]),
+                    ticket,
+                    paint_epoch: 0,
+                    failed: false,
+                    #[cfg(any(target_os = "windows", target_os = "macos"))]
+                    cpu_retry_seq: 0,
+                },
             );
             engine::send(
                 Request::RenderPage { doc_id: id, page, pixel_width: pw, pixel_height: ph, ticket },

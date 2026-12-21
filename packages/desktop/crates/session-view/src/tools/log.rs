@@ -2,6 +2,9 @@
 //! virtual row so even a log made entirely of newlines doesn't need a key per byte. Split a
 //! long physical line too: a minified result with no newlines must never reach a single shaper.
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) mod split_bridge;
+
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -72,6 +75,13 @@ thread_local! {
 }
 
 pub(super) fn cache_bytes() -> usize {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { cache_bytes_impl() }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::cache_bytes() }
+}
+
+fn cache_bytes_impl() -> usize {
     LOG_CACHE.with(|cell| {
         cell.try_borrow()
             .map(|c| {
@@ -84,6 +94,13 @@ pub(super) fn cache_bytes() -> usize {
 }
 
 pub(super) fn rest_trim(full_rest: bool) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { rest_trim_impl(full_rest) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::rest_trim(full_rest) }
+}
+
+fn rest_trim_impl(full_rest: bool) {
     LOG_CACHE.with(|cell| {
         let Ok(mut cache) = cell.try_borrow_mut() else { return };
         if full_rest {
@@ -110,7 +127,7 @@ fn ensure_log_rest_hook() {
     LOG_REST_HOOK.with(|done| {
         if !done.get() {
             done.set(true);
-            rune::register_thread_rest_hook(|| rest_trim(true));
+            rune::register_thread_rest_hook(|| rest_trim_impl(true));
         }
     });
 }
@@ -326,6 +343,21 @@ fn rows_shared<S: TimelineHost>(
     linked: bool,
     height: f32,
 ) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { rows_shared_impl::<S>(p, raw, shared, font, ink, linked, height) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::rows_shared::<S>(p, raw, shared, font, ink, linked, height) }
+}
+
+fn rows_shared_impl<S: TimelineHost>(
+    p: &Pal,
+    raw: &str,
+    shared: Option<Arc<str>>,
+    font: TextStyle,
+    ink: Color,
+    linked: bool,
+    height: f32,
+) -> El {
     render::<S>(p, raw, shared, height, move |p, line| {
         let line = if linked {
             super::plain::clean(line)
@@ -345,6 +377,13 @@ fn rows_shared<S: TimelineHost>(
 }
 
 pub(super) fn error<S: TimelineHost>(p: &Pal, raw: &str) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { error_impl::<S>(p, raw) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::error::<S>(p, raw) }
+}
+
+fn error_impl<S: TimelineHost>(p: &Pal, raw: &str) -> El {
     let picked = rune::SelectionStyle::new(p.danger_bg).ink(p.text).inactive(p.danger_bg, Some(p.text));
     render::<S>(p, raw, None, 20.0, move |p, line| {
         let words = super::plain::linked::<S>(p, &super::plain::clean(line), crate::style::TOOL_CODE, p.danger);

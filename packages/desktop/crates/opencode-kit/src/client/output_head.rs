@@ -14,6 +14,8 @@ const PATH: &[&str] = &[
 
 /// Look near the beginning of an interrupted page. Use serde for complete tokens (including
 /// escaped object keys). An incomplete sequence inside a string contributes no decoded bytes.
+#[cold]
+#[inline(never)]
 pub(super) fn partial(bytes: &[u8]) -> Option<WireKind> {
     let start = Cursor {
         bytes: &bytes[..bytes.len().min(64 << 10)],

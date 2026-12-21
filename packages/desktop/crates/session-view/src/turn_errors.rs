@@ -390,11 +390,20 @@ fn status_line<S: TimelineHost>(p: &Pal, words: String, actions: Vec<InlineActio
 
 /// The turn's error row: a limit or Go access notice, or the warning mark and the error.
 pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
-    step_error(s, p, a.failure(), a.error().unwrap_or(""), a.completed.unwrap_or(a.created))
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { step_error_impl(s, p, a.failure(), a.error().unwrap_or(""), a.completed.unwrap_or(a.created)) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::compaction::split_bridge::step_error(s, p, &a.id, a.failure(), a.error().unwrap_or(""), a.completed.unwrap_or(a.created)) }
 }
 
 /// Renders a turn error from an assistant step or a failed `idle` message.
 pub fn step_error<S: TimelineHost>(s: &S, p: &Pal, failure: Option<&StepError>, fallback: &str, base_ms: i64) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { step_error_impl(s, p, failure, fallback, base_ms) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::compaction::split_bridge::step_error(s, p, &base_ms.to_string(), failure, fallback, base_ms) }
+}
+pub(crate) fn step_error_impl<S: TimelineHost>(s: &S, p: &Pal, failure: Option<&StepError>, fallback: &str, base_ms: i64) -> El {
     if let Some(e) = failure && let Some((kind, at)) = limit_for(e, base_ms) {
         if kind == Limit::Go {
             let meta = go_limit_meta(e.body.as_deref());
@@ -516,8 +525,13 @@ fn retry_copy_for_ops(s: &dyn ops::RetryOps, r: &Retry) -> (String, String) {
 /// countdowns tick on exact `.5s` rounding boundaries without subscribing regions to 60 Hz `now_ms`.
 #[inline]
 pub fn retry_copy_for<S: TimelineHost>(s: &S, r: &Retry) -> (String, String) {
-    retry_copy_for_ops(s, r)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { retry_copy_for_ops(s, r) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::compaction::split_bridge::retry_copy(s, r) }
 }
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn retry_copy_impl<S: TimelineHost>(s: &S, r: &Retry) -> (String, String) { retry_copy_for_ops(s, r) }
 
 /// Whole seconds to the next attempt, as Desktop rounds them.
 fn countdown(at: i64, now: i64) -> i64 {
@@ -582,6 +596,12 @@ pub fn notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice, run: crate::compactio
 
 /// Compact bare-mark notice row rendered inside an expanded `ContextGroup`'s `14 pt` nested rail.
 pub fn grouped_notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { grouped_notice_impl(s, p, n) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::compaction::split_bridge::grouped_notice(s, p, n) }
+}
+pub(crate) fn grouped_notice_impl<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
     crate::activity::notice_glyph::classic(s, p, session_of(s), n, &format!("notice-{}", n.id))
 }
 
@@ -600,13 +620,18 @@ pub fn notice_with<S: TimelineHost>(
 }
 
 pub(crate) fn notice_in_row<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    row_key: &str,
-    n: &Notice,
-    alongside: Option<&Notice>,
-    from: Option<&Notice>,
-    run: crate::compaction::Run,
+    s: &S, p: &Pal, row_key: &str, n: &Notice, alongside: Option<&Notice>, from: Option<&Notice>, run: crate::compaction::Run,
+) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { notice_in_row_impl(s, p, row_key, n, alongside, from, run) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if matches!(n.kind, NoticeKind::Idle(_)) { return col(); }
+        crate::compaction::split_bridge::notice_in_row(s, p, crate::compaction::split_bridge::NoticeArgs { row_key, notice: n, alongside, from, run })
+    }
+}
+pub(crate) fn notice_in_row_impl<S: TimelineHost>(
+    s: &S, p: &Pal, row_key: &str, n: &Notice, alongside: Option<&Notice>, from: Option<&Notice>, run: crate::compaction::Run,
 ) -> El {
     match &n.kind {
         NoticeKind::Agent { .. } | NoticeKind::Model { .. } => switched_divider(s, p, n, alongside, from, run),
@@ -633,11 +658,12 @@ pub(crate) fn notice_in_row<S: TimelineHost>(
             let events: Vec<_> = crate::activity::events::notice_event(n).into_iter().collect();
             // The row its trigger draws in (`n-{id}` or pending `c-ev-{id}`): a press holds that while the list folds.
             let hold = format!("{row_key}/trigger");
-            crate::activity::event_row::view(
+            crate::activity::event_row::view_in_row(
                 s,
                 p,
                 session_of(s),
                 &key,
+                row_key,
                 &events,
                 open,
                 crate::disclosure::set_in_row::<S>(key.clone(), false, row_key.to_owned(), hold.clone(), 0.0),

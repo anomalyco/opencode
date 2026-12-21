@@ -3,7 +3,7 @@
 use opencode_ui::palette::Pal;
 use opencode_ui::popover as pop;
 use opencode_ui::virtual_key::with_u64_key;
-use rune::{El, Transition, col, el, icon, row, text};
+use rune::{El, Transition, Tx, col, el, icon, row, text};
 
 use super::rows::memo_preset_row;
 use super::{HEADING, ROW_TEXT, SMALL, heading_key, speed_icon};
@@ -258,7 +258,7 @@ pub(super) fn list_section<S: PickerHost>(
 ) -> El {
     let pk = s.pickers();
     let numbers = s.picker_number_hints() && !pk.preset_menu.drag.engaged();
-    list_section_inner(
+    let list = list_section_inner(
         p,
         pk,
         query,
@@ -281,7 +281,11 @@ pub(super) fn list_section<S: PickerHost>(
                 a.offer,
             )
         },
-    )
+    );
+    list.on_wheel(|s: &mut S, _, tx: &mut Tx| {
+        crate::presets::details::wheeled(s, tx);
+        false
+    })
 }
 
 fn note_banner(p: &Pal, key: &'static str, glyph: El, msg: String) -> El {

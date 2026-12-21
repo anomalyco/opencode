@@ -6,7 +6,7 @@ use opencode_ui::dialog::TITLE;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::{DialogKind, DialogSize, Fit, button, dialog_card, dialog_window, sized_modal};
 use rune::{Cx, Direction, El, TextStyle, Tx, col, row, spacer, text};
-use rune_kit::{ButtonVariant, ControlSize, DateTimeField, Kit, TextArea, TextAreaMetrics, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, DateTimeField, Kit, TextArea, TextAreaMetrics, TextInput};
 
 use super::super::AutomationsHost;
 use super::super::format::{local_tz_name, relative_time};
@@ -25,14 +25,35 @@ struct EditSectionArgs<'a> {
     saving: bool,
 }
 
+#[derive(Clone, Copy)]
+enum DialogAction {
+    AddEnd,
+    RemoveEnd,
+    KeepEditing,
+    Close,
+    Submit,
+}
+
+fn run_dialog_action(s: &mut dyn AutomationsHost, action: DialogAction, tx: &mut Tx) {
+    match action {
+        DialogAction::AddEnd => super::set_ends(s, true, tx),
+        DialogAction::RemoveEnd => super::set_ends(s, false, tx),
+        DialogAction::KeepEditing => super::keep_editing(s, tx),
+        DialogAction::Close => {
+            super::close(s, tx);
+        }
+        DialogAction::Submit => super::submit(s, tx),
+    }
+}
+
 trait EditDialogOps {
     fn wire_name(&self, input: TextInput) -> TextInput;
+    fn wire_body(&self, area: TextArea) -> TextArea;
+    fn wire_ends_field(&self, field: DateTimeField) -> DateTimeField;
+    fn wire_action(&self, btn: Button, action: DialogAction) -> Button;
     fn schedule(&self, p: &Pal, args: &EditSectionArgs<'_>, layer: &mut Vec<El>) -> El;
-    fn ends(&self, p: &Pal, k: &Kit, args: &EditSectionArgs<'_>, layer: &mut Vec<El>) -> El;
-    fn body(&self, p: &Pal, k: &Kit, args: &EditSectionArgs<'_>) -> El;
     fn scroll(&self, p: &Pal, viewport: El, content: El) -> El;
     fn wire_modal(&self, card: El) -> El;
-    fn footer(&self, p: &Pal, k: &Kit, args: &EditSectionArgs<'_>) -> El;
     fn window(&self, zoom: f32) -> [f32; 2];
 }
 
@@ -48,16 +69,24 @@ impl<H: AutomationsHost + 'static> EditDialogOps for HostEditDialog<'_, H> {
             .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
     }
 
+    fn wire_body(&self, area: TextArea) -> TextArea {
+        area.on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.body)
+            .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
+            .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
+    }
+
+    fn wire_ends_field(&self, field: DateTimeField) -> DateTimeField {
+        field
+            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.ends)
+            .on_change(|s: &mut H, _| super::touched(s))
+    }
+
+    fn wire_action(&self, btn: Button, action: DialogAction) -> Button {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| run_dialog_action(s, action, tx))
+    }
+
     fn schedule(&self, p: &Pal, args: &EditSectionArgs<'_>, layer: &mut Vec<El>) -> El {
         super::schedule_view::view::<H>(p, args.form, args.f, args.now, args.saving, layer)
-    }
-
-    fn ends(&self, p: &Pal, k: &Kit, args: &EditSectionArgs<'_>, layer: &mut Vec<El>) -> El {
-        ends::<H>(p, k, args.form, args.f, args.now, args.saving, layer)
-    }
-
-    fn body(&self, p: &Pal, k: &Kit, args: &EditSectionArgs<'_>) -> El {
-        body::<H>(p, k, args.form, args.f, args.saving)
     }
 
     fn scroll(&self, p: &Pal, viewport: El, content: El) -> El {
@@ -66,10 +95,6 @@ impl<H: AutomationsHost + 'static> EditDialogOps for HostEditDialog<'_, H> {
 
     fn wire_modal(&self, card: El) -> El {
         card.modal_tx(true, |s: &mut H, tx: &mut Tx| super::dismiss(s, tx))
-    }
-
-    fn footer(&self, p: &Pal, k: &Kit, args: &EditSectionArgs<'_>) -> El {
-        footer::<H>(p, k, args.form, args.f, args.now)
     }
 
     fn window(&self, zoom: f32) -> [f32; 2] {
@@ -107,7 +132,7 @@ fn view_inner(s: &dyn AutomationsHost, p: &Pal, ops: &dyn EditDialogOps) -> Vec<
         .key("auto-edit-name");
     let name_problem = f.name.text.trim().is_empty().then_some(Problem::NoName);
     let schedule = ops.schedule(p, &args, &mut layer);
-    let ends = ops.ends(p, k, &args, &mut layer);
+    let ends = ends(p, k, &args, &mut layer, ops);
 
     let fields = col()
         .key("auto-edit-form")
@@ -118,7 +143,7 @@ fn view_inner(s: &dyn AutomationsHost, p: &Pal, ops: &dyn EditDialogOps) -> Vec<
         .gap(20.0)
         .child(group("auto-edit-name-group", vec![label(p, t!("rune.automations.edit.name")), name]).children(problem_line(p, name_problem)))
         .child(schedule)
-        .child(ops.body(p, k, &args))
+        .child(body(p, k, &args, ops))
         .child(ends);
     // Its content's height until the card reaches its most, then it scrolls.
     let viewport = col().w_full().shrink().min_h(0.0).scroll_fade(rune::ScrollFade::strength(16.0));
@@ -136,14 +161,16 @@ fn view_inner(s: &dyn AutomationsHost, p: &Pal, ops: &dyn EditDialogOps) -> Vec<
         .child(rune::hairline(p.border).w_full())
         .child(scroll)
         .child(rune::hairline(p.border).w_full())
-        .child(ops.footer(p, k, &args));
+        .child(footer(p, k, &args, ops));
     let mut out = sized_modal("auto-edit-dialog", p, DialogSize::Large, Fit::Content, ops.window(s.zoom()), card);
     out.extend(layer);
     out
 }
 
 /// The prompt, script or command: editable on a timer, as it is on an event watch.
-fn body<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, form: &Form, f: &Fields, saving: bool) -> El {
+#[inline(never)]
+fn body(p: &Pal, k: &Kit, args: &EditSectionArgs<'_>, ops: &dyn EditDialogOps) -> El {
+    let (form, f, saving) = (args.form, args.f, args.saving);
     let (heading, mono) = match form.action() {
         AutomationAction::Prompt { .. } => (t!("rune.automations.edit.prompt"), false),
         AutomationAction::Code { .. } => (t!("rune.automations.edit.code"), true),
@@ -168,16 +195,16 @@ fn body<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, form: &Form, f: &Fields,
         code.metrics.text_area = Some(TextAreaMetrics { style: MONO, ..TextAreaMetrics::kit(k) });
         code
     });
-    let area = TextArea::new(&f.body)
-        .width(None)
-        .auto_grow(4, 10)
-        .return_inserts_newline(true)
-        .label(heading)
-        .spellcheck(!mono)
-        .disabled(saving)
-        .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.body)
-        .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
-        .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
+    let area = ops
+        .wire_body(
+            TextArea::new(&f.body)
+                .width(None)
+                .auto_grow(4, 10)
+                .return_inserts_newline(true)
+                .label(heading)
+                .spellcheck(!mono)
+                .disabled(saving),
+        )
         .build(code_kit.as_ref().unwrap_or(k))
         .key("auto-edit-body")
         .dir(dir);
@@ -189,31 +216,31 @@ fn body<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, form: &Form, f: &Fields,
 }
 
 /// No end until one is added; then a date and time with what it means, and a way to remove it.
-fn ends<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, form: &Form, f: &Fields, now: i64, saving: bool, layer: &mut Vec<El>) -> El {
+#[inline(never)]
+fn ends(p: &Pal, k: &Kit, args: &EditSectionArgs<'_>, layer: &mut Vec<El>, ops: &dyn EditDialogOps) -> El {
+    let (form, f, now, saving) = (args.form, args.f, args.now, args.saving);
     let heading = label(p, t!("rune.automations.edit.ends"));
     if !f.ends_on {
-        let add = button(t!("rune.automations.edit.addEnd"), ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .disabled(saving)
-            .on_press(|s: &mut H, tx: &mut Tx| super::set_ends(s, true, tx))
+        let add = ops
+            .wire_action(button(t!("rune.automations.edit.addEnd"), ButtonVariant::Neutral).control_size(ControlSize::Small).disabled(saving), DialogAction::AddEnd)
             .build(k)
             .key("auto-edit-add-end");
         let note = text(t!("rune.automations.edit.noEnd")).font(HINT).color(p.muted);
         return group("auto-edit-ends-group", vec![heading, row().key("auto-edit-ends-off").gap(12.0).center_y().child(add).child(note)]);
     }
-    let picker = DateTimeField::new(&f.ends)
-        .key("auto-edit-ends")
-        .locale(opencode_i18n::locale().tag())
-        .hour_cycle(k.hour_cycle())
-        .large()
-        .label(t!("rune.automations.edit.ends"))
-        .disabled(saving)
-        .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.ends)
-        .on_change(|s: &mut H, _| super::touched(s))
+    let picker = ops
+        .wire_ends_field(
+            DateTimeField::new(&f.ends)
+                .key("auto-edit-ends")
+                .locale(opencode_i18n::locale().tag())
+                .hour_cycle(k.hour_cycle())
+                .large()
+                .label(t!("rune.automations.edit.ends"))
+                .disabled(saving),
+        )
         .build_with_picker(k, layer);
-    let remove = button(t!("rune.automations.edit.removeEnd"), ButtonVariant::Ghost)
-        .disabled(saving)
-        .on_press(|s: &mut H, tx: &mut Tx| super::set_ends(s, false, tx))
+    let remove = ops
+        .wire_action(button(t!("rune.automations.edit.removeEnd"), ButtonVariant::Ghost).disabled(saving), DialogAction::RemoveEnd)
         .build(k)
         .key("auto-edit-remove-end");
     let line = match form.ends_change(f, now) {
@@ -224,16 +251,13 @@ fn ends<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, form: &Form, f: &Fields,
 }
 
 /// Cancel and Save with the server's reason for a refused save, or the question Escape asks.
-fn footer<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, form: &Form, f: &Fields, now: i64) -> El {
+#[inline(never)]
+fn footer(p: &Pal, k: &Kit, args: &EditSectionArgs<'_>, ops: &dyn EditDialogOps) -> El {
+    let (form, f, now) = (args.form, args.f, args.now);
     let bar = row().key("auto-edit-footer").w_full().padding(16.0).gap(8.0).center_y();
     if matches!(form.phase, Phase::Discard) {
-        let keep = button(t!("rune.automations.edit.keepEditing"), ButtonVariant::Ghost).on_press(|s: &mut H, tx: &mut Tx| super::keep_editing(s, tx)).build(k).key("auto-edit-keep");
-        let discard = button(t!("rune.automations.edit.discard"), ButtonVariant::Danger)
-            .on_press(|s: &mut H, tx: &mut Tx| {
-                super::close(s, tx);
-            })
-            .build(k)
-            .key("auto-edit-discard");
+        let keep = ops.wire_action(button(t!("rune.automations.edit.keepEditing"), ButtonVariant::Ghost), DialogAction::KeepEditing).build(k).key("auto-edit-keep");
+        let discard = ops.wire_action(button(t!("rune.automations.edit.discard"), ButtonVariant::Danger), DialogAction::Close).build(k).key("auto-edit-discard");
         let question = text(t!("rune.automations.edit.discardQuestion")).key("auto-edit-question").font(LABEL).color(p.text).wrap().grow(1.0).shrink().min_w(0.0);
         return bar.child(question).child(keep).child(discard);
     }
@@ -243,15 +267,9 @@ fn footer<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, form: &Form, f: &Field
         Phase::Editing | Phase::Saving(_) | Phase::Discard => None,
     };
     let can_save = !saving && form.changes(f, now).is_ok_and(|update| !update.is_empty());
-    let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
-        .on_press(|s: &mut H, tx: &mut Tx| {
-            super::close(s, tx);
-        })
-        .build(k)
-        .key("auto-edit-cancel");
-    let save = button(if saving { t!("rune.automations.edit.saving") } else { t!("common.save") }, ButtonVariant::Contrast)
-        .disabled(!can_save)
-        .on_press(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
+    let cancel = ops.wire_action(button(t!("common.cancel"), ButtonVariant::Ghost), DialogAction::Close).build(k).key("auto-edit-cancel");
+    let save = ops
+        .wire_action(button(if saving { t!("rune.automations.edit.saving") } else { t!("common.save") }, ButtonVariant::Contrast).disabled(!can_save), DialogAction::Submit)
         .build(k)
         .key("auto-edit-save");
     bar.children(error).child(spacer()).child(cancel).child(save)

@@ -11,15 +11,14 @@ use std::rc::Rc;
 use rune::{El, col};
 
 use super::blocks::{
-    GroupKind, StepItemHooks, WorkGroupPrep, classify_group, file_run_head_is_card,
-    file_runs_owned, file_step_is_card, full_col, prefixed_file_key, prepare_work_group,
-    step_foot_in, step_item_in, thoughts_in_row, with_apps_in, with_key,
+    GroupKind, StepItemHooks, classify_group, file_run_head_is_card,
+    file_step_is_card, full_col, prefixed_file_key, prepare_work_group, step_foot_in,
+    step_item_in, with_apps_in, with_key,
 };
-use super::labels::{activity_words, used_words};
 use super::plan::{GroupPlan, Heading};
 use super::{Loc, Step, file_like, grouped_read, named_skill, source_call_id};
 use crate::TimelineHost;
-use crate::activity::{event_row, events, label as activity};
+use crate::activity::{events, label as activity};
 use crate::palette::Pal;
 
 /// Between an open group's label and its first step, and between items inside an open group:
@@ -46,6 +45,226 @@ pub(super) const ROW_MIN_H: f32 = 28.0 + (GROUP_GAP - 2.0 * TRIGGER_INSET);
 /// `PoseOnly` scrolling.
 const VIRTUAL_STEPS: usize = 64;
 
+struct GroupCall<'a, 'b> {
+    session: &'a str, key: &'a str, steps: &'a [Step<'b>], at: &'a [Loc],
+    turn: std::ops::Range<usize>, live: bool, fade: f32, extra_after: &'a HashSet<&'a str>,
+}
+struct PlannedGroupCall<'a> {
+    session: &'a str, key: &'a str, plan: &'a Rc<GroupPlan>,
+    messages: &'a [opencode_kit::model::Message], turn: std::ops::Range<usize>, live: bool, fade: f32,
+}
+struct DrawGroupCall<'a> {
+    session: &'a str, key: &'a str, heading: &'a Heading, plan: Option<&'a Rc<GroupPlan>>,
+    turn: std::ops::Range<usize>, start_id: Option<&'a str>, live: bool, fade: f32,
+}
+struct StepItemCall<'a, 'b> {
+    cx: crate::tools::Ctx<'a>, group: &'a str, row_key: &'a str, steps: &'a [Step<'b>],
+    live: bool, fade: f32, after_ids: &'a HashSet<String>,
+    output_after: &'a std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta>,
+}
+struct WordsCall<'a> { session: &'a str, key: &'a str, heading: &'a Heading, live: bool }
+struct ThoughtsCall<'a, 'b> { steps: &'a [Step<'b>], live: bool, fade: f32, sticky: f32, row_key: Option<&'a str> }
+struct NewPlanCall<'a, 'b> { session: &'a str, steps: &'a [Step<'b>], at: &'a [Loc], live: bool, extra_after: &'a HashSet<&'a str> }
+struct VirtualRowSpec {
+    session: String, group_key: String, group_marks: Rc<crate::recall::Marks>,
+    start_id: Option<String>, items: Rc<GroupPlan>, span: std::ops::Range<usize>,
+    skip: usize, count: usize, top: f32, live: bool, fade: f32, script_diffs: bool,
+}
+
+mod ops {
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use opencode_kit::model::{Notice, Transcript};
+    use rune::El;
+    use rune_knobs::Knobs;
+
+    use super::super::Step;
+    use super::super::blocks::{WorkGroupPrep, file_runs_owned, thoughts_in_row};
+    use super::super::labels::{activity_words, used_words};
+    use super::super::plan::{GroupPlan, Heading};
+    use super::{
+        NewPlanCall, STEP_INSET, ThoughtsCall, VirtualRowSpec, WordsCall, build_virtual_row_ops,
+        chrome, finish_group_list,
+    };
+    use crate::TimelineHost;
+    use crate::activity::{event_row, events};
+    use crate::disclosure::Disclosures;
+    use crate::jump::Ends;
+    use crate::palette::Pal;
+    use crate::tools::script::ScriptOutputMeta;
+    use crate::tools::{Call, Ctx};
+
+    pub(super) trait GroupOps: 'static {
+        fn expanded(&self) -> &Disclosures;
+        fn knobs(&self) -> &Knobs;
+        fn ends(&self) -> &Ends;
+        fn is_settling(&self, key: &str) -> bool;
+        fn smooth_timeline(&self) -> bool;
+        fn reduced_motion(&self) -> bool;
+        fn springing(&self) -> bool;
+        fn full_codemode(&self, session: &str) -> bool;
+        fn flatten_code_mode(&self) -> bool;
+        fn diagram_open_id(&self) -> Option<u64>;
+        fn diagram_width(&self, session: &str) -> f32;
+        fn media_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64>;
+        fn script_file_version(&self, session: &str) -> u64;
+        fn text_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64>;
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) -> bool;
+        fn mcp_apps_enabled(&self, session: &str) -> bool;
+        fn render_mcp_apps(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El>;
+        fn attach_trigger_press(&self, trigger: El, session: String, key: String) -> El;
+        fn build_words(&self, p: &Pal, a: WordsCall<'_>) -> El;
+        fn build_virtual_list(&self, p: &Pal, v: chrome::VirtualListArgs<'_>, live: bool, fade: f32) -> El;
+        fn build_rail(&self, p: &Pal, key: String, growing: bool, top: f32, bottom: f32) -> El;
+        fn thoughts_in_row(&self, p: &Pal, a: ThoughtsCall<'_, '_>) -> El;
+        fn work_event_row(&self, p: &Pal, session: &str, prep: &WorkGroupPrep, open: bool) -> El;
+        fn new_plan(&self, a: NewPlanCall<'_, '_>) -> GroupPlan;
+        fn grouped_work(&self, p: &Pal, session: &str, evs: &[events::Event], key: String, hold: String) -> El;
+        fn grouped_notice(&self, p: &Pal, n: &Notice) -> El;
+        fn markdown(&self, p: &Pal, session: &str, key: &str, body: &str, fade: f32) -> El;
+        fn cached_reads(&self, p: &Pal, cx: Ctx<'_>, calls: &[Call<'_>]) -> El;
+        fn file_runs(&self, p: &Pal, cx: Ctx<'_>, steps: &[Step<'_>], output_after: &HashMap<String, ScriptOutputMeta>) -> El;
+        fn cached_skills(&self, p: &Pal, cx: Ctx<'_>, calls: &[Call<'_>]) -> El;
+        fn tool_view(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, after_changes: bool) -> El;
+    }
+
+    const _: Option<&dyn GroupOps> = None;
+
+    impl<S: TimelineHost> GroupOps for S {
+        fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+        fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+        fn ends(&self) -> &Ends { <S as TimelineHost>::ends(self) }
+        fn is_settling(&self, key: &str) -> bool { super::super::label_settle::is_settling(self, key) }
+        fn smooth_timeline(&self) -> bool { <S as TimelineHost>::smooth_timeline(self) }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn springing(&self) -> bool { crate::disclosure::springing(self) }
+        fn full_codemode(&self, session: &str) -> bool { <S as TimelineHost>::full_codemode(self, session) }
+        fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
+        fn diagram_open_id(&self) -> Option<u64> { <S as TimelineHost>::diagrams(self).open_id() }
+        fn diagram_width(&self, session: &str) -> f32 { crate::genui::diagram_width_for(self, Some(session)) }
+        fn media_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64> { plan.deps.media_stamp(self, session) }
+        fn script_file_version(&self, session: &str) -> u64 { <S as TimelineHost>::script_file_version(self, session) }
+        fn text_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64> { plan.deps.text_stamp(self, session) }
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) -> bool {
+            <S as TimelineHost>::with_transcript(self, session, f).is_some()
+        }
+        fn mcp_apps_enabled(&self, session: &str) -> bool { <S as TimelineHost>::mcp_apps_enabled(self, session) }
+        fn render_mcp_apps(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El> {
+            <S as TimelineHost>::render_mcp_apps(self, p, session, c)
+        }
+        fn attach_trigger_press(&self, trigger: El, session: String, key: String) -> El {
+            trigger.on_press(move |s: &mut S, tx: &mut rune::Tx| super::super::heights::press_group(s, tx, &session, &key))
+        }
+        fn build_words(&self, p: &Pal, a: WordsCall<'_>) -> El {
+            match a.heading {
+                Heading::Activity { activity, script_failed } => activity_words(self, p, a.session, a.key, activity, a.live, *script_failed),
+                Heading::Notice(n) => n.words(self, p),
+                Heading::Used(l) => used_words(self, p, a.key, l, a.live),
+            }
+        }
+        fn build_virtual_list(&self, p: &Pal, v: chrome::VirtualListArgs<'_>, live: bool, fade: f32) -> El {
+            let (pal, row_keys, skip, end) = (*p, Rc::clone(v.plan), v.skip, v.end);
+            let spec = VirtualRowSpec {
+                session: v.prep.session, group_key: v.prep.group_key, group_marks: v.prep.group_marks,
+                start_id: v.start_id.map(str::to_owned), items: Rc::clone(v.plan), span: v.turn,
+                skip, count: v.count, top: v.top, live, fade, script_diffs: v.script_diffs,
+            };
+            let list = finish_group_list(
+                v.prep.list_base.virtual_rows_key_with(
+                    v.count,
+                    36.0,
+                    move |_: &S, j, emit| emit(row_keys.keys[skip + j].as_str()),
+                    move |s: &S, j| build_virtual_row_ops(s, &pal, &spec, j),
+                ),
+                v.prep.version,
+            );
+            match v.prep.sight {
+                Some((sight_session, sight_group, sight_keys)) => list.on_visible_rows_detail(move |s: &mut S, visible: rune::VisibleRows| {
+                    <S as TimelineHost>::ends(s).recall.marks(&sight_session).set_tail_visible(&sight_session, &sight_group, &sight_keys.keys[skip..end], &visible);
+                    false
+                }),
+                None => list,
+            }
+        }
+        fn build_rail(&self, p: &Pal, key: String, growing: bool, top: f32, bottom: f32) -> El {
+            let collapse = crate::disclosure::collapse_group::<S>(key);
+            if growing { crate::style::growing_rail(p, top, bottom, collapse) } else { crate::style::nested_rail(p, top, bottom, collapse) }
+        }
+        fn thoughts_in_row(&self, p: &Pal, a: ThoughtsCall<'_, '_>) -> El {
+            thoughts_in_row(self, p, a.steps, &[], a.live, false, a.fade, a.sticky, a.row_key)
+        }
+        fn work_event_row(&self, p: &Pal, session: &str, prep: &WorkGroupPrep, open: bool) -> El {
+            let (rk, hk, dk, hint) = (Rc::clone(&prep.rk), Rc::clone(&prep.hk), Rc::clone(&prep.dk), prep.hint);
+            let (rk2, hk2, dk2) = (Rc::clone(&rk), Rc::clone(&hk), Rc::clone(&dk));
+            event_row::view_in_row(
+                self, p, session, &prep.dk, &prep.rk, &prep.work, open,
+                move |s: &mut S, tx: &mut rune::Tx| { crate::disclosure::press_fold(s, tx, &dk, &rk, &hk, hint); },
+                move |s: &mut S, tx: &mut rune::Tx| {
+                    if <S as TimelineHost>::expanded(s).contains(&dk2) && !crate::disclosure::is_shutting(s, &dk2) {
+                        crate::disclosure::press_fold(s, tx, &dk2, &rk2, &hk2, 0.0);
+                    }
+                },
+            )
+        }
+        fn new_plan(&self, a: NewPlanCall<'_, '_>) -> GroupPlan {
+            GroupPlan::new(self, a.session, a.steps, Rc::new(crate::timeline::GroupLocs::new(a.at.to_vec())), a.live, a.extra_after, &[])
+        }
+        fn grouped_work(&self, p: &Pal, session: &str, evs: &[events::Event], key: String, hold: String) -> El {
+            let open = <S as TimelineHost>::expanded(self).contains(&key);
+            event_row::grouped_view(
+                self, p, session, &key, evs, open,
+                crate::disclosure::set::<S>(key.clone(), false, hold.clone()),
+                crate::disclosure::collapse::<S>(key.clone(), false, hold),
+            )
+        }
+        fn grouped_notice(&self, p: &Pal, n: &Notice) -> El { crate::turn_errors::grouped_notice(self, p, n) }
+        fn markdown(&self, p: &Pal, session: &str, key: &str, body: &str, fade: f32) -> El {
+            crate::timeline::parts::markdown_view_find_in(self, p, session, key, body, fade, false, None, None)
+        }
+        fn cached_reads(&self, p: &Pal, cx: Ctx<'_>, calls: &[Call<'_>]) -> El { crate::tools::cached_reads(self, p, cx, calls, STEP_INSET) }
+        fn file_runs(&self, p: &Pal, cx: Ctx<'_>, steps: &[Step<'_>], output_after: &HashMap<String, ScriptOutputMeta>) -> El {
+            file_runs_owned(self, p, cx, steps, output_after)
+        }
+        fn cached_skills(&self, p: &Pal, cx: Ctx<'_>, calls: &[Call<'_>]) -> El {
+            crate::tools::cached(self, p, cx, calls, || crate::tools::skill_group(self, p, cx, calls))
+        }
+        fn tool_view(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, after_changes: bool) -> El {
+            crate::tools::view_in(self, p, cx, c, after_changes, STEP_INSET)
+        }
+    }
+}
+
+#[inline(never)]
+fn group_inner(s: &dyn ops::GroupOps, p: &Pal, a: GroupCall<'_, '_>) -> El {
+    let GroupCall { session, key, steps, at, turn, live, fade, extra_after } = a;
+    match classify_group(steps) {
+        GroupKind::Thoughts => {
+            // Match the live thought row's outer padding slot, keeping the keyed header in place.
+            let inner = s.thoughts_in_row(p, ThoughtsCall { steps, live, fade, sticky: crate::style::sticky_top(), row_key: Some(key) });
+            return full_col(inner);
+        }
+        GroupKind::Work => {
+            let prep = prepare_work_group(key, steps);
+            let open = s.expanded().contains(&prep.dk);
+            return s.work_event_row(p, session, &prep, open);
+        }
+        GroupKind::Normal => {}
+    }
+    if s.expanded().contains(key) || chrome::is_shutting_in(s.expanded(), key) {
+        let plan = Rc::new(s.new_plan(NewPlanCall { session, steps, at, live, extra_after }));
+        let mut start_id = None;
+        s.visit_transcript(session, &mut |t| {
+            start_id = t.messages.get(turn.start).map(|m| m.id().to_owned());
+        });
+        let row = draw_group(s, p, DrawGroupCall { session, key, heading: &plan.heading, plan: Some(&plan), turn, start_id: start_id.as_deref(), live, fade });
+        return with_apps(s, p, session, row, steps);
+    }
+    let heading = Heading::new(steps, activity::activity_with(steps, s.full_codemode(session)));
+    let row = draw_group(s, p, DrawGroupCall { session, key, heading: &heading, plan: None, turn, start_id: None, live, fade });
+    with_apps(s, p, session, row, steps)
+}
+
 /// The folded row (`ContextGroup`): its label, and when open, every step in order, 14 in from a
 /// line 2 in from its edge (`timeline-next.css`, nested content). Plain reads in a row share a
 /// line, edits, writes and patches in a row share one card of files, named skills in a row share
@@ -57,149 +276,41 @@ const VIRTUAL_STEPS: usize = 64;
 /// shut on the fold's spring (`disclosure::toggle_group`), the timeline holding as Desktop's
 /// does, and while open the header sticks to the timeline's top until the group scrolls past.
 /// `live`: the turn is still running, so a step still under way shimmers.
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn group<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
-    key: &str,
-    steps: &[Step],
-    at: &[Loc],
-    turn: std::ops::Range<usize>,
-    live: bool,
-    fade: f32,
-    extra_after: &HashSet<&str>,
+    s: &S, p: &Pal, session: &str, key: &str, steps: &[Step], at: &[Loc],
+    turn: std::ops::Range<usize>, live: bool, fade: f32, extra_after: &HashSet<&str>,
 ) -> El {
-    match classify_group(steps) {
-        GroupKind::Thoughts => {
-            // Match the live thought row's outer padding slot, keeping the keyed header in place.
-            let inner = thoughts_in_row(
-                s,
-                p,
-                steps,
-                &[],
-                live,
-                false,
-                fade,
-                crate::style::sticky_top(),
-                Some(key),
-            );
-            return full_col(inner);
-        }
-        GroupKind::Work => {
-            let WorkGroupPrep {
-                work,
-                rk,
-                hk,
-                dk,
-                hint,
-            } = prepare_work_group(key, steps);
-            let open = s.expanded().contains(&dk);
-            let disc = Rc::clone(&dk);
-            let (rk2, hk2, dk2) = (Rc::clone(&rk), Rc::clone(&hk), Rc::clone(&dk));
-            return event_row::view(
-                s,
-                p,
-                session,
-                &disc,
-                &work,
-                open,
-                move |s: &mut S, tx: &mut rune::Tx| {
-                    crate::disclosure::press_fold(s, tx, &dk, &rk, &hk, hint);
-                },
-                move |s: &mut S, tx: &mut rune::Tx| {
-                    if s.expanded().contains(&dk2) && !crate::disclosure::is_shutting(s, &dk2) {
-                        crate::disclosure::press_fold(s, tx, &dk2, &rk2, &hk2, 0.0);
-                    }
-                },
-            );
-        }
-        GroupKind::Normal => {}
-    }
-    if s.expanded().contains(key) || chrome::is_shutting_in(s.expanded(), key) {
-        let plan = Rc::new(GroupPlan::new(
-            s,
-            session,
-            steps,
-            Rc::new(crate::timeline::GroupLocs::new(at.to_vec())),
-            live,
-            extra_after,
-            &[],
-        ));
-        let start_id = s
-            .with_transcript(session, |t| t.messages.get(turn.start).map(|m| m.id().to_owned()))
-            .flatten();
-        let row = draw_group(
-            s,
-            p,
-            session,
-            key,
-            &plan.heading,
-            Some(&plan),
-            turn,
-            start_id.as_deref(),
-            live,
-            fade,
-        );
-        return with_apps(s, p, session, row, steps);
-    }
-    let heading = Heading::new(
-        steps,
-        activity::activity_with(steps, s.full_codemode(session)),
-    );
-    let row = draw_group(s, p, session, key, &heading, None, turn, None, live, fade);
-    with_apps(s, p, session, row, steps)
+    group_inner(s, p, GroupCall { session, key, steps, at, turn, live, fade, extra_after })
 }
 
 // Keep the frames beside the disclosure so folding the steps never unmounts a live app.
-fn with_apps<S: TimelineHost>(s: &S, p: &Pal, session: &str, row: El, steps: &[Step]) -> El {
-    with_apps_in(row, steps, &|c| {
-        s.mcp_apps_enabled(session)
-            .then(|| s.render_mcp_apps(p, session, c))
-            .flatten()
-    })
+fn with_apps(s: &dyn ops::GroupOps, p: &Pal, session: &str, row: El, steps: &[Step]) -> El {
+    with_apps_in(row, steps, &|c| s.mcp_apps_enabled(session).then(|| s.render_mcp_apps(p, session, c)).flatten())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn planned_group<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
-    key: &str,
-    plan: &Rc<GroupPlan>,
-    messages: &[opencode_kit::model::Message],
-    turn: std::ops::Range<usize>,
-    live: bool,
-    fade: f32,
-) -> El {
-    let apps = plan
-        .deps
-        .mcp_apps
-        .then(|| {
-            crate::timeline::group_hash::steps_from_locs(
-                &plan.at,
-                &messages[turn.clone()],
-                s.full_codemode(session),
-            )
-        })
-        .flatten();
+#[inline(never)]
+fn planned_group_inner(s: &dyn ops::GroupOps, p: &Pal, a: PlannedGroupCall<'_>) -> El {
+    let PlannedGroupCall { session, key, plan, messages, turn, live, fade } = a;
+    let apps = plan.deps.mcp_apps.then(|| {
+        crate::timeline::group_hash::steps_from_locs(&plan.at, &messages[turn.clone()], s.full_codemode(session))
+    }).flatten();
     let start_id = messages.get(turn.start).map(opencode_kit::model::Message::id);
-    let row = draw_group(
-        s,
-        p,
-        session,
-        key,
-        &plan.heading,
-        Some(plan),
-        turn,
-        start_id,
-        live,
-        fade,
-    );
+    let row = draw_group(s, p, DrawGroupCall { session, key, heading: &plan.heading, plan: Some(plan), turn, start_id, live, fade });
     match apps {
         Some(steps) => with_apps(s, p, session, row, &steps),
         None => row,
     }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn planned_group<S: TimelineHost>(
+    s: &S, p: &Pal, session: &str, key: &str, plan: &Rc<GroupPlan>,
+    messages: &[opencode_kit::model::Message], turn: std::ops::Range<usize>, live: bool, fade: f32,
+) -> El {
+    planned_group_inner(s, p, PlannedGroupCall { session, key, plan, messages, turn, live, fade })
 }
 
 #[inline(never)]
@@ -308,12 +419,26 @@ fn prepare_open_group(
     }
 }
 
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn draw_group<S: TimelineHost>(
-    s: &S, p: &Pal, session: &str, key: &str, heading: &Heading, plan: Option<&Rc<GroupPlan>>,
-    turn: std::ops::Range<usize>, start_id: Option<&str>, live: bool, fade: f32,
-) -> El {
+#[inline(never)]
+fn build_virtual_row_ops(s: &dyn ops::GroupOps, pal: &Pal, r: &VirtualRowSpec, j: usize) -> El {
+    chrome::build_virtual_group_row(
+        chrome::VirtualGroupRowArgs {
+            expanded: &|| s.expanded(), knobs: &|| s.knobs(), reduced_motion: &|| s.reduced_motion(),
+            group_marks: &r.group_marks, items: &r.items, span: &r.span,
+            start_id: r.start_id.as_deref(), session: &r.session, group_key: &r.group_key,
+            skip: r.skip, count: r.count, j, top: r.top, live: r.live, fade: r.fade, script_diffs: r.script_diffs,
+        },
+        &|f| s.visit_transcript(&r.session, f),
+        &|cx, steps, step_fade| step_item(s, pal, StepItemCall {
+            cx, group: &r.group_key, row_key: &r.items.keys[r.skip + j], steps, live: r.live,
+            fade: step_fade, after_ids: &r.items.after, output_after: &r.items.output,
+        }),
+    )
+}
+
+#[inline(never)]
+fn draw_group(s: &dyn ops::GroupOps, p: &Pal, a: DrawGroupCall<'_>) -> El {
+    let DrawGroupCall { session, key, heading, plan, turn, start_id, live, fade } = a;
     chrome::draw_group_inner(
         p,
         chrome::DrawGroupArgs { session, key, heading, plan, turn, start_id, live, fade },
@@ -321,76 +446,25 @@ fn draw_group<S: TimelineHost>(
             expanded: &|| s.expanded(),
             knobs: &|| s.knobs(),
             ends: &|| s.ends(),
-            is_settling: &|| super::label_settle::is_settling(s, key),
+            is_settling: &|| s.is_settling(key),
             smooth_timeline: &|| s.smooth_timeline(),
             reduced_motion: &|| s.reduced_motion(),
-            springing: &|| crate::disclosure::springing(s),
+            springing: &|| s.springing(),
             full_codemode: &|| s.full_codemode(session),
             flatten_code_mode: &|| s.flatten_code_mode(),
-            diagram_open_id: &|| s.diagrams().open_id(),
-            diagram_width: &|| crate::genui::diagram_width_for(s, Some(session)),
-            media_stamp: &|pl| pl.deps.media_stamp(s, session),
+            diagram_open_id: &|| s.diagram_open_id(),
+            diagram_width: &|| s.diagram_width(session),
+            media_stamp: &|pl| s.media_stamp(pl, session),
             script_file_version: &|| s.script_file_version(session),
-            text_stamp: &|pl| pl.deps.text_stamp(s, session),
-            attach_trigger_press: &|trigger| {
-                let (press_key, press_session) = (key.to_owned(), session.to_owned());
-                trigger.on_press(move |s: &mut S, tx: &mut rune::Tx| {
-                    super::heights::press_group(s, tx, &press_session, &press_key);
-                })
-            },
-            build_words: &|| match heading {
-                Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
-                Heading::Notice(n) => n.words(s, p),
-                Heading::Used(l) => used_words(s, p, key, l, live),
-            },
-            build_virtual_list: &|v| {
-                let (session, pal, group_key, group_marks) = (v.prep.session, *p, v.prep.group_key, v.prep.group_marks);
-                let start_id = v.start_id.map(str::to_owned);
-                let (row_keys, span, items) = (Rc::clone(v.plan), v.turn, Rc::clone(v.plan));
-                let (skip, end, count, top, script_diffs) = (v.skip, v.end, v.count, v.top, v.script_diffs);
-                let list = finish_group_list(
-                    v.prep.list_base.virtual_rows_key_with(
-                        count,
-                        36.0,
-                        move |_: &S, j, emit| emit(row_keys.keys[skip + j].as_str()),
-                        move |s: &S, j| {
-                            chrome::build_virtual_group_row(
-                                chrome::VirtualGroupRowArgs {
-                                    expanded: &|| s.expanded(), knobs: &|| s.knobs(), reduced_motion: &|| s.reduced_motion(),
-                                    group_marks: &group_marks, items: &items, span: &span,
-                                    start_id: start_id.as_deref(), session: &session, group_key: &group_key,
-                                    skip, count, j, top, live, fade, script_diffs,
-                                },
-                                &|f| s.with_transcript(&session, f).is_some(),
-                                &|cx, steps, step_fade| {
-                                    step_item(s, &pal, cx, &group_key, &items.keys[skip + j], steps, live, step_fade, &items.after, &items.output)
-                                },
-                            )
-                        },
-                    ),
-                    v.prep.version,
-                );
-                if let Some((sight_session, sight_group, sight_keys)) = v.prep.sight {
-                    list.on_visible_rows_detail(move |s: &mut S, visible: rune::VisibleRows| {
-                        s.ends().recall.marks(&sight_session).set_tail_visible(&sight_session, &sight_group, &sight_keys.keys[skip..end], &visible);
-                        false
-                    })
-                } else {
-                    list
-                }
-            },
-            visit_transcript: &|f| s.with_transcript(session, f).is_some(),
-            build_step: &|cx, row_key, steps, step_fade, pl| {
-                step_item(s, p, cx, key, row_key, steps, live, step_fade, &pl.after, &pl.output)
-            },
-            build_rail: &|growing, rail_top, rail_bottom| {
-                let collapse = crate::disclosure::collapse_group::<S>(key.to_owned());
-                if growing {
-                    crate::style::growing_rail(p, rail_top, rail_bottom, collapse)
-                } else {
-                    crate::style::nested_rail(p, rail_top, rail_bottom, collapse)
-                }
-            },
+            text_stamp: &|pl| s.text_stamp(pl, session),
+            attach_trigger_press: &|trigger| s.attach_trigger_press(trigger, session.to_owned(), key.to_owned()),
+            build_words: &|| s.build_words(p, WordsCall { session, key, heading, live }),
+            build_virtual_list: &|v| s.build_virtual_list(p, v, live, fade),
+            visit_transcript: &|f| s.visit_transcript(session, f),
+            build_step: &|cx, row_key, steps, step_fade, pl| step_item(s, p, StepItemCall {
+                cx, group: key, row_key, steps, live, fade: step_fade, after_ids: &pl.after, output_after: &pl.output,
+            }),
+            build_rail: &|growing, top, bottom| s.build_rail(p, key.to_owned(), growing, top, bottom),
         },
     )
 }
@@ -544,58 +618,20 @@ pub(super) fn step_foot<S: TimelineHost>(
 }
 
 /// One open group's row, `steps` those it draws ([`plan`]).
-#[allow(clippy::too_many_arguments)]
-fn step_item<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    cx: crate::tools::Ctx,
-    group: &str,
-    row_key: &str,
-    steps: &[Step],
-    live: bool,
-    fade: f32,
-    after_ids: &HashSet<String>,
-    output_after: &std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta>,
-) -> El {
+#[inline(never)]
+fn step_item(s: &dyn ops::GroupOps, p: &Pal, a: StepItemCall<'_, '_>) -> El {
+    let StepItemCall { cx, group, row_key, steps, live, fade, after_ids, output_after } = a;
     step_item_in(
-        group,
-        row_key,
-        steps,
-        cx.sticky,
-        live,
-        fade,
-        after_ids,
+        group, row_key, steps, cx.sticky, live, fade, after_ids,
         &StepItemHooks {
-            work: &|evs, key, hold| {
-                let open = s.expanded().contains(&key);
-                event_row::grouped_view(
-                    s,
-                    p,
-                    cx.session,
-                    &key,
-                    evs,
-                    open,
-                    crate::disclosure::set::<S>(key.clone(), false, hold.clone()),
-                    crate::disclosure::collapse::<S>(key.clone(), false, hold),
-                )
-            },
-            thought: &|rkey, sticky| {
-                thoughts_in_row(s, p, steps, &[], live, false, fade, sticky, Some(rkey))
-            },
-            notice: &|n| crate::turn_errors::grouped_notice(s, p, n),
-            text: &|k, b, step_fade| {
-                crate::timeline::parts::markdown_view_find_in(
-                    s, p, cx.session, k, b, step_fade, false, None, None,
-                )
-            },
-            reads: &|calls| crate::tools::cached_reads(s, p, cx, calls, STEP_INSET),
-            files: &|| file_runs_owned(s, p, cx, steps, output_after),
-            skills: &|calls| {
-                crate::tools::cached(s, p, cx, calls, || {
-                    crate::tools::skill_group(s, p, cx, calls)
-                })
-            },
-            tool: &|c, after_changes| crate::tools::view_in(s, p, cx, c, after_changes, STEP_INSET),
+            work: &|evs, key, hold| s.grouped_work(p, cx.session, evs, key, hold),
+            thought: &|rkey, sticky| s.thoughts_in_row(p, ThoughtsCall { steps, live, fade, sticky, row_key: Some(rkey) }),
+            notice: &|n| s.grouped_notice(p, n),
+            text: &|k, b, step_fade| s.markdown(p, cx.session, k, b, step_fade),
+            reads: &|calls| s.cached_reads(p, cx, calls),
+            files: &|| s.file_runs(p, cx, steps, output_after),
+            skills: &|calls| s.cached_skills(p, cx, calls),
+            tool: &|c, after_changes| s.tool_view(p, cx, c, after_changes),
         },
     )
 }

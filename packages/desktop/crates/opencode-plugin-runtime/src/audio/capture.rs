@@ -143,6 +143,7 @@ impl CaptureConfig {
 }
 
 /// One microphone input device returned by `Audio:ListInputDevicesAsync`.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct CaptureDeviceInfo {
     pub id: String,
@@ -208,11 +209,11 @@ impl Drop for ActiveCapture {
 }
 
 /// Explicit state machine for microphone capture.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(super) enum CaptureState {
     #[default]
     Idle,
-    #[cfg(not(target_arch = "wasm32"))]
     Starting {
         id: u64,
         plugin: String,
@@ -221,7 +222,6 @@ pub(super) enum CaptureState {
         cancel: Arc<AtomicBool>,
         started_done: Option<Completer>,
     },
-    #[cfg(not(target_arch = "wasm32"))]
     Capturing {
         id: u64,
         plugin: String,
@@ -231,7 +231,6 @@ pub(super) enum CaptureState {
     },
     /// Hardware stream reached `maxSeconds` or disconnected; recorded samples stay buffered until
     /// `StopAsync`, `Cancel`, reload, or dispose.
-    #[cfg(not(target_arch = "wasm32"))]
     Stopped {
         id: u64,
         plugin: String,
@@ -253,9 +252,8 @@ impl CaptureState {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) enum CaptureEvent {
-    #[cfg(not(target_arch = "wasm32"))]
     BeginStart {
         id: u64,
         plugin: String,
@@ -264,35 +262,27 @@ pub(super) enum CaptureEvent {
         cancel: Arc<AtomicBool>,
         started_done: Completer,
     },
-    #[cfg(not(target_arch = "wasm32"))]
     Started { id: u64, session: Result<ActiveCapture, String> },
-    #[cfg(not(target_arch = "wasm32"))]
     AutoStopped { id: u64 },
-    #[cfg(not(target_arch = "wasm32"))]
     StopOwned { plugin: String, capture_id: u64 },
     CancelOwned { plugin: String, capture_id: u64 },
     StopPlugin { plugin: String, keep_vm: Option<u64> },
     StopAll,
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) enum CaptureEffect {
     None,
-    #[cfg(not(target_arch = "wasm32"))]
     RejectStart(Completer),
-    #[cfg(not(target_arch = "wasm32"))]
     CancelStart { cancel: Arc<AtomicBool>, started_done: Option<Completer> },
-    #[cfg(not(target_arch = "wasm32"))]
     DropSession(ActiveCapture),
-    #[cfg(not(target_arch = "wasm32"))]
     CompleteStart { done: Option<Completer>, capture_id: Option<u64> },
-    #[cfg(not(target_arch = "wasm32"))]
     Encode { samples: Vec<i16>, opts: CaptureConfig },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn step_capture(state: &mut CaptureState, event: CaptureEvent) -> CaptureEffect {
     match (std::mem::take(state), event) {
-        #[cfg(not(target_arch = "wasm32"))]
         (prev, CaptureEvent::BeginStart { id, plugin, vm, opts, cancel, started_done }) => {
             // Never allow one plugin to hijack or cancel another plugin's active capture.
             if prev.owner_plugin().is_some_and(|owner| owner != plugin) {
@@ -302,7 +292,6 @@ pub(super) fn step_capture(state: &mut CaptureState, event: CaptureEvent) -> Cap
             *state = CaptureState::Starting { id, plugin, vm, opts, cancel, started_done: Some(started_done) };
             cancel_previous(prev)
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (
             CaptureState::Starting { id, plugin, vm, opts, started_done, .. },
             CaptureEvent::Started { id: landed, session },
@@ -316,7 +305,6 @@ pub(super) fn step_capture(state: &mut CaptureState, event: CaptureEvent) -> Cap
                 CaptureEffect::CompleteStart { done: started_done, capture_id: None }
             }
         },
-        #[cfg(not(target_arch = "wasm32"))]
         (CaptureState::Capturing { id, plugin, vm, opts, session }, CaptureEvent::AutoStopped { id: target })
             if id == target =>
         {
@@ -324,7 +312,6 @@ pub(super) fn step_capture(state: &mut CaptureState, event: CaptureEvent) -> Cap
             *state = CaptureState::Stopped { id, plugin, vm, opts, samples };
             CaptureEffect::None
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (CaptureState::Capturing { id, plugin, vm, opts, session }, CaptureEvent::StopOwned { plugin: target, capture_id }) => {
             if plugin == target && id == capture_id {
                 let samples = session.take_samples();
@@ -335,7 +322,6 @@ pub(super) fn step_capture(state: &mut CaptureState, event: CaptureEvent) -> Cap
                 CaptureEffect::None
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (CaptureState::Stopped { id, plugin, vm, opts, samples }, CaptureEvent::StopOwned { plugin: target, capture_id }) => {
             if plugin == target && id == capture_id {
                 *state = CaptureState::Idle;
@@ -345,7 +331,6 @@ pub(super) fn step_capture(state: &mut CaptureState, event: CaptureEvent) -> Cap
                 CaptureEffect::None
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (
             CaptureState::Starting { id, plugin, vm, opts, cancel, started_done },
             CaptureEvent::CancelOwned { plugin: target, capture_id },
@@ -358,7 +343,6 @@ pub(super) fn step_capture(state: &mut CaptureState, event: CaptureEvent) -> Cap
                 CaptureEffect::None
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (
             CaptureState::Capturing { id, plugin, vm, opts, session },
             CaptureEvent::CancelOwned { plugin: target, capture_id },
@@ -371,7 +355,6 @@ pub(super) fn step_capture(state: &mut CaptureState, event: CaptureEvent) -> Cap
                 CaptureEffect::None
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (
             CaptureState::Stopped { id, plugin, vm, opts, samples },
             CaptureEvent::CancelOwned { plugin: target, capture_id },
@@ -383,7 +366,6 @@ pub(super) fn step_capture(state: &mut CaptureState, event: CaptureEvent) -> Cap
             }
             CaptureEffect::None
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (prev, CaptureEvent::StopPlugin { plugin: target, keep_vm }) => {
             let owned = match &prev {
                 CaptureState::Starting { plugin, vm, .. }
@@ -399,7 +381,6 @@ pub(super) fn step_capture(state: &mut CaptureState, event: CaptureEvent) -> Cap
                 CaptureEffect::None
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (prev, CaptureEvent::StopAll) => {
             *state = CaptureState::Idle;
             cancel_previous(prev)
@@ -429,6 +410,8 @@ pub(super) fn run_capture_effect(effect: CaptureEffect) {
         CaptureEffect::RejectStart(done) => done.complete(Data::Nil),
         CaptureEffect::CancelStart { cancel, started_done } => {
             cancel.store(true, Ordering::Release);
+            #[cfg(target_os = "linux")]
+            platform::notify_start_cancelled();
             if let Some(done) = started_done {
                 done.complete(Data::Nil);
             }
