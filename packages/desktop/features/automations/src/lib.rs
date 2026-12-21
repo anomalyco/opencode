@@ -61,7 +61,12 @@ pub struct State {
     pub mutate: MutatePhase,
     pub delete_modal: DeleteModal,
     edit: edit::Edit,
+    #[cfg(not(target_arch = "wasm32"))]
     edit_fields: edit::Fields,
+    /// Stored in a lazy [`opencode_kernel::StateSlots`] on `wasm32` so `State::default` and its
+    /// drop glue carry zero static edges into `edit::Fields` or `rune_kit`'s date/time/number state.
+    #[cfg(target_arch = "wasm32")]
+    edit_fields: opencode_kernel::StateSlots,
     pub results: Arc<Mutex<Vec<BgResult>>>,
     /// Lock-free flag set after pushing into `results` so idle polls skip locking the mutex.
     pub has_results: Arc<AtomicBool>,
@@ -104,7 +109,10 @@ impl Default for State {
             mutate: MutatePhase::Idle,
             delete_modal: DeleteModal::Closed,
             edit: edit::Edit::Closed,
+            #[cfg(not(target_arch = "wasm32"))]
             edit_fields: edit::Fields::default(),
+            #[cfg(target_arch = "wasm32")]
+            edit_fields: opencode_kernel::StateSlots::new(),
             results: Arc::new(Mutex::new(Vec::new())),
             has_results: Arc::new(AtomicBool::new(false)),
             wake: std::cell::Cell::new(source::PollWake::Idle),
@@ -228,6 +236,10 @@ pub fn fix_in_session(s: &mut dyn AutomationsHost, entry: &source::Entry, tx: &m
 }
 
 pub fn edit_modal_open(s: &dyn AutomationsHost) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if edit::split_bridge::is_pending_open() {
+        return true;
+    }
     matches!(s.automations().edit, edit::Edit::Open(_))
 }
 
