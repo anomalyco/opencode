@@ -25,8 +25,8 @@ use terminal::TerminalSnapshot;
 
 use crate::grid::QuoteSource;
 use self::pending::{
-    PendingAction, capture_active_origin, capture_link_token, tab_is_active_routed,
-    tab_label_matches_origin,
+    PendingAction, capture_active_origin, capture_link_token, capture_workspace_active,
+    tab_is_active_routed, tab_is_visible_routed, tab_label_matches_origin,
 };
 use crate::{TerminalSurfaceHost, TerminalTab, rename};
 
@@ -401,7 +401,9 @@ pub fn replay_pending(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
         PendingAction::Find { wk, tid } if tab_is_active_routed(host, &wk, &tid) => {
             (hooks.find_open)(host, &wk, &tid);
         }
-        PendingAction::Menu { wk, tid, press } if tab_is_active_routed(host, &wk, &tid) => {
+        PendingAction::Menu { wk, tid, origin_active, press }
+            if tab_is_visible_routed(host, &wk, &tid, origin_active.as_deref()) =>
+        {
             (hooks.menu_open)(host, &wk, &tid, press, tx);
         }
         PendingAction::TabMenu { wk, id, origin_active, press }
@@ -414,8 +416,8 @@ pub fn replay_pending(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
         {
             (hooks.rename_start)(host, &id, source, tx);
         }
-        PendingAction::FollowLink { wk, tid, pos, flags, snap }
-            if tab_is_active_routed(host, &wk, &tid)
+        PendingAction::FollowLink { wk, tid, origin_active, pos, flags, snap }
+            if tab_is_visible_routed(host, &wk, &tid, origin_active.as_deref())
                 && capture_link_token(host, &wk, &tid, pos.1) == Some(snap) =>
         {
             (hooks.links_follow)(host, &wk, &tid, pos, flags, tx);
@@ -520,7 +522,8 @@ pub(crate) fn menu_open(
         (hooks.menu_open)(host, wk, tid, press, tx);
         return;
     }
-    queue_action(PendingAction::Menu { wk: wk.to_owned(), tid: tid.to_owned(), press });
+    let origin_active = capture_workspace_active(host, wk);
+    queue_action(PendingAction::Menu { wk: wk.to_owned(), tid: tid.to_owned(), origin_active, press });
 }
 
 pub(crate) fn osc8_dialog<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
@@ -629,7 +632,15 @@ pub(crate) fn links_follow(
     let Some(snap) = capture_link_token(host, wk, tid, pos.1) else {
         return;
     };
-    queue_action(PendingAction::FollowLink { wk: wk.to_owned(), tid: tid.to_owned(), pos, flags, snap });
+    let origin_active = capture_workspace_active(host, wk);
+    queue_action(PendingAction::FollowLink {
+        wk: wk.to_owned(),
+        tid: tid.to_owned(),
+        origin_active,
+        pos,
+        flags,
+        snap,
+    });
 }
 
 pub(crate) fn rename_field<H: TerminalSurfaceHost + 'static>(

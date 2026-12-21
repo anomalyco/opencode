@@ -22,10 +22,17 @@ pub(super) struct LinkSnapToken {
 
 pub(super) enum PendingAction {
     Find { wk: String, tid: String },
-    Menu { wk: String, tid: String, press: PointerPress },
+    Menu { wk: String, tid: String, origin_active: Option<String>, press: PointerPress },
     TabMenu { wk: String, id: String, origin_active: Option<String>, press: PointerPress },
     RenameStart { wk: String, id: String, origin_active: Option<String>, source: rename::Source },
-    FollowLink { wk: String, tid: String, pos: (u16, u16), flags: (bool, bool), snap: LinkSnapToken },
+    FollowLink {
+        wk: String,
+        tid: String,
+        origin_active: Option<String>,
+        pos: (u16, u16),
+        flags: (bool, bool),
+        snap: LinkSnapToken,
+    },
 }
 
 impl PendingAction {
@@ -70,13 +77,16 @@ pub(super) fn effective_active_tab(ws: &TerminalWorkspace) -> Option<&str> {
     ws.active.as_deref().or_else(|| ws.tabs.first().map(|t| t.id.as_str()))
 }
 
+pub(super) fn capture_workspace_active(host: &dyn TerminalSurfaceHost, wk: &str) -> Option<String> {
+    host.terminal_untracked()
+        .workspaces
+        .get(wk)
+        .and_then(|ws| effective_active_tab(ws).map(str::to_owned))
+}
+
 pub(super) fn capture_active_origin(host: &dyn TerminalSurfaceHost) -> Option<(String, Option<String>)> {
     let wk = ops::active_terminal_workspace_key(host)?;
-    let active = host
-        .terminal_untracked()
-        .workspaces
-        .get(&wk)
-        .and_then(|ws| effective_active_tab(ws).map(str::to_owned));
+    let active = capture_workspace_active(host, &wk);
     Some((wk, active))
 }
 
@@ -101,14 +111,18 @@ pub(super) fn capture_link_token(
     })
 }
 
-pub(super) fn tab_is_active_routed(host: &dyn TerminalSurfaceHost, wk: &str, tid: &str) -> bool {
+fn routed_workspace<'a>(host: &'a dyn TerminalSurfaceHost, wk: &str) -> Option<&'a TerminalWorkspace> {
     let server_ok = host.is_story_stage()
         || (host.is_checked_out_server_routed()
             && wk.split_once('\0').is_some_and(|(srv, _)| srv == ops::server_id_str(host)));
-    if !server_ok {
-        return false;
+    if !server_ok || ops::active_terminal_workspace_key(host).as_deref() != Some(wk) {
+        return None;
     }
-    let Some(ws) = host.terminal_untracked().workspaces.get(wk) else {
+    host.terminal_untracked().workspaces.get(wk)
+}
+
+pub(super) fn tab_is_active_routed(host: &dyn TerminalSurfaceHost, wk: &str, tid: &str) -> bool {
+    let Some(ws) = routed_workspace(host, wk) else {
         return false;
     };
     if effective_active_tab(ws) != Some(tid) || !ws.tabs.iter().any(|t| t.id == tid) {
@@ -117,19 +131,36 @@ pub(super) fn tab_is_active_routed(host: &dyn TerminalSurfaceHost, wk: &str, tid
     host.side_tab_visible(&panel_key(tid)) || host.narrow_terminal_active()
 }
 
+/// Validates a deferred pointer action (`Menu` or `FollowLink`) that may target a visible sibling
+/// tab in a split/bottom pane without making it `ws.active`: requires `ws.active` unchanged, the
+/// target tab still present, and the tab still visible in its pane (keeping the stricter active-tab
+/// check in narrow mode, where only one terminal tab is shown at a time).
+pub(super) fn tab_is_visible_routed(
+    host: &dyn TerminalSurfaceHost,
+    wk: &str,
+    tid: &str,
+    origin_active: Option<&str>,
+) -> bool {
+    let Some(ws) = routed_workspace(host, wk) else {
+        return false;
+    };
+    let active = effective_active_tab(ws);
+    if active != origin_active || !ws.tabs.iter().any(|t| t.id == tid) {
+        return false;
+    }
+    if host.narrow_terminal_active() {
+        return active == Some(tid);
+    }
+    host.side_tab_visible(&panel_key(tid))
+}
+
 pub(super) fn tab_label_matches_origin(
     host: &dyn TerminalSurfaceHost,
     wk: &str,
     id: &str,
     origin_active: Option<&str>,
 ) -> bool {
-    if !host.is_story_stage() && !host.is_checked_out_server_routed() {
-        return false;
-    }
-    if ops::active_terminal_workspace_key(host).as_deref() != Some(wk) {
-        return false;
-    }
-    let Some(ws) = host.terminal_untracked().workspaces.get(wk) else {
+    let Some(ws) = routed_workspace(host, wk) else {
         return false;
     };
     effective_active_tab(ws) == origin_active && ws.tabs.iter().any(|t| t.id == id)
