@@ -58,7 +58,7 @@ mod native {
     /// Configures a `Life::Torn` preview window as a click-through, floating ordinary window so
     /// the source strip keeps the drag, macOS stays on the active Space before drop, and
     /// `keep_torn` can promote the window in place.
-    pub fn configure_preview(mut spec: WindowSpec<App>) -> WindowSpec<App> {
+    pub(in super::super) fn configure_preview(mut spec: WindowSpec<App>) -> WindowSpec<App> {
         spec.options.click_through = true;
         spec.options.always_on_top = true;
         #[cfg(target_os = "macos")]
@@ -496,9 +496,12 @@ mod native {
             let slot = self.gestures.tab_drag.incoming_slot();
             self.gestures.tab_drag.set_incoming(None);
             let in_sections = self.uses_section_strip();
+            let is_pinned = crate::tabs::pins::holds(self, &tab);
             let uid = tab.uid_str();
             if !self.tabs.iter().any(|t| t.uid_eq(uid)) {
-                let index = if in_sections {
+                let index = if is_pinned {
+                    self.tabs.iter().filter(|t| crate::tabs::pins::holds(self, t)).count()
+                } else if in_sections {
                     self.tabs.len()
                 } else {
                     slot.or_else(|| at.map(|at| self.drop_index(at))).unwrap_or(self.tabs.len()).min(self.tabs.len())
@@ -506,7 +509,7 @@ mod native {
                 self.tabs.insert(index, tab.clone());
             }
             if let Some(drop) = section_drop
-                && !crate::tabs::pins::holds(self, &tab)
+                && !is_pinned
                 && self.tabs.iter().any(|t| t.uid_eq(uid))
             {
                 sections::land(self, &[uid.to_owned()], &drop);

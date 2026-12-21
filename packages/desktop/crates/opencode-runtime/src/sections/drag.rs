@@ -582,6 +582,28 @@ fn section_shifts(before: &Layout, after: &Layout, dragged_id: &str) -> Shifts {
     out
 }
 
+/// Fallback drop target when Group by Project rejects a hovered zone: lands at the end of the
+/// incoming tab's own project group, or the sorted group boundary (or list end) if unseen.
+fn fallback_group_drop(items: &[Item], grouping: &model::Grouping, own_id: &str) -> Drop {
+    for it in items {
+        if let Item::Section(s) = it && s.id == own_id {
+            return if !s.collapsed && let Some(last) = s.members.last() {
+                Drop::After(last.clone())
+            } else {
+                Drop::Into { id: s.id.clone(), prepend: false }
+            };
+        }
+    }
+    if let Some(pos) = grouping.groups.iter().position(|(id, _)| id == own_id) {
+        for (next_id, _) in &grouping.groups[pos + 1..] {
+            if items.iter().any(|it| it.is_section(next_id)) {
+                return Drop::BeforeSection(next_id.clone());
+            }
+        }
+    }
+    Drop::End
+}
+
 /// Computes the next [`DragState::Incoming`] for an external tab hovering at content `y`,
 /// returning `None` when a local drag owns `prev` or when the resulting state is unchanged.
 pub fn incoming_state(
@@ -611,30 +633,31 @@ pub fn incoming_state(
         p if p != next_raw && (zone_at(&before, end, &carried, y - HYST) == p || zone_at(&before, end, &carried, y + HYST) == p) => p,
         _ => next_raw,
     };
-    let mut after_items = Vec::new();
-    let drop = raw_zone
-        .clone()
-        .filter(|d| fits_group(items, &carried, d, grouping))
-        .filter(|d| {
-            after_items = items.to_vec();
-            model::land(&mut after_items, &carried, d);
-            model::regroup(&mut after_items, grouping);
-            after_items.as_slice() != items
-        });
-    let shifts = drop.as_ref().map_or_else(Shifts::default, |d| {
+    let candidate = raw_zone.clone().filter(|d| fits_group(items, &carried, d, grouping)).unwrap_or_else(|| {
+        if grouping.groups.is_empty() { Drop::End } else { fallback_group_drop(items, grouping, grouping.group_of(INCOMING_UID)) }
+    });
+    let mut after_items = items.to_vec();
+    model::land(&mut after_items, &carried, &candidate);
+    model::regroup(&mut after_items, grouping);
+    let max_y = (before.total_h + 8.0).max(REACH + 1.0);
+    let shifts = if after_items.as_slice() != items {
         let after = model::measure(&after_items, end);
-        let mut shifts = tab_shifts(&before, &after, &carried, d);
+        let mut shifts = tab_shifts(&before, &after, &carried, &candidate);
+        if let Some(ey) = &mut shifts.end_line {
+            *ey = ey.min(max_y);
+        }
         if shifts.end_line.is_none()
             && shifts.tabs.is_empty()
             && shifts.heads.is_empty()
-            && matches!(d, Drop::After(_) | Drop::BeforeSection(_))
-            && let Some(ar) = after.tab(INCOMING_UID)
+            && !matches!(candidate, Drop::Into { .. })
         {
-            shifts.end_line = Some(ar.pill[0] - REACH);
+            shifts.end_line = Some(after.tab(INCOMING_UID).map_or(max_y, |ar| (ar.pill[0] - REACH).min(max_y)));
         }
         shifts
-    });
-    let next = DragState::Incoming { raw_zone, drop, shifts };
+    } else {
+        Shifts { end_line: Some(before.total_h.max(REACH + 1.0)), ..Shifts::default() }
+    };
+    let next = DragState::Incoming { raw_zone, drop: Some(candidate), shifts };
     (next != *prev).then_some(next)
 }
 
