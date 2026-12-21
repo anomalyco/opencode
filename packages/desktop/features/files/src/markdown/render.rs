@@ -291,7 +291,9 @@ pub(super) fn rendered_inner(
                     } else {
                         build()
                     }
-                    .key(flat_scope_key(sid, path));
+                    .key(flat_scope_key(sid, path))
+                    .role("document")
+                    .label(path.to_owned());
                     let text = if a11y_active {
                         text.selection_group(true).caret_browsing(true).tab_index(-1).no_focus_ring()
                     } else {

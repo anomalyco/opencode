@@ -264,6 +264,21 @@ impl Dock {
     }
 }
 
+/// Treats an unselected `"timeline"` without a system screen reader as unfocused background so
+/// question-dock keyboard handling and morph focus handoff match an empty-space click.
+pub(in crate::dock) fn effective_focus(tx: &Tx) -> Option<&str> {
+    match tx.focused() {
+        Some("timeline")
+            if !tx.system_screen_reader()
+                && tx.text_selection().is_none()
+                && tx.virtual_document_selection().is_none() =>
+        {
+            None
+        }
+        other => other,
+    }
+}
+
 /// Intentional divergence from official (where `onKeyDown` is scoped to the dock DOM node): Rune's
 /// `question_key` runs window-wide (`keys.rs:27`), so widgets outside the dock keep their own keys.
 pub(super) fn focus_in_dock(focused: Option<&str>) -> bool {

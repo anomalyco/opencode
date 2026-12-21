@@ -158,28 +158,7 @@ fn model_trigger_button(knobs: &rune_knobs::Knobs, p: &Pal, parts: ModelTriggerP
     } else {
         NAME
     };
-    let name = text(model.to_owned())
-        .key("model-name")
-        .font(font)
-        .color(p.muted)
-        .shrink()
-        .truncate_fade();
-    let maker = |words: &str| {
-        text(words.to_owned())
-            .key("model-provider")
-            .font(font)
-            .color(p.faint)
-            .shrink()
-            .truncate_fade()
-    };
-    let label = row().key("model-label").shrink().min_w(0.0).center_y();
-    let label = match (path, provider) {
-        (0, Some(provider)) => label
-            .child(maker(provider))
-            .child(crate::chrome::slash(p, 6.0))
-            .child(name),
-        _ => label.child(name),
-    };
+    let label = model_words(p, provider.filter(|_| path == 0), model, font, p.muted);
     let label = match super::provider_box::glyph(
         p,
         look,
@@ -275,33 +254,36 @@ pub fn model_trigger<S: PickerHost>(
             chevron,
         },
     );
-    let current = model_current_label(s.knobs(), provider, model, badge);
+    let mut current = model_path(super::presets::view::full_provider(s.pickers(), m), model);
+    if let Some((words, _)) = badge {
+        push_label_part(&mut current, words);
+    }
     wrap(s, p, Kind::Model, &current, button)
 }
 
-fn model_current_label(
-    knobs: &rune_knobs::Knobs,
-    provider: Option<&str>,
-    model: &str,
-    badge: Option<(&str, bool)>,
-) -> String {
-    let (_, path) = chrome(knobs);
-    let model = model.trim();
-    let provider = (path == 0)
-        .then_some(provider)
-        .flatten()
-        .map(str::trim)
-        .filter(|p| !p.is_empty());
-    let mut out = match (provider, model.is_empty()) {
-        (Some(p), false) => format!("{p} / {model}"),
-        (Some(p), true) => p.to_owned(),
-        (None, false) => model.to_owned(),
-        (None, true) => String::new(),
-    };
-    if let Some((words, _)) = badge {
-        push_label_part(&mut out, words);
+pub(crate) fn model_words(p: &Pal, provider: Option<&str>, model: &str, font: rune::TextStyle, ink: Color) -> El {
+    let mut label = row().key("model-label").shrink().min_w(0.0).center_y();
+    if let Some(provider) = provider {
+        label = label
+            .child(text(provider.to_owned()).key("model-provider").font(font).color(p.faint).shrink().truncate_fade())
+            .child(crate::chrome::slash(p, 6.0));
     }
-    out
+    label.child(text(model.to_owned()).key("model-name").font(font).color(ink).shrink().truncate_fade())
+}
+
+pub(crate) fn model_path(provider: Option<&str>, model: &str) -> String {
+    match provider {
+        Some(provider) => format!("{provider} / {model}"),
+        None => model.to_owned(),
+    }
+}
+
+pub(crate) fn model_words_w(provider: Option<&str>, model: &str, measure: &dyn Fn(&str) -> f32) -> f32 {
+    // The slash takes 6 pt either side, a little more than the spaces measured.
+    match provider {
+        Some(_) => measure(&model_path(provider, model)) + 4.0,
+        None => measure(model),
+    }
 }
 
 pub(super) fn push_label_part(out: &mut String, part: &str) {
@@ -356,11 +338,7 @@ pub fn model_label_w(
     measure: impl Fn(&str) -> f32,
 ) -> [f32; 2] {
     let (look, path) = chrome(k);
-    let words = match (path, provider) {
-        // The slash takes its 6 pt either side, a little more than the spaces measured.
-        (0, Some(provider)) => measure(&format!("{provider} / {model}")) + 4.0,
-        _ => measure(model),
-    };
+    let words = model_words_w(provider.filter(|_| path == 0), model, &measure);
     let mark = match look {
         _ if !super::provider_box::shows(look, &m.provider, &m.id) => 0.0,
         Look::Bare => super::provider_box::BARE + 4.0,
@@ -398,10 +376,11 @@ fn wrap_button_face(
     if open_here && kind != Kind::Model {
         button = button.fill(p.pressed).hover(Color::TRANSPARENT);
     }
-    // Official wraps toolbar pickers in `<Tooltip placement="top">` with their shortcut keycaps,
-    // inactive while the menu is open or in narrow/touch drawers (`editor.tsx:498-524,1158-1166`).
-    if !open_here && !uses_drawer {
-        button = button.help(kind.choose_label()).help_above();
+    // Keep the shortcut keycaps on toolbar tooltips.
+    // The model path is useful even in a narrow window with a pointer.
+    if !open_here && (!uses_drawer || kind == Kind::Model) {
+        let help = if kind == Kind::Model { current } else { kind.choose_label() };
+        button = button.help(help).help_above();
         if let Some(bind) = match kind {
             Kind::Agent => Some(opencode_ui::keymap::Bind::Agent),
             Kind::Model => Some(opencode_ui::keymap::Bind::Model),
@@ -524,14 +503,14 @@ pub fn triggers<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         );
     } else {
         let name = s.pickers().model_name(&model);
-        let provider = s.pickers().provider_label(&model);
+        let provider = super::presets::view::composer_provider(s.pickers(), &model);
         let badge = model_trigger_badge(s, &model.key());
         out.push(
             model_trigger(
                 s,
                 p,
                 &model,
-                provider.as_deref(),
+                provider,
                 &name,
                 badge.as_ref().map(|(l, d)| (l.as_str(), *d)),
                 true,

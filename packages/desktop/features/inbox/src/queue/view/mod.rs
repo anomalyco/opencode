@@ -7,6 +7,7 @@
 mod reveal;
 mod row;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use opencode_kit::model::{self, InboxItem, PromptComment};
@@ -305,12 +306,52 @@ fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
     shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray.child(viewport.child(retire(list))))
 }
 
+type HintWordCache = ((u64, u64), &'static str, [Option<f32>; 2]);
+
+thread_local! {
+    static HINT_WORD_W: Cell<Option<HintWordCache>> = const { Cell::new(None) };
+}
+
+/// Returns the localized alternate-delivery word (`"Queue"` / `"Steer"`) and its `UI_MED` width,
+/// caching `[queue_w, steer_w]` in a fixed-size inline `Cell` keyed by `(metrics_stamp, locale)`.
+/// Bypasses caching when `metrics_stamp` is `None`, shifts mid-call, or yields `NaN`.
+fn alternate_hint_word(steer: bool) -> (&'static str, f32) {
+    let locale = opencode_i18n::locale().id();
+    let word = if steer { opencode_i18n::t!("ui.promptInput.steer") } else { opencode_i18n::t!("ui.promptInput.queue") };
+    let Some(stamp) = rune::text::metrics_stamp() else {
+        return (word, rune::text::measure(word, &[], UI_MED, None).0);
+    };
+    let slot = usize::from(steer);
+    if let Some(width) = HINT_WORD_W
+        .try_with(Cell::get)
+        .ok()
+        .flatten()
+        .and_then(|(s, l, widths)| if s == stamp && l == locale { widths[slot] } else { None })
+    {
+        return (word, width);
+    }
+    let width = rune::text::measure(word, &[], UI_MED, None).0;
+    if !width.is_nan() && rune::text::metrics_stamp() == Some(stamp) && opencode_i18n::locale().id() == locale {
+        HINT_WORD_W
+            .try_with(|cell| {
+                let mut widths = match cell.get() {
+                    Some((s, l, prev)) if s == stamp && l == locale => prev,
+                    _ => [None; 2],
+                };
+                widths[slot] = Some(width);
+                cell.set(Some((stamp, locale, widths)));
+            })
+            .ok();
+    }
+    (word, width)
+}
+
 /// Like [`alternate_hint`], evaluating width thresholds inside `rune::memo::layout_with`.
 pub fn alternate_hint_for_room<H: QueueHost + 'static>(p: &Pal, room_key: &str, sm: bool, steer: bool, has_queue: bool) -> Option<El> {
-    let word = if steer { opencode_i18n::t!("ui.promptInput.steer") } else { opencode_i18n::t!("ui.promptInput.queue") };
-    let labels = Bind::SubmitAlternate.keycaps();
+    let (word, word_w) = alternate_hint_word(steer);
+    let labels = if sm { Bind::SubmitAlternate.keycaps() } else { Vec::new() };
     let keys = if labels.is_empty() { 0.0 } else { 6.0 + keycap::chord_width(&labels, KeycapSize::Sm) };
-    let width = rune::text::measure(word, &[], UI_MED, None).0 + 12.0 + 10.0;
+    let width = word_w + 12.0 + 10.0;
     let tier = rune::memo::layout_with(room_key, move |r| {
         if r[2] < width {
             0u8
@@ -321,22 +362,23 @@ pub fn alternate_hint_for_room<H: QueueHost + 'static>(p: &Pal, room_key: &str, 
         }
     })
     .unwrap_or(if sm { 2 } else { 1 });
-    let shown_labels = match tier {
-        0 => return None,
-        2 => labels,
-        _ => Vec::new(),
-    };
-    Some(alternate_hint_el::<H>(p, word, shown_labels, steer, has_queue))
+    if tier == 0 {
+        return None;
+    }
+    let labels = if !sm && has_queue { Bind::SubmitAlternate.keycaps() } else { labels };
+    Some(alternate_hint_el::<H>(p, word, labels, tier == 2, steer, has_queue))
 }
 
 /// "Queue ⌘⏎" (or "Steer ⌘⏎") beside the submit button while a turn runs and the composer holds
 /// a prompt.
 pub fn alternate_hint<H: QueueHost + 'static>(p: &Pal, room: f32, sm: bool, steer: bool, has_queue: bool) -> Option<El> {
     let (word, labels) = alternate_hint_spec(room, sm, steer)?;
-    Some(alternate_hint_el::<H>(p, word, labels, steer, has_queue))
+    let show_keys = !labels.is_empty();
+    let labels = if has_queue && !show_keys { Bind::SubmitAlternate.keycaps() } else { labels };
+    Some(alternate_hint_el::<H>(p, word, labels, show_keys, steer, has_queue))
 }
 
-fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels: Vec<String>, steer: bool, has_queue: bool) -> El {
+fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels: Vec<String>, show_keys: bool, steer: bool, has_queue: bool) -> El {
     let hint = hrow()
         .key("alternate-delivery")
         .role("button")
@@ -352,10 +394,10 @@ fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels
         .transition(rune::Transition::opacity())
         .on_press(|s: &mut H, tx: &mut Tx| on_alternate_press(s, tx))
         .child(text(word).font(UI_MED).color(p.faint))
-        .children((!labels.is_empty()).then(|| keycap::chord(p, &labels, KeycapSize::Sm, KeycapTone::Row)));
+        .children((show_keys && !labels.is_empty()).then(|| keycap::chord(p, &labels, KeycapSize::Sm, KeycapTone::Row)));
     if has_queue {
         hint.help(word)
-            .help_keys(Bind::SubmitAlternate.keycaps())
+            .help_keys(labels)
             .help_row(opencode_i18n::t!("session.queue.first"))
             .help_keys(Bind::SubmitFirst.keycaps())
             .help_above()
@@ -367,14 +409,17 @@ fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels
 }
 
 fn alternate_hint_spec(room: f32, sm: bool, steer: bool) -> Option<(&'static str, Vec<String>)> {
-    let word = if steer { opencode_i18n::t!("ui.promptInput.steer") } else { opencode_i18n::t!("ui.promptInput.queue") };
-    let labels = Bind::SubmitAlternate.keycaps();
-    let keys = if labels.is_empty() { 0.0 } else { 6.0 + keycap::chord_width(&labels, KeycapSize::Sm) };
-    let width = rune::text::measure(word, &[], UI_MED, None).0 + 12.0 + 10.0;
+    let (word, word_w) = alternate_hint_word(steer);
+    let width = word_w + 12.0 + 10.0;
     if room < width {
         return None;
     }
-    let labels = if sm && room >= width + keys { labels } else { Vec::new() };
+    if !sm {
+        return Some((word, Vec::new()));
+    }
+    let labels = Bind::SubmitAlternate.keycaps();
+    let keys = if labels.is_empty() { 0.0 } else { 6.0 + keycap::chord_width(&labels, KeycapSize::Sm) };
+    let labels = if room >= width + keys { labels } else { Vec::new() };
     Some((word, labels))
 }
 

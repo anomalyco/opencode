@@ -223,7 +223,11 @@ pub(super) fn initial_focus_for(d: &Dock, form_id: &str, fields: &[Field]) -> St
     let (tab, _) = place_for(d, form_id, fields);
     let field = &fields[tab];
     let n = row_count(field);
-    if n == 0 || (!d.custom.is_empty() && d.custom_on(&format!("{form_id}/{}", field.key)) && has_typed_text_for(d, form_id, &field.key, false)) {
+    if n == 0 && !has_custom(field) {
+        "q-dismiss".to_owned()
+    } else if has_custom(field)
+        && (n == 0 || (!d.custom.is_empty() && d.custom_on(&format!("{form_id}/{}", field.key)) && has_typed_text_for(d, form_id, &field.key, false)))
+    {
         "q-input".to_owned()
     } else {
         format!("q-options-{tab}")

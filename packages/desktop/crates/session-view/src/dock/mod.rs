@@ -218,6 +218,13 @@ pub fn morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
     ops::morph(s, tx);
 }
 
+/// Hands keyboard focus to the currently active dock face (question, else permission), or blurs
+/// when landing on a busy question.
+#[inline]
+pub fn focus<S: DockHost>(s: &mut S, tx: &mut Tx) {
+    ops::focus(s, tx);
+}
+
 /// How the composer's face and the dock's swap inside the one surface: the face that leaves
 /// fades out quickly, the one that arrives rises and fades up with the morph. The morph is
 /// shared by opening and closing, so the dock leaves the way it came.

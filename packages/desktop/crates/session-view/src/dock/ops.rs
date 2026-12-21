@@ -157,8 +157,15 @@ pub(super) fn morph(s: &mut dyn DockOps, tx: &mut Tx) {
         // The dock replaces the composer (`session-composer-region.tsx` unmounts the composer while
         // `blocked()`), so the hidden editor must not retain focus and intercept Escape/Stop.
         let from_composer = s.composer_edit().focused;
-        s.composer_edit_mut().focused = false;
-        question_focus_on_morph(s, from_composer, tx);
+        if from_composer {
+            s.composer_edit_mut().focused = false;
+        }
+        if from_composer
+            || question::focus_in_dock(question::effective_focus(tx))
+            || tx.focus_within("composer")
+        {
+            focus_active_dock(s, false, tx);
+        }
     }
 }
 
@@ -533,29 +540,43 @@ pub(super) fn question_go_last(s: &mut dyn DockOps) {
 }
 
 #[inline(never)]
-fn question_focus_on_morph(s: &mut dyn DockOps, from_composer: bool, tx: &mut Tx) {
-    let Some(f) = question::asking_ops(s) else {
-        return;
-    };
-    if !s.dock_busy(&f.id)
-        && (from_composer || question::focus_in_dock(tx.focused()) || tx.focus_within("composer"))
-    {
-        let target = question::initial_focus_ops(s);
-        let (tab, _) = question::place_dock(s.dock(), &f);
-        let (n, minimized) = (
-            question::row_count(&f.fields[tab]),
-            question::ensure_dock_mut(s.dock_mut(), &f).is_minimized(&f.id),
-        );
-        if target == "q-input" {
-            question::step(
-                &mut question::ensure_dock_mut(s.dock_mut(), &f).state,
-                Event::ActiveOption(None),
+pub(super) fn focus(s: &mut dyn DockOps, tx: &mut Tx) {
+    focus_active_dock(s, true, tx);
+}
+
+#[inline(never)]
+fn focus_active_dock(s: &mut dyn DockOps, blur_when_busy: bool, tx: &mut Tx) {
+    if s.composer_edit().focused {
+        s.composer_edit_mut().focused = false;
+    }
+    if let Some(f) = question::asking_ops(s) {
+        if !s.dock_busy(&f.id) {
+            let target = question::initial_focus_ops(s);
+            let (tab, _) = question::place_dock(s.dock(), &f);
+            let (n, minimized) = (
+                question::row_count(&f.fields[tab]),
+                question::ensure_dock_mut(s.dock_mut(), &f).is_minimized(&f.id),
             );
-            question_enter_field(s, &f, tab);
-        } else if n > 0 && !minimized {
-            question_land_composer_resting(s, &f, tab, n);
+            if target == "q-input" {
+                question::step(
+                    &mut question::ensure_dock_mut(s.dock_mut(), &f).state,
+                    Event::ActiveOption(None),
+                );
+                question_enter_field(s, &f, tab);
+            } else {
+                if question::editing_key_dock(s.dock(), &f.id, &f.fields[tab].key) {
+                    question::blur_typing_in(s.dock_mut(), &f, tab);
+                }
+                if n > 0 && !minimized {
+                    question_land_composer_resting(s, &f, tab, n);
+                }
+            }
+            tx.focus_when_shown(target, tx.focus_visible());
+        } else if blur_when_busy && tx.focused().is_some() {
+            tx.blur();
         }
-        tx.focus_when_shown(target, tx.focus_visible());
+    } else if perm_has_asked(s) {
+        tx.focus_when_shown(permission::PERMISSION_FOCUS, tx.focus_visible());
     }
 }
 
