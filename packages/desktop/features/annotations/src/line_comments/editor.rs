@@ -439,7 +439,7 @@ pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
                 changed = true;
             }
             host.line_comments_untracked().poll.invalidate_mention();
-            sync_mention_wake(host, tx);
+            apply_mention_wake(earliest_future.filter(|_| now.is_finite()), tx);
         }
     }
     changed | host::reveal(host, tx)
