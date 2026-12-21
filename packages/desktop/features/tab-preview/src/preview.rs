@@ -14,12 +14,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::palette::Pal;
+#[cfg(not(target_arch = "wasm32"))]
+use rune::Direction;
 use rune::machine::Attempt;
-use rune::{Align, Cx, El, Side, Tx, WakeKey};
+use rune::{Cx, El, Tx, WakeKey};
 use rune_knobs::{Group, Knob};
 
-use super::card::{ANCHOR_GAP, W, card_body, resolve_card};
+#[cfg(not(target_arch = "wasm32"))]
+use super::card::{CardContent, CardMeasureCache};
+use super::card::{W, fallback_card, resolve_card};
 use super::floating;
 use super::host::TabPreviewHost;
 use super::scroll::{
@@ -170,14 +174,33 @@ pub enum Card {
     Asked { tab: String, anchor: String },
 }
 
-/// The card, and the preview it feeds. `card` and `scroll` live behind interior mutability so
-/// transient hover and scroll transitions (`Away`/`Waiting`/`Resting`) never bump `Tracked<Preview>`;
-/// only real `Open`/`Closed` state changes call `TabPreviewHost::preview_mut`.
+/// The card, and the preview it feeds. `card` and `scroll` (plus the native `measure_cache`)
+/// live behind interior mutability so transient hover, scroll, and measure updates
+/// (`Away`/`Waiting`/`Resting`) never bump `Tracked<Preview>`; only real `Open`/`Closed` state
+/// changes call `TabPreviewHost::preview_mut`.
 #[derive(Default)]
 pub struct Preview {
     card: RefCell<Card>,
     scroll: Rc<RefCell<ScrollGate>>,
     state: State,
+    #[cfg(not(target_arch = "wasm32"))]
+    measure_cache: RefCell<Option<Box<CardMeasureCache>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Preview {
+    pub(super) fn measure_card(&self, content: &CardContent, dir: Direction) -> (f32, f32) {
+        CardMeasureCache::measure(&self.measure_cache, content, dir)
+    }
+
+    pub(super) fn clear_measure_cache(&self) {
+        CardMeasureCache::clear(&self.measure_cache);
+    }
+
+    #[cfg(feature = "perf-monitor")]
+    pub(super) fn measure_cache_bytes(&self) -> usize {
+        CardMeasureCache::estimated_bytes(&self.measure_cache)
+    }
 }
 
 fn resolved_anchor_key(id: &str, raw_anchor: &str, vertical: bool) -> String {
@@ -326,6 +349,8 @@ pub fn preview_hover_at(
 
 /// Dismisses any pending or open tab hover card (e.g. on window blur).
 pub fn clear_preview(host: &mut dyn TabPreviewHost, tx: &mut Tx) {
+    #[cfg(not(target_arch = "wasm32"))]
+    host.preview_untracked().clear_measure_cache();
     let idle = {
         let p = host.preview_untracked();
         {
@@ -657,16 +682,15 @@ pub fn view<H: TabPreviewHost + 'static>(host: &H, p: &Arc<Pal>, cx: &mut Cx<H>)
     if floating::try_stage_native(host, &id, &anchor, vertical, &content, p, cx) {
         return None;
     }
-    let side = if vertical { Side::Right } else { Side::Bottom };
     let max_w = cx
         .layout_with("zoom", |r| (r[2] - 24.0).max(0.0))
         .unwrap_or(W);
-    Some(
-        card_body(&content, p)
-            .anchored(anchor, side, Align::Start, ANCHOR_GAP)
-            .anchored_round()
-            .w(W)
-            .max_w(max_w)
-            .elevate(p.floating),
-    )
+    Some(fallback_card(
+        &content,
+        p,
+        anchor,
+        vertical,
+        max_w,
+        cx.env().scale,
+    ))
 }
