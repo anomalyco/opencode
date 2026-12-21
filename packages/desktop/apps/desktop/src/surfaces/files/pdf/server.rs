@@ -105,6 +105,49 @@ impl PdfHttpServer {
         Ok((token, url))
     }
 
+    /// Returns `true` when `token` is still registered with the same sanitized filename and bytes.
+    pub(super) fn entry_matches(&self, token: &str, path: &str, bytes: &[u8]) -> bool {
+        if token.is_empty() {
+            return false;
+        }
+        let safe_name = safe_url_filename(path);
+        self.entries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(token)
+            .is_some_and(|entry| {
+                let stored: &[u8] = &entry.bytes;
+                entry.safe_name == safe_name && (std::ptr::eq(stored, bytes) || stored == bytes)
+            })
+    }
+
+    /// Returns `true` when `url` targets this server's exact `http://127.0.0.1:<port>` origin.
+    pub(super) fn is_own_url(&self, url: &str) -> bool {
+        const PREFIX: &[u8] = b"http://127.0.0.1:";
+        let bytes = url.trim().as_bytes();
+        let Some(head) = bytes.get(..PREFIX.len()) else {
+            return false;
+        };
+        if !head.eq_ignore_ascii_case(PREFIX) {
+            return false;
+        }
+        let rest = &bytes[PREFIX.len()..];
+        let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 || rest[0] == b'0' {
+            return false;
+        }
+        let Ok(port_str) = std::str::from_utf8(&rest[..digits]) else {
+            return false;
+        };
+        port_str.parse::<u16>() == Ok(self.port)
+            && matches!(rest.get(digits), None | Some(b'/' | b'?' | b'#'))
+    }
+
+    /// Returns `true` when the loopback PDF server is running and `url` targets its origin.
+    pub(super) fn is_own_url_if_started(url: &str) -> bool {
+        SERVER.get().is_some_and(|r| r.as_ref().is_ok_and(|s| s.is_own_url(url)))
+    }
+
     /// Immediately revokes `token`, dropping its `Arc<[u8]>` reference.
     pub(super) fn revoke(&self, token: &str) {
         if token.is_empty() {
@@ -420,4 +463,53 @@ fn safe_url_filename(path: &str) -> String {
         clean.push_str(".pdf");
     }
     clean
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UrlDrift {
+    Settled,
+    Awaiting,
+    ClearPending,
+    Drifted,
+}
+
+impl UrlDrift {
+    pub(super) fn needs_poll(self) -> bool {
+        matches!(self, Self::ClearPending | Self::Drifted)
+    }
+}
+
+pub(super) fn is_drifted_url(current: &str, own_url: &str) -> bool {
+    let t = current.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("about:blank") || t.starts_with(own_url) {
+        return false;
+    }
+    if t.len() >= 51
+        && t.as_bytes()[..51].eq_ignore_ascii_case(b"chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai")
+    {
+        return false;
+    }
+    true
+}
+
+pub(super) fn classify_url(current: &str, own_url: &str, pending_from: Option<&str>) -> UrlDrift {
+    if !is_drifted_url(current, own_url) {
+        return if pending_from.is_some() { UrlDrift::ClearPending } else { UrlDrift::Settled };
+    }
+    if pending_from.is_some_and(|prev| !is_drifted_url(current, prev)) {
+        UrlDrift::Awaiting
+    } else {
+        UrlDrift::Drifted
+    }
+}
+
+/// Returns `current` without its `#fragment` when an async navigation to `target` has not yet
+/// updated the tab's reported URL, so `poll` waits for commit instead of routing the stale URL.
+pub(super) fn pending_from_url(current: &str, target: &str) -> Option<String> {
+    if !is_drifted_url(current, target) {
+        return None;
+    }
+    let trimmed = current.trim();
+    let base = trimmed.split_once('#').map_or(trimmed, |(base, _)| base);
+    (!base.is_empty()).then(|| base.to_owned())
 }
