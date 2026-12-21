@@ -134,7 +134,7 @@ pub(super) static V2_SEMANTICS_LIGHT: &[(&str, &str)] = &[
     ("v2-overlay-gradient-depth-overlay-depth-top", "var(--v2-alpha-light-100)"),
     ("v2-overlay-gradient-depth-overlay-depth-bot", "var(--v2-alpha-light-0)"),
     ("v2-state-bg-success", "var(--v2-green-100)"),
-    ("v2-state-fg-success", "var(--v2-green-800)"),
+    ("v2-state-fg-success", "var(--v2-green-900)"),
     ("v2-state-border-success", "var(--v2-green-300)"),
     ("v2-state-bg-warning", "var(--v2-yellow-100)"),
     ("v2-state-fg-warning", "var(--v2-yellow-800)"),

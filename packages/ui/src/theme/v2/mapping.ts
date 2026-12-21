@@ -66,7 +66,7 @@ const light = {
   "v2-overlay-simple-tab-hover-scrim": "#eeeeee00",
   "v2-overlay-simple-tab-scrim": "#fafafa00",
   "v2-state-bg-success": ref("v2-green-100"),
-  "v2-state-fg-success": ref("v2-green-800"),
+  "v2-state-fg-success": ref("v2-green-900"),
   "v2-state-border-success": ref("v2-green-300"),
   "v2-state-bg-warning": ref("v2-yellow-100"),
   "v2-state-fg-warning": ref("v2-yellow-800"),
