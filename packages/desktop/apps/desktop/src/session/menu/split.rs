@@ -24,8 +24,6 @@ mod modal;
 mod pending;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) mod unloaded;
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod wake;
 
 use std::borrow::Cow;
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
