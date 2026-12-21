@@ -714,8 +714,10 @@ pub(crate) fn wire_stream(
                 raw_buf.as_slice()
             };
             if line_bytes.starts_with(b"{\"type\":\"cpu_frame\",")
-                && let Some(paint) = parse_cpu_frame_bytes(line_bytes)
-                    .or_else(|| serde_json::from_slice::<WirePaint>(line_bytes).ok().map(WirePaint::into_bytes))
+                && let Some(paint) = parse_cpu_frame_bytes(line_bytes).or_else(|| {
+                    let text = std::str::from_utf8(line_bytes).ok()?;
+                    serde_json::from_str::<WirePaint>(text).ok().map(WirePaint::into_bytes)
+                })
             {
                 answers.heard(&rx_link);
                 let surfaces = session.surfaces_for_tab(paint.tab_id);
