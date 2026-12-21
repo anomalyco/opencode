@@ -9,19 +9,24 @@
 //! there next launch. The session is on its own server, whichever one the window works against
 //! (`ProjectSessionRow`'s `ctx()`).
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::client::Write;
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
-use rune::Tx;
 use rune::machine::Effects;
+use rune::{Tx, WakeKey};
 
 use crate::DELETE_OVERLAY_ID;
+use crate::generate_title::{disarm_wake, sync_wake};
 use crate::host::{SessionMenuHost, on_server};
 
 /// `SESSION_DELETE_TIMEOUT_MS`.
 pub const TIMEOUT: f64 = 15.0;
+
+/// Unique even ASCII `WakeKey` (`b"smnu_del"`, LSB `0`) for in-flight session-delete timeouts.
+const SMENU_DELETE_WAKE_KEY: WakeKey = WakeKey::new(0x736d_6e75_5f64_656c);
 
 const INDEX_THRESHOLD: usize = 8;
 
@@ -182,7 +187,7 @@ struct Sending {
 
 /// The deletes sent and not answered yet.
 #[derive(Clone, Debug, Default)]
-pub struct Sent(Vec<Sending>);
+pub struct Sent(Vec<Sending>, Cell<Option<f64>>);
 
 pub enum SentEvent {
     /// The toast went: the delete of `session` on `server` goes now.
@@ -332,11 +337,19 @@ pub fn delete_session(host: &mut dyn SessionMenuHost, tx: &mut Tx) {
 pub fn poll_delete(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
     // Only a delete in flight hears the clock: polls leave the menus untouched otherwise, so
     // regions that read them stay reused.
-    let Some(due) = host.menus().sent.next_due() else {
+    let sent = &host.menus().sent;
+    let Some(due) = sent.next_due() else {
+        if sent.1.get().is_some() {
+            disarm_wake(&sent.1, SMENU_DELETE_WAKE_KEY, tx);
+        }
         return false;
     };
+    if !now.is_finite() {
+        disarm_wake(&sent.1, SMENU_DELETE_WAKE_KEY, tx);
+        return false;
+    }
     if now + 1e-9 < due {
-        tx.wake_at(due);
+        sync_wake(&sent.1, SMENU_DELETE_WAKE_KEY, Some(due), tx);
         return false;
     }
     sent_event(host, SentEvent::Tick { now }, "", tx);
@@ -429,7 +442,7 @@ pub(crate) fn sent_event(host: &mut dyn SessionMenuHost, event: SentEvent, why: 
     let effects = host.menus_mut().sent.step(event);
     for effect in effects {
         match effect {
-            SentEffect::WakeAt(due) => tx.wake_at(due),
+            SentEffect::WakeAt(_) => {}
             SentEffect::Removed(server, gone) => {
                 tx.instant();
                 let _ = on_server(host, &server, |h| {
@@ -450,4 +463,6 @@ pub(crate) fn sent_event(host: &mut dyn SessionMenuHost, event: SentEvent, why: 
             }
         }
     }
+    let sent = &host.menus().sent;
+    sync_wake(&sent.1, SMENU_DELETE_WAKE_KEY, sent.next_due(), tx);
 }

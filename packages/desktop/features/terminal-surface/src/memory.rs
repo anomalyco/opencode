@@ -3,17 +3,132 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use rune::Tx;
 use rune::machine::Effects;
 use rune::time::Instant;
+use rune::{Tx, WakeKey};
 
 use crate::poll::SideVisCache;
 use crate::{TerminalPane, TerminalSurfaceHost, TerminalTab, TerminalWorkspace, grid, ops, persist};
 
 /// Grace period a hidden terminal tab retains its shaped `GRID_ROWS` before automatic eviction.
 pub const HIDDEN_GRID_TRIM_DELAY: Duration = Duration::from_secs(10);
+
+/// Unique even ASCII `WakeKey` (`b"trm_gtrl"`, LSB `0`) for hidden `GRID_ROWS` trim timers.
+const TERM_GRID_TRIM_WAKE_KEY: WakeKey = WakeKey::new(0x7472_6d5f_6774_726c);
+
+#[derive(Clone, Copy)]
+struct ArmedInstant {
+    trim_at: Instant,
+    due: f64,
+}
+
+thread_local! {
+    static GRID_TRIM_WAKES: RefCell<Vec<(Weak<AtomicBool>, ArmedInstant)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn prune_window_wakes<T>(entries: &mut Vec<(Weak<AtomicBool>, T)>) {
+    entries.retain(|(w, _)| w.strong_count() > 0);
+    if entries.capacity() > 16 && entries.len() <= 4 {
+        entries.shrink_to(8);
+    }
+}
+
+fn take_window_wake<T>(entries: &mut Vec<(Weak<AtomicBool>, T)>, dirty: &Arc<AtomicBool>) -> bool {
+    if entries.is_empty() {
+        return false;
+    }
+    prune_window_wakes(entries);
+    let ptr = Arc::as_ptr(dirty);
+    let Some(pos) = entries.iter().position(|(w, _)| std::ptr::eq(w.as_ptr(), ptr)) else {
+        return false;
+    };
+    entries.swap_remove(pos);
+    true
+}
+
+/// Per-window armed deadline tracker keyed by [`TerminalPane::dirty_flag`] (`Weak` keeps it
+/// leak-free and ABA-safe across closed windows without adding fields to `TerminalPane`).
+pub(crate) struct WindowWakes(RefCell<Vec<(Weak<AtomicBool>, f64)>>);
+
+impl WindowWakes {
+    pub(crate) const fn new() -> Self {
+        Self(RefCell::new(Vec::new()))
+    }
+
+    pub(crate) fn sync(&self, dirty: &Arc<AtomicBool>, key: WakeKey, due: Option<f64>, tx: &mut Tx) {
+        let clock = tx.clock();
+        let Some(at) = due.filter(|d| clock.is_finite() && d.is_finite()) else {
+            if take_window_wake(&mut self.0.borrow_mut(), dirty) {
+                tx.cancel_wake(key);
+            }
+            return;
+        };
+        let already = {
+            let mut entries = self.0.borrow_mut();
+            prune_window_wakes(&mut entries);
+            let ptr = Arc::as_ptr(dirty);
+            if let Some((_, prev)) = entries.iter_mut().find(|(w, _)| std::ptr::eq(w.as_ptr(), ptr)) {
+                if *prev > clock && prev.to_bits() == at.to_bits() {
+                    true
+                } else {
+                    *prev = at;
+                    false
+                }
+            } else {
+                entries.push((Arc::downgrade(dirty), at));
+                false
+            }
+        };
+        if !already {
+            tx.wake_at_key(key, at);
+        }
+    }
+}
+
+fn disarm_grid_trim_wake(dirty: &Arc<AtomicBool>, tx: &mut Tx) {
+    let had = GRID_TRIM_WAKES.with(|cell| take_window_wake(&mut cell.borrow_mut(), dirty));
+    if had {
+        tx.cancel_wake(TERM_GRID_TRIM_WAKE_KEY);
+    }
+}
+
+fn sync_grid_trim_wake(dirty: &Arc<AtomicBool>, trim_at: Option<Instant>, now: Instant, tx: &mut Tx) {
+    let Some(trim_at) = trim_at else {
+        disarm_grid_trim_wake(dirty, tx);
+        return;
+    };
+    let clock = tx.clock();
+    let delay = trim_at.saturating_duration_since(now).as_secs_f64();
+    let at = clock + delay;
+    if !clock.is_finite() || !delay.is_finite() || !at.is_finite() {
+        disarm_grid_trim_wake(dirty, tx);
+        return;
+    }
+    let already = GRID_TRIM_WAKES.with(|cell| {
+        let mut entries = cell.borrow_mut();
+        prune_window_wakes(&mut entries);
+        let ptr = Arc::as_ptr(dirty);
+        if let Some((_, prev)) = entries.iter_mut().find(|(w, _)| std::ptr::eq(w.as_ptr(), ptr)) {
+            if prev.trim_at == trim_at && prev.due > clock {
+                true
+            } else {
+                *prev = ArmedInstant { trim_at, due: at };
+                false
+            }
+        } else {
+            entries.push((Arc::downgrade(dirty), ArmedInstant { trim_at, due: at }));
+            false
+        }
+    });
+    if !already {
+        tx.wake_at_key(TERM_GRID_TRIM_WAKE_KEY, at);
+    }
+}
 
 /// Explicit rest/idle eviction machine for hidden `GRID_ROWS` caches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,6 +233,7 @@ pub(crate) fn poll_hidden_grid_trim(
         if host.terminal_untracked().grid_trim != GridTrim::Clean {
             drop(host.terminal_mut().grid_trim.step(GridTrimEvent::Cleared));
         }
+        disarm_grid_trim_wake(&host.terminal_untracked().dirty_flag, tx);
         return;
     }
     let story = host.is_story_stage();
@@ -130,6 +246,7 @@ pub(crate) fn poll_hidden_grid_trim(
         let active_id = active_tab_id(ws);
         if story {
             if active_id.is_some_and(grid::only_cached_tab_is_shown) {
+                disarm_grid_trim_wake(&host.terminal_untracked().dirty_flag, tx);
                 return;
             }
         } else {
@@ -137,6 +254,7 @@ pub(crate) fn poll_hidden_grid_trim(
                 ws.tabs.iter().any(|t| t.id == fid) && grid::only_cached_tab_is_shown(fid)
             });
             if matches_focus {
+                disarm_grid_trim_wake(&host.terminal_untracked().dirty_flag, tx);
                 return;
             }
             let same_as_focus = active_id.is_some() && active_id == vis.focus_id();
@@ -146,6 +264,7 @@ pub(crate) fn poll_hidden_grid_trim(
                 && ws.tabs.iter().any(|t| t.id == id)
                 && vis.is_visible(host, id)
             {
+                disarm_grid_trim_wake(&host.terminal_untracked().dirty_flag, tx);
                 return;
             }
         }
@@ -161,14 +280,18 @@ pub(crate) fn poll_hidden_grid_trim(
         )
     };
     let cur = host.terminal_untracked().grid_trim;
-    let steady = !has_expired
-        && match (cur, next_future) {
-            (GridTrim::Clean, None) => true,
-            (GridTrim::Waiting { trim_at }, Some(at)) if trim_at == at => true,
-            _ => false,
-        };
-    if steady {
-        return;
+    if !has_expired {
+        match (cur, next_future) {
+            (GridTrim::Clean, None) => {
+                disarm_grid_trim_wake(&host.terminal_untracked().dirty_flag, tx);
+                return;
+            }
+            (GridTrim::Waiting { trim_at }, Some(at)) if trim_at == at => {
+                sync_grid_trim_wake(&host.terminal_untracked().dirty_flag, Some(trim_at), now, tx);
+                return;
+            }
+            _ => {}
+        }
     }
     let effects = host.terminal_mut().grid_trim.step(GridTrimEvent::Tick { has_expired, next_future, now });
     for effect in effects {
@@ -176,9 +299,14 @@ pub(crate) fn poll_hidden_grid_trim(
             GridTrimEffect::TrimExpired => {
                 let _ = grid::evict_expired_rows(host.terminal_untracked(), now, HIDDEN_GRID_TRIM_DELAY);
             }
-            GridTrimEffect::Wake(after) => tx.wake_after(after),
+            GridTrimEffect::Wake(_) => {}
         }
     }
+    let next_at = match host.terminal_untracked().grid_trim {
+        GridTrim::Clean => None,
+        GridTrim::Waiting { trim_at } => Some(trim_at),
+    };
+    sync_grid_trim_wake(&host.terminal_untracked().dirty_flag, next_at, now, tx);
 }
 
 impl TerminalPane {
