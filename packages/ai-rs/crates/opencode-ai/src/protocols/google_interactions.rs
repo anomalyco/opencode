@@ -931,9 +931,15 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
         }
     };
 
+    // Adjacent user messages (for example a prompt retried after a failed turn, which leaves no step behind) must
+    // merge into one `user_input` step: Google fuses adjacent steps server-side, so `1+1` sent twice would reach
+    // the model as `1+11+1`. Track step production rather than message roles so step-less messages do not break
+    // the adjacency.
+    let mut previous_was_user = false;
     for message in &request.messages {
         match message {
             Message::System(sys) => {
+                previous_was_user = false;
                 if native_system {
                     held.push(sys.clone());
                     continue;
@@ -949,12 +955,17 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
             }
             Message::User(user) => {
                 let start = steps.len();
+                let merge_previous = previous_was_user;
+                let mut joined = false;
                 for part in &user.content {
                     let content = match part {
                         UserContentPart::Text(t) => json!({ "type": "text", "text": t.text }),
                         UserContentPart::Media(m) => lower_media_content(&m.media)?,
                     };
-                    append_turn_content(&mut steps, start, "user_input", content);
+                    append_user_content(&mut steps, start, content, merge_previous, &mut joined);
+                }
+                if steps.len() > start {
+                    previous_was_user = true;
                 }
             }
             Message::Assistant(assistant) => {
@@ -1022,8 +1033,12 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                         }
                     }
                 }
+                if steps.len() > start {
+                    previous_was_user = false;
+                }
             }
             Message::Tool(tool_msg) => {
+                let start = steps.len();
                 for part in &tool_msg.content {
                     let mut obj = Map::new();
                     obj.insert("type".into(), Value::String("function_result".into()));
@@ -1034,6 +1049,9 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                         obj.insert("is_error".into(), Value::Bool(true));
                     }
                     steps.push(Value::Object(obj));
+                }
+                if steps.len() > start {
+                    previous_was_user = false;
                 }
             }
         }
@@ -1060,6 +1078,61 @@ fn append_turn_content(steps: &mut Vec<Value>, start: usize, step_type: &str, co
         return;
     }
     steps.push(json!({ "type": step_type, "content": [content] }));
+}
+
+fn append_user_content(
+    steps: &mut Vec<Value>,
+    start: usize,
+    content: Value,
+    merge_previous: bool,
+    joined: &mut bool,
+) {
+    let can_merge = (steps.len() > start || merge_previous)
+        && steps
+            .last()
+            .and_then(|s| s.get("type"))
+            .and_then(Value::as_str)
+            == Some("user_input");
+    if !can_merge {
+        steps.push(json!({ "type": "user_input", "content": [content] }));
+        return;
+    }
+    if merge_previous && !*joined && content.get("type").and_then(Value::as_str) == Some("text") {
+        *joined = true;
+        let mut merged_text: Option<String> = None;
+        if let Some(arr) = steps
+            .last_mut()
+            .and_then(|s| s.get_mut("content"))
+            .and_then(Value::as_array_mut)
+            && let Some(tail) = arr.last_mut()
+            && tail.get("type").and_then(Value::as_str) == Some("text")
+            && let (Some(old), Some(new)) = (
+                tail.get("text").and_then(Value::as_str),
+                content.get("text").and_then(Value::as_str),
+            )
+        {
+            merged_text = Some(format!("{old}\n\n{new}"));
+        }
+        if let Some(merged) = merged_text {
+            if let Some(text) = steps
+                .last_mut()
+                .and_then(|s| s.get_mut("content"))
+                .and_then(Value::as_array_mut)
+                .and_then(|arr| arr.last_mut())
+                .and_then(|tail| tail.get_mut("text"))
+            {
+                *text = Value::String(merged);
+            }
+            return;
+        }
+    }
+    if let Some(arr) = steps
+        .last_mut()
+        .and_then(|s| s.get_mut("content"))
+        .and_then(Value::as_array_mut)
+    {
+        arr.push(content);
+    }
 }
 
 pub(crate) fn encode_interactions_body(request: &Request) -> Result<Map<String, Value>> {

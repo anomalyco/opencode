@@ -300,8 +300,14 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
     tools = update.tools
     if (update.step) placeSystemInput(steps, update.step)
   })
+  // Adjacent user messages (for example a prompt retried after a failed turn, which leaves no step behind) must
+  // merge into one `user_input` step: Google fuses adjacent steps server-side, so `1+1` sent twice would reach
+  // the model as `1+11+1`. Track step production rather than message roles so step-less messages do not break
+  // the adjacency.
+  let previousWasUser = false
   for (const message of request.messages) {
     if (message.role === "system") {
+      previousWasUser = false
       if (native) {
         held.push(message)
         continue
@@ -312,13 +318,28 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
     }
     if (message.role === "assistant" && message.content.length > 0) yield* release()
     const start = steps.length
+    const mergePrevious = message.role === "user" && previousWasUser
+    let joined = false
     // Consecutive ordinary content remains one native message; tools and thoughts retain their chronology.
     const append = (content: Content) => {
       const type = message.role === "assistant" ? "model_output" : "user_input"
       const last = steps.at(-1)
-      if (steps.length > start && last?.type === type)
-        steps[steps.length - 1] = { type, content: [...last.content, content] }
-      else steps.push({ type, content: [content] })
+      if (!last || last.type !== type || (steps.length === start && !mergePrevious)) {
+        steps.push({ type, content: [content] })
+        return
+      }
+      if (mergePrevious && !joined && content.type === "text") {
+        joined = true
+        const tail = last.content.at(-1)
+        if (tail?.type === "text") {
+          steps[steps.length - 1] = {
+            type,
+            content: [...last.content.slice(0, -1), { type: "text", text: `${tail.text}\n\n${content.text}` }],
+          }
+          return
+        }
+      }
+      steps[steps.length - 1] = { type, content: [...last.content, content] }
     }
     let hasSignedStep = false
     for (const part of message.content) {
@@ -370,6 +391,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
         message.role === "user" ? ["text", "media"] : ["text", "media", "reasoning", "tool-call"],
       )
     }
+    if (steps.length > start) previousWasUser = message.role === "user"
   }
   yield* release()
   return steps
