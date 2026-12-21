@@ -554,6 +554,10 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     super::poll_host(s, tx)
 }
 
+pub fn background_cancel_row_handoff(s: &mut App, tx: &mut Tx) -> bool {
+    super::background::cancel_row_handoff_host(s, tx)
+}
+
 pub fn background_has_due_timer(s: &App, now_ms: i64) -> bool {
     super::background::has_due_timer_host(s, now_ms)
 }

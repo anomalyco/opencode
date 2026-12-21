@@ -125,14 +125,21 @@ impl App {
             dock_req,
             Some(opencode_kit::model::Pending::Form { id, .. }) if self.dock_busy(id)
         );
-        if !crate::auto_focus_composer(tx) || (!dock_shown && (!can_compose || !self.has_composer())) {
-            return SessionEntryFocus::Skipped;
-        }
+        let eligible = crate::auto_focus_composer(tx)
+            && (dock_shown || (can_compose && self.has_composer()));
         if self.fixture_run.stage.is_some() {
-            if (!can_compose || dock_shown) && rune::Tracked::untracked(&self.composer).focused {
+            if (!eligible || !can_compose || dock_shown)
+                && rune::Tracked::untracked(&self.composer).focused
+            {
                 self.composer.focused = false;
             }
+            if !eligible && tx.focused() == Some("prompt") {
+                tx.blur();
+            }
             return SessionEntryFocus::StageHeld;
+        }
+        if !eligible {
+            return SessionEntryFocus::Skipped;
         }
         blur_competing_fields(self);
         if dock_shown {

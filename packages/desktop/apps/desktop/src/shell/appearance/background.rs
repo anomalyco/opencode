@@ -22,6 +22,7 @@ use opencode_ui::style::UI_MED;
 
 pub use super::adapter::{
     background_admitted as admitted, background_blocking as blocking,
+    background_cancel_row_handoff as cancel_row_handoff,
     background_has_due_timer as has_due_timer, background_hint as hint,
     background_hint_version as hint_version, background_key as key, background_poll as poll,
 };
@@ -213,6 +214,7 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     if let Some(hint) = next {
         host.background_mut().hint = hint;
     }
+    let frame = tx.frame_id();
     let (next_row, row_focus) = if matches!(host.background_untracked().row_handoff, RowHandoff::Idle) {
         (None, None)
     } else {
@@ -221,6 +223,8 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
             active: host.active_session_route(),
             focused: tx.focused(),
             in_timeline: tx.focus_within("timeline"),
+            focus_visible: tx.focus_visible(),
+            frame,
             now_ms,
         };
         step_row_handoff(&bg.row_handoff, input, |sid, part_id| {
@@ -234,7 +238,7 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     }
     {
         let bg = host.background_untracked();
-        sync_wake(ROW_HANDOFF_WAKE, &bg.row_wake, now_ms, bg.row_handoff.deadline(), tx);
+        sync_wake(ROW_HANDOFF_WAKE, &bg.row_wake, now_ms, bg.row_handoff.wake_target(frame), tx);
     }
     if let Some(session) = handoff_session {
         host.handoff_background_focus(&session, BackgroundFocusOrigin::Hint, tx);
@@ -295,6 +299,7 @@ struct RowWatch {
     parts: Vec<String>,
     origin_key: String,
     was_screen_reader: bool,
+    was_focus_visible: bool,
     ring: bool,
     deadline_ms: i64,
 }
@@ -328,26 +333,26 @@ enum RowHandoff {
     #[default]
     Idle,
     /// Dispatched from the command palette; waiting through its close commit for `origin_key`.
-    AwaitingPaletteCommit(RowWatch),
-    /// First post-dispatch poll still saw the palette; waits one more tick for restored focus.
-    AwaitingPaletteReturn(RowWatch),
+    AwaitingPaletteCommit { watch: RowWatch, since_frame: u64 },
+    /// First post-dispatch frame still saw the palette; waits one more frame for restored focus.
+    AwaitingPaletteReturn { watch: RowWatch, since_frame: u64 },
     /// Focus sits on `origin_key` inside `"timeline"` while watched `execute` parts still block.
     Waiting(RowWatch),
     /// At least one watched `execute` part stopped blocking; waiting for its unmount commit.
-    Settling(RowWatch),
-    /// Post-unmount commit kept `origin_key`; checks one final tick for any deferred unmount.
-    Checking(RowWatch),
+    Settling { watch: RowWatch, since_frame: u64 },
+    /// Post-unmount commit kept `origin_key`; checks one final frame for any deferred unmount.
+    Checking { watch: RowWatch, since_frame: u64 },
 }
 
 impl RowHandoff {
     fn watch(&self) -> Option<&RowWatch> {
         match self {
             RowHandoff::Idle => None,
-            RowHandoff::AwaitingPaletteCommit(w)
-            | RowHandoff::AwaitingPaletteReturn(w)
-            | RowHandoff::Waiting(w)
-            | RowHandoff::Settling(w)
-            | RowHandoff::Checking(w) => Some(w),
+            RowHandoff::AwaitingPaletteCommit { watch, .. }
+            | RowHandoff::AwaitingPaletteReturn { watch, .. }
+            | RowHandoff::Waiting(watch)
+            | RowHandoff::Settling { watch, .. }
+            | RowHandoff::Checking { watch, .. } => Some(watch),
         }
     }
 
@@ -355,11 +360,16 @@ impl RowHandoff {
         match self {
             RowHandoff::Idle => None,
             RowHandoff::Waiting(w) => Some(w.deadline_ms),
-            RowHandoff::AwaitingPaletteCommit(_)
-            | RowHandoff::AwaitingPaletteReturn(_)
-            | RowHandoff::Settling(_)
-            | RowHandoff::Checking(_) => Some(i64::MIN),
+            RowHandoff::AwaitingPaletteCommit { .. }
+            | RowHandoff::AwaitingPaletteReturn { .. }
+            | RowHandoff::Settling { .. }
+            | RowHandoff::Checking { .. } => Some(i64::MIN),
         }
+    }
+
+    /// Avoids re-arming immediate wakes when `poll` runs outside a frame (`frame == 0`, hidden).
+    fn wake_target(&self, frame: u64) -> Option<i64> {
+        if frame == 0 { self.watch().map(|w| w.deadline_ms) } else { self.deadline() }
     }
 }
 
@@ -367,6 +377,8 @@ struct RowPoll<'a> {
     active: Option<&'a str>,
     focused: Option<&'a str>,
     in_timeline: bool,
+    focus_visible: bool,
+    frame: u64,
     now_ms: i64,
 }
 
@@ -381,29 +393,37 @@ fn step_row_handoff(
     still_running: impl Fn(&str, &str) -> bool,
 ) -> (Option<RowHandoff>, Option<RowFocus>) {
     let Some(watch) = state.watch() else { return (None, None) };
-    if input.active != Some(watch.session.as_str()) || input.now_ms >= watch.deadline_ms {
+    if input.active != Some(watch.session.as_str())
+        || input.now_ms >= watch.deadline_ms
+        || (watch.was_focus_visible && !input.focus_visible)
+    {
         return (Some(RowHandoff::Idle), None);
     }
     let dropped = focus_dropped(input.focused, &watch.session);
     let on_origin = input.focused == Some(watch.origin_key.as_str());
+    let frame = input.frame;
     match state {
         RowHandoff::Idle => (None, None),
-        RowHandoff::AwaitingPaletteCommit(_) | RowHandoff::AwaitingPaletteReturn(_) => {
+        RowHandoff::AwaitingPaletteCommit { since_frame, .. }
+        | RowHandoff::AwaitingPaletteReturn { since_frame, .. } => {
+            if frame == 0 || frame == *since_frame {
+                return (None, None);
+            }
             if on_origin {
                 if !input.in_timeline {
                     return (Some(RowHandoff::Idle), None);
                 }
                 let next = match watch.prune_running(&still_running) {
-                    Some(pruned) => RowHandoff::Settling(pruned),
+                    Some(pruned) => RowHandoff::Settling { watch: pruned, since_frame: frame },
                     None => RowHandoff::Waiting(watch.clone()),
                 };
                 return (Some(next), None);
             }
             if let Some(pruned) = watch.prune_running(&still_running) {
-                return (Some(RowHandoff::Settling(pruned)), None);
+                return (Some(RowHandoff::Settling { watch: pruned, since_frame: frame }), None);
             }
-            if matches!(state, RowHandoff::AwaitingPaletteCommit(_)) {
-                (Some(RowHandoff::AwaitingPaletteReturn(watch.clone())), None)
+            if matches!(state, RowHandoff::AwaitingPaletteCommit { .. }) {
+                (Some(RowHandoff::AwaitingPaletteReturn { watch: watch.clone(), since_frame: frame }), None)
             } else {
                 (Some(RowHandoff::Idle), None)
             }
@@ -413,26 +433,45 @@ fn step_row_handoff(
                 return (Some(RowHandoff::Idle), None);
             }
             match watch.prune_running(&still_running) {
-                Some(pruned) => (Some(RowHandoff::Settling(pruned)), None),
+                Some(pruned) => (Some(RowHandoff::Settling { watch: pruned, since_frame: frame }), None),
                 None => (None, None),
             }
         }
-        RowHandoff::Settling(_) => {
+        RowHandoff::Settling { since_frame, .. } => {
+            if frame == 0 || frame == *since_frame {
+                return (None, None);
+            }
             if dropped {
                 return (Some(RowHandoff::Idle), Some(watch.focus()));
             }
             if !on_origin || !input.in_timeline {
                 return (Some(RowHandoff::Idle), None);
             }
-            let next_watch = watch.prune_running(&still_running).unwrap_or_else(|| watch.clone());
-            let next = if next_watch.parts.is_empty() {
-                RowHandoff::Checking(next_watch)
+            if let Some(pruned) = watch.prune_running(&still_running) {
+                return (Some(RowHandoff::Settling { watch: pruned, since_frame: frame }), None);
+            }
+            let next = if watch.parts.is_empty() {
+                RowHandoff::Checking { watch: watch.clone(), since_frame: frame }
             } else {
-                RowHandoff::Waiting(next_watch)
+                RowHandoff::Waiting(watch.clone())
             };
             (Some(next), None)
         }
-        RowHandoff::Checking(_) => (Some(RowHandoff::Idle), dropped.then(|| watch.focus())),
+        RowHandoff::Checking { since_frame, .. } => {
+            if frame == 0 || frame == *since_frame {
+                return (None, None);
+            }
+            if dropped {
+                return (Some(RowHandoff::Idle), Some(watch.focus()));
+            }
+            if on_origin
+                && input.in_timeline
+                && let Some(pruned) = watch.prune_running(&still_running)
+            {
+                return (Some(RowHandoff::Settling { watch: pruned, since_frame: frame }), None);
+            }
+            (Some(RowHandoff::Idle), None)
+        }
     }
 }
 
@@ -474,13 +513,17 @@ fn arm_row_handoff(
         parts,
         origin_key,
         was_screen_reader: tx.system_screen_reader(),
+        was_focus_visible: tx.focus_visible(),
         ring: tx.by_keys() || tx.focus_visible(),
         deadline_ms: host.now_ms().saturating_add(ROW_HANDOFF_TIMEOUT_MS),
     };
     if let Some(key) = restore.filter(|k| valid_key(k)) {
         let parts = blocking_execute_parts(host, session);
         if !parts.is_empty() {
-            return RowHandoff::AwaitingPaletteCommit(make_watch(key, parts));
+            return RowHandoff::AwaitingPaletteCommit {
+                watch: make_watch(key, parts),
+                since_frame: tx.frame_id(),
+            };
         }
     } else if tx.focus_within("timeline")
         && let Some(key) = tx.focused().filter(|k| valid_key(k))
@@ -493,6 +536,18 @@ fn arm_row_handoff(
     RowHandoff::Idle
 }
 
+/// Cancels any pending post-move row-focus watch on a pointer press (including blank-space clicks
+/// when focus originated from a pointer). Returns true when a watch was cleared.
+pub(super) fn cancel_row_handoff_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
+    if matches!(host.background_untracked().row_handoff, RowHandoff::Idle) {
+        return false;
+    }
+    host.background_mut().row_handoff = RowHandoff::Idle;
+    let bg = host.background_untracked();
+    sync_wake(ROW_HANDOFF_WAKE, &bg.row_wake, host.now_ms(), None, tx);
+    true
+}
+
 /// ⌃B and the hint: moves the open session's blocking work, reporting a failure.
 pub(super) fn move_to_background_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     let Some(id) = host.active_session_route().map(str::to_owned) else { return false };
@@ -501,7 +556,7 @@ pub(super) fn move_to_background_host(host: &mut dyn AppearanceHost, tx: &mut Tx
     let next_state = if on_hint { RowHandoff::Idle } else { arm_row_handoff(host, &id, restore, tx) };
     if !move_blocking(host, &id, false) { return false; }
     let now_ms = host.now_ms();
-    let target_ms = next_state.deadline();
+    let target_ms = next_state.wake_target(tx.frame_id());
     if !matches!(host.background_untracked().row_handoff, RowHandoff::Idle)
         || !matches!(next_state, RowHandoff::Idle)
     {
