@@ -5,9 +5,10 @@
 //! Compiled strictly under `target_arch = "wasm32"` because `opencode-feature-inbox` has no
 //! `build.rs` check-cfg for split web builds. Native builds bypass this module completely.
 //! `edit::{rows, base_rows, editing}`, `restore::retire_restores`, normal queue display, steer,
-//! cancel, and durable `send_failed` stay eager in `inbox`. `opencode-desktop` calls [`install`]
-//! synchronously before Frame 0 on unsplit web builds and exclusively from its `inbox_rewrite`
-//! split loader on split builds.
+//! cancel, and durable `send_failed` stay eager in `inbox`. `opencode-desktop` calls
+//! [`install_core_hooks`] before [`install`] synchronously prior to Frame 0 on unsplit web builds,
+//! and calls [`install_core_hooks`] inside `inbox`'s `build_module` plus [`install`] exclusively
+//! from its `inbox_rewrite` split loader on split builds.
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +16,7 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use opencode_kit::model::Delivery;
 use rune::machine::Attempt;
+pub use super::core_ops::wasm::{CoreQueueHooks, install_core_hooks};
 use super::{QueueHost, edit::ConfirmedEdit, machine::{Effect, Operation, Queue}, restore::Removed, run::{QueueJob, QueueReply}};
 
 const MAX_PENDING_FIRST: usize = 32;
@@ -193,6 +195,37 @@ pub fn reset_on_close() { cancel_all_pending(); }
 pub fn install() {
     if HOOKS.get().is_none() { HOOKS.set(Some(cold::build())); }
     LOAD_REQ.set(false); RETRY_REQ.set(false); NEEDS_DRIVER_RESET.set(false); set_state(LoadState::Ready);
+}
+
+/// Replays a buffered queue-first entry via installed hooks without unsizing `QueueHost` in `inbox_rewrite`.
+pub fn replay_first(host: &mut dyn Any, session: &str, id: &str, after: Vec<String>, force: bool) -> Result<(), Vec<String>> {
+    let Some(hooks) = HOOKS.get() else { return Err(after) };
+    let Some(h) = super::core_ops::wasm::as_host_mut(host) else { return Err(after) };
+    (hooks.first_queued)(h, session, id, after, force);
+    Ok(())
+}
+
+/// Replays a buffered unwithdraw entry via installed hooks without unsizing `QueueHost` in `inbox_rewrite`.
+pub fn replay_unwithdraw(host: &mut dyn Any, session: &str, removed: Removed) -> Result<(), Removed> {
+    let Some(hooks) = HOOKS.get() else { return Err(removed) };
+    let Some(h) = super::core_ops::wasm::as_host_mut(host) else { return Err(removed) };
+    (hooks.unwithdraw)(h, session, removed);
+    Ok(())
+}
+
+/// Replays a buffered queue edit via installed hooks without unsizing `QueueHost` in `inbox_rewrite`.
+pub fn replay_edit(host: &mut dyn Any, session: &str, id: &str) -> Option<bool> {
+    let hooks = HOOKS.get()?;
+    let h = super::core_ops::wasm::as_host_mut(host)?;
+    Some((hooks.edit_queued)(h, session, id))
+}
+
+/// Replays a buffered queue reorder via installed hooks without unsizing `QueueHost` in `inbox_rewrite`.
+pub fn replay_reorder(host: &mut dyn Any, session: &str, ids: Vec<String>) -> Result<(), Vec<String>> {
+    let Some(hooks) = HOOKS.get() else { return Err(ids) };
+    let Some(h) = super::core_ops::wasm::as_host_mut(host) else { return Err(ids) };
+    (hooks.reorder_queued)(h, session, ids);
+    Ok(())
 }
 
 fn request_load_or_retry() {
