@@ -58,7 +58,7 @@ menu.render = function (view, props, deps) {
             actions.push(button("clear", "clear", "danger"));
         }
         const look = VIEWS[goal.status];
-        const statusText = look ? I18n.T(look.status) : "";
+        const statusText = look && look.status ? I18n.T(look.status) : "";
         const reason = goal.reason;
         const objectiveLabel = reason
             ? goal.objective
@@ -77,7 +77,7 @@ menu.render = function (view, props, deps) {
             );
             summary.push(
                 ui.col({ key: "goal-why", w: "full" }, [
-                    ui.text(statusText, STATUS, { key: "goal-status", color: look.color }),
+                    ui.text(statusText, STATUS, look && look.color ? { key: "goal-status", color: look.color } : { key: "goal-status" }),
                     // Bound the reason vertically like the objective so long reviewer verdicts
                     // never push the Dismiss / Clear action row out of the popover.
                     ui.col({ key: "goal-reason-scroll", w: "full", maxH: 160, scrollY: true, role: "region", focusable: true, label: reason }, [

@@ -500,7 +500,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                         if *pl_id == pl.half.id && pill_id == &cp.spec.id && a.as_str() == anchor
                 );
                 drop(c);
-                let inputs = ((p.theme, p.generation, p.dark), session_view::style::hover_none(), session, i, open, menu, ver);
+                let inputs = ((p.theme, p.generation, p.dark), session_view::style::hover_none(), session, i, open, render_menu, menu, ver);
                 Some(rune::region_with(anchor, inputs, || {
                     let (label, title, icon, tone) = {
                         let cache = plugins.pill_answers.borrow();
