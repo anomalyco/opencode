@@ -55,11 +55,14 @@ export interface Language<Name extends string = string> {
 export const make = <const Name extends string>(input: {
   readonly name: Name
   readonly kind: "language"
+  /** Preserve chronological system messages when the model's systemUpdates capability is enabled. */
+  readonly supportsSystemUpdates?: boolean
   readonly stream: StreamFunction
 }): Language<Name> =>
   Api.make({
     name: input.name,
     kind: input.kind,
+    supportsSystemUpdates: input.supportsSystemUpdates,
     stream: (request, context) =>
       Stream.unwrap(
         Effect.gen(function* () {

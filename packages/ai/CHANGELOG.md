@@ -10,6 +10,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Added
 
+- **Custom language APIs:** `Api.make({ supportsSystemUpdates: true, ... })` preserves mid-conversation system messages for models with `capabilities.systemUpdates` enabled.
 - **Meta video:** Muse Video 2 (`muse-video-2.0`) generates video through `{ api: "meta-video" }` on `meta()` or `@opencode/ai/providers/meta/videos`. `start` and image references go to `reference_images`, video and audio references to `reference_videos` and `reference_audios`, `aspect` to `ratio`, and other `native` keys such as `previous_video` pass through. The result's `/videos/{id}/content` URL downloads with the API key, and a host's reported `usage.cost`, such as OpenCode's inference, becomes the cost.
 - **OpenAI Transcription:** OpenCode's `jeff-asr` accepts `timestamps: "segment"` or `"word"`, requesting `verbose_json` and returning timed segments and words.
 - **Bedrock Converse:** user messages and tool results now accept inline audio and `s3://` audio URLs.

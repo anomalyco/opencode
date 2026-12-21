@@ -243,39 +243,80 @@ it.effect("projects request settings, headers, and body overlays", () =>
   }),
 )
 
-it.effect("lowers chronological system updates to wrapped user messages", () =>
+for (const supportsSystemUpdates of [false, undefined]) {
+  it.effect(`wraps system updates when supportsSystemUpdates is ${supportsSystemUpdates}`, () =>
+    Effect.gen(function* () {
+      const aisdk = yield* AISDK.Service
+      yield* aisdk.hook.sdk((event) => {
+        event.sdk = { languageModel: () => recorder }
+      })
+
+      const resolved = yield* aisdk.model({
+        ...model("opaque-provider"),
+        compatibility: supportsSystemUpdates === undefined ? undefined : { supportsSystemUpdates },
+      })
+      const prepared = yield* sentOptions(
+        ai.request({
+          model: resolved,
+          system: "Initial instructions.",
+          messages: [
+            Message.user("Before."),
+            Message.system("Updated <rules> & constraints."),
+            Message.assistant("After."),
+          ],
+        }),
+      )
+
+      expect(prepared.prompt).toEqual([
+        { role: "system", content: "Initial instructions." },
+        { role: "user", content: [{ type: "text", text: "Before." }] },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "<system-update>\nUpdated &lt;rules&gt; &amp; constraints.\n</system-update>",
+            },
+          ],
+        },
+        { role: "assistant", content: [{ type: "text", text: "After." }] },
+      ])
+    }),
+  )
+}
+
+it.effect("keeps the Plan to Build update in place for models supporting system updates", () =>
   Effect.gen(function* () {
     const aisdk = yield* AISDK.Service
     yield* aisdk.hook.sdk((event) => {
       event.sdk = { languageModel: () => recorder }
     })
 
-    const resolved = yield* aisdk.model(model("opaque-provider"))
+    const resolved = yield* aisdk.model({
+      ...model("opaque-provider"),
+      compatibility: { supportsSystemUpdates: true },
+    })
     const prepared = yield* sentOptions(
       ai.request({
         model: resolved,
-        system: "Initial instructions.",
+        system: "You are in Plan mode.",
         messages: [
-          Message.user("Before."),
-          Message.system("Updated <rules> & constraints."),
-          Message.assistant("After."),
+          Message.user("Plan this."),
+          Message.assistant("Ready."),
+          Message.system("You are no longer the Plan agent."),
+          Message.system("Use <patch> & verify."),
+          Message.user("Create hello.txt."),
         ],
       }),
     )
 
     expect(prepared.prompt).toEqual([
-      { role: "system", content: "Initial instructions." },
-      { role: "user", content: [{ type: "text", text: "Before." }] },
-      {
-        role: "user",
-        content: [
-          {
-            type: "text",
-            text: "<system-update>\nUpdated &lt;rules&gt; &amp; constraints.\n</system-update>",
-          },
-        ],
-      },
-      { role: "assistant", content: [{ type: "text", text: "After." }] },
+      { role: "system", content: "You are in Plan mode." },
+      { role: "user", content: [{ type: "text", text: "Plan this." }] },
+      { role: "assistant", content: [{ type: "text", text: "Ready." }] },
+      { role: "system", content: "You are no longer the Plan agent." },
+      { role: "system", content: "Use <patch> & verify." },
+      { role: "user", content: [{ type: "text", text: "Create hello.txt." }] },
     ])
   }),
 )
@@ -593,7 +634,10 @@ it.effect("normalizes file data across AI SDK prompt parts", () =>
       event.sdk = { languageModel: () => recorder }
     })
 
-    const resolved = yield* aisdk.model(model("opaque-provider"))
+    const resolved = yield* aisdk.model({
+      ...model("opaque-provider"),
+      compatibility: { supportsSystemUpdates: true },
+    })
     const bytes = new Uint8Array([0, 1, 2, 3])
     const prepared = yield* sentOptions(
       ai.request({
@@ -623,6 +667,7 @@ it.effect("normalizes file data across AI SDK prompt parts", () =>
               value: [{ type: "file", uri: "data:image/png;base64,BAUG", mime: "image/png", name: "tool.png" }],
             },
           }),
+          Message.system("Continue."),
         ],
       }),
     )
@@ -673,6 +718,7 @@ it.effect("normalizes file data across AI SDK prompt parts", () =>
           { type: "file", mediaType: "image/png", data: "BAUG", filename: "tool.png" },
         ],
       },
+      { role: "system", content: "Continue." },
     ])
   }),
 )

@@ -490,12 +490,14 @@ export type StreamFunction = (
 /**
  * A language API from one function, served by a provider like a built-in one (`with` included). The request it gets
  * is normalized: tool namespaces flattened (definitions, past calls and results, a forced choice), chronological
- * system messages sent as `<system-update>` user text in place, tool updates folded into `request.tools`, and tool
- * schemas passed through unsanitized.
+ * system messages sent as `<system-update>` user text in place by default, tool updates folded into `request.tools`,
+ * and tool schemas passed through unsanitized.
  */
 export const make = <const Name extends string>(input: {
   readonly name: Name
   readonly kind: "language"
+  /** Preserve chronological system messages when the model's systemUpdates capability is enabled. */
+  readonly supportsSystemUpdates?: boolean
   readonly stream: StreamFunction
 }): Custom<Name> => ({
   name: input.name,
@@ -507,7 +509,7 @@ export const make = <const Name extends string>(input: {
     return Stream.unwrap(
       resolveApiKey(request.model.auth, request.apiKey).pipe(
         Effect.map((apiKey) =>
-          input.stream(normalize(request), { apiKey }).pipe(
+          input.stream(normalize(request, input.supportsSystemUpdates), { apiKey }).pipe(
             Stream.provideContext(RequestExecutor.clientContext(execute, middleware)),
             Stream.mapError((error) => (error instanceof AIError ? error : fromClientError(error))),
           ),
@@ -530,8 +532,9 @@ export const fromClientError = (error: HttpClientError.HttpClientError) => {
   })
 }
 
-const normalize = (request: LLMRequest): LLMRequest => {
+const normalize = (request: LLMRequest, supportsSystemUpdates = false): LLMRequest => {
   const flat = flattenRequest(request)
+  if (supportsSystemUpdates && request.model.capabilities?.systemUpdates) return flat
   return {
     ...flat,
     messages: flat.messages.map((message) => {

@@ -286,6 +286,7 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
   const api = Api.make({
     name: "ai-sdk",
     kind: "language",
+    supportsSystemUpdates: true,
     async *stream(request, context) {
       const options = await Promise.try(() => callOptions(request, packageName, modelID, optionKey)).catch(invalid)
       const result = await Promise.try(() => callFetch.run(context.fetch, () => language.doStream(options))).catch(
@@ -309,8 +310,10 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
   })
   return AISDKProvider.make(providerID, api).model(modelID, {
     compatibility: info.compatibility,
-    capabilities:
-      info.capabilities.temperature === undefined ? undefined : { temperature: info.capabilities.temperature },
+    capabilities: {
+      temperature: info.capabilities.temperature,
+      systemUpdates: info.compatibility?.supportsSystemUpdates,
+    },
   })
 }
 
@@ -469,9 +472,13 @@ function prompt(request: LLMRequest): LanguageModelV3Prompt {
 
 function message(input: Exclude<LLMRequest["messages"][number], ToolMessage>): LanguageModelV3Message[] {
   switch (input.role) {
-    case "system":
-      // The adapter hands chronological system updates over as `<system-update>` user text.
-      return []
+    case "system": {
+      const content = input.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n")
+      return content ? [{ role: "system", content }] : []
+    }
     case "user":
       return [{ role: "user", content: input.content.flatMap(userPart) }]
     case "assistant":
