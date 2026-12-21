@@ -1,4 +1,4 @@
-//! Store (values kept with the app, shared by every window), Contracts (delegated to
+//! Store (shared plugin values and window-local Side Question drafts), Contracts (delegated to
 //! `opencode_plugin_runtime::contracts`) and Console (the Studio output and command bar).
 
 use std::cell::{Cell, RefCell};
@@ -22,6 +22,8 @@ use super::{
 use crate::plugin_host::cx::{self, Dep};
 use crate::plugin_host::plugin::Kind;
 use crate::plugin_host::{console, vm::Vmx};
+
+pub(crate) mod side;
 
 /// Version counters by plugin then key.
 type Versions = FxHashMap<String, FxHashMap<String, u64>>;
@@ -340,6 +342,8 @@ fn finish_value(
     Ok(o)
 }
 
+/// Bind `name` and its `default` to the plugin in `vmx` using `ctx`.
+/// A `per_session` value takes the owning conversation as its first argument.
 fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_session: bool) -> JsResult<Val> {
     use crate::plugin_host::stores;
     let plugin = store_owner(vmx);
@@ -347,15 +351,35 @@ fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_s
     let o = ctx.new_object(4);
     let name: Rc<str> = name.into();
     let ns: Rc<str> = opencode_storage::plugin_namespace(&plugin).into();
+    // Capture the window once, and the server and folder when the plugin
+    // selects a conversation. A receipt may arrive after a switch or close.
+    let side = per_session && vmx.half.is_builtin("btw") && &*name == "threads";
+    let store: Rc<str> = if side {
+        method(ctx, o, "Scope", |ctx, args| {
+            let session = arg_str(ctx, args, 0)?;
+            cx::read(Dep::Server);
+            with_app("Store", |app| {
+                let (scope, known) = session_scope(app, &session, true);
+                if !known { cx::read(Dep::Session(session)); }
+                Ok(ctx.new_str(&scope))
+            })
+        });
+        with_app("Store", |app| Ok(side::name(&app.window.id).into()))?
+    } else {
+        name.clone()
+    };
     let read = {
         let (plugin, ns, name, default) = (plugin.clone(), ns.clone(), name.clone(), default);
+        let store = store.clone();
         // Bounded LRU of each key's value as last parsed, by its version: cleared on window rest.
         let parsed: Rc<RefCell<ParsedCache>> = Rc::default();
         register_parsed_cache(&parsed);
-        move |ctx: &mut HostCtx<'_>, session: &str| -> JsResult<Val> {
-            let key: Rc<str> = if per_session {
+        move |ctx: &mut HostCtx<'_>, session: &str, scope: Option<String>| -> JsResult<Val> {
+            let key: Rc<str> = if let Some(scope) = &scope {
+                stores::key(&store, scope).into()
+            } else if per_session {
                 with_app("Store", |app| {
-                    let (scope, folder_known) = session_scope(app, session);
+                    let (scope, folder_known) = session_scope(app, session, false);
                     // A session the server hasn't listed yet (a subagent's page at launch) has no
                     // folder, and its values are kept under its folder: what read this reads
                     // again, under the session's own key, once the server lists it.
@@ -372,14 +396,13 @@ fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_s
             if let Some(val) = parsed.borrow_mut().get(&key, version).map(|data| data_to_val(ctx, data)) {
                 return Ok(val);
             }
-            // A value saved before values were kept per server is under the bare session id.
-            let text = if per_session {
+            let text = if per_session && !side {
                 session_text(&plugin, &ns, &name, session, &key)
             } else {
                 stores::text(&plugin, &ns, &key)
             };
             if per_session && text.is_some() {
-                stores::touch(&plugin, &ns, &name, &key);
+                stores::touch(&plugin, &ns, &store, &key);
             }
             let data = text
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -390,16 +413,18 @@ fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_s
     };
     let write = {
         let (plugin, ns, name) = (plugin.clone(), ns, name.clone());
-        move |ctx: &HostCtx<'_>, session: &str, value: Val| -> JsResult<Val> {
+        move |ctx: &HostCtx<'_>, session: &str, value: Val, scope: Option<String>| -> JsResult<Val> {
             let json = Data::from_val(ctx, value).to_json().to_string();
-            let key = if per_session {
+            let key = if let Some(scope) = &scope {
+                stores::key(&store, scope)
+            } else if per_session {
                 with_app("Store", |app| Ok(stores::key(&name, &scope_session(app, session))))?
             } else {
                 name.to_string()
             };
             stores::set(&ns, &key, json);
             if per_session {
-                stores::touch(&plugin, &ns, &name, &key);
+                stores::touch(&plugin, &ns, &store, &key);
             }
             store_changed(&plugin, &key);
             Ok(Val::UNDEFINED)
@@ -408,15 +433,17 @@ fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_s
     if per_session {
         method(ctx, o, "Get", move |ctx, args| {
             let session = arg_str(ctx, args, 0)?;
-            read(ctx, &session)
+            let scope = if side { Some(arg_str(ctx, args, 1)?) } else { None };
+            read(ctx, &session, scope)
         });
         method(ctx, o, "Set", move |ctx, args| {
             let session = arg_str(ctx, args, 0)?;
-            write(ctx, &session, arg_val(args, 1))
+            let scope = if side { Some(arg_str(ctx, args, 2)?) } else { None };
+            write(ctx, &session, arg_val(args, 1), scope)
         });
     } else {
-        method(ctx, o, "Get", move |ctx, _| read(ctx, ""));
-        method(ctx, o, "Set", move |ctx, args| write(ctx, "", arg_val(args, 0)));
+        method(ctx, o, "Get", move |ctx, _| read(ctx, "", None));
+        method(ctx, o, "Set", move |ctx, args| write(ctx, "", arg_val(args, 0), None));
     }
     finish_value(ctx, vmx, o, (plugin, name), Dep::Store, store_version, "Store")
 }
@@ -425,22 +452,24 @@ fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_s
 /// the app's own), then its folder in base64 and its id; the session of a tab on another server
 /// takes that tab's server. A global value (no session) stays as it is.
 pub(crate) fn scope_session(app: &crate::App, session: &str) -> String {
-    session_scope(app, session).0
+    session_scope(app, session, false).0
 }
 
-/// [`scope_session`], and whether the session's folder is known: it isn't while the server
-/// hasn't listed the session and no tab holds it, and the scope then names no folder.
-fn session_scope(app: &crate::App, session: &str) -> (String, bool) {
+/// Resolve `session` in `app` and report whether its folder is known.
+/// With `active_only`, another server's tab cannot supply even a fallback folder.
+fn session_scope(app: &crate::App, session: &str, active_only: bool) -> (String, bool) {
     use opencode_kit::servers::key::{base64_url_encode, session_route_key, session_state_key};
     if session.is_empty() {
         return (String::new(), true);
     }
-    let tab = app.tabs.iter().find(|t| t.id == session && !t.is_draft());
-    let server =
-        tab.map_or_else(|| crate::servers::runtime::active(app).clone(), |t| t.server.clone());
+    let active = crate::servers::runtime::active(app);
+    let mut matching = app.tabs.iter().filter(|t| t.id == session && !t.is_draft());
+    let tab = matching.clone().find(|t| t.server == *active)
+        .or_else(|| if active_only { None } else { matching.next() });
+    let server = tab.map_or(active, |t| &t.server);
     let directory = app
         .session(session)
-        .filter(|_| server == *crate::servers::runtime::active(app))
+        .filter(|_| server == active)
         .map(|s| s.directory.clone())
         .or_else(|| tab.map(|t| t.directory.clone()))
         .unwrap_or_default();

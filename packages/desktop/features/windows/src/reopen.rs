@@ -193,6 +193,7 @@ mod native {
                     store.documents().set(&kept_draft(&id, key), None);
                 }
             }
+            host::forget_drafts(store, &id);
             store.state().delete(NAMESPACE, &id);
         }
         store.state().set_json(NAMESPACE, "index", &kept);

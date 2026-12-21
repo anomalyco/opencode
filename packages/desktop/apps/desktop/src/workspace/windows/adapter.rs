@@ -135,6 +135,13 @@ fn build_env() -> WindowsEnv {
             set_frame: crate::storage::set_frame,
             #[cfg(not(target_arch = "wasm32"))]
             forget_window: crate::storage::forget_window,
+            #[cfg(not(target_arch = "wasm32"))]
+            release_drafts: |id| {
+                use crate::plugin_host::services::store::side;
+                crate::plugin_host::stores::release("plugin.btw", &side::name(id));
+            },
+            #[cfg(not(target_arch = "wasm32"))]
+            forget_drafts: crate::plugin_host::services::store::side::forget,
             #[cfg(target_arch = "wasm32")]
             forget_web_window: crate::storage::forget_web_window,
             #[cfg(not(target_arch = "wasm32"))]

@@ -287,7 +287,11 @@ mod native {
         // A window closed while others stay is kept, to open again (`reopen`).
         if !keep {
             // Where it was: as it closed, or (closed minimized) as it last settled.
-            reopen_impl::keep_closed_window(host, frame.or(latest));
+            super::super::host::release_drafts(&id);
+            if !reopen_impl::keep_closed_window(host, frame.or(latest)) {
+                let closed = id.clone();
+                super::super::host::storage_with_storage(move |s| super::super::host::forget_drafts(s, &closed));
+            }
         }
         let registered = registry::contains_open(&id);
         let effect = if registered {

@@ -125,6 +125,10 @@ pub struct WindowsStorage {
     pub set_frame: fn(&str, WindowFrame),
     #[cfg(not(target_arch = "wasm32"))]
     pub forget_window: fn(&str),
+    #[cfg(not(target_arch = "wasm32"))]
+    pub release_drafts: fn(&str),
+    #[cfg(not(target_arch = "wasm32"))]
+    pub forget_drafts: fn(&opencode_storage::Storage, &str),
     #[cfg(target_arch = "wasm32")]
     pub forget_web_window: fn(&str),
     #[cfg(not(target_arch = "wasm32"))]
@@ -352,6 +356,18 @@ pub(super) fn storage_forget_window(id: &str) {
     if let Some(e) = ENV.get() {
         (e.storage.forget_window)(id);
     }
+}
+
+/// Release in-memory drafts for the closed window `id` while it can still be reopened.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn release_drafts(id: &str) {
+    if let Some(e) = ENV.get() { (e.storage.release_drafts)(id); }
+}
+
+/// Delete drafts from `store` when window `id` leaves the reopen history.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn forget_drafts(store: &opencode_storage::Storage, id: &str) {
+    if let Some(e) = ENV.get() { (e.storage.forget_drafts)(store, id); }
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -127,22 +127,22 @@ pub fn forget_window(id: &str) {
     with(|s| { s.windows().forget(id); s.commit_soon(); }, |_, queued| queued.forgotten.push(id.to_owned()));
 }
 
-/// Removes an expired inactive browser sub-tab window's `localStorage` namespace AND its
-/// obsolete IndexedDB draft documents.
+/// Remove the expired browser window `id` and its drafts. The browser provides
+/// window rows immediately, but the attachment index arrives after startup.
 #[cfg(target_arch = "wasm32")]
 pub fn forget_web_window(id: &str) {
     let name = opencode_storage::window_namespace(id);
-    let prefix = format!("{name}:");
-    with(
-        |s| {
-            let drafts = s.documents().keys(&prefix);
-            s.state().clear(&name);
-            for key in drafts {
-                s.documents().set(&key, None);
+    let id = id.to_owned();
+    super::with_storage(move |s| {
+        crate::plugin_host::services::store::side::forget(s, &id);
+        s.state().clear(&name);
+        let store = s.clone();
+        s.on_docs_index_ready(Box::new(move || {
+            for key in store.documents().keys(&format!("{name}:")) {
+                store.documents().set(&key, None);
             }
-        },
-        |_, _| {},
-    );
+        }));
+    });
 }
 
 /// Records the most recently written browser tab window ID (both primary `browser.<hash>` and

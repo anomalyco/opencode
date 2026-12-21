@@ -1,6 +1,6 @@
 //! Each plugin's own values (the `Store` service): rows of `plugin.<id>` in the app's database,
-//! as Desktop's main process keeps them (`plugin/storage.ts`), one copy for both halves and every
-//! window. Reads come from memory: the storage's cache once the plugin's namespace is loaded,
+//! as Desktop's main process keeps them (`plugin/storage.ts`). Side Question drafts belong
+//! to a single window. Reads come from memory: the storage's cache once the plugin's namespace is loaded,
 //! which happens before the plugin starts ([`load`]); the boot record for the plugins the first
 //! frame starts, before anything else is read. Writes go behind with the rest of the app's state
 //! (250 ms, and on hide, close and quit); an unchanged value writes nothing.
@@ -8,7 +8,7 @@
 //! Per-session values keep the [`MAX_SESSIONS`] sessions used last, per store (Desktop's
 //! `MAX_SESSION_KEYS`): the order is a host row, `rune.recent:<name>`, written only when it
 //! changes; a read of a session's value (once per change of it, as the value's memo reads) or a
-//! write moves the session first, and the session that falls off the end goes with its value.
+//! write moves the session first. Values outside the list expire unless they contain local work.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -111,7 +111,7 @@ fn move_first(plugin: &str, ns: &str, name: &str, key: &str) {
     let index = format!("{}recent:{name}", opencode_storage::HOST_KEY_PREFIX);
     let (changed, evicted) = STORES.with_borrow_mut(|s| {
         let list = s.recent.entry(ns.to_owned()).or_default().entry(name.to_owned()).or_insert_with(|| stored_order(ns, name, &index));
-        if list.first().map(String::as_str) == Some(key) {
+        if list.len() <= MAX_SESSIONS && list.first().map(String::as_str) == Some(key) {
             return (None, Vec::new());
         }
         list.retain(|k| k != key);
@@ -126,9 +126,25 @@ fn move_first(plugin: &str, ns: &str, name: &str, key: &str) {
         });
     }
     for gone in evicted {
+        if !crate::plugin_host::services::store::side::disposable(ns, &gone) {
+            continue;
+        }
         crate::storage::delete(ns, &gone);
         crate::plugin_host::services::store::store_changed(plugin, &gone);
     }
+}
+
+/// Release this thread's recent index for a closed window's store `name` in
+/// namespace `ns`. Reopening the window reads the persisted order again.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn release(ns: &str, name: &str) {
+    STORES.with_borrow_mut(|s| {
+        if let Some(stores) = s.recent.get_mut(ns) {
+            stores.remove(name);
+            if stores.is_empty() { s.recent.remove(ns); }
+        }
+        s.waiting.retain(|(_, store, _)| store != name);
+    });
 }
 
 /// Store `name`'s sessions as last saved, put right against the rows there are: a listed session
