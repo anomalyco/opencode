@@ -1,8 +1,15 @@
 import { AISDK } from "@opencode/core/aisdk"
 import { beforeEach, describe, expect, mock } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { TestClock } from "effect/testing"
-import type { WorkflowDiscoveryConfig, WorkflowDiscoveryOptions, WorkflowDiscoveryResult } from "gitlab-ai-provider"
+import type {
+  DiscoveredProxyModel,
+  ProxyDiscoveryOptions,
+  WorkflowDiscoveryConfig,
+  WorkflowDiscoveryOptions,
+  WorkflowDiscoveryResult,
+} from "gitlab-ai-provider"
+import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
@@ -11,6 +18,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { GitLabPlugin } from "@opencode/core/plugin/provider/gitlab"
 import { Provider } from "@opencode/core/provider"
+import { Document, Info } from "@opencode/schema/config"
 import { withEnv } from "../fixture/env"
 import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
@@ -23,7 +31,9 @@ const discoverWorkflowModels = mock(
     project: null,
   }),
 )
+const discoverProxyModels = mock(async (_options?: ProxyDiscoveryOptions): Promise<DiscoveredProxyModel[]> => [])
 const it = testEffect(PluginTestLayer)
+const decode = Schema.decodeUnknownSync(Info)
 const providerID = Provider.ID.gitlab
 const integrationID = Integration.ID.make("gitlab")
 
@@ -49,6 +59,36 @@ const discovered: WorkflowDiscoveryResult = {
   ],
 }
 
+const proxyModels: DiscoveredProxyModel[] = [
+  {
+    id: "duo-chat-gemini-4-neon",
+    ref: "gemini_4_neon_vertex",
+    name: "Gemini 4 Neon",
+    provider: "google",
+    providerModel: "gemini-4-neon",
+    context: 1_000_000,
+    output: 65_000,
+    thinkingLevel: "low",
+  },
+  {
+    id: "duo-chat-sonnet-5",
+    ref: "claude_sonnet_5",
+    name: "Claude Sonnet 5",
+    provider: "anthropic",
+    providerModel: "claude-sonnet-5",
+    context: 200_000,
+    output: 64_000,
+  },
+]
+
+// The flag is off outside local and dev builds, so each test sets it the way a user would.
+const modelsYmlFlag = Effect.fn(function* (enabled: boolean) {
+  const config = yield* Config.Test
+  yield* config.setEntries([
+    new Document({ type: "document", info: decode({ experimental: { gitlab_models_yml: enabled } }) }),
+  ])
+})
+
 const discoveryFixture = Effect.gen(function* () {
   const integrations = yield* Integration.Service
   const providers = yield* Provider.Service
@@ -61,6 +101,7 @@ const discoveryFixture = Effect.gen(function* () {
       provider.package = Provider.aisdk("gitlab-ai-provider")
     })
     editor.models.update(providerID, Model.ID.make("duo-chat-sonnet-5"), () => {})
+    editor.models.update(providerID, Model.ID.make("duo-chat-opus-4-5"), () => {})
   })
   return { providers, models: yield* Model.Service, credentials: yield* Credential.Service }
 })
@@ -81,6 +122,11 @@ void mock.module("gitlab-ai-provider", () => ({
     }
   },
   discoverWorkflowModels,
+  discoverProxyModels,
+  MODEL_MAPPINGS: {
+    "duo-chat-opus-5-5": { provider: "anthropic", model: "claude-opus-5-5" },
+    "duo-workflow-sonnet-5": { provider: "workflow", model: "claude_sonnet_5" },
+  },
   isWorkflowModel: (id: string) => id === "duo-workflow" || id === "duo-workflow-exact",
 }))
 
@@ -88,7 +134,141 @@ describe("GitLabPlugin", () => {
   beforeEach(() => {
     discoverWorkflowModels.mockReset()
     discoverWorkflowModels.mockResolvedValue({ models: [], project: null })
+    discoverProxyModels.mockReset()
+    discoverProxyModels.mockResolvedValue([])
   })
+
+  it.effect("replaces models.dev with models.yml on gitlab.com, limited to the workflow refs", () =>
+    withEnv({ GITLAB_TOKEN: undefined, GITLAB_INSTANCE_URL: undefined }, () =>
+      Effect.gen(function* () {
+        const fixture = yield* discoveryFixture
+        const aisdk = yield* AISDK.Service
+        yield* modelsYmlFlag(true)
+        yield* fixture.credentials.create({ integrationID, value: { type: "key", key: "pat-token" } })
+        discoverWorkflowModels.mockResolvedValue(discovered)
+        discoverProxyModels.mockResolvedValue(proxyModels)
+        yield* addPlugin()
+        yield* drain
+
+        expect(discoverProxyModels).toHaveBeenCalledTimes(1)
+        expect(discoverProxyModels.mock.calls[0]![0]).toEqual({
+          availableRefs: ["new_model_ref", "__default__duo_agent_platform_agentic_chat"],
+        })
+        // duo-chat-opus-4-5 is only on models.dev, so it goes.
+        expect((yield* fixture.models.available()).map((model) => model.id).sort()).toEqual([
+          Model.ID.make("duo-chat-gemini-4-neon"),
+          Model.ID.make("duo-chat-sonnet-5"),
+          Model.ID.make("duo-workflow-default"),
+          Model.ID.make("duo-workflow-new-model"),
+        ])
+        expect(yield* fixture.models.get(providerID, Model.ID.make("duo-chat-sonnet-5"))).toMatchObject({
+          name: "Claude Sonnet 5",
+          limit: { context: 200_000, output: 64_000 },
+        })
+        const model = (yield* fixture.models.get(providerID, Model.ID.make("duo-chat-gemini-4-neon")))!
+        expect(model).toMatchObject({
+          name: "Gemini 4 Neon",
+          package: "aisdk:gitlab-ai-provider",
+          limit: { context: 1_000_000, output: 65_000 },
+          capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"], temperature: false },
+          cost: [],
+        })
+        expect(model.variants.map((variant) => variant.id)).toEqual(
+          ["low", "medium", "high"].map((id) => Model.VariantID.make(id)),
+        )
+        const result = yield* aisdk.runLanguage({
+          model,
+          options: {},
+          sdk: { agenticChat: (id: string) => ({ id }) },
+        })
+        expect(result.language as unknown).toEqual({ id: "duo-chat-gemini-4-neon" })
+      }),
+    ),
+  )
+
+  it.effect("lists every models.yml model for a GITLAB_TOKEN user", () =>
+    withEnv({ GITLAB_TOKEN: "env-token", GITLAB_INSTANCE_URL: undefined }, () =>
+      Effect.gen(function* () {
+        const fixture = yield* discoveryFixture
+        yield* modelsYmlFlag(true)
+        discoverProxyModels.mockResolvedValue(proxyModels)
+        yield* addPlugin()
+        yield* drain
+
+        expect(discoverWorkflowModels).not.toHaveBeenCalled()
+        expect(discoverProxyModels).toHaveBeenCalledTimes(1)
+        expect(discoverProxyModels.mock.calls[0]![0]).toEqual({ availableRefs: undefined })
+        expect((yield* fixture.models.available()).map((model) => model.id).sort()).toEqual([
+          Model.ID.make("duo-chat-gemini-4-neon"),
+          Model.ID.make("duo-chat-sonnet-5"),
+        ])
+      }),
+    ),
+  )
+
+  it.effect("lists only workflow models for other instances", () =>
+    withEnv({ GITLAB_TOKEN: undefined, GITLAB_INSTANCE_URL: "https://self-managed.gitlab.example" }, () =>
+      Effect.gen(function* () {
+        const fixture = yield* discoveryFixture
+        yield* modelsYmlFlag(true)
+        yield* fixture.credentials.create({ integrationID, value: { type: "key", key: "pat-token" } })
+        discoverWorkflowModels.mockResolvedValue(discovered)
+        discoverProxyModels.mockResolvedValue(proxyModels)
+        yield* addPlugin()
+        yield* drain
+
+        expect(discoverWorkflowModels).toHaveBeenCalledTimes(1)
+        expect(discoverProxyModels).not.toHaveBeenCalled()
+        expect((yield* fixture.models.available()).map((model) => model.id).sort()).toEqual([
+          Model.ID.make("duo-workflow-default"),
+          Model.ID.make("duo-workflow-new-model"),
+        ])
+      }),
+    ),
+  )
+
+  it.effect("keeps the models.dev list while the flag is off", () =>
+    withEnv({ GITLAB_TOKEN: undefined, GITLAB_INSTANCE_URL: undefined }, () =>
+      Effect.gen(function* () {
+        const fixture = yield* discoveryFixture
+        yield* modelsYmlFlag(false)
+        yield* fixture.credentials.create({ integrationID, value: { type: "key", key: "pat-token" } })
+        discoverProxyModels.mockResolvedValue(proxyModels)
+        yield* addPlugin()
+        yield* drain
+
+        expect(discoverProxyModels).not.toHaveBeenCalled()
+        expect((yield* fixture.models.available()).map((model) => model.id).sort()).toEqual([
+          Model.ID.make("duo-chat-opus-4-5"),
+          Model.ID.make("duo-chat-sonnet-5"),
+        ])
+      }),
+    ),
+  )
+
+  it.effect("falls back to the SDK's built-in chat models when models.yml is unavailable", () =>
+    withEnv({ GITLAB_TOKEN: undefined, GITLAB_INSTANCE_URL: undefined }, () =>
+      Effect.gen(function* () {
+        const fixture = yield* discoveryFixture
+        yield* modelsYmlFlag(true)
+        yield* fixture.credentials.create({ integrationID, value: { type: "key", key: "pat-token" } })
+        discoverWorkflowModels.mockResolvedValue(discovered)
+        discoverProxyModels.mockRejectedValue(new Error("models.yml unavailable"))
+        yield* addPlugin()
+        yield* drain
+
+        expect(discoverProxyModels).toHaveBeenCalledTimes(1)
+        expect((yield* fixture.models.available()).map((model) => model.id).sort()).toEqual([
+          Model.ID.make("duo-chat-opus-5-5"),
+          Model.ID.make("duo-workflow-default"),
+          Model.ID.make("duo-workflow-new-model"),
+        ])
+        expect(yield* fixture.models.get(providerID, Model.ID.make("duo-chat-opus-5-5"))).toMatchObject({
+          name: "claude-opus-5-5",
+        })
+      }),
+    ),
+  )
 
   it.effect("discovers workflow models for the location and exposes their refs in the model registry", () =>
     withEnv({ GITLAB_TOKEN: undefined }, () =>
@@ -112,6 +292,7 @@ describe("GitLabPlugin", () => {
         expect(config.instanceUrl).toBe("https://configured.gitlab.example")
         expect(config.getHeaders()).toEqual({ "PRIVATE-TOKEN": "pat-token" })
         expect((yield* fixture.models.available()).map((model) => model.id).sort()).toEqual([
+          Model.ID.make("duo-chat-opus-4-5"),
           Model.ID.make("duo-chat-sonnet-5"),
           Model.ID.make("duo-workflow-default"),
           Model.ID.make("duo-workflow-new-model"),

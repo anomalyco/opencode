@@ -41,6 +41,8 @@ export const registry = {
     "Offer Portkey in /connect and load the models a Portkey API key can use from its Model Catalog, with limits, capabilities and prices from models.dev.",
   bifrost:
     "Offer Bifrost in /connect and load the models a Bifrost virtual key can use from the gateway, with its limits and prices and capabilities from models.dev.",
+  gitlab_models_yml:
+    "List the GitLab Duo chat models from the gitlab.com AI Gateway's models.yml instead of models.dev, with reasoning levels derived from the model family. Self-managed and Dedicated instances list only their Agent Platform models.",
   browser_stream_tunnel:
     "Stream remote desktop browser TCP traffic over one prewarmed, ticket-authenticated binary WebSocket per live browser attachment instead of per-chunk RPC.",
   rich_media:

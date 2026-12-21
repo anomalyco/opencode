@@ -3169,6 +3169,7 @@ export type ConfigEntry =
           sqlite_fts?: boolean
           portkey?: boolean
           bifrost?: boolean
+          gitlab_models_yml?: boolean
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
