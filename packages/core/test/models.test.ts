@@ -292,14 +292,14 @@ describe("ModelsDev Service", () => {
           models: {
             ...fixture.acme.models,
             "acme-responses": sourceModel("acme-responses", {
-              capabilities: { tools: { supported: true }, reasoning: { supported: true, effort: ["high"] } },
+              capabilities: { tools: { supported: true }, reasoning: { supported: true, effort: ["low"] } },
               api: {
                 responses: {
                   base_url: "https://api.acme.test/v1",
                   sdk: { aisdk: "@ai-sdk/openai", opencodeai: "@opencode/ai/providers/openai/responses" },
                   capabilities: {
                     tools: { freeform: ["text", "future-grammar", "lark"] },
-                    additional_reasoning_efforts: ["disabled", "future-effort"],
+                    reasoning: { supported: true, effort: ["high", "disabled"] },
                     effort_updates: true,
                     system_updates: true,
                   },
@@ -308,6 +308,20 @@ describe("ModelsDev Service", () => {
                   base_url: "https://other.acme.test/v1",
                   sdk: { aisdk: "@ai-sdk/openai" },
                   capabilities: { tools: { freeform: ["regex"] } },
+                },
+              },
+            }),
+            "acme-chat": sourceModel("acme-chat", {
+              capabilities: { tools: { supported: true }, reasoning: { supported: true, effort: ["low", "max"] } },
+              api: {
+                "chat-completions": {
+                  base_url: "https://api.acme.test/v1",
+                  sdk: { opencodeai: "@opencode/ai/providers/openai/chat" },
+                  capabilities: { reasoning: { supported: true, effort: ["low"] } },
+                },
+                responses: {
+                  sdk: { opencodeai: "@opencode/ai/providers/openai/responses" },
+                  capabilities: { reasoning: { supported: true, effort: ["max", "disabled"] } },
                 },
               },
             }),
@@ -352,6 +366,7 @@ describe("ModelsDev Service", () => {
       expect(acmeModel("acme-responses")?.package).toBe("@opencode/ai/providers/openai/responses")
       expect(acmeModel("acme-responses")?.variants.map((variant) => String(variant.id))).toEqual(["high", "persistent"])
       expect(acmeModel("acme-responses")?.variants.at(-1)?.settings?.reasoningEffort).toBe("disabled")
+      expect(acmeModel("acme-chat")?.variants.map((variant) => String(variant.id))).toEqual(["low"])
       expect(acmeModel("acme-responses")?.settings).toBeUndefined()
       expect(acmeModel("acme-responses")?.capabilities.freeform).toEqual(["text", "lark"])
       expect(acmeModel("acme-1")?.capabilities.freeform).toBeUndefined()

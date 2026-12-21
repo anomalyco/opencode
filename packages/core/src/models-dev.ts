@@ -67,6 +67,10 @@ const SourceCost = Schema.Struct({
 })
 type SourceCost = typeof SourceCost.Type
 
+const SourceReasoning = ConfigProvider.Reasoning.mapMembers(
+  ([off, on]) => [off, on.mapFields((fields) => ({ ...fields, default: Schema.optional(Schema.Unknown) }))] as const,
+)
+
 // API entries and modes are lists models.dev keeps adding to, so each is decoded on its own and an
 // entry this version doesn't understand is skipped instead of failing the model.
 const SourceApi = Schema.Struct({
@@ -75,7 +79,7 @@ const SourceApi = Schema.Struct({
     Schema.Struct({
       // Format names this version doesn't know are skipped when the route is built.
       tools: Schema.optional(Schema.Struct({ freeform: Schema.optional(Schema.Array(Schema.String)) })),
-      additional_reasoning_efforts: Schema.optional(Schema.Array(Schema.String)),
+      reasoning: Schema.optional(SourceReasoning),
       // Mid-conversation changes the API takes without breaking the prompt cache.
       effort_updates: Schema.optional(Schema.Boolean),
       system_updates: Schema.optional(Schema.Boolean),
@@ -113,10 +117,7 @@ const SourceModel = Schema.Struct({
   modalities: Schema.Struct({ input: Schema.Array(Schema.String), output: Schema.Array(Schema.String) }),
   capabilities: Schema.Struct({
     tools: Schema.Struct({ supported: Schema.Boolean }),
-    reasoning: ConfigProvider.Reasoning.mapMembers(
-      ([off, on]) =>
-        [off, on.mapFields((fields) => ({ ...fields, default: Schema.optional(Schema.Unknown) }))] as const,
-    ),
+    reasoning: SourceReasoning,
     temperature: Schema.optional(Schema.Boolean),
     // The faster and slower ways the provider serves the model, such as "priority" or "flex".
     service_tier: Schema.optional(Schema.Array(Schema.String)),
@@ -216,7 +217,7 @@ const decodeModalities = Schema.decodeUnknownOption(SourceModel.fields.modalitie
 
 type Route = {
   readonly protocol: string
-  readonly persistent?: boolean
+  readonly reasoning?: typeof SourceReasoning.Type
   /** Unset for a realtime model: a voice session starts through its API, not a package. */
   readonly package?: string
   readonly freeform?: Model.Capabilities["freeform"]
@@ -474,7 +475,7 @@ function route(
   const compatibility = routeCompatibility(api)
   return {
     protocol,
-    persistent: protocol === "responses" && api.capabilities?.additional_reasoning_efforts?.includes("disabled"),
+    reasoning: api.capabilities?.reasoning,
     package: packageName,
     freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
     // An empty base_url is how models.dev says it has no URL for the API.
@@ -870,13 +871,13 @@ function modelInfo(
     body: input.request?.body ? { ...input.request.body } : undefined,
   }
   if (!source.route.package) return info
-  const reasoning = model.capabilities.reasoning
+  const reasoning = source.route.reasoning ?? model.capabilities.reasoning
   const variants =
     input.variants ?? Variant.resolve({ ...info, package: source.route.package }, Variant.supports(reasoning))
   const preferred = defaultVariant(reasoning, variants)
   return {
     ...info,
-    variants: !input.variants && source.route.persistent ? [...variants, Variant.persistent()] : variants,
+    variants,
     ...(preferred && { experimental: { ...info.experimental, defaultVariant: preferred } }),
   }
 }

@@ -4,6 +4,7 @@ import type { SessionRequest } from "@opencode/plugin/effect/session"
 import { Clock, Effect, Option, Schema, Stream } from "effect"
 import { Model } from "../model.js"
 import { Provider } from "../provider.js"
+import { ProviderPackages } from "../provider-packages.js"
 import { Session } from "../session.js"
 import { SessionMessage } from "../session/message.js"
 import { Variant } from "../variant.js"
@@ -45,6 +46,8 @@ export const PersistentPlugin = define({
       for (const model of models.list(Provider.ID.openai)) {
         if ((model.modelID ?? model.id) !== "gpt-6.3-astra" || model.variants.some((v) => v.id === "persistent"))
           continue
+        const specifier = model.package ?? models.provider.get(model.providerID)?.provider.package
+        if (ProviderPackages.get(specifier)?.api === "chat-completions") continue
         models.update(model.providerID, model.id, (draft) => {
           draft.variants.push(Variant.persistent())
         })

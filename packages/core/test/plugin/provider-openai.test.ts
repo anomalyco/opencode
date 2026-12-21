@@ -733,7 +733,16 @@ describe("OpenAIPlugin", () => {
             activation: "auto",
             package: "@opencode/ai/providers/openai",
           }),
-          models: [astra, astra62],
+          models: [
+            astra,
+            astra62,
+            Model.Info.make({
+              ...astra,
+              id: Model.ID.make("astra-chat"),
+              modelID: astra.id,
+              package: "@opencode/ai/providers/openai/chat",
+            }),
+          ],
         })
       })
       yield* credentials.create({
@@ -760,6 +769,10 @@ describe("OpenAIPlugin", () => {
       expect(
         required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.2-astra"))).variants.map((v) => v.id),
       ).toEqual([Model.VariantID.make("high")])
+
+      expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("astra-chat"))).variants).toEqual(
+        astra.variants,
+      )
 
       // Switching to OAuth keeps the same persistent variant.
       yield* credentials.create({
