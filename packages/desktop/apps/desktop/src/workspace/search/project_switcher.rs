@@ -116,6 +116,10 @@ impl ProjectSwitcherHost for App {
         App::set_draft_dir(self, directory);
     }
 
+    fn apply_default_destination(&mut self) {
+        App::apply_default_destination(self);
+    }
+
     fn note_existing_worktree(&mut self, project_id: &str, directory: String) {
         App::note_existing_worktree(self, project_id, directory);
     }
