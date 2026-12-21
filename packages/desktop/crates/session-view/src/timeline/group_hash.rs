@@ -238,7 +238,7 @@ pub(super) fn detail_of<S: TimelineHost>(
     inner::detail_of(s, t, range, detail, script_diffs, flatten_cm)
 }
 
-fn detail_part_hash(p: &Part) -> u64 {
+pub(crate) fn detail_part_hash(p: &Part) -> u64 {
     let mut h = DefaultHasher::new();
     match p {
         Part::Tool(t) => {
@@ -256,7 +256,7 @@ fn detail_part_hash(p: &Part) -> u64 {
     h.finish()
 }
 
-pub(super) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut impl Hasher) {
+pub(crate) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut impl Hasher) {
     use opencode_kit::model::{Finished, ModelRef, NoticeKind};
     let hash_model = |m: &ModelRef, h: &mut _| {
         let ModelRef { id, provider, variant } = m;

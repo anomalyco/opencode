@@ -110,6 +110,11 @@ pub(crate) fn raw_output<S: TimelineHost>(s: &S, session: &str, id: &str) -> Opt
     })
 }
 
+#[inline]
+pub(crate) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> bool {
+    execute::can_view_code(s, session, id)
+}
+
 /// Unchanged lines around each change in a diff of two texts: jsdiff's default, which Desktop's
 /// text diffs keep (`createTwoFilesPatch`, Pierre's `parseDiffFromFile`), where `git diff` keeps
 /// three.

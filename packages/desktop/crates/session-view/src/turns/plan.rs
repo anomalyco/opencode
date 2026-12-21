@@ -2,11 +2,9 @@
 //! the full plan even when the virtual list is showing just its rising suffix.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
-use std::mem::discriminant;
 use std::rc::Rc;
 
-use opencode_kit::model::{Finished, Notice, NoticeKind, Outcome, ToolPart};
+use opencode_kit::model::{NoticeKind, Outcome, ToolStatus};
 
 use super::blocks::{has_open_thought, with_key};
 use super::view::{is_work, item_key, plan, step_foot, step_head};
@@ -216,10 +214,13 @@ fn compute_run_flags(slice: &[Step<'_>], after_changes: &HashSet<&str>, output_a
                 if math || fence || url || ses || tick || body.may_have_pipe() { flags |= RUN_TEXT_AUX; }
                 if body.may_have_image() || url || body.may_have_video_link() || tick || ses { flags |= RUN_MEDIA; }
             }
-            Step::Change { msg, script, index, .. } => {
+            Step::Change { msg, script, index, payload, .. } => {
                 flags |= RUN_TOOL | RUN_FILE_DIFF;
                 has_change = true;
                 if has_out && with_key(format_args!("{msg}-{script}-file-{index}"), |k| output_after.contains_key(k)) { flags |= RUN_OUTPUT_AFTER; }
+                if payload.summary().shell_id().is_some()
+                    && crate::tools::shell_follow(&crate::tools::Call::from_payload(script, "patch", &ToolStatus::Completed, payload), |_| false).is_some()
+                { flags |= RUN_SHELL; }
             }
             _ => {
                 let Some(t) = st.tool_ref() else { continue };
@@ -231,7 +232,7 @@ fn compute_run_flags(slice: &[Step<'_>], after_changes: &HashSet<&str>, output_a
                 if super::codemode::split_tool_namespace(t.name).is_some()
                     && crate::tools::codemode::mcp_min_width(t.summary(), t.name, t.summary().repeat_count()).is_some_and(|w| w.is_finite() && w > 0.0)
                 { flags |= RUN_MCP_WIDTH; }
-                if matches!(t.name, "shell" | "bash")
+                if t.summary().shell_id().is_some()
                     && crate::tools::shell_follow(&crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload), |_| false).is_some()
                 { flags |= RUN_SHELL; }
             }
@@ -239,29 +240,4 @@ fn compute_run_flags(slice: &[Step<'_>], after_changes: &HashSet<&str>, output_a
     }
     if check_fallback && has_change && has_fallback(slice) { flags |= RUN_SCRIPT_FB; }
     flags
-}
-
-/// Hashes `n`'s content fields equivalent to `timeline::group_hash::hash_notice_kind`.
-pub(super) fn hash_notice_content(n: &Notice, h: &mut impl Hasher) {
-    (&n.id, discriminant(&n.kind)).hash(h);
-    match &n.kind {
-        NoticeKind::Agent { agent, previous } => (agent, previous).hash(h),
-        NoticeKind::Model { model, previous } => (model, previous).hash(h),
-        NoticeKind::Moved { directory, previous } => (directory, previous).hash(h),
-        NoticeKind::Instructions { sources } => sources.hash(h),
-        NoticeKind::Restart | NoticeKind::Idle(_) => {}
-        NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child, shell_result }) => (agent, subagent, discriminant(outcome), data, required, shell, child, shell_result).hash(h),
-        NoticeKind::Job { id, description, script, required, body } => (id, description, script.as_ref().map(discriminant), required, body).hash(h),
-        NoticeKind::Text(text) => text.hash(h),
-    }
-}
-
-/// Hashes `t`'s identity, summary hashes, and attachments equivalent to `group_hash::detail_part_hash`.
-pub(super) fn hash_tool_part(t: &ToolPart, h: &mut impl Hasher) {
-    let files = t.files();
-    (0u8, &*t.id, &t.name, discriminant(&t.status), files.len(),
-        t.payload.summary().input.input_hash, t.payload.summary().metadata_hash).hash(h);
-    for f in files {
-        (&f.mime, &f.name, &f.media, f.bytes.len(), f.media.is_none().then(|| f.bytes.as_ptr() as usize)).hash(h);
-    }
 }
