@@ -599,7 +599,7 @@ fn step_ver(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, (ski
                     _ => None,
                 };
                 detail_part_hash(part).hash(&mut h);
-                if !live && kind == LocKind::Direct && sum.shell_message { crate::knobs::working_shimmer_knobs(ctx.knobs).hash(&mut h); }
+                if !live && (sum.shell_message || flat_call.is_some()) { crate::knobs::working_shimmer_knobs(ctx.knobs).hash(&mut h); }
                 let parent_src: Option<&str> = (!t.id.is_empty()).then_some(t.id.as_ref());
                 let ok = match kind {
                     LocKind::Direct => {
