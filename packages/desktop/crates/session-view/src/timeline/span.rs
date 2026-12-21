@@ -296,45 +296,21 @@ impl<'a> TurnBuild<'a> {
         script_diffs: bool,
         flatten_cm: bool,
         turn_diffs: bool,
+        allow_head: bool,
     ) -> bool {
-        match std::mem::take(self) {
-            Self::Idle => false,
-            Self::Shell { start, steps } => {
-                turn_cache::rows(
-                    host,
-                    t,
-                    out,
-                    &steps,
-                    start,
-                    start,
-                    end,
-                    live,
-                    detail,
-                    script_diffs,
-                    flatten_cm,
-                    turn_diffs,
-                );
-                false
-            }
-            Self::Assistant {
-                start,
-                prefix_end,
-                steps,
-            } => turn_cache::rows(
-                host,
-                t,
-                out,
-                &steps,
-                prefix_end,
-                start,
-                end,
-                live,
-                detail,
-                script_diffs,
-                flatten_cm,
-                turn_diffs,
-            ),
-        }
+        self.flush_extended(
+            host,
+            t,
+            out,
+            Vec::new(),
+            end,
+            live,
+            detail,
+            script_diffs,
+            flatten_cm,
+            turn_diffs,
+            allow_head,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -350,11 +326,14 @@ impl<'a> TurnBuild<'a> {
         script_diffs: bool,
         flatten_cm: bool,
         turn_diffs: bool,
-    ) {
+        allow_head: bool,
+    ) -> bool {
         match std::mem::take(self) {
-            Self::Idle => {}
+            Self::Idle => false,
             Self::Shell { start, mut steps } => {
-                steps.extend(extra);
+                if !extra.is_empty() {
+                    steps.extend(extra);
+                }
                 turn_cache::rows(
                     host,
                     t,
@@ -368,14 +347,18 @@ impl<'a> TurnBuild<'a> {
                     script_diffs,
                     flatten_cm,
                     turn_diffs,
+                    false,
                 );
+                false
             }
             Self::Assistant {
                 start,
                 prefix_end,
                 mut steps,
             } => {
-                steps.extend(extra);
+                if !extra.is_empty() {
+                    steps.extend(extra);
+                }
                 turn_cache::rows(
                     host,
                     t,
@@ -389,7 +372,8 @@ impl<'a> TurnBuild<'a> {
                     script_diffs,
                     flatten_cm,
                     turn_diffs,
-                );
+                    allow_head,
+                )
             }
         }
     }

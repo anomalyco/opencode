@@ -81,7 +81,7 @@ pub(super) fn project_inner(
         .peekable();
     while let Some((mi, m)) = at.next() {
         if fork_at == Some(mi) {
-            turn_build.flush(&host.cache, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs);
+            turn_build.flush(&host.cache, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs, !open.reply_emitted);
             seal(host.sources_enabled, t, &mut out, &open, inp.hint_footer);
             out.push(RowSpec { key: super::super::fork_origin::ROW_KEY.to_owned(), content: RowContent::ForkOrigin(Run::default()), streaming: false });
             open = Open {
@@ -109,6 +109,7 @@ pub(super) fn project_inner(
                         script_diffs,
                         flatten_cm,
                         turn_diffs,
+                        false,
                     );
                 }
                 open.can_reply = true;
@@ -167,6 +168,7 @@ pub(super) fn project_inner(
                         script_diffs,
                         flatten_cm,
                         turn_diffs,
+                        !open.reply_emitted,
                     );
                     out.push(RowSpec {
                         key: format!("d-{}", a.id),
@@ -195,6 +197,7 @@ pub(super) fn project_inner(
                         script_diffs,
                         flatten_cm,
                         turn_diffs,
+                        !open.reply_emitted,
                     );
                     if has_idle_err {
                         let reply_head = open.can_reply && !open.reply_emitted;
@@ -245,6 +248,7 @@ pub(super) fn project_inner(
                             script_diffs,
                             flatten_cm,
                             turn_diffs,
+                            !open.reply_emitted,
                         );
                         let pt = if crate::turn_errors::is_divider(n) {
                             0.0
@@ -313,6 +317,7 @@ pub(super) fn project_inner(
                     script_diffs,
                     flatten_cm,
                     turn_diffs,
+                    !open.reply_emitted,
                 );
                 seal(host.sources_enabled, t, &mut out, &open, inp.hint_footer);
                 let has_prior = out.has_prior();
@@ -352,6 +357,7 @@ pub(super) fn project_inner(
                     script_diffs,
                     flatten_cm,
                     turn_diffs,
+                    !open.reply_emitted,
                 );
                 seal(host.sources_enabled, t, &mut out, &open, inp.hint_footer);
                 open = Open {
@@ -381,6 +387,7 @@ pub(super) fn project_inner(
                     script_diffs,
                     flatten_cm,
                     turn_diffs,
+                    !open.reply_emitted,
                 );
                 for piece in crate::compaction::pieces(c) {
                     out.push(RowSpec {
@@ -421,6 +428,7 @@ pub(super) fn project_inner(
             script_diffs,
             flatten_cm,
             turn_diffs,
+            !open.reply_emitted,
         );
         seal(host.sources_enabled, t, &mut out, &open, inp.hint_footer);
         return out.finish(t);
@@ -438,6 +446,7 @@ pub(super) fn project_inner(
         script_diffs,
         flatten_cm,
         turn_diffs,
+        !open.reply_emitted,
     );
     // Background shells and subagents that came back wait, each a notice of its own, in the
     // order the server admitted them (`visibleTimelineMessages`): above the run's tail, where
