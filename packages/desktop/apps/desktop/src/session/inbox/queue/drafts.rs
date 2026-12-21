@@ -606,9 +606,15 @@ pub(super) fn merge_parked_draft(app: &mut App, session: &str, text: String, fil
 }
 pub(super) fn merge_parked_draft_for(app: &mut App, server: ServerKey, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>) {
     if !owns_session_draft_for(app, &server, session) {
-        let incoming = ParkedDraft::from_draft(merge_input_draft(text, files, paths));
-        if parked_has_content(&incoming) {
-            app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(server, session, incoming);
+        let draft = merge_input_draft(text, files, paths);
+        if draft_has_content(&draft) {
+            let owns_restore = !session.starts_with("draft_")
+                && app.kernel.slots.try_untracked(&crate::restore::RESTORE)
+                    .is_some_and(|r| r.draft_owner(session).is_some_and(|o| same_peer_key(o, &server)));
+            if owns_restore && let Some(key) = crate::restore::draft_key(&Route::session(server.clone(), session)) {
+                merge_full_draft_into_restore(app, &server, key, ParkedDraft::from_draft(draft.clone()));
+            }
+            app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(server, session, ParkedDraft::from_draft(draft));
         }
         return;
     }
