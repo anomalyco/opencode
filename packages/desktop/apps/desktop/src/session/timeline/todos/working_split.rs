@@ -223,7 +223,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let now = tx.clock();
     if load_req && let Some(st) = slot_mut(s) && matches!(st.phase, LoadPhase::Failed { stale: false }) && !st.pending_retry {
         st.pending_retry = true;
-        mark_retry_backoff();
+        if !is_due(st.retry_after, now) { mark_retry_backoff(); }
     }
     match slot_ref(s) {
         None if !load_req => return release_hold_if_dropped(s, tx, was_holding),
