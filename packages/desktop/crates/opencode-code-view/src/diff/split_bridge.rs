@@ -25,7 +25,8 @@ use rune_kit::diff::{FileDiff, LineRef, Mark, Side};
 
 use super::find::DiffFind;
 use super::highlight::{
-    DiffSyntax, DiffSyntaxData, MAX_FULL_TEXT_BYTES, SharedLines, attach_pending_source, source_fingerprint,
+    ACTIVE_FULL_TEXT_BYTES, DiffSyntax, DiffSyntaxData, MAX_FULL_TEXT_BYTES, SharedLines,
+    attach_pending_source, source_fingerprint,
 };
 use super::overview::DiffOverview;
 use super::state::{DiffDocState, ExpandMode};
@@ -301,7 +302,10 @@ pub(super) fn overview_estimated_bytes(o: &DiffOverview) -> usize { HOOKS.get().
 pub(super) fn find_estimated_bytes(f: &DiffFind) -> usize { HOOKS.get().map_or_else(|| f.input.text.capacity(), |h| (h.find_estimated_bytes)(f)) }
 pub(super) fn find_step(doc: &mut DiffDocState, forward: bool, tx: &mut Tx) { if let Some(h) = HOOKS.get() { (h.find_step)(doc, forward, tx); } }
 pub(super) fn find_marks(doc: &DiffDocState, f: usize, at: LineRef) -> Vec<(Range<usize>, Mark)> { HOOKS.get().map_or_else(Vec::new, |h| (h.find_marks)(doc, f, at)) }
-pub(super) fn trim_inactive_full_texts(doc: &mut DiffDocState, max_bytes: usize) -> bool { HOOKS.get().is_some_and(|h| (h.trim_inactive_full_texts)(doc, max_bytes)) }
+pub(super) fn trim_inactive_full_texts(doc: &mut DiffDocState, max_bytes: usize) -> bool {
+    if let Some(h) = HOOKS.get() { return (h.trim_inactive_full_texts)(doc, max_bytes); }
+    trim_inactive_deferred(doc, max_bytes)
+}
 pub(super) fn poll_highlights(doc: &mut DiffDocState) -> bool { HOOKS.get().is_some_and(|h| (h.poll_highlights)(doc)) }
 pub(super) fn syntax_materialize(s: &DiffSyntax) { if let Some(h) = HOOKS.get() { (h.syntax_materialize)(s); } }
 pub(super) fn syntax_has_pending(s: &DiffSyntax) -> bool { HOOKS.get().is_some_and(|h| (h.syntax_has_pending)(s)) }
@@ -324,19 +328,26 @@ pub(super) fn show_only(doc: &mut DiffDocState, file: Option<usize>) {
     doc.state.show_only(file);
     let mut attached = false;
     match doc.state.only() {
-        Some(f) if !has_pending_text(&doc.syntax, f) => {
-            let lazy = take_pending_deferred(&doc.syntax, f)
-                .or_else(|| doc.state.files().get(f).and_then(|fd| fd.text(Side::New)).map(Arc::<str>::from));
-            if let Some(shared) = lazy { attached = attach_shared_text_deferred(doc, f, shared, Some(f)); }
+        Some(f) => {
+            if !doc.can_reload_working_tree {
+                trim_inactive_deferred(doc, MAX_FULL_TEXT_BYTES);
+            }
+            if !touch_pending_text(&doc.syntax, f) {
+                let lazy = take_pending_deferred(&doc.syntax, f)
+                    .or_else(|| doc.state.files().get(f).and_then(|fd| fd.text(Side::New)).map(Arc::<str>::from));
+                if let Some(shared) = lazy { attached = attach_shared_text_deferred(doc, f, shared, Some(f)); }
+            }
+            if doc.can_reload_working_tree {
+                trim_inactive_deferred(doc, ACTIVE_FULL_TEXT_BYTES);
+            }
         }
-        Some(_) => {}
         None => {
             let deferred = std::mem::take(&mut doc.syntax.0.borrow_mut().1.pending_deferred);
             for (f, shared) in deferred {
-                if !has_pending_text(&doc.syntax, f) { attached |= attach_shared_text_deferred(doc, f, shared, None); }
+                if !touch_pending_text(&doc.syntax, f) { attached |= attach_shared_text_deferred(doc, f, shared, None); }
             }
             for f in 0..doc.state.files().len() {
-                if !has_pending_text(&doc.syntax, f)
+                if !touch_pending_text(&doc.syntax, f)
                     && let Some(shared) = doc.state.files().get(f).and_then(|fd| fd.text(Side::New)).map(Arc::<str>::from)
                 { attached |= attach_shared_text_deferred(doc, f, shared, None); }
             }
@@ -367,39 +378,108 @@ fn take_pending(list: &mut Vec<(usize, Arc<str>)>, f: usize) -> Option<Arc<str>>
     list.iter().position(|(i, _)| *i == f).map(|pos| list.remove(pos).1)
 }
 
-fn has_pending_text(syntax: &DiffSyntax, f: usize) -> bool {
-    syntax.0.borrow().1.pending_texts.iter().any(|(i, _)| *i == f)
+fn touch_pending_text(syntax: &DiffSyntax, f: usize) -> bool {
+    let list = &mut syntax.0.borrow_mut().1.pending_texts;
+    let Some(pos) = list.iter().position(|(i, _)| *i == f) else { return false };
+    if pos + 1 < list.len() {
+        let entry = list.remove(pos);
+        list.push(entry);
+    }
+    true
 }
 
 fn take_pending_deferred(syntax: &DiffSyntax, f: usize) -> Option<Arc<str>> {
     take_pending(&mut syntax.0.borrow_mut().1.pending_deferred, f)
 }
 
+fn push_demoted(deferred: &mut Vec<(usize, Arc<str>)>, f: usize, src: Arc<str>, dropped: &mut Vec<Arc<str>>) -> usize {
+    if deferred.iter().any(|(i, _)| *i == f) {
+        dropped.push(src);
+        return 0;
+    }
+    let len = src.len();
+    deferred.push((f, src));
+    len
+}
+
+fn evict_pending_over_budget(
+    d: &mut DiffSyntaxData,
+    skip: (usize, Option<usize>),
+    budget: usize,
+    reloadable: bool,
+    total: &mut usize,
+) -> (Vec<usize>, Vec<Arc<str>>) {
+    let (mut detached_ids, mut dropped) = (Vec::new(), Vec::new());
+    let can_evict = |(i, _): &(usize, Arc<str>)| *i != skip.0 && skip.1 != Some(*i);
+    while *total > budget {
+        if !reloadable && let Some(pos) = d.pending_texts.iter().position(can_evict) {
+            let (ev, src) = d.pending_texts.remove(pos);
+            *total = total.saturating_sub(indexed_text_bytes(&src))
+                .saturating_add(push_demoted(&mut d.pending_deferred, ev, src, &mut dropped));
+            detached_ids.push(ev);
+        } else if let Some(pos) = d.pending_deferred.iter().position(can_evict) {
+            let src = d.pending_deferred.remove(pos).1;
+            *total = total.saturating_sub(src.len());
+            dropped.push(src);
+        } else if let Some(pos) = d.pending_texts.iter().position(can_evict) {
+            let (ev, src) = d.pending_texts.remove(pos);
+            *total = total.saturating_sub(indexed_text_bytes(&src));
+            detached_ids.push(ev);
+            dropped.push(src);
+        } else {
+            break;
+        }
+    }
+    (detached_ids, dropped)
+}
+
+fn trim_inactive_deferred(doc: &mut DiffDocState, max_bytes: usize) -> bool {
+    let Some(active) = doc.state.only() else { return false };
+    let reloadable = doc.can_reload_working_tree;
+    let (detached_ids, mut dropped) = {
+        let d = &mut doc.syntax.0.borrow_mut().1;
+        if reloadable {
+            let mut total = pending_bytes(d);
+            evict_pending_over_budget(d, (active, None), max_bytes, true, &mut total)
+        } else if d.pending_texts.len() > 1 || (d.pending_texts.len() == 1 && d.pending_texts[0].0 != active) {
+            let (mut keep, mut detached_ids, mut dropped) = (Vec::new(), Vec::new(), Vec::new());
+            for (f, src) in std::mem::take(&mut d.pending_texts) {
+                if f == active {
+                    keep.push((f, src));
+                } else {
+                    let _kept = push_demoted(&mut d.pending_deferred, f, src, &mut dropped);
+                    detached_ids.push(f);
+                }
+            }
+            d.pending_texts = keep;
+            (detached_ids, dropped)
+        } else {
+            (Vec::new(), Vec::new())
+        }
+    };
+    for &ev in &detached_ids {
+        if ev != active && let Some(arc) = doc.state.detach_file_text(ev) { dropped.push(arc); }
+    }
+    let trimmed = !detached_ids.is_empty() || !dropped.is_empty();
+    if !dropped.is_empty() { drop_off_ui(dropped); }
+    trimmed
+}
+
 fn attach_shared_text_deferred(doc: &mut DiffDocState, f: usize, shared: Arc<str>, active: Option<usize>) -> bool {
-    let (budget, new_bytes) = (doc.active_full_text_budget(), indexed_text_bytes(&shared));
+    let (budget, new_bytes, reloadable) = (doc.active_full_text_budget(), indexed_text_bytes(&shared), doc.can_reload_working_tree);
     let (evicted_ids, mut dropped) = {
         let d = &mut doc.syntax.0.borrow_mut().1;
         let active_bytes = active.filter(|&a| a != f)
             .and_then(|a| d.pending_texts.iter().find(|(i, _)| *i == a).map(|(_, t)| indexed_text_bytes(t)))
             .unwrap_or(0);
         if active_bytes.saturating_add(new_bytes) > budget { return false; }
-        let (mut dropped, mut evicted_ids, mut total) = (Vec::new(), Vec::new(), pending_bytes(d));
+        let (mut dropped, mut total) = (Vec::new(), pending_bytes(d));
         if let Some(old) = take_pending(&mut d.pending_deferred, f) { total = total.saturating_sub(old.len()); dropped.push(old); }
         if let Some(old) = take_pending(&mut d.pending_texts, f) { total = total.saturating_sub(indexed_text_bytes(&old)); dropped.push(old); }
         d.pending_texts.push((f, Arc::clone(&shared)));
         total = total.saturating_add(new_bytes);
-        while total > budget {
-            if let Some(pos) = d.pending_deferred.iter().position(|(i, _)| *i != f && active != Some(*i)) {
-                let src = d.pending_deferred.remove(pos).1;
-                total = total.saturating_sub(src.len());
-                dropped.push(src);
-            } else if let Some(pos) = d.pending_texts.iter().position(|(i, _)| *i != f && active != Some(*i)) {
-                let (ev, src) = d.pending_texts.remove(pos);
-                total = total.saturating_sub(indexed_text_bytes(&src));
-                evicted_ids.push(ev);
-                dropped.push(src);
-            } else { break; }
-        }
+        let (evicted_ids, extra_dropped) = evict_pending_over_budget(d, (f, active), budget, reloadable, &mut total);
+        dropped.extend(extra_dropped);
         (evicted_ids, dropped)
     };
     for ev in evicted_ids {
