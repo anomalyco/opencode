@@ -157,13 +157,55 @@ pub(crate) fn slot_retire_gen(slot_id: u32) -> u64 {
         .map_or(0, |c| c.load(Ordering::Acquire))
 }
 
-/// Returns the presenting window's adapter identifier (Windows DXGI LUID via Rune's safe
-/// `NativeSurface` API, or `AdapterLuid::MACOS_ANY` on macOS where `IOSurface` sharing is
-/// kernel-managed across same-host Metal devices).
+/// Returns `true` when the Windows DXGI adapter identified by `(high, low)` is a software
+/// rasterizer (such as WARP / Microsoft Basic Render Driver) or cannot be verified via DXGI.
+///
+/// Uses Rune's zero-device DXGI enumeration (`Dx12Instance::enumerate_adapters`, no
+/// `D3D12CreateDevice` call) and caches the last verified LUID so per-frame `sync_host_device`
+/// stays fast.
+#[cfg(target_os = "windows")]
+fn is_software_adapter_luid(high: i32, low: u32) -> bool {
+    static CACHE: Mutex<(u64, bool)> = Mutex::new((0, false));
+    let packed = pack_luid(Some(AdapterLuid { high, low }));
+    if packed == 0 {
+        return true;
+    }
+    {
+        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.0 == packed {
+            return guard.1;
+        }
+    }
+    let software = match rune::wgpu::dx12::Dx12Instance::new(rune::wgpu::InstanceFlags::empty()) {
+        Ok(instance) => instance
+            .enumerate_adapters()
+            .into_iter()
+            .find_map(|adapter| {
+                let luid = adapter.luid();
+                (luid.HighPart == high && luid.LowPart == low).then(|| {
+                    adapter.is_software() || rune::wgpu::pick::is_software_info(adapter.info())
+                })
+            })
+            .unwrap_or(true),
+        Err(_) => true,
+    };
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = (packed, software);
+    software
+}
+
+/// Returns the presenting window's hardware adapter identifier (Windows DXGI LUID via Rune's safe
+/// `NativeSurface` API, excluding software/WARP adapters so sessions stay on `FallbackBytes`, or
+/// `AdapterLuid::MACOS_ANY` on macOS where `IOSurface` sharing is kernel-managed across same-host
+/// Metal devices).
 pub(crate) fn host_adapter_luid() -> Option<AdapterLuid> {
     #[cfg(target_os = "windows")]
     {
-        rune::native_surface::windows::adapter_luid().map(|(high, low)| AdapterLuid { high, low })
+        let (high, low) = rune::native_surface::windows::adapter_luid()?;
+        if is_software_adapter_luid(high, low) {
+            return None;
+        }
+        Some(AdapterLuid { high, low })
     }
     #[cfg(target_os = "macos")]
     {
@@ -345,7 +387,7 @@ fn notify_adapter_luid_change() {
         return;
     }
     let packed = pack_luid(host_adapter_luid());
-    if packed != 0 && LAST_OBSERVED_LUID.load(Ordering::Acquire) != packed {
+    if LAST_OBSERVED_LUID.load(Ordering::Acquire) != packed {
         NEEDS_DEVICE_BIND.store(true, Ordering::Release);
         crate::registry::redraw();
     }

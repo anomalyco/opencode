@@ -7,6 +7,7 @@
 //! identically across lanes.
 
 mod blit;
+mod cpu;
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use rune::NativeSurface;
@@ -114,6 +115,8 @@ pub struct OfficeCompositor {
     /// Explicit synchronization state for macOS Mach-port arrival and bounded Metal release polls.
     #[cfg(target_os = "macos")]
     mac_sync: MacSyncState,
+    /// Per-frame RGBA8 bitmap snapshots held between `prepare_cpu` and `finish_cpu`.
+    cpu_targets: Vec<(u32, registry::PageDraw)>,
 }
 
 impl OfficeCompositor {
@@ -151,6 +154,7 @@ impl OfficeCompositor {
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         import: &mut dyn FnMut(&NativeSurface) -> SurfaceImportResult,
     ) -> bool {
+        self.cpu_targets.clear();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let max_dim = device.limits().max_texture_dimension_2d;

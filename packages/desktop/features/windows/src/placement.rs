@@ -20,6 +20,13 @@ use opencode_storage::WindowFrame as Frame;
 const DEFAULT_SIZE: (f32, f32) = (1280.0, 800.0);
 /// Desktop's Settings window size, in points, when none was saved (`windows/index.ts`, `opencode#67759`).
 const SETTINGS_DEFAULT_SIZE: (f32, f32) = (980.0, 720.0);
+/// Win32 places iconic (minimized) windows at `(-32000, -32000)`.
+const WIN32_ICONIC_COORD: i32 = -32000;
+
+/// Returns `true` on Windows when `(x, y)` hits Win32's iconic (minimized) sentinel coordinate.
+pub(super) const fn is_win32_iconic_position(x: i32, y: i32) -> bool {
+    cfg!(windows) && (x <= WIN32_ICONIC_COORD || y <= WIN32_ICONIC_COORD)
+}
 
 /// A frame a window restores to: its top-left and its content size, in desktop pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +103,7 @@ impl Placement {
     /// The window was read at `p`. A minimized window changes nothing: it opens again as it
     /// was shown before. Returns the frame to save, unless it's minimized.
     pub fn step(self, p: WindowPlacement) -> (Placement, Option<Frame>) {
-        if p.minimized {
+        if p.minimized || is_win32_iconic_position(p.position.0, p.position.1) {
             return (self, None);
         }
         let (was, before) = match self {
@@ -109,7 +116,7 @@ impl Placement {
             .then_some(Normal { position: p.position, size: p.content_size });
         let restore = p
             .restore
-            .filter(|(_, (w, h))| *w > 0 && *h > 0)
+            .filter(|((x, y), (w, h))| *w > 0 && *h > 0 && !is_win32_iconic_position(*x, *y))
             .map(|(position, size)| Normal { position, size });
         // Win32 can transiently report a zero-extent client rect without `minimized`:
         // never clobber the saved restored frame with one.

@@ -166,7 +166,8 @@ impl GpuLaneState {
     /// True when the active/pending/failed entry has not yet bound its initial `DeviceKey`.
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub(crate) fn needs_device_bind(&self) -> bool {
-        self.has_caps() && self.bound_luid_device().is_none_or(|(_, dev, _)| dev.is_none())
+        matches!(self, Self::Negotiating(n) if n.pending.is_none())
+            || self.bound_luid_device().is_some_and(|(_, dev, _)| dev.is_none())
     }
 }
 
