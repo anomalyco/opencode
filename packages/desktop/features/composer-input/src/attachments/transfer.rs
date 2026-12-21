@@ -289,12 +289,12 @@ async fn resolve_handle_body(
         }
     }
     let bytes = handle.read().await.map_err(|e| upload_io_error(name, e))?;
-    if stop.load(Ordering::Relaxed) {
-        return Err(UploadError::Aborted);
-    }
     if known_size.is_none() && !has_known_mime {
         let head_len = bytes.len().min(4096);
         mime = Some(mime_for(Path::new(name), &bytes[..head_len]).to_owned());
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err(UploadError::Aborted);
     }
     let total = bytes.len() as u64;
     Ok(ResolvedHandle {
