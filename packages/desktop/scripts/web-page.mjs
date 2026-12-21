@@ -15,7 +15,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "no
 import { dirname, join, relative, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { minifyJs, scanString } from "./web-minify.mjs"
-import { inlineSnippets } from "./web-snippets.mjs"
+import { inlineSnippets, stampSnippetImports } from "./web-snippets.mjs"
 
 const out = process.argv[2]
 const playground = process.argv.includes("--playground")
@@ -30,7 +30,6 @@ const BOOT_PRELOAD_MARKER = '<link rel="modulepreload" href="boot.js">'
 const APP_PRELOAD_MARKER = '<link rel="modulepreload" href="app.js">'
 const BOOT_SCRIPT_MARKER = '<script type="module" blocking="render" src="boot.js"></script>'
 const BODY_MARKER = "/* bounded-response-reader */"
-const SNIPPET_IMPORT_RE = /((?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)['"]\.\/snippets\/[^'"?]+\.js)(?:\?v=[0-9a-f]{12})?(['"])/g
 
 const CSS_NB = new Set("{};,>~)"), CSS_NA = new Set("{};,>~:(")
 const HTML_TRIM = new Set("!doctype html head body title meta link style base div section article aside main header footer nav ul ol li dl dt dd table thead tbody tfoot tr th td form fieldset legend p h1 h2 h3 h4 h5 h6 hr br pre".split(" "))
@@ -127,7 +126,7 @@ function minifyHtml(src) {
 
 // Strip any prior `?v=<build>` stamp from `app.js` snippet imports before mode checks and
 // hashing so `-SkipCargo` re-runs stay idempotent and produce the exact same build hash.
-const rawAppJs = minifyJs(readFileSync(join(out, "app.js"), "utf8")).replace(SNIPPET_IMPORT_RE, "$1$2")
+const rawAppJs = stampSnippetImports(minifyJs(readFileSync(join(out, "app.js"), "utf8")), null)
 const hasPlaygroundExport = /\bexport\s+function\s+playground_mode\s*\(/.test(rawAppJs)
 if (playground && !hasPlaygroundExport) {
   throw new Error("built wasm does not include the `playground` feature; rebuild with -Playground (without -SkipCargo)")
@@ -286,7 +285,7 @@ const json = JSON.stringify(page).replaceAll("</", "<\\/")
 // Stamp `?v=${build}` on every build-coupled script, modulepreload, and wasm-bindgen snippet
 // import so an in-process PWA reload never pairs a new Wasm binary with a stale JS module from
 // Blink/WebKit's renderer MemoryCache or an upstream URL-keyed proxy cache.
-const stampedAppJs = appJs.replace(SNIPPET_IMPORT_RE, `$1?v=${build}$2`)
+const stampedAppJs = stampSnippetImports(appJs, build)
 const wasmPreload = `<link rel="preload" href="app_bg.wasm?v=${build}" as="fetch" type="application/wasm" crossorigin>`
 const preloads = snippets
   .map((f) => `<link rel="modulepreload" href="${f.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}?v=${build}">`)

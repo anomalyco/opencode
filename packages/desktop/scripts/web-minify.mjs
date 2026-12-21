@@ -442,7 +442,8 @@ export function scanJs(src, onToken) {
       emit("punct", i, i + tokLen, tok === "?.", false)
       afterDot = true
     } else if (tok === "++" || tok === "--") {
-      emit("punct", i, i + tokLen, false, false)
+      const isPrefix = canStartRegex || hadNewline
+      emit("punct", i, i + tokLen, isPrefix, isPrefix)
     } else if (tok === ";") {
       if (stack[stack.length - 1] === CTX.PAREN_FOR) stack[stack.length - 1] = CTX.PAREN_FOR_SEMI
       emit("punct", i, i + tokLen, true, false)
@@ -471,12 +472,11 @@ export function scanJs(src, onToken) {
   return ok && stack.length === 0
 }
 
-const isWordEnd = (tok, kind) =>
-  kind === "ident" || kind === "num" || kind === "private" || (kind === "regex" && isIdentPart(tok.charCodeAt(tok.length - 1)))
+const isWordEnd = (kind) => kind === "ident" || kind === "num" || kind === "private" || kind === "regex"
 const isWordStart = (kind) => kind === "ident" || kind === "num" || kind === "private"
 
-function needsSpace(prev, prevKind, next, nextKind) {
-  if (isWordEnd(prev, prevKind) && isWordStart(nextKind)) return true
+function needsSpace(prev, prevKind, prevTail, next, nextKind) {
+  if (isWordEnd(prevKind) && isWordStart(nextKind)) return true
   const prevLast = prev.charCodeAt(prev.length - 1)
   const nextFirst = next.charCodeAt(0)
   if (nextFirst === 46 && (prevKind === "num" || prev === "?" || prev === ".")) return true
@@ -484,7 +484,8 @@ function needsSpace(prev, prevKind, next, nextKind) {
   if (prevLast === 45 && nextFirst === 45) return true // `-` + `-` / `--`
   if (prevLast === 47 && prevKind !== "comment" && (nextFirst === 47 || nextFirst === 42)) return true // `/` + `/` or `*`
   if (prevLast === 60 && next === "!") return true // `<` + `!--`
-  if (prev === "--" && nextFirst === 62) return true // `--` + `>`
+  if (prevTail.endsWith("<!") && nextFirst === 45) return true // `<!` + `--` / `-`
+  if (prevTail.endsWith("--") && nextFirst === 62) return true // `--` + `>`
   return false
 }
 
@@ -501,22 +502,31 @@ const canDropNewline = (prev, prevKind, next, nextKind) =>
 // Deterministic, idempotent, token-aware JS comment and whitespace minifier.
 // Preserves strings, templates, regex literals, `//# sourceMappingURL=`, `/*# sourceMappingURL=`,
 // `/*! ... */` license banners, required token-boundary spaces, and every ASI-significant newline.
+// Returns `src` unchanged if the scanner encounters malformed or unterminated syntax.
 export function minifyJs(src) {
   const parts = []
   let prev = ""
   let prevKind = ""
-  scanJs(src, (kind, text, _start, _end, ws) => {
-    if (prevKind && ws > 0) {
-      const sep = needsSpace(prev, prevKind, text, kind)
-      if (ws === 1) {
-        if (sep) parts.push(" ")
-      } else if (sep || !canDropNewline(prev, prevKind, text, kind)) {
-        parts.push("\n")
+  let tail = ""
+  try {
+    const ok = scanJs(src, (kind, text, _start, _end, ws) => {
+      let emittedSep = false
+      if (prevKind && ws > 0) {
+        const sep = needsSpace(prev, prevKind, tail, text, kind)
+        if (ws === 1) {
+          if (sep) { parts.push(" "); emittedSep = true }
+        } else if (sep || !canDropNewline(prev, prevKind, text, kind)) {
+          parts.push("\n")
+          emittedSep = true
+        }
       }
-    }
-    parts.push(text)
-    prev = text
-    prevKind = kind
-  })
-  return parts.join("")
+      parts.push(text)
+      prev = text
+      prevKind = kind
+      tail = emittedSep ? text.slice(-3) : (tail + text).slice(-3)
+    })
+    return ok ? parts.join("") : src
+  } catch {
+    return src
+  }
 }
