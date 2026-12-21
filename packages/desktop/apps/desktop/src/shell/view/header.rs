@@ -22,10 +22,7 @@ const TITLE_GAP: f32 = 2.0;
 /// header's end, 10 down, 28 tall): `session-header-anchor`.
 pub(crate) const ANCHOR: &str = "session-header-anchor";
 
-#[cfg(not(target_arch = "wasm32"))]
 const FIT_KEPT: usize = 16;
-#[cfg(target_arch = "wasm32")]
-const FIT_KEPT: usize = 4;
 
 #[derive(Clone, Copy)]
 struct FitEntry {
@@ -71,8 +68,8 @@ impl FitLru {
     }
 
     fn key_of(server: &str, id: &str) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = rustc_hash::FxHasher::default();
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
         (server, id).hash(&mut h);
         h.finish().max(1)
     }
@@ -365,7 +362,6 @@ fn header_in_with_toggle(
                             .focus_fill(p.hover)
                             .no_focus_ring()
                             .hover_group_focus()
-                            .hover_motion(INSTANT, INSTANT)
                             .on_press(move |s: &mut App, tx: &mut Tx| {
                                 tx.instant();
                                 s.open(&pid, tx);
@@ -458,8 +454,8 @@ fn header_in_with_toggle(
         .child(actions)
         .children(scope.is_empty().then(|| el().key(ANCHOR).size(0.0, 28.0).pin(None, Some(10.0), Some(inset_end), None)));
     let bar = if super::chrome::chrome().sidebar_header() { bar.window_drag_thresholded() } else { bar };
-    // Mounted as a pinned top overlay sibling of `timeline-area` (while `header-sticky-spacer`
-    // holds `.sticky_top(0.0)` inside the scroll view for `below_sticky` fade and 48 pt clearance).
+    // Mounted as a pinned top overlay sibling of `timeline-area` (while non-sticky `header-spacer`
+    // holds 48 pt clearance inside `scroll-{id}`; clamped sticky headers carry their own backdrop).
     bar
 }
 
@@ -714,7 +710,7 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
             // The title in its own direction (`session-identity-header.tsx:263`): the `h1` holds a
             // button that renames, a Tab stop with the shared ring (`message-timeline.tsx`,
             // `.session-title-rename > button`).
-            let b = row().key("title-button").role("button").dir(rune::Direction::Auto).label(title_of(info)).h(28.0).px(4.0).center_y().min_w(0.0).shrink().radius(6.0).focus_default(p).hover_motion(INSTANT, INSTANT);
+            let b = row().key("title-button").role("button").dir(rune::Direction::Auto).label(title_of(info)).h(28.0).px(4.0).center_y().min_w(0.0).shrink().radius(6.0).focus_default(p);
             let b = b.hover(p.hover).press(p.pressed).on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.begin_rename(&action);
@@ -741,7 +737,7 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
     };
     // While its menu is open the `…` keeps its pressed wash and base ink (`[data-expanded]`,
     // `icon-button.css`), dropping hover; the title takes none.
-    let dots = el().key("header-more").role("button").label_static(t!("common.moreOptions")).expanded(marked).size(28.0, 28.0).radius(6.0).center().focus_default(p).hover_motion(INSTANT, INSTANT)
+    let dots = el().key("header-more").role("button").label_static(t!("common.moreOptions")).expanded(marked).size(28.0, 28.0).radius(6.0).center().focus_default(p)
         .menu_button("header-more", move |s: &mut App, tx: &mut Tx| crate::session_menu::open(s, dots_target.clone(), "header-more", tx))
         .child(crumb(icon(&ic::OUTLINE_DOTS, 16.0).color(if marked { p.icon } else { p.icon_muted }), launch, beat));
     let dots = if marked { dots.fill(p.pressed) } else { dots.hover(p.hover).press(p.pressed) };

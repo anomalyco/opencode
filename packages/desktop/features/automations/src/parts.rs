@@ -8,7 +8,7 @@ use std::rc::Rc;
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::{Pal, kit};
-use rune::{Anim, Color, Direction, El, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, Direction, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::syntax::{Highlighter, SyntaxTheme};
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt as _;
@@ -51,12 +51,22 @@ pub(super) fn inline_token(p: &Pal, token: &str) -> El {
         .child(text(token.to_owned()).font(TOKEN_CODE).color(p.text))
 }
 
-/// A session link (`view.tsx:118-127`): medium text with subtle arrow on hover.
-pub(super) fn session_link<H: AutomationsHost + 'static>(p: &Pal, key: &str, server: ServerKey, id: &str, title: String, font: TextStyle) -> El {
+fn wire_open_session<H: AutomationsHost + 'static>(el: El, server: ServerKey, session: String) -> El {
+    el.on_press(move |s: &mut H, tx: &mut Tx| super::open_session(s, &server, &session, tx))
+}
+
+fn wire_copy_path<H: AutomationsHost + 'static>(el: El, path_copy: String, copy_key: String) -> El {
+    el.on_press(move |s: &mut H, tx: &mut Tx| {
+        tx.copy(path_copy.clone());
+        s.mark_copied(copy_key.clone(), tx);
+    })
+}
+
+#[inline(never)]
+fn session_link_inner(p: &Pal, key: &str, server: ServerKey, id: &str, title: String, font: TextStyle, wire: fn(El, ServerKey, String) -> El) -> El {
     const BLEED: f32 = 4.0;
     let name = text(title.clone()).font(font).color(p.text);
-    let session = id.to_owned();
-    row()
+    let base = row()
         .key(key.to_owned())
         .role("button")
         .label(title)
@@ -71,15 +81,20 @@ pub(super) fn session_link<H: AutomationsHost + 'static>(p: &Pal, key: &str, ser
         .focus_inset(p)
         .hover_group()
         .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .on_press(move |s: &mut H, tx: &mut Tx| super::open_session(s, &server, &session, tx))
+        .press(p.pressed);
+    wire(base, server, id.to_owned())
         .child(name.truncate().dir(Direction::Auto))
         .child(icon(&ic::OUTLINE_ARROW_UP_RIGHT, 14.0).color(p.icon_muted).group_color(p.icon))
 }
 
-/// Clickable monospace directory path with hover copy glyph (`CopyPathButton`, `code-block.tsx:100-128`).
-pub(super) fn copy_path_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, id: &str, shown: String, full_path: String) -> El {
+/// A session link (`view.tsx:118-127`): medium text with subtle arrow on hover.
+#[inline]
+pub(super) fn session_link<H: AutomationsHost + 'static>(p: &Pal, key: &str, server: ServerKey, id: &str, title: String, font: TextStyle) -> El {
+    session_link_inner(p, key, server, id, title, font, wire_open_session::<H>)
+}
+
+#[inline(never)]
+fn copy_path_button_inner(s: &dyn AutomationsHost, p: &Pal, id: &str, shown: String, full_path: String, wire: fn(El, String, String) -> El) -> El {
     let copy_key = format!("automation-copy-path:{id}");
     let done = s.copied(&copy_key);
     let tip = if done { t!("automations.copied") } else { t!("automations.copy") };
@@ -89,7 +104,7 @@ pub(super) fn copy_path_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, id:
         icon(&ic::COPY, 14.0).color(p.icon_muted).group_opacity(0.0, 1.0)
     };
     let path_copy = full_path.clone();
-    row()
+    let base = row()
         .key("auto-detail-folder")
         .role("button")
         .label(full_path)
@@ -106,14 +121,16 @@ pub(super) fn copy_path_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, id:
         .radius(5.0)
         .focus_inset(p)
         .hover_group()
-        .hover(p.hover)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            tx.copy(path_copy.clone());
-            s.mark_copied(copy_key.clone(), tx);
-        })
+        .hover(p.hover);
+    wire(base, path_copy, copy_key)
         .child(text(shown).font(CODE).color(p.muted).group_color(p.text).dir(Direction::Ltr).truncate_head().shrink().min_w(0.0))
         .child(row().size(16.0, 16.0).center().child(glyph))
+}
+
+/// Clickable monospace directory path with hover copy glyph (`CopyPathButton`, `code-block.tsx:100-128`).
+#[inline]
+pub(super) fn copy_path_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, id: &str, shown: String, full_path: String) -> El {
+    copy_path_button_inner(s, p, id, shown, full_path, wire_copy_path::<H>)
 }
 
 pub(super) enum Body {
@@ -133,8 +150,36 @@ pub(super) struct Section {
     pub kind: Body,
 }
 
+trait SectionRenderOps {
+    fn wire_fold(&self, el: El, fold_key: String) -> El;
+    fn wire_copy(&self, el: El, copy_key: String, body: Rc<str>) -> El;
+}
+
+const _: Option<&dyn SectionRenderOps> = None;
+
+impl<H: AutomationsHost + 'static> SectionRenderOps for H {
+    fn wire_fold(&self, el: El, fold_key: String) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            s.automations_mut().folds.step(&fold_key, fold::Event::Toggle);
+        })
+    }
+
+    fn wire_copy(&self, el: El, copy_key: String, body: Rc<str>) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| {
+            tx.copy(&*body);
+            s.mark_copied(copy_key.clone(), tx);
+        })
+    }
+}
+
 impl Section {
     pub fn render<H: AutomationsHost + 'static>(self, s: &H, p: &Pal, id: &str) -> El {
+        self.render_inner(s, p, id, s)
+    }
+
+    #[inline(never)]
+    fn render_inner(self, s: &dyn AutomationsHost, p: &Pal, id: &str, ops: &dyn SectionRenderOps) -> El {
         let slot = self.slot;
         let body = self.body;
         let style = match self.kind {
@@ -170,7 +215,7 @@ impl Section {
             if !open {
                 clip = clip.max_h(fold::SHOW as f32 * style.line_px()).clip_fade(0.0, 0.0, 0.0, fold::FADE);
             }
-            toggle = Some(fold_toggle::<H>(p, key, open));
+            toggle = Some(fold_toggle(p, key, open, ops));
         }
 
         col()
@@ -183,7 +228,7 @@ impl Section {
                 row().w_full().center_y().gap(8.0)
                     .child(icon(self.glyph, 16.0).color(p.icon_muted))
                     .child(text(self.title).font(BODY_MED).color(p.text).grow(1.0).shrink().truncate())
-                    .child(copy_button(s, p, format!("automation-copy:{id}:{slot}"), body)),
+                    .child(copy_button(s, p, format!("automation-copy:{id}:{slot}"), body, ops)),
             )
             .children(self.description)
             .child(clip.mt(12.0))
@@ -310,9 +355,10 @@ pub fn fold_key(id: &str, slot: &str) -> String {
     format!("{id}\0{slot}")
 }
 
-fn fold_toggle<H: AutomationsHost + 'static>(p: &Pal, fold_key: String, open: bool) -> El {
+#[inline(never)]
+fn fold_toggle(p: &Pal, fold_key: String, open: bool, ops: &dyn SectionRenderOps) -> El {
     let label = if open { t!("ui.message.showLess") } else { t!("ui.message.readMore") };
-    row()
+    let base = row()
         .key("fold-toggle")
         .role("button")
         .label(label)
@@ -325,17 +371,14 @@ fn fold_toggle<H: AutomationsHost + 'static>(p: &Pal, fold_key: String, open: bo
         .radius(4.0)
         .focus_default(p)
         .hover_group_focus()
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .instant_changes()
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            tx.instant();
-            s.automations_mut().folds.step(&fold_key, fold::Event::Toggle);
-        })
+        .instant_changes();
+    ops.wire_fold(base, fold_key)
         .child(text(label).font(BODY_MED).color(p.muted).group_color(p.text))
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE))
 }
 
-fn copy_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, copy_key: String, body: Rc<str>) -> El {
+#[inline(never)]
+fn copy_button(s: &dyn AutomationsHost, p: &Pal, copy_key: String, body: Rc<str>, ops: &dyn SectionRenderOps) -> El {
     let done = s.copied(&copy_key);
     let label = if done { t!("automations.copied") } else { t!("automations.copy") };
     let glyph = if done {
@@ -343,7 +386,7 @@ fn copy_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, copy_key: String, b
     } else {
         icon(&ic::COPY, 14.0).color(p.icon_muted)
     };
-    row()
+    let base = row()
         .key("copy")
         .role("button")
         .label(label)
@@ -355,11 +398,6 @@ fn copy_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, copy_key: String, b
         .radius(5.0)
         .focus_default(p)
         .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            tx.copy(&*body);
-            s.mark_copied(copy_key.clone(), tx);
-        })
-        .child(glyph)
+        .press(p.pressed);
+    ops.wire_copy(base, copy_key, body).child(glyph)
 }

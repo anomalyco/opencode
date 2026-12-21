@@ -187,7 +187,33 @@ impl State {
     /// whose `/api/event` SSE stream is live and already settled `Healthy` stand down until the
     /// stream drops or health becomes unhealthy/unauthorized.
     pub fn polling(&self) -> bool {
-        self.entries.iter().any(|(key, slot)| !matches!(slot, Slot::Staged { .. }) && !self.stands_down(key, slot))
+        self.polling_where(|_| true)
+    }
+
+    /// Whether at least one listed server matching `watch` needs the 10 s periodic `/api/info` poll
+    /// timer (excluding `Staged` entries and servers standing down on a live SSE stream).
+    pub fn polling_where(&self, mut watch: impl FnMut(&ServerKey) -> bool) -> bool {
+        self.entries
+            .iter()
+            .any(|(key, slot)| !matches!(slot, Slot::Staged { .. }) && watch(key) && !self.stands_down(key, slot))
+    }
+
+    /// Probes every settled listed server matching `watch` that is not standing down on a live SSE
+    /// stream, leaving `Checking` and `Refreshing` probes in flight.
+    pub fn poll_due_where(&mut self, mut watch: impl FnMut(&ServerKey) -> bool) -> Effects<Effect> {
+        let mut fx = Effects::none();
+        let streaming = &self.streaming;
+        for (key, slot) in &mut self.entries {
+            if let Slot::Settled { endpoint, result, attempt } = slot {
+                if (matches!(result, ProbeResult::Healthy { .. }) && streaming.contains(key)) || !watch(key) {
+                    continue;
+                }
+                let attempt = Attempt(attempt.0 + 1);
+                fx.push(Effect::Probe { key: key.clone(), attempt, http: endpoint.http.clone() });
+                *slot = Slot::Refreshing { endpoint: endpoint.clone(), result: result.clone(), attempt };
+            }
+        }
+        fx
     }
 }
 
@@ -277,19 +303,7 @@ fn listed(slot: Option<&Slot>, input: &Input) -> Slot {
 /// (`packages/app/src/runtime/server/health-machine.ts:244-256`). Servers whose `/api/event`
 /// stream is live and already settled `Healthy` stand down from periodic polling.
 fn polled(state: &mut State) -> Effects<Effect> {
-    let mut fx = Effects::none();
-    let streaming = &state.streaming;
-    for (key, slot) in &mut state.entries {
-        if let Slot::Settled { endpoint, result, attempt } = slot {
-            if matches!(result, ProbeResult::Healthy { .. }) && streaming.contains(key) {
-                continue;
-            }
-            let attempt = Attempt(attempt.0 + 1);
-            fx.push(Effect::Probe { key: key.clone(), attempt, http: endpoint.http.clone() });
-            *slot = Slot::Refreshing { endpoint: endpoint.clone(), result: result.clone(), attempt };
-        }
-    }
-    fx
+    state.poll_due_where(|_| true)
 }
 
 fn bump_probe(key: &ServerKey, slot: &mut Slot) -> Option<(Attempt, Effect)> {

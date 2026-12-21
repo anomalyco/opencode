@@ -6,6 +6,7 @@
 //! answer whole (several questions, a request the window no longer holds) opens the session
 //! instead, as a click on the toast does.
 
+use std::cell::Cell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -13,6 +14,7 @@ use std::time::Duration;
 use opencode_kit::model::{FieldKind, Pending};
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
+use rune::{Tx, WakeKey};
 use serde_json::{Value, json};
 
 use crate::host::{NotificationReply, NotificationsHost};
@@ -64,7 +66,6 @@ pub(crate) fn ask_from_pending(pending: &Pending) -> Ask {
             };
             Ask::Permission { request: id.clone(), what: clip(&what) }
         }
-        Pending::Form { id, secret: Some(_), .. } => Ask::Form { request: id.clone() },
         Pending::Form { id, title, fields, .. } => {
             let [f] = fields.as_slice() else {
                 return Ask::Form { request: id.clone() };
@@ -383,18 +384,25 @@ pub enum Outcome {
     /// Its button answered the request.
     Answered,
     /// The request isn't here yet (a launch the click started is still connecting or reading
-    /// the session's requests): the click waits for a later poll.
-    Wait,
+    /// the session's requests): the click waits until the returned retry or timeout deadline.
+    Wait(Instant),
     /// A click on the toast itself, or an answer the window can't give: the session opens.
     Open,
 }
 
 /// Maximum time an actionable toast click waits for its pending request to appear.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Minimum spacing between `read_requests_on` calls while waiting (limits parked-server swaps).
+/// Initial spacing between `read_requests_on` calls while waiting (limits parked-server swaps).
 const RETRY_INTERVAL: Duration = Duration::from_millis(250);
-/// Wake interval used while an actionable toast click is waiting for its request.
-pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Maximum spacing between `read_requests_on` calls under bounded exponential backoff.
+const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+/// Even static wake key (`"notif_wt"`; `cold_pack.rs` reserves odd keys via `hash | 1`).
+const WAIT_WAKE_KEY: WakeKey = WakeKey::new(0x6e6f_7469_665f_7774);
+
+/// Bounded exponential retry spacing: `250 ms -> 500 ms -> 1,000 ms -> 2,000 ms`.
+fn retry_interval(retries: u8) -> Duration {
+    RETRY_INTERVAL.saturating_mul(1u32 << u32::from(retries.min(3))).min(MAX_RETRY_INTERVAL)
+}
 
 /// Snapshot of the target request's availability used to advance [`WaitState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,8 +421,9 @@ pub enum WaitState {
     /// No wait has started yet.
     #[default]
     Idle,
-    /// Waiting until `deadline`, pacing `read_requests_on` calls to `next_retry_at`.
-    Waiting { deadline: Instant, next_retry_at: Instant },
+    /// Waiting until `deadline`, pacing `read_requests_on` calls to `next_retry_at` with
+    /// bounded exponential backoff (`retries` selects the next interval step).
+    Waiting { deadline: Instant, next_retry_at: Instant, retries: u8 },
     /// Wait finished (ready to answer, unavailable, or deadline reached).
     Done,
 }
@@ -429,8 +438,8 @@ enum WaitEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WaitEffect {
     Answer,
-    ReadAndWait,
-    Wait,
+    ReadAndWait(Instant),
+    Wait(Instant),
     Open,
 }
 
@@ -447,26 +456,92 @@ fn step_wait(state: &mut WaitState, WaitEvent::Check { now, status }: WaitEvent)
         (WaitState::Idle, TargetStatus::Missing) => {
             let deadline = now.checked_add(WAIT_TIMEOUT).unwrap_or(now);
             let next_retry_at = now.checked_add(RETRY_INTERVAL).unwrap_or(deadline).min(deadline);
-            *state = WaitState::Waiting { deadline, next_retry_at };
-            WaitEffect::ReadAndWait
+            *state = WaitState::Waiting { deadline, next_retry_at, retries: 1 };
+            WaitEffect::ReadAndWait(next_retry_at)
         }
-        (WaitState::Waiting { deadline, next_retry_at }, TargetStatus::Missing) => {
+        (WaitState::Waiting { deadline, next_retry_at, retries }, TargetStatus::Missing) => {
             if now >= deadline {
                 *state = WaitState::Done;
                 WaitEffect::Open
             } else if now >= next_retry_at {
-                let next_retry_at = now.checked_add(RETRY_INTERVAL).unwrap_or(deadline).min(deadline);
-                *state = WaitState::Waiting { deadline, next_retry_at };
-                WaitEffect::ReadAndWait
+                let next_retry_at =
+                    now.checked_add(retry_interval(retries)).unwrap_or(deadline).min(deadline);
+                *state = WaitState::Waiting {
+                    deadline,
+                    next_retry_at,
+                    retries: retries.saturating_add(1),
+                };
+                WaitEffect::ReadAndWait(next_retry_at)
             } else {
-                WaitEffect::Wait
+                WaitEffect::Wait(next_retry_at.min(deadline))
             }
         }
     }
 }
 
+/// Arms or replaces this window's keyed wake for the earliest waiting click deadline, or cancels
+/// it once no click waits (skipping `Tx::wake_at_key` while the same deadline's wake stays ahead
+/// of `tx.clock()` and `Tx::cancel_wake` when already disarmed to avoid allocating `TxCold`).
+pub(crate) fn sync_wait_wake(
+    armed: &Cell<Option<(Instant, f64)>>,
+    earliest_due: Option<Instant>,
+    tx: &mut Tx,
+) {
+    if let Some(due) = earliest_due {
+        let clock = tx.clock();
+        if clock.is_finite() {
+            if armed.get().is_some_and(|(armed_due, due_clock)| armed_due == due && due_clock > clock) {
+                return;
+            }
+            let due_clock = clock + due.saturating_duration_since(Instant::now()).as_secs_f64();
+            if due_clock.is_finite() {
+                armed.set(Some((due, due_clock)));
+                tx.wake_at_key(WAIT_WAKE_KEY, due_clock);
+                return;
+            }
+        }
+    }
+    if armed.take().is_some() {
+        tx.cancel_wake(WAIT_WAKE_KEY);
+    }
+}
+
 pub(crate) fn has_queued_clicks() -> bool {
     HAS_CLICKS.load(Ordering::Acquire)
+}
+
+/// True when any queued click in [`WaitState::Waiting`] routed to this window targets a known live
+/// server whose matching request is now pending (matching [`act`]'s `TargetStatus::Pending` check).
+/// Releases `CLICKS` before invoking any host callback.
+pub fn has_ready_wait(host: &dyn NotificationsHost) -> bool {
+    if !has_queued_clicks() {
+        return false;
+    }
+    let window_id = host.window_id();
+    let candidates: Vec<(String, String)> = {
+        let all = CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter()
+            .filter_map(|q| {
+                if !matches!(q.wait, WaitState::Waiting { .. })
+                    || matches!(q.click.get("kind"), Some("plugin" | "extension"))
+                    || q.click.action().is_none()
+                    || q.route.window().is_some_and(|w| w != window_id)
+                {
+                    return None;
+                }
+                let request = q.click.get("request")?;
+                Some((q.click.get("server").unwrap_or("").to_owned(), request.to_owned()))
+            })
+            .collect()
+    };
+    if candidates.is_empty() {
+        return false;
+    }
+    let own_base = host.own_server_base();
+    candidates.iter().any(|(from, request)| {
+        let server = crate::click_server(own_base.as_deref(), from);
+        host.is_known_live_server(&server) && host.has_pending_request_on(&server, request)
+    })
 }
 
 fn is_actionable_for_server(click: &rune_notify::Click, own_base: Option<&str>, server: &ServerKey) -> bool {
@@ -525,11 +600,11 @@ pub fn act(host: &mut dyn NotificationsHost, click: &rune_notify::Click, wait: &
     };
     match step_wait(wait, WaitEvent::Check { now: Instant::now(), status }) {
         WaitEffect::Answer => {}
-        WaitEffect::ReadAndWait => {
+        WaitEffect::ReadAndWait(due) => {
             host.read_requests_on(&server, session);
-            return Outcome::Wait;
+            return Outcome::Wait(due);
         }
-        WaitEffect::Wait => return Outcome::Wait,
+        WaitEffect::Wait(due) => return Outcome::Wait(due),
         WaitEffect::Open => return Outcome::Open,
     }
     match click.get("kind") {

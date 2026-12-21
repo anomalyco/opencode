@@ -13,7 +13,8 @@ pub(super) use children::subagent_children_stamp;
 pub(crate) use tls::estimated_bytes;
 pub(crate) use tls::rest_trim;
 use tls::{
-    ChromeEntry, ChromeKey, RefCacheEntry, SessionScanEntry, TailCursor, with_chrome_cache,
+    ChromeEntry, ChromeKey, MEDIA_FILES, MEDIA_GALLERY, MEDIA_MD, MEDIA_VIDEO, RefCacheEntry,
+    SessionScanEntry, TailCursor, scan_prose_full, scan_tail_text, with_chrome_cache,
     with_chrome_cache_mut, with_inbox_stamp_cache_mut, with_ref_cache_mut,
     with_session_scan_cache_mut,
 };
@@ -474,7 +475,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
 /// `timeline-fade-{shown}` and its memoized virtual rows (`expanded`, `copied`, `working`,
 /// `line_hold`, `diagram`, `media_store`, `ends` `at_end`/`due`, `stops`, `starts`, liveness,
 /// `pending`, `inboxes`, `turn_diffs`, `opening` partial output, `CODE_WRAP`, `FIND`, `REWIND`,
-/// `QUOTE`, `AGENT_HOVER`, `tool_open`, `background`, `unsent`, and `QUESTION` secret drafts).
+/// `QUOTE`, `AGENT_HOVER`, `tool_open`, `background`, and `unsent`).
 ///
 /// Computed outside `session-content-*`, `timeline-area`, and `timeline-fade-*` so toggling a
 /// disclosure, copying, streaming, or scrolling in Tab B changes zero bits for resident Tab A
@@ -499,27 +500,24 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     // Read `s.pending` through `Tracked` so reactivity is preserved while skipping `pending_for`
     // (zero `Vec` allocation and zero lineage walk) whenever no pending requests exist.
     let pending_empty = s.pending.is_empty();
-    let (live, executing, waiting, pending_stamp, has_secret_form) = {
+    let (live, executing, waiting, pending_stamp) = {
         let _paused = rune::tracked::Paused::new();
-        let (pending_stamp, secret) = if pending_empty {
-            (0, false)
+        let pending_stamp = if pending_empty {
+            0
         } else {
             let family = s.pending_for(shown);
             let mut ph = FxHasher::default();
             family.len().hash(&mut ph);
-            let mut secret = false;
             for p in &family {
                 (p.id(), p.session(), std::mem::discriminant(*p)).hash(&mut ph);
-                if matches!(p, opencode_kit::model::Pending::Form { .. }) { secret = true; }
             }
-            (if family.is_empty() { 0 } else { ph.finish() }, secret)
+            if family.is_empty() { 0 } else { ph.finish() }
         };
         (
             session_view::TimelineHost::is_session_live(s, shown),
             session_view::TimelineHost::is_session_executing(s, shown),
             session_view::TimelineHost::session_waiting(s, shown),
             pending_stamp,
-            secret,
         )
     };
     // `timeline-fade` only depends on `at_end` during unprojected tail slicing or active `Working`;
@@ -572,11 +570,6 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
             0
         }
     };
-    let secret_ver = if has_secret_form {
-        s.kernel.slots.version(&crate::question::QUESTION)
-    } else {
-        0
-    };
     let agent_rows_live = live.then(|| {
         let ar = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
         let clock = children::subagent_session_clock(s, shown, ar);
@@ -588,7 +581,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
         (media_id, media_content, at_end, due, clamped_sticky),
         (stopped, stop_pending, start_label, live, executing, waiting, pending_stamp),
         (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver),
-        (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, secret_ver, agent_rows_live),
+        (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, agent_rows_live),
     )
         .hash(&mut h);
     h.finish()
@@ -629,10 +622,6 @@ fn session_inbox_stamp(s: &App, shown: &str) -> u64 {
     })
 }
 
-const MEDIA_FILES: u8 = 1 << 0;
-const MEDIA_MD: u8 = 1 << 1;
-const MEDIA_VIDEO: u8 = 1 << 2;
-const MEDIA_GALLERY: u8 = 1 << 3;
 const FOLLOW_SHELL_CAP: usize = 64;
 
 fn scan_tool_part(tool: &opencode_kit::model::ToolPart, e: &mut SessionScanEntry) {
@@ -702,7 +691,7 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
         let from = (pos.is_some() && t.messages.len() >= e.msg_len)
             .then(|| s.transcript_changed_from(shown, e.own_ver)).flatten().unwrap_or(0).min(t.messages.len());
         if from == 0 {
-            e.media_flags = 0; e.files_stamp = 0; e.tail_msg_id.clear(); e.tail_settled_parts = 0; e.follow_shells.clear(); e.follow_overflow = false; e.last_follow_ver = u64::MAX;
+            e.media_flags = 0; e.files_stamp = 0; e.tail_msg_id.clear(); e.tail_part_gens.clear(); e.tail_text = None; e.follow_shells.clear(); e.follow_overflow = false; e.last_follow_ver = u64::MAX;
         }
         let need_files = pos.is_none()
             || from == 0
@@ -716,38 +705,40 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
         }
         let prev_shells = (e.follow_shells.len(), e.follow_overflow);
         let last_mi = t.messages.len().checked_sub(1);
-        let skip_tail = if same_len && last_mi.is_some_and(|l| from == l && t.messages[l].id() == e.tail_msg_id) { e.tail_settled_parts } else { 0 };
-        if let Some(l) = last_mi { if e.tail_msg_id != t.messages[l].id() { e.tail_msg_id.clear(); e.tail_msg_id.push_str(t.messages[l].id()); e.tail_settled_parts = 0; } } else { e.tail_msg_id.clear(); e.tail_settled_parts = 0; }
+        let reuse_tail = same_len && last_mi.is_some_and(|l| from == l && !e.tail_msg_id.is_empty() && t.messages[l].id() == e.tail_msg_id);
+        if from < t.messages.len() && !reuse_tail { e.tail_part_gens.clear(); e.tail_text = None; e.tail_msg_id.clear(); if let Some(l) = last_mi { e.tail_msg_id.push_str(t.messages[l].id()); } }
         for (off, m) in t.messages[from..].iter().enumerate() {
-            let is_last = Some(from + off) == last_mi;
+            let (mi, is_last) = (from + off, Some(from + off) == last_mi);
+            if is_last && !matches!(m, Message::Assistant(_)) { e.tail_part_gens.clear(); e.tail_text = None; }
             match m {
                 Message::User { text, .. } => {
                     if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url() || text.may_have_www()) {
                         e.media_flags |= MEDIA_MD;
                     }
                 }
-                Message::Assistant(a) => {
-                    let mut settled_prefix = if is_last { skip_tail.min(a.parts.len()) } else { 0 };
-                    for (pi, part) in a.parts.iter().enumerate().skip(settled_prefix) {
+                Message::Assistant(a) if is_last => {
+                    let completed = a.completed.is_some();
+                    if a.parts.len() < e.tail_part_gens.len() { e.tail_part_gens.clear(); e.tail_text = None; }
+                    for (pi, part) in a.parts.iter().enumerate() {
+                        let part_gen = if matches!(part, Part::Reasoning { .. }) { 0 } else { a.part_gen(pi).map_or(0, |g| (g.get() << 1) | u64::from(matches!(part, Part::Text { text } if text.is_settled() || completed))) };
+                        if part_gen != 0 && e.tail_part_gens.get(pi).copied() == Some(part_gen) { continue; }
+                        if !matches!(part, Part::Text { .. }) && e.tail_text.is_some_and(|c| c.part_idx == pi) { e.tail_text = None; }
                         match part {
-                            Part::Text { text } => {
-                                if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url()) { e.media_flags |= MEDIA_MD; }
-                                if e.media_flags & MEDIA_VIDEO == 0 && text.may_have_video_link() {
-                                    e.media_flags |= MEDIA_VIDEO;
-                                }
-                                if e.media_flags & MEDIA_GALLERY == 0
-                                    && text.may_have_inline_media()
-                                    && text.with_str(session_view::media::parse::has_media_mentions)
-                                {
-                                    e.media_flags |= MEDIA_GALLERY;
-                                }
-                                if is_last && pi == settled_prefix && text.as_live_str().is_none() { settled_prefix += 1; }
-                            }
-                            Part::Tool(tool) => { scan_tool_part(tool, e); }
+                            Part::Text { text } => scan_tail_text(text, (!completed).then(|| t.text_append_proof(mi, pi)).flatten(), pi, &mut e.media_flags, &mut e.tail_text),
+                            Part::Tool(tool) => scan_tool_part(tool, e),
+                            Part::Reasoning { .. } => {}
+                        }
+                        if pi < e.tail_part_gens.len() { e.tail_part_gens[pi] = part_gen; } else { e.tail_part_gens.push(part_gen); }
+                    }
+                }
+                Message::Assistant(a) => {
+                    for part in &a.parts {
+                        match part {
+                            Part::Text { text } => scan_prose_full(text, &mut e.media_flags),
+                            Part::Tool(tool) => scan_tool_part(tool, e),
                             Part::Reasoning { .. } => {}
                         }
                     }
-                    if is_last { e.tail_settled_parts = settled_prefix; }
                 }
                 Message::Note { step, .. } => {
                     for part in &step.parts { if let Part::Tool(tool) = part { scan_tool_part(tool, e); } }

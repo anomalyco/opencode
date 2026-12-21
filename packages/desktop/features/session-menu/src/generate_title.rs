@@ -7,11 +7,13 @@
 //! at a time (90 s timeout): repeated triggers join it, rename controls stay disabled while it
 //! runs, and its title shimmers in the header meanwhile.
 
+use std::cell::Cell;
+
 use opencode_i18n::t;
 use opencode_kit::client::Write;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 
 use crate::SessionMenuHost;
 use crate::host::on_server;
@@ -22,6 +24,29 @@ const TIMEOUT_SECS: f64 = 90.0;
 /// Grace window for the post-reply `refresh_session` round-trip to land before checking unchanged
 /// or timed-out title state.
 const REFRESH_SETTLE_SECS: f64 = 1.5;
+
+/// Unique even ASCII `WakeKey` (`b"smnu_gtl"`, LSB `0`) for AI title regeneration timers.
+const SMENU_GEN_TITLE_WAKE_KEY: WakeKey = WakeKey::new(0x736d_6e75_5f67_746c);
+
+#[inline]
+pub(crate) fn disarm_wake(armed: &Cell<Option<f64>>, key: WakeKey, tx: &mut Tx) {
+    if armed.take().is_some() {
+        tx.cancel_wake(key);
+    }
+}
+
+pub(crate) fn sync_wake(armed: &Cell<Option<f64>>, key: WakeKey, due: Option<f64>, tx: &mut Tx) {
+    let clock = tx.clock();
+    if let Some(at) = due.filter(|d| clock.is_finite() && d.is_finite()) {
+        if armed.get().is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits()) {
+            return;
+        }
+        armed.set(Some(at));
+        tx.wake_at_key(key, at);
+        return;
+    }
+    disarm_wake(armed, key, tx);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -52,6 +77,11 @@ struct PendingRefresh {
 pub struct Generating {
     active: Vec<InFlight>,
     pending_refresh: Vec<PendingRefresh>,
+    armed_wake: Cell<Option<f64>>,
+    /// Per-window armed deadline slots for sibling `rename` and `rename_dialog` enum states,
+    /// kept here so `lib.rs` and `rename::Save`'s 8-byte niche stay unchanged.
+    pub(crate) rename_armed_wake: Cell<Option<f64>>,
+    pub(crate) rename_dialog_armed_wake: Cell<Option<f64>>,
 }
 
 pub enum Event<'a> {
@@ -284,20 +314,22 @@ pub fn replied(host: &mut dyn SessionMenuHost, session: &str, error: Option<Wire
 
 /// Polls 90 s regeneration timeouts and post-refresh unchanged-title checks.
 pub fn poll(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
-    let Some(due) = host.menus().generating.next_due() else {
+    let generating = &host.menus().generating;
+    let Some(due) = generating.next_due() else {
+        if generating.armed_wake.get().is_some() {
+            disarm_wake(&generating.armed_wake, SMENU_GEN_TITLE_WAKE_KEY, tx);
+        }
         return false;
     };
     if now.is_finite() && due.is_finite() && now + 1e-9 < due {
-        if let Ok(delay) = std::time::Duration::try_from_secs_f64((due - now).max(0.05)) {
-            tx.wake_after(delay);
-        }
+        sync_wake(&generating.armed_wake, SMENU_GEN_TITLE_WAKE_KEY, Some(due), tx);
         return false;
     }
     let effects = host.menus_mut().generating.step(Event::Tick { now });
     let mut changed = false;
     for effect in effects {
         match effect {
-            Effect::Send => {}
+            Effect::Send | Effect::WakeAt(_) => {}
             Effect::Refresh { server, session } => {
                 changed = true;
                 let _ = on_server(host, &server, |h| h.refresh_session(&session));
@@ -327,15 +359,10 @@ pub fn poll(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
                     _ => {}
                 }
             }
-            Effect::WakeAt(due_ms) => {
-                if now.is_finite() {
-                    let wait = ((due_ms as f64) / 1000.0 - now).max(0.05);
-                    if let Ok(delay) = std::time::Duration::try_from_secs_f64(wait) {
-                        tx.wake_after(delay);
-                    }
-                }
-            }
         }
     }
+    let generating = &host.menus().generating;
+    let next = now.is_finite().then(|| generating.next_due()).flatten();
+    sync_wake(&generating.armed_wake, SMENU_GEN_TITLE_WAKE_KEY, next, tx);
     changed
 }

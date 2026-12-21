@@ -208,8 +208,8 @@ pub(crate) struct Link {
     pub preview_chunk_budget: Arc<crate::preview::PreviewChunkBudget>,
     /// True when the host window settled on software presentation (`SoftwareCpu` / `SoftwareGpu`).
     pub software_frames: bool,
-    /// Shared pure-CPU `Pixels` toggle inherited by surfaces recreated on `TabList` reconnect.
-    pub cpu_pixels_mode: Arc<std::sync::atomic::AtomicBool>,
+    /// Shared presentation mode (`frame::MODE_*`) inherited by surfaces recreated on `TabList` reconnect.
+    pub cpu_pixels_mode: Arc<std::sync::atomic::AtomicU8>,
     #[cfg(target_os = "linux")]
     pub dmabuf_pools: Arc<Mutex<Option<Arc<crate::dmabuf::SharedPools>>>>,
     pub cpu_slots: Arc<Mutex<Option<Arc<SharedCpuSlots>>>>,
@@ -261,6 +261,7 @@ impl Link {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_lost_effect(
     shared: &Mutex<SharedEngine>,
+    preview_chunk_budget: &crate::preview::PreviewChunkBudget,
     generation: u64,
     profile: Option<&Path>,
     waker: Option<&Waker>,
@@ -301,6 +302,7 @@ pub(super) fn apply_lost_effect(
         }
         _ => return (false, false),
     };
+    preview_chunk_budget.reset_generation(generation);
     if let Some(w) = waker {
         w();
     }
@@ -324,7 +326,7 @@ pub(super) fn lost(link: &Link, ended: Option<Ended>) -> bool {
     let ended_label = ended.map_or_else(|| "none".to_owned(), |e| e.to_string());
     let mut logged = false;
     let (applied, remove_sock) = apply_lost_effect(
-        &link.shared, link.generation, link.profile.as_deref(), link.waker.as_ref(),
+        &link.shared, &link.preview_chunk_budget, link.generation, link.profile.as_deref(), link.waker.as_ref(),
         &fault, ended, &ended_label, &link.stderr_suffix(), &mut logged,
     );
     if remove_sock && !mux::has_live_session(&link.mux_key) {
@@ -720,7 +722,7 @@ pub(crate) fn wire_stream(
                 push_cpu_paint(paint, &surfaces, &cpu_slots, #[cfg(target_os = "linux")] &mut frames, #[cfg(target_os = "linux")] &pools);
                 continue;
             }
-            let Ok(msg) = serde_json::from_slice::<EngineMsg>(line_bytes) else { continue };
+            let Ok(msg) = EngineMsg::from_json_slice(line_bytes) else { continue };
             answers.heard(&rx_link);
             #[cfg(target_os = "linux")]
             match msg {

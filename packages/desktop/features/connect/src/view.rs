@@ -149,21 +149,27 @@ pub(crate) fn enter_group(host: &mut dyn ConnectHost) {
 pub fn picker_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let ids = rows(host);
     let Some(open) = host.connect_mut().dialog_mut() else { return false };
-    match ev.key {
-        Key::Down | Key::Up if !ids.is_empty() => {
-            let at = open.active.as_ref().and_then(|a| ids.iter().position(|i| i == a));
-            let n = ids.len();
-            let next = match (at, ev.key == Key::Down) {
-                (None, true) => 0,
-                (None, false) => n - 1,
-                (Some(i), true) => (i + 1) % n,
-                (Some(i), false) => (i + n - 1) % n,
-            };
-            open.active = Some(ids[next].clone());
-            tx.instant();
-            tx.scroll_into_view_in("connect-list", format!("provider-{}", ids[next]));
-            true
+    if open.search.is_composing() {
+        return false;
+    }
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if ids.is_empty() {
+            return false;
         }
+        let at = open.active.as_ref().and_then(|a| ids.iter().position(|i| i == a));
+        let n = ids.len();
+        let next = match (at, step > 0) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        };
+        open.active = Some(ids[next].clone());
+        tx.instant();
+        tx.scroll_into_view_in("connect-list", format!("provider-{}", ids[next]));
+        return true;
+    }
+    match ev.key {
         Key::Enter => {
             let Some(id) = open.active.clone() else { return false };
             pick(host, &id, tx);

@@ -242,7 +242,7 @@ pub struct Code {
 
 /// Built-in `rune-highlights` names/aliases (`@pierre/highlights` 0.7.0, pinned Rune `974a6c17c2`)
 /// whose lexers can emit `title` (`Syntax::Heading`), plus disabled `asciidoc`/`rst` if re-enabled.
-const HEADING_LANGS: &[&str] = &[
+static HEADING_LANGS: &[&str] = &[
     "adoc", "asciidoc", "beancount", "cucumber", "feature", "gherkin", "latex", "markdown", "md", "mdc",
     "mdx", "mediawiki", "org", "restructuredtext", "rst", "tex", "typ", "typst", "wiki", "wikitext",
 ];
@@ -298,8 +298,8 @@ pub struct Question {
     pub dot: Color,
 }
 
-/// OpenCode's default theme, which every other lays its tokens over.
-pub(crate) const THEME: &str = include_str!(concat!(env!("OUT_DIR"), "/theme.min.json"));
+/// Pre-parsed base and default `oc-2` RGBA tokens emitted by `build.rs` (zero Frame-0 JSON parse).
+pub(crate) mod default_oc2 { include!(concat!(env!("OUT_DIR"), "/default_oc2.rs")); }
 
 /// Upper bound on cached non-default [`Pal`] and [`Kit`] entries within a single theme generation.
 const MAX_PALETTE_CACHE: usize = 64;
@@ -329,6 +329,7 @@ fn lock_map<K, V>(m: &Mutex<HashMap<K, V>>) -> std::sync::MutexGuard<'_, HashMap
 }
 
 fn is_contrast(theme: usize) -> bool {
+    if theme == 0 && crate::themes::generation() == 0 { return false; }
     crate::themes::all().get(theme).is_some_and(|i| i.id == crate::themes::CONTRAST)
 }
 
@@ -392,6 +393,7 @@ pub(crate) fn prune_inactive_on_rest() {
 pub fn token(dark: bool, name: &str) -> Option<Color> {
     let theme = crate::themes::active();
     let generation = crate::themes::generation();
+    if theme == 0 && generation == 0 { return default_oc2::color(dark, name); }
     let key = (theme, dark, rune::theme::blends_srgb());
     THEMES.with(|cell| {
         let mut cache = cell.borrow_mut();
@@ -423,22 +425,19 @@ pub(crate) fn parse_theme_value(v: &serde_json::Value, dark: bool) -> Result<The
 }
 
 fn default_theme(dark: bool) -> Option<Theme> {
-    crate::themes::value_for_mode(0, dark)
-        .and_then(|v| parse_theme_value(&v, dark).ok())
+    crate::themes::value_for_mode(0, dark).and_then(|v| parse_theme_value(&v, dark).ok())
         .or_else(|| crate::themes::base_theme_value().and_then(|v| parse_theme_value(v, dark).ok()))
 }
 
 fn load_theme(theme: usize, dark: bool) -> Option<(Theme, bool)> {
+    use std::io::Write as _;
+    if theme == 0 && crate::themes::generation() == 0 { return default_theme(dark).map(|t| (t, false)); }
     if let Some(v) = crate::themes::value_for_mode(theme, dark) {
         match parse_theme_value(&v, dark) {
             Ok(t) => return Some((t, false)),
-            Err(err) => {
-                use std::io::Write as _;
-                writeln!(std::io::stderr(), "opencode-ui: warning=malformed_theme_json theme={theme} dark={dark} error={err:?} fallback=default").ok();
-            }
+            Err(err) => { writeln!(std::io::stderr(), "opencode-ui: warning=malformed_theme_json theme={theme} dark={dark} error={err:?} fallback=default").ok(); }
         }
     } else if theme > 0 {
-        use std::io::Write as _;
         writeln!(std::io::stderr(), "opencode-ui: warning=missing_theme_json theme={theme} dark={dark} fallback=default").ok();
     }
     default_theme(dark).map(|t| (t, true))
@@ -453,125 +452,126 @@ fn fallback_theme(dark: bool) -> Theme {
 
 fn resolve_color(t: &Theme, fallback: &OnceCell<Option<Theme>>, dark: bool, name: &str) -> Color {
     if let Some(c) = t.try_color(name) { return c; }
-    if let Some(c) = fallback.get_or_init(|| default_theme(dark)).as_ref().and_then(|d| d.try_color(name)) { return c; }
+    let def = if crate::themes::generation() == 0 { default_oc2::color(dark, name) } else { fallback.get_or_init(|| default_theme(dark)).as_ref().and_then(|d| d.try_color(name)) };
+    if let Some(c) = def { return c; }
     { use std::io::Write as _; writeln!(std::io::stderr(), "opencode-ui: warning=missing_theme_token token={name:?} dark={dark} fallback=neutral").ok(); }
     if dark { Color::WHITE } else { Color::BLACK }
 }
 
+#[derive(Clone, Copy)]
+struct Tok(u16, &'static str);
+const fn tok(name: &'static str) -> Tok { Tok(default_oc2::slot(name), name) }
+macro_rules! k { ($n:literal) => { const { crate::palette::tok($n) } }; }
+
+static AVATAR_TOKENS: [(Tok, Tok); 9] = [
+    (tok("avatar-bg-orange"), tok("avatar-border-orange")), (tok("avatar-bg-yellow"), tok("avatar-border-yellow")), (tok("avatar-bg-cyan"), tok("avatar-border-cyan")),
+    (tok("avatar-bg-green"), tok("avatar-border-green")), (tok("avatar-bg-red"), tok("avatar-border-red")), (tok("avatar-bg-pink"), tok("avatar-border-pink")),
+    (tok("avatar-bg-blue"), tok("avatar-border-blue")), (tok("avatar-bg-purple"), tok("avatar-border-purple")), (tok("avatar-bg-gray"), tok("avatar-border-gray")),
+];
+static STATE_TOKENS: [(Tok, Tok, Tok); 4] = [
+    (tok("state-fg-success"), tok("state-bg-success"), tok("state-border-success")), (tok("state-fg-warning"), tok("state-bg-warning"), tok("state-border-warning")),
+    (tok("state-fg-danger"), tok("state-bg-danger"), tok("state-border-danger")), (tok("state-fg-info"), tok("state-bg-info"), tok("state-border-info")),
+];
+
+#[derive(Clone, Copy)]
+enum ThemeSrc<'a> { Default { mode: usize, blend_bg: Color }, Loaded { theme: &'a Theme, fallback: &'a OnceCell<Option<Theme>>, dark: bool } }
+impl ThemeSrc<'_> {
+    fn color(&self, id: Tok) -> Color { match *self { Self::Default { mode, blend_bg } => rune::theme::for_blend(default_oc2::color_at(mode, id.0), blend_bg), Self::Loaded { theme, fallback, dark } => resolve_color(theme, fallback, dark, id.1) } }
+    fn try_color(&self, id: Tok) -> Option<Color> { match *self { Self::Default { mode, blend_bg } => Some(rune::theme::for_blend(default_oc2::color_at(mode, id.0), blend_bg)), Self::Loaded { theme, .. } => theme.try_color(id.1) } }
+    fn alpha(&self, c: Color, a: f32) -> Color { match *self { Self::Default { blend_bg, .. } => rune::theme::for_blend(c.alpha(a), blend_bg), Self::Loaded { theme, .. } => theme.alpha(c, a) } }
+}
+
 fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool, active_sel: crate::field_selection::ActiveSelection) -> Pal {
-    let (t, fell_back) = load_theme(theme, dark).unwrap_or_else(|| (fallback_theme(dark), true));
     let fallback = OnceCell::new();
-    let c = |n: &str| resolve_color(&t, &fallback, dark, n);
-    let avatar = |n: &str| (c(&format!("avatar-bg-{n}")), c(&format!("avatar-border-{n}")));
-    let text = c("text-text-base");
-    let layer2 = c("background-bg-layer-02");
-    let bg_accent = c("background-bg-accent");
-    let themed = theme > 0 && !fell_back;
-    let success = c("state-fg-success");
-    let danger = c("state-fg-danger");
-    let diff_add = if themed { c("syntax-diff-add") } else { success };
-    let diff_del = if themed { c("syntax-diff-delete") } else { danger };
-    let code_bg = c("background-stronger");
-    let pick = |d: &str, l: &str| c(if dark { d } else { l });
+    let (loaded, fell_back) = if theme == 0 && generation == 0 {
+        (None, false)
+    } else {
+        let (parsed, fb) = load_theme(theme, dark).unwrap_or_else(|| (fallback_theme(dark), true));
+        (Some(parsed), fb)
+    };
+    let t = match loaded.as_ref() {
+        Some(theme) => ThemeSrc::Loaded { theme, fallback: &fallback, dark },
+        None => { let mode = usize::from(dark); ThemeSrc::Default { mode, blend_bg: default_oc2::color_at(mode, default_oc2::BLEND_BG_SLOT) } }
+    };
+    let c = |id: Tok| t.color(id);
+    let (text, layer2, bg_accent) = (c(k!("text-text-base")), c(k!("background-bg-layer-02")), c(k!("background-bg-accent")));
+    let (themed, success, danger, code_bg) = (theme > 0 && !fell_back, c(k!("state-fg-success")), c(k!("state-fg-danger")), c(k!("background-stronger")));
+    let (diff_add, diff_del) = if themed { (c(k!("syntax-diff-add")), c(k!("syntax-diff-delete"))) } else { (success, danger) };
+    let pick = |d: Tok, l: Tok| c(if dark { d } else { l });
     let hex = |h: &str| hex_or(h, text);
     // `highlight-theme.tsx:13,27,31,56,61` and `resolve.ts:368,405` resolve plain code, diff base
     // ink, `variable.parameter`, and `syntax-regexp` from each theme's resolved `--text-base`
-    // (`apps/desktop/assets/themes.json`: `#6f6f6f`/`#a0a0a0` in `oc-2`, `#0a0a0a`/`#ffffff` in
-    // `amoled`, etc.) rather than `v1_text_base`'s `text-text-muted` fallback on non-default themes.
-    let code_text_base = t.try_color("text-base").unwrap_or_else(|| if themed { text } else { hex(if dark { "#a0a0a0" } else { "#6f6f6f" }) });
-    let oc2 = |tok: &str, d: &str, l: &str| if themed { c(tok) } else { hex(if dark { d } else { l }) };
-    let state = |n: &str| {
-        let fg = c(&format!("state-fg-{n}"));
-        rune_kit::StateColors { bg: c(&format!("state-bg-{n}")), fg, border: c(&format!("state-border-{n}")), icon: fg }
-    };
+    // rather than `v1_text_base`'s `text-text-muted` fallback on non-default themes.
+    let code_text_base = t.try_color(k!("text-base")).unwrap_or_else(|| if themed { text } else { hex(if dark { "#a0a0a0" } else { "#6f6f6f" }) });
+    let oc2 = |id: Tok, d: &str, l: &str| if themed { c(id) } else { hex(if dark { d } else { l }) };
+    let [st_ok, st_warn, st_danger, st_info] = STATE_TOKENS.map(|(fg, bg, border)| { let fg = c(fg); rune_kit::StateColors { bg: c(bg), fg, border: c(border), icon: fg } });
     let syntax = Code {
-        comment: c("syntax-comment"), string: c("syntax-string"), keyword: c("syntax-keyword"),
-        primitive: c("syntax-primitive"), property: c("syntax-property"), ty: c("syntax-type"),
-        constant: c("syntax-constant"), punctuation: c("syntax-punctuation"), variable: c("syntax-variable"),
+        comment: c(k!("syntax-comment")), string: c(k!("syntax-string")), keyword: c(k!("syntax-keyword")),
+        primitive: c(k!("syntax-primitive")), property: c(k!("syntax-property")), ty: c(k!("syntax-type")),
+        constant: c(k!("syntax-constant")), punctuation: c(k!("syntax-punctuation")), variable: c(k!("syntax-variable")),
         parameter: code_text_base,
-        // The default theme names no `syntax-info`; Desktop's resolves it to these.
-        info: t.try_color("syntax-info").unwrap_or_else(|| hex(if dark { "#facffe" } else { "#8c1896" })),
-        operator: c("syntax-operator"),
-        regexp: t.try_color("syntax-regexp").unwrap_or(code_text_base),
+        info: t.try_color(k!("syntax-info")).unwrap_or_else(|| hex(if dark { "#facffe" } else { "#8c1896" })),
+        operator: c(k!("syntax-operator")),
+        regexp: t.try_color(k!("syntax-regexp")).unwrap_or(code_text_base),
     };
     Pal {
         dark, theme, readable, generation, on_fill: Color::WHITE,
-        // The contrast theme's highlights (edges where official has only a wash), also over any
-        // theme when the system asks for more contrast.
+        // The contrast theme's highlights, also over any theme when the system asks for more contrast.
         forced: raised || is_contrast(theme),
-        dim: if themed { c("overlay-simple-overlay-scrim") } else { Color::BLACK.alpha(if dark { 0.5 } else { 0.25 }) },
+        dim: if themed { c(k!("overlay-simple-overlay-scrim")) } else { Color::BLACK.alpha(if dark { 0.5 } else { 0.25 }) },
         switch_thumb: if dark { hex_or("#d9d9d9", Color::WHITE) } else { Color::WHITE },
         lift: if dark { text } else { Color::WHITE },
         // Resolved `oc-2` `--text-stronger` (`terminal.tsx:232`, `themes.json:6,31`): `#171717` light / `#ededed` dark.
-        term_fg: oc2("text-stronger", "#ededed", "#171717"),
-        diff_add, diff_del, accent_hover: c("text-text-accent-hover"), code_bg,
-        danger_bg: c("state-bg-danger"), danger_border: c("state-border-danger"),
+        term_fg: oc2(k!("text-stronger"), "#ededed", "#171717"),
+        diff_add, diff_del, accent_hover: c(k!("text-text-accent-hover")), code_bg,
+        danger_bg: c(k!("state-bg-danger")), danger_border: c(k!("state-border-danger")),
         diff: diff_ink(&t, themed, dark, diff_add, diff_del, text, code_bg, bg_accent),
         v2: V2 {
-            bg_inverse: c("background-bg-inverse"), bg_code_path: c("background-bg-code-path"),
-            text_inverse: c("text-text-inverse"), text_code_accent: c("text-text-code-accent"),
-            text_code_path: c("text-text-code-path"), icon_inverse: c("icon-icon-inverse"),
-            icon_accent: c("icon-icon-accent"), icon_accent_hover: c("icon-icon-accent-hover"),
-            border_inverse: c("border-border-inverse"), border_focus: c("border-border-focus"),
-            contrast_hover: c("overlay-simple-overlay-contrast-hover"),
-            contrast_pressed: c("overlay-simple-overlay-contrast-pressed"),
-            success: state("success"), warning: state("warning"), danger: state("danger"), info: state("info"),
+            bg_inverse: c(k!("background-bg-inverse")), bg_code_path: c(k!("background-bg-code-path")),
+            text_inverse: c(k!("text-text-inverse")), text_code_accent: c(k!("text-text-code-accent")),
+            text_code_path: c(k!("text-text-code-path")), icon_inverse: c(k!("icon-icon-inverse")),
+            icon_accent: c(k!("icon-icon-accent")), icon_accent_hover: c(k!("icon-icon-accent-hover")),
+            border_inverse: c(k!("border-border-inverse")), border_focus: c(k!("border-border-focus")),
+            contrast_hover: c(k!("overlay-simple-overlay-contrast-hover")),
+            contrast_pressed: c(k!("overlay-simple-overlay-contrast-pressed")),
+            success: st_ok, warning: st_warn, danger: st_danger, info: st_info,
         },
         standard: Standard {
-            surface: c("surface-raised-stronger-non-alpha"), text: c("text-strong"),
-            weak: c("text-weak"), hover: c("surface-raised-base-hover"), icon: c("icon-base"),
+            surface: c(k!("surface-raised-stronger-non-alpha")), text: c(k!("text-strong")),
+            weak: c(k!("text-weak")), hover: c(k!("surface-raised-base-hover")), icon: c(k!("icon-base")),
         },
         code: themed.then_some(syntax), syntax,
         // Resolved `oc-2` `--text-base` / `--text-weak` / `--icon-warning-base` (`oc-2.json:20-21,273-274`, `theme/resolve.ts:17,327`).
-        v1_text_base: oc2("text-text-muted", "#a0a0a0", "#6f6f6f"),
-        v1_text_weak: oc2("text-text-faint", "#707070", "#8f8f8f"),
-        v1_icon_warning: oc2("state-fg-warning", "#c78b05", "#f9b13f"),
+        v1_text_base: oc2(k!("text-text-muted"), "#a0a0a0", "#6f6f6f"), v1_text_weak: oc2(k!("text-text-faint"), "#707070", "#8f8f8f"),
+        v1_icon_warning: oc2(k!("state-fg-warning"), "#c78b05", "#f9b13f"),
         v1_icon_strong: if themed { text } else { hex(if dark { "#ededed" } else { "#171717" }) },
-        v1_icon_weak: oc2("icon-icon-faint", "#343434", "#dbdbdb"),
-        bg_base: c("background-bg-base"), bg_deep: c("background-bg-deep"),
-        layer1: c("background-bg-layer-01"), layer2, layer3: c("background-bg-layer-03"),
-        contrast: c("background-bg-contrast"), text, muted: c("text-text-muted"),
-        faint: c("text-text-faint"), accent: c("text-text-accent"),
-        icon: c("icon-icon-base"), icon_muted: c("icon-icon-muted"),
-        icon_faint: c("icon-icon-faint"), icon_contrast: c("icon-icon-contrast"),
-        border: c("border-border-base"), border_muted: c("border-border-muted"),
-        hover: c("overlay-simple-overlay-hover"), pressed: c("overlay-simple-overlay-pressed"),
-        scrim: c("overlay-simple-overlay-scrim"),
-        row_active: pick("alpha-light-10", "overlay-simple-overlay-hover"),
-        info: c("state-fg-info"),
-        // --v2-elevation-raised: a 0.5px ring over two drop shadows.
-        ring: pick("alpha-light-16", "alpha-dark-12"),
-        shadow: pick("alpha-dark-30", "alpha-dark-8"),
-        shadow_far: pick("alpha-dark-30", "alpha-dark-4"),
+        v1_icon_weak: oc2(k!("icon-icon-faint"), "#343434", "#dbdbdb"),
+        bg_base: c(k!("background-bg-base")), bg_deep: c(k!("background-bg-deep")),
+        layer1: c(k!("background-bg-layer-01")), layer2, layer3: c(k!("background-bg-layer-03")),
+        contrast: c(k!("background-bg-contrast")), text, muted: c(k!("text-text-muted")),
+        faint: c(k!("text-text-faint")), accent: c(k!("text-text-accent")),
+        icon: c(k!("icon-icon-base")), icon_muted: c(k!("icon-icon-muted")),
+        icon_faint: c(k!("icon-icon-faint")), icon_contrast: c(k!("icon-icon-contrast")),
+        border: c(k!("border-border-base")), border_muted: c(k!("border-border-muted")),
+        hover: c(k!("overlay-simple-overlay-hover")), pressed: c(k!("overlay-simple-overlay-pressed")),
+        scrim: c(k!("overlay-simple-overlay-scrim")), row_active: pick(k!("alpha-light-10"), k!("overlay-simple-overlay-hover")),
+        info: c(k!("state-fg-info")),
+        ring: pick(k!("alpha-light-16"), k!("alpha-dark-12")), shadow: pick(k!("alpha-dark-30"), k!("alpha-dark-8")), shadow_far: pick(k!("alpha-dark-30"), k!("alpha-dark-4")),
         raised: elevation(&c, dark, 2.0), floating: elevation(&c, dark, 8.0), overlay: elevation(&c, dark, 16.0),
-        frost: t.alpha(c("background-bg-base"), 0.92), success, danger,
-        warning: c("state-fg-warning"), bg_accent,
-        interactive: c("icon-interactive-base"), search_bg: t.alpha(layer2, 0.6),
-        // color-mix(in oklch, text-base 8%, transparent)
-        inline_code_bg: t.alpha(text, 0.08),
-        selection: t.alpha(c("text-text-accent"), 0.3),
-        field_selection: crate::field_selection::field_selection(dark, active_sel, (is_contrast(theme) || (raised && !cfg!(target_os = "macos"))).then(|| (bg_accent, c("text-text-contrast"))), |c, a| t.alpha(c, a)),
-        timeline_selection: if dark { t.alpha(c("blue-400"), 0.25) } else { t.alpha(c("blue-1100"), 0.1) },
-        cancelled: pick("state-fg-warning", "yellow-900"),
-        avatar_fg: c("avatar-fg"),
-        avatars: ["orange", "yellow", "cyan", "green", "red", "pink", "blue", "purple", "gray"].map(avatar),
+        frost: t.alpha(c(k!("background-bg-base")), 0.92), success, danger, warning: c(k!("state-fg-warning")), bg_accent,
+        interactive: c(k!("icon-interactive-base")), search_bg: t.alpha(layer2, 0.6),
+        inline_code_bg: t.alpha(text, 0.08), selection: t.alpha(c(k!("text-text-accent")), 0.3),
+        field_selection: crate::field_selection::field_selection(dark, active_sel, (is_contrast(theme) || (raised && !cfg!(target_os = "macos"))).then(|| (bg_accent, c(k!("text-text-contrast")))), |c, a| t.alpha(c, a)),
+        timeline_selection: if dark { t.alpha(c(k!("blue-400")), 0.25) } else { t.alpha(c(k!("blue-1100")), 0.1) },
+        cancelled: pick(k!("state-fg-warning"), k!("yellow-900")), avatar_fg: c(k!("avatar-fg")),
+        avatars: AVATAR_TOKENS.map(|(bg, border)| (c(bg), c(border))),
         q: Question {
-            layer4: c("background-bg-layer-04"), border_strong: c("border-border-strong"),
-            // Light: `blue-100`, which Desktop's themes don't carry; they get a wash of their blue.
-            selected: if dark {
-                t.alpha(c("blue-500"), 0x26 as f32 / 255.0)
-            } else if themed {
-                t.alpha(c("blue-500"), 0x14 as f32 / 255.0)
-            } else {
-                hex_or("#f5f8ff", Color::WHITE)
-            },
-            neutral: c("background-bg-button-neutral"),
-            neutral_ring: pick("alpha-light-20", "alpha-dark-14"),
-            neutral_shadow: pick("alpha-dark-40", "alpha-dark-10"),
-            submit: c("background-bg-icon-button-contrast"),
-            submit_ring: pick("alpha-light-40", "grey-800"),
-            submit_text: pick("text-text-inverse", "text-text-contrast"),
-            contrast_text: c("text-text-contrast"), focus: c("border-border-focus"), dot: c("grey-300"),
+            layer4: c(k!("background-bg-layer-04")), border_strong: c(k!("border-border-strong")),
+            selected: if dark { t.alpha(c(k!("blue-500")), 0x26 as f32 / 255.0) } else if themed { t.alpha(c(k!("blue-500")), 0x14 as f32 / 255.0) } else { hex_or("#f5f8ff", Color::WHITE) },
+            neutral: c(k!("background-bg-button-neutral")), neutral_ring: pick(k!("alpha-light-20"), k!("alpha-dark-14")),
+            neutral_shadow: pick(k!("alpha-dark-40"), k!("alpha-dark-10")), submit: c(k!("background-bg-icon-button-contrast")),
+            submit_ring: pick(k!("alpha-light-40"), k!("grey-800")), submit_text: pick(k!("text-text-inverse"), k!("text-text-contrast")),
+            contrast_text: c(k!("text-text-contrast")), focus: c(k!("border-border-focus")), dot: c(k!("grey-300")),
         },
     }
 }
@@ -592,58 +592,40 @@ impl Elevate for El {
 /// Desktop's `--v2-elevation-raised` (`far` 2), `-floating` (8) and `-overlay` (16), stored
 /// back-to-front (`[far, near, ring, top]`, matching CSS paint order when folded forward): a far
 /// and near drop, the 0.5px outer ring, and dark's 0.5px lit top edge (`theme.css`, `mapping.ts`).
-fn elevation(c: &impl Fn(&str) -> Color, dark: bool, far: f32) -> [Shadow; 4] {
+fn elevation(c: &impl Fn(Tok) -> Color, dark: bool, far: f32) -> [Shadow; 4] {
     let drop = |y: f32, blur: f32, spread: f32, color| Shadow { y, blur, spread, color, ..Shadow::default() };
     let near = far / 2.0;
     if dark {
-        return [
-            drop(far, far * 2.0, 0.0, c("alpha-dark-30")),
-            drop(near, near * 2.0, 0.0, c("alpha-dark-30")),
-            drop(0.0, 0.0, 0.5, c("alpha-light-16")),
-            drop(-0.5, 0.0, 0.0, c("alpha-light-6")),
-        ];
+        return [drop(far, far * 2.0, 0.0, c(k!("alpha-dark-30"))), drop(near, near * 2.0, 0.0, c(k!("alpha-dark-30"))), drop(0.0, 0.0, 0.5, c(k!("alpha-light-16"))), drop(-0.5, 0.0, 0.0, c(k!("alpha-light-6")))];
     }
     // Only raised pulls its near drop in by 1px.
-    let spread = if far == 2.0 { -1.0 } else { 0.0 };
-    [
-        drop(far, far * 2.0, 0.0, c("alpha-dark-4")),
-        drop(near, near * 2.0, spread, c("alpha-dark-8")),
-        drop(0.0, 0.0, 0.5, c("alpha-dark-12")),
-        Shadow::default(),
-    ]
+    [drop(far, far * 2.0, 0.0, c(k!("alpha-dark-4"))), drop(near, near * 2.0, if far == 2.0 { -1.0 } else { 0.0 }, c(k!("alpha-dark-8"))), drop(0.0, 0.0, 0.5, c(k!("alpha-dark-12"))), Shadow::default()]
 }
 
 /// Pierre's diff colours over Desktop's v2 green and red ramps; a theme without those ramps
 /// tints with its own diff colours instead.
 #[allow(clippy::too_many_arguments)]
-fn diff_ink(t: &Theme, themed: bool, dark: bool, add: Color, del: Color, text: Color, bg: Color, bg_accent: Color) -> DiffInk {
-    let ramp = |name: &str, or: Color| if themed { or } else { t.try_color(name).unwrap_or(or) };
+fn diff_ink(t: &ThemeSrc<'_>, themed: bool, dark: bool, add: Color, del: Color, text: Color, bg: Color, bg_accent: Color) -> DiffInk {
+    let ramp = |id: Tok, or: Color| if themed { or } else { t.try_color(id).unwrap_or(or) };
     let hex = |s: &str, or: Color| if themed { or } else { hex_or(s, or) };
-    let (green, red) = (ramp("green-600", add), ramp("red-600", del));
-    let fill = if dark { 0.1 } else { 0.05 };
-    let word = if dark { 0.4 } else { 0.2 };
+    let (green, red) = (ramp(k!("green-600"), add), ramp(k!("red-600"), del));
+    let (fill, word) = if dark { (0.1, 0.4) } else { (0.05, 0.2) };
     let mixer = if dark { Color::WHITE } else { Color::BLACK };
-    let add_fill = if dark { ramp("green-800", add) } else { green };
+    let add_fill = if dark { ramp(k!("green-800"), add) } else { green };
     DiffInk {
-        add_text: add,
-        del_text: del,
+        add_text: add, del_text: del,
         add_icon: if dark { hex("#c4ffc0", add) } else { hex("#167517", add) },
         del_icon: if dark { hex("#ec2f14", del) } else { hex("#fa3012", del) },
-        add_line: t.alpha(add_fill, fill),
-        del_line: t.alpha(red, fill),
-        add_row: over(bg, add_fill, fill),
-        del_row: over(bg, red, fill),
-        add_word: t.alpha(green, word),
-        del_word: t.alpha(red, word),
-        add_word_text: if dark { text } else { ramp("green-1200", text) },
-        del_word_text: if dark { text } else { ramp("red-1200", text) },
-        add_bar: if dark { ramp("green-400", add) } else { ramp("green-900", add) },
-        del_bar: if dark { ramp("red-500", del) } else { ramp("red-800", del) },
+        add_line: t.alpha(add_fill, fill), del_line: t.alpha(red, fill),
+        add_row: over(bg, add_fill, fill), del_row: over(bg, red, fill),
+        add_word: t.alpha(green, word), del_word: t.alpha(red, word),
+        add_word_text: if dark { text } else { ramp(k!("green-1200"), text) },
+        del_word_text: if dark { text } else { ramp(k!("red-1200"), text) },
+        add_bar: if dark { ramp(k!("green-400"), add) } else { ramp(k!("green-900"), add) },
+        del_bar: if dark { ramp(k!("red-500"), del) } else { ramp(k!("red-800"), del) },
         separator: mix_lab(bg, mixer, if dark { 0.05 } else { 0.02 }),
         hover: mix_lab(bg, mixer, if dark { 0.09 } else { 0.03 }),
         selected: over(bg, bg_accent, 0.2),
-        // `--diffs-bg-context` (the background 1.5% toward the mixer, 7.5% in dark) mixed 90%
-        // (45% in dark) into the background, in Lab.
         empty: mix_lab(bg, mixer, if dark { 0.075 * 0.45 } else { 0.015 * 0.9 }),
     }
 }

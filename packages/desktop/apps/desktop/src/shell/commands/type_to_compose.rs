@@ -93,17 +93,14 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if text.is_empty() || text == " " || text.chars().any(char::is_control) {
         return false;
     }
-    // While native assistive technology reads a document or caret-browsing surface, keep printable
-    // keys (such as NVDA quick-nav letters/digits) there instead of stealing focus to the
-    // composer, while preserving `/` for slash-command entry. Gate off `wasm32`, where Rune
-    // always reports `assistive_technology() == true` (and browser screen readers intercept
-    // browse-mode quick-nav keys before they reach the page), so Web users can still type to
-    // compose after clicking a reply.
-    if cfg!(not(target_arch = "wasm32"))
-        && text != "/"
-        && tx.assistive_technology()
-        && reading_surface_focused(tx)
-    {
+    // While an OS screen reader reads a document or caret-browsing surface, keep printable keys
+    // (such as NVDA/JAWS/Narrator/VoiceOver/Orca browse-mode quick-nav keys) there instead of
+    // stealing focus to the composer, while preserving `/` for slash-command entry. Use
+    // `system_screen_reader()` instead of `assistive_technology()` so non-screen-reader
+    // accessibility utilities (such as Raycast, Rectangle, or PowerToys) do not block typing;
+    // it also returns `false` on `wasm32`, where browser screen readers intercept browse-mode
+    // quick-nav keys before they reach the page.
+    if text != "/" && tx.system_screen_reader() && reading_surface_focused(tx) {
         return false;
     }
     s.focus_for_stray_key(tx);
@@ -339,6 +336,8 @@ impl App {
     pub(crate) fn other_editor_active(&self) -> bool {
         self.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
             || self.kernel.slots.get(&crate::find::FIND).input.focused
+            || crate::find::split::is_loading_pending(self)
+            || crate::line_comments::split::is_pending_modal_open(self)
             || self.search.focused
             || crate::plugin_host::field_focused(self)
             || self.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()

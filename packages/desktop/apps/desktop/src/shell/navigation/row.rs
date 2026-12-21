@@ -15,9 +15,9 @@ use crate::App;
 use crate::session_menu::{Spot, Target};
 use crate::view::sidebar::row_motion::{self, GLIDE};
 use crate::view::sidebar::section_head::{self, FADE, fade};
-use crate::view::{INSTANT, UI_MED};
+use crate::view::UI_MED;
 
-mod design;
+pub(crate) mod design;
 mod items;
 mod nesting;
 mod pinned;
@@ -44,6 +44,7 @@ pub(super) fn render_row(
     under_project: bool,
     under_server: bool,
     actions: &[RowAction],
+    virtual_band: bool,
 ) -> El {
     let el = match r {
         Row::Draft(d) => render_draft_row(s, p, d, selected, pos, size),
@@ -66,7 +67,7 @@ pub(super) fn render_row(
     // Every move, between sections, to or from the pins, or a jump within a section, mounts the
     // row under a new key: it fades out where it was and in where it lands, as Manual's rows do
     // (`row_motion`), while its slots fold.
-    el.transition(row_motion::fade(*s.appearance_state.reduced_motion))
+    el.transition(if virtual_band { rune::Transition::none() } else { row_motion::fade(*s.appearance_state.reduced_motion) })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -88,7 +89,7 @@ pub(super) fn render_section_rows(
             Row::Session(sr) => Some(sr.depth),
             Row::Draft(_) => None,
         });
-        let row_el = render_row(s, p, r, selected == Some(r.selection_key()), next_depth, idx + 1, size, shown, servers, under_project, under_server, actions);
+        let row_el = render_row(s, p, r, selected == Some(r.selection_key()), next_depth, idx + 1, size, shown, servers, under_project, under_server, actions, false);
         list = list.child(slot(s, el().key(r.vkey(&sec.id)).w_full().child(row_el)));
     }
     list
@@ -435,7 +436,6 @@ fn render_session_row(
                 .radius(6.0)
                 .focus_inset(p)
                 .hover_group_focus()
-                .hover_motion(INSTANT, INSTANT)
                 .fill(if highlighted || marked { p.pressed } else { Color::TRANSPARENT })
                 .hover(if highlighted { p.pressed } else { p.hover })
                 .press(p.pressed)

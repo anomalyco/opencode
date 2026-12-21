@@ -288,7 +288,6 @@ fn hint_shell(host: &dyn AppearanceHost, p: &Pal, session: &str, turn: &str) -> 
         .radius(4.0)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .live_opacity(bg.opacity.smooth_with(rune::Curve::tween(FADE_IN, rune::Easing::EASE_OUT)).rest_with(rune::Curve::tween(FADE_OUT, rune::Easing::EASE_IN)));
     Some((el, matches!(bg.hint, Hint::Shown(_))))
 }

@@ -1,21 +1,54 @@
 //! Desktop host adapter for `opencode-feature-history::message_nav` (`features/history`) and
 //! kernel feature registration for `HistoryFeature`.
 
-pub use opencode_feature_history::message_nav::*;
+pub use opencode_feature_history::message_nav::{Cursor, JUMP_OVERLAY_ID, JumpState, MessageNav, Seek};
 
 use std::rc::Rc;
 
+use opencode_feature_history::message_nav::{MessageNavHost, jump};
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::model::Transcript;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use rune::Key;
 use rune::{KeyEvent, LiveRegion, Tx};
 use session_view::timeline::Projection;
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use crate::fork::split::PendingAction;
+use crate::fork::split::{self, HISTORY_SPLIT, HistoryOverlay};
 use crate::keymap::Bind;
 use crate::pickers::PickerHost as _;
 use crate::{App, Route, Source};
 
 pub(crate) static MESSAGE_NAV: Slot<MessageNav> = Slot::new();
 pub(crate) static JUMP: Slot<JumpState> = Slot::new();
+
+pub(crate) fn displayed_session_id(s: &App) -> Option<&str> {
+    let id = App::active_session_id(s)?;
+    s.displayed_session(id)
+}
+
+pub(crate) fn before_jump_open_app(s: &mut App) -> bool {
+    // Replacing an open or dispatching palette inherits its focus-return origin
+    // (`packages/ui/src/context/dialog-machine.ts:5-8,166-181`,
+    // `packages/app/src/session/commands/use-session-commands.tsx:286-292`).
+    let restore = s.composer.focused || s.kernel.slots.get(&crate::switcher::SWITCHER).restore_composer();
+    s.close_fork_dialog(false);
+    s.close_picker(false);
+    s.close_switcher(false);
+    s.close_project_switcher(false);
+    s.close_message_menu();
+    s.composer.focused = false;
+    restore
+}
+
+/// Jumps the timeline to prompt `prompt` when the split `history` chunk is loaded.
+///
+/// Returns `false` when unloaded on split `wasm32` so callers fall back synchronously to direct
+/// row placement without pulling `history` into Frame 0.
+pub fn jump_to(s: &mut App, sid: &str, prompt: &str, tx: &mut Tx) -> bool {
+    split::ready_module(s).is_some_and(|m| (m.nav_jump_to)(s, sid, prompt, tx))
+}
 
 impl MessageNavHost for App {
     fn message_nav(&self) -> &MessageNav {
@@ -35,8 +68,7 @@ impl MessageNavHost for App {
     }
 
     fn displayed_session_id(&self) -> Option<&str> {
-        let id = App::active_session_id(self)?;
-        self.displayed_session(id)
+        displayed_session_id(self)
     }
 
     fn is_session_open(&self, session: &str) -> bool {
@@ -124,17 +156,7 @@ impl MessageNavHost for App {
     }
 
     fn before_jump_open(&mut self) -> bool {
-        // Replacing an open or dispatching palette inherits its focus-return origin
-        // (`packages/ui/src/context/dialog-machine.ts:5-8,166-181`,
-        // `packages/app/src/session/commands/use-session-commands.tsx:286-292`).
-        let restore = self.composer.focused || self.kernel.slots.get(&crate::switcher::SWITCHER).restore_composer();
-        self.close_fork_dialog(false);
-        self.close_picker(false);
-        self.close_switcher(false);
-        self.close_project_switcher(false);
-        self.close_message_menu();
-        self.composer.focused = false;
-        restore
+        before_jump_open_app(self)
     }
 
     fn restore_composer_focus(&mut self, focused: bool) {
@@ -148,27 +170,59 @@ impl MessageNavHost for App {
 
 impl App {
     pub fn navigate_message(&mut self, offset: i32, tx: &mut Tx) {
-        if offset < 0
-            && let Some(id) = self.displayed_session_id().map(str::to_owned)
-        {
-            self.unpack_all_cold(&id);
+        if let Some(m) = split::ready_module(self) {
+            if offset < 0 {
+                let id = displayed_session_id(self).map(str::to_owned);
+                split::unpack_if(self, id);
+            }
+            (m.nav_navigate)(self, offset, tx);
+            return;
         }
-        navigate(self, offset, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if displayed_session_id(self).is_some() {
+            split::enqueue_explicit(self, None, PendingAction::NavigateMessage { offset }, tx);
+        }
     }
 
     pub fn open_jump_dialog(&mut self, tx: &mut Tx) -> bool {
-        if let Some(id) = self.displayed_session_id().map(str::to_owned) {
-            self.unpack_all_cold(&id);
+        if let Some(m) = split::ready_module(self) {
+            let id = displayed_session_id(self).map(str::to_owned);
+            split::unpack_if(self, id);
+            return (m.jump_open)(self, tx);
         }
-        jump::open(self, tx)
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            if displayed_session_id(self).or_else(|| self.active_session_id()).is_none() {
+                return false;
+            }
+            split::open_pending_modal(self, HistoryOverlay::Jump, tx);
+            true
+        }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        false
     }
 
     pub fn close_jump_dialog(&mut self, restore_focus: bool) {
-        jump::close(self, restore_focus);
+        if let Some(m) = split::ready_module(self) {
+            (m.jump_close)(self, restore_focus);
+            return;
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            let _closed = split::cancel_pending_modal(self, HistoryOverlay::Jump, restore_focus);
+        }
     }
 
     pub fn jump_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        jump::key(self, ev, tx)
+        if let Some(m) = split::ready_module(self) {
+            return (m.jump_key)(self, ev, tx);
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if ev.key == Key::Escape && split::cancel_pending_modal(self, HistoryOverlay::Jump, true) {
+            tx.instant();
+            return true;
+        }
+        false
     }
 }
 
@@ -181,13 +235,27 @@ impl Feature<App> for HistoryFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
+        builder.register_slot(&HISTORY_SPLIT);
+        // Keep the four empty state slots registered across all builds (matching `CONNECT` and
+        // `SETTINGS_SCREEN`/`SETTINGS_PAGES`) because unmodified callers outside this module call
+        // `StateSlots::get` / `untracked` / `version` directly on them.
+        builder.register_slot(&MESSAGE_NAV);
+        builder.register_slot(&JUMP);
+        builder.register_slot(&crate::fork::FORK);
+        builder.register_slot(&crate::rewind::REWIND);
+        builder.add_setup("history.split_waker", |s, w| {
+            rune::split::set_stale_build_waker(w.clone());
+            s.kernel.slots.get_or_default_mut_untracked(&HISTORY_SPLIT).set_waker(w);
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            split::init_eager(s);
+        });
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "session.undo",
                 opencode_i18n::key!("command.session.undo"),
                 crate::commands::order::UNDO,
                 |s, tx| {
-                    s.undo_last(tx);
+                    let _undone = s.undo_last(tx);
                 },
             )
             .describe(opencode_i18n::key!("command.session.undo.description"))
@@ -201,7 +269,7 @@ impl Feature<App> for HistoryFeature {
                 opencode_i18n::key!("command.session.redo"),
                 crate::commands::order::REDO,
                 |s, tx| {
-                    s.redo_revert(tx);
+                    let _redone = s.redo_revert(tx);
                 },
             )
             .describe(opencode_i18n::key!("command.session.redo.description"))
@@ -215,7 +283,7 @@ impl Feature<App> for HistoryFeature {
                 opencode_i18n::key!("command.session.fork"),
                 crate::commands::order::FORK,
                 |s, tx| {
-                    s.open_fork_dialog(tx);
+                    let _opened = s.open_fork_dialog(tx);
                 },
             )
             .describe(opencode_i18n::key!("command.session.fork.description"))
@@ -230,7 +298,7 @@ impl Feature<App> for HistoryFeature {
                 opencode_i18n::key!("dialog.jump.title"),
                 crate::commands::order::SESSION_JUMP_TO_MESSAGE,
                 |s, tx| {
-                    s.open_jump_dialog(tx);
+                    let _opened = s.open_jump_dialog(tx);
                 },
             )
             .describe(opencode_i18n::key!("command.session.jumpToMessage.description"))
@@ -260,66 +328,50 @@ impl Feature<App> for HistoryFeature {
             .bind_id(Bind::MessageNext.id())
             .when(|s| s.active_session_id().is_some()),
         );
-        builder.register_slot(&MESSAGE_NAV);
-        builder.register_slot(&JUMP);
-        builder.register_slot(&crate::fork::FORK);
-        builder.register_slot(&crate::rewind::REWIND);
         builder.register_overlay(
             OverlayRegistration::<App>::new(crate::fork::FORK_OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
-                    if s.kernel.slots.get(&crate::fork::FORK).is_open() {
-                        let p = &crate::palette::pal(s.dark(cx));
-                        crate::fork::view(s, p, cx).into()
-                    } else {
-                        Vec::new()
-                    }
+                    split::render_overlay(s, cx, HistoryOverlay::Fork)
                 })
                 // Visually in DIALOG (above `overlay.diagram`), kept in `key_band::MID` after
                 // `glitch`/`demo`/`overlay.diagram` to preserve existing key precedence.
                 .with_key_in(crate::overlays::key_band::MID, |s, ev, tx| s.fork_key(ev, tx))
                 .after_key("overlay.diagram")
-                .with_dismiss(|s, _| crate::fork::close(s, true)),
+                .with_dismiss(|s, _| s.close_fork_dialog(true)),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(JUMP_OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
-                    if s.kernel.slots.get(&JUMP).open() {
-                        let p = &crate::palette::pal(s.dark(cx));
-                        jump::view(s, p, cx).into()
-                    } else {
-                        Vec::new()
-                    }
+                    split::render_overlay(s, cx, HistoryOverlay::Jump)
                 })
                 .above(crate::fork::FORK_OVERLAY_ID)
                 // Visually above `history.fork`, kept in `key_band::MID` after `history.fork` to
                 // preserve existing key order (mutually exclusive in practice).
                 .with_key_in(crate::overlays::key_band::MID, |s, ev, tx| s.jump_key(ev, tx))
                 .after_key(crate::fork::FORK_OVERLAY_ID)
-                .with_dismiss(|s, _| jump::close(s, true)),
+                .with_dismiss(|s, _| s.close_jump_dialog(true)),
         );
-        builder.schedule(
-            crate::tick::stage::INGEST_SESSION_PRE,
-            "history.message_nav",
-            |s, _, tx| poll(s, tx),
-        );
+        builder.schedule(crate::tick::stage::INGEST_SESSION_PRE, "history.message_nav", |s, _, tx| {
+            split::ready_module(s).is_some_and(|m| (m.nav_poll)(s, tx))
+        });
         // Known: `tick.stream` delivers revert settlements/events before timeout checks.
         builder
             .schedule(crate::tick::stage::INGEST_STREAM, "history.rewind", |s, _, tx| {
-                crate::rewind::revert_timeouts(s, tx)
+                split::poll_rewind(s, tx)
             })
             .after("tick.stream");
         // Known: runs after `tick.stream` for fork settlements; precaution: shares `sessions` and
         // `App::toast` with `history.rewind`.
         builder
             .schedule(crate::tick::stage::INGEST_STREAM, "history.fork", |s, _, tx| {
-                crate::fork::poll(s, tx)
+                split::ready_module(s).is_some_and(|m| (m.fork_poll)(s, tx))
             })
             .after("history.rewind");
         // Known: reads `prompt_ids` (depends on `session.revert` from `history.rewind`) and
         // `displayed_session_id` (which `history.fork` can update).
         builder
             .schedule(crate::tick::stage::INGEST_STREAM, "history.jump", |s, _, tx| {
-                jump::poll(s, tx)
+                split::ready_module(s).is_some_and(|m| (m.jump_poll)(s, tx))
             })
             .after("history.fork");
     }

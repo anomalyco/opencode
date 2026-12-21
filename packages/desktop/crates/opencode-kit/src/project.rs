@@ -88,17 +88,19 @@ pub fn set_project_scope(scope: &str) {
     });
 }
 
-/// Runs `f` with `scope` bound as this thread's active server scope, restoring the previous scope
-/// on exit or unwind.
-pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
-    struct Guard(Option<String>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            if let Some(prev) = self.0.take() {
-                PROJECT_SCOPE.with_borrow_mut(|s| *s = prev);
-            }
+struct ProjectScopeGuard(Option<String>);
+
+impl Drop for ProjectScopeGuard {
+    #[inline(never)]
+    fn drop(&mut self) {
+        if let Some(prev) = self.0.take() {
+            PROJECT_SCOPE.with_borrow_mut(|s| *s = prev);
         }
     }
+}
+
+#[inline(never)]
+fn enter_project_scope(scope: &str) -> ProjectScopeGuard {
     let prev = PROJECT_SCOPE.with_borrow_mut(|s| {
         if s.as_str() == scope {
             None
@@ -106,7 +108,14 @@ pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
             Some(std::mem::replace(s, scope.to_owned()))
         }
     });
-    let _guard = Guard(prev);
+    ProjectScopeGuard(prev)
+}
+
+/// Runs `f` with `scope` bound as this thread's active server scope, restoring the previous scope
+/// on exit or unwind.
+#[inline]
+pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
+    let _guard = enter_project_scope(scope);
     f()
 }
 
@@ -138,9 +147,18 @@ fn sandbox_store() -> &'static Mutex<ScopedMap<crate::path::Directories>> {
     SANDBOX_STORE.get_or_init(Default::default)
 }
 
+#[inline]
 fn scoped_map_bytes<V>(
     cell: &OnceLock<Mutex<ScopedMap<V>>>,
     val_bytes: impl Fn(&V) -> usize,
+) -> usize {
+    scoped_map_bytes_inner(cell, &val_bytes)
+}
+
+#[inline(never)]
+fn scoped_map_bytes_inner<V>(
+    cell: &OnceLock<Mutex<ScopedMap<V>>>,
+    val_bytes: &dyn Fn(&V) -> usize,
 ) -> usize {
     let Some(lock) = cell.get() else { return 0 };
     let outer = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -333,16 +351,14 @@ pub fn project_git(id: &str) -> bool {
 pub fn parse_worktrees(v: &Value, root: &str) -> Vec<String> {
     let items = v.get("data").unwrap_or(v).as_array().map_or(&[][..], Vec::as_slice);
     let root_trimmed = crate::path::trim(root);
-    let mut dirs: Vec<String> = Vec::new();
+    let mut dirs = crate::path::directories::PathDedup::default();
     for d in items.iter().filter_map(|i| i["directory"].as_str()) {
         let dt = crate::path::trim(d);
-        if !crate::path::same(dt, root_trimmed)
-            && !dirs.iter().any(|x| crate::path::same(crate::path::trim(x), dt))
-        {
-            dirs.push(d.to_owned());
+        if !crate::path::same(dt, root_trimmed) {
+            dirs.insert_with(dt, || d.to_owned());
         }
     }
-    dirs
+    dirs.into_vec()
 }
 
 /// The worktrees of a `GET /api/worktree` reply that OpenCode made (those with a `strategy`), the
@@ -351,20 +367,18 @@ pub fn parse_worktrees(v: &Value, root: &str) -> Vec<String> {
 pub fn parse_managed_worktrees(v: &Value, root: &str) -> Vec<String> {
     let items = v.get("data").unwrap_or(v).as_array().map_or(&[][..], Vec::as_slice);
     let root_trimmed = crate::path::trim(root);
-    let mut dirs: Vec<String> = Vec::new();
+    let mut dirs = crate::path::directories::PathDedup::default();
     for d in items
         .iter()
         .filter(|i| i["strategy"].is_string())
         .filter_map(|i| i["directory"].as_str())
     {
         let dt = crate::path::trim(d);
-        if !crate::path::same(dt, root_trimmed)
-            && !dirs.iter().any(|x| crate::path::same(crate::path::trim(x), dt))
-        {
-            dirs.push(d.to_owned());
+        if !crate::path::same(dt, root_trimmed) {
+            dirs.insert_with(dt, || d.to_owned());
         }
     }
-    dirs
+    dirs.into_vec()
 }
 
 /// Parses one `Location.PublicInfo` reply from `GET /api/location`.
@@ -532,15 +546,14 @@ pub fn parse_project(p: &Value) -> Option<Project> {
     let name = p["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(fallback).to_owned();
     if let Some(items) = p["sandboxes"].as_array() {
         let dir_trimmed = crate::path::trim(&dir);
-        let mut sandboxes: Vec<String> = Vec::new();
+        let mut sandboxes = crate::path::directories::PathDedup::default();
         for s in items.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()) {
             let st = crate::path::trim(s);
-            if !crate::path::same(st, dir_trimmed)
-                && !sandboxes.iter().any(|x| crate::path::same(crate::path::trim(x), st))
-            {
-                sandboxes.push(s.to_owned());
+            if !crate::path::same(st, dir_trimmed) {
+                sandboxes.insert_with(st, || s.to_owned());
             }
         }
+        let sandboxes = sandboxes.into_vec();
         // Official `sync.tsx:130-134`: wire project payloads carry empty `sandboxes: []` and
         // supply worktrees via `/api/worktree`, so an empty array must not erase a loaded list.
         if !sandboxes.is_empty() {

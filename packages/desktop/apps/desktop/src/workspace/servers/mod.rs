@@ -242,11 +242,16 @@ thread_local! {
     static VERSION: Cell<u64> = const { Cell::new(0) };
 }
 
+fn bump_version() {
+    VERSION.set(VERSION.get().wrapping_add(1));
+}
+
 fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
     REGISTRY.with_borrow_mut(|r| {
         if !r.loaded {
             r.loaded = true;
             r.list = load();
+            bump_version();
         }
         f(r)
     })
@@ -254,11 +259,11 @@ fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
 
 /// Something in the registry changed: every window and plugin reading it draws again.
 fn changed() {
-    VERSION.set(VERSION.get().wrapping_add(1));
+    bump_version();
     (adapter::server_env().bump_plugins)();
 }
 
-/// Changes with every change to the list or a server's health.
+/// Changes when the saved list loads or changes, or local-server availability changes.
 pub fn version() -> u64 {
     VERSION.get()
 }
@@ -282,6 +287,11 @@ pub(super) fn find<R>(url: &str, f: impl FnOnce(&Server) -> R) -> Option<R> {
     })
 }
 
+/// Whether any saved server matches `f` without cloning stored credentials.
+pub(super) fn any(f: impl FnMut(&Server) -> bool) -> bool {
+    with(|r| r.list.iter().any(f))
+}
+
 /// The saved list: Desktop's global `server.list`, each `{type: "http", http: {url, username?, password?}, displayName}`.
 fn load() -> Vec<Server> {
     let Some(raw) = (adapter::server_env().storage_text)("opencode.global.dat", "server") else { return Vec::new() };
@@ -302,34 +312,53 @@ fn save(list: &[Server]) {
     (adapter::server_env().save_server_list)(list);
 }
 
-/// `checkServerHealth`: `/api/info` with Basic auth (`username` defaulting to `"opencode"`, and
-/// `password`), if any. Healthy only on OpenCode's own answer: a sign-in page a captive portal
-/// redirects to isn't a server. Blocks: off the app's thread only.
-pub async fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout: Duration) -> Health {
-    use opencode_kit::servers::probe::{RequestError, info};
-    let mut http = opencode_kit::servers::HttpBase {
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn build_check_http(url: &str, username: Option<&str>, password: Option<String>) -> opencode_kit::servers::HttpBase {
+    opencode_kit::servers::HttpBase {
         url: url.to_owned(),
         username: username.map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned),
-        password: password.map(str::to_owned),
-    };
-    let res = info(&http, timeout).await;
+        password,
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn expose_secret_password(password: Option<&machine::SecretString>) -> Option<String> {
+    password.map(|s| s.expose_secret(str::to_owned))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_check(
+    mut http: opencode_kit::servers::HttpBase,
+    res: Result<opencode_kit::servers::probe::ServerInfo, opencode_kit::servers::probe::RequestError>,
+) -> Health {
     if let Some(pw) = http.password.as_mut() {
         machine::wipe_string(pw);
     }
     match res {
         Ok(_) => Health::Healthy,
-        Err(RequestError::Status(401 | 403)) => Health::Unauthorized,
+        Err(opencode_kit::servers::probe::RequestError::Status(401 | 403)) => Health::Unauthorized,
         Err(_) => Health::Unreachable,
     }
 }
 
+/// `checkServerHealth`: `/api/info` with Basic auth (`username` defaulting to `"opencode"`, and
+/// `password`), if any. Healthy only on OpenCode's own answer: a sign-in page a captive portal
+/// redirects to isn't a server. Blocks: off the app's thread only.
+pub async fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout: Duration) -> Health {
+    let http = build_check_http(url, username, password.map(str::to_owned));
+    let res = opencode_kit::servers::probe::info(&http, timeout).await;
+    finish_check(http, res)
+}
+
 pub(super) async fn check_secret(url: &str, username: Option<&str>, password: Option<&machine::SecretString>, timeout: Duration) -> Health {
-    let mut pw = password.map(|s| s.expose_secret(str::to_owned));
-    let health = check(url, username, pw.as_deref(), timeout).await;
-    if let Some(p) = pw.as_mut() {
-        machine::wipe_string(p);
+    match expose_secret_password(password) {
+        None => check(url, username, None, timeout).await,
+        Some(pw) => {
+            let http = build_check_http(url, username, Some(pw));
+            let res = opencode_kit::servers::probe::info(&http, timeout).await;
+            finish_check(http, res)
+        }
     }
-    health
 }
 
 /// `servers.add`: by address, replacing the one saved there; `servers::health` picks up the
@@ -356,6 +385,7 @@ pub(super) fn add_saved(server: machine::Saved) {
             }
             None => r.list.push(entry),
         }
+        bump_version();
         save(&r.list);
     });
     changed();
@@ -366,9 +396,11 @@ pub fn remove(url: &str) -> Option<(Server, usize)> {
     let gone = with(|r| {
         let at = r.list.iter().position(|x| x.url == url)?;
         let server = r.list.remove(at);
+        bump_version();
         save(&r.list);
         Some((server, at))
     });
+    if gone.is_some() && crate::attended() { crate::send_failed::mark_outbox_sidecar_settled(url); }
     changed();
     gone
 }
@@ -379,6 +411,7 @@ pub fn put_back(server: Server, index: usize) {
         r.list.retain(|x| x.url != server.url);
         let at = index.min(r.list.len());
         r.list.insert(at, server);
+        bump_version();
         save(&r.list);
     });
     changed();

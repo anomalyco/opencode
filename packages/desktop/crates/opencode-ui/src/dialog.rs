@@ -20,7 +20,7 @@ use rune_theme_opencode::icons as ic;
 
 use crate::palette::{Elevate as _, Pal};
 use crate::scroller::{Bar, scroller};
-use crate::style::{INSTANT, UI, field};
+use crate::style::{UI, field};
 use crate::widgets::{DIALOG_CLOSE, DialogKind, dialog_card};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -142,11 +142,28 @@ pub fn first_match_span(s: &str, q: &str, accent: Color) -> Option<Span> {
     if trimmed.is_empty() || s.is_empty() {
         return None;
     }
-    let (lower, needle) = (s.to_lowercase(), trimmed.to_lowercase());
-    match lower.find(&needle) {
-        Some(at) if !needle.is_empty() && lower.len() == s.len() => Some(Span::new(at, at + needle.len()).color(accent)),
-        _ => None,
+    if s.is_ascii() && trimmed.is_ascii() {
+        let (hay, needle) = (s.as_bytes(), trimmed.as_bytes());
+        if needle.len() > hay.len() {
+            return None;
+        }
+        let first = needle[0];
+        let at = hay
+            .windows(needle.len())
+            .position(|w| w[0].eq_ignore_ascii_case(&first) && w.eq_ignore_ascii_case(needle))?;
+        return Some(Span::new(at, at + needle.len()).color(accent));
     }
+    let (lower, needle) = (s.to_lowercase(), trimmed.to_lowercase());
+    if needle.is_empty() || lower.len() != s.len() {
+        return None;
+    }
+    let at = lower.find(&needle)?;
+    let end = at + needle.len();
+    // Mixed-width folds (e.g. 'İ' + 'ẞ') can preserve byte length while shifting UTF-8 offsets.
+    if !s.is_char_boundary(at) || !s.is_char_boundary(end) {
+        return None;
+    }
+    Some(Span::new(at, end).color(accent))
 }
 
 /// Renders `s` with fade truncation and the first case-insensitive match of `q` in `accent` (`SearchHighlight`).
@@ -200,7 +217,7 @@ pub fn compact_icon_button(p: &Pal, key: &'static str, label: &'static str, glyp
 
 /// Compact search-input clear button (`common.clear`, instant hover transition).
 pub fn compact_clear_button(p: &Pal, key: &'static str, glyph: &'static Icon) -> El {
-    compact_icon_button(p, key, opencode_i18n::t!("common.clear"), icon(glyph, 16.0).color(p.icon_muted)).hover_motion(INSTANT, INSTANT)
+    compact_icon_button(p, key, opencode_i18n::t!("common.clear"), icon(glyph, 16.0).color(p.icon_muted))
 }
 
 /// Shared 20×20 dialog close button (`common.close`, `DIALOG_CLOSE` glyph).
@@ -248,8 +265,14 @@ pub fn compact_option_row(p: &Pal, key: String, label: String, active: bool, gap
 }
 
 /// `Bar::MenuScroll` listbox scroller (`role="listbox"`, `scroll_h` tall).
+#[inline]
 pub fn compact_listbox_scroll<S: 'static>(key: &'static str, label: &'static str, p: &Pal, scroll_h: f32, list: El) -> El {
-    scroller(key).bar(Bar::MenuScroll).build::<S>(p, col().role("listbox").label_static(label).w_full().h(scroll_h), list)
+    compact_listbox_scroll_inner(key, label, p, scroll_h, list)
+}
+
+#[inline(never)]
+fn compact_listbox_scroll_inner(key: &'static str, label: &'static str, p: &Pal, scroll_h: f32, list: El) -> El {
+    scroller(key).bar(Bar::MenuScroll).build::<()>(p, col().role("listbox").label_static(label).w_full().h(scroll_h), list)
 }
 
 /// `.command-palette-compact` dialog card (`12 pt` rounded `p.bg_base` surface with `p.overlay`
@@ -264,7 +287,13 @@ pub fn compact_dialog_card(p: &Pal, card: CompactCard, size: [f32; 2], search: E
 }
 
 /// List-surface dialog card (`DialogKind::List`, `clip_soft(0.0)`), ready for sizing and children.
+#[inline]
 pub fn compact_list_surface(p: &Pal, key: &'static str, label: impl Into<String>) -> El {
+    compact_list_surface_inner(p, key, label.into())
+}
+
+#[inline(never)]
+fn compact_list_surface_inner(p: &Pal, key: &'static str, label: String) -> El {
     dialog_card(p, DialogKind::List).key(key).label(label).clip_soft(0.0)
 }
 

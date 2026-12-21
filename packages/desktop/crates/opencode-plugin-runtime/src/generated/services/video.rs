@@ -30,6 +30,7 @@ pub const KEY_OPEN: Key = Key::new("Open");
 pub const KEY_PLAY: Key = Key::new("Play");
 pub const KEY_PAUSE: Key = Key::new("Pause");
 pub const KEY_SEEK: Key = Key::new("Seek");
+pub const KEY_SET_RATE: Key = Key::new("SetRate");
 pub const KEY_SET_MUTED: Key = Key::new("SetMuted");
 pub const KEY_SET_VOLUME: Key = Key::new("SetVolume");
 pub const KEY_SET_LOOP: Key = Key::new("SetLoop");
@@ -46,6 +47,8 @@ pub trait Service: 'static {
     fn pause(&self, ctx: &mut HostCtx<'_>, video: spec::VideoId) -> JsResult<()>;
     /// Seeks playback to `seconds`.
     fn seek(&self, ctx: &mut HostCtx<'_>, video: spec::VideoId, seconds: f64) -> JsResult<()>;
+    /// Sets playback speed for this video (1 is normal), including while loading.
+    fn set_rate(&self, ctx: &mut HostCtx<'_>, video: spec::VideoId, rate: f64) -> JsResult<()>;
     /// Mutes or unmutes audio.
     fn set_muted(&self, ctx: &mut HostCtx<'_>, video: spec::VideoId, muted: bool) -> JsResult<()>;
     /// Sets audio gain in `[0, 1]`.
@@ -84,27 +87,33 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         Ok(svc_3.seek(ctx, p0, p1)?.encode_val(ctx))
     });
     let svc_4 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SET_RATE.as_str(), move |ctx, args| {
+        let p0 = spec::VideoId(arg_u64(args, 0)? as u32);
+        let p1 = arg_f64(args, 1)?;
+        Ok(svc_4.set_rate(ctx, p0, p1)?.encode_val(ctx))
+    });
+    let svc_5 = Rc::clone(&svc);
     method(ctx, obj, KEY_SET_MUTED.as_str(), move |ctx, args| {
         let p0 = spec::VideoId(arg_u64(args, 0)? as u32);
         let p1 = arg_bool(args, 1)?;
-        Ok(svc_4.set_muted(ctx, p0, p1)?.encode_val(ctx))
+        Ok(svc_5.set_muted(ctx, p0, p1)?.encode_val(ctx))
     });
-    let svc_5 = Rc::clone(&svc);
+    let svc_6 = Rc::clone(&svc);
     method(ctx, obj, KEY_SET_VOLUME.as_str(), move |ctx, args| {
         let p0 = spec::VideoId(arg_u64(args, 0)? as u32);
         let p1 = arg_f64(args, 1)?;
-        Ok(svc_5.set_volume(ctx, p0, p1)?.encode_val(ctx))
+        Ok(svc_6.set_volume(ctx, p0, p1)?.encode_val(ctx))
     });
-    let svc_6 = Rc::clone(&svc);
+    let svc_7 = Rc::clone(&svc);
     method(ctx, obj, KEY_SET_LOOP.as_str(), move |ctx, args| {
         let p0 = spec::VideoId(arg_u64(args, 0)? as u32);
         let p1 = arg_bool(args, 1)?;
-        Ok(svc_6.set_loop(ctx, p0, p1)?.encode_val(ctx))
+        Ok(svc_7.set_loop(ctx, p0, p1)?.encode_val(ctx))
     });
-    let svc_7 = Rc::clone(&svc);
+    let svc_8 = Rc::clone(&svc);
     method(ctx, obj, KEY_STATE.as_str(), move |ctx, args| {
         let p0 = spec::VideoId(arg_u64(args, 0)? as u32);
-        Ok(svc_7.state(ctx, p0)?.into_val(ctx))
+        Ok(svc_8.state(ctx, p0)?.into_val(ctx))
     });
     method(ctx, obj, KEY_RELEASE.as_str(), move |ctx, args| {
         let p0 = spec::VideoId(arg_u64(args, 0)? as u32);

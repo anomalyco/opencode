@@ -56,6 +56,7 @@ pub(crate) struct TerminalSurfaceModule {
     pub(crate) is_dirty: fn(&App) -> bool,
     pub(crate) bump_connections: fn(&mut App, u32),
     pub(crate) set_a11y_active: fn(&App, bool),
+    pub(crate) clear_held_keys: fn(&App),
     #[cfg(target_arch = "wasm32")]
     pub(crate) blur_find: fn(&mut App) -> bool,
     pub(crate) speech_generation: fn(&App, &str, &str) -> Option<u64>,
@@ -110,6 +111,7 @@ pub(super) fn build() -> TerminalSurfaceModule {
         is_dirty: |s| s.kernel.slots.try_untracked(&TERMINAL).is_some_and(|t| t.dirty_flag.load(std::sync::atomic::Ordering::Acquire)),
         bump_connections: |s, d| if let Some(t) = s.kernel.slots.try_get_mut(&TERMINAL) { t.connections = t.connections.saturating_add(d); },
         set_a11y_active: |s, a| if let Some(t) = s.kernel.slots.try_untracked(&TERMINAL) { t.a11y_active.set(a); },
+        clear_held_keys: |s| if let Some(t) = s.kernel.slots.try_untracked(&TERMINAL) { t.clear_held_keys(); },
         #[cfg(target_arch = "wasm32")]
         blur_find: blur_find_impl,
         speech_generation: speech_generation_impl,

@@ -6,11 +6,11 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::collections::hash_map::DefaultHasher;
+use std::collections::hash_map::RandomState;
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::ModelRef;
 
@@ -29,18 +29,20 @@ static DIR_INTERNER: WeakInterner<Box<str>> = WeakInterner::new();
 static TOOL_NAME_INTERNER: WeakInterner<Box<str>> = WeakInterner::new();
 static PARENT_INTERNER: WeakInterner<Box<str>> = WeakInterner::new();
 
+/// Per-process seeded SipHash-1-3 state shared across the weak interners.
+/// Computed once outside each interner's mutex; [`WeakInterner`] keys its map with an identity
+/// `u64` hasher so wire strings are SipHashed once instead of twice while retaining HashDoS
+/// protection.
+static HASH_STATE: OnceLock<RandomState> = OnceLock::new();
+
 fn hash_str(s: &str) -> u64 {
-    let mut h = DefaultHasher::new();
-    s.hash(&mut h);
-    h.finish()
+    HASH_STATE.get_or_init(RandomState::new).hash_one(s)
 }
 
 fn hash_model_parts(id: &str, provider: &str, variant: &str) -> u64 {
-    let mut h = DefaultHasher::new();
-    id.hash(&mut h);
-    provider.hash(&mut h);
-    variant.hash(&mut h);
-    h.finish()
+    HASH_STATE
+        .get_or_init(RandomState::new)
+        .hash_one((id, provider, variant))
 }
 
 fn hash_model(m: &ModelRef) -> u64 {

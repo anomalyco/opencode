@@ -6,9 +6,9 @@ use opencode_api::client::Client;
 use opencode_api::generated::{
     ExperimentalMediaGetInput, ExperimentalSessionExportInput, ExperimentalSessionWaitInput, FileNotFoundError,
     MediaHash, MessageListInputType, ModelRef, PromptAgentAttachment, PromptFileAttachment, PromptFileSource,
-    PromptMention, PromptSkillAttachment, ProviderID, SessionInboxCancelInput, SessionInboxInfo, SessionInfo,
-    SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageCompaction, SessionMessageID,
-    SessionMessageUser, SessionRevertClearInput, SessionRevertStageInput, SessionUpdateInput,
+    PromptMention, PromptSkillAttachment, ProviderID, SessionBackgroundInput, SessionInboxCancelInput,
+    SessionInboxInfo, SessionInfo, SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageCompaction,
+    SessionMessageID, SessionMessageUser, SessionRevertClearInput, SessionRevertStageInput, SessionUpdateInput,
 };
 use opencode_tui_ui::keymap::Slash;
 
@@ -127,13 +127,35 @@ impl Inner {
             command("session.parent", "Go to parent session", Inner::parent).enabled(child),
             command("session.media.view", "View media", Inner::media).palette().enabled(media),
         ];
-        let bindings: Vec<String> = commands.iter().filter_map(|command| command.id.clone()).collect();
-        for layer in [KeymapLayer::global(commands), KeymapLayer::default().bindings(bindings)] {
+        let mut bindings: Vec<String> = commands.iter().filter_map(|command| command.id.clone()).collect();
+        bindings.push("session.background".into());
+        // The prompt's `session.background` comes first while it is enabled (TS registers the prompt after the route).
+        // While the right pane has the input, the key is the pane's (TS's `InteractivityProvider`).
+        let interactive = Condition::when(bind!(tui, |tui| crate::frame::session_interactive(&tui)));
+        let background =
+            command("session.background", "Background blocking tools", Inner::background).enabled(interactive);
+        for layer in [
+            KeymapLayer::global(commands),
+            KeymapLayer::global(vec![background]).priority(-1),
+            KeymapLayer::default().bindings(bindings),
+        ] {
             match tui.keymap.layer(layer) {
                 Ok(disposer) => self.layers.borrow_mut().push(disposer),
                 Err(error) => log::error!("session actions keymap layer: {error}"),
             }
         }
+    }
+
+    /// The route's `session.background`, for when the prompt's does not run: the session is not running, or a request
+    /// or a read-only child replaces the prompt.
+    fn background(&self, tui: &Tui, _: Option<&str>) {
+        let (client, input) = (tui.data.client().clone(), SessionBackgroundInput { session_id: self.session.clone() });
+        tui.app.runtime().spawn(async move {
+            if let Err(error) = client.session_background(&input).await {
+                log::warn!("background failed: {error}");
+            }
+        });
+        tui.dialogs.clear();
     }
 
     /// `session.media.view`: the viewer over the session's media, each file once, at the last.

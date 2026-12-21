@@ -6,7 +6,7 @@ include!("embed_plugins.rs");
 // Build-time `.psbc` precompilation of wasm32-reachable static host JS chunks.
 #[cfg(feature = "embed-plugins")]
 include!("host_chunks.rs");
-// Build-time `.psbcpack` externalization of wasm32 built-in plugin modules.
+// Build-time `.psbcpack` externalization of built-in plugin modules (wasm32 and packaged macOS).
 #[cfg(feature = "embed-plugins")]
 include!("web_plugins.rs");
 
@@ -31,14 +31,18 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(pgo_generate)");
     println!("cargo:rustc-check-cfg=cfg(disk_builtins)");
     println!("cargo:rustc-check-cfg=cfg(rune_wasm_split)");
-    // A packaged macOS app carries its fonts and sounds as files in its bundle (`system::bundle`):
-    // `build-app.sh` sets the variable and copies the files. On Windows, `OPENCODE_RUNE_BUNDLE_ASSETS=1`
-    // only externalizes non-English locales in `crates/opencode-i18n` (`i18n/` beside the exe); fonts
-    // stay demand-paged inside `opencode-desktop.dll` so Windows neither grows private heap RAM nor
+    // A packaged macOS app carries its fonts, sounds, fixture, plugin types, built-in plugin
+    // catalogs (English stays embedded), and built-in plugin `.psbcpack` bytecode bundles in its
+    // bundle (`system::bundle`): `build-app.sh` sets the
+    // variable and copies the files. On Windows, `OPENCODE_RUNE_BUNDLE_ASSETS=1` only externalizes
+    // non-English locales in `crates/opencode-i18n` (`i18n/` beside the exe); fonts stay
+    // demand-paged inside `opencode-desktop.dll` so Windows neither grows private heap RAM nor
     // holds open file-mapping locks during updates.
     println!("cargo:rustc-check-cfg=cfg(bundle_assets)");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
-    if env("OPENCODE_RUNE_BUNDLE_ASSETS").as_deref() == Some("1") && env("CARGO_CFG_TARGET_OS").as_deref() == Some("macos") {
+    let bundle_assets =
+        env("OPENCODE_RUNE_BUNDLE_ASSETS").as_deref() == Some("1") && env("CARGO_CFG_TARGET_OS").as_deref() == Some("macos");
+    if bundle_assets {
         println!("cargo:rustc-cfg=bundle_assets");
     }
     // A macOS build with its code as several libraries beside a small exe (`build-app.sh`,
@@ -71,7 +75,7 @@ fn main() {
     let rune_pin = embed_rune_pin_commit(manifest_path);
     if packaged || wasm || force_embed || (release_profile && !disk_builtins) {
         #[cfg(feature = "embed-plugins")]
-        embed_js_plugins(manifest_path, out_path, wasm, office, rune_pin.as_deref());
+        embed_js_plugins(manifest_path, out_path, wasm, office, bundle_assets, rune_pin.as_deref());
         #[cfg(not(feature = "embed-plugins"))]
         panic!(
             "opencode-desktop requires the `embed-plugins` Cargo feature for packaged, release, \
@@ -148,10 +152,9 @@ pub static HASHES: &[(&str, &str)] = &[];
 #[allow(dead_code)]
 pub static HOST_CHUNKS: &[(&str, &[u8])] = &[];
 #[allow(dead_code)]
-pub static PSBC_PACKS: &[(&str, &str)] = &[];
-#[cfg(not(target_arch = \"wasm32\"))]
+pub static CATALOG_SIZES: &[(&str, usize)] = &[];
 #[allow(dead_code)]
-pub static TSCONFIG: &str = \"\";
+pub static PSBC_PACKS: &[(&str, &str)] = &[];
 ";
     let path = out.join("js_builtins.rs");
     if std::fs::read_to_string(&path).ok().as_deref() != Some(STUB) {

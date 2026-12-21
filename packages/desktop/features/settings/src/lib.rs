@@ -39,8 +39,9 @@ pub use preferences::{PreferenceKey, PreferenceRow};
 pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
     CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, TERMINAL_FONTS, TabLayout,
-    TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, step_zoom,
+    TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, matches_font_name, step_zoom,
 };
+use types::{PLATFORM_FONT_FAMILY, sanitize_font_name};
 
 pub const OVERLAY_ID: &str = "dialog.settings";
 pub const PROVIDER_REMOVAL_OVERLAY_ID: &str = "dialog.settings.provider_removal";
@@ -118,6 +119,9 @@ pub struct Settings {
     pub sources: Option<bool>,
     /// Experimental › Find previews (`findPreviews`, default false): hover match count to preview.
     pub find_previews: Option<bool>,
+    /// Experimental › Unified search (`unifiedSearch`, on by default in dev builds): one Search
+    /// dialog with type tabs, a typed project filter and project drill-in.
+    pub unified_search: Option<bool>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
     /// of typing the layout's character. Off by default.
     pub terminal_option_meta: bool,
@@ -219,6 +223,7 @@ impl Default for Settings {
             timeline_tiles: None,
             sources: None,
             find_previews: None,
+            unified_search: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
             terminal_leader_key: None,
@@ -271,6 +276,7 @@ impl Settings {
             if let Some(on) = self.timeline_tiles { m.insert("timelineTiles".into(), json!(on)); }
             if let Some(on) = self.sources { m.insert("sources".into(), json!(on)); }
             if let Some(on) = self.find_previews { m.insert("findPreviews".into(), json!(on)); }
+            if let Some(on) = self.unified_search { m.insert("unifiedSearch".into(), json!(on)); }
         }
         v
     }
@@ -365,6 +371,7 @@ impl Settings {
             timeline_tiles: v["timelineTiles"].as_bool(),
             sources: v["sources"].as_bool(),
             find_previews: v["findPreviews"].as_bool(),
+            unified_search: v["unifiedSearch"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: strings(&v["terminal"]["marks"]),
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),
@@ -504,14 +511,28 @@ impl Settings {
 }
 
 /// The sans and mono font family lists `settings` picks, as `AppSpec::families` and
-/// `Tx::set_font_families` take them: a typed family before the default.
+/// `Tx::set_font_families` take them: a typed family before the default (with Rune's browser
+/// platform face ahead of the bundled fallback on `wasm32`, where system-font discovery is empty
+/// and installed client fonts resolve through Canvas 2D).
 pub fn families(settings: &Settings) -> (String, String) {
-    let pick = |custom: &str, chosen: &Font, base: &Font| {
-        if custom.is_empty() { chosen.family.to_owned() } else { format!("{}, {}", css_family(custom), base.family) }
+    let pick = |fonts: &[Font], index: usize, custom: &str| {
+        let clean = sanitize_font_name(custom);
+        if clean.is_empty() {
+            return fonts[index.min(fonts.len() - 1)].family.to_owned();
+        }
+        if let Some(preset) = fonts.iter().find(|f| matches_font_name(f.name, &clean)) {
+            return preset.family.to_owned();
+        }
+        let family = css_family(&clean);
+        if cfg!(target_arch = "wasm32") {
+            format!("{family}, \"{PLATFORM_FONT_FAMILY}\", {}", fonts[0].family)
+        } else {
+            format!("{family}, {}", fonts[0].family)
+        }
     };
     (
-        pick(&settings.ui_font_name, &UI_FONTS[settings.ui_font.min(UI_FONTS.len() - 1)], &UI_FONTS[0]),
-        pick(&settings.code_font_name, &CODE_FONTS[settings.code_font.min(CODE_FONTS.len() - 1)], &CODE_FONTS[0]),
+        pick(&UI_FONTS, settings.ui_font, &settings.ui_font_name),
+        pick(&CODE_FONTS, settings.code_font, &settings.code_font_name),
     )
 }
 
@@ -538,10 +559,15 @@ fn is_valid_theme_id(id: &str) -> bool {
 /// selection until custom/plugin themes register (`packages/ui/src/theme/context.tsx:460-462`).
 fn theme_id(id: &str) -> String {
     let trimmed = id.trim();
-    if trimmed.is_empty() || trimmed == opencode_ui::themes::CONTRAST {
+    if trimmed.is_empty()
+        || trimmed == opencode_ui::themes::DEFAULT
+        || trimmed == opencode_ui::themes::CONTRAST
+    {
         return opencode_ui::themes::DEFAULT.to_owned();
     }
-    if opencode_ui::themes::all().iter().any(|t| t.id == trimmed) || is_valid_theme_id(trimmed) {
+    // Check syntax before calling `themes::all()` so persisted valid ids do not parse the bundled
+    // themes catalog on startup (while still accepting any already-registered id outside that rule).
+    if is_valid_theme_id(trimmed) || opencode_ui::themes::all().iter().any(|t| t.id == trimmed) {
         return trimmed.to_owned();
     }
     opencode_ui::themes::DEFAULT.to_owned()

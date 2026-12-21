@@ -316,7 +316,7 @@ fn flyout_event_ops(s: &mut dyn ops::HoverOps, event: Event<'_>, tx: &mut Tx) {
             let pk = s.pickers();
             pk.open() == Some(Kind::Model)
                 && pk.hover.flyout_model().is_some_and(|id| {
-                    pk.catalog.models.iter().any(|m| m.key.as_ref() == id)
+                    pk.catalog.models.find_first_key(id).is_some()
                         && s.picker_items().iter().any(|it| it.key == id)
                 })
         };
@@ -672,7 +672,8 @@ fn poll_ops(s: &mut dyn ops::HoverOps, now: f64, tx: &mut Tx) -> bool {
 /// row left the results or moved with the window.
 #[inline]
 pub fn poll<S: PickerHost + 'static>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    poll_ops(s, now, tx)
+    let card = super::presets::details::poll(s, now, tx);
+    poll_ops(s, now, tx) || card
 }
 
 /// The model list's row `key`: the pointer moving on it lights it and opens its efforts.
@@ -752,6 +753,14 @@ pub fn flyout<S: PickerHost + 'static>(e: El) -> El {
     })
 }
 
+/// Whether an effort-flyout option hover transition changes `h.lit` (checked read-only so no-op
+/// transitions skip `pickers_mut()`, `Tracked<PickersState>` bumps, and `String` clones).
+#[inline(never)]
+pub(super) fn option_hovered_changes(h: &Hover, option: &str, inside: bool) -> bool {
+    let Some(model) = h.flyout_model() else { return false };
+    inside != h.lit.as_ref().is_some_and(|(m, o)| m.as_str() == model && o.as_str() == option)
+}
+
 #[inline(never)]
 fn option_hovered_inner(h: &mut Hover, option: &str, inside: bool) {
     let Some(model) = h.flyout_model().map(str::to_owned) else { return };
@@ -765,7 +774,9 @@ fn option_hovered_inner(h: &mut Hover, option: &str, inside: bool) {
 /// One of the flyout's options: the pointer on it lights it.
 #[inline]
 pub fn option_hovered<S: PickerHost>(s: &mut S, option: &str, inside: bool) {
-    option_hovered_inner(&mut s.pickers_mut().hover, option, inside);
+    if option_hovered_changes(&s.pickers().hover, option, inside) {
+        option_hovered_inner(&mut s.pickers_mut().hover, option, inside);
+    }
 }
 
 /// The layer under the open list: the pointer leaving the rows, the flyout and the triangle

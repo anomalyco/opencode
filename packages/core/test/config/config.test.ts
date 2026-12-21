@@ -2522,12 +2522,12 @@ describe("Config", () => {
             Effect.gen(function* () {
               const config = yield* Config.Service
               expect(config.update).toBeDefined()
-              yield* config.update!({ shell: null, experimental: { mcp_apps: null, env_secrets: false } })
+              yield* config.update!({ shell: null, experimental: { mcp_apps: false } })
               const afterFirst = JSON.parse(
                 yield* Effect.promise(() => fs.readFile(path.join(global, "opencode.jsonc"), "utf8")),
               )
-              expect(afterFirst).toEqual({ experimental: { env_secrets: false } })
-              yield* config.update!({ experimental: { env_secrets: null } })
+              expect(afterFirst).toEqual({ experimental: { mcp_apps: false } })
+              yield* config.update!({ experimental: { mcp_apps: null } })
               const afterSecond = JSON.parse(
                 yield* Effect.promise(() => fs.readFile(path.join(global, "opencode.jsonc"), "utf8")),
               )

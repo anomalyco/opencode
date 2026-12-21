@@ -138,10 +138,10 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     crate::appearance::note_reduced_motion(reduced);
     let p = &sync_window_palette(s, cx);
     session_view::knobs::sync_tables(&s.diag.knobs);
-    // Pages draw in the app's scheme and negotiate software OSR when the window settled on CPU/software.
+    // Pages draw in the app's scheme; use `Pixels` on unsettled CPU frames and software OSR when settled.
     let browser_host = &rune::Tracked::untracked(&s.workspace_panes.browser).host;
     browser_host.set_color_scheme(s.dark(cx));
-    browser_host.set_render_tier(cx.render_tier());
+    browser_host.set_render_tier(cx.render_tier(), cx.renderer_kind().is_cpu());
     // Sync pointer state before measuring narrow mode so touch detection reflects this frame.
     let touch = cx.touch_controls();
     session_view::style::set_pointer(cx.hover_none(), touch);
@@ -301,6 +301,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 crate::dictation::window_left(s, false, tx);
                 changed |= crate::key_sequence::disarm_on_blur(s, tx) | crate::panels::disarm_close_guard(s);
                 crate::tabs::navigation::cancel(s);
+                crate::terminal::split::clear_held_keys(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]
                 if {

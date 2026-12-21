@@ -285,11 +285,10 @@ pub fn jump_to(host: &mut dyn MessageNavHost, sid: &str, prompt: &str, tx: &mut 
     true
 }
 
-/// Whether a message jump moves focus into the timeline. `tx.assistive_technology()` is always
-/// true on `wasm32`; keep focus/selection jump native-only so Web pointer jumps do not clear
-/// selection, steal focus from the composer, or paint a ring.
+/// Whether a message jump moves focus into the timeline: true only for an OS screen reader
+/// (false on `wasm32` and under non-screen-reader AX tools, preserving composer focus).
 pub(crate) fn focuses_timeline(tx: &Tx) -> bool {
-    cfg!(not(target_arch = "wasm32")) && tx.assistive_technology()
+    tx.system_screen_reader()
 }
 
 /// The ids of session `sid`'s prompts the timeline shows, top to bottom (`visibleUserMessages`).

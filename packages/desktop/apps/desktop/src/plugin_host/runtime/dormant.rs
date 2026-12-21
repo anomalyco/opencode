@@ -31,7 +31,7 @@ use opencode_runtime::machines::plugin_warmth;
 use rune::Tx;
 use serde_json::Value;
 
-pub(super) use opencode_feature_plugin_dormancy::dormant::core::code_block_languages;
+pub(in crate::plugin_host) use opencode_feature_plugin_dormancy::dormant::core::code_block_languages;
 pub(in crate::plugin_host) use opencode_feature_plugin_dormancy::dormant::core::launcher_needs_with;
 
 use super::dormant_sweep;
@@ -99,6 +99,8 @@ impl Dormant {
             let found = crate::storage::text(RECORDS.0, RECORDS.1).map(|t| parse_records(&t));
             #[cfg(target_arch = "wasm32")]
             let found = super::psbc_web::seed_prebaked(found);
+            #[cfg(all(not(target_arch = "wasm32"), not(disk_builtins)))]
+            let found = super::prebaked::seed(found);
             self.records.step(RecordsEvent::Loaded(found));
         }
     }

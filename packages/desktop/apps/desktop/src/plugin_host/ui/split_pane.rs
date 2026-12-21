@@ -233,6 +233,10 @@ impl SplitPaneRuntime {
 /// every enclosing `region_with` hashes its scoped plugin surfaces' deps in its input tuple, so
 /// committing one divider only invalidates the surface that owns `full_key`.
 pub(crate) fn dep_version(app: &App, full_key: &str) -> u64 {
+    crate::plugin_host::runtime::engine::ready(app).map_or(0, |e| (e.split_pane_dep_version)(app, full_key))
+}
+
+pub(in crate::plugin_host) fn dep_version_impl(app: &App, full_key: &str) -> u64 {
     let rt = app.kernel.slots.untracked(&SPLIT_PANE);
     let mut h = DefaultHasher::new();
     rt.is_dragging_key(full_key).hash(&mut h);

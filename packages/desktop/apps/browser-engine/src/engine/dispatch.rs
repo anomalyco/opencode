@@ -238,9 +238,25 @@ impl EngineManager {
                 }
             }
             #[cfg(target_os = "macos")]
-            HostMsg::FrameRead { tab_id, accepted, .. } => {
-                if accepted && self.tabs.contains_key(&tab_id) {
-                    crate::handlers::note_macos_tab_accepted_frame(tab_id);
+            HostMsg::FrameRead { tab_id, pool, frame_id, accepted } => {
+                if let Some(t) = self.tabs.get(&tab_id) {
+                    if accepted {
+                        crate::handlers::note_macos_tab_accepted_frame(tab_id);
+                    }
+                    if pool != 0 {
+                        let awake_scale = t.render_mode.is_awake().then(|| {
+                            t.view_state.lock().unwrap_or_else(|e| e.into_inner()).scale
+                        });
+                        crate::mac_popup::on_frame_read(
+                            tab_id,
+                            &t.browser,
+                            &t.frames,
+                            &self.mach_port,
+                            pool,
+                            frame_id,
+                            awake_scale,
+                        );
+                    }
                 }
             }
             #[cfg(target_os = "linux")]

@@ -27,9 +27,18 @@ fn is_deferred_untracked(host: &dyn PluginBootHost, id: &str) -> bool {
     host.boot(ReadMode::Untracked).later().iter().any(|f| f.manifest.id == id)
 }
 
+#[inline]
 fn adopt_later_where(
     host: &mut dyn PluginBootHost,
     pred: impl Fn(&dyn PluginBootHost, &Found) -> bool,
+) -> bool {
+    adopt_later_where_dyn(host, &pred)
+}
+
+#[inline(never)]
+fn adopt_later_where_dyn(
+    host: &mut dyn PluginBootHost,
+    pred: &dyn Fn(&dyn PluginBootHost, &Found) -> bool,
 ) -> bool {
     let has_match = {
         let ro: &dyn PluginBootHost = &*host;

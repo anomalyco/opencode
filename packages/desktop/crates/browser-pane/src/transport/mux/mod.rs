@@ -747,6 +747,7 @@ impl MuxSession {
         for c in clients {
             let (applied, unlink) = apply_lost_effect(
                 &c.shared,
+                &c.preview_chunk_budget,
                 c.generation,
                 c.profile.as_deref(),
                 c.waker.as_ref(),

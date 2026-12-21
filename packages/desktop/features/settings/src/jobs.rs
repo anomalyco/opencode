@@ -4,7 +4,7 @@
 use opencode_i18n::t;
 use opencode_kit::client::{PluginEndpoint, Server};
 use opencode_kit::integration::location_query;
-use opencode_kit::model::{ConsoleMcp, EnvSecretScope, EnvSecretSummary, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
+use opencode_kit::model::{ConsoleMcp, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
 use opencode_kit::path::{same as same_path, trim as trim_path};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::{WireError, WireKind};
@@ -18,7 +18,6 @@ use crate::pages::plugin_update;
 use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
 use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
-use crate::pages::secrets;
 use crate::pages::servers::{parse_global_shell_bytes, parse_shells_bytes};
 use crate::pages::worktrees::{self, Inspection, Skip, Target};
 
@@ -120,22 +119,6 @@ pub enum SettingsRequest {
         agent_id: String,
         value: String,
         previous: String,
-    },
-    LoadSecrets { server: ServerKey },
-    SaveSecret {
-        server: ServerKey,
-        rotate: bool,
-        name: String,
-        value: String,
-        scope: EnvSecretScope,
-        project_id: Option<String>,
-    },
-    RemoveSecret {
-        server: ServerKey,
-        key: String,
-        name: String,
-        scope: EnvSecretScope,
-        project_id: Option<String>,
     },
     InspectWorktree {
         attempt: u64,
@@ -270,22 +253,6 @@ pub enum SettingsReply {
         agent_id: String,
         previous: String,
         failed: Option<WireError>,
-    },
-    SecretsLoaded {
-        server: ServerKey,
-        result: Result<Vec<EnvSecretSummary>, String>,
-    },
-    SecretSaved {
-        server: ServerKey,
-        rotate: bool,
-        name: String,
-        result: Result<(), String>,
-    },
-    SecretRemoved {
-        server: ServerKey,
-        key: String,
-        name: String,
-        result: Result<(), String>,
     },
     WorktreeInspected {
         attempt: u64,
@@ -520,21 +487,6 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
             let failed = srv.write("PATCH", "/api/experimental/config", Some(body)).await.err();
             SettingsReply::AgentModelSaved { key, agent_id, previous, failed }
         }
-        SettingsRequest::LoadSecrets { server } => {
-            let result = srv
-                .get_json_with("/api/experimental/secret", EnvSecretSummary::parse_summaries_bytes)
-                .await
-                .map_err(|e| format_wire_error(&e));
-            SettingsReply::SecretsLoaded { server, result }
-        }
-        SettingsRequest::SaveSecret { server, rotate, name, value, scope, project_id } => {
-            let result = srv.set_secret(&name, &value, scope, project_id.as_deref()).await.map(|_| ()).map_err(|e| format_wire_error(&e));
-            SettingsReply::SecretSaved { server, rotate, name, result }
-        }
-        SettingsRequest::RemoveSecret { server, key, name, scope, project_id } => {
-            let result = srv.remove_secret(&name, scope, project_id.as_deref()).await.map_err(|e| format_wire_error(&e));
-            SettingsReply::SecretRemoved { server, key, name, result }
-        }
         SettingsRequest::InspectWorktree { attempt, directory, project_worktree, active, linked } => {
             let inspection = worktrees::inspect_on_server(srv, &directory, &project_worktree, active.as_deref(), linked).await;
             SettingsReply::WorktreeInspected { attempt, inspection }
@@ -752,9 +704,6 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 host.toast_failed_wire(t!("common.requestFailed").into(), &e);
             }
         }
-        SettingsReply::SecretsLoaded { server, result } => secrets::apply_loaded(host, server, result, tx),
-        SettingsReply::SecretSaved { server, rotate, name, result } => secrets::apply_saved(host, server, rotate, name, result, tx),
-        SettingsReply::SecretRemoved { server, key, name, result } => secrets::apply_removed(host, server, key, name, result, tx),
         SettingsReply::WorktreeInspected { attempt, inspection } => {
             tx.instant();
             worktrees::dispatch(

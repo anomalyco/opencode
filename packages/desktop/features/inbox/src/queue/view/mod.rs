@@ -21,7 +21,7 @@ use super::QueueHost;
 use super::drag;
 use super::machine::Queue;
 pub use reveal::RowReveals;
-use row::{queue_row, row_state};
+use row::{RowState, queue_row, row_state};
 
 const LABEL: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05);
 /// Four rows show; more scroll, with half a row peeking.
@@ -173,14 +173,58 @@ pub(super) fn format_counts(has_preview: bool, quotes: usize, files: usize) -> S
     }
 }
 
+fn row_slot() -> El {
+    el().w_full().transition(rune::Transition::none())
+}
+
+struct VirtualQueueList {
+    pal: Pal,
+    session: String,
+    busy: bool,
+    keys: Rc<[String]>,
+    rows: Rc<[QueueRow]>,
+    ids: Rc<[String]>,
+}
+
+trait QueuePanelOps {
+    fn virtual_list(&self, list: El, spec: VirtualQueueList) -> El;
+    fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], st: RowState) -> El;
+}
+
+const _: Option<&dyn QueuePanelOps> = None;
+
+impl<H: QueueHost + 'static> QueuePanelOps for H {
+    fn virtual_list(&self, list: El, spec: VirtualQueueList) -> El {
+        let VirtualQueueList { pal, session, busy, keys, rows, ids } = spec;
+        let n = rows.len();
+        let version = keys.clone();
+        list.virtual_rows_key_with(
+            n,
+            ROW_H,
+            move |_: &H, k, emit| emit(&keys[k]),
+            move |s: &H, k| row_slot().child(queue_row::<H>(&pal, &session, &rows[k], &ids, row_state(s, &session, &rows[k], k, busy))),
+        )
+        .virtual_rows_version(version)
+    }
+
+    fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], st: RowState) -> El {
+        queue_row::<H>(p, session, r, ids, st)
+    }
+}
+
 /// The queue: Desktop's tray above the composer (`queue-panel.tsx:88-158`).
 pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: bool) -> El {
+    panel_inner(host, p, session, busy, host)
+}
+
+#[inline(never)]
+fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &dyn QueuePanelOps) -> El {
     let rows = shown_rows(host, session);
-    let ops = host.queue_ops().get(session);
+    let queue_ops = host.queue_ops().get(session);
     let reveals = host.queue_reveals();
     let revision = host.inboxes().get(session).map(|i| i.revision());
     let dismissed = reveals.closing(session, revision, &rows);
-    reveals.retain_session_rows(session, &rows, ops);
+    reveals.retain_session_rows(session, &rows, queue_ops);
     // Override the departing child only on the commit that removes it. The
     // shell owns the final tray; on earlier removals the list owns its slots.
     let retire = |parent: El| {
@@ -209,29 +253,26 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
     let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
     // Keep the same row keys when scrolling starts. Every scrollable queue
     // holds its visible row still when an earlier prompt leaves.
-    let slot = || el().w_full().transition(rune::Transition::none());
-    let slot_key = |r: &QueueRow| format!("{}-row", row_key(ops, r));
+    let slot_key = |r: &QueueRow| format!("{}-row", row_key(queue_ops, r));
     let list = if !fits(n) {
         let keys: Rc<[String]> = rows.iter().map(slot_key).collect();
-        let (rows, ids, session_id, pal) = (Rc::<[QueueRow]>::from(rows), Rc::<[String]>::from(ids), session.to_owned(), *p);
-        let version = keys.clone();
-        col()
-            .key("queue-list")
-            .w_full()
-            .growth(rune::GrowthSpec::default())
-            .virtual_rows_key_with(
-                n,
-                ROW_H,
-                move |_: &H, k, emit| emit(&keys[k]),
-                move |s: &H, k| slot().child(queue_row::<H>(&pal, &session_id, &rows[k], &ids, row_state(s, &session_id, &rows[k], k, busy))),
-            )
-            .virtual_rows_version(version)
-            .whole_rows()
+        ops.virtual_list(
+            col().key("queue-list").w_full().growth(rune::GrowthSpec::default()),
+            VirtualQueueList {
+                pal: *p,
+                session: session.to_owned(),
+                busy,
+                keys,
+                rows: Rc::<[QueueRow]>::from(rows),
+                ids: Rc::<[String]>::from(ids),
+            },
+        )
+        .whole_rows()
     } else {
         let mut list = col().key("queue-list").w_full();
         for (k, r) in rows.iter().enumerate() {
-            let row = queue_row::<H>(p, session, r, &ids, row_state(host, session, r, k, busy));
-            list = list.child(slot().key(slot_key(r)).child(row));
+            let row = ops.row(p, session, r, &ids, row_state(host, session, r, k, busy));
+            list = list.child(row_slot().key(slot_key(r)).child(row));
         }
         list
     };

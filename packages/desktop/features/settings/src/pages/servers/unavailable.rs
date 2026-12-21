@@ -7,8 +7,8 @@ use opencode_servers::settings::{self, Availability, Reason, RetryEffect, RetryE
 use opencode_ui::popup::PopupHost;
 use opencode_ui::widgets;
 use rune::machine::Attempt;
-use rune::{El, Tx, col, icon, row, text};
-use rune_kit::ButtonVariant;
+use rune::{El, Tx, WakeKey, col, icon, row, text};
+use rune_kit::{Button, ButtonVariant};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Pal, kit};
 
@@ -25,6 +25,8 @@ pub enum Wait {
 
 const TITLE: rune::TextStyle = rune::TextStyle::new(13.0, 530.0).lh(16.0);
 const DESCRIPTION: rune::TextStyle = rune::TextStyle::new(13.0, 440.0).lh(20.0);
+/// Keyed wake for unavailable-server retry timeouts (`0x0700_0B00_...`, even, disjoint).
+const RETRY_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0B00_0000_0000);
 
 fn edit_unavailable_server(s: &mut dyn SettingsHost, http: Option<&str>, tx: &mut Tx) {
     match http {
@@ -44,23 +46,59 @@ fn recover_unavailable_server(
     }
 }
 
+enum UnavailableAction {
+    AddRemote,
+    EnableLocal,
+    Retry,
+    Edit(Option<String>),
+    Recover(opencode_kit::servers::ServerKey, Option<String>),
+}
+
+fn run_unavailable_action(s: &mut dyn SettingsHost, action: &UnavailableAction, tx: &mut Tx) {
+    match action {
+        UnavailableAction::AddRemote => s.open_server_dialog(None, tx),
+        UnavailableAction::EnableLocal => s.set_disable_local_server(false, tx),
+        UnavailableAction::Retry => step(s, RetryEvent::Clicked, tx),
+        UnavailableAction::Edit(http) => edit_unavailable_server(s, http.as_deref(), tx),
+        UnavailableAction::Recover(key, http) => recover_unavailable_server(s, key, http.as_deref(), tx),
+    }
+}
+
 /// The page `title` of a server that can't be reached (or is disabled), with its `description`.
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, title: &str, description: &str) -> El {
+    let wire = |btn: Button, action: UnavailableAction| {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| run_unavailable_action(s, &action, tx))
+    };
+    view_inner(s, p, key, title, description, &wire, &|| super::switcher(s, p))
+}
+
+#[inline(never)]
+fn view_inner(
+    s: &dyn SettingsHost,
+    p: &Pal,
+    key: &str,
+    title: &str,
+    description: &str,
+    wire_button: &dyn Fn(Button, UnavailableAction) -> Button,
+    switcher: &dyn Fn() -> Option<El>,
+) -> El {
     let server = inventory::selected(s);
     let local_disabled = server.key.is_sidecar() && s.local_server_disabled();
     let k = kit(p);
     let (glyph, heading, body, actions) = if local_disabled {
         let forced = s.local_server_forced_disabled();
-        let add = widgets::button(t!("dialog.server.add.button"), ButtonVariant::Contrast)
-            .icon(&ic::PLUS)
-            .on_press(|s: &mut H, tx: &mut Tx| s.open_server_dialog(None, tx))
-            .build(&k)
-            .key("settings-server-add-remote");
-        let mut enable = widgets::button(t!("rune.server.menu.enableLocal"), ButtonVariant::Neutral)
-            .disabled(forced)
-            .on_press(|s: &mut H, tx: &mut Tx| s.set_disable_local_server(false, tx))
-            .build(&k)
-            .key("settings-server-enable-local");
+        let add = wire_button(
+            widgets::button(t!("dialog.server.add.button"), ButtonVariant::Contrast).icon(&ic::PLUS),
+            UnavailableAction::AddRemote,
+        )
+        .build(&k)
+        .key("settings-server-add-remote");
+        let mut enable = wire_button(
+            widgets::button(t!("rune.server.menu.enableLocal"), ButtonVariant::Neutral).disabled(forced),
+            UnavailableAction::EnableLocal,
+        )
+        .build(&k)
+        .key("settings-server-enable-local");
         if forced {
             enable = enable.help(t!("rune.settings.servers.localForcedDisabled"));
         }
@@ -77,12 +115,12 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, ti
             _ => None,
         };
         let make_retry = |variant: ButtonVariant| {
-            widgets::button(t!("settings.server.unreachable.retry"), variant)
-                .icon(&ic::REFRESH)
-                .disabled(retrying)
-                .on_press(|s: &mut H, tx: &mut Tx| step(s, RetryEvent::Clicked, tx))
-                .build(&k)
-                .key("settings-server-retry")
+            wire_button(
+                widgets::button(t!("settings.server.unreachable.retry"), variant).icon(&ic::REFRESH).disabled(retrying),
+                UnavailableAction::Retry,
+            )
+            .build(&k)
+            .key("settings-server-retry")
         };
         let make_secondary = |http_url: Option<String>| {
             let label = if http_url.is_some() {
@@ -90,8 +128,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, ti
             } else {
                 t!("settings.server.switcher.manage")
             };
-            widgets::button(label, ButtonVariant::GhostMuted)
-                .on_press(move |s: &mut H, tx: &mut Tx| edit_unavailable_server(s, http_url.as_deref(), tx))
+            wire_button(widgets::button(label, ButtonVariant::GhostMuted), UnavailableAction::Edit(http_url))
                 .build(&k)
                 .key("settings-server-edit")
         };
@@ -108,12 +145,12 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, ti
             Availability::Unauthorized { .. } => {
                 let server_key = server.key.clone();
                 let http_sign_in = http.clone();
-                let sign_in = widgets::button(t!("session.error.signedOut.signIn"), ButtonVariant::Neutral)
-                    .on_press(move |s: &mut H, tx: &mut Tx| {
-                        recover_unavailable_server(s, &server_key, http_sign_in.as_deref(), tx);
-                    })
-                    .build(&k)
-                    .key("settings-server-sign-in");
+                let sign_in = wire_button(
+                    widgets::button(t!("session.error.signedOut.signIn"), ButtonVariant::Neutral),
+                    UnavailableAction::Recover(server_key, http_sign_in),
+                )
+                .build(&k)
+                .key("settings-server-sign-in");
                 let secondary = if http.is_some() {
                     make_retry(ButtonVariant::GhostMuted)
                 } else {
@@ -173,7 +210,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, ti
         .child(text(heading).font(TITLE).color(p.text).align(rune::Align::Center))
         .child(text(body).font(DESCRIPTION).color(p.muted).align(rune::Align::Center).wrap().max_w(360.0))
         .child(actions);
-    let header = crate::pages::header_with(p, title, description, super::switcher(s, p));
+    let header = crate::pages::header_with(p, title, description, switcher());
     crate::pages::page(p, key, header, crate::list(p, "settings-server-unavailable-list", vec![block]))
 }
 
@@ -187,9 +224,18 @@ pub fn step(s: &mut dyn SettingsHost, event: RetryEvent, tx: &mut Tx) {
                 let due = s.clock() + timeout_ms as f64 / 1000.0;
                 let waiter = s.retry_server_health(tx).unwrap_or(0);
                 s.settings_pages_mut().server.wait = Wait::Armed { attempt, waiter, due };
-                tx.wake_at(due);
+                if due.is_finite() {
+                    tx.wake_at_key(RETRY_WAKE_KEY, due);
+                } else {
+                    tx.cancel_wake(RETRY_WAKE_KEY);
+                }
             }
-            RetryEffect::TimeoutCancel => s.settings_pages_mut().server.wait = Wait::Off,
+            RetryEffect::TimeoutCancel => {
+                if matches!(s.settings_pages().server.wait, Wait::Armed { .. }) {
+                    s.settings_pages_mut().server.wait = Wait::Off;
+                    tx.cancel_wake(RETRY_WAKE_KEY);
+                }
+            }
         }
     }
     if before != s.settings_pages().server.retry.retrying() {
@@ -208,8 +254,9 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) {
     if s.server_health_retry_resolved(waiter) {
         return step(s, RetryEvent::Settled { attempt }, tx);
     }
-    if s.clock() >= due {
+    if s.clock() >= due || !due.is_finite() {
         s.settings_pages_mut().server.wait = Wait::Off;
+        tx.cancel_wake(RETRY_WAKE_KEY);
         step(s, RetryEvent::TimedOut { attempt }, tx);
     }
 }

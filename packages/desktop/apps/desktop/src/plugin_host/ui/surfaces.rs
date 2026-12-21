@@ -5,6 +5,7 @@
 
 use std::hash::{Hash, Hasher};
 
+use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use rune::{El, Tx, col, el, row, text};
 use rune_psychoscript::{Data, JsFn, LogLevel, Script};
 
@@ -15,6 +16,11 @@ use crate::plugin_host::services::{self, map};
 use crate::plugin_host::{Life, LiveVm, console, cx, dormant, epoch, icons, reload_plugin, runtime::engine, surface_epoch_for_key};
 use crate::view::UI_MED;
 
+mod code_blocks;
+mod memo;
+
+pub use self::code_blocks::*;
+pub(crate) use self::memo::hash_data;
 pub(crate) use super::slots::{PillAnswerCache, TitlebarAnswerCache};
 
 thread_local! {
@@ -46,7 +52,7 @@ pub(super) fn render_lazy(app: &App, p: &Pal, i: usize, surface: &str, f: &JsFn,
 
 /// Zero-clone memo-hit render path: borrows `half.reads`, hashes `props_hash`, and defers
 /// `build_props()`, DnD/tooltip/embed guards, and VM entry strictly into the memo-miss closure.
-/// Returns `None` when a `slot:*` surface failed or returned `null`/`undefined`.
+/// Returns `None` when a `slot:*` surface failed or a `slot:*`/`code:*` surface returned `null`/`undefined`.
 pub(super) fn render_opt_lazy(app: &App, p: &Pal, i: usize, surface: &str, f: &JsFn, props_hash: u64, build_props: impl FnOnce() -> Data) -> Option<El> {
     let eng = engine::ready(app)?;
     let mut once = Some(build_props);
@@ -60,7 +66,13 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     let script = engine::as_script(vm)?;
     let half = &plugin.half;
     let chrome = surface.starts_with("slot:");
+    let is_code = surface.starts_with("code:");
+    let optional = chrome || is_code;
     let settings_page = surface.starts_with("page:");
+    if is_code && (script.is_entered() || vm.vm_id().is_some_and(cx::is_vm_active)) {
+        return None;
+    }
+    let is_window = surface.starts_with("window:");
     if half.failed.borrow().contains(surface) {
         return settings_page.then(|| page_error_card(p, &plugin.manifest.id, &plugin.manifest.name, None));
     }
@@ -81,8 +93,9 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     });
     let panel_scale = (surface.starts_with("panel:") || surface.starts_with("file:"))
         .then(|| plugins.panel_scale.get().to_bits());
+    let vm_id = f.vm_id();
     (
-        (half.surface_version(Some(vm)), f.vm_id(), surface_epoch_for_key(surface)),
+        (half.surface_version(Some(vm)), vm_id, surface_epoch_for_key(surface)),
         (p.theme, p.generation, p.dark, reduced_motion),
         (
             opencode_ui::scroller::device_scale().to_bits(),
@@ -91,13 +104,15 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
             opencode_ui::style::hover_none(),
             settings_layout,
         ),
-        (dep_stamp, props_hash),
+        props_hash,
     )
         .hash(&mut h);
-    let version = h.finish();
+    let lease = memo::begin(is_window, rune::Tracked::id(&app.plugins), vm_id, surface, &mut h, dep_stamp);
+    let version = lease.version;
     enum Miss { Hit, Present, Absent, LoggedError, Errored }
-    let (mut executed, mut outcome, mut read) = (false, Miss::Hit, Vec::new());
+    let (mut executed, mut outcome, mut read, mut in_live_pass, mut mutated_mid_render) = (false, Miss::Hit, Vec::new(), false, false);
     let mut run_miss = || {
+        in_live_pass = lease.pass_matches();
         struct Restore(bool, u32);
         impl Drop for Restore { fn drop(&mut self) { FAILED.set(self.0); RENDER_DEPTH.set(self.1); } }
         let restore = Restore(FAILED.replace(false), RENDER_DEPTH.replace(RENDER_DEPTH.get() + 1));
@@ -117,10 +132,11 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         let _browser_surface_guard = crate::surfaces::browser::view::begin_surface_render();
         let perf_spans = crate::shell::perf::active_span_handle(app);
         let perf_label = perf_spans.as_ref().map(|_| crate::shell::perf::spans::bundled_plugin_label(plugin.tier, &plugin.manifest.id));
+        let (store_gen, ep, scope_ep, sig_ep, console_ver, shaders_ver) = (services::store::generation(), epoch(), surface_epoch_for_key(surface), crate::plugin_host::signal_epoch(), console::version(), services::shaders::version(app));
         let (res, rec) = crate::shell::perf::spans::record_opt(
             perf_spans.as_ref(), crate::shell::perf::spans::VIEW_PLUGIN_SURFACE, perf_label,
             || cx::recording(|| cx::rendering_surface(&id, surface, &props, || super::tooltip::with_surface(surface, || {
-                cx::enter(app, || script.render_fn::<App>(surface, version, p.dark, f, std::slice::from_ref(&props)))
+                cx::enter(app, || cx::enter_vm(vm.vm_id(), || script.render_fn::<App>(surface, version, p.dark, f, std::slice::from_ref(&props))))
             }))),
         );
         let ran = script.metrics().renders > before;
@@ -143,6 +159,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         };
         if ran {
             executed = true;
+            mutated_mid_render = services::store::generation() != store_gen || epoch() != ep || surface_epoch_for_key(surface) != scope_ep || crate::plugin_host::signal_epoch() != sig_ep || (console::version() != console_ver && rec.contains(&cx::Dep::Console)) || (services::shaders::version(app) != shaders_ver && rec.contains(&cx::Dep::Shaders));
             read = rec;
             if let (Some(t0), Some(args_str)) = (t0, trace_args) {
                 crate::files::trace::plugin(&plugin.manifest.id, "render", surface, &args_str, t0.elapsed().as_micros() as u64);
@@ -151,25 +168,36 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         }
         built
     };
-    let built = if surface.starts_with("window:") { run_miss() } else {
-        opencode_ui::virtual_key::with_prefixed_key(script.memo_prefix(), surface, |k| {
+    let built = if is_window { run_miss() } else {
+        with_prefixed_key(script.memo_prefix(), surface, |k| {
             rune::memo::memo_with_hash(k, version, run_miss)
         })
     };
     super::dep_stamps::lookup(matches!(outcome, Miss::Hit));
-    if matches!(outcome, Miss::LoggedError | Miss::Errored) && (chrome || settings_page) {
-        half.failed.borrow_mut().insert(surface.to_owned());
-        if chrome { half.empty.borrow_mut().remove(surface); }
-        return settings_page.then_some(built);
+    if matches!(outcome, Miss::LoggedError | Miss::Errored) {
+        if optional { half.empty.borrow_mut().remove(surface); }
+        if chrome || settings_page {
+            if in_live_pass { lease.remove(surface); }
+            half.failed.borrow_mut().insert(surface.to_owned());
+            return settings_page.then_some(built);
+        }
+        if in_live_pass { lease.store_if_missed(surface, dep_stamp); }
     }
-    if chrome && matches!(outcome, Miss::Absent | Miss::Present) {
+    if optional && matches!(outcome, Miss::Absent | Miss::Present) {
         let mut empty = half.empty.borrow_mut();
         if matches!(outcome, Miss::Absent) { empty.insert(surface.to_owned()); } else { empty.remove(surface); }
     }
     if executed {
         // Subscribe the enclosing `region_with` to non-PluginHost `Tracked` deps on Frame 1
-        // (outside `memo_with_hash`'s `Tracked::Paused`).
-        if !read.is_empty() { let _ = stamp_surface_deps(app, plugins, &read); }
+        // (outside `memo_with_hash`'s `Tracked::Paused`) and rekey when the render did not mutate.
+        let dep_hash = stamp_surface_deps(app, plugins, &read);
+        if in_live_pass && matches!(outcome, Miss::Present | Miss::Absent) {
+            if mutated_mid_render {
+                lease.store_if_missed(surface, dep_stamp);
+            } else {
+                lease.rekey(surface, dep_stamp, (dep_hash, settings_page.then(|| page_progress(app, &read)).flatten()));
+            }
+        }
         let mut reads = half.reads.borrow_mut();
         if matches!(outcome, Miss::Errored) {
             let entry = reads.entry(surface.to_owned()).or_default();
@@ -179,13 +207,16 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         services::timeline::invalidate_reader_cache();
         services::composer_state::refresh_composer_text_observers(app);
         plugins.renders.set(plugins.renders.get() + 1);
-    } else if !matches!(outcome, Miss::Errored) { plugins.hits.set(plugins.hits.get() + 1); }
+    } else if !matches!(outcome, Miss::Errored) {
+        if in_live_pass && matches!(outcome, Miss::Present | Miss::Absent) { lease.store_if_missed(surface, dep_stamp); }
+        plugins.hits.set(plugins.hits.get() + 1);
+    }
     // Nested renders (a file viewer inside `ui.codeView`) propagate reads to the enclosing surface.
     if RENDER_DEPTH.get() > 0 {
         half.reads.borrow().get(surface).into_iter().flatten().for_each(|dep| cx::read(dep.clone()));
         cx::read(cx::Dep::Plugin(half.id.clone()));
     }
-    if chrome && half.empty.borrow().contains(surface) { None } else { Some(built) }
+    if optional && half.empty.borrow().contains(surface) { None } else { Some(built) }
 }
 
 /// Hashes `dep` without registering `Tracked` reads on `app.plugins`, `app.composer`, or `UPDATER`.
@@ -249,48 +280,16 @@ fn page_progress(app: &App, deps: &[cx::Dep]) -> Option<u64> {
 #[track_caller]
 pub(crate) fn stamp_surface_deps(app: &App, plugins: &crate::plugin_host::PluginHost, deps: &[cx::Dep]) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
+    deps.len().hash(&mut h);
     for dep in deps {
         let _probe = super::dep_stamps::probe(dep);
+        dep.hash(&mut h);
         match dep {
             cx::Dep::TimelineActive => services::timeline::active_message(app).hash(&mut h),
             _ => hash_dep_unprobed(app, plugins, dep, &mut h),
         }
     }
     h.finish()
-}
-
-/// Zero-allocation structural hash of a `Data` payload (replaces `format!("{props:?}")`).
-pub(crate) fn hash_data(d: &Data, h: &mut impl Hasher) {
-    match d {
-        Data::Nil => 0u8.hash(h),
-        Data::Bool(b) => (1u8, b).hash(h),
-        Data::Integer(i) => (2u8, i).hash(h),
-        Data::Number(n) => {
-            let bits = if *n == 0.0 {
-                0.0f64.to_bits()
-            } else if n.is_nan() {
-                f64::NAN.to_bits()
-            } else {
-                n.to_bits()
-            };
-            (3u8, bits).hash(h);
-        }
-        Data::String(s) => (4u8, s).hash(h),
-        Data::Bytes(b) => (5u8, b).hash(h),
-        Data::List(items) => {
-            (6u8, items.len()).hash(h);
-            for item in items {
-                hash_data(item, h);
-            }
-        }
-        Data::Map(fields) => {
-            (7u8, fields.len()).hash(h);
-            for (k, v) in fields {
-                k.hash(h);
-                hash_data(v, h);
-            }
-        }
-    }
 }
 
 /// `--plugin-bench`: the first three times a surface rebuilds (the first often runs before its
@@ -316,7 +315,7 @@ fn bench(app: &App, p: &Pal, script: &Script, surface: &str, f: &JsFn, props: &O
         let mut times = Vec::with_capacity(1000);
         for n in 0..1000u64 {
             let start = rune::time::Instant::now();
-            let run = || cx::enter(app, || script.render_fn::<App>(&id, n ^ seed, p.dark, f, std::slice::from_ref(props)));
+            let run = || cx::enter(app, || cx::enter_vm(script.vm_id(), || script.render_fn::<App>(&id, n ^ seed, p.dark, f, std::slice::from_ref(props))));
             let built = if warm { rune::memo::as_next_build(run) } else { run() };
             let us = start.elapsed().as_secs_f64() * 1e6;
             match built {
@@ -378,51 +377,6 @@ pub(crate) fn session_composer_pills_semantic_hash(app: &App, session: &str, pil
 pub(crate) use super::window_slots::WINDOW_SLOT_REGIONS;
 pub use super::window_slots::{WindowSlotRender, invalidate_perf_window_slots, window_slot};
 
-#[inline]
-fn concat2(a: &str, b: &str) -> String {
-    let mut s = String::with_capacity(a.len() + b.len());
-    s.push_str(a);
-    s.push_str(b);
-    s
-}
-
-#[inline]
-fn with_join2<R>(a: &str, b: &str, f: impl FnOnce(&str) -> R) -> R {
-    let len = a.len().saturating_add(b.len());
-    if len <= 128 {
-        let mut buf = [0u8; 128];
-        buf[..a.len()].copy_from_slice(a.as_bytes());
-        buf[a.len()..len].copy_from_slice(b.as_bytes());
-        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
-            return f(s);
-        }
-    }
-    let owned = concat2(a, b);
-    f(&owned)
-}
-
-#[inline]
-fn with_join3<R>(a: &str, b: &str, c: &str, f: impl FnOnce(&str) -> R) -> R {
-    let len = a.len().saturating_add(b.len()).saturating_add(c.len());
-    if len <= 128 {
-        let mut buf = [0u8; 128];
-        let mut pos = 0;
-        buf[..a.len()].copy_from_slice(a.as_bytes());
-        pos += a.len();
-        buf[pos..pos + b.len()].copy_from_slice(b.as_bytes());
-        pos += b.len();
-        buf[pos..pos + c.len()].copy_from_slice(c.as_bytes());
-        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
-            return f(s);
-        }
-    }
-    let mut owned = String::with_capacity(len);
-    owned.push_str(a);
-    owned.push_str(b);
-    owned.push_str(c);
-    f(&owned)
-}
-
 // ---- Popovers and dialogs ----------------------------------------------------------------------
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
@@ -436,14 +390,31 @@ pub fn server_row(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::Serve
     let Some((i, f)) = rune::Tracked::untracked(&app.plugins).running().find_map(|(i, pl)| {
         (pl.manifest.id == plugin).then(|| pl.half.contribs.borrow().server_sources.iter().find(|c| c.spec.id == rec.source).and_then(|c| c.f("row").cloned())).flatten().map(|f| (i, f))
     }) else {
-        if with_join3(plugin, ".", &rec.source, |k| crate::plugin_host::dormant::recorded_fn(app, plugin, "server_sources", k, "row")) {
+        if with_stack_key_parts(&[plugin, ".", &rec.source], |k| crate::plugin_host::dormant::recorded_fn(app, plugin, "server_sources", k, "row")) {
             crate::plugin_host::dormant::want_now(app, plugin);
         }
         return None;
     };
-    let health = health_data(crate::servers::health::get(&opencode_kit::servers::ServerKey::new(key)).as_ref());
-    let props = map([("id", Data::String(rec.id.clone())), ("key", Data::String(key.to_owned())), ("health", health)]);
-    Some(with_join2("server:", key, |surf| render(app, p, i, surf, &f, props)))
+    let health = crate::servers::health::get(&opencode_kit::servers::ServerKey::new(key));
+    let mut h = std::hash::DefaultHasher::new();
+    (rec.id.as_str(), key).hash(&mut h);
+    hash_health(health.as_ref(), &mut h);
+    Some(with_prefixed_key("server:", key, |surf| {
+        render_lazy(app, p, i, surf, &f, h.finish(), || {
+            map([("id", Data::String(rec.id.clone())), ("key", Data::String(key.to_owned())), ("health", health_data(health.as_ref()))])
+        })
+    }))
+}
+
+fn hash_health(health: Option<&opencode_servers::health::Health>, h: &mut impl Hasher) {
+    use opencode_servers::health::{Health, ProbeResult};
+    match health {
+        Some(Health::Probe(ProbeResult::Healthy { version, .. })) => (0u8, version.as_deref()).hash(h),
+        Some(Health::Checking { managed: true }) => 1u8.hash(h),
+        Some(Health::Probe(ProbeResult::Unreachable | ProbeResult::Unauthorized)) => 2u8.hash(h),
+        Some(Health::Incompatible) => 3u8.hash(h),
+        _ => 4u8.hash(h),
+    }
 }
 
 /// A server's health as plugins read it (`ServerHealth`, `toPluginHealth`): it has no stages,
@@ -468,24 +439,31 @@ pub fn server_cover(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::Ser
     let Some((i, f)) = plugins.running().find_map(|(i, pl)| {
         (pl.manifest.id == plugin).then(|| pl.half.contribs.borrow().server_sources.iter().find(|c| c.spec.id == rec.source).and_then(|c| c.f("cover").cloned())).flatten().map(|f| (i, f))
     }) else {
-        if with_join3(plugin, ".", &rec.source, |k| crate::plugin_host::dormant::recorded_fn(app, plugin, "server_sources", k, "cover")) {
+        if with_stack_key_parts(&[plugin, ".", &rec.source], |k| crate::plugin_host::dormant::recorded_fn(app, plugin, "server_sources", k, "cover")) {
             crate::plugin_host::dormant::want_now(app, plugin);
             // Keep the tab covered with the same base fill while the dormant window VM wakes on
             // the next available host turn, preventing a flash of the disconnected tab underneath.
-            return Some(col().key(concat2("plugin-server-cover-", key)).fill(p.bg_base).on_press(|_: &mut App| {}));
+            return Some(with_prefixed_key("plugin-server-cover-", key, |k| col().key(k)).fill(p.bg_base).on_press(|_: &mut App| {}));
         }
         return None;
     };
-    let props = map([
-        ("id", Data::String(rec.id.clone())),
-        ("key", Data::String(key.to_owned())),
-        ("tab", Data::String(tab.to_owned())),
-        ("visit", Data::Integer(plugins.cover_visit.visit())),
-        ("dialog", Data::Bool(crate::plugin_host::servers::dialog_shows(app))),
-    ]);
-    let body = with_join2("cover:", key, |surf| render(app, p, i, surf, &f, props));
+    let visit = plugins.cover_visit.visit();
+    let dialog = crate::plugin_host::servers::dialog_shows(app);
+    let mut h = std::hash::DefaultHasher::new();
+    (rec.id.as_str(), key, tab, visit, dialog).hash(&mut h);
+    let body = with_prefixed_key("cover:", key, |surf| {
+        render_lazy(app, p, i, surf, &f, h.finish(), || {
+            map([
+                ("id", Data::String(rec.id.clone())),
+                ("key", Data::String(key.to_owned())),
+                ("tab", Data::String(tab.to_owned())),
+                ("visit", Data::Integer(visit)),
+                ("dialog", Data::Bool(dialog)),
+            ])
+        })
+    });
     // Sized by the edges `view` pins it to (the main area under the titlebar), not the window's.
-    Some(col().key(concat2("plugin-server-cover-", key)).fill(p.bg_base).on_press(|_: &mut App| {}).child(body))
+    Some(with_prefixed_key("plugin-server-cover-", key, |k| col().key(k)).fill(p.bg_base).on_press(|_: &mut App| {}).child(body))
 }
 
 // ---- Settings ----------------------------------------------------------------------------------
@@ -496,7 +474,7 @@ pub fn setting_rows(app: &App, p: &Pal, i: usize) -> Vec<(String, String, String
     let rows: Vec<_> = plugin.half.contribs.borrow().settings.iter().map(|c| (c.spec.clone(), c.f("render").cloned())).collect();
     rows.into_iter()
         .map(|(spec, f)| {
-            let control = f.map_or_else(el, |f| with_join2("setting:", &spec.id, |surf| render(app, p, i, surf, &f, Data::Nil)));
+            let control = f.map_or_else(el, |f| with_prefixed_key("setting:", &spec.id, |surf| render(app, p, i, surf, &f, Data::Nil)));
             let mut row_key = String::with_capacity(8 + plugin.manifest.id.len() + spec.id.len());
             row_key.push_str("plugin-");
             row_key.push_str(&plugin.manifest.id);
@@ -520,13 +498,17 @@ fn page_specs(app: &App, page: Option<&str>) -> Vec<(usize, &'static str, openco
 /// What page `spec` of plugin `i` draws at the end of its header, when it draws anything.
 fn page_actions(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::SettingsPageSpec) -> Option<El> {
     let f = rune::Tracked::untracked(&app.plugins).list[i].half.contribs.borrow().settings_pages.iter().find(|c| c.spec.id == spec.id).and_then(|c| c.f("renderActions").cloned())?;
-    Some(with_join2("page-actions:", &spec.id, |surf| render(app, p, i, surf, &f, Data::Nil)))
+    Some(with_prefixed_key("page-actions:", &spec.id, |surf| render(app, p, i, surf, &f, Data::Nil)))
 }
 
 fn page_body(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::SettingsPageSpec, f: &JsFn) -> El {
-    let target = crate::settings::revealed_target_app(app).map(str::to_owned);
-    with_join2("page:", &spec.id, |surf| {
-        render(app, p, i, surf, f, map([("target", target.map_or(Data::Nil, Data::String))]))
+    let target = crate::settings::revealed_target_app(app);
+    let mut h = std::hash::DefaultHasher::new();
+    target.hash(&mut h);
+    with_prefixed_key("page:", &spec.id, |surf| {
+        render_lazy(app, p, i, surf, f, h.finish(), || {
+            map([("target", target.map_or(Data::Nil, |t| Data::String(t.to_owned())))])
+        })
     })
 }
 
@@ -565,7 +547,7 @@ pub fn settings_pages(app: &App, p: &Pal, page: &str) -> Vec<El> {
             let f = f?;
             let plugin = &plugins.list[i];
             let half = &plugin.half;
-            let (dep_stamp, failed, tooltip_ver) = with_join2("page:", &spec.id, |surf| {
+            let (dep_stamp, failed, tooltip_ver) = with_prefixed_key("page:", &spec.id, |surf| {
                 let reads = half.reads.borrow();
                 let deps = reads.get(surf).map_or(&[][..], Vec::as_slice);
                 let dep = (stamp_surface_deps(app, plugins, deps), page_progress(app, deps));
@@ -573,15 +555,16 @@ pub fn settings_pages(app: &App, p: &Pal, page: &str) -> Vec<El> {
                 let tip = super::tooltip::slot_version_any(app, &[surf]);
                 (dep, failed, tip)
             });
-            let region_key = concat2("plugin-page-", key);
             let inputs = (
                 (half.surface_version(plugin.adopted_script()), f.vm_id(), epoch(), failed),
                 (dep_stamp, tooltip_ver),
                 (pal_key, reduced_motion, scale_bits, pointer),
                 (locale, layout, target, reveal),
             );
-            Some(rune::region_with(region_key.clone(), inputs, || {
-                col().key(region_key).w_full().child(page_body(app, p, i, &spec, &f))
+            Some(with_prefixed_key("plugin-page-", key, |region_key| {
+                rune::region_with(region_key, inputs, || {
+                    col().key(region_key).w_full().child(page_body(app, p, i, &spec, &f))
+                })
             }))
         })
         .collect()
@@ -626,7 +609,7 @@ fn page_error_card(p: &Pal, id: &str, name: &str, why: Option<&str>) -> El {
         .map(str::to_owned)
         .unwrap_or_else(|| opencode_i18n::t!("rune.plugins.settingsError.description").to_owned());
     let btn =
-        opencode_ui::virtual_key::with_prefixed_key("plugin-page-reload-", id, |k| row().key(k))
+        with_prefixed_key("plugin-page-reload-", id, |k| row().key(k))
         .role("button")
         .label(opencode_i18n::t!("rune.plugins.reload"))
         .h(28.0)
@@ -672,75 +655,7 @@ pub fn settings_page(app: &App, p: &Pal, key: &str) -> Option<(String, String, E
     Some((spec.title.clone(), spec.description.clone().unwrap_or_default(), body))
 }
 
-// ---- Files and code blocks ---------------------------------------------------------------------
-
-thread_local! {
-    /// The host's own view of the code block a plugin renders now, for `ui.genUi` to place.
-    static NATIVE: std::cell::RefCell<Option<El>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Takes the host's view of the block being rendered (`ui.genUi`); None outside a code block.
-pub fn take_native() -> Option<El> {
-    NATIVE.take()
-}
-
-/// The running plugin and code block that render ```` ```language ```` blocks.
-fn code_block_of(app: &App, language: &str) -> Option<(usize, opencode_plugin_spec::CodeBlockSpec, Option<JsFn>)> {
-    let found: Vec<_> = each::<(), _>(app, |c| c.code_blocks.iter().map(|c| (c.spec.clone(), c.f("render").cloned())).collect())
-        .into_iter()
-        .filter(|(_, (spec, _))| spec.languages.iter().any(|l| l.eq_ignore_ascii_case(language)))
-        .collect();
-    want_asleep(app, &found, true);
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    if found.is_empty() && !plugins.boot.later().is_empty() {
-        for f in plugins.boot.later() {
-            let id = f.manifest.id.as_str();
-            let matches = f.tier != crate::plugin_host::Tier::Bundled
-                || (crate::plugin_host::sources::contributions(id).contains(&"CodeBlock")
-                    && crate::plugin_host::sources::code_languages(id)
-                        .is_none_or(|langs| langs.iter().any(|l| l.eq_ignore_ascii_case(language))));
-            if matches {
-                dormant::want_now(app, id);
-            }
-        }
-    }
-    found.into_iter().find(|(i, _)| plugins.list[*i].running()).map(|(i, (spec, f))| (i, spec, f))
-}
-
-pub fn code_block_lang(app: &App, language: &str) -> bool {
-    code_block_of(app, language).is_some()
-}
-
-/// A plugin's view of one ```` ```language ```` block (`CodeBlock.render`), `native` the host's
-/// own view of it, which `ui.genUi` places; `version` moves whenever `native` does.
-#[allow(clippy::too_many_arguments)]
-pub fn code_block(app: &App, p: &Pal, language: &str, key: &str, code: &str, streaming: bool, version: u64, native: El) -> Option<El> {
-    let Some((i, spec, Some(f))) = code_block_of(app, language) else { return Some(native) };
-    let sid = app.active_session_id();
-    let mut ph = std::hash::DefaultHasher::new();
-    (code, language, sid, streaming, version).hash(&mut ph);
-    struct RestoreNative(Option<El>);
-    impl Drop for RestoreNative { fn drop(&mut self) { NATIVE.set(self.0.take()); } }
-    let _restore_native = RestoreNative(NATIVE.replace(Some(native)));
-    let sid_str = sid.unwrap_or_default();
-    let mut surf = String::with_capacity(7 + spec.id.len() + sid_str.len() + key.len());
-    surf.push_str("code:");
-    surf.push_str(&spec.id);
-    surf.push(':');
-    surf.push_str(sid_str);
-    surf.push(':');
-    surf.push_str(key);
-    let built = render_lazy(app, p, i, &surf, &f, ph.finish(), || {
-        map([
-            ("code", Data::String(code.to_owned())),
-            ("language", Data::String(language.to_ascii_lowercase())),
-            ("sessionId", sid.map_or(Data::Nil, |s| Data::String(s.to_owned()))),
-            ("streaming", Data::Bool(streaming)),
-            ("revision", Data::Integer(version as i64)),
-        ])
-    });
-    Some(built)
-}
+// ---- Files -------------------------------------------------------------------------------------
 
 fn record_matches_ext(rec: &dormant::Record, ext: &str) -> bool {
     let Some(viewers) = rec.window.get("file_viewers").filter(|es| !es.is_empty()) else {
@@ -784,10 +699,26 @@ pub fn file_viewer(app: &App, p: &Pal, session: &str, directory: &str, path: &st
         }
     }
     let (i, (key, spec, f)) = found.into_iter().find(|(i, _)| plugins.list[*i].running())?;
-    let abs = if opencode_kit::path::is_absolute(path) { path.to_owned() } else { format!("{}/{path}", directory.trim_end_matches(['/', '\\'])) };
-    let props = map([("path", Data::String(abs.clone())), ("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
-    let body = render(app, p, i, &format!("file:{}:{session}:{abs}", spec.id), &f?, props);
+    let f = f?;
+    let abs_parts: [&str; 3] = if opencode_kit::path::is_absolute(path) {
+        [path, "", ""]
+    } else {
+        [directory.trim_end_matches(['/', '\\']), "/", path]
+    };
+    let body = with_stack_key_parts(&abs_parts, |abs| {
+        let mut h = std::hash::DefaultHasher::new();
+        (abs, session, directory).hash(&mut h);
+        with_stack_key_parts(&["file:", &spec.id, ":", session, ":", abs], |surf| {
+            render_lazy(app, p, i, surf, &f, h.finish(), || {
+                map([
+                    ("path", Data::String(abs.to_owned())),
+                    ("sessionId", Data::String(session.to_owned())),
+                    ("directory", Data::String(directory.to_owned())),
+                ])
+            })
+        })
+    });
     // `artifact-view.tsx:168`: a `flex min-h-0 flex-1 flex-col` container so the viewer owns its
     // scrollport, pinned zoom controls and centred placeholders (`office-scroll`, `office-workbook`).
-    Some(col().key(concat2("plugin-file-", key)).w_full().grow(1.0).min_h(0.0).child(body))
+    Some(with_prefixed_key("plugin-file-", key, |k| col().key(k)).w_full().grow(1.0).min_h(0.0).child(body))
 }

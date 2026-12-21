@@ -232,19 +232,23 @@ fn hash_updated_order(
     let mut rows: Vec<(i64, &str)> = Vec::new();
     for raw in ids {
         let sid = raw.as_ref();
-        for target in [sid, s.root_of(sid)] {
-            if let Some(info) = s.session_untracked(target) {
-                let id = info.id.as_str();
-                if !rows.iter().any(|(_, existing)| *existing == id) {
-                    rows.push((info.updated, id));
-                }
-            }
+        if let Some(info) = s.session_untracked(sid) {
+            rows.push((info.updated, info.id.as_str()));
         }
+        let root = s.root_of(sid);
+        if root != sid
+            && let Some(info) = s.session_untracked(root)
+        {
+            rows.push((info.updated, info.id.as_str()));
+        }
+    }
+    if rows.len() > 1 {
+        rows.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        rows.dedup();
     }
     if rows.is_empty() || (rows.len() == 1 && remote_bounds.is_empty()) {
         return;
     }
-    rows.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
     rows.len().hash(h);
     let mut prev_ts: Option<i64> = None;
     for (ts, id) in rows {

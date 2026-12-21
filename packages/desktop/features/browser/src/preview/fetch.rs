@@ -9,7 +9,7 @@ use browser_pane::policy::preview::{
     normalize_range_header, parse_content_range, parse_prefixed_path, parse_range, preview_allowed,
     preview_path_valid, root_is_windows, sanitize_response_mime,
 };
-use browser_pane::{PreviewFetchRequest, PreviewKindTag, PreviewResponder, PreviewSpec};
+use browser_pane::{PreviewAlive, PreviewFetchRequest, PreviewKindTag, PreviewResponder, PreviewSpec};
 use opencode_kit::client::PreviewAbort;
 use opencode_servers::ServerKey;
 
@@ -21,13 +21,13 @@ struct BoundFetch {
     server_id: String,
     server: opencode_kit::client::Server,
     generation: u64,
-    alive: Arc<AtomicBool>,
+    alive: PreviewAlive,
     abort: PreviewAbort,
 }
 
 impl BoundFetch {
     fn is_active(&self) -> bool {
-        self.alive.load(Ordering::Acquire) && !self.abort.is_aborted()
+        self.alive.is_alive() && !self.abort.is_aborted()
     }
 }
 
@@ -74,13 +74,14 @@ fn insert_preview_binding(app: &mut dyn BrowserSurfaceHost, tab_id: u64, server_
     let b = app.browser_mut();
     b.next_preview_gen = b.next_preview_gen.wrapping_add(1).max(1);
     let generation = b.next_preview_gen;
+    let alive = b.host.preview_alive(tab_id);
     b.preview_bindings.insert(
         tab_id,
         PreviewTabBinding {
             server_key,
             server,
             generation,
-            alive: Arc::new(AtomicBool::new(true)),
+            alive,
             abort: PreviewAbort::new(),
         },
     );
@@ -94,9 +95,8 @@ pub fn revoke_preview_binding(app: &mut dyn BrowserSurfaceHost, tab_id: u64) {
         return;
     }
     if let Some(binding) = app.browser_mut().preview_bindings.remove(&tab_id) {
-        binding.alive.store(false, Ordering::Release);
+        binding.alive.cancel();
         binding.abort.abort();
-        app.browser().host.preview_responder().cancel_tab(tab_id);
         PreviewFetchPool::global().revoke_tab(tab_id);
     }
 }
@@ -164,12 +164,12 @@ pub fn pump_preview_fetches(app: &mut dyn BrowserSurfaceHost) -> bool {
             .and_then(|t| t.preview_spec.clone());
         let bound = app.browser().preview_bindings
             .get(&req.tab_id)
-            .filter(|b| b.alive.load(Ordering::Acquire))
+            .filter(|b| b.alive.is_alive())
             .map(|b| BoundFetch {
                 server_id: b.server_key.as_str().to_owned(),
                 server: b.server.clone(),
                 generation: b.generation,
-                alive: Arc::clone(&b.alive),
+                alive: b.alive.clone(),
                 abort: b.abort.clone(),
             });
         dispatch_preview_fetch(
@@ -267,7 +267,7 @@ fn dispatch_preview_fetch(
     let spawned = PreviewFetchPool::global().try_spawn(
         tab_id,
         bound.server_id.clone(),
-        Arc::clone(&bound.alive),
+        bound.alive.clone(),
         bound.abort.clone(),
         move || reject_head(&responder_cancel, req_id, 403),
         move || reject_head(&responder_panic, req_id, 500),

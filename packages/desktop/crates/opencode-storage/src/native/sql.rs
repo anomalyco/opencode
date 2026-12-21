@@ -39,7 +39,10 @@ pub fn decode_text(conn: &Connection, stored: String) -> String {
 /// as it is.
 pub fn encode_text(text: &str) -> (String, Vec<(String, Vec<u8>)>) {
     let mut chunks = Vec::new();
-    if text.len() < crate::chunk::TEXT_THRESHOLD || !(text.starts_with('{') || text.starts_with('[')) {
+    if text.len() < crate::chunk::TEXT_THRESHOLD
+        || !(text.starts_with('{') || text.starts_with('['))
+        || !may_have_long_json_string(text, crate::chunk::TEXT_THRESHOLD)
+    {
         return (text.to_owned(), chunks);
     }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return (text.to_owned(), chunks) };
@@ -48,6 +51,39 @@ pub fn encode_text(text: &str) -> (String, Vec<(String, Vec<u8>)>) {
         return (text.to_owned(), chunks);
     }
     (encoded.to_string(), chunks)
+}
+
+/// Conservative zero-allocation pre-scan for [`encode_text`]: returns `true` only when `text`
+/// contains a closed JSON string literal whose raw span between quotes is at least `min_bytes`.
+/// Every decoded UTF-16 code unit occupies at least one raw byte in valid UTF-8 JSON (1-3 bytes
+/// unescaped for BMP, 4 bytes for a 2-unit surrogate pair, 2-6 bytes escaped, 12 bytes for an
+/// escaped surrogate pair), and `"` / `\` never appear inside multi-byte UTF-8 sequences, so
+/// `false` guarantees `crate::chunk::encode` emits no chunks.
+fn may_have_long_json_string(text: &str, min_bytes: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        i = start;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'"' => {
+                    if i - start >= min_bytes {
+                        return true;
+                    }
+                    i += 1;
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+    }
+    false
 }
 
 pub fn read_blob(conn: &Connection, id: &str) -> rusqlite::Result<Option<Vec<u8>>> {

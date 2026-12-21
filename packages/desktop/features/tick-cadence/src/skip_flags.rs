@@ -56,11 +56,13 @@ pub const FAST_EXIT_REQUIRED_SKIP_MASK: u64 =
 /// registered unflagged system absent from this list causes fast-exit certification to fail closed.
 pub const FAST_EXIT_KNOWN_UNFLAGGED: &[&str] = &[
     "connect.split",
+    "find.split",
     "glitch.split",
     "inbox.sends",
     "jobs.poll",
     "key_sequence.focus",
     "mcp_apps.poll",
+    "model_picker.split",
     "nav.settle_moves",
     "plugin_host.engine",
     "session.landing",
@@ -141,7 +143,7 @@ pub fn system_skip_flags(name: &'static str) -> u64 {
         }
         "settings.split" | "settings.search" | "settings.servers_unavailable" | "settings.worktrees"
         | "settings.project" | "settings.about" | "settings.theme_picker"
-        | "settings.secrets" | "settings.projects" => SKIP_SETTINGS_CLOSED,
+        | "settings.projects" => SKIP_SETTINGS_CLOSED,
         "restore.show_draft" => SKIP_DRAFT_QUIET,
         "restore.places" | "restore.undo" | "appearance.icons" | "speech.poll"
         | "notifications.poll" | "deep_links.drain" | "flags.poll" | "quote.poll"

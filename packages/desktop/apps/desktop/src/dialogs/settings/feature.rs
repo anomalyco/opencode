@@ -14,6 +14,10 @@ use rune::{KeyEvent, Tx};
 use crate::App;
 use crate::keymap::Bind;
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[path = "theme_split.rs"]
+mod theme_split;
+
 impl App {
     pub fn settings_open(&self) -> bool {
         self.kernel.slots.get(&SETTINGS_SCREEN).is_open()
@@ -347,15 +351,14 @@ impl Feature<App> for SettingsFeature {
         builder.schedule(stage::REACT_STATUS, "settings.theme_picker", |s, now, tx| {
             split::poll_with(s, |m, s| (m.poll_theme_picker)(s, now, tx))
         });
-        builder.schedule(stage::REACT_STATUS, "settings.secrets", |s, _, tx| {
-            split::poll_with(s, |m, s| (m.poll_secrets)(s, tx))
-        });
         // Precaution: shares `SETTINGS_PAGES.project` with `settings.project`.
         builder.schedule(stage::REACT_STATUS, "settings.projects", |s, _, _| {
             split::poll_with(s, |m, s| (m.poll_projects)(s))
         }).after("settings.project");
         #[cfg(target_arch = "wasm32")]
         {
+            #[cfg(rune_wasm_split)]
+            builder.add_setup("theme_catalog.waker", theme_split::setup_waker);
             builder.add_setup("settings.themes_waker", |_, w| {
                 opencode_ui::themes::register_waker(w);
             });

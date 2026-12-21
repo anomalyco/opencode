@@ -1,8 +1,10 @@
 //! Runs the worktree deletes' machine: its effects, timers and the inventory sync.
 
+use std::cell::Cell;
+
 use opencode_i18n::t;
 use opencode_kit::path;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 
 use super::COLLAPSE;
 use super::delete::{self, Effect, Event, Skip, Target};
@@ -11,6 +13,34 @@ use super::list::sessions_in;
 use crate::WORKTREE_DELETE_OVERLAY_ID;
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
+
+/// Keyed wake for worktree inspect/delete/collapse timers (`0x0700_0D00_...`, even, disjoint).
+const WORKTREE_TIMER_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0D00_0000_0000);
+
+/// Arms `WORKTREE_TIMER_WAKE_KEY` for `earliest` (ms on `s.now_ms()`, offset onto `tx.clock()` so
+/// fixture clocks stay compatible) only when the target changed or Rune already consumed the prior
+/// wake, and cancels it once no timer remains.
+fn sync_timer_wake(armed: &Cell<Option<(i64, f64)>>, now: i64, earliest: Option<i64>, tx: &mut Tx) {
+    if let Some(target_ms) = earliest {
+        let clock = tx.clock();
+        if clock.is_finite() {
+            if armed.get().is_some_and(|(armed_target, due_clock)| {
+                armed_target == target_ms && due_clock > clock && target_ms > now
+            }) {
+                return;
+            }
+            let due_clock = clock + (target_ms.saturating_sub(now).max(0) as f64 / 1000.0);
+            if due_clock.is_finite() {
+                armed.set(Some((target_ms, due_clock)));
+                tx.wake_at_key(WORKTREE_TIMER_WAKE_KEY, due_clock);
+                return;
+            }
+        }
+    }
+    if armed.take().is_some() {
+        tx.cancel_wake(WORKTREE_TIMER_WAKE_KEY);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Due {
@@ -54,18 +84,16 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
     }
     let now = s.now_ms();
     let Some(earliest) = s.settings_pages().worktrees.timers.iter().map(|(at, _)| *at).min() else {
+        sync_timer_wake(&s.settings_pages().worktrees.armed_wake, now, None, tx);
         return false;
     };
     if earliest > now {
-        tx.wake_after(std::time::Duration::from_millis(earliest.saturating_sub(now).max(1) as u64));
+        sync_timer_wake(&s.settings_pages().worktrees.armed_wake, now, Some(earliest), tx);
         return false;
     }
     let st = &mut s.settings_pages_mut().worktrees;
     let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut st.timers).into_iter().partition(|(at, _)| *at <= now);
     st.timers = later;
-    if let Some(next) = st.timers.iter().map(|(at, _)| *at).min() {
-        tx.wake_after(std::time::Duration::from_millis((next - now).max(0) as u64));
-    }
     for (_, d) in &due {
         let event = match *d {
             Due::Inspect(attempt) => Event::InspectTimedOut { attempt },
@@ -78,6 +106,8 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
         };
         dispatch(s, event);
     }
+    let next = s.settings_pages().worktrees.timers.iter().map(|(at, _)| *at).min();
+    sync_timer_wake(&s.settings_pages().worktrees.armed_wake, now, next, tx);
     !due.is_empty()
 }
 

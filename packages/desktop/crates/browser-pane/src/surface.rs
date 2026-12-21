@@ -2,13 +2,14 @@
 
 mod drag;
 mod ime;
+mod input;
 mod viewport;
 
 use std::cell::RefCell;
 use std::sync::Arc;
 
 use rune::{
-    Align, Cursor, Drag, El, Key, KeyEvent, MagnifyEvent, Phase, PointerButton, PointerEvent, Tx,
+    Cursor, Drag, El, Key, KeyEvent, MagnifyEvent, Phase, PointerButton, PointerEvent, Tx,
     WheelEvent, el,
 };
 
@@ -17,8 +18,8 @@ use crate::frame::{self, TabSurface};
 use crate::protocol::{HostMsg, PointerBtn, pack_mods};
 
 pub(crate) use self::drag::DragSlot;
-use self::drag::{ActiveDrag, SecondaryUpStamp};
 use self::ime::WheelZoom;
+use self::input::{OsrSpec, WheelStep};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct HoveredCursor {
@@ -131,6 +132,18 @@ impl<S> Clone for OsrTarget<S> {
     }
 }
 
+type ReadHost<S> = fn(&S) -> &BrowserHost;
+type AccessHost<S> = fn(&mut S) -> &mut BrowserHost;
+type SyncLayout<S> = fn(&mut S, &mut dyn FnMut(&mut BrowserHost));
+
+#[inline]
+fn read_host<S>(s: &mut S, read: Option<ReadHost<S>>, access: AccessHost<S>) -> &BrowserHost {
+    match read {
+        Some(r) => r(s),
+        None => access(s),
+    }
+}
+
 /// Wires an OSR [`TabSurface`] onto `node` with shared pointer, drag, wheel, and key forwarding
 /// for both main browser tabs (`OsrTarget::Tab`) and anchored extension popups (`OsrTarget::Popup`).
 #[allow(clippy::too_many_arguments)]
@@ -143,194 +156,74 @@ pub(crate) fn wire_osr_pointer_and_keys<S: 'static>(
     access: fn(&mut S) -> &mut BrowserHost,
     target: OsrTarget<S>,
 ) -> El {
-    wire_osr_pointer_and_keys_inner(node, surface, surface_id, tab_id, z, None, access, target, true)
+    let spec = OsrSpec::new(surface_id, tab_id, z, matches!(target, OsrTarget::Popup));
+    wire_osr_pointer_and_keys_inner(node, surface, spec, None, access, target, true)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn wire_osr_pointer_and_keys_inner<S: 'static>(
     node: El,
     surface: &TabSurface,
-    surface_id: u64,
-    tab_id: u64,
-    z: f32,
-    read: Option<fn(&S) -> &BrowserHost>,
-    access: fn(&mut S) -> &mut BrowserHost,
+    spec: OsrSpec,
+    read: Option<ReadHost<S>>,
+    access: AccessHost<S>,
     target: OsrTarget<S>,
     capture_wheel: bool,
 ) -> El {
-    let is_popup = matches!(target, OsrTarget::Popup);
-    let slot = if is_popup { DragSlot::Popup(surface_id) } else { DragSlot::Tab(surface_id) };
-    frame::draw(node, surface)
-        .surface_anchor(Align::Start, Align::Start)
-        .surface_unscaled(!surface.is_downscaled())
+    input::attach_surface(node, surface)
         .on_pointer_move_local(move |s: &mut S, p: PointerEvent, tx| {
-            let host: &BrowserHost = match read {
-                Some(r) => r(s),
-                None => access(s),
-            };
-            if !is_popup {
-                if host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
-                    clear_hovered_cursor(host, surface_id, None, tx);
-                    return;
-                }
-                note_hovered_tab(host, surface_id, tab_id, tx);
-            }
-            // `on_drag(Phase::Move)` already forwards every move while this surface holds a drag.
-            if !drag::is_dragging(host, slot, tab_id) {
-                host.send_mouse_move(tab_id, p.x * z, p.y * z, pack_mods(tx.mods()), false);
-            }
-            tx.live_only();
+            input::pointer_move(read_host(s, read, access), spec, p, tx);
         })
         .on_hover_change(move |s: &mut S, inside: bool, tx| {
-            let host: &BrowserHost = match read {
-                Some(r) => r(s),
-                None => access(s),
-            };
-            if inside {
-                if !is_popup {
-                    note_hovered_tab(host, surface_id, tab_id, tx);
-                }
-            } else {
-                let mods = if is_popup { 0 } else { pack_mods(tx.mods()) };
-                host.send_mouse_move(tab_id, -1.0, -1.0, mods, true);
-                if !is_popup {
-                    clear_hovered_cursor(host, surface_id, None, tx);
-                }
-            }
-            tx.live_only();
+            input::hover_change(read_host(s, read, access), spec, inside, tx);
         })
         .on_drag(move |s: &mut S, d: &mut Drag, tx| {
-            let modal = {
-                let host: &BrowserHost = match read {
-                    Some(r) => r(s),
-                    None => access(s),
-                };
-                !is_popup && host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal())
-            };
-            let (mods, btn, x, y) = (pack_mods(tx.mods()), PointerBtn::from(tx.button()), d.x * z, d.y * z);
+            let modal = input::is_modal_blocked(read_host(s, read, access), spec);
             match d.phase {
-                Phase::Down => {
-                    if modal { return; }
+                Phase::Down if !modal => {
                     match target {
-                        OsrTarget::Tab { pressed } => pressed(s, tab_id),
+                        OsrTarget::Tab { pressed } => pressed(s, spec.tab_id),
                         OsrTarget::Popup => access(s).set_popup_focused(true),
                     }
-                    let host = access(s);
-                    if !is_popup && let Some(t) = host.tab_mut(tab_id) {
-                        t.prompts.record_document_input();
-                    }
-                    if matches!(btn, PointerBtn::Primary | PointerBtn::Secondary) {
-                        host.set_surface_ime_anchor(tab_id, d.x, d.y);
-                    }
-                    // Pinned Rune holds only one `pointer.press` at a time, so `prev` only occurs
-                    // after a lost release (not independent chording); release its original tab.
-                    if let Some(prev) = drag::begin(host, slot, ActiveDrag { tab_id, button: btn, x, y, mods }) {
-                        host.send_mouse_button(prev.tab_id, prev.x, prev.y, prev.button, true, 1, prev.mods);
-                    }
-                    host.send_mouse_button(tab_id, x, y, btn, false, d.clicks, mods);
+                    input::drag_down(access(s), spec, d, tx);
                 }
-                Phase::Move => {
-                    let host: &BrowserHost = match read {
-                        Some(r) => r(s),
-                        None => access(s),
-                    };
-                    if !modal && drag::move_to(host, slot, tab_id, x, y, mods) {
-                        host.send_mouse_move(tab_id, x, y, mods, false);
-                    }
-                    tx.live_only();
-                }
-                Phase::Up => {
-                    let host: &BrowserHost = match read {
-                        Some(r) => r(s),
-                        None => access(s),
-                    };
-                    // Always release a button we previously pressed, even if a modal opened mid-drag.
-                    let stamp = (!d.cancelled()).then(|| SecondaryUpStamp::from_drag(d, tx));
-                    if let Some(held) = drag::finish(host, slot, tab_id, btn, stamp) {
-                        let (rx, ry, rmods, clicks) = if held.tab_id == tab_id {
-                            (x, y, mods, d.clicks)
-                        } else {
-                            (held.x, held.y, held.mods, 1)
-                        };
-                        host.send_mouse_button(held.tab_id, rx, ry, held.button, true, clicks, rmods);
-                    }
-                    tx.live_only();
-                }
+                Phase::Down => {}
+                Phase::Move => input::drag_move(read_host(s, read, access), spec, modal, d, tx),
+                Phase::Up => input::drag_up(read_host(s, read, access), spec, d, tx),
             }
         })
         .on_wheel(move |s: &mut S, w: WheelEvent, tx| {
-            if !capture_wheel { return false; }
-            let step_dir = if !is_popup {
-                let host: &BrowserHost = match read {
-                    Some(r) => r(s),
-                    None => access(s),
-                };
-                match host.zoom_step_for_wheel(tab_id, w, z) {
-                    WheelZoom::Step(dir) => Some(dir),
-                    WheelZoom::Consumed => {
-                        tx.live_only();
+            if !capture_wheel {
+                return false;
+            }
+            if !spec.is_popup {
+                match input::wheel_prepare(read_host(s, read, access), spec.tab_id, spec.z, w, tx) {
+                    WheelStep::Done(handled) => return handled,
+                    WheelStep::Zoom(dir) => {
+                        access(s).step_zoom(spec.tab_id, dir);
                         return true;
                     }
-                    WheelZoom::Blocked => return false,
-                    WheelZoom::Scroll => None,
+                    WheelStep::Scroll if read.is_none() => access(s).note_wheel_scroll(spec.tab_id),
+                    WheelStep::Scroll => {}
                 }
-            } else {
-                None
-            };
-            if let Some(dir) = step_dir {
-                access(s).step_zoom(tab_id, dir);
-                return true;
             }
-            if !is_popup && read.is_none() {
-                access(s).note_wheel_scroll(tab_id);
+            input::wheel_send(read_host(s, read, access), spec.tab_id, spec.z, w, tx)
+        })
+        .on_key(move |s: &mut S, ev: &KeyEvent, tx| {
+            if let Some(handled) = input::key_down(access(s), spec.tab_id, spec.is_popup, ev, tx) {
+                return handled;
             }
-            let host: &BrowserHost = match read {
-                Some(r) => r(s),
-                None => access(s),
-            };
-            host.send_wheel(tab_id, w.x * z, w.y * z, w.dx, w.dy, pack_mods(w.mods));
+            tx.read_clipboard(move |s: &mut S, content, _| {
+                access(s).paste_host_clipboard(spec.tab_id, content.text());
+            });
             tx.live_only();
             true
         })
-        .on_key(move |s: &mut S, ev: &KeyEvent, tx| {
-            if is_popup && ev.key == Key::Escape {
-                access(s).close_extension_popup();
-                return true;
-            }
-            let host = access(s);
-            let out = host.forward_key(tab_id, ev, true, tx, true);
-            if !is_popup && !matches!(out, KeyForward::Ignored) && let Some(t) = host.tab_mut(tab_id) {
-                t.prompts.record_document_input();
-            }
-            match out {
-                KeyForward::Ignored => false,
-                KeyForward::Forwarded => {
-                    tx.live_only();
-                    true
-                }
-                KeyForward::StateChanged => true,
-                KeyForward::PasteHost => {
-                    tx.read_clipboard(move |s: &mut S, content, _| {
-                        access(s).paste_host_clipboard(tab_id, content.text());
-                    });
-                    tx.live_only();
-                    true
-                }
-            }
-        })
         .on_key_up(move |s: &mut S, ev: &KeyEvent, tx| {
-            if is_popup && ev.key == Key::Escape {
+            if spec.is_popup && ev.key == Key::Escape {
                 tx.live_only();
                 return true;
             }
-            match access(s).forward_key(tab_id, ev, false, tx, true) {
-                KeyForward::Ignored => false,
-                KeyForward::Forwarded | KeyForward::PasteHost => {
-                    tx.live_only();
-                    true
-                }
-                KeyForward::StateChanged => true,
-            }
+            input::key_up(access(s), spec.tab_id, ev, tx)
         })
 }
 
@@ -518,7 +411,7 @@ impl BrowserHost {
         self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, Some(read), access, None, pressed, capture_wheel)
     }
 
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[allow(clippy::too_many_arguments)]
     fn surface_el_inner<S: 'static>(
         &self,
         key_str: String,
@@ -526,127 +419,68 @@ impl BrowserHost {
         tab_id: u64,
         scale: f32,
         view_zoom: f32,
-        read: Option<fn(&S) -> &BrowserHost>,
-        access: fn(&mut S) -> &mut BrowserHost,
-        sync_layout: Option<fn(&mut S, &mut dyn FnMut(&mut BrowserHost))>,
+        read: Option<ReadHost<S>>,
+        access: AccessHost<S>,
+        sync_layout: Option<SyncLayout<S>>,
         pressed: fn(&mut S, u64),
         capture_wheel: bool,
     ) -> El {
-        let (z, slot) = (view_zoom.max(0.01), DragSlot::Tab(surface_id));
-        self.retarget_surface_drag(slot, tab_id);
-        if retarget_hovered_surface(self, surface_id, tab_id)
-            && let Some(w) = &self.waker
-        {
-            w();
-        }
-        let Some(tab) = self.tab(tab_id) else {
-            self.release_surface_drag(slot);
-            return el().key(key_str);
+        let prep = match input::prepare_surface(self, key_str, surface_id, tab_id, scale, view_zoom, read.is_none()) {
+            Ok(prep) => prep,
+            Err(key_str) => return el().key(key_str),
         };
-        let drawn_rect = self.bind_surface_drawn_rect(tab_id, scale, z);
-        let host_key = self.viewport_host_key();
-        let probe_drawn = read.is_none().then(|| self.shared_probe.clone());
+        let (spec, host_key, focus_key, probe_drawn) = (prep.spec, prep.host_key, prep.focus_key, prep.probe_drawn);
         let probe_layout = probe_drawn.clone();
-        let focus_key: Arc<str> = Arc::from(key_str.as_str());
         let unmount_key = Arc::clone(&focus_key);
-        let ime_child = (self.is_surface_ime_focused(&key_str, tab_id)
-            && !tab.prompts.has_blocking_modal())
-        .then(|| {
-            let (x, y, w, h) = self.surface_ime_rect(tab_id, tab.viewport_pt, z);
-            el().key(format!("{key_str}-ime")).absolute(x, y).size(w, h).a11y_hidden().ime_cursor()
-        });
-        let page = el()
-            .key(key_str)
-            .grow(1.0).min_w(0.0).min_h(0.0).w_full().focusable(true)
-            .cursor(tab.cursor.to_rune())
-            // The engine takes the primary, middle and secondary buttons (CEF has no others): a
-            // Back or Forward press would reach the page as a primary click on what's under it.
-            .pointer_buttons([PointerButton::Middle, PointerButton::Secondary])
-            .children(ime_child);
+        let page = prep.page.cursor(prep.cursor);
         wire_osr_pointer_and_keys_inner(
             page,
-            &tab.surface,
-            surface_id,
-            tab_id,
-            z,
+            prep.surface,
+            spec,
             read,
             access,
             OsrTarget::Tab { pressed },
             capture_wheel,
         )
-            .on_focus_change(move |s: &mut S, focused: bool, _tx| {
-                access(s).set_surface_ime_focused(&focus_key, tab_id, focused);
-            })
-            .on_unmount(move |s: &mut S, tx| {
-                let host: &BrowserHost = match read {
-                    Some(r) => r(s),
-                    None => access(s),
-                };
-                host.release_surface_drag(slot);
-                let require_tab = tx.is_hovered(&unmount_key).then_some(tab_id);
-                clear_hovered_cursor(host, surface_id, require_tab, tx);
-                tx.live_only();
-            })
-            // Under `Feedback::Quiet`, `live_width` reflow writes `Node::target`, so Rune treats the
-            // move as layout feedback and suppresses `on_drawn_layout_tx`; `drawn_rect_into` backs it
-            // with a rest-only poll fallback while `on_drawn_layout_tx` handles open-feedback rest.
-            .drawn_rect_into(&drawn_rect)
-            .on_drawn_layout_tx(move |s: &mut S, rect, tx| {
-                viewport::on_surface_layout(s, host_key, probe_drawn.as_ref(), read, access, sync_layout, (tab_id, scale, z, false), rect, tx);
-            })
-            .on_layout_tx(move |s: &mut S, rect, tx| {
-                viewport::on_surface_layout(s, host_key, probe_layout.as_ref(), read, access, sync_layout, (tab_id, scale, z, true), rect, tx);
-            })
-            .on_secondary_press_local(move |s: &mut S, p: PointerEvent, tx| {
-                let stamp = SecondaryUpStamp::from_pointer(&p, tx);
-                if tx.press_clicks() > 0 && {
-                    let host: &BrowserHost = match read {
-                        Some(r) => r(s),
-                        None => access(s),
-                    };
-                    drag::consume_secondary_up(host, slot, tab_id, stamp)
-                } {
-                    tx.live_only();
-                    return;
-                }
-                if access(s).tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
-                    return;
-                }
-                let mods = pack_mods(tx.mods());
-                pressed(s, tab_id);
-                let host = access(s);
-                if let Some(t) = host.tab_mut(tab_id) {
-                    t.prompts.record_document_input();
-                }
-                host.set_surface_ime_anchor(tab_id, p.x, p.y);
-                // Reaches here for Menu/Shift+F10, Windows `DismissRepost`, and chorded clicks
-                // where pinned Rune rejected `secondary_drag_down` while another button was held.
-                for up in [false, true] {
-                    host.send_mouse_button(tab_id, p.x * z, p.y * z, PointerBtn::Secondary, up, 1, mods);
-                }
-            })
-            // Trackpad/touchscreen pinches on every platform (including macOS) and Ctrl + wheel
-            // off macOS step the page's zoom presets (`chromium.ts:289` `zoom-changed`), leaving
-            // the window's own pinch zoom alone (including while a blocking page modal is open).
-            // Deltas accumulate per tab so smooth-scroll / trackpad pinch gestures step at most one
-            // preset per notch threshold instead of blasting from 100% to 25% / 500%. Because
-            // `apps/browser-engine` has no unhandled-wheel round-trip, `browser-pane` stays
-            // authoritative for zoom so CEF, `SiteZoom`, `Ctrl+0`, and the zoom pill stay in sync.
-            .on_magnify(move |s: &mut S, m: MagnifyEvent, tx| {
-                let step_dir = {
-                    let host: &BrowserHost = match read {
-                        Some(r) => r(s),
-                        None => access(s),
-                    };
-                    host.zoom_step_for_magnify(tab_id, m)
-                };
-                if let Some(dir) = step_dir {
-                    access(s).step_zoom(tab_id, dir);
-                    return true;
-                }
-                tx.live_only();
-                true
-            })
+        .on_focus_change(move |s: &mut S, focused: bool, _tx| {
+            access(s).set_surface_ime_focused(&focus_key, tab_id, focused);
+        })
+        .on_unmount(move |s: &mut S, tx| {
+            input::unmount(read_host(s, read, access), spec, &unmount_key, tx);
+        })
+        // Under `Feedback::Quiet`, `live_width` reflow writes `Node::target`, so Rune treats the
+        // move as layout feedback and suppresses `on_drawn_layout_tx`; `drawn_rect_into` backs it
+        // with a rest-only poll fallback while `on_drawn_layout_tx` handles open-feedback rest.
+        .drawn_rect_into(&prep.drawn_rect)
+        .on_drawn_layout_tx(move |s: &mut S, rect, tx| {
+            viewport::on_surface_layout(s, host_key, probe_drawn.as_ref(), read, access, sync_layout, (tab_id, scale, spec.z, false), rect, tx);
+        })
+        .on_layout_tx(move |s: &mut S, rect, tx| {
+            viewport::on_surface_layout(s, host_key, probe_layout.as_ref(), read, access, sync_layout, (tab_id, scale, spec.z, true), rect, tx);
+        })
+        .on_secondary_press_local(move |s: &mut S, p: PointerEvent, tx| {
+            if tx.press_clicks() > 0 && input::consume_secondary_up(read_host(s, read, access), spec, &p, tx) {
+                return;
+            }
+            if input::has_blocking_modal(access(s), tab_id) {
+                return;
+            }
+            pressed(s, tab_id);
+            input::secondary_press(access(s), tab_id, spec.z, &p, tx);
+        })
+        // Trackpad/touchscreen pinches on every platform (including macOS) and Ctrl + wheel
+        // off macOS step the page's zoom presets (`chromium.ts:289` `zoom-changed`), leaving
+        // the window's own pinch zoom alone (including while a blocking page modal is open).
+        // Deltas accumulate per tab so smooth-scroll / trackpad pinch gestures step at most one
+        // preset per notch threshold instead of blasting from 100% to 25% / 500%. Because
+        // `apps/browser-engine` has no unhandled-wheel round-trip, `browser-pane` stays
+        // authoritative for zoom so CEF, `SiteZoom`, `Ctrl+0`, and the zoom pill stay in sync.
+        .on_magnify(move |s: &mut S, m: MagnifyEvent, tx| {
+            if let Some(dir) = input::magnify_step(read_host(s, read, access), tab_id, m, tx) {
+                access(s).step_zoom(tab_id, dir);
+            }
+            true
+        })
     }
 
     /// Updates layout bounds and notifies the engine for an embedded surface rendered in another

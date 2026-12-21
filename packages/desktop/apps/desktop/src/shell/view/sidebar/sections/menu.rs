@@ -72,7 +72,7 @@ fn single(s: &mut App, uid: &str, at: PopupAnchor, tx: &mut Tx) {
     let Some(t) = s.tab(uid).cloned() else { return };
     let target = crate::view::tab_strip::target(s, &t);
     // No Hide here: Manual lists open tabs, and a hidden session's tab would stay open.
-    let lines = session_menu::lines(s, &target);
+    let lines = session_menu::open_lines(s, &target);
     if lines.is_empty() {
         return;
     }
@@ -96,7 +96,7 @@ pub(crate) fn tab_menu_lines(s: &App, uid: &str) -> Vec<Line> {
     if !sec::on(s) || s.tab(uid).is_none() {
         return Vec::new();
     }
-    vec![Line::Sub { id: "sec:add".into(), title: t!("rune.sections.addTo").into(), menu: add_to(s, uid, group_keys()) }]
+    vec![Line::Sub { id: "sec:add".into(), title: t!("rune.sections.addTo").into(), enabled: true, menu: add_to(s, uid, group_keys()) }]
 }
 
 /// Add to section ▸ for `uid`: a new section (`keys` beside it), every section (its own

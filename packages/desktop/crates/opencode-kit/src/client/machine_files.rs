@@ -4,6 +4,8 @@
 //! machine path, folders first. A relative path is 400, an unknown machine or a missing file
 //! 404, an offline machine 503.
 
+use serde_json::Value;
+
 use super::{Server, encode_component};
 use crate::machine_path;
 use crate::wire_error::{WireError, WireKind};
@@ -24,6 +26,7 @@ pub fn machine_file_route(path: &str) -> String {
     route("read", path)
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn route(op: &str, path: &str) -> String {
     let path = machine_path::canonical(path).unwrap_or_else(|| path.to_owned());
     format!("/api/experimental/machine/file/{op}?path={}", encode_component(&path))
@@ -45,15 +48,8 @@ impl Server {
     /// requests on password-protected servers without embedding credentials (`opencode#68279`).
     pub async fn machine_file_ticket(&self, path: &str) -> Result<MachineFileTicket, WireError> {
         let req = route("ticket", path);
-        let v = self.write("POST", &req, None).await?;
-        let raw = v["data"]["url"]
-            .as_str()
-            .ok_or_else(|| WireError::new("POST", &req, WireKind::Shape("missing machine file ticket url".into())))?;
-        let url = self
-            .server_relative_url(raw)
-            .ok_or_else(|| WireError::new("POST", &req, WireKind::Shape("invalid machine file ticket url".into())))?;
-        let expires = v["data"]["expires"].as_u64();
-        Ok(MachineFileTicket { url, expires })
+        let res = self.write("POST", &req, None).await;
+        finish_machine_file_ticket(self, &req, res)
     }
 
     /// Probes a signed read URL with `HEAD` without `Authorization`, matching how a media
@@ -95,14 +91,39 @@ impl Server {
 
     /// Machine folder `path`'s entries: each one's machine path and whether it's a folder.
     pub async fn machine_files(&self, path: &str) -> Result<Vec<(String, bool)>, WireError> {
-        let v = self.get(&route("list", path)).await?;
-        Ok(v["data"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|e| Some((e["path"].as_str()?.to_owned(), e["type"].as_str() == Some("directory"))))
-            .collect())
+        let req = route("list", path);
+        let res = self.get(&req).await;
+        drop(req);
+        finish_machine_files(res)
     }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_machine_file_ticket(
+    server: &Server,
+    req: &str,
+    res: Result<Value, WireError>,
+) -> Result<MachineFileTicket, WireError> {
+    let v = res?;
+    let raw = v["data"]["url"]
+        .as_str()
+        .ok_or_else(|| WireError::new("POST", req, WireKind::Shape("missing machine file ticket url".into())))?;
+    let url = server
+        .server_relative_url(raw)
+        .ok_or_else(|| WireError::new("POST", req, WireKind::Shape("invalid machine file ticket url".into())))?;
+    let expires = v["data"]["expires"].as_u64();
+    Ok(MachineFileTicket { url, expires })
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_machine_files(res: Result<Value, WireError>) -> Result<Vec<(String, bool)>, WireError> {
+    let v = res?;
+    Ok(v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some((e["path"].as_str()?.to_owned(), e["type"].as_str() == Some("directory"))))
+        .collect())
 }
 
 /// Parses an RFC 7231 IMF-fixdate HTTP `Date` header (e.g. `Fri, 04 Dec 2026 22:31:48 GMT`) into

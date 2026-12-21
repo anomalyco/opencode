@@ -519,8 +519,6 @@ pub trait ComposerHost: TimelineHost {
     /// The upload card's cancel.
     fn composer_cancel_upload(&mut self, _id: &str) {}
     fn composer_quote_chips(&self, _p: &Pal) -> Vec<El> { Vec::new() }
-    fn composer_secret_chips(&self, _p: &Pal) -> Vec<El> { Vec::new() }
-    fn composer_secret_editor(&self, _p: &Pal) -> Option<El> { None }
     fn composer_has_extra_payload(&self) -> bool { false }
 
     /// The key of the suggestion row the composer's popover highlights (`@`, `/`), which the
@@ -580,7 +578,6 @@ pub trait ComposerHost: TimelineHost {
     /// Called when the prompt caret or selection changes without text mutation (and immediately
     /// after [`Self::composer_on_change`] when an edit also moves the caret).
     fn composer_on_selection(&mut self, _tx: &mut Tx) {}
-    fn composer_set_hovered(&mut self, _hovered: bool) {}
     fn composer_on_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
     /// Right-click on an inline mention pill inside the composer (`El::on_pill_secondary`).
     fn composer_on_pill_secondary(&mut self, _id: &str, _press: rune::PointerPress, _tx: &mut Tx) -> bool { false }

@@ -7,9 +7,10 @@
 pub mod notices;
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_i18n::t;
-use rune::{Cursor, El, Icon, Link, LinkPaint, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Cursor, El, Icon, Link, LinkPaint, TextStyle, Tx, WakeKey, col, el, icon, row, text};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::{format_u64, with_stack_key_parts};
@@ -52,7 +53,11 @@ fn open_notices(host: &mut dyn SettingsHost, tx: &mut Tx) {
     notices::open(host, tx);
 }
 
-fn credit_line<H: SettingsHost + 'static>(p: &Pal, key: &str, words: String, entries: &[(String, String)]) -> El {
+fn wire_external_link<H: SettingsHost + 'static>(el: El) -> El {
+    el.on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx))
+}
+
+fn credit_line(p: &Pal, key: &str, words: String, entries: &[(String, String)], wire_link: fn(El) -> El) -> El {
     let hover = LinkPaint::new().color(p.text).underline(p.text);
     let mut el = text(words.clone()).key(key.to_owned()).font(BODY).color(p.faint).wrap().align(rune::Align::Center);
     let mut cursor = 0usize;
@@ -64,7 +69,7 @@ fn credit_line<H: SettingsHost + 'static>(p: &Pal, key: &str, words: String, ent
             cursor = end;
         }
     }
-    el.on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx))
+    wire_link(el)
 }
 
 pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
@@ -123,10 +128,12 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
                         .group_opacity(0.0, 1.0),
                 ),
         );
-    build_about_page::<H>(s, p, info.other_contributors, version_button, site, notices)
+    build_about_page(s, p, info.other_contributors, [version_button, site, notices], wire_external_link::<H>)
 }
 
-fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, version_button: El, site: El, notices: El) -> El {
+#[inline(never)]
+fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], wire_link: fn(El) -> El) -> El {
+    let [version_button, site, notices] = parts;
     let line = |key: &str, words: &str, faint: bool| {
         text(words.to_owned())
             .key(key.to_owned())
@@ -166,8 +173,8 @@ fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, vers
                 .w_full()
                 .items_center()
                 .gap(16.0)
-                .child(credit_line::<H>(p, "writers", t!("settings.about.writtenByNames", names = opencode_i18n::list(&writers)), &writer_links))
-                .child(credit_line::<H>(p, "illustrators", t!("settings.about.illustratedByNames", names = opencode_i18n::list(&ILLUSTRATORS)), &illustrator_links)),
+                .child(credit_line(p, "writers", t!("settings.about.writtenByNames", names = opencode_i18n::list(&writers)), &writer_links, wire_link))
+                .child(credit_line(p, "illustrators", t!("settings.about.illustratedByNames", names = opencode_i18n::list(&ILLUSTRATORS)), &illustrator_links, wire_link)),
         )
         .child(
             col()
@@ -221,6 +228,9 @@ const LETTERS: [&[LetterRect]; 6] = [
 /// A scramble's step (`tick * 75` ms).
 const TICK: f64 = 0.075;
 
+/// Per-instance even `WakeKey` allocator (`0x0700_0A00_...`, step `+2`) for wordmark scramble ticks.
+static NEXT_ABOUT_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0A00_0000_0000);
+
 /// The wordmark's letters while the page shows (`AnimatedWordmark`'s `active`): each opening
 /// starts every letter on a random one, which changes each 75 ms tick until its own settle tick,
 /// 6 to 13, then stays right. Under Reduce Motion it is spelled at once.
@@ -230,6 +240,9 @@ pub struct Wordmark {
     scramble: Scramble,
     /// Interior-mutable so idle `poll` frames update the clock without dirtying `SETTINGS_PAGES`.
     clock: Cell<f64>,
+    /// Preserved across `Clone` so `poll`'s scratch clone keeps the same runtime wake slot.
+    wake_key: WakeKey,
+    wake_armed: Cell<bool>,
     #[cfg(target_arch = "wasm32")]
     brush_rev: u64,
 }
@@ -258,6 +271,8 @@ impl Default for Wordmark {
             letters: TARGET,
             scramble: Scramble::Still,
             clock: Cell::new(0.0),
+            wake_key: WakeKey::new(NEXT_ABOUT_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+            wake_armed: Cell::new(false),
             #[cfg(target_arch = "wasm32")]
             brush_rev: 0,
         }
@@ -353,8 +368,13 @@ pub fn poll(s: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
     let wm = &s.settings_pages().wordmark;
     if wm.scramble == Scramble::Still {
         wm.clock.set(now);
+        if wm.wake_armed.get() {
+            wm.wake_armed.set(false);
+            tx.cancel_wake(wm.wake_key);
+        }
         return web_changed;
     }
+    let wake_key = wm.wake_key;
     let mut w = wm.clone();
     let fx = w.step(Event::Poll { now, reduced }, |seed| s.about_random_unit(seed).unwrap_or_else(|| local_unit(seed)));
     if fx.drew || w.scramble != wm.scramble || w.letters != wm.letters {
@@ -368,8 +388,17 @@ pub fn poll(s: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
     if fx.drew {
         tx.instant();
     }
-    if let Some(due) = fx.wake {
-        tx.wake_after(std::time::Duration::from_secs_f64((due - now).max(0.001)));
+    let wm = &s.settings_pages().wordmark;
+    match fx.wake {
+        Some(due) if due.is_finite() => {
+            wm.wake_armed.set(true);
+            tx.wake_at_key(wake_key, due);
+        }
+        _ if wm.wake_armed.get() => {
+            wm.wake_armed.set(false);
+            tx.cancel_wake(wake_key);
+        }
+        _ => {}
     }
     fx.drew || web_changed
 }

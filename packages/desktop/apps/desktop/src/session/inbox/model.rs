@@ -356,7 +356,10 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     prune_stale_asked(s);
     let (has_candidate, draft_dir, to_observe) = collect_branch_work(s);
     let archived = needs_archived(s) && load_archived(s, now, tx);
-    if !has_candidate { return archived; }
+    if !has_candidate {
+        super::branches::sync_wake(&mut s.kernel.slots, None, now, tx);
+        return archived;
+    }
     archived | sync_branches(s, draft_dir, to_observe, now, tx)
 }
 
@@ -430,17 +433,24 @@ fn sync_branches(
 ) -> bool {
     let needs_poll = draft_dir.is_some()
         || !to_observe.is_empty()
-        || !rune::Tracked::untracked(&s.sidebar_inbox.branches).is_quiet(
+        || !rune::Tracked::untracked(&s.sidebar_inbox.branches).is_work_quiet(
             crate::servers::runtime::active(s),
             rune::Tracked::untracked(&s.source),
             now,
         );
-    if !needs_poll { return false; }
+    if !needs_poll {
+        let due = rune::Tracked::untracked(&s.sidebar_inbox.branches).earliest_due();
+        super::branches::sync_wake(&mut s.kernel.slots, due, now, tx);
+        return false;
+    }
     let server = crate::servers::runtime::active(s).clone();
     if draft_dir.is_some() { s.sidebar_inbox.branches.enqueue_draft(&server, draft_dir); }
     if !to_observe.is_empty() { s.sidebar_inbox.branches.observe(&server, to_observe); }
     let waker = (*s.waker).clone();
-    s.sidebar_inbox.branches.poll(&server, rune::Tracked::untracked(&s.source), waker.as_ref(), now, tx)
+    let changed = s.sidebar_inbox.branches.poll(&server, rune::Tracked::untracked(&s.source), waker.as_ref(), now);
+    let due = rune::Tracked::untracked(&s.sidebar_inbox.branches).earliest_due();
+    super::branches::sync_wake(&mut s.kernel.slots, due, now, tx);
+    changed
 }
 
 #[cfg(feature = "perf-monitor")]

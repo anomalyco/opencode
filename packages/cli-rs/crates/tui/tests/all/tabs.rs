@@ -887,7 +887,8 @@ fn vertical_rail_scrolls_only_on_overflow() {
     }
 }
 
-/// The in-memory server, which holds the session list (`--continue`'s read) until [`Held::release`].
+/// The in-memory server, which holds `--continue`'s session list (root sessions only) until [`Held::release`]. A tab's
+/// family read lists the same path and goes through: holding it too would let it take the one permit first.
 struct Held {
     memory: Memory,
     gate: Arc<tokio::sync::Semaphore>,
@@ -901,7 +902,8 @@ impl Held {
 
 impl Transport for Held {
     fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
-        let held = request.url.path() == "/api/session";
+        let held = request.url.path() == "/api/session"
+            && request.url.query().is_some_and(|query| query.split('&').any(|pair| pair == "parentID=null"));
         Box::pin(async move {
             if held {
                 self.gate.acquire().await.map_err(|error| error.to_string())?.forget();

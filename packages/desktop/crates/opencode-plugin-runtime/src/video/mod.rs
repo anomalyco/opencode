@@ -45,6 +45,7 @@ impl Entry {
                 muted: self.intent.muted,
                 looping: self.intent.looping,
                 volume_bits: self.intent.volume.to_bits(),
+                rate_bits: self.intent.rate.to_bits(),
                 duration_bits: 0.0_f64.to_bits(),
                 size: (0, 0),
             },
@@ -55,6 +56,7 @@ impl Entry {
                 muted: self.intent.muted,
                 looping: self.intent.looping,
                 volume_bits: self.intent.volume.to_bits(),
+                rate_bits: self.intent.rate.to_bits(),
                 duration_bits: 0.0_f64.to_bits(),
                 size: (0, 0),
             },
@@ -67,6 +69,7 @@ impl Entry {
                     muted: player.muted(),
                     looping: player.looping(),
                     volume_bits: player.volume().to_bits(),
+                    rate_bits: player.rate().to_bits(),
                     duration_bits: duration.to_bits(),
                     size: player.natural_size().unwrap_or((0, 0)),
                 }
@@ -96,6 +99,7 @@ impl Entry {
                 muted: self.intent.muted,
                 looping: self.intent.looping,
                 volume: self.intent.volume,
+                rate: self.intent.rate,
                 time: 0.0,
                 duration: 0.0,
                 width: 0,
@@ -107,6 +111,7 @@ impl Entry {
                 muted: self.intent.muted,
                 looping: self.intent.looping,
                 volume: self.intent.volume,
+                rate: self.intent.rate,
                 time: 0.0,
                 duration: 0.0,
                 width: 0,
@@ -125,6 +130,7 @@ impl Entry {
                     muted: player.muted(),
                     looping: player.looping(),
                     volume: player.volume(),
+                    rate: player.rate(),
                     time: if time.is_finite() && time >= 0.0 { time } else { 0.0 },
                     duration,
                     width,
@@ -139,6 +145,9 @@ impl Entry {
         player.set_muted(self.intent.muted);
         player.set_looping(self.intent.looping);
         player.set_volume(self.intent.volume.clamp(0.0, 1.0));
+        if self.intent.rate != 1.0 {
+            player.set_rate(self.intent.rate);
+        }
         if let Some(secs) = self.intent.pending_seek.take() {
             player.seek(secs.max(0.0));
         }
@@ -326,6 +335,7 @@ impl Videos {
                 muted: false,
                 looping: false,
                 volume_bits: 0,
+                rate_bits: 1.0_f32.to_bits(),
                 duration_bits: 0,
                 size: (0, 0),
             },
@@ -444,6 +454,19 @@ impl Videos {
         entry.intent.volume = vol;
         if let Some(p) = entry.player() {
             p.set_volume(vol);
+        }
+        self.record_if_changed(id);
+        self.wake();
+    }
+
+    pub fn set_rate(&mut self, plugin: &str, id: u32, rate: f32) {
+        if !rate.is_finite() || rate <= 0.0 {
+            return;
+        }
+        let Some(entry) = self.map.get_mut(&id).filter(|e| e.plugin == plugin) else { return };
+        entry.intent.rate = rate;
+        if let Some(p) = entry.player() {
+            p.set_rate(rate);
         }
         self.record_if_changed(id);
         self.wake();

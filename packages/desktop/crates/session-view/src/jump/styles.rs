@@ -8,7 +8,7 @@
 
 use std::sync::OnceLock;
 
-use rune::{Anim, Color, Cycle, Direction, El, Icon, Shadow, TextStyle, el, icon, row, text};
+use rune::{Color, Cycle, Direction, El, Icon, Shadow, TextStyle, el, icon, row, text};
 use rune_knobs::Knobs;
 
 use crate::focus::FocusExt;
@@ -164,7 +164,7 @@ fn live_halo_cycle() -> Cycle {
 fn attach_button(node: El, p: &Pal, inset_focus: bool) -> El {
     let node = node.key("jump-latest").role("button").label_static(opencode_i18n::t!("session.messages.jumpToLatest"));
     let node = if inset_focus { node.focus_inset(p) } else { node.focus_default(p) };
-    node.hover(p.hover).press(p.pressed).hover_motion(Anim::INSTANT, Anim::INSTANT)
+    node.hover(p.hover).press(p.pressed)
 }
 
 fn forced_or(node: El, p: &Pal, decorate: impl FnOnce(El) -> El) -> El {

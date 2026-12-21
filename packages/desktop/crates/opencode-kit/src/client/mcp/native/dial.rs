@@ -22,6 +22,7 @@ pub(super) type RawWebSocket = WebSocket<MaybeTlsStream<TcpStream>>;
 pub(super) enum ConnectOutcome {
     Connected(Box<RawWebSocket>),
     Unsupported,
+    LocationNotFound,
     Failed,
 }
 
@@ -64,7 +65,7 @@ pub(super) fn dial(server: &Server, url: &str) -> ConnectOutcome {
                     .and_then(|b| serde_json::from_slice::<Value>(b).ok())
                     .is_some_and(|v| v["_tag"].as_str() == Some("LocationNotFoundError"))
             {
-                ConnectOutcome::Failed
+                ConnectOutcome::LocationNotFound
             } else {
                 ConnectOutcome::Unsupported
             }

@@ -13,12 +13,14 @@
 //!   cancel springs everything back cleanly; trailing clicks are swallowed only when released over
 //!   the pressed element itself.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
 use super::model::{
-    self, BlockPos, Drop, HEAD_H, Item, Layout, REACH, RowPos, SECTION_GAP, SectionStyle,
+    self, BlockPos, Drop, HEAD_H, INDEX_THRESHOLD, Item, Layout, REACH, RowPos, SECTION_GAP,
+    SectionStyle,
 };
 
 const MOUSE_SLOP: f32 = 4.0;
@@ -382,7 +384,21 @@ fn fits_group(items: &[Item], uids: &[String], drop: &Drop, g: &model::Grouping)
     match target {
         Some(id) if model::is_group(id) => uids.iter().all(|u| g.group_of(u) == id),
         Some(_) => true,
-        None => uids.iter().all(|u| !holder(u).is_some_and(model::is_group)),
+        None => {
+            let members = model::section_members(items);
+            if uids.len() > INDEX_THRESHOLD && members > INDEX_THRESHOLD {
+                let mut in_group: HashMap<&str, bool> = HashMap::with_capacity(members);
+                for it in items {
+                    if let Item::Section(s) = it {
+                        let grouped = model::is_group(&s.id);
+                        for m in &s.members { in_group.entry(m.as_str()).or_insert(grouped); }
+                    }
+                }
+                uids.iter().all(|u| !in_group.get(u.as_str()).copied().unwrap_or(false))
+            } else {
+                uids.iter().all(|u| !holder(u).is_some_and(model::is_group))
+            }
+        }
     }
 }
 

@@ -29,6 +29,7 @@ pub use codemode::{output_after_from_script, script_output_for_blocks, script_ou
 pub use heights::press_group;
 pub(crate) use label_settle::{group_settling, has_due_settle, next_settle_due, note_live_slice, settle_due};
 pub use labels::{Label, label};
+pub(crate) use labels::{fit_cache_bytes, rest_trim_fit_cache};
 pub use view::{group, group_disclosure_key, group_step_path};
 pub(crate) use view::planned_group;
 
@@ -171,8 +172,6 @@ pub enum Block<'a> {
     Subagent { key: String, step: Step<'a>, at: Loc },
     /// A question call, once answered, dismissed or failed (`question_row`).
     Question { id: &'a str, status: &'a ToolStatus, payload: &'a ToolPayload, at: Loc },
-    /// A `request_secret` call, rendered inline while pending and once settled (`tools::secret`).
-    Secret { id: &'a str, status: &'a ToolStatus, payload: &'a ToolPayload, at: Loc },
     /// Thoughts on a row of their own, one after another with nothing between (`groupContent`'s
     /// `thought`): Thinking separately, or (`live`) the row that stands at the end of a running
     /// turn in place of the status line (`TimelineRow.Thinking`): the thought the model is
@@ -591,13 +590,9 @@ pub(crate) fn fold_turn<'a>(
                     }
                     ends_on_thought = false;
                     if rule.alone {
-                        let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
-                        if rule.name == "request_secret" {
+                        if !matches!(status, ToolStatus::Pending | ToolStatus::Running) {
                             acc.flush();
-                            acc.out.push(Block::Secret { id, status, payload, at: loc });
-                        } else if !matches!(status, ToolStatus::Pending | ToolStatus::Running) {
-                            acc.flush();
-                            acc.out.push(Block::Question { id, status, payload, at: loc });
+                            acc.out.push(Block::Question { id, status, payload, at: Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct } });
                         }
                         continue;
                     }

@@ -14,7 +14,7 @@ use crate::send::SubmitMode;
 use crate::{App, Route};
 
 /// Non-text composer payload snapshot used to cancel a held submit if attachments, quotes,
-/// secrets, secret scope, or shell mode changed while waiting.
+/// or shell mode changed while waiting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ComposerStamp {
     attach_files_len: usize,
@@ -22,12 +22,11 @@ pub struct ComposerStamp {
     context_len: usize,
     attachments_hash: u64,
     quote_hash: u64,
-    secrets_hash: u64,
     shell_mode: bool,
 }
 
 impl ComposerStamp {
-    fn of(s: &App) -> Self {
+    pub(crate) fn of(s: &App) -> Self {
         let attach = rune::Tracked::untracked(s.composer_ext.attach.queue_tracked());
         let mut ah = DefaultHasher::new();
         attach.files.len().hash(&mut ah);
@@ -50,10 +49,6 @@ impl ComposerStamp {
             }
         }
 
-        let mut sh = DefaultHasher::new();
-        crate::session::composer::secrets::scope_key(s).hash(&mut sh);
-        let _ = crate::session::composer::secrets::hash_payload(s, &mut sh);
-
         let shell_mode = s
             .kernel
             .slots
@@ -66,7 +61,6 @@ impl ComposerStamp {
             context_len: attach.context.len(),
             attachments_hash: ah.finish(),
             quote_hash: qh.finish(),
-            secrets_hash: sh.finish(),
             shell_mode,
         }
     }

@@ -307,11 +307,12 @@ mod native {
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(tab.id.clone(), mode);
             let slot = self.gestures.tab_drag.incoming_slot();
             self.gestures.tab_drag.set_incoming(None);
-            if !self.tabs.iter().any(|t| t.uid() == tab.uid()) {
+            let uid = tab.uid_str();
+            if !self.tabs.iter().any(|t| t.uid_eq(uid)) {
                 let index = slot.or_else(|| at.map(|at| self.drop_index(at))).unwrap_or(self.tabs.len()).min(self.tabs.len());
                 self.tabs.insert(index, tab.clone());
             }
-            self.select_tab(&tab.uid(), tx);
+            self.select_tab(uid, tx);
             if already_shown {
                 let _ = self.show_draft();
                 if self.kernel.slots.get(&crate::add_menu::ADD_MENU).mode != mode {
@@ -337,7 +338,7 @@ mod native {
         /// words go with it.
         fn tab_moved_out(&mut self, key: &str, tx: &mut Tx) {
             let Some(i) = self.tab_at(key) else { return };
-            let shown = self.current_tab() == Some(self.tabs[i].uid());
+            let shown = self.current_tab().as_deref() == Some(self.tabs[i].uid_str());
             // Collect and close browser tabs owned by the moved-out session (and its non-tabbed
             // subagents) BEFORE `self.tabs.remove(i)` so `panel_root` resolves subagent strips cleanly
             // and without polluting `ClosedSideTab` (`⇧⌘T`) history.

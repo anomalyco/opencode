@@ -105,7 +105,7 @@ pub fn face<S: DockHost>(s: &S, p: &crate::palette::Pal) -> Option<Vec<rune::El>
     Some(composer::face(s, p, &f, bound))
 }
 
-/// Active question UI [`State`], tab/highlight cursor, answers by `form/key`, permission queue, and secret drafts.
+/// Active question UI [`State`], tab/highlight cursor, answers by `form/key`, and permission queue.
 #[derive(Default)]
 pub struct Dock {
     pub state: State,
@@ -120,7 +120,6 @@ pub struct Dock {
     rendered: RefCell<Option<RenderedDock>>,
     rendered_region: Cell<Option<u64>>,
     rendered_epoch: Cell<u64>,
-    pub secret: super::secret::State,
 }
 
 impl Dock {
@@ -196,7 +195,6 @@ impl Dock {
             super::permission::step(&mut self.permission, super::permission::QueueEvent::Clear);
             *self.permission_sync.get_mut() = None;
         }
-        self.secret.forget(form);
     }
 
     /// The live answer, borrowing the pending field's id. Avoid formatting a
@@ -343,7 +341,7 @@ fn with_asking_ops(s: &dyn ops::DockOps, f: &mut dyn FnMut(&str, &str, &[Field])
     let Some(active) = s.active_session_id() else { return };
     let (mut is_child, mut called) = (None, false);
     s.visit_dock_pending(active, &mut |p| {
-        if let Pending::Form { id, session, fields, secret: None, .. } = p
+        if let Pending::Form { id, session, fields, .. } = p
             && !fields.is_empty()
             && (!*is_child.get_or_insert_with(|| s.dock_parent(active).is_some())
                 || ops::perm_under(s, session, active))
@@ -437,8 +435,6 @@ pub(super) fn dock<'a, S: DockHost>(s: &'a mut S, f: &Form) -> &'a mut Dock { en
 pub(super) fn busy<S: DockHost>(s: &S, f: &Form) -> bool { s.dock_busy(&f.id) }
 
 pub(super) fn editing<S: DockHost>(s: &S, f: &Form, tab: usize) -> bool { editing_key(s.dock(), &f.id, &f.fields[tab].key) }
-
-pub(super) fn has_typed_text<S: DockHost>(s: &S, f: &Form, tab: usize, trimmed: bool) -> bool { has_typed_text_in(s.dock(), f, tab, trimmed) }
 
 #[inline]
 pub(super) fn ensure_dock_mut<'a>(d: &'a mut Dock, f: &Form) -> &'a mut Dock { ensure_dock(d, f) }
@@ -562,11 +558,6 @@ pub(super) fn digit_option(ev: &KeyEvent) -> Option<usize> {
         Key::Text(t) if t.chars().count() == 1 => t.chars().next().and_then(|c| c.to_digit(10)).filter(|&d| d >= 1).map(|d| d as usize - 1),
         _ => None,
     }
-}
-
-#[inline]
-pub(super) fn try_submit_key<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx, run: impl FnOnce(&mut S, &Form, &mut Tx)) {
-    if ops::question_begin_submit_key(s, f, tx) { run(s, f, tx); }
 }
 
 #[inline]

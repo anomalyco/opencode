@@ -247,6 +247,8 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.tooltip")
+                // Gate only on engine readiness so `ui::tooltip::overlay_impl` still clears pending state when closed.
+                .with_is_open(|s| runtime::engine::ready(s).is_some())
                 .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     ui::tooltip::overlay(s, p)
@@ -256,6 +258,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.dnd")
+                .with_is_open(|s| runtime::engine::ready(s).is_some())
                 .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     ui::dnd::overlay(s, p)
@@ -276,6 +279,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new(ui::inspector::OVERLAY_ID)
+                .with_is_open(|s| runtime::engine::ready(s).is_some() && matches!(s.kernel.slots.get(&ui::inspector::PLUGIN_INSPECTOR).state, ui::inspector::InspectorState::Open(_)))
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     ui::inspector::view(s, p, cx)

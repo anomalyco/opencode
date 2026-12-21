@@ -557,8 +557,19 @@ impl TabFrames {
         self.accepted_frame = false;
     }
 
-    pub fn on_resize(&mut self) { step_repaint(&mut self.repaint, RepaintEvent::Resized); }
-    pub fn clear_repaint(&mut self) { step_repaint(&mut self.repaint, RepaintEvent::Cleared); }
+    pub fn on_resize(&mut self) {
+        step_repaint(&mut self.repaint, RepaintEvent::Resized);
+        if let State::CpuShared { buffers, .. } = &mut self.state {
+            buffers.invalidate_history();
+        }
+    }
+
+    pub fn clear_repaint(&mut self) {
+        step_repaint(&mut self.repaint, RepaintEvent::Cleared);
+        if let State::CpuShared { buffers, .. } = &mut self.state {
+            buffers.invalidate_history();
+        }
+    }
 
     pub fn wake_at(&self, now: std::time::Instant, slot_retry: std::time::Duration) -> Option<std::time::Instant> {
         self.repaint.wake_at(now, slot_retry)

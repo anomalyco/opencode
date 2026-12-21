@@ -12,19 +12,23 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use opencode_feature_settings::Settings;
+#[cfg(feature = "knobs")]
 use opencode_feature_settings::preferences::{PreferenceRow, SwitchWrite};
 use opencode_kit::model::Transcript;
 use opencode_ui::popup::Menu;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::Waker;
 use rune::{Direction, Tx};
-use rune_knobs::{Group, Knob, Knobs};
+#[cfg(feature = "knobs")]
+use rune_knobs::{Group, Knob};
+use rune_knobs::Knobs;
 use serde_json::Value;
 
 use super::Motion;
 use super::background::Background;
 #[cfg(not(target_arch = "wasm32"))]
 use super::custom_themes::ObservedDir;
+#[cfg(feature = "knobs")]
 use super::knobs::SavedKnobs;
 use super::language::Applied;
 use super::text_rendering::Rendering;
@@ -63,6 +67,7 @@ pub(crate) trait AppearanceHost {
     fn settings(&self) -> &Settings;
     fn settings_untracked(&self) -> &Settings;
     fn settings_mut(&mut self) -> &mut Settings;
+    #[cfg(feature = "knobs")]
     fn settings_stamp(&self) -> (u64, u64);
     fn change_settings_dyn(&mut self, edit: &mut dyn FnMut(&mut Settings));
     #[cfg(feature = "knobs")]
@@ -70,15 +75,24 @@ pub(crate) trait AppearanceHost {
 
     // --- Knobs & experimental preference mirrors ---
 
+    #[cfg(feature = "knobs")]
     fn knobs(&self) -> &Knobs;
     fn knobs_untracked(&self) -> &Knobs;
+    #[cfg(feature = "knobs")]
     fn knobs_mut(&mut self) -> &mut Knobs;
+    #[cfg(feature = "knobs")]
     fn knobs_stamp(&self) -> (u64, u64);
+    #[cfg(feature = "knobs")]
     fn saved_knobs_untracked(&self) -> &SavedKnobs;
+    #[cfg(feature = "knobs")]
     fn saved_knobs_mut(&mut self) -> &mut SavedKnobs;
+    #[cfg(feature = "knobs")]
     fn preference_visible(&self, row: &'static PreferenceRow) -> bool;
+    #[cfg(feature = "knobs")]
     fn write_preference_switch(&mut self, write: SwitchWrite, on: bool, tx: &mut Tx);
+    #[cfg(feature = "knobs")]
     fn ime_composing(&self) -> bool;
+    #[cfg(feature = "knobs")]
     fn story_knob(&self, name: &str) -> Option<(&'static Group, &'static Knob)>;
     fn dev_storage_json(&self, key: &str) -> Option<Value>;
     fn dev_storage_set_json_owned(&self, key: &str, value: Value);

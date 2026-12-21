@@ -231,6 +231,12 @@ impl Remote {
         }
     }
 
+    /// The search was narrowed to another project: its next query is asked from the start.
+    pub(crate) fn reset_query(&mut self) {
+        self.fetch.cancel();
+        self.source = search::Source::default();
+    }
+
     pub fn loading(&self, q: &str) -> bool {
         self.source.query() != Some(q) || self.source.loading()
     }
@@ -262,7 +268,7 @@ pub(crate) fn open(host: &mut dyn SwitcherHost, open_frame: u64) -> (Vec<Remote>
     }
     let asked = Listed::asked(mode);
     let waker = host.waker();
-    let include_used = mode == SwitcherMode::QuickOpen;
+    let include_used = mode == SwitcherMode::QuickOpen || (host.unified_search() && mode != SwitcherMode::Commands);
     let remotes: Vec<Remote> = host
         .recent_remote_server_seeds(mode == SwitcherMode::Archived, include_used, RECENT_REMOTE_SEEDS)
         .into_iter()
@@ -275,7 +281,7 @@ pub(crate) fn open(host: &mut dyn SwitcherHost, open_frame: u64) -> (Vec<Remote>
 /// Upgrades any recent-only remote snapshots to their full cached root-session slices while
 /// preserving each remote's in-flight search source, fetch handle, and delta overrides.
 /// Returns `true` when any remote's shared slice pointer or tag changed.
-fn ensure_full(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
+pub(crate) fn ensure_full(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
     let was = host.switcher().remote_seeds;
     if matches!(was, RemoteSeeds::Ready) {
         return false;
@@ -284,7 +290,7 @@ fn ensure_full(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
         tx.cancel_wake(REMOTE_SEEDS_WAKE_KEY);
     }
     let mode = host.switcher().mode;
-    let include_used = mode == SwitcherMode::QuickOpen;
+    let include_used = mode == SwitcherMode::QuickOpen || (host.unified_search() && mode != SwitcherMode::Commands);
     let seeds = host.shared_remote_server_seeds(mode == SwitcherMode::Archived, include_used);
     let sw = host.switcher_mut();
     sw.remote_seeds = RemoteSeeds::Ready;
@@ -378,10 +384,11 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
     let query = LowerQuery::new(trimmed);
     let exact_id = crate::parse_session_id(q);
     let untitled = if trimmed.is_empty() { "" } else { opencode_i18n::t!("rune.session.untitled") };
-    let limit = (if trimmed.is_empty() { RECENT_SESSIONS } else { MATCHES }).saturating_mul(remotes.len());
+    let recent = crate::entries::recent_limit(host);
+    let limit = (if trimmed.is_empty() { recent } else { MATCHES }).saturating_mul(remotes.len());
     // Match only title or session ID (`shell/commands/palette.ts:412-416`, `opencode#67779`),
     // borrowing `single_line_title` so non-matching rows never allocate titles or look up projects.
-    let keep = |s: &SessionInfo| {
+    let matched = |s: &SessionInfo| {
         let exact = exact_id == Some(s.id.as_str());
         if !(listed.has(s.is_archived()) || exact) {
             return false;
@@ -395,26 +402,37 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
     };
     let cmp = |a: &(i64, &SessionInfo), b: &(i64, &SessionInfo)| b.0.cmp(&a.0).then_with(|| a.1.id.as_str().cmp(b.1.id.as_str()));
     let mut out = Vec::new();
+    // A search narrowed to a project reads that project's server alone.
+    let filter = crate::scope::active(host);
     for r in remotes {
+        if filter.is_some_and(|f| f.server != r.server) {
+            continue;
+        }
+        let mut by_dir: FxHashMap<&str, &Project> = FxHashMap::with_capacity_and_hasher(r.projects.len(), Default::default());
+        for p in r.projects.iter() {
+            // Preserve `Iterator::find`'s first-match semantics on duplicate directories.
+            by_dir.entry(opencode_kit::path::trim(p.directory.trim())).or_insert(p);
+        }
+        let keep = |s: &SessionInfo| matched(s) && filter.is_none_or(|f| in_project(&by_dir, s, &f.id));
         let rows: Vec<(i64, &SessionInfo)> = if trimmed.is_empty() {
-            let cap = RECENT_SESSIONS.min(r.base_known.len().saturating_add(r.extra_known.len()));
+            let cap = recent.min(r.base_known.len().saturating_add(r.extra_known.len()));
             let mut top = Vec::with_capacity(cap);
             if r.extra_known.is_empty() {
                 for s in r.base_known.iter() {
                     if keep(s) {
-                        crate::insert_top_k(&mut top, RECENT_SESSIONS, (r.active_ms(s), s), cmp);
+                        crate::insert_top_k(&mut top, recent, (r.active_ms(s), s), cmp);
                     }
                 }
             } else {
                 let extra_ids: FxHashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
                 for s in r.extra_known.iter() {
                     if keep(s) {
-                        crate::insert_top_k(&mut top, RECENT_SESSIONS, (r.active_ms(s), s), cmp);
+                        crate::insert_top_k(&mut top, recent, (r.active_ms(s), s), cmp);
                     }
                 }
                 for s in r.base_known.iter() {
                     if keep(s) && !extra_ids.contains(s.id.as_str()) {
-                        crate::insert_top_k(&mut top, RECENT_SESSIONS, (r.active_ms(s), s), cmp);
+                        crate::insert_top_k(&mut top, recent, (r.active_ms(s), s), cmp);
                     }
                 }
             }
@@ -443,11 +461,6 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
         };
         if rows.is_empty() {
             continue;
-        }
-        let mut by_dir: FxHashMap<&str, &Project> = FxHashMap::with_capacity_and_hasher(r.projects.len(), Default::default());
-        for p in r.projects.iter() {
-            // Preserve `Iterator::find`'s first-match semantics on duplicate directories.
-            by_dir.entry(opencode_kit::path::trim(p.directory.trim())).or_insert(p);
         }
         let mut by_id: Option<FxHashMap<&str, &Project>> = None;
         out.reserve(rows.len());
@@ -509,6 +522,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
         }
     }
     let h: &dyn SwitcherHost = host;
+    let picking = crate::scope::picking(h);
     let q = h.switcher().query();
     let mut landed: Vec<(usize, Reply<SessionInfo>)> = Vec::new();
     let mut needs_mut = false;
@@ -524,7 +538,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                 tx.wake_at(due);
             }
         }
-        if !needs_mut && r.source.query() != Some(q) {
+        if !needs_mut && !picking && r.source.query() != Some(q) {
             needs_mut = true;
         }
     }
@@ -533,7 +547,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
     }
     let mut changed = upgraded_visible;
     let q = q.to_owned();
-    if host.switcher().mode == SwitcherMode::Archived
+    if (host.switcher().mode == SwitcherMode::Archived || (host.switcher().mode == SwitcherMode::Sessions && host.unified_search()))
         && !matches!(host.switcher().remote_seeds, RemoteSeeds::Ready)
         && landed.iter().any(|(_, r)| matches!(&r.items, Ok(items) if !items.is_empty()))
     {
@@ -541,6 +555,8 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
     }
     let ask_base = asks_sessions(host, &q);
     let healthy: Vec<bool> = host.switcher().remotes.iter().map(|r| !host.server_health_failed(&r.server)).collect();
+    let filter = crate::scope::active(host).cloned();
+    let project = filter.as_ref().map(|f| f.id.as_str());
     let sw = host.switcher_mut();
     let mut seq = std::mem::take(&mut sw.seq);
     let mut landed = landed.into_iter().peekable();
@@ -591,17 +607,17 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                 Err(()) => search::Event::Failed { attempt: reply.attempt },
             };
             let fx = search::step(&mut seq, &mut r.source, event);
-            run(r, fx, tx);
+            run(r, fx, project, tx);
             changed = true;
         }
         let fx = search::step(&mut seq, &mut r.source, search::Event::Tick { now });
-        run(r, fx, tx);
+        run(r, fx, project, tx);
         // `search::step` ignores same-query `Event::Query` even when `!ask`.
-        if r.source.query() != Some(q.as_str()) {
-            let ask = ask_base && ok;
+        if !picking && r.source.query() != Some(q.as_str()) {
+            let ask = ask_base && ok && filter.as_ref().is_none_or(|f| f.server == r.server);
             let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
             let fx = search::step(&mut seq, &mut r.source, search::Event::Query { query: q.clone(), ask, wait, now });
-            run(r, fx, tx);
+            run(r, fx, project, tx);
         }
         changed |= before != r.source.status();
     }
@@ -609,7 +625,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
     changed
 }
 
-fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) {
+fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, project: Option<&str>, tx: &mut Tx) {
     for effect in fx {
         match effect {
             search::Effect::WakeAt(due) => tx.wake_at(due),
@@ -617,7 +633,8 @@ fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) 
             search::Effect::Fetch { attempt, query } => {
                 let server = r.conn.clone();
                 let asked = r.asked;
-                r.fetch.request(query, move |q| async move { Reply { attempt, items: found(&server, &q, asked).await } });
+                let project = project.map(str::to_owned);
+                r.fetch.request(query, move |q| async move { Reply { attempt, items: found(&server, &q, asked, project.as_deref()).await } });
             }
         }
     }
@@ -630,9 +647,10 @@ fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) 
 /// others out of its 50; and that page failing drops only the archived rows
 /// (`session-search.tsx:34-42`). Err when the list failed and no id was found
 /// (`palette.ts:344-347`).
-async fn fetch_page(server: &Server, q: &str, archived: bool) -> Result<Vec<SessionInfo>, ()> {
+async fn fetch_page(server: &Server, q: &str, archived: bool, project: Option<&str>) -> Result<Vec<SessionInfo>, ()> {
+    let scope = project.map(|id| format!("&project={}", encode(id))).unwrap_or_default();
     server
-        .fetch_sessions(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}", encode(q)))
+        .fetch_sessions(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}{scope}", encode(q)))
         .await
         .map_err(|_| ())
 }
@@ -642,16 +660,17 @@ async fn fetch_exact(server: &Server, q: &str) -> Option<SessionInfo> {
     server.fetch_session(id).await.ok()
 }
 
-pub(crate) async fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec<SessionInfo>, ()> {
+/// Narrowed to `project`, each page holds that project's sessions alone (`scope.rs`).
+pub(crate) async fn found(server: &Server, q: &str, asked: Listed, project: Option<&str>) -> Result<Vec<SessionInfo>, ()> {
     let (listed, exact) = match asked {
-        Listed::Active => (fetch_page(server, q, false).await, fetch_exact(server, q).await),
-        Listed::Archived => (fetch_page(server, q, true).await, fetch_exact(server, q).await),
+        Listed::Active => (fetch_page(server, q, false, project).await, fetch_exact(server, q).await),
+        Listed::Archived => (fetch_page(server, q, true, project).await, fetch_exact(server, q).await),
         // A page has no threads: one request after another.
         #[cfg(target_arch = "wasm32")]
         Listed::Both => {
-            let listed = match fetch_page(server, q, false).await {
+            let listed = match fetch_page(server, q, false, project).await {
                 Ok(mut active) => {
-                    active.extend(fetch_page(server, q, true).await.unwrap_or_default());
+                    active.extend(fetch_page(server, q, true, project).await.unwrap_or_default());
                     Ok(active)
                 }
                 Err(()) => Err(()),
@@ -661,9 +680,9 @@ pub(crate) async fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec
         // Both pages and the id at once, as official's `Promise.all`.
         #[cfg(not(target_arch = "wasm32"))]
         Listed::Both => std::thread::scope(|scope| {
-            let archived = scope.spawn(|| block_on_fast(fetch_page(server, q, true)));
+            let archived = scope.spawn(|| block_on_fast(fetch_page(server, q, true, project)));
             let named = scope.spawn(|| block_on_fast(fetch_exact(server, q)));
-            let active = block_on_fast(fetch_page(server, q, false));
+            let active = block_on_fast(fetch_page(server, q, false, project));
             let archived = archived.join().unwrap_or(Err(())).unwrap_or_default();
             (active.map(|mut active| {
                 active.extend(archived);
@@ -677,6 +696,14 @@ pub(crate) async fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec
     let mut sessions: Vec<SessionInfo> = exact.into_iter().collect();
     sessions.extend(listed.unwrap_or_default());
     Ok(sessions)
+}
+
+/// Whether `ses` is project `id`'s, as [`project_of`] names its project.
+fn in_project(by_dir: &FxHashMap<&str, &Project>, ses: &SessionInfo, id: &str) -> bool {
+    match by_dir.get(opencode_kit::path::trim(ses.directory.trim())) {
+        Some(p) => p.id == id,
+        None => ses.project != "global" && ses.project.as_str() == id,
+    }
 }
 
 /// The project a row names: one rooted at the session's folder, else the session's own project,

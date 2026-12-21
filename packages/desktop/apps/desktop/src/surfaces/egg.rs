@@ -39,6 +39,10 @@ mod native {
         fn focus_composer(&mut self) {
             self.composer.focused = true;
         }
+
+        fn is_gpu_renderer(&self) -> bool {
+            self.active_renderer().is_gpu()
+        }
     }
 
     /// Kernel feature registration for the new-session Easter egg.

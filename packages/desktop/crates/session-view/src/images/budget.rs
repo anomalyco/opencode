@@ -32,6 +32,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::model::Attachment;
@@ -256,6 +257,7 @@ pub(super) struct ResidencyClock {
     residency: Cell<Residency>,
     last_active: Cell<u64>,
     frame: Cell<u64>,
+    frame_armed: Cell<bool>,
 }
 
 impl ResidencyClock {
@@ -275,14 +277,27 @@ impl ResidencyClock {
         let mut r = self.residency.get();
         let _ = step_residency(&mut r, ResidencyEvent::BeginFrame);
         self.residency.set(r);
-        self.frame.set(self.frame.get().wrapping_add(1).max(1));
+        self.frame_armed.set(true);
         self.last_active.set(next_tick());
+    }
+
+    /// Advances the render-frame epoch once per armed active frame on first media touch so
+    /// non-timeline view passes do not age out in-flight decodes. Returns `0` while `Parked`.
+    pub(super) fn touch_frame(&self) -> u64 {
+        if self.is_parked() { return 0; }
+        if self.frame_armed.replace(false) {
+            self.frame.set(self.frame.get().wrapping_add(1).max(1));
+        }
+        self.frame.get()
     }
 
     pub(super) fn park(&self) -> bool {
         let mut r = self.residency.get();
         let trim = step_residency(&mut r, ResidencyEvent::Park) == ResidencyEffect::ParkTrim;
-        if trim { self.residency.set(r); }
+        if trim {
+            self.residency.set(r);
+            self.frame_armed.set(false);
+        }
         trim
     }
 }
@@ -315,11 +330,11 @@ impl<'a> ViewingPin<'a> {
     }
     pub(in crate::images) fn md(self) -> Option<(Option<&'a str>, &'a str)> { match self { Self::Markdown { directory, src } => Some((directory, src)), _ => None } }
 
-    fn with_attachments(self, attachments: &'a [Attachment]) -> Pin<'a> {
+    pub(super) fn with_attachments(self, attachments: &'a [Attachment]) -> Pin<'a> {
         self.set(attachments, None::<&FxHashSet<String>>, None::<&FxHashSet<(usize, usize)>>)
     }
 
-    fn with_attachments_and_refs<S: BuildHasher>(
+    pub(super) fn with_attachments_and_refs<S: BuildHasher>(
         self,
         attachments: &'a [Attachment],
         ref_hashes: &'a HashSet<String, S>,
@@ -434,6 +449,7 @@ pub(super) struct StoreSlot {
     pub(super) ref_sizes: RefCell<FxHashMap<String, [u32; 2]>>,
     pub(super) shas: RefCell<FxHashMap<rune::ImageId, String>>,
     pub(super) media_state: Arc<Mutex<FxHashMap<String, Fetched>>>,
+    pub(super) media_version: Arc<AtomicU64>,
     pub(super) markdown: Rc<MdStore>,
 }
 
@@ -559,6 +575,17 @@ pub struct MediaBytes {
 /// StreamMotion lease already covers the exact allocation backing each stream.
 /// Other allocations with identical content are still charged to their owners.
 pub fn stream_sources() -> HashSet<usize> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        stream_sources_impl()
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        super::split_bridge::stream_sources()
+    }
+}
+
+pub(super) fn stream_sources_impl() -> HashSet<usize> {
     let mut seen = HashSet::new();
     REGISTRY.with(|reg| {
         let Ok(list) = reg.try_borrow() else { return };
@@ -581,6 +608,20 @@ pub fn stream_sources() -> HashSet<usize> {
     seen
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn markdown_total_bytes() -> MediaBytes {
+    let mut out = MediaBytes::default();
+    REGISTRY.with(|reg| {
+        let Ok(list) = reg.try_borrow() else { return };
+        for slot in list.iter().filter_map(Weak::upgrade) {
+            let (md_px, md_b) = slot.markdown.export_bytes();
+            out.md_pixels = out.md_pixels.saturating_add(md_px);
+            out.md_bytes = out.md_bytes.saturating_add(md_b);
+        }
+    });
+    out
+}
+
 /// Sums decoded pixel bytes and encoded ref/markdown bytes across all live [`MediaStore`](super::MediaStore)s
 /// registered on this UI thread without mutating or evicting any cache.
 ///
@@ -588,6 +629,17 @@ pub fn stream_sources() -> HashSet<usize> {
 /// handle with `refs`) and shared `Arc<[u8]>` buffers via `seen_bytes` so bytes already accounted
 /// for in caller-owned `Attachment::bytes` are never counted twice.
 pub fn total_bytes(seen_bytes: &mut std::collections::HashSet<usize>) -> MediaBytes {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        total_bytes_impl(seen_bytes)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        super::split_bridge::total_bytes(seen_bytes)
+    }
+}
+
+pub(super) fn total_bytes_impl(seen_bytes: &mut std::collections::HashSet<usize>) -> MediaBytes {
     let mut out = MediaBytes::default();
     let mut seen_images: FxHashSet<rune::ImageId> = FxHashSet::default();
     REGISTRY.with(|reg| {
