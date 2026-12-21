@@ -23,7 +23,7 @@ use super::background::Background;
 #[cfg(not(target_arch = "wasm32"))]
 use super::custom_themes::{CUSTOM_THEMES, ObservedDir};
 use super::fonts::CommitMonoSource;
-use super::host::{AppearanceHost, LaunchEnv};
+use super::host::{AppearanceHost, BackgroundFocusOrigin, LaunchEnv};
 #[cfg(feature = "knobs")]
 use super::knobs::{SAVED_KNOBS, SavedKnobs};
 use super::language::Applied;
@@ -397,6 +397,85 @@ impl AppearanceHost for App {
     fn dispatch_background_live(&mut self, session: String, quiet: bool) -> bool {
         App::write(self, Write::Background { session, quiet })
     }
+
+    fn dispatching_restore_focus(&self) -> Option<String> {
+        let sw = self.kernel.slots.try_untracked(&crate::switcher::SWITCHER)?;
+        match &sw.phase {
+            crate::switcher::SwitcherPhase::Dispatching {
+                restore_composer: false,
+                restore_focus,
+            } => restore_focus.clone(),
+            _ => None,
+        }
+    }
+
+    fn handoff_background_focus(&mut self, session: &str, origin: BackgroundFocusOrigin, tx: &mut Tx) {
+        if self.active_session_id() != Some(session) || self.settings_open() {
+            return;
+        }
+        let ring = tx.by_keys() || tx.focus_visible();
+        let assistive = <App as session_view::TimelineHost>::assistive(self);
+        if origin == BackgroundFocusOrigin::BlockingExecuteRow
+            && tx.system_screen_reader()
+            && assistive
+        {
+            if Tracked::untracked(&self.composer).focused {
+                self.composer.focused = false;
+            }
+            tx.focus("timeline", ring);
+            return;
+        }
+        let on_active = !matches!(
+            &*self.route,
+            Route::Session { server, .. }
+                if self.live()
+                    && !crate::servers::runtime::same_peer_key(
+                        server,
+                        crate::servers::runtime::active(self),
+                    )
+        );
+        let auto_focus = crate::auto_focus_composer(tx);
+        if on_active && self.dock_shown() && auto_focus {
+            blur_competing_fields(self);
+            session_view::dock::focus(self, tx);
+        } else if on_active
+            && self.has_composer()
+            && !crate::location_missing::replaces_composer(self)
+            && auto_focus
+        {
+            blur_competing_fields(self);
+            if !Tracked::untracked(&self.composer).focused {
+                self.composer.focused = true;
+            }
+            tx.focus("prompt", ring);
+        } else {
+            if Tracked::untracked(&self.composer).focused {
+                self.composer.focused = false;
+            }
+            if assistive {
+                tx.focus("timeline", ring);
+            } else {
+                tx.focus(format!("scroll-{session}"), ring);
+            }
+        }
+    }
+}
+
+fn blur_competing_fields(app: &mut App) {
+    if Tracked::untracked(&app.search).focused {
+        app.search.focused = false;
+    }
+    if app.kernel.slots.untracked(&crate::find::FIND).input.focused {
+        app.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
+    }
+    crate::panels::blur_side_focus(app);
+    if app.kernel.slots.untracked(&crate::panels::SIDE).active_pane_focus
+        != crate::panels::SessionPane::Side
+    {
+        app.kernel.slots.get_mut(&crate::panels::SIDE).active_pane_focus =
+            crate::panels::SessionPane::Side;
+    }
+    crate::plugin_host::blur_fields(app);
 }
 
 impl App {

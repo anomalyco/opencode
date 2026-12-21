@@ -25,7 +25,7 @@ pub use super::adapter::{
     background_has_due_timer as has_due_timer, background_hint as hint,
     background_hint_version as hint_version, background_key as key, background_poll as poll,
 };
-use super::host::AppearanceHost;
+use super::host::{AppearanceHost, BackgroundFocusOrigin};
 
 /// The hint's accessible label: "Press ⌃B to move running work to the background".
 pub fn hint_label() -> String {
@@ -189,6 +189,12 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     let now_ms = host.now_ms();
     let bg = host.background_untracked();
     let (next, fx) = step(&bg.hint, active, latest, now_ms);
+    let handoff_session = match (&bg.hint, &next) {
+        (Hint::Shown(call), Some(after)) if !matches!(after, Hint::Shown(_)) && hint_focused(tx) => {
+            Some(call.session.clone())
+        }
+        _ => None,
+    };
     let target_ms = next.as_ref().unwrap_or(&bg.hint).deadline();
     sync_hint_wake(&bg.armed_wake, now_ms, target_ms, tx);
     if let Some((to, other)) = fx.opacity {
@@ -197,6 +203,9 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     }
     if let Some(hint) = next {
         host.background_mut().hint = hint;
+    }
+    if let Some(session) = handoff_session {
+        host.handoff_background_focus(&session, BackgroundFocusOrigin::Hint, tx);
     }
     fx.changed
 }
@@ -246,10 +255,145 @@ pub(super) fn steer_reverted_host(host: &mut dyn AppearanceHost, session: &str, 
     host.background_mut().awaiting.remove(&(session.to_owned(), id.to_owned()));
 }
 
+fn hint_focused(tx: &Tx) -> bool {
+    tx.focused() == Some("background-hint") || tx.focus_within("background-hint")
+}
+
+fn is_blocking_execute(p: &Part) -> Option<&str> {
+    let Part::Tool(t) = p else { return None };
+    (t.status == ToolStatus::Running
+        && t.name == "execute"
+        && t.payload.summary().meta_background == Some(true)
+        && !t.id.is_empty())
+        .then_some(&*t.id)
+}
+
+fn starts_with_digit(s: &str) -> bool {
+    s.bytes().next().is_some_and(|b| b.is_ascii_digit())
+}
+
+fn is_flattened_part_stem(rest: &str, part_id: &str) -> bool {
+    rest.strip_prefix(part_id)
+        .is_some_and(|tail| tail == ":error" || tail.strip_prefix(":call:").is_some_and(starts_with_digit))
+}
+
+fn matches_part_stem(rest: &str, part_id: &str) -> bool {
+    rest == part_id || is_flattened_part_stem(rest, part_id)
+}
+
+fn matches_change_stem(rest: &str, msg_id: &str, part_id: &str) -> bool {
+    rest.strip_prefix(msg_id)
+        .and_then(|s| s.strip_prefix('-'))
+        .and_then(|s| s.strip_prefix(part_id))
+        .and_then(|s| s.strip_prefix("-f"))
+        .is_some_and(|tail| {
+            starts_with_digit(tail) || tail.strip_prefix("ile-").is_some_and(starts_with_digit)
+        })
+}
+
+fn key_matches_execute(key: &str, msg_id: &str, part_id: &str) -> bool {
+    if let Some(rest) = key
+        .strip_prefix("p-")
+        .or_else(|| key.strip_prefix("c-"))
+        .or_else(|| key.strip_prefix("tool-"))
+        .or_else(|| key.strip_prefix("open-"))
+    {
+        return matches_part_stem(rest, part_id) || matches_change_stem(rest, msg_id, part_id);
+    }
+    if let Some(rest) = key
+        .strip_prefix("calls-")
+        .or_else(|| key.strip_prefix("script-output-"))
+        .or_else(|| key.strip_prefix("output-row-"))
+    {
+        return rest == part_id;
+    }
+    key.strip_prefix("change-")
+        .or_else(|| key.strip_prefix("patch-"))
+        .or_else(|| key.strip_prefix("file-"))
+        .is_some_and(|rest| matches_change_stem(rest, msg_id, part_id))
+}
+
+fn seg_is_flattened_execute(seg: &str, part_id: &str) -> bool {
+    seg.strip_prefix("p-")
+        .or_else(|| seg.strip_prefix("c-ev-"))
+        .or_else(|| seg.strip_prefix("c-"))
+        .or_else(|| seg.strip_prefix("a-"))
+        .or_else(|| seg.strip_prefix("step-"))
+        .or_else(|| seg.strip_prefix("tm-"))
+        .is_some_and(|rest| is_flattened_part_stem(rest, part_id))
+}
+
+fn seg_is_execute_container(seg: &str, msg_id: &str, part_id: &str) -> bool {
+    if seg_is_flattened_execute(seg, part_id) {
+        return true;
+    }
+    if let Some(rest) = seg
+        .strip_prefix("p-")
+        .or_else(|| seg.strip_prefix("step-"))
+        .or_else(|| seg.strip_prefix("tm-"))
+        .or_else(|| seg.strip_prefix("calls-"))
+        .or_else(|| seg.strip_prefix("script-output-"))
+    {
+        return rest == part_id;
+    }
+    seg.strip_prefix("change-")
+        .or_else(|| seg.strip_prefix("patch-"))
+        .or_else(|| seg.strip_prefix("files-"))
+        .or_else(|| seg.strip_prefix("run-"))
+        .is_some_and(|rest| matches_change_stem(rest, msg_id, part_id))
+}
+
+fn path_matches_execute(path: &str, leaf: &str, msg_id: &str, part_id: &str) -> bool {
+    if leaf == "view-code" {
+        return path.split('/').any(|seg| seg_is_flattened_execute(seg, part_id));
+    }
+    key_matches_execute(leaf, msg_id, part_id)
+        || path.split('/').any(|seg| seg_is_execute_container(seg, msg_id, part_id))
+}
+
+/// Identifies when focus (or the command palette's pending return target) sits on the hint or an
+/// unmounting control of a running backgroundable `execute` part. Running `shell` rows stay mounted.
+fn focus_origin(host: &dyn AppearanceHost, session: &str, tx: &Tx) -> Option<BackgroundFocusOrigin> {
+    let restore = host.dispatching_restore_focus();
+    if hint_focused(tx) || restore.as_deref() == Some("background-hint") {
+        return Some(BackgroundFocusOrigin::Hint);
+    }
+    let (path, leaf) = if tx.focus_within("timeline") {
+        (tx.focused_path(), tx.focused())
+    } else {
+        (None, None)
+    };
+    if path.is_none() && leaf.is_none() && restore.is_none() {
+        return None;
+    }
+    let (_, reply) = blocking_step(host, session)?;
+    let msg_id = reply.id.as_str();
+    reply
+        .parts
+        .iter()
+        .filter_map(is_blocking_execute)
+        .any(|part_id| {
+            restore.as_deref().is_some_and(|key| key_matches_execute(key, msg_id, part_id))
+                || match (path, leaf) {
+                    (Some(p), l) => {
+                        let target = l.or_else(|| p.rsplit('/').next()).unwrap_or("");
+                        path_matches_execute(p, target, msg_id, part_id)
+                    }
+                    (None, Some(l)) => key_matches_execute(l, msg_id, part_id),
+                    (None, None) => false,
+                }
+        })
+        .then_some(BackgroundFocusOrigin::BlockingExecuteRow)
+}
+
 /// ⌃B and the hint: moves the open session's blocking work, reporting a failure.
 pub(super) fn move_to_background_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     let Some(id) = host.active_session_route().map(str::to_owned) else { return false };
+    let handoff = focus_origin(host, &id, tx);
     if !move_blocking(host, &id, false) { return false; }
+    if let Some(origin) = handoff {
+        host.handoff_background_focus(&id, origin, tx);
+    }
     tx.instant();
     true
 }
@@ -325,7 +469,7 @@ fn hint_finish(el: El, p: &Pal, shown: bool) -> El {
     let hint = el
         .child(text(opencode_i18n::t!("session.background.moveRunning")).font(UI_MED).color(p.faint))
         .child(opencode_ui::keycap::chord(p, Bind::Background.keycaps(), opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Row));
-    if shown { hint } else { hint.inert().a11y_hidden() }
+    if shown { hint } else { hint.inert().a11y_hidden().focusable(false) }
 }
 
 pub(super) fn hint_host<H: AppearanceHost + 'static>(host: &H, p: &Pal, session: &str, turn: &str) -> Option<El> {
