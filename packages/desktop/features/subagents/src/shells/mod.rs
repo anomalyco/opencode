@@ -358,7 +358,10 @@ fn apply_reply_non_jobs(host: &mut dyn SubagentsHost, reply: SubagentReply) {
 /// overriding `Commit::Settle` on session switches.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sync_capsule(host: &dyn SubagentsHost, active_session: Option<&str>) -> bool { sync_capsule_impl(host, active_session) }
-fn sync_capsule_impl(host: &dyn SubagentsHost, active_session: Option<&str>) -> bool { host.shells().capsule_track.borrow_mut().sync(host.server_scope(), active_session.map(|id| (id, crate::counts(host, id)))) }
+fn sync_capsule_impl(host: &dyn SubagentsHost, active_session: Option<&str>) -> bool {
+    let active = active_session.map(|id| (id, crate::counts(host, id)));
+    host.shells().capsule_track.borrow_mut().sync(host.server_scope(), active)
+}
 
 fn work_stamp_parts(host: &dyn SubagentsHost) -> Option<WorkStampVersions> {
     let (sv, rv, iv) = (host.shells_version()?, host.running_sessions_version()?, host.session_infos_version()?);

@@ -59,7 +59,7 @@ pub(crate) static SUBAGENT_FAILURES: Slot<SubagentFailures> = Slot::new();
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PollStamp {
     shells: u64, route: u64, running: (u64, u64), sessions_lineage: (u64, u64), running_started: u64,
-    active_transcript: (u64, u64), expanded: u64, settings: u64, checkout: u64, source: (u64, u64), agent_rows: u64,
+    active_transcript: (u64, u64), expanded: u64, settings: u64, checkout: u64, source: (u64, u64), agent_rows: u64, visible: bool,
 }
 
 /// Pure-integer raw version guard covering every input to [`PollStamp`], allowing steady frames
@@ -67,7 +67,7 @@ struct PollStamp {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct QuickStamp {
     shells: u64, route: u64, running: (u64, u64), sessions: (u64, u64), active_transcript: (u64, u64),
-    expanded: u64, settings: u64, checkout: u64, source: (u64, u64), agent_rows: u64,
+    expanded: u64, settings: u64, checkout: u64, source: (u64, u64), agent_rows: u64, visible: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -105,7 +105,7 @@ fn running_started_stamp(s: &App) -> u64 {
     sum
 }
 
-fn quick_stamp(s: &App) -> QuickStamp {
+fn quick_stamp(s: &App, visible: bool) -> QuickStamp {
     let slots = &s.kernel.slots;
     // `shells::poll` and `shells::sync_capsule` read only the active session's tool/step parts
     // (`task`/`subagent`/`shell`/`execute`), never `Part::Text`/`Part::Reasoning` streaming deltas
@@ -122,7 +122,7 @@ fn quick_stamp(s: &App) -> QuickStamp {
         active_transcript, expanded: Tracked::version(&s.timeline_fx.expanded),
         settings: Tracked::version(&s.settings), checkout: s.checkout.version(),
         source: (Tracked::id(&s.source), Tracked::version(&s.source)),
-        agent_rows: slots.version(&crate::agent_rows::AGENT_ROWS),
+        agent_rows: slots.version(&crate::agent_rows::AGENT_ROWS), visible,
     }
 }
 
@@ -142,7 +142,7 @@ fn resolve_poll_stamp(s: &App, quick: QuickStamp, prev: Option<CachedPollStamp>)
     let resolved = PollStamp {
         shells: quick.shells, route: quick.route, running: quick.running, sessions_lineage, running_started,
         active_transcript: quick.active_transcript, expanded: quick.expanded, settings: quick.settings,
-        checkout: quick.checkout, source: quick.source, agent_rows: quick.agent_rows,
+        checkout: quick.checkout, source: quick.source, agent_rows: quick.agent_rows, visible: quick.visible,
     };
     CachedPollStamp { quick, sessions_structural, resolved }
 }
@@ -164,14 +164,14 @@ pub fn counts(s: &App, id: &str) -> (usize, usize, usize) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (split::eager_module().counts)(s, id) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = split::ready_module(s) { (m.counts)(s, id) } else { split::lazy::fallback_counts(s, id) }
+    if let Some(m) = split::ready_module(s) { let c = (m.counts)(s, id); if c == (0, 0, 0) && shells_split::has_pending_for(s, id) { shells_split::ANCHOR_SENTINEL } else { c } } else { split::lazy::fallback_counts(s, id) }
 }
 
 pub fn has_capsule(s: &App, id: &str) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (split::eager_module().has_capsule)(s, id) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = split::ready_module(s) { (m.has_capsule)(s, id) }
+    if let Some(m) = split::ready_module(s) { (m.has_capsule)(s, id) || shells_split::has_pending_for(s, id) }
     else { split::lazy::fallback_counts(s, id) != (0, 0, 0) }
 }
 
@@ -179,7 +179,7 @@ pub fn capsule(s: &App, p: &Pal, id: &str) -> Option<El> {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (split::eager_module().capsule)(s, p, id) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = split::ready_module(s) { (m.capsule)(s, p, id) } else { split::lazy::fallback_capsule(s, p, id) }
+    if let Some(m) = split::ready_module(s) { (m.capsule)(s, p, id).or_else(|| shells_split::anchor_capsule(s, p, id)) } else { split::lazy::fallback_capsule(s, p, id) }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -690,7 +690,7 @@ impl Feature<App> for SubagentsFeature {
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             let split_changed = split_changed | shells_split::poll_if_pending(s, tx);
             let prev = s.kernel.slots.untracked(&POLL_STAMP).0.get();
-            let quick = quick_stamp(s);
+            let quick = quick_stamp(s, tx.window_visible());
             let timers_quiet = s.kernel.slots.untracked(&SHELLS).timers_quiet(*s.now_ms, now);
             if prev.is_some_and(|p| p.quick == quick) && timers_quiet { return split_changed; }
             let cur = resolve_poll_stamp(s, quick, prev);
@@ -714,7 +714,7 @@ impl Feature<App> for SubagentsFeature {
             {
                 tx.animated();
             }
-            let after_quick = quick_stamp(s);
+            let after_quick = quick_stamp(s, tx.window_visible());
             let after = resolve_poll_stamp(s, after_quick, Some(cur));
             s.kernel.slots.untracked(&POLL_STAMP).0.set(Some(after));
             let shells_changed = match outcome {

@@ -247,9 +247,9 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
 
 pub mod tail {
     pub use super::super::tail_impl::{Page, ReadPhase, Tail, TailEffect, TailEvent, Text};
-    pub fn start(running: bool) -> (Tail, Vec<TailEffect>) { super::HOOKS.get().map_or_else(|| (Tail::Complete { text: Text::default() }, Vec::new()), |h| (h.tail_start)(running)) }
-    pub fn resume(text: Text, complete: bool, running: bool) -> (Tail, Vec<TailEffect>) { super::HOOKS.get().map_or_else(|| (Tail::Complete { text }, Vec::new()), |h| (h.tail_resume)(text, complete, running)) }
-    pub fn step(state: Tail, event: TailEvent) -> (Tail, Vec<TailEffect>) { super::HOOKS.get().map_or_else(|| (state, Vec::new()), |h| (h.tail_step)(state, event)) }
+    pub fn start(running: bool) -> (Tail, Vec<TailEffect>) { match super::HOOKS.get() { Some(h) => (h.tail_start)(running), None => (Tail::Complete { text: Text::default() }, Vec::new()) } }
+    pub fn resume(text: Text, complete: bool, running: bool) -> (Tail, Vec<TailEffect>) { match super::HOOKS.get() { Some(h) => (h.tail_resume)(text, complete, running), None => (Tail::Complete { text }, Vec::new()) } }
+    pub fn step(state: Tail, event: TailEvent) -> (Tail, Vec<TailEffect>) { match super::HOOKS.get() { Some(h) => (h.tail_step)(state, event), None => (state, Vec::new()) } }
 }
 
 pub mod view {

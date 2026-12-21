@@ -11,7 +11,7 @@
 pub(super) fn install_eager() { opencode_feature_subagents::shells::split_bridge::install_for::<crate::App>(); }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub(super) use imp::{cancel_for_server, dismiss_pending, drain_list_probes, forget_lists, is_pending_open, on_activity_open_changed, on_close, poll_if_pending, render_pending_overlay, setup_waker, spawn_request, suppress_synthetic_close, visual_tag};
+pub(super) use imp::{ANCHOR_SENTINEL, anchor_capsule, cancel_for_server, dismiss_pending, drain_list_probes, forget_lists, has_pending_for, is_pending_open, on_activity_open_changed, on_close, poll_if_pending, render_pending_overlay, setup_waker, spawn_request, suppress_synthetic_close, visual_tag};
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
@@ -25,7 +25,7 @@ mod imp {
     use rune::{Align, Cx, El, Side, Tracked, Transition, Tx, WakeKey, Waker, col, el, row, text, tracked::Paused};
     use rune_kit::ButtonVariant;
     use serde_json::Value;
-    use session_view::palette::Pal;
+    use session_view::{palette::Pal, style::{UI, activity_ring_sized, activity_ring_static}};
     use super::super::{POLL_STAMP, SHELLS, server_scope_of};
     use crate::{App, Route, Source, jobs::Apply, palette::kit, pill_menu::PillMenu, send_failed::ledger::ServerOrigin, servers::runtime::{same_peer_key, with_server}, widgets};
     use crate::surfaces::split::{ActionOrigin, MAX_PENDING_ACTIONS, reload_browser_page, skeleton_bar, toast_load_failure, hook_driver::{HookFuture, HookMode, HookSplitDriver, HookSplitLocal, HookSplitSpec, StaleToast}};
@@ -33,6 +33,7 @@ mod imp {
     /// Unique even ASCII `WakeKey` (`b"sub_shl0"`, LSB `0`, disjoint from all other split keys).
     const SUBAGENT_SHELLS_WAKE_KEY: WakeKey = WakeKey::new(0x7375_625f_7368_6c30);
     const SURFACE_NAME: &str = "background shells";
+    pub(in super::super) const ANCHOR_SENTINEL: (usize, usize, usize) = (usize::MAX, 0, 0);
 
     #[derive(Clone)]
     struct PendingOrigin { origin: ActionOrigin, route: Route, nav_index: usize, settings_open: bool, restore_composer: bool }
@@ -237,10 +238,19 @@ mod imp {
     pub(in super::super) fn dismiss_pending(s: &mut App, restore: bool, tx: &mut Tx) -> bool { !split_bridge::is_ready() && dismiss_pending_inner(s, restore, Some(tx)) }
     pub(in super::super) fn spawn_request(s: &App, request: SubagentRequest) { if let Some(exec) = EXEC_HOOK.get() { exec(s, request); } }
     pub(in super::super) fn forget_lists(s: &App) { if !split_bridge::is_ready() { let a = s.checkout.active_untracked(); IN_FLIGHT_PROBES.with(|c| c.borrow_mut().retain(|p| !same_peer_key(&p.key, a))); } }
+    pub(in super::super) fn has_pending_for(s: &App, id: &str) -> bool { !split_bridge::is_ready() && split_bridge::has_pending_ui_for(id) && pending_origin_valid(s, false) }
     pub(in super::super) fn visual_tag(s: &App, id: &str) -> u8 {
-        if split_bridge::is_ready() || !split_bridge::has_pending_ui_for(id) || !pending_origin_valid(s, false) { return 0; }
+        if !has_pending_for(s, id) { return 0; }
         let (f, st) = match split_bridge::load_state() { LoadState::Failed { stale } => (1u8, u8::from(stale)), _ => (0, 0) };
         32 | (f << 6) | (st << 7)
+    }
+    pub(in super::super) fn anchor_capsule(s: &App, p: &Pal, id: &str) -> Option<El> {
+        if !has_pending_for(s, id) { return None; }
+        let failed = matches!(split_bridge::load_state(), LoadState::Failed { .. });
+        let glyph = if failed || session_view::TimelineHost::software_decorative_reduced(s) { activity_ring_static(p, 16.0) } else { activity_ring_sized(p, 16.0) };
+        Some(super::super::chip(s, p, &format!("activity-chip-{id}"), "Background activity".to_owned(), true)
+            .pl(8.0).gap(6.0).child(glyph).child(text("Background activity").font(UI).color(p.text))
+            .on_press(|app: &mut App, tx: &mut Tx| { tx.instant(); let _d = dismiss_pending(app, true, tx); }))
     }
     pub(in super::super) fn on_activity_open_changed(s: &mut App, open: bool) {
         if split_bridge::is_ready() { return; }
