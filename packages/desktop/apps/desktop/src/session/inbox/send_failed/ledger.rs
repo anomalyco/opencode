@@ -5,19 +5,26 @@
 //! `committed`, and `any_failed` under one `Mutex` eliminates races between concurrent
 //! queue-first rewrites, async settlement callbacks, and cancellation.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, Weak};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
-use opencode_feature_inbox::send_failed::Sent;
+use opencode_feature_inbox::send_failed::split_bridge::{
+    self, BridgeOp, MAX_PENDING_DROPS, StagedOp,
+};
+use opencode_feature_inbox::send_failed::{Phase, SendFailedHost, Sent};
+use opencode_kit::model::Delivery;
 use opencode_kit::servers::ServerKey;
 use opencode_runtime::ContextFile;
 use rune::Tracked;
 
 use super::driver;
-use crate::queue::split::INBOX_SPLIT;
-use crate::queue::split::lazy::PendingAction;
-use crate::send_failed::split::{delete_and_fence_cancelled, with_server_or_active};
+use super::fallback::{delete_outbox_row, persist_outbox_row, write_to_operation};
+use crate::queue::split::lazy::{PendingAction, PendingSend, SendOp};
+use crate::queue::split::{INBOX_SPLIT, InboxSplit};
+use crate::send_failed::split::{fail_pending_stale, with_server_or_active};
 use crate::servers::runtime::same_peer_key;
+use crate::surfaces::split::toast_load_failure;
 use crate::{App, Source};
 
 /// Server-checkout identity and connection generation, independent of foreground `App::route`,
@@ -217,29 +224,353 @@ fn prune_sessions(
     removed
 }
 
-pub(crate) fn cancel_for_server(s: &mut App, server: &ServerKey) {
-    let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) else { return };
-    st.lazy.opened_outbox.retain(|k| !same_peer_key(k, server));
-    st.lazy.probed_outbox.retain(|(k, _)| !same_peer_key(k, server));
-    st.lazy.cancelled_outbox.retain(|c| !same_peer_key(&c.server, server));
-    st.lazy.restored_context.retain(|x| !same_peer_key(&x.server, server));
-    let before = st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len();
-    st.lazy.stale_journaled.retain(|x| !x.origin.belongs_to_server(server));
-    st.lazy.failed_unjournaled.retain(|x| !x.origin.belongs_to_server(server));
-    {
-        let mut g = lock(&st.lazy.in_flight);
-        g.entries.retain(|e| !e.origin.belongs_to_server(server));
-        g.committed.retain(|(k, _, _)| !same_peer_key(k, server));
-    }
-    if st.lazy.last_sent_id.as_ref().is_some_and(|(k, _, _)| same_peer_key(k, server)) { st.lazy.last_sent_id = None; }
-    st.lazy.pending.retain(|a| !a.belongs_to_server(server));
-    if st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len() != before {
-        s.kernel.slots.touch(&INBOX_SPLIT);
+fn bridge_base(op: &BridgeOp) -> Option<&str> {
+    match op {
+        BridgeOp::SendId { base, .. } | BridgeOp::Steer { base, .. } | BridgeOp::Remap { base, .. } | BridgeOp::Enqueue { base, .. } => base.as_deref(),
     }
 }
 
+fn host_outbox_base(s: &App) -> Option<String> {
+    (s.persists() && SendFailedHost::live_allow_send(s)).then(|| SendFailedHost::outbox_server(s)).flatten()
+}
+
+fn matches_base(base: Option<&str>, other: Option<&str>) -> bool {
+    base == other
+}
+
+fn checkout_outbox_base(s: &mut App, server: &ServerKey) -> Option<Option<String>> {
+    let mut base = None;
+    with_server_or_active(s, server, |s| { base = Some(host_outbox_base(s)); });
+    base
+}
+
+fn server_for_outbox_base(s: &mut App, base: Option<&str>) -> Option<ServerKey> {
+    if host_outbox_base(s).as_deref() == base {
+        return Some(s.checkout.active_untracked().clone());
+    }
+    let opened = s.kernel.slots.try_untracked(&INBOX_SPLIT)
+        .map_or_else(Vec::new, |st| st.lazy.opened_outbox.clone());
+    let mut found = None;
+    for key in opened {
+        with_server_or_active(s, &key, |s| {
+            if found.is_none() && host_outbox_base(s).as_deref() == base { found = Some(key.clone()); }
+        });
+        if found.is_some() { return found; }
+    }
+    None
+}
+
+pub(crate) fn for_outbox_base(s: &mut App, opened: &[ServerKey], base: Option<&str>, mut f: impl FnMut(&mut App)) {
+    let active = s.checkout.active_untracked().clone();
+    let mut applied = false;
+    for key in std::iter::once(&active).chain(opened) {
+        with_server_or_active(s, key, |s| {
+            if !applied && host_outbox_base(s).as_deref() == base { f(s); applied = true; }
+        });
+        if applied { return; }
+    }
+}
+
+fn push_cancelled_session_in(st: &mut InboxSplit, server: &ServerKey, sid: &str) -> bool {
+    st.lazy.cancelled_outbox.retain(|c| !(same_peer_key(&c.server, server) && c.session == sid));
+    if !st.lazy.cancelled_sessions.iter().any(|(k, s)| same_peer_key(k, server) && s == sid) {
+        if st.lazy.cancelled_sessions.len() >= MAX_PENDING_DROPS && split_bridge::is_failed() {
+            let _evicted = st.lazy.cancelled_sessions.pop_front();
+        }
+        st.lazy.cancelled_sessions.push_back((server.clone(), sid.to_owned()));
+    }
+    st.lazy.cancelled_sessions.len() >= MAX_PENDING_DROPS
+}
+
+fn push_cancelled_entry_in(st: &mut InboxSplit, server: &ServerKey, sid: &str, id: &str) -> bool {
+    if st.lazy.cancelled_sessions.iter().any(|(k, s)| same_peer_key(k, server) && s == sid) { return false; }
+    if !st.lazy.cancelled_outbox.iter().any(|c| same_peer_key(&c.server, server) && c.id == id) {
+        if st.lazy.cancelled_outbox.len() >= MAX_PENDING_DROPS && split_bridge::is_failed() {
+            let _evicted = st.lazy.cancelled_outbox.pop_front();
+        }
+        st.lazy.cancelled_outbox.push_back(CancelledEntry { server: server.clone(), session: sid.to_owned(), id: id.to_owned() });
+    }
+    st.lazy.cancelled_outbox.len() >= MAX_PENDING_DROPS
+}
+
+pub(crate) fn record_cancelled_entry(s: &mut App, server: &ServerKey, sid: &str, id: &str) {
+    let need_load = {
+        let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
+        push_cancelled_entry_in(st, server, sid, id)
+    };
+    if need_load { driver::request_load(s, false, None); }
+}
+
+fn push_bridge_op_coalesced(pending: &mut VecDeque<PendingAction>, key: Option<&ServerKey>, op: BridgeOp) {
+    match &op {
+        BridgeOp::SendId { base, id, admitted } => {
+            for existing in pending.iter_mut() {
+                if let PendingAction::Bridge(b) = existing
+                    && let BridgeOp::SendId { base: eb, id: ei, admitted: ea } = b.as_mut()
+                    && eb == base
+                    && ei == id
+                {
+                    *ea = *ea && *admitted;
+                    return;
+                }
+                if let PendingAction::SendId(x) = existing
+                    && x.id == *id
+                    && key.is_some_and(|k| same_peer_key(k, &x.origin.server))
+                {
+                    if !*admitted { x.op = SendOp::Accept; }
+                    return;
+                }
+            }
+        }
+        BridgeOp::Steer { base, session, id } => {
+            if pending.iter().any(|e| matches!(e, PendingAction::Bridge(b) if matches!(b.as_ref(), BridgeOp::Steer { base: eb, session: es, id: ei } if eb == base && es == session && ei == id))) {
+                return;
+            }
+        }
+        BridgeOp::Remap { base, session, moved } => {
+            if let Some(PendingAction::Bridge(b)) = pending.back_mut()
+                && let BridgeOp::Remap { base: eb, session: es, moved: acc } = b.as_mut()
+                && eb == base
+                && es == session
+            {
+                split_bridge::compose_remaps(acc, moved);
+                return;
+            }
+        }
+        BridgeOp::Enqueue { .. } => {}
+    }
+    pending.push_back(PendingAction::Bridge(Box::new(op)));
+}
+
+/// Drains `split_bridge`'s transient `STAGED` buffer into `INBOX_SPLIT` in strict FIFO order.
+/// Returns `true` when at least one pending action was cancelled/removed (potentially unblocking FIFO).
+pub(crate) fn sync_staged(s: &mut App) -> bool {
+    if !split_bridge::has_staged() { return false; }
+    let staged = split_bridge::take_staged();
+    let mut changed = false;
+    let mut unblocked = false;
+    let mut need_load = false;
+    for item in staged {
+        match item {
+            StagedOp::DropSession { base, session } => {
+                let key = base.as_deref().and_then(|b| server_for_outbox_base(s, Some(b)));
+                let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
+                let before = st.lazy.pending.len();
+                if let Some(ref srv) = key { need_load |= push_cancelled_session_in(st, srv, &session); }
+                st.lazy.pending.retain(|a| match a {
+                    PendingAction::Send(x) if x.sent.session == session && matches_base(base.as_deref(), x.durable_base.as_deref()) => {
+                        remove_in_flight(&st.lazy.in_flight, &x.origin.server, &x.sent.id);
+                        false
+                    }
+                    PendingAction::Bridge(op) if matches_base(base.as_deref(), bridge_base(op)) && a.session() == Some(session.as_str()) => false,
+                    _ => true,
+                });
+                st.lazy.failed_unjournaled.retain(|f| f.entry.session != session);
+                unblocked |= st.lazy.pending.len() < before;
+                changed = true;
+            }
+            StagedOp::Drop { base, session, id } => {
+                let key = base.as_deref().and_then(|b| server_for_outbox_base(s, Some(b)));
+                let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
+                let before = st.lazy.pending.len();
+                let (mut matched, mut had_durable, mut send_server) = (false, false, None);
+                st.lazy.pending.retain(|a| match a {
+                    PendingAction::Send(x) if x.sent.id == id && matches_base(base.as_deref(), x.durable_base.as_deref()) => {
+                        matched = true;
+                        had_durable |= x.durable_base.is_some();
+                        send_server = Some(x.origin.server.clone());
+                        remove_in_flight(&st.lazy.in_flight, &x.origin.server, &x.sent.id);
+                        false
+                    }
+                    PendingAction::SendId(x) if x.id == id && key.as_ref().is_none_or(|k| same_peer_key(k, &x.origin.server)) => false,
+                    PendingAction::SendFailed(x) if x.id == id && key.as_ref().is_none_or(|k| same_peer_key(k, &x.origin.server)) => false,
+                    PendingAction::OutboxAction(x) if x.id == id && key.as_ref().is_none_or(|k| same_peer_key(k, &x.origin.server)) => false,
+                    PendingAction::Bridge(op) if matches_base(base.as_deref(), bridge_base(op)) => match op.as_ref() {
+                        BridgeOp::Enqueue { sent, .. } if sent.id == id => { matched = true; had_durable |= base.is_some(); false }
+                        BridgeOp::SendId { id: i, .. } | BridgeOp::Steer { id: i, .. } if i == &id => false,
+                        _ => true,
+                    },
+                    _ => true,
+                });
+                if st.lazy.last_sent_id.as_ref().is_some_and(|(_, _, lid)| lid == &id) { st.lazy.last_sent_id = None; }
+                st.lazy.failed_unjournaled.retain(|f| f.entry.id != id);
+                st.lazy.stale_journaled.retain(|x| x.id != id);
+                if (!matched || had_durable) && base.is_some() && let Some(srv) = send_server.or(key) {
+                    need_load |= push_cancelled_entry_in(st, &srv, &session, &id);
+                }
+                unblocked |= st.lazy.pending.len() < before;
+                changed = true;
+            }
+            StagedOp::Op(BridgeOp::Enqueue { base, sent, write, first, prepared: false }) => {
+                let target = server_for_outbox_base(s, base.as_deref());
+                let mut why = String::new();
+                let origin = target.as_ref().and_then(|key| {
+                    let mut cap = None;
+                    with_server_or_active(s, key, |s| {
+                        why = s.unsent.get(&sent.id).map(|e| e.why().to_owned()).unwrap_or_default();
+                        cap = Some(ServerOrigin::capture(s));
+                    });
+                    cap
+                });
+                let op = write_to_operation(&write, sent.inbox && first);
+                let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
+                if let (Some(origin), Some(operation)) = (origin, op) {
+                    if !st.lazy.opened_outbox.iter().any(|k| same_peer_key(k, &origin.server)) {
+                        st.lazy.opened_outbox.push(origin.server.clone());
+                    }
+                    let admitted = sent.inbox;
+                    let seq = sent.seq;
+                    st.lazy.last_sent_id = Some((origin.server.clone(), sent.session.clone(), sent.id.clone()));
+                    st.lazy.pending.push_back(PendingAction::Send(Box::new(PendingSend {
+                        origin, sent, context: Vec::new(), write, operation, why, admitted, first,
+                        durable_base: base, seq, persist_failed: Arc::new(AtomicBool::new(false)),
+                    })));
+                } else {
+                    st.lazy.pending.push_back(PendingAction::Bridge(Box::new(BridgeOp::Enqueue { base, sent, write, first, prepared: false })));
+                }
+                changed = true;
+            }
+            StagedOp::Op(op) => {
+                let key = bridge_base(&op).and_then(|b| server_for_outbox_base(s, Some(b)));
+                let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
+                push_bridge_op_coalesced(&mut st.lazy.pending, key.as_ref(), op);
+                changed = true;
+            }
+        }
+    }
+    if changed { s.kernel.slots.touch(&INBOX_SPLIT); }
+    if need_load { driver::request_load(s, false, None); }
+    unblocked
+}
+
+pub(crate) fn apply_stale_send_ops(s: &mut App) {
+    let taken = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT).map(|st| {
+        st.lazy.probe_hit.store(false, Ordering::Release);
+        let (mut send_ops, mut keep) = (VecDeque::new(), VecDeque::new());
+        for action in std::mem::take(&mut st.lazy.pending) {
+            if action.is_send() { send_ops.push_back(action); } else { keep.push_back(action); }
+        }
+        st.lazy.pending = keep;
+        (send_ops, Arc::clone(&st.lazy.in_flight))
+    });
+    let mut unapplied = false;
+    if let Some((send_ops, ledger)) = taken {
+        s.kernel.slots.touch(&INBOX_SPLIT);
+        let mut sends: Vec<(Box<PendingSend>, bool)> = Vec::new();
+        let mut accepted: Vec<(ServerKey, Option<String>, String)> = Vec::new();
+        let mut steered: Vec<(ServerKey, String, String)> = Vec::new();
+        for action in send_ops {
+            match action {
+                PendingAction::Send(x) => sends.push((x, false)),
+                PendingAction::Bridge(op) => match *op {
+                    BridgeOp::SendId { base, id, .. } => {
+                        let mut hit = false;
+                        sends.retain(|(x, _)| {
+                            if x.sent.id == id && matches_base(base.as_deref(), x.durable_base.as_deref()) {
+                                hit = true;
+                                remove_in_flight(&ledger, &x.origin.server, &x.sent.id);
+                                accepted.push((x.origin.server.clone(), x.durable_base.clone(), x.sent.id.clone()));
+                                return false;
+                            }
+                            true
+                        });
+                        if !hit { unapplied = true; }
+                    }
+                    BridgeOp::Remap { base, session, moved } => {
+                        let mut hit = false;
+                        for (x, dirty) in &mut sends {
+                            if x.sent.session != session || !matches_base(base.as_deref(), x.durable_base.as_deref()) { continue; }
+                            if let Some(after) = x.operation.first_after_mut() {
+                                for anchor in after.iter_mut() {
+                                    if let Some((_, next)) = moved.iter().find(|(old, _)| old == anchor) {
+                                        anchor.clone_from(next);
+                                        *dirty = true;
+                                        hit = true;
+                                    }
+                                }
+                            }
+                        }
+                        if !hit { unapplied = true; }
+                    }
+                    BridgeOp::Steer { base, session, id } => {
+                        let mut hit = false;
+                        for (x, dirty) in &mut sends {
+                            if x.sent.id == id && x.sent.session == session && matches_base(base.as_deref(), x.durable_base.as_deref()) {
+                                if let Some(p) = &mut x.sent.prompt { p.delivery = Some(Delivery::Steer); }
+                                x.operation = std::mem::take(&mut x.operation).into_plain();
+                                steered.push((x.origin.server.clone(), session.clone(), id.clone()));
+                                *dirty = true;
+                                hit = true;
+                            }
+                        }
+                        if !hit { unapplied = true; }
+                    }
+                    BridgeOp::Enqueue { .. } => { unapplied = true; }
+                },
+                _ => {}
+            }
+        }
+        for (server, session, id) in steered {
+            with_server_or_active(s, &server, |s| {
+                if let Some(ib) = s.inboxes.get_mut(&session) { ib.set_delivery(&id, Delivery::Steer); }
+            });
+        }
+        for (server, durable_base, id) in accepted {
+            if let Some(base) = durable_base { delete_outbox_row(base, id.clone()); }
+            with_server_or_active(s, &server, |s| {
+                if let Some(mut sent) = s.unsent.take(&id) { sent.phase = Phase::Accepted; s.unsent.note(sent); }
+            });
+        }
+        let mut remaining = VecDeque::with_capacity(sends.len());
+        for (x, dirty) in sends {
+            if dirty && let Some(ref base) = x.durable_base {
+                let mut snap = x.sent.clone();
+                snap.phase = Phase::Waiting { why: x.why.clone() };
+                let _handle = persist_outbox_row(base.clone(), x.seq, snap, x.operation.clone(), Vec::new(), |_| {});
+            }
+            remaining.push_back(PendingAction::Send(x));
+        }
+        if !remaining.is_empty() { fail_pending_stale(s, remaining); }
+    }
+    if unapplied { toast_load_failure(s, "Outbox", true); }
+}
+
+pub(crate) fn cancel_for_server(s: &mut App, server: &ServerKey) {
+    driver::sync_bridge(s);
+    let found_base = checkout_outbox_base(s, server);
+    let (touched, shrank) = {
+        let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) else { return };
+        st.lazy.opened_outbox.retain(|k| !same_peer_key(k, server));
+        st.lazy.probed_outbox.retain(|(k, _)| !same_peer_key(k, server));
+        st.lazy.cancelled_outbox.retain(|c| !same_peer_key(&c.server, server));
+        st.lazy.cancelled_sessions.retain(|(k, _)| !same_peer_key(k, server));
+        st.lazy.restored_context.retain(|x| !same_peer_key(&x.server, server));
+        let p_before = st.lazy.pending.len();
+        let before = p_before + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len();
+        st.lazy.stale_journaled.retain(|x| !x.origin.belongs_to_server(server));
+        st.lazy.failed_unjournaled.retain(|x| !x.origin.belongs_to_server(server));
+        {
+            let mut g = lock(&st.lazy.in_flight);
+            g.entries.retain(|e| !e.origin.belongs_to_server(server));
+            g.committed.retain(|(k, _, _)| !same_peer_key(k, server));
+        }
+        if st.lazy.last_sent_id.as_ref().is_some_and(|(k, _, _)| same_peer_key(k, server)) { st.lazy.last_sent_id = None; }
+        st.lazy.pending.retain(|a| match a {
+            PendingAction::Bridge(op) => found_base.as_ref().is_none_or(|b| bridge_base(op) != b.as_deref()),
+            _ => !a.belongs_to_server(server),
+        });
+        let p_after = st.lazy.pending.len();
+        (p_after + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len() != before, p_after < p_before)
+    };
+    if touched { s.kernel.slots.touch(&INBOX_SPLIT); }
+    if shrank { driver::schedule_drain_if_ready(s); }
+}
+
 pub(crate) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String]) {
-    let (touched, to_delete) = {
+    driver::sync_bridge(s);
+    let found_base = checkout_outbox_base(s, server);
+    let ready = driver::is_ready();
+    let (touched, shrank, need_load, to_delete) = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) else { return };
         let id_set: Option<HashSet<&str>> =
             (ids.len() > INDEX_THRESHOLD).then(|| ids.iter().map(String::as_str).collect());
@@ -275,19 +606,32 @@ pub(crate) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String
                 del.push((b, ses, id));
             }
         }
-        let before = st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len();
+        let p_before = st.lazy.pending.len();
+        let before = p_before + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len();
         st.lazy.stale_journaled.retain(|x| x.origin.token_alive() && !(same_peer_key(&x.origin.server, server) && contains_id(ids, id_set.as_ref(), &x.session)));
         st.lazy.failed_unjournaled.retain(|x| x.origin.token_alive() && !(same_peer_key(&x.origin.server, server) && contains_id(ids, id_set.as_ref(), &x.entry.session)));
         st.lazy.restored_context.retain(|x| !(same_peer_key(&x.server, server) && contains_id(ids, id_set.as_ref(), &x.session)));
         if st.lazy.last_sent_id.as_ref().is_some_and(|(k, ses, _)| same_peer_key(k, server) && contains_id(ids, id_set.as_ref(), ses)) {
             st.lazy.last_sent_id = None;
         }
-        st.lazy.pending.retain(|a| a.token_alive() && !(a.belongs_to_server(server) && a.session().is_some_and(|sid| contains_id(ids, id_set.as_ref(), sid))));
-        (st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len() != before, del)
+        st.lazy.pending.retain(|a| match a {
+            PendingAction::Bridge(op) => !(found_base.as_ref().is_some_and(|b| bridge_base(op) == b.as_deref()) && a.session().is_some_and(|sid| contains_id(ids, id_set.as_ref(), sid))),
+            _ => a.token_alive() && !(a.belongs_to_server(server) && a.session().is_some_and(|sid| contains_id(ids, id_set.as_ref(), sid))),
+        });
+        let mut need_load = false;
+        if !ready && st.lazy.opened_outbox.iter().any(|k| same_peer_key(k, server)) {
+            for sid in ids {
+                if !sid.is_empty() { need_load |= push_cancelled_session_in(st, server, sid); }
+            }
+        }
+        let p_after = st.lazy.pending.len();
+        (p_after + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len() != before, p_after < p_before, need_load, del)
     };
     if touched { s.kernel.slots.touch(&INBOX_SPLIT); }
-    for (base, session, id) in to_delete { delete_and_fence_cancelled(s, server, base, &session, &id); }
-    if driver::is_ready() {
+    for (base, _session, id) in to_delete { delete_outbox_row(base, id); }
+    if need_load { driver::request_load(s, false, None); }
+    if ready {
         with_server_or_active(s, server, |s| { for sid in ids { let _dropped = driver::drop_session(s, sid); } });
     }
+    if shrank { driver::schedule_drain_if_ready(s); }
 }

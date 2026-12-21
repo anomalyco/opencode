@@ -16,7 +16,7 @@ use super::machine::{self, Effect, Event, Found, Verdict};
 use super::{Check, Phase, Retry, SendFailedHost, Sent, SlowSend, State, outbox, reason, receipt, store};
 
 /// Steps prompt `id`'s machine and carries out what it says.
-pub(super) fn step_send(host: &mut dyn SendFailedHost, id: &str, event: Event) -> bool {
+pub fn step_send(host: &mut dyn SendFailedHost, id: &str, event: Event) -> bool {
     let (before, after, effects) = {
         let Some(s) = host.unsent_mut().get_mut(id) else { return false };
         let before = s.result();
@@ -66,7 +66,7 @@ fn send_effect(host: &mut dyn SendFailedHost, id: &str, effect: Effect) {
 }
 
 /// A prompt write's error (`Incoming::SendFailed`).
-pub(super) fn send_failed(host: &mut dyn SendFailedHost, id: &str, error: &WireError) -> bool {
+pub fn send_failed(host: &mut dyn SendFailedHost, id: &str, error: &WireError) -> bool {
     let (why, verdict) = {
         let Some(sent) = host.unsent().get(id) else { return false };
         if sent.phase == Phase::Accepted {
@@ -103,7 +103,7 @@ pub(super) fn send_failed(host: &mut dyn SendFailedHost, id: &str, error: &WireE
 }
 
 /// A successful read or reconnect retries receipts, with one bounded batch per session.
-pub(super) fn check_sends(host: &mut dyn SendFailedHost) {
+pub fn check_sends(host: &mut dyn SendFailedHost) {
     start_checks(host, true);
 }
 
@@ -149,7 +149,7 @@ fn start_checks(host: &mut dyn SendFailedHost, again: bool) {
 
 /// Drains storage mail and completed delivery receipt checks. A slow session's read never
 /// holds another session's receipts (or new prompts) behind it.
-pub(super) fn poll_sends(host: &mut dyn SendFailedHost) -> bool {
+pub fn poll_sends(host: &mut dyn SendFailedHost) -> bool {
     let mut changed = crate::queue::restore::retire_restores(host);
     changed |= outbox::take_mail(host);
     if host.unsent_untracked().checks.is_empty() {
@@ -211,12 +211,12 @@ fn apply_receipts(host: &mut dyn SendFailedHost, session: &str, batch: receipt::
 
 /// Positive evidence is usable even without a preceding reconnect, and from older pages.
 /// Absence on a limited latest page is NOT evidence that an older prompt never arrived.
-pub(super) fn judge_sends_by_page(host: &mut dyn SendFailedHost, _session: &str, messages: &[Message]) -> bool {
+pub fn judge_sends_by_page(host: &mut dyn SendFailedHost, _session: &str, messages: &[Message]) -> bool {
     messages.iter().fold(false, |changed, message| changed | accept_send(host, message.id()))
 }
 
 /// Marks any outbox prompt present in an inbox listing as admitted.
-pub(super) fn judge_sends_by_inbox(host: &mut dyn SendFailedHost, session: &str, ids: &[String]) -> bool {
+pub fn judge_sends_by_inbox(host: &mut dyn SendFailedHost, session: &str, ids: &[String]) -> bool {
     ids.iter().fold(false, |changed, id| {
         let present = host.inboxes().get(session).is_some_and(|ib| ib.item_revision(id).is_some());
         changed | (present && admitted_send(host, id))
@@ -239,7 +239,7 @@ fn move_to_inbox(host: &mut dyn SendFailedHost, sent: &Sent, skip_existing: bool
 
 /// An accepted follow-up still waits for the busy session. Move its offline echo
 /// into the inbox until delivery; an already delivered message must never move back.
-pub(super) fn admitted_send(host: &mut dyn SendFailedHost, id: &str) -> bool {
+pub fn admitted_send(host: &mut dyn SendFailedHost, id: &str) -> bool {
     let durable = host.unsent().durable(id);
     if let Some(sent) = durable
         && host.inboxes().get(&sent.session).is_some_and(|ib| {
@@ -265,7 +265,7 @@ pub(super) fn admitted_send(host: &mut dyn SendFailedHost, id: &str) -> bool {
 
 /// A server cancellation is final. Delete the journal row and local echo now,
 /// so even a pending Missing receipt has no send left to retry.
-pub(super) fn drop_cancelled(host: &mut dyn SendFailedHost, session: &str, id: &str) -> bool {
+pub fn drop_cancelled(host: &mut dyn SendFailedHost, session: &str, id: &str) -> bool {
     let log = host.unsent_untracked();
     if id.is_empty() || log.get(id).is_some_and(|s| s.session != session) {
         return false;
@@ -281,7 +281,7 @@ pub(super) fn drop_cancelled(host: &mut dyn SendFailedHost, session: &str, id: &
 }
 
 /// Marks prompt `id` as admitted by the server.
-pub(super) fn accept_send(host: &mut dyn SendFailedHost, id: &str) -> bool {
+pub fn accept_send(host: &mut dyn SendFailedHost, id: &str) -> bool {
     step_send(host, id, Event::Admitted)
 }
 
@@ -303,7 +303,7 @@ fn fail_send(host: &mut dyn SendFailedHost, id: &str) {
 }
 
 /// Retry on a local prompt that failed: the same request, under its own id.
-pub(super) fn retry_send(host: &mut dyn SendFailedHost, id: &str) {
+pub fn retry_send(host: &mut dyn SendFailedHost, id: &str) {
     let Some(sent) = host.unsent().get(id).filter(|s| s.state() == State::Failed).cloned() else { return };
     let Some(prompt) = sent.prompt.clone() else { return };
     let write = host.send_write(&sent.session, prompt);
@@ -318,7 +318,7 @@ pub(super) fn retry_send(host: &mut dyn SendFailedHost, id: &str) {
 }
 
 /// Moves a local failed prompt back into an empty composer for editing.
-pub(super) fn edit_failed_send(host: &mut dyn SendFailedHost, id: &str) {
+pub fn edit_failed_send(host: &mut dyn SendFailedHost, id: &str) {
     let Some(sent) = host.unsent().get(id).filter(|s| s.state() == State::Failed).cloned() else { return };
     if !host.is_session_here(&sent.session) || !host.composer().text.is_empty() || host.composer_has_attachments() {
         return;

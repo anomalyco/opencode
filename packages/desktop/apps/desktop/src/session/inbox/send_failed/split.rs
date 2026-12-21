@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use opencode_feature_inbox::queue::{Removed, machine};
 use opencode_feature_inbox::send_failed::outbox::{allocate_seq_between, record_first_after};
 use opencode_feature_inbox::send_failed::store::next_seq;
-use opencode_feature_inbox::send_failed::{Phase, SendFailedHost, Sent, reason};
+use opencode_feature_inbox::send_failed::{Phase, SendFailedHost, Sent, State, reason, split_bridge};
 use opencode_i18n::t;
 use opencode_kit::client::{Prompt, Write};
 use opencode_kit::model::{self, Delivery, InboxChange, InboxItem, Message};
@@ -27,13 +27,11 @@ use opencode_ui::prompt_history::Entry;
 use rune::{El, Key, KeyEvent, Tracked, Tx};
 
 use crate::jobs::Apply;
-use opencode_feature_inbox::send_failed::split_bridge;
-
 use super::driver;
 use crate::queue::split::lazy::{
     ItemOp, PendingAction, PendingDraft, PendingFirst, PendingItem, PendingOutboxAction,
     PendingReorder, PendingReplayStart, PendingSend, PendingSendFailed, PendingSendId,
-    PendingUnwithdraw, SendOp, is_stale, push_non_send,
+    PendingUnwithdraw, SendOp, has_pending_actions, is_stale, push_pending,
     reload_or_toast, request_load, retry_load,
     record_failed_unjournaled, record_restored_context, take_failed_unjournaled,
     take_pending_send, take_pending_send_entry, take_stale_journaled,
@@ -41,7 +39,7 @@ use crate::queue::split::lazy::{
 use crate::queue::split::{INBOX_SPLIT, ready_module};
 use crate::queue::{QUEUE_OPS, QueueHost};
 use crate::send_failed::ledger::{
-    CancelledEntry, FailedUnjournaled, InFlightPersist, RestoredContext, ServerOrigin,
+    FailedUnjournaled, InFlightPersist, RestoredContext, ServerOrigin,
     StaleJournaled, begin_persist, persist_state, remove_in_flight, settle_persist_err,
     settle_persist_ok, take_failed_in_flight,
 };
@@ -201,14 +199,7 @@ pub(crate) fn delete_and_fence_cancelled(s: &mut App, server: &ServerKey, base: 
         with_server_or_active(s, server, |s| { let _dropped = driver::drop_cancelled(s, sid, id); });
         return;
     }
-    let need_load = {
-        let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
-        if !st.lazy.cancelled_outbox.iter().any(|c| same_peer_key(&c.server, server) && c.id == id) {
-            st.lazy.cancelled_outbox.push(CancelledEntry { server: server.clone(), session: sid.to_owned(), id: id.to_owned() });
-        }
-        st.lazy.cancelled_outbox.len() >= 256
-    };
-    if need_load { driver::request_load(s, false, None); }
+    super::ledger::record_cancelled_entry(s, server, sid, id);
 }
 
 fn record_cancelled(s: &mut App, sid: &str, id: &str) {
@@ -299,9 +290,8 @@ pub(crate) fn enqueue_start(s: &mut App, sent: Sent, write: &Write) -> bool {
     if matches!(Tracked::untracked(&s.route), Route::Draft(_)) && sent.draft == Entry::of(Tracked::untracked(&s.composer)) {
         s.sync_history();
         let req = PendingReplayStart { origin: ActionOrigin::capture(s), guard: None };
-        let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
-        st.lazy.pending.retain(|a| !matches!(a, PendingAction::ReplayStart(_)));
-        push_non_send(&mut st.lazy.pending, PendingAction::ReplayStart(Box::new(req)));
+        s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending.retain(|a| !matches!(a, PendingAction::ReplayStart(_)));
+        push_pending(s, PendingAction::ReplayStart(Box::new(req)));
     }
     driver::request_load(s, true, None);
     false
@@ -313,6 +303,7 @@ pub(crate) fn enqueue_prompt(s: &mut App, sent: Sent, write: Write) -> bool {
 }
 
 fn queue_send(s: &mut App, sent: Sent, write: Write, admitted: bool, first: bool) -> bool {
+    if driver::is_ready() && !has_pending_actions(s) { return driver::enqueue_prompt_now(s, sent, write, admitted && first); }
     let Some(operation) = write_to_operation(&write, admitted && first) else { return false };
     if driver::is_stale() { toast_load_failure(s, "Outbox", true); return false; }
     if s.kernel.slots.try_untracked(&INBOX_SPLIT).is_some_and(|st| st.lazy.pending.len() >= MAX_PENDING_ACTIONS) {
@@ -367,6 +358,7 @@ fn queue_send(s: &mut App, sent: Sent, write: Write, admitted: bool, first: bool
     let server_key = origin.server.clone();
     s.unsent.note(placeholder);
     let entry = PendingSend { origin, sent, context: Vec::new(), write, operation, why, admitted, first, durable_base, seq, persist_failed };
+    driver::sync_bridge(s);
     {
         let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
         if !st.lazy.opened_outbox.iter().any(|k| same_peer_key(k, &server_key)) { st.lazy.opened_outbox.push(server_key.clone()); }
@@ -385,7 +377,11 @@ pub(crate) fn admit_with(s: &mut App, sid: &str, mut prompt: Prompt, delivery: D
     let sent = Sent::new(sid, &id, Entry::of(&s.composer), files, prompt.attachments.clone(), true).with_prompt(&prompt);
     let write = s.send_write(sid, prompt);
     let journaled = s.can_write();
-    if journaled {
+    let direct = journaled && driver::is_ready() && !has_pending_actions(s);
+    if direct {
+        let paths = sent.paths.clone();
+        if !driver::enqueue_prompt_now(s, sent, write, first) { s.composer_ext.attach.paths.extend(paths); return false; }
+    } else if journaled {
         let paths = sent.paths.clone();
         if !queue_send(s, sent, write, true, first) { s.composer_ext.attach.paths.extend(paths); return false; }
     } else {
@@ -398,7 +394,7 @@ pub(crate) fn admit_with(s: &mut App, sid: &str, mut prompt: Prompt, delivery: D
     model::set_user_files(&id, std::mem::take(&mut s.composer_ext.attach.files));
     model::set_user_comments(&id, s.kernel.slots.get_mut(&crate::quote::QUOTE).take());
     s.clear_line_comments(sid);
-    s.inboxes.entry(sid.to_owned()).or_default().upsert(item);
+    if direct && s.unsent.state(&id) == Some(State::Waiting) { driver::show_outbox(s); } else { s.inboxes.entry(sid.to_owned()).or_default().upsert(item); }
     s.composer.clear();
     if delivery == Delivery::Steer { s.steered(sid, &id); }
     else if first && !journaled { first_queued(s, sid, &id, Vec::new(), false); }
@@ -507,7 +503,7 @@ pub(crate) fn first_queued(s: &mut App, sid: &str, id: &str, after: Vec<String>,
     if is_stale(s) { return; }
     let (session_known, session_dir) = session_meta(s, sid);
     let entry = PendingFirst { origin: ServerOrigin::capture(s), session: sid.to_owned(), session_known, session_dir, id: id.to_owned(), after, force };
-    push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::First(Box::new(entry)));
+    push_pending(s, PendingAction::First(Box::new(entry)));
     request_load(s, false, false, None);
 }
 
@@ -520,7 +516,7 @@ pub(crate) fn queue_item_op(s: &mut App, sid: &str, id: &str, op: ItemOp, tx: Op
     if is_stale(s) { toast_load_failure(s, t!("rune.queue.label"), true); return; }
     s.sync_history();
     let entry = PendingItem { origin: ActionOrigin::capture_for_session(s, Some(sid)), session: sid.to_owned(), id: id.to_owned(), op };
-    push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::Item(Box::new(entry)));
+    push_pending(s, PendingAction::Item(Box::new(entry)));
     request_load(s, true, true, tx);
 }
 
@@ -528,7 +524,7 @@ pub(crate) fn queue_draft_op(s: &mut App, sid: &str, id: &str, edit: bool, tx: O
     if is_stale(s) { toast_load_failure(s, t!("rune.queue.label"), true); return; }
     s.sync_history();
     let entry = PendingDraft { origin: ActionOrigin::capture(s), session: sid.to_owned(), id: id.to_owned(), draft_fp: composer_fingerprint(s), edit };
-    push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::Draft(Box::new(entry)));
+    push_pending(s, PendingAction::Draft(Box::new(entry)));
     request_load(s, true, true, tx);
 }
 
@@ -541,7 +537,7 @@ pub(crate) fn reorder_queued(s: &mut App, sid: &str, ids: Vec<String>) {
     }) else { return };
     s.sync_history();
     let entry = PendingReorder { origin: ActionOrigin::capture_for_session(s, Some(sid)), session: sid.to_owned(), revision, expected_order, ids };
-    push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::Reorder(Box::new(entry)));
+    push_pending(s, PendingAction::Reorder(Box::new(entry)));
     request_load(s, true, true, None);
 }
 
@@ -549,7 +545,7 @@ pub(crate) fn unwithdraw(s: &mut App, sid: &str, removed: Removed) {
     if is_stale(s) { toast_load_failure(s, t!("rune.queue.label"), true); return; }
     let (session_known, session_dir) = session_meta(s, sid);
     let entry = PendingUnwithdraw { origin: ServerOrigin::capture(s), session: sid.to_owned(), session_known, session_dir, removed, draft_fp: composer_fingerprint(s) };
-    push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::Unwithdraw(Box::new(entry)));
+    push_pending(s, PendingAction::Unwithdraw(Box::new(entry)));
     request_load(s, true, true, None);
 }
 
@@ -568,7 +564,7 @@ pub(crate) fn send_failed(s: &mut App, id: &str, err: &WireError) -> bool {
     if sent.phase == Phase::Accepted { return true; }
     if driver::is_stale() { toast_load_failure(s, "Outbox", true); return true; }
     let entry = PendingSendFailed { origin: ServerOrigin::capture(s), id: id.to_owned(), error: err.clone() };
-    push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::SendFailed(Box::new(entry)));
+    push_pending(s, PendingAction::SendFailed(Box::new(entry)));
     driver::request_load(s, true, None);
     true
 }
@@ -587,9 +583,10 @@ pub(crate) fn send_id_op(s: &mut App, id: &str, op: SendOp) -> bool {
         return true;
     }
     let _ = take_failed_unjournaled(s, &server, id);
+    if driver::is_ready() && !has_pending_actions(s) { return driver::send_id_now(s, id, op); }
     if s.unsent.get(id).is_none() || driver::is_stale() { return false; }
     let entry = PendingSendId { origin: ServerOrigin::capture(s), id: id.to_owned(), op };
-    push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::SendId(Box::new(entry)));
+    push_pending(s, PendingAction::SendId(Box::new(entry)));
     driver::request_load(s, false, None);
     true
 }
@@ -637,7 +634,7 @@ pub(crate) fn outbox_action(s: &mut App, id: &str, action: &str) {
             return;
         }
     }
-    if action == "outbox-retry" {
+    if action == "outbox-retry" && !driver::is_ready() {
         if driver::is_stale() { if !reload_browser_page() { toast_load_failure(s, "Outbox", true); } return; }
         driver::request_load(s, true, None);
         return;
@@ -645,7 +642,7 @@ pub(crate) fn outbox_action(s: &mut App, id: &str, action: &str) {
     if driver::is_stale() { toast_load_failure(s, "Outbox", true); return; }
     if s.unsent.durable(id).is_some() {
         let entry = PendingOutboxAction { origin: ServerOrigin::capture(s), id: id.to_owned(), action: action.to_owned() };
-        push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::OutboxAction(Box::new(entry)));
+        push_pending(s, PendingAction::OutboxAction(Box::new(entry)));
         driver::request_load(s, true, None);
     }
 }
@@ -654,7 +651,7 @@ fn has_probe_hit(s: &App) -> bool { s.kernel.slots.try_untracked(&INBOX_SPLIT).i
 
 pub(crate) fn tick_outbox(s: &mut App, tx: &mut Tx) -> bool {
     let unsent = Tracked::untracked(&s.unsent);
-    if (unsent.session_ids().next().is_some() && (unsent.waiting_for_link() || unsent.slow_writes(*s.clock))) || has_probe_hit(s) {
+    if (unsent.session_ids().next().is_some() && (unsent.waiting_for_link() || unsent.slow_writes(*s.clock))) || has_probe_hit(s) || driver::has_pending_send_ops(s) {
         let retry = match driver::load_retry(s) {
             driver::LoadRetry::Now => true,
             driver::LoadRetry::Wait(delay) => { tx.wake_after(std::time::Duration::from_secs_f64(delay)); false }
@@ -666,7 +663,7 @@ pub(crate) fn tick_outbox(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn pump_outbox(s: &mut App) -> bool {
-    if Tracked::untracked(&s.unsent).waiting_for_link() || has_probe_hit(s) {
+    if Tracked::untracked(&s.unsent).waiting_for_link() || has_probe_hit(s) || driver::has_pending_send_ops(s) {
         let retry = matches!(driver::load_retry(s), driver::LoadRetry::Now);
         driver::request_load(s, retry, None);
     }

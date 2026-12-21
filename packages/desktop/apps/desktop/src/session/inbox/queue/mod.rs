@@ -364,12 +364,12 @@ impl QueueHost for App {
         let key = self.checkout.active_untracked().clone();
         match job {
             QueueJob::DeferFailed { session, attempt, now } => self.later(Box::new(move |app: &mut App, tx| {
-                crate::servers::runtime::with_server(app, &key, |app| apply_reply(app, QueueReply::DeferredFailed { session, attempt, now }, tx));
+                crate::servers::runtime::with_server(app, &key, |app| finish_reply(app, QueueReply::DeferredFailed { session, attempt, now }, tx));
             })),
             QueueJob::Restore(task) => self.job_async(move |srv| async move {
                 let reply = execute_restore(&srv, task).await;
                 Box::new(move |app: &mut App, tx: &mut Tx| {
-                    crate::servers::runtime::with_server(app, &key, |app| apply_reply(app, reply, tx));
+                    crate::servers::runtime::with_server(app, &key, |app| finish_reply(app, reply, tx));
                 }) as crate::jobs::Apply
             }),
             QueueJob::Rewrite(task) => {
@@ -379,12 +379,12 @@ impl QueueHost for App {
                     let reply = execute_rewrite(&srv, task, move |update| {
                         let k = progress_key.clone();
                         deliver(Box::new(move |app: &mut App, tx| {
-                            crate::servers::runtime::with_server(app, &k, |app| apply_reply(app, update, tx));
+                            crate::servers::runtime::with_server(app, &k, |app| finish_reply(app, update, tx));
                         }));
                     })
                     .await;
                     Box::new(move |app: &mut App, tx: &mut Tx| {
-                        crate::servers::runtime::with_server(app, &key, |app| apply_reply(app, reply, tx));
+                        crate::servers::runtime::with_server(app, &key, |app| finish_reply(app, reply, tx));
                     }) as crate::jobs::Apply
                 });
             }
@@ -393,6 +393,12 @@ impl QueueHost for App {
     fn submit_alternate(&mut self, tx: &mut Tx) { self.submit(true, tx); }
     fn send_failed(&self) -> Option<&dyn SendFailedHost> { Some(self) }
     fn send_failed_mut(&mut self) -> Option<&mut dyn SendFailedHost> { Some(self) }
+}
+
+fn finish_reply(app: &mut App, reply: QueueReply, tx: &mut Tx) {
+    apply_reply(app, reply, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { let _ran = crate::send_failed::driver::sync_and_drain(app, tx); }
 }
 
 impl App {
