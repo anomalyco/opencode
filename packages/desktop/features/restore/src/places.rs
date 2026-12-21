@@ -23,12 +23,13 @@ mod due;
 mod settle;
 mod value;
 
-use due::{poll_due, poll_preview_due};
+pub use due::poll_due;
+use due::poll_preview_due;
 use settle::{Change, WriteState};
 pub(crate) use settle::{Settle, SettleEffect, SettleEvent};
+pub use value::round_at;
 use value::{
-    StructStamp, arm_wake, build_places_value, collect_places, opened_rows, round_at, same_place,
-    same_places,
+    StructStamp, arm_wake, build_places_value, collect_places, opened_rows, same_place, same_places,
 };
 
 const KEY: &str = "rune.timeline";

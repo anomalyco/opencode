@@ -43,6 +43,7 @@ use session_view::palette::Pal;
 
 use super::CONNECT;
 use super::fallback;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) use super::fallback::reload_browser_page;
 pub(crate) use super::jobs::{spawn_connect_job_on, spawn_mcp_job_on};
 pub(crate) use super::pending::SplitOverlay;

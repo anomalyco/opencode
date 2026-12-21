@@ -1,5 +1,6 @@
 //! Wire formatting, response parsing, and off-thread HTTP execution for background shell requests.
 
+use opencode_kit::async_task::BoxFuture;
 use opencode_kit::client::{JobEndpoint, Server};
 use opencode_kit::model::{JobInfo, JobListScope};
 use opencode_kit::wire_error::{WireError, WireKind};
@@ -97,6 +98,45 @@ fn is_session_missing(err: &WireError) -> bool {
     )
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn stop_subagent(
+    srv: &Server,
+    sessions: Vec<String>,
+    jobs: Vec<String>,
+    fallback_jobs: Vec<String>,
+    shells: Vec<(String, String)>,
+) -> BoxFuture<'_, bool> {
+    Box::pin(async move {
+        // Cancel background jobs before interrupting sessions so a finishing job
+        // cannot wake the subagent back up mid-stop (`session/stop-tree.ts`).
+        let mut ok = true;
+        for job in &jobs {
+            ok &= matches!(srv.cancel_job(job).await, Ok(JobEndpoint::Supported(())));
+        }
+        for job in &fallback_jobs {
+            // A subagent's durable job ID is its child session ID (`subagent-job.ts`);
+            // older servers without `/api/experimental/job` return `Unsupported`.
+            ok &= srv.cancel_job(job).await.is_ok();
+        }
+        for (id, directory) in &shells {
+            let path = shell_path(id, directory);
+            ok &= match srv.write("DELETE", &path, None).await {
+                Ok(_) => true,
+                Err(e) if is_shell_missing(&e) => true,
+                Err(_) => false,
+            };
+        }
+        for session in &sessions {
+            ok &= match srv.interrupt(session).await {
+                Ok(_) => true,
+                Err(e) if is_session_missing(&e) => true,
+                Err(_) => false,
+            };
+        }
+        ok
+    })
+}
+
 /// Executes a [`SubagentRequest`] off the UI thread against the live [`Server`].
 pub async fn execute_request(srv: &Server, request: SubagentRequest) -> SubagentReply {
     match request {
@@ -108,17 +148,17 @@ pub async fn execute_request(srv: &Server, request: SubagentRequest) -> Subagent
             }
         }
         SubagentRequest::ReadPanelOutput { scope, panel_attempt, id, directory, attempt, cursor } => {
-            let path = format!("/api/shell/{}/output?{}&cursor={cursor}", encode_component(&id), location(&directory));
+            let path = shell_output_path(&id, &directory, cursor);
             let page = srv.get(&path).await.map(|v| page_of(&v)).map_err(|e| is_shell_missing(&e));
             SubagentReply::PanelOutput { scope, panel_attempt, id, attempt, page }
         }
         SubagentRequest::ReadFollowOutput { scope, id, directory, generation, attempt, cursor } => {
-            let path = format!("/api/shell/{}/output?{}&cursor={cursor}", encode_component(&id), location(&directory));
+            let path = shell_output_path(&id, &directory, cursor);
             let page = srv.get(&path).await.map(|v| page_of(&v)).map_err(|e| is_shell_missing(&e));
             SubagentReply::FollowOutput { scope, id, generation, attempt, page }
         }
         SubagentRequest::LoadEnded { scope, id, directory, attempt } => {
-            let path = format!("/api/shell/{}?{}", encode_component(&id), location(&directory));
+            let path = shell_path(&id, &directory);
             let info = srv.get(&path).await.ok().map(|v| {
                 let d = v.get("data").unwrap_or(&v);
                 // A shell still running when asked was removed by a Stop.
@@ -134,35 +174,9 @@ pub async fn execute_request(srv: &Server, request: SubagentRequest) -> Subagent
         SubagentRequest::Stop { scope, attempt, target } => {
             let reconcile = matches!(target, StopTarget::Subagent { .. });
             let ok = match target {
-                StopTarget::Shell { id, directory } => srv.write("DELETE", &format!("/api/shell/{}?{}", encode_component(&id), location(&directory)), None).await.is_ok(),
+                StopTarget::Shell { id, directory } => srv.write("DELETE", &shell_path(&id, &directory), None).await.is_ok(),
                 StopTarget::Subagent { sessions, jobs, fallback_jobs, shells } => {
-                    // Cancel background jobs before interrupting sessions so a finishing job
-                    // cannot wake the subagent back up mid-stop (`session/stop-tree.ts`).
-                    let mut ok = true;
-                    for job in &jobs {
-                        ok &= matches!(srv.cancel_job(job).await, Ok(JobEndpoint::Supported(())));
-                    }
-                    for job in &fallback_jobs {
-                        // A subagent's durable job ID is its child session ID (`subagent-job.ts`);
-                        // older servers without `/api/experimental/job` return `Unsupported`.
-                        ok &= srv.cancel_job(job).await.is_ok();
-                    }
-                    for (id, directory) in &shells {
-                        let path = format!("/api/shell/{}?{}", encode_component(id), location(directory));
-                        ok &= match srv.write("DELETE", &path, None).await {
-                            Ok(_) => true,
-                            Err(e) if is_shell_missing(&e) => true,
-                            Err(_) => false,
-                        };
-                    }
-                    for session in &sessions {
-                        ok &= match srv.interrupt(session).await {
-                            Ok(_) => true,
-                            Err(e) if is_session_missing(&e) => true,
-                            Err(_) => false,
-                        };
-                    }
-                    ok
+                    stop_subagent(srv, sessions, jobs, fallback_jobs, shells).await
                 }
                 StopTarget::Job { job } => matches!(srv.cancel_job(&job).await, Ok(JobEndpoint::Supported(()))),
             };
@@ -181,9 +195,30 @@ pub async fn execute_request(srv: &Server, request: SubagentRequest) -> Subagent
 
 fn location(directory: &str) -> String { format!("location%5Bdirectory%5D={}", encode_component(directory)) }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn shell_path(id: &str, directory: &str) -> String {
+    format!("/api/shell/{}?{}", encode_component(id), location(directory))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn shell_output_path(id: &str, directory: &str, cursor: u64) -> String {
+    format!("/api/shell/{}/output?{}&cursor={cursor}", encode_component(id), location(directory))
+}
+
 /// Percent-encodes a URL path segment or query parameter value.
 fn encode_component(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
 }
 
 fn page_of(v: &Value) -> Page {

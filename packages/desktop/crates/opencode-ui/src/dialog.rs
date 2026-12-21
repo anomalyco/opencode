@@ -248,8 +248,14 @@ pub fn compact_option_row(p: &Pal, key: String, label: String, active: bool, gap
 }
 
 /// `Bar::MenuScroll` listbox scroller (`role="listbox"`, `scroll_h` tall).
+#[inline]
 pub fn compact_listbox_scroll<S: 'static>(key: &'static str, label: &'static str, p: &Pal, scroll_h: f32, list: El) -> El {
-    scroller(key).bar(Bar::MenuScroll).build::<S>(p, col().role("listbox").label_static(label).w_full().h(scroll_h), list)
+    compact_listbox_scroll_inner(key, label, p, scroll_h, list)
+}
+
+#[inline(never)]
+fn compact_listbox_scroll_inner(key: &'static str, label: &'static str, p: &Pal, scroll_h: f32, list: El) -> El {
+    scroller(key).bar(Bar::MenuScroll).build::<()>(p, col().role("listbox").label_static(label).w_full().h(scroll_h), list)
 }
 
 /// `.command-palette-compact` dialog card (`12 pt` rounded `p.bg_base` surface with `p.overlay`
@@ -264,7 +270,13 @@ pub fn compact_dialog_card(p: &Pal, card: CompactCard, size: [f32; 2], search: E
 }
 
 /// List-surface dialog card (`DialogKind::List`, `clip_soft(0.0)`), ready for sizing and children.
+#[inline]
 pub fn compact_list_surface(p: &Pal, key: &'static str, label: impl Into<String>) -> El {
+    compact_list_surface_inner(p, key, label.into())
+}
+
+#[inline(never)]
+fn compact_list_surface_inner(p: &Pal, key: &'static str, label: String) -> El {
     dialog_card(p, DialogKind::List).key(key).label(label).clip_soft(0.0)
 }
 

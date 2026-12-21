@@ -25,11 +25,11 @@ use super::pending::{
     modal_valid_shallow, replay_bulk_deletes, replay_commands, replay_interactive, replay_modal,
     stale_modal_valid, surface_is_clear,
 };
-use super::wake::{WakeGate, arm_deadline, build_poll_waker};
 use super::{SESSION_MENU_SPLIT, SessionMenuModule, SessionMenuSplit, ready_module};
 use crate::App;
 use crate::surfaces::split::{
-    LoadPhase, push_bounded, slot_failed_stale, toast_load_failure, wake_app,
+    LoadPhase, WakeGate, arm_deadline, build_poll_waker, push_bounded, slot_failed_stale,
+    toast_load_failure, wake_app,
 };
 
 const SURFACE_NAME: &str = "session menu";

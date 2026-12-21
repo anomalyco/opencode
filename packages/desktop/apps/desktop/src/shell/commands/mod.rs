@@ -307,18 +307,6 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             .when(is_live),
     );
     b.add_command(
-        CommandEntry::<App>::from_key(
-            "secret.set",
-            opencode_i18n::key!("command.secret.set"),
-            order::SECRET_SET,
-            |s, tx| crate::session::composer::secrets::open_add(s, "", tx),
-        )
-        .describe(opencode_i18n::key!("command.secret.set.description"))
-        .slash("secret")
-        .slash_words(|s, args, tx| crate::session::composer::secrets::open_from_command(s, args, tx))
-        .when(|s| s.has_composer() && crate::session::meta::flags::env_secrets_for_composer(s)),
-    );
-    b.add_command(
         CommandEntry::<App>::from_key("session.compact", opencode_i18n::key!("command.session.compact"), order::COMPACT, compact)
             .describe(opencode_i18n::key!("command.session.compact.description"))
             .slash("compact")

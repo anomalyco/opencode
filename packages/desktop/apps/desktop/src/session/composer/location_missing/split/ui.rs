@@ -1,5 +1,5 @@
 //! Visible `LazyView` loading/failure placeholders and Retry/Reload prompts for the split `wasm32`
-//! `composer_guards` chunk (`location_missing`, `go_limit`, `free_limit`, `composer::secrets`, and
+//! `composer_guards` chunk (`location_missing`, `go_limit`, `free_limit`, and
 //! `deep_links`).
 
 #![deny(unsafe_code)]
@@ -14,7 +14,7 @@ use opencode_ui::widgets::{
 };
 use rune::lazy::{LazyError, LazyState, LazyView};
 use rune::split::SplitError;
-use rune::{Cx, El, Tracked, Tx, col, el, row, text};
+use rune::{Cx, El, Tracked, Tx, col, row, text};
 use rune_kit::ButtonVariant;
 
 use super::ComposerGuardsSplit;
@@ -273,59 +273,6 @@ pub(super) fn free_limit_panel(p: &Pal) -> El {
         .elevate(p.raised)
         .padding(12.0)
         .child(inner)
-}
-
-pub(super) fn secrets_bar(split: &ComposerGuardsSplit, p: &Pal) -> El {
-    let title = t!("settings.secrets.action.add");
-    let spec = FailedSpec {
-        label: "secret editor",
-        fail_key: "secrets-split-failed",
-        reload_key: "secrets-split-reload",
-        retry_key: "secrets-split-retry",
-        dismiss: Some((t!("common.close"), "secrets-split-close", |s, tx| {
-            crate::session::composer::secrets::cancel(s, tx);
-        })),
-    };
-    let body = LazyView::new(&split.slot)
-        .region("secrets-split-region", title)
-        .region_role("group")
-        .placeholder(|| skeleton_lines(p, "secrets-split-skeleton", 140.0, 220.0, 10.0))
-        .failed(|err| failed_body(p, ErrKind::from_lazy(err), spec, 10.0))
-        .ready(|_| skeleton_lines(p, "secrets-split-skeleton", 140.0, 220.0, 10.0))
-        .finish()
-        .w_full();
-    el().key("composer-secret-bar")
-        .w_full()
-        .px(8.0)
-        .pt(8.0)
-        .child(
-            col()
-                .w_full()
-                .radius(8.0)
-                .fill(p.layer1)
-                .border(0.5, p.border_muted)
-                .child(body),
-        )
-}
-
-pub(super) fn secrets_chips(split: &ComposerGuardsSplit, p: &Pal, count: usize) -> Vec<El> {
-    let title = t!("settings.secrets.title");
-    let spec = FailedSpec {
-        label: "attached secrets",
-        fail_key: "secrets-chips-split-failed",
-        reload_key: "secrets-chips-split-reload",
-        retry_key: "secrets-chips-split-retry",
-        dismiss: None,
-    };
-    let width = (84.0 + (count.min(4) as f32) * 16.0).min(160.0);
-    let body = LazyView::new(&split.slot)
-        .region("secrets-chips-split-region", title)
-        .region_role("group")
-        .placeholder(|| skeleton_bar(p, width, 24.0, 0.45))
-        .failed(|err| failed_body(p, ErrKind::from_lazy(err), spec, 8.0))
-        .ready(|_| skeleton_bar(p, width, 24.0, 0.45))
-        .finish();
-    vec![el().key("composer-secret-chips-loading").self_start().radius(6.0).child(body)]
 }
 
 pub(super) fn deep_link_dialog(

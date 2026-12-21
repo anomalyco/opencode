@@ -2,7 +2,7 @@
 
 use opencode_i18n::t;
 use opencode_kit::path;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 
 use super::COLLAPSE;
 use super::delete::{self, Effect, Event, Skip, Target};
@@ -11,6 +11,9 @@ use super::list::sessions_in;
 use crate::WORKTREE_DELETE_OVERLAY_ID;
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
+
+/// Keyed wake for worktree inspect/delete/collapse timers (`0x0700_0D00_...`, even, disjoint).
+const WORKTREE_TIMER_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0D00_0000_0000);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Due {
@@ -57,15 +60,12 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
         return false;
     };
     if earliest > now {
-        tx.wake_after(std::time::Duration::from_millis(earliest.saturating_sub(now).max(1) as u64));
+        tx.wake_after_key(WORKTREE_TIMER_WAKE_KEY, std::time::Duration::from_millis(earliest.saturating_sub(now).max(1) as u64));
         return false;
     }
     let st = &mut s.settings_pages_mut().worktrees;
     let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut st.timers).into_iter().partition(|(at, _)| *at <= now);
     st.timers = later;
-    if let Some(next) = st.timers.iter().map(|(at, _)| *at).min() {
-        tx.wake_after(std::time::Duration::from_millis((next - now).max(0) as u64));
-    }
     for (_, d) in &due {
         let event = match *d {
             Due::Inspect(attempt) => Event::InspectTimedOut { attempt },
@@ -77,6 +77,11 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
             }
         };
         dispatch(s, event);
+    }
+    if let Some(next) = s.settings_pages().worktrees.timers.iter().map(|(at, _)| *at).min() {
+        tx.wake_after_key(WORKTREE_TIMER_WAKE_KEY, std::time::Duration::from_millis(next.saturating_sub(now).max(0) as u64));
+    } else {
+        tx.cancel_wake(WORKTREE_TIMER_WAKE_KEY);
     }
     !due.is_empty()
 }

@@ -14,6 +14,10 @@ use opencode_feature_automations::{DELETE_OVERLAY_ID, State};
 
 use super::split::{self, AUTOMATIONS_SPLIT};
 
+#[cfg(target_arch = "wasm32")]
+#[path = "panels_split.rs"]
+mod panels_split;
+
 pub(crate) static AUTOMATIONS: Slot<State> = Slot::new();
 
 impl AutomationsHost for App {
@@ -277,7 +281,11 @@ impl Feature<App> for AutomationsFeature {
                 .set_waker(w);
             #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             split::init_eager(s);
+            #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+            panels_split::install_eager();
         });
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        builder.add_setup("panel_chrome.waker", panels_split::setup_waker);
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "automations.open",

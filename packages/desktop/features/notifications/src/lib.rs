@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, Once, Weak};
 use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
 
-pub use actions::{Ask, Choice, Outcome, WaitState};
+pub use actions::{Ask, Choice, Outcome, WaitState, has_ready_wait};
 pub use events::{notify_event, notify_resync_request, notify_resync_session};
 pub use extensions::{
     EXT_CAP, clear_all_extensions, clear_extension, extension_notifications_allowed,
@@ -134,6 +134,8 @@ pub struct Notifier {
     /// Registered `(id, waker)` keeping this window's weak entry in [`WAKERS`] alive for the
     /// lifetime of the window and unregistered on [`Drop`].
     waker: Option<(u64, Waker)>,
+    /// Whether this window's keyed wait wake is armed (`Cell` avoids dirtying `notifier_mut`).
+    wait_wake_armed: std::cell::Cell<bool>,
 }
 
 impl Drop for Notifier {
@@ -275,6 +277,11 @@ impl Notifier {
     /// Whether this window posts to the system's notifications.
     pub fn shows(&self) -> bool {
         matches!(self.state, SinkState::Ready(_))
+    }
+
+    /// Whether this window has an armed timer waiting for an actionable click's request.
+    pub fn has_waiting_action(&self) -> bool {
+        self.wait_wake_armed.get()
     }
 
     /// A click on a notification, from any thread: it waits for its window's poll.
@@ -535,7 +542,7 @@ pub fn on_action(host: &mut dyn NotificationsHost, click: &rune_notify::Click, w
 pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
     sync_sink(host, false);
     let mut opened = false;
-    let mut waiting = false;
+    let mut earliest_due: Option<rune::time::Instant> = None;
     for mut queued in actions::take_and_wake(host) {
         let click = &queued.click;
         if click.get("kind") == Some("plugin") {
@@ -579,9 +586,9 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
                 opened = true;
                 continue;
             }
-            actions::Outcome::Wait => {
+            actions::Outcome::Wait(due) => {
                 actions::push_queued(queued);
-                waiting = true;
+                earliest_due = Some(earliest_due.map_or(due, |prev| prev.min(due)));
                 continue;
             }
             actions::Outcome::Open => {}
@@ -604,9 +611,7 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
         host.open_session_from_notification(&server, open_id, tx);
         opened = true;
     }
-    if waiting {
-        tx.wake_after(actions::POLL_INTERVAL);
-    }
+    actions::sync_wait_wake(&host.notifier().wait_wake_armed, earliest_due, tx);
     opened
 }
 

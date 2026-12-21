@@ -528,12 +528,11 @@ fn code_line_width_cached(source: &str) -> f32 {
     })
 }
 
-fn code_card_overflows(
-    c: &rune_kit::CodeFrame<'_>,
-    scale: f32,
-    overflow_frame: Option<&str>,
-) -> bool {
-    if c.overflows_at(scale) {
+/// Whether a line of `c` runs past its card, unwrapped. The card's hairline border takes no
+/// layout width, so this holds at every display scale; `inset_x` counts the card's own padding
+/// and any list, quote or bubble indent around it.
+fn code_card_overflows(c: &rune_kit::CodeFrame<'_>, overflow_frame: Option<&str>) -> bool {
+    if c.overflows() {
         return true;
     }
     let Some(frame) = overflow_frame else {
@@ -543,13 +542,7 @@ fn code_card_overflows(
     if widest <= 0.0 {
         return false;
     }
-    let s = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let border_side = (0.5 * s + 1.0 / 64.0).floor().max(1.0) / s;
-    let needed = widest + 24.0 + 2.0 * border_side;
+    let needed = widest + c.inset_x();
     if frame == "q-details-wrap" {
         return rune::memo::layout_with(frame, move |r| r[2] > 0.0 && r[2] < needed).unwrap_or(false);
     }
@@ -571,26 +564,36 @@ struct CodeCardFns {
     copy: fn(&Pal, bool, usize, CopyPayload) -> El,
     wrap: fn(&Pal, String, bool, bool) -> El,
     actions: fn(&Pal, Option<&str>, &str) -> Vec<El>,
+    has_code_blocks: bool,
+    code_block: fn(&Pal, &str, &str, &str, bool) -> Option<El>,
 }
 
 struct CodeCardMeta<'a> {
     copied: &'a [String], wrap_default: bool, scope: &'a str,
-    overflow_frame: Option<&'a str>, code_index_offset: usize, code_source: Option<&'a CodeSourceRef>,
+    overflow_frame: Option<&'a str>, code_index_offset: usize, code_source: Option<&'a CodeSourceRef>, streaming: bool,
 }
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn code_card<S: TimelineHost>(
     p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, copied: &[String], wrap_default: bool,
-    scope: &str, overflow_frame: Option<&str>, code_index_offset: usize, code_source: Option<&CodeSourceRef>,
+    scope: &str, overflow_frame: Option<&str>, code_index_offset: usize, code_source: Option<&CodeSourceRef>, streaming: bool,
 ) -> El {
-    code_card_inner(p, card, c, &CodeCardMeta { copied, wrap_default, scope, overflow_frame, code_index_offset, code_source },
-        CodeCardFns { copy: copy_button::<S>, wrap: wrap_button::<S>, actions: S::code_block_actions })
+    code_card_inner(p, card, c, &CodeCardMeta { copied, wrap_default, scope, overflow_frame, code_index_offset, code_source, streaming },
+        CodeCardFns { copy: copy_button::<S>, wrap: wrap_button::<S>, actions: S::code_block_actions, has_code_blocks: S::has_markdown_code_blocks(), code_block: S::markdown_code_block })
 }
 
 #[inline(never)]
 fn code_card_inner(p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, m: &CodeCardMeta<'_>, fns: CodeCardFns) -> El {
     let abs_index = c.index + m.code_index_offset;
+    if fns.has_code_blocks
+        && let Some(lang) = c.language.filter(|l| !l.is_empty())
+    {
+        let key = format!("{}:{abs_index}", m.scope);
+        if let Some(custom) = (fns.code_block)(p, lang, &key, c.source, m.streaming) {
+            return custom;
+        }
+    }
     let done = is_code_copied(m.copied, abs_index, c.source);
     let payload = match m.code_source.filter(|_| c.open && !c.source.is_empty()) {
         Some(src) => CopyPayload::Lazy { src: src.clone(), local_index: c.index, expected_len: c.source.len() },
@@ -598,7 +601,7 @@ fn code_card_inner(p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, m: &CodeCardM
     };
     let copy = (fns.copy)(p, done, abs_index, payload);
     let actions = if c.open { Vec::new() } else { (fns.actions)(p, c.language, c.source) };
-    let wrap = (!c.open && code_card_overflows(c, crate::scroller::device_scale(), m.overflow_frame))
+    let wrap = (!c.open && code_card_overflows(c, m.overflow_frame))
         .then(|| (fns.wrap)(p, format!("{}:{abs_index}", m.scope), c.wrapped, m.wrap_default));
     // `markdown.css:421-432` (UP-065 #64576): opaque code background behind the hover buttons,
     // fading 24 pt left and 8 pt down so lines soften instead of cutting, stopping 1 pt inside

@@ -11,7 +11,7 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
-use rune::{Tracked, Tx, Waker};
+use rune::{Tracked, Tx, WakeKey, Waker};
 
 use super::pending::{
     DropFlags, PendingHover, PendingTodoPanel, PendingToolOpen, StaleTodoPanel, replay_hover,
@@ -19,14 +19,17 @@ use super::pending::{
 };
 use super::unloaded::SeenEmpty;
 use super::vtable::SessionOverlaysModule;
-use super::wake::{WakeGate, arm_deadline, build_poll_waker};
 use super::{SESSION_OVERLAYS_SPLIT, SessionOverlaysSplit, ready_module};
 use crate::App;
 use crate::pill_menu::PillMenu;
-use crate::surfaces::split::{LoadPhase, slot_failed_stale, toast_load_failure, wake_app};
+use crate::surfaces::split::{
+    LoadPhase, WakeGate, arm_deadline, build_poll_waker, slot_failed_stale, toast_load_failure,
+    wake_app,
+};
 
 pub(super) const SURFACE_NAME: &str = "session overlays";
 const BG_RETRY_COOLDOWN_SECS: f64 = 15.0;
+const SESSION_OVERLAYS_WAKE_KEY: WakeKey = WakeKey::new(0x7365_7373_6f76_6572);
 
 #[derive(Default)]
 pub(super) struct State {
@@ -42,6 +45,8 @@ pub(super) struct State {
     pub(super) last_pointer: Cell<Option<[f32; 2]>>,
     pub(super) todos_seen: RefCell<Option<SeenEmpty>>,
     queued_bg_load: Cell<bool>,
+    queued_wake_cancel: Cell<bool>,
+    wake_armed: Cell<bool>,
     last_bg_retry_clock: Option<f64>,
     explicit_request: bool,
     failure_toast_shown: bool,
@@ -100,6 +105,46 @@ fn empty_step(changed: bool, close_todo_menu: bool, outcome: Outcome) -> PollSte
     }
 }
 
+fn has_any_demand(st: &SessionOverlaysSplit) -> bool {
+    st.lazy.has_replayable_pending() || st.extras.has_demand()
+}
+
+fn backoff_is_due(st: &SessionOverlaysSplit, now: f64) -> bool {
+    st.slot.is_waiting_retry()
+        && st.slot.next_wake_at().is_none_or(|d| !d.is_finite() || (now.is_finite() && now >= d))
+}
+
+fn dirty_retry_due(st: &SessionOverlaysSplit) -> Option<f64> {
+    if !matches!(st.phase, LoadPhase::Failed { stale: false })
+        || slot_failed_stale(&st.slot) != Some(false)
+        || !st.extras.has_demand()
+    {
+        return None;
+    }
+    let cooldown = st.lazy.last_bg_retry_clock? + BG_RETRY_COOLDOWN_SECS;
+    Some(st.slot.next_wake_at().filter(|d| d.is_finite()).map_or(cooldown, |d| d.max(cooldown)))
+}
+
+fn has_active_todos_demand(s: &App) -> bool {
+    let _paused = rune::tracked::Paused::new();
+    if !crate::agent_rows::route_matches_active_server(s) {
+        return false;
+    }
+    let Some(id) = s.active_session_id() else { return false };
+    super::unloaded::has_active_todos(s, id)
+}
+
+fn pending_demand_due(st: &SessionOverlaysSplit) -> Option<f64> {
+    if !has_any_demand(st) {
+        return None;
+    }
+    if st.slot.is_waiting_retry() {
+        st.slot.next_wake_at()
+    } else {
+        dirty_retry_due(st)
+    }
+}
+
 pub(super) fn is_slot_stale(st: &SessionOverlaysSplit) -> bool {
     matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true)
 }
@@ -122,7 +167,9 @@ pub(super) fn mark_stale(st: &mut SessionOverlaysSplit) -> bool {
     st.lazy.explicit_request = false;
     st.lazy.queued_bg_load.set(false);
     st.lazy.wake_gate.disarm();
-    let cleared = clear_non_todo_pending(st);
+    let cleared_non_todo = clear_non_todo_pending(st);
+    let cleared_extras = st.extras.clear_all();
+    let cleared = cleared_non_todo || cleared_extras;
     let moved_todo = if let Some(pt) = st.lazy.pending_todo_panel.take() {
         st.lazy.stale_todo_panel = Some(StaleTodoPanel { ui: pt.ui });
         true
@@ -133,13 +180,47 @@ pub(super) fn mark_stale(st: &mut SessionOverlaysSplit) -> bool {
 }
 
 pub(super) fn restore_phase_if_idle(st: &mut SessionOverlaysSplit) {
-    if st.lazy.has_replayable_pending() {
+    if has_any_demand(st) {
         return;
     }
     st.lazy.explicit_request = false;
+    st.lazy.wake_gate.disarm();
     if st.phase.is_requested() && !st.slot.is_loading() && !st.slot.is_waiting_retry() {
         st.phase = slot_failed_stale(&st.slot)
             .map_or(LoadPhase::Idle, |stale| LoadPhase::Failed { stale });
+    } else if st.phase.is_requested() && st.slot.is_waiting_retry() {
+        st.phase = LoadPhase::Idle;
+    }
+}
+
+fn schedule_wake_cancel(s: &App) {
+    let Some(st) = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT) else { return };
+    if st.lazy.wake_armed.get() && !st.lazy.queued_wake_cancel.replace(true) {
+        s.later(Box::new(|app: &mut App, tx: &mut Tx| {
+            let should_cancel =
+                app.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT).is_some_and(|slot| {
+                    slot.lazy.queued_wake_cancel.set(false);
+                    !has_any_demand(slot) && slot.lazy.wake_armed.get()
+                });
+            if should_cancel {
+                sync_wake_timer(app, tx, None);
+            }
+        }));
+    }
+}
+
+pub(super) fn sync_wake_after_clear(s: &mut App, tx: Option<&mut Tx>) {
+    let needs_cancel = s.kernel.slots.try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT).is_some_and(|st| {
+        restore_phase_if_idle(st);
+        !has_any_demand(st) && st.lazy.wake_armed.get()
+    });
+    if !needs_cancel {
+        return;
+    }
+    if let Some(tx) = tx {
+        sync_wake_timer(s, tx, None);
+    } else {
+        schedule_wake_cancel(s);
     }
 }
 
@@ -186,6 +267,7 @@ fn drop_invalid(st: &mut SessionOverlaysSplit, flags: DropFlags) -> (bool, bool)
     if flags.hover && st.lazy.pending_hover.take().is_some() {
         changed = true;
     }
+    changed |= st.extras.prune_dead_notes();
     if changed {
         restore_phase_if_idle(st);
     }
@@ -238,12 +320,15 @@ pub(super) fn on_close(s: &mut App) {
     st.lazy.scroll_still_pointer.set(false);
     st.lazy.queued_bg_load.set(false);
     st.lazy.explicit_request = false;
+    let _dropped = st.extras.clear_all();
+    schedule_wake_cancel(s);
 }
 
 pub(super) fn schedule_if_eligible(s: &App) {
     let surface_clear = surface_is_clear(s);
     let eligible = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT).is_some_and(|st| {
-        st.phase == LoadPhase::Initialized && st.lazy.has_eligible_pending(surface_clear)
+        st.phase == LoadPhase::Initialized
+            && (st.lazy.has_eligible_pending(surface_clear) || st.extras.has_demand())
     });
     if eligible {
         schedule_poll_now(s);
@@ -265,13 +350,33 @@ pub(super) fn schedule_poll_now(s: &App) {
     }
 }
 
-fn sync_wake_timer(s: &App, now: f64) {
-    let Some(st) = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT) else { return };
-    let Some(schedule) = st.lazy.schedule_poll.as_ref() else {
-        st.lazy.wake_gate.disarm();
+fn sync_wake_timer(s: &App, tx: &mut Tx, due: Option<f64>) {
+    let now = tx.clock();
+    let valid = due.filter(|d| d.is_finite());
+    let Some(st) = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT) else {
+        if valid.is_none() {
+            tx.cancel_wake(SESSION_OVERLAYS_WAKE_KEY);
+        }
         return;
     };
-    arm_deadline(&st.lazy.wake_gate, schedule, st.slot.next_wake_at(), now);
+    match (valid, st.lazy.schedule_poll.as_ref()) {
+        (Some(d), Some(schedule)) => {
+            arm_deadline(&st.lazy.wake_gate, schedule, Some(d), now);
+            st.lazy.wake_armed.set(true);
+            tx.wake_at_key(SESSION_OVERLAYS_WAKE_KEY, d);
+        }
+        (Some(d), None) => {
+            st.lazy.wake_gate.disarm();
+            st.lazy.wake_armed.set(true);
+            tx.wake_at_key(SESSION_OVERLAYS_WAKE_KEY, d);
+        }
+        (None, _) => {
+            st.lazy.wake_gate.disarm();
+            if st.lazy.wake_armed.replace(false) {
+                tx.cancel_wake(SESSION_OVERLAYS_WAKE_KEY);
+            }
+        }
+    }
 }
 
 pub(super) fn request_load(s: &mut App, explicit: bool, allow_retry: bool, tx: &mut Tx) {
@@ -280,10 +385,13 @@ pub(super) fn request_load(s: &mut App, explicit: bool, allow_retry: bool, tx: &
         .slots
         .try_untracked(&SESSION_OVERLAYS_SPLIT)
         .is_none_or(|st| st.lazy.schedule_poll.is_none());
-    if needs_waker && let Some(w) = Tracked::untracked(&s.waker).clone() {
-        rune::split::set_stale_build_waker(w);
+    if needs_waker {
+        if let Some(w) = Tracked::untracked(&s.waker).clone() {
+            rune::split::set_stale_build_waker(w);
+        }
         setup_waker(s);
     }
+    let now = tx.clock();
     let (changed, settled, became_stale) = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_OVERLAYS_SPLIT);
         let (mut changed, mut became_stale) = (false, false);
@@ -308,19 +416,27 @@ pub(super) fn request_load(s: &mut App, explicit: bool, allow_retry: bool, tx: &
             }
             changed |= drive_requested(st, tx);
         }
-        (changed, st.slot.value().is_some() || st.slot.is_failed(), became_stale)
+        let settled = st.slot.value().is_some() || st.slot.is_failed() || backoff_is_due(st, now);
+        (changed, settled, became_stale)
     };
     if changed {
         s.kernel.slots.touch(&SESSION_OVERLAYS_SPLIT);
     }
     if became_stale {
+        sync_wake_timer(s, tx, None);
         toast_load_failure(s, SURFACE_NAME, true);
         return;
     }
     if settled {
         let _polled = poll(s, tx);
     } else {
-        sync_wake_timer(s, tx.clock());
+        let due = s
+            .kernel
+            .slots
+            .try_untracked(&SESSION_OVERLAYS_SPLIT)
+            .filter(|st| has_any_demand(st))
+            .and_then(|st| st.slot.next_wake_at());
+        sync_wake_timer(s, tx, due);
         if changed {
             wake_app(s);
         }
@@ -352,12 +468,35 @@ pub(super) fn warm_load(s: &mut App, tx: &mut Tx) {
 
 pub(super) fn maybe_schedule_background_load(s: &App) {
     let Some(st) = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT) else { return };
-    if st.phase == LoadPhase::Idle && st.slot.is_idle() && !st.lazy.queued_bg_load.replace(true) {
+    let now = *s.clock;
+    let can_start = (st.phase == LoadPhase::Idle && (st.slot.is_idle() || st.slot.is_waiting_retry()))
+        || can_bg_retry(st, now);
+    let needs_cooldown_arm = dirty_retry_due(st).is_some() && !st.lazy.wake_armed.get();
+    if (can_start || needs_cooldown_arm) && !st.lazy.queued_bg_load.replace(true) {
         s.later(Box::new(|app: &mut App, tx: &mut Tx| {
-            if let Some(slot) = app.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT) {
+            let state = app.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT).map(|slot| {
                 slot.lazy.queued_bg_load.set(false);
+                (!is_slot_stale(slot), has_any_demand(slot))
+            });
+            let Some((not_stale, slot_demand)) = state else {
+                sync_wake_after_clear(app, Some(tx));
+                return;
+            };
+            if !not_stale || (!slot_demand && !has_active_todos_demand(app)) {
+                sync_wake_after_clear(app, Some(tx));
+                return;
             }
-            warm_load(app, tx);
+            let clock = tx.clock();
+            let ready_to_warm = app
+                .kernel
+                .slots
+                .try_untracked(&SESSION_OVERLAYS_SPLIT)
+                .is_some_and(|slot| slot.phase == LoadPhase::Idle || can_bg_retry(slot, clock));
+            if ready_to_warm {
+                warm_load(app, tx);
+            } else {
+                let _polled = poll(app, tx);
+            }
         }));
     }
 }
@@ -366,6 +505,15 @@ fn step_slot(s: &mut App, drops: DropFlags, surface_clear: bool, tx: &mut Tx) ->
     let now = tx.clock();
     let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_OVERLAYS_SPLIT);
     let (mut changed, mut close_todo_menu) = drop_invalid(st, drops);
+    if matches!(st.phase, LoadPhase::Failed { stale: false })
+        && st.extras.has_demand()
+        && can_bg_retry(st, now)
+    {
+        st.lazy.wake_gate.disarm();
+        st.phase = LoadPhase::Requested { retry: true };
+        st.lazy.last_bg_retry_clock = Some(now);
+        changed = true;
+    }
     if st.phase != LoadPhase::Initialized {
         changed |= drive_requested(st, tx);
         changed |= st.slot.poll(tx);
@@ -414,7 +562,9 @@ fn step_slot(s: &mut App, drops: DropFlags, surface_clear: bool, tx: &mut Tx) ->
             && st.lazy.explicit_request;
         let transitioned = !matches!(st.phase, LoadPhase::Failed { stale: prev } if prev == stale);
         let show_toast = transitioned && had_explicit && !st.lazy.failure_toast_shown;
-        let cleared = clear_non_todo_pending(st);
+        let cleared_non_todo = clear_non_todo_pending(st);
+        let cleared_extras = if stale { st.extras.clear_all() } else { st.extras.clear_queued() };
+        let cleared = cleared_non_todo || cleared_extras;
         let moved_stale = if stale {
             mark_stale(st)
         } else {
@@ -439,34 +589,48 @@ fn step_slot(s: &mut App, drops: DropFlags, surface_clear: bool, tx: &mut Tx) ->
 
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let surface_clear = surface_is_clear(s);
-    let Some((needs_step, drops)) = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT).map(|st| {
-        let has_eligible =
-            st.phase == LoadPhase::Initialized && st.lazy.has_eligible_pending(surface_clear);
-        let needs_step = st.phase.is_requested()
-            || st.slot.is_loading()
-            || st.slot.is_waiting_retry()
-            || (st.phase != LoadPhase::Initialized && st.slot.value().is_some())
-            || has_eligible;
-        (needs_step, compute_drops(s, st))
-    }) else {
+    let now = tx.clock();
+    let Some((needs_step, drops, has_dead_notes)) =
+        s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT).map(|st| {
+            let has_eligible = st.phase == LoadPhase::Initialized
+                && (st.lazy.has_eligible_pending(surface_clear) || st.extras.has_demand());
+            let has_demand = has_any_demand(st);
+            let active_load = st.slot.is_loading() && !st.slot.is_waiting_retry();
+            let needs_drive = st.phase.is_requested() && (st.slot.is_idle() || st.slot.is_failed());
+            let dirty_retry_ready = matches!(st.phase, LoadPhase::Failed { stale: false })
+                && st.extras.has_demand()
+                && can_bg_retry(st, now);
+            let needs_step = (has_demand && (needs_drive || backoff_is_due(st, now) || dirty_retry_ready))
+                || active_load
+                || (st.phase != LoadPhase::Initialized && st.slot.value().is_some())
+                || has_eligible;
+            (needs_step, compute_drops(s, st), st.extras.has_dead_notes())
+        })
+    else {
         return false;
     };
     if !needs_step {
-        if !drops.any() {
-            return false;
-        }
-        let (changed, close_todo_menu) = s
-            .kernel
-            .slots
-            .try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT)
-            .map_or((false, false), |st| drop_invalid(st, drops));
+        let (changed, close_todo_menu) = if drops.any() || has_dead_notes {
+            s.kernel
+                .slots
+                .try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT)
+                .map_or((false, false), |st| drop_invalid(st, drops))
+        } else {
+            (false, false)
+        };
         if close_todo_menu {
             crate::pill_menu::close(s, PillMenu::Todos);
         }
         if changed {
             s.kernel.slots.touch(&SESSION_OVERLAYS_SPLIT);
+            schedule_if_eligible(s);
         }
-        schedule_if_eligible(s);
+        let rearm = s
+            .kernel
+            .slots
+            .try_untracked(&SESSION_OVERLAYS_SPLIT)
+            .and_then(pending_demand_due);
+        sync_wake_timer(s, tx, rearm);
         return changed;
     }
     let step = step_slot(s, drops, surface_clear, tx);
@@ -478,18 +642,27 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     match step.outcome {
         Outcome::Pending { loading } => {
-            if loading {
-                sync_wake_timer(s, tx.clock());
-            }
+            let due = s
+                .kernel
+                .slots
+                .try_untracked(&SESSION_OVERLAYS_SPLIT)
+                .filter(|st| loading && has_any_demand(st))
+                .and_then(|st| st.slot.next_wake_at());
+            sync_wake_timer(s, tx, due);
             step.changed
         }
         Outcome::Failed { stale, show_toast } => {
+            let due = (!stale)
+                .then(|| s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT).and_then(dirty_retry_due))
+                .flatten();
+            sync_wake_timer(s, tx, due);
             if show_toast {
                 toast_load_failure(s, SURFACE_NAME, stale);
             }
             step.changed
         }
         Outcome::Ready { became_ready } => {
+            sync_wake_timer(s, tx, None);
             let Some(module) = step.module else { return step.changed };
             let replayed = match step.replay {
                 ReplayBatch::None => false,
@@ -497,8 +670,9 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 ReplayBatch::ToolOpen(tool) => replay_tool_open(s, module, *tool, tx),
                 ReplayBatch::Hover(hover) => replay_hover(s, module, *hover, tx),
             };
+            let extras_replayed = super::extras::flush(s, module, tx);
             schedule_if_eligible(s);
-            step.changed || became_ready || replayed
+            step.changed || became_ready || replayed || extras_replayed
         }
     }
 }

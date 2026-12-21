@@ -418,7 +418,7 @@
   "rune.navigation.sort.recent": "Melmi kan",
   "rune.navigation.sort.title": "Smizzwer",
   "rune.navigation.view.actions": "Tigawin",
-  "rune.navigation.view.row": "Sken deg yizirig",
+  "rune.navigation.view.row": "Sken",
   "rune.notice.backgroundShell": "Shell deg ugilal",
   "rune.notice.effortDefault": "Aswir n lǧehd yuɣal ɣer « Amezwer »",
   "rune.notice.effortSwitched": "Aswir n lǧehd yuɣal ɣer {{effort}}",
@@ -722,7 +722,6 @@
   "rune.permission.read": "Ad ɣreɣ afaylu-ya?",
   "rune.permission.reads": "Ad ɣreɣ ifuyla-ya?",
   "rune.permission.search": "Ad nadiɣ deg web?",
-  "rune.permission.secret": "Ad sutreɣ uffir-a?",
   "rune.permission.skill": "Ad saliɣ skill-a?",
   "rune.permission.task": "Ad snekkreɣ subagent-a?",
   "rune.permission.todos": "Ad leqqmeɣ tabdart n twuriwin?",
@@ -839,5 +838,7 @@
   "rune.settings.server.starting.description": "{{server}} la d-yekkar. Iɣewwaren-is ad d-banen dagi mi ara yewjed.",
   "rune.sidebar.unsentDraft": "Tamerkast ur nettwazen ara",
   "rune.settings.shortcuts.recordKeys": "Sekles tisura",
-  "rune.settings.shortcuts.stopRecording": "Seḥbes asekles"
+  "rune.settings.shortcuts.stopRecording": "Seḥbes asekles",
+  "rune.navigation.row.count": "Amḍan n tiɣimiyin",
+  "rune.navigation.section.hidden": "Yeffer"
 }

@@ -475,7 +475,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
 /// `timeline-fade-{shown}` and its memoized virtual rows (`expanded`, `copied`, `working`,
 /// `line_hold`, `diagram`, `media_store`, `ends` `at_end`/`due`, `stops`, `starts`, liveness,
 /// `pending`, `inboxes`, `turn_diffs`, `opening` partial output, `CODE_WRAP`, `FIND`, `REWIND`,
-/// `QUOTE`, `AGENT_HOVER`, `tool_open`, `background`, `unsent`, and `QUESTION` secret drafts).
+/// `QUOTE`, `AGENT_HOVER`, `tool_open`, `background`, and `unsent`).
 ///
 /// Computed outside `session-content-*`, `timeline-area`, and `timeline-fade-*` so toggling a
 /// disclosure, copying, streaming, or scrolling in Tab B changes zero bits for resident Tab A
@@ -500,27 +500,24 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     // Read `s.pending` through `Tracked` so reactivity is preserved while skipping `pending_for`
     // (zero `Vec` allocation and zero lineage walk) whenever no pending requests exist.
     let pending_empty = s.pending.is_empty();
-    let (live, executing, waiting, pending_stamp, has_secret_form) = {
+    let (live, executing, waiting, pending_stamp) = {
         let _paused = rune::tracked::Paused::new();
-        let (pending_stamp, secret) = if pending_empty {
-            (0, false)
+        let pending_stamp = if pending_empty {
+            0
         } else {
             let family = s.pending_for(shown);
             let mut ph = FxHasher::default();
             family.len().hash(&mut ph);
-            let mut secret = false;
             for p in &family {
                 (p.id(), p.session(), std::mem::discriminant(*p)).hash(&mut ph);
-                if matches!(p, opencode_kit::model::Pending::Form { .. }) { secret = true; }
             }
-            (if family.is_empty() { 0 } else { ph.finish() }, secret)
+            if family.is_empty() { 0 } else { ph.finish() }
         };
         (
             session_view::TimelineHost::is_session_live(s, shown),
             session_view::TimelineHost::is_session_executing(s, shown),
             session_view::TimelineHost::session_waiting(s, shown),
             pending_stamp,
-            secret,
         )
     };
     // `timeline-fade` only depends on `at_end` during unprojected tail slicing or active `Working`;
@@ -573,11 +570,6 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
             0
         }
     };
-    let secret_ver = if has_secret_form {
-        s.kernel.slots.version(&crate::question::QUESTION)
-    } else {
-        0
-    };
     let agent_rows_live = live.then(|| {
         let ar = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
         let clock = children::subagent_session_clock(s, shown, ar);
@@ -589,7 +581,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
         (media_id, media_content, at_end, due, clamped_sticky),
         (stopped, stop_pending, start_label, live, executing, waiting, pending_stamp),
         (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver),
-        (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, secret_ver, agent_rows_live),
+        (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, agent_rows_live),
     )
         .hash(&mut h);
     h.finish()

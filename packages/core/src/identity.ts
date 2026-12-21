@@ -113,15 +113,6 @@ export const owns = (identity: ConfigIdentity.Oidc, credential: Credential.OAuth
   credential.metadata.issuer.replace(/\/+$/, "") === identity.issuer.replace(/\/+$/, "") &&
   credential.metadata.client_id === identity.client_id
 
-/** The credential a refused refresh leaves: still selected, so no other account takes over, but unusable. */
-export const invalidated = (credential: Credential.OAuth): Credential.OAuth => ({
-  ...credential,
-  access: "",
-  refresh: "",
-  expires: 0,
-  metadata: { ...credential.metadata, rejected: true },
-})
-
 const decodeClaims = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -255,7 +246,7 @@ const layer = Layer.effect(
                     Effect.catch((error) =>
                       Predicate.isTagged(error, "IdentityOidc.RefreshRejected")
                         ? Effect.logWarning("identity sign-in expired", { identity: id }).pipe(
-                            Effect.as(invalidated(current)),
+                            Effect.as(Credential.invalidated(current)),
                           )
                         : Effect.fail(error),
                     ),

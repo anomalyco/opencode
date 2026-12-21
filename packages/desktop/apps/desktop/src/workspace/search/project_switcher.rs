@@ -116,6 +116,10 @@ impl ProjectSwitcherHost for App {
         App::set_draft_dir(self, directory);
     }
 
+    fn set_draft_project(&mut self, directory: String) {
+        App::set_draft_project(self, directory);
+    }
+
     fn note_existing_worktree(&mut self, project_id: &str, directory: String) {
         App::note_existing_worktree(self, project_id, directory);
     }
@@ -290,7 +294,7 @@ impl ProjectSwitcherHost for App {
             let draft_id = tab.id.clone();
             tab.set_server(server.clone());
             crate::servers::runtime::switch(self, server);
-            App::set_draft_dir(self, directory);
+            App::set_draft_project(self, directory);
             self.save_tabs();
             crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
             return;

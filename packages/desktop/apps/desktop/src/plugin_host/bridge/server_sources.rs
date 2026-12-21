@@ -1,7 +1,7 @@
 //! Desktop JS server sources adapter over `opencode_plugin_runtime::server_sources`: persists
 //! inventories via `crate::storage` and dispatches `connect`/`reconnect`/`remove` callbacks.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use opencode_plugin_runtime::js::{Data, JsError, JsFn, JsResult, Val};
@@ -14,6 +14,14 @@ use crate::App;
 
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::default();
+    static CACHED_VERSION: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+fn with_registry_mut<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
+    CACHED_VERSION.set(None);
+    let out = REGISTRY.with_borrow_mut(f);
+    CACHED_VERSION.set(None);
+    out
 }
 
 #[derive(Clone)]
@@ -47,13 +55,13 @@ fn load_stored() -> Option<serde_json::Value> {
 
 /// `AddServerSource`: source `source` of plugin `plugin`, in `order`, nothing listed yet.
 pub fn add(plugin: &str, source: &str, order: i64) {
-    REGISTRY.with_borrow_mut(|r| r.add(plugin, source, order));
+    with_registry_mut(|r| r.add(plugin, source, order));
     crate::plugin_host::bump();
 }
 
 /// `ServerSource.SetEntries`.
 pub fn set_entries(plugin: &str, source: &str, entries: Vec<ServerEntry>, ready: bool) {
-    let save = REGISTRY.with_borrow_mut(|r| r.set_entries(plugin, source, entries, ready, load_stored));
+    let save = with_registry_mut(|r| r.set_entries(plugin, source, entries, ready, load_stored));
     if let Some(value) = save {
         crate::storage::set_json("opencode.global.dat", "plugin.servers", &value);
     }
@@ -63,7 +71,7 @@ pub fn set_entries(plugin: &str, source: &str, entries: Vec<ServerEntry>, ready:
 /// Every listed server as `(plugin, source order, record)`: a plugin with a complete list lists
 /// its sources' servers; one without lists what it has so far, else its last launch's, stopped.
 pub fn all() -> Vec<(String, i64, ServerRec)> {
-    REGISTRY.with_borrow_mut(|r| r.all(load_stored))
+    with_registry_mut(|r| r.all(load_stored))
 }
 
 /// Keys (`<plugin>:<id>`) of servers whose source may still list them: those of sources whose
@@ -74,24 +82,29 @@ pub fn pending_sources() -> Vec<(String, String)> {
 
 /// A hash of every source's list and display order, for `Servers.Changed` and Home sync.
 pub fn version() -> u64 {
-    REGISTRY.with_borrow(Registry::version)
+    if let Some(version) = CACHED_VERSION.get() {
+        return version;
+    }
+    let version = REGISTRY.with_borrow(Registry::version);
+    CACHED_VERSION.set(Some(version));
+    version
 }
 
 /// `ServerSource.Withdraw`: forgets source `source` of plugin `plugin` and what it listed.
 pub fn withdraw(plugin: &str, source: &str) {
-    REGISTRY.with_borrow_mut(|r| r.withdraw(plugin, source));
+    with_registry_mut(|r| r.withdraw(plugin, source));
     crate::plugin_host::bump();
 }
 
 /// Forgets what plugin `plugin`'s sources listed; its last complete list stays, stopped.
 pub fn forget(plugin: &str) {
-    REGISTRY.with_borrow_mut(|r| r.forget(plugin));
+    with_registry_mut(|r| r.forget(plugin));
     crate::plugin_host::bump();
 }
 
 /// Whether plugin `plugin`'s servers were listed at the last run, so their rows show before it starts.
 pub fn remembers(plugin: &str) -> bool {
-    REGISTRY.with_borrow_mut(|r| r.remembers(plugin, load_stored))
+    with_registry_mut(|r| r.remembers(plugin, load_stored))
 }
 
 /// What a source function's task answers with: true when it returned/resolved to `true`.

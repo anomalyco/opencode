@@ -116,6 +116,7 @@ mod ops {
             <S as TimelineHost>::session_directory(self, session)
         }
         fn copied_stamp(&self) -> u64 { crate::copied::stamp(self) }
+        fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }
         fn store_plain(&self, c: &TurnCall<'_>, a: StorePlain, action_id: Option<&str>) {
             let ids: Box<[Box<str>]> = match action_id {
                 Some(id) => Box::from([Box::<str>::from(id)]),
@@ -125,9 +126,6 @@ mod ops {
         }
         fn build_question(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
             c.spec.wrap_question(self, id, status, payload, crate::question_row::view(self, p, &c.t.session, id, status, payload).pt(c.span.pt))
-        }
-        fn build_secret(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
-            c.spec.wrap(self, crate::tools::secret::view(self, p, &c.t.session, id, status, payload).pt(c.span.pt))
         }
         fn reasoning_scan(&self, c: &TurnCall<'_>, a: &ReasoningScanArgs<'_>) -> (TextScan, ThoughtStreamMeta) {
             stream_key::reasoning_scan_and_meta(self, c.t, a.mi, a.pi, a.msg, &c.spec.key, a.body, a.part_streaming, c.ctx.fade, a.pace)

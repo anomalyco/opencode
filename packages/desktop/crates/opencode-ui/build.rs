@@ -1,5 +1,5 @@
-//! Minifies `apps/desktop/assets/{theme,themes}.json` and pre-merges the bundled default `oc-2`
-//! theme overrides at build time with zero build dependencies.
+//! Pre-parses `apps/desktop/assets/theme.json` and the bundled default `oc-2` overlay from
+//! `themes.json` into compact RGBA tables (and minifies `themes.json`) with zero build deps.
 
 #![forbid(unsafe_code)]
 
@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 const THEME_SRC: &str = "../../apps/desktop/assets/theme.json";
 const THEMES_SRC: &str = "../../apps/desktop/assets/themes.json";
 const DEFAULT_THEME_ID: &str = "oc-2";
-const DEFAULT_THEME_NAME_JSON: &[u8] = b"\"OpenCode\"";
 
 enum State {
     Outside,
@@ -58,14 +57,7 @@ struct Scanner<'a> {
 
 struct RawEntry<'a> {
     key: String,
-    raw_key: &'a [u8],
     raw_val: &'a [u8],
-}
-
-struct OwnedEntry {
-    key: String,
-    raw_key: Vec<u8>,
-    raw_val: Vec<u8>,
 }
 
 impl<'a> Scanner<'a> {
@@ -224,11 +216,10 @@ impl<'a> Scanner<'a> {
         }
         let mut entries = Vec::new();
         loop {
-            let raw_key = self.raw_string()?;
-            let key = unescape_json_str(raw_key)?;
+            let key = unescape_json_str(self.raw_string()?)?;
             self.expect_byte(b':')?;
             let raw_val = self.raw_value()?;
-            entries.push(RawEntry { key, raw_key, raw_val });
+            entries.push(RawEntry { key, raw_val });
             self.skip_ws();
             match self.bump() {
                 Some(b',') => {}
@@ -315,22 +306,117 @@ fn find_last_val<'a>(entries: &[RawEntry<'a>], name: &str) -> Option<&'a [u8]> {
     entries.iter().rev().find(|entry| entry.key == name).map(|entry| entry.raw_val)
 }
 
-fn find_oc2_modes(themes_src: &[u8]) -> Result<(&[u8], &[u8]), String> {
+type StringPairs = Vec<(String, String)>;
+struct ModeTable {
+    keys: Vec<String>,
+    idx: [Vec<u8>; 2],
+    refs: [Vec<u8>; 2],
+}
+
+const DEFAULT_OC2_RUNTIME: &str = r##"
+const fn find_nul(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if hay.is_empty() { return None; }
+    let (mut i, mut idx) = (0, 0);
+    while i <= hay.len() {
+        let mut j = i;
+        while j < hay.len() && hay[j] != 0 { j += 1; }
+        if j - i == needle.len() {
+            let mut k = 0;
+            while k < needle.len() && hay[i + k] == needle[k] { k += 1; }
+            if k == needle.len() { return Some(idx); }
+        }
+        i = j + 1;
+        idx += 1;
+    }
+    None
+}
+const fn slot_in(pal: &[u8], base: &[u8], oc2: &[u8], name: &str) -> Option<u16> {
+    let n = name.as_bytes();
+    if let Some(i) = find_nul(oc2, n) { return Some((PAL_LEN + BASE_LEN + i) as u16); }
+    if let Some(i) = find_nul(base, n) { return Some((PAL_LEN + i) as u16); }
+    if let Some(i) = find_nul(pal, n) { return Some(i as u16); }
+    None
+}
+pub(crate) const fn slot(name: &str) -> u16 {
+    match slot_in(PAL_NAMES_CONST.as_bytes(), BASE_NAMES_CONST.as_bytes(), OC2_NAMES_CONST.as_bytes(), name) {
+        Some(s) => s,
+        None => panic!("unknown default oc-2 theme token"),
+    }
+}
+fn rgba(i: usize) -> [u8; 4] { [COLORS[0][i], COLORS[1][i], COLORS[2][i], COLORS[3][i]] }
+pub(crate) fn color_at(mode: usize, slot: u16) -> rune::Color {
+    let s = usize::from(slot);
+    let idx = if s < PAL_LEN { s } else if s < PAL_LEN + BASE_LEN { usize::from(BASE_IDX[mode][s - PAL_LEN]) } else { usize::from(OC2_IDX[mode][s - PAL_LEN - BASE_LEN]) };
+    let [r, g, b, a] = rgba(idx);
+    rune::Color::srgba_u8(r, g, b, a)
+}
+pub(crate) fn color(dark: bool, name: &str) -> Option<rune::Color> {
+    let s = slot_in(PAL_NAMES.as_bytes(), BASE_NAMES.as_bytes(), OC2_NAMES.as_bytes(), name)?;
+    let mode = usize::from(dark);
+    Some(rune::theme::for_blend(color_at(mode, s), color_at(mode, BLEND_BG_SLOT)))
+}
+fn color_object(names: &str, indices: impl IntoIterator<Item = usize>, refs: Option<&[u8]>) -> serde_json::Value {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let pal: Vec<&str> = if refs.is_some() { PAL_NAMES.split('\0').collect() } else { Vec::new() };
+    let mut map = serde_json::Map::new();
+    for (i, (name, idx)) in names.split('\0').zip(indices).enumerate() {
+        let val = if refs.is_some_and(|bits| (bits[i >> 3] >> (i & 7)) & 1 != 0) {
+            pal[idx].to_owned()
+        } else {
+            let mut hex = String::with_capacity(9);
+            hex.push('#');
+            for byte in rgba(idx) {
+                hex.push(char::from(HEX[usize::from(byte >> 4)]));
+                hex.push(char::from(HEX[usize::from(byte & 0x0f)]));
+            }
+            hex
+        };
+        map.insert(name.to_owned(), serde_json::Value::String(val));
+    }
+    serde_json::Value::Object(map)
+}
+pub(crate) fn base_value() -> serde_json::Value {
+    let mut blend = serde_json::Map::with_capacity(2);
+    blend.insert("mode".into(), serde_json::Value::String("srgb".into()));
+    blend.insert("over".into(), serde_json::Value::String("background-bg-base".into()));
+    let mut out = serde_json::Map::with_capacity(6);
+    out.insert("name".into(), serde_json::Value::String(BASE_NAME.into()));
+    out.insert("blend".into(), serde_json::Value::Object(blend));
+    out.insert("palette".into(), color_object(PAL_NAMES, 0..PAL_LEN, None));
+    out.insert("light".into(), color_object(BASE_NAMES, BASE_IDX[0].iter().copied().map(usize::from), Some(&BASE_IS_REF[0])));
+    out.insert("dark".into(), color_object(BASE_NAMES, BASE_IDX[1].iter().copied().map(usize::from), Some(&BASE_IS_REF[1])));
+    if let Ok(nums) = serde_json::from_str::<serde_json::Value>(NUMBERS_JSON) { out.insert("numbers".into(), nums); }
+    serde_json::Value::Object(out)
+}
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn oc2_json() -> &'static str {
+    static JSON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    JSON.get_or_init(|| {
+        let mut out = serde_json::Map::with_capacity(4);
+        out.insert("id".into(), serde_json::Value::String(crate::themes::DEFAULT.into()));
+        out.insert("name".into(), serde_json::Value::String(OC2_NAME.into()));
+        out.insert("light".into(), color_object(OC2_NAMES, OC2_IDX[0].iter().copied().map(usize::from), None));
+        out.insert("dark".into(), color_object(OC2_NAMES, OC2_IDX[1].iter().copied().map(usize::from), None));
+        serde_json::Value::Object(out).to_string()
+    })
+}
+"##;
+
+fn find_oc2(themes_src: &[u8]) -> Result<(String, &[u8], &[u8]), String> {
     let mut scanner = Scanner { src: themes_src, pos: 0 };
     scanner.expect_byte(b'[')?;
     scanner.skip_ws();
-    if scanner.peek() == Some(b']') {
-        return Err("missing \"oc-2\" entry".to_owned());
-    }
+    if scanner.peek() == Some(b']') { return Err("missing \"oc-2\" entry".to_owned()); }
     loop {
         let entries = scanner.parse_object()?;
-        let id = find_last_val(&entries, "id").map(unescape_json_str).transpose()?;
-        if id.as_deref() == Some(DEFAULT_THEME_ID) {
-            let light = find_last_val(&entries, "light")
-                .ok_or_else(|| "oc-2 entry is missing \"light\"".to_owned())?;
-            let dark = find_last_val(&entries, "dark")
-                .ok_or_else(|| "oc-2 entry is missing \"dark\"".to_owned())?;
-            return Ok((light, dark));
+        if find_last_val(&entries, "id").map(unescape_json_str).transpose()?.as_deref() == Some(DEFAULT_THEME_ID) {
+            if let Some(extra) = entries.iter().find(|e| !matches!(e.key.as_str(), "id" | "name" | "light" | "dark")) {
+                return Err(format!("oc-2 entry has unexpected field {:?}", extra.key));
+            }
+            let name = find_last_val(&entries, "name").map(unescape_json_str).transpose()?.ok_or_else(|| "oc-2 entry is missing \"name\"".to_owned())?;
+            let light = find_last_val(&entries, "light").ok_or_else(|| "oc-2 entry is missing \"light\"".to_owned())?;
+            let dark = find_last_val(&entries, "dark").ok_or_else(|| "oc-2 entry is missing \"dark\"".to_owned())?;
+            return Ok((name, light, dark));
         }
         scanner.skip_ws();
         match scanner.bump() {
@@ -341,94 +427,143 @@ fn find_oc2_modes(themes_src: &[u8]) -> Result<(&[u8], &[u8]), String> {
     }
 }
 
-fn upsert(entries: &mut Vec<OwnedEntry>, key: String, raw_key: &[u8], raw_val: Vec<u8>) {
-    if let Some(slot) = entries.iter_mut().find(|entry| entry.key == key) {
-        slot.raw_key = raw_key.to_vec();
-        slot.raw_val = raw_val;
-    } else {
-        entries.push(OwnedEntry {
-            key,
-            raw_key: raw_key.to_vec(),
-            raw_val,
-        });
-    }
+fn parse_hex_rgba(raw: &str) -> Option<[u8; 4]> {
+    let hex = raw.strip_prefix('#')?;
+    if hex.len() != 8 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) { return None; }
+    u32::from_str_radix(hex, 16).ok().map(u32::to_be_bytes)
 }
 
-fn ensure_ascii_hex(section: &str, key: &str, raw_val: &[u8]) -> Result<(), String> {
-    if !raw_val.starts_with(b"\"") {
-        return Ok(());
+fn collect_strings(section: &str, raw: &[u8]) -> Result<StringPairs, String> {
+    let entries = parse_root_object(raw).map_err(|e| format!("{section}: {e}"))?;
+    let mut out: StringPairs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if !entry.raw_val.starts_with(b"\"") { return Err(format!("{section}.{} must be a string", entry.key)); }
+        let val = unescape_json_str(entry.raw_val).map_err(|e| format!("{section}.{}: {e}", entry.key))?;
+        if let Some(slot) = out.iter_mut().find(|(k, _)| *k == entry.key) { slot.1 = val; } else { out.push((entry.key, val)); }
     }
-    let decoded = unescape_json_str(raw_val).map_err(|e| format!("{section}.{key}: {e}"))?;
-    if decoded.starts_with('#') && !decoded.is_ascii() {
-        return Err(format!("non-ASCII hex value for {section}.{key}"));
-    }
-    Ok(())
+    Ok(out)
 }
 
-fn encode_object(entries: &[OwnedEntry]) -> Vec<u8> {
-    let cap = 2 + entries.iter().map(|e| e.raw_key.len() + e.raw_val.len() + 2).sum::<usize>();
-    let mut out = Vec::with_capacity(cap);
-    out.push(b'{');
-    for (i, entry) in entries.iter().enumerate() {
-        if i > 0 {
-            out.push(b',');
+fn intern_color(colors: &mut Vec<[u8; 4]>, rgba: [u8; 4]) -> Result<u8, String> {
+    let idx = colors.iter().position(|c| *c == rgba).unwrap_or_else(|| { colors.push(rgba); colors.len() - 1 });
+    u8::try_from(idx).map_err(|_| "default theme exceeds 256 RGBA color slots".to_owned())
+}
+
+fn resolve_token(label: &str, mode: &str, key: &str, val: &str, palette: &[String], colors: &mut Vec<[u8; 4]>) -> Result<(u8, bool), String> {
+    if let Some(rgba) = parse_hex_rgba(val) { return Ok((intern_color(colors, rgba)?, false)); }
+    if val.starts_with('#') { return Err(format!("{label}.{mode}.{key}: expected lowercase #rrggbbaa, got {val:?}")); }
+    let pi = palette.iter().position(|k| k == val).ok_or_else(|| format!("{label}.{mode}.{key}: unknown color {val:?}"))?;
+    let idx = u8::try_from(pi).map_err(|_| "default theme palette exceeds 256 entries".to_owned())?;
+    Ok((idx, true))
+}
+
+fn resolve_mode_pairs(label: &str, light_raw: &[u8], dark_raw: &[u8], palette: &[String], colors: &mut Vec<[u8; 4]>) -> Result<ModeTable, String> {
+    let light = collect_strings(&format!("{label}.light"), light_raw)?;
+    let dark = collect_strings(&format!("{label}.dark"), dark_raw)?;
+    if light.len() != dark.len() { return Err(format!("{label}: light and dark key counts differ")); }
+    let (mut keys, mut l_idx, mut d_idx) = (Vec::with_capacity(light.len()), Vec::with_capacity(light.len()), Vec::with_capacity(light.len()));
+    let (mut l_ref, mut d_ref) = (vec![0u8; light.len().div_ceil(8)], vec![0u8; light.len().div_ceil(8)]);
+    for (i, (key, lval)) in light.into_iter().enumerate() {
+        let (_, dval) = dark.iter().find(|(dk, _)| *dk == key).ok_or_else(|| format!("{label}.dark: missing key {key:?}"))?;
+        let (li, lr) = resolve_token(label, "light", &key, &lval, palette, colors)?;
+        let (di, dr) = resolve_token(label, "dark", &key, dval, palette, colors)?;
+        l_idx.push(li);
+        d_idx.push(di);
+        if lr { l_ref[i >> 3] |= 1 << (i & 7); }
+        if dr { d_ref[i >> 3] |= 1 << (i & 7); }
+        keys.push(key);
+    }
+    Ok(ModeTable { keys, idx: [l_idx, d_idx], refs: [l_ref, d_ref] })
+}
+
+fn join_nul(keys: &[String]) -> Result<String, String> {
+    if let Some(bad) = keys.iter().find(|k| k.is_empty() || k.contains('\0')) { return Err(format!("invalid token key {bad:?}")); }
+    Ok(keys.join("\0"))
+}
+
+fn emit_byte_row(out: &mut String, bytes: &[u8]) {
+    out.push_str("    [\n");
+    for chunk in bytes.chunks(16) {
+        out.push_str("        ");
+        for (i, byte) in chunk.iter().enumerate() {
+            if i > 0 { out.push(' '); }
+            write!(out, "0x{byte:02x},").ok();
         }
-        out.extend_from_slice(&entry.raw_key);
-        out.push(b':');
-        out.extend_from_slice(&entry.raw_val);
+        out.push('\n');
     }
-    out.push(b'}');
-    out
+    out.push_str("    ],\n");
 }
 
-fn merge_mode(section: &str, base_raw: &[u8], overlay_raw: &[u8]) -> Result<Vec<u8>, String> {
-    let base = parse_root_object(base_raw).map_err(|e| format!("theme.json {section}: {e}"))?;
-    let overlay =
-        parse_root_object(overlay_raw).map_err(|e| format!("themes.json oc-2.{section}: {e}"))?;
-    let mut merged = Vec::with_capacity(base.len() + overlay.len());
-    for entry in base {
-        let val = strip_json_whitespace(entry.raw_val);
-        ensure_ascii_hex(section, &entry.key, &val)?;
-        upsert(&mut merged, entry.key, entry.raw_key, val);
-    }
-    for entry in overlay {
-        if !entry.raw_val.starts_with(b"\"") {
-            return Err(format!("themes.json oc-2.{section}.{} must be a string", entry.key));
-        }
-        ensure_ascii_hex(section, &entry.key, entry.raw_val)?;
-        upsert(&mut merged, entry.key, entry.raw_key, entry.raw_val.to_vec());
-    }
-    Ok(encode_object(&merged))
-}
-
-fn merge_theme(base_src: &[u8], themes_src: &[u8]) -> Result<Vec<u8>, String> {
+fn render_default_oc2(base_src: &[u8], themes_src: &[u8]) -> Result<String, String> {
     let base = parse_root_object(base_src).map_err(|e| format!("theme.json: {e}"))?;
-    let (oc2_light, oc2_dark) =
-        find_oc2_modes(themes_src).map_err(|e| format!("themes.json: {e}"))?;
-    let mut out = Vec::with_capacity(base.len() + 1);
-    for entry in base {
-        let val = strip_json_whitespace(entry.raw_val);
-        upsert(&mut out, entry.key, entry.raw_key, val);
+    if let Some(extra) = base.iter().find(|e| !matches!(e.key.as_str(), "name" | "blend" | "palette" | "light" | "dark" | "numbers")) {
+        return Err(format!("theme.json: unexpected top-level field {:?}", extra.key));
     }
-    upsert(&mut out, "name".to_owned(), b"\"name\"", DEFAULT_THEME_NAME_JSON.to_vec());
-    for (section, overlay) in [("light", oc2_light), ("dark", oc2_dark)] {
-        let slot = out
-            .iter_mut()
-            .find(|entry| entry.key == section)
-            .ok_or_else(|| format!("theme.json: missing \"{section}\""))?;
-        let merged = merge_mode(section, &slot.raw_val, overlay)?;
-        slot.raw_val = merged;
-    }
-    if let Some(palette) = out.iter().find(|entry| entry.key == "palette")
-        && palette.raw_val.starts_with(b"{")
+    let base_name = find_last_val(&base, "name").map(unescape_json_str).transpose()?.unwrap_or_else(|| "theme".to_owned());
+    let blend_raw = find_last_val(&base, "blend").ok_or_else(|| "theme.json: missing \"blend\"".to_owned())?;
+    let blend = parse_root_object(blend_raw).map_err(|e| format!("theme.json blend: {e}"))?;
+    if find_last_val(&blend, "mode").map(unescape_json_str).transpose()?.as_deref() != Some("srgb")
+        || find_last_val(&blend, "over").map(unescape_json_str).transpose()?.as_deref() != Some("background-bg-base")
     {
-        for entry in
-            parse_root_object(&palette.raw_val).map_err(|e| format!("theme.json palette: {e}"))?
-        {
-            ensure_ascii_hex("palette", &entry.key, entry.raw_val)?;
-        }
+        return Err("theme.json: blend must be mode=\"srgb\", over=\"background-bg-base\"".to_owned());
     }
-    Ok(encode_object(&out))
+    let palette = match find_last_val(&base, "palette") {
+        Some(raw) => collect_strings("theme.json palette", raw)?,
+        None => Vec::new(),
+    };
+    let (mut pal_keys, mut colors) = (Vec::with_capacity(palette.len()), Vec::with_capacity(palette.len() + 32));
+    for (key, val) in palette {
+        colors.push(parse_hex_rgba(&val).ok_or_else(|| format!("theme.json palette.{key}: expected lowercase #rrggbbaa, got {val:?}"))?);
+        pal_keys.push(key);
+    }
+    if colors.len() > 256 { return Err("default theme palette exceeds 256 entries".to_owned()); }
+    let base_light = find_last_val(&base, "light").ok_or_else(|| "theme.json: missing \"light\"".to_owned())?;
+    let base_dark = find_last_val(&base, "dark").ok_or_else(|| "theme.json: missing \"dark\"".to_owned())?;
+    let base_tbl = resolve_mode_pairs("theme.json", base_light, base_dark, &pal_keys, &mut colors)?;
+    let (oc2_name, oc2_light, oc2_dark) = find_oc2(themes_src).map_err(|e| format!("themes.json: {e}"))?;
+    let oc2_tbl = resolve_mode_pairs("themes.json oc-2", oc2_light, oc2_dark, &pal_keys, &mut colors)?;
+    if oc2_tbl.refs[0].iter().chain(&oc2_tbl.refs[1]).any(|&b| b != 0) {
+        return Err("themes.json oc-2: palette references are not supported".to_owned());
+    }
+    if pal_keys.len() + base_tbl.keys.len() + oc2_tbl.keys.len() > usize::from(u16::MAX) {
+        return Err("default theme exceeds 65535 tokens".to_owned());
+    }
+    let blend_bg_slot = oc2_tbl.keys.iter().position(|k| k == "background-bg-base").map(|i| pal_keys.len() + base_tbl.keys.len() + i)
+        .or_else(|| base_tbl.keys.iter().position(|k| k == "background-bg-base").map(|i| pal_keys.len() + i))
+        .or_else(|| pal_keys.iter().position(|k| k == "background-bg-base"))
+        .ok_or_else(|| "default theme is missing \"background-bg-base\"".to_owned())?;
+    let numbers_json = match find_last_val(&base, "numbers") {
+        Some(raw) => {
+            parse_root_object(raw).map_err(|e| format!("theme.json numbers: {e}"))?;
+            String::from_utf8(strip_json_whitespace(raw)).map_err(|_| "theme.json numbers: invalid UTF-8".to_owned())?
+        }
+        None => String::new(),
+    };
+    let (pal_names, base_names, oc2_names) = (join_nul(&pal_keys)?, join_nul(&base_tbl.keys)?, join_nul(&oc2_tbl.keys)?);
+    let mut code = String::from("// Generated by build.rs from apps/desktop/assets/{theme,themes}.json. Do not edit.\n");
+    writeln!(code, "const PAL_LEN: usize = {};\nconst BASE_LEN: usize = {};", pal_keys.len(), base_tbl.keys.len()).ok();
+    writeln!(code, "pub(crate) const BLEND_BG_SLOT: u16 = {blend_bg_slot};").ok();
+    writeln!(code, "const PAL_NAMES_CONST: &str = {pal_names:?};\nstatic PAL_NAMES: &str = PAL_NAMES_CONST;").ok();
+    writeln!(code, "const BASE_NAMES_CONST: &str = {base_names:?};\nstatic BASE_NAMES: &str = BASE_NAMES_CONST;").ok();
+    writeln!(code, "const OC2_NAMES_CONST: &str = {oc2_names:?};\nstatic OC2_NAMES: &str = OC2_NAMES_CONST;").ok();
+    writeln!(code, "static BASE_NAME: &str = {base_name:?};\n#[cfg(target_arch = \"wasm32\")]\nstatic OC2_NAME: &str = {oc2_name:?};").ok();
+    writeln!(code, "static NUMBERS_JSON: &str = {numbers_json:?};\nstatic COLORS: [[u8; {}]; 4] = [", colors.len()).ok();
+    for ch in 0..4 {
+        let plane: Vec<u8> = colors.iter().map(|rgba| rgba[ch]).collect();
+        emit_byte_row(&mut code, &plane);
+    }
+    writeln!(code, "];\nstatic BASE_IDX: [[u8; {}]; 2] = [", base_tbl.keys.len()).ok();
+    emit_byte_row(&mut code, &base_tbl.idx[0]);
+    emit_byte_row(&mut code, &base_tbl.idx[1]);
+    writeln!(code, "];\nstatic BASE_IS_REF: [[u8; {}]; 2] = [", base_tbl.keys.len().div_ceil(8)).ok();
+    emit_byte_row(&mut code, &base_tbl.refs[0]);
+    emit_byte_row(&mut code, &base_tbl.refs[1]);
+    writeln!(code, "];\nstatic OC2_IDX: [[u8; {}]; 2] = [", oc2_tbl.keys.len()).ok();
+    emit_byte_row(&mut code, &oc2_tbl.idx[0]);
+    emit_byte_row(&mut code, &oc2_tbl.idx[1]);
+    code.push_str("];\n");
+    code.push_str(DEFAULT_OC2_RUNTIME);
+    Ok(code)
 }
 
 struct ThemeSpan {
@@ -554,17 +689,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed={THEMES_SRC}");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo::rustc-check-cfg=cfg(bundle_themes)");
+    println!("cargo::rustc-check-cfg=cfg(rune_wasm_split)");
     println!("cargo::rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
     let bundle_themes = env::var_os("CARGO_CFG_TARGET_OS").is_some_and(|v| v == "macos")
         && env::var_os("OPENCODE_RUNE_BUNDLE_ASSETS").is_some_and(|v| v == "1");
     let theme_raw = fs::read_to_string(THEME_SRC)?;
     let themes_raw = fs::read_to_string(THEMES_SRC)?;
-    let minified = strip_json_whitespace(theme_raw.as_bytes());
     let themes_min = strip_json_whitespace(themes_raw.as_bytes());
-    let merged = merge_theme(theme_raw.as_bytes(), themes_raw.as_bytes())?;
+    let default_oc2 = render_default_oc2(theme_raw.as_bytes(), themes_raw.as_bytes())?;
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("OUT_DIR is not set")?);
-    write_if_changed(&out_dir.join("theme.min.json"), &minified)?;
-    write_if_changed(&out_dir.join("theme_oc2.min.json"), &merged)?;
+    write_if_changed(&out_dir.join("default_oc2.rs"), default_oc2.as_bytes())?;
     if bundle_themes {
         println!("cargo::rustc-cfg=bundle_themes");
         let index = render_themes_index(&themes_min).map_err(|e| format!("themes.json: {e}"))?;

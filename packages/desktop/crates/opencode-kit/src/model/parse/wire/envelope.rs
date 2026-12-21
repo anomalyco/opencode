@@ -15,7 +15,7 @@ use crate::model::attachment::{WireFileFields, WireFileSeq, record_user_files_fr
 use crate::model::{
     Assistant, AssistantCold, Compaction, CompactionStatus, Message, ModelRef, OptTimestamp,
     PackedTokens, Part, ProseText, Retry, SharedStr, StepError, Tokens, forget_inbox_payload,
-    intern_agent, intern_model, set_user_comments, set_user_created_pair, set_user_secrets,
+    intern_agent, intern_model, set_user_comments, set_user_created_pair,
 };
 
 pub(super) struct ParsedEnvelope {
@@ -324,9 +324,6 @@ fn hydrate_user_message<'de>(
     forget_inbox_payload(&id);
     if let Some(files) = user_files.as_deref() {
         record_user_files_from_wire(&id, files);
-    }
-    if !meta.secrets.is_empty() {
-        set_user_secrets(&id, meta.secrets);
     }
 
     let meta_att_spans: Vec<Vec<WireSpanRef<'_>>> = meta

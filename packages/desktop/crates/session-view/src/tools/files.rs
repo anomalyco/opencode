@@ -8,13 +8,20 @@
 
 mod caches;
 mod render;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge;
 
 use std::cell::OnceCell;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-pub(super) use caches::{
-    cached_fallback_diff, counts_cache_bytes, forget_sessions, open_diffs_cache_bytes, rest_trim,
+pub(super) use caches::cached_fallback_diff;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub(super) use caches::{counts_cache_bytes, forget_sessions, open_diffs_cache_bytes, rest_trim};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) use split_bridge::{
+    counts_cache_bytes, fallback_view, forget_sessions, open_diffs_cache_bytes, rest_trim,
+    script_changes,
 };
 use caches::{cached_chained_counts, cached_chained_diff, cached_edit_counts, cached_open_input_diff};
 
@@ -253,8 +260,40 @@ fn script_entry<'a>(c: Call<'a>, msg: &'a str, f: &'a opencode_kit::model::ToolF
 }
 
 /// Raw `(path, additions, deletions, chainable)` entries for conservative card height estimation.
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(super) fn raw_entries<'a>(c: &Call<'a>) -> impl Iterator<Item = (&'a str, u64, u64, bool)> {
     entries(c).into_iter().map(|e| (e.path, e.additions, e.deletions, e.source.can_chain()))
+}
+
+/// Raw `(path, additions, deletions, chainable)` entries for conservative card height estimation
+/// without adding an eager split-wasm edge into [`entries`] or `caches::cached_edit_counts`.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn raw_entries<'a>(c: &Call<'a>) -> impl Iterator<Item = (&'a str, u64, u64, bool)> {
+    let sum = c.summary();
+    if sum.files_len().is_some_and(|n| n > 0) {
+        return sum
+            .files()
+            .iter()
+            .filter(|f| f.patch_card)
+            .map(|f| {
+                let path: &'a str = &f.file;
+                (path, f.additions, f.deletions, f.chainable_patch)
+            })
+            .collect::<Vec<_>>()
+            .into_iter();
+    }
+    if !sum.input.input_draws_card {
+        return Vec::new().into_iter();
+    }
+    let Some(p) = sum.input.path() else { return Vec::new().into_iter() };
+    let counts = if c.name == "write" {
+        sum.input.write_lines().map(|lines| (lines, 0))
+    } else if matches!(c.name, "edit" | "multiedit") {
+        split_bridge::cached_edit_counts(c, p)
+    } else {
+        None
+    };
+    counts.map(|(a, d)| (p, a, d, false)).into_iter().collect::<Vec<_>>().into_iter()
 }
 
 /// The changes call `c` made: its `metadata.files` (from [`opencode_kit::model::ToolFileSummary`]
@@ -319,6 +358,13 @@ fn changed<'a>(c: &Call<'a>, f: &'a TurnDiffFile) -> Option<Entry<'a>> {
 /// corners and 1 pt overlapped dividers (`accordion.css:15`), open as Timeline detail's Edits say.
 /// Intentional Rune choice over official's New timeline separated cards (`timeline-next.css:85`).
 pub fn group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { group_impl(s, p, cx, calls) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::group(s, p, cx, calls) }
+}
+
+fn group_impl<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
     let Some(first) = calls.first() else { return col() };
     let open = s.timeline_detail().expanded(crate::detail::Category::Edit);
     group_entries(s, p, cx, calls.iter().flat_map(entries), render::GroupSpec { first, calls, open, split: (usize::MAX, false), edges: (true, true), group: FileGroup::Tools })
@@ -343,6 +389,13 @@ pub(super) fn stacked_script_changes<'a, S: TimelineHost>(
 /// Like [`group`] with each file shut until pressed directly over a borrowed slice of compact
 /// typed [`TurnDiffFile`] entries (for `turn_diff`), avoiding `serde_json::Value` retention.
 pub fn shut_files<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, call_id: &str, files: &[TurnDiffFile], shown: usize, closing: bool) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { shut_files_impl(s, p, cx, call_id, files, shown, closing) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::shut_files(s, p, cx, call_id, files, shown, closing) }
+}
+
+fn shut_files_impl<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, call_id: &str, files: &[TurnDiffFile], shown: usize, closing: bool) -> El {
     if !files.iter().any(TurnDiffFile::is_changed) {
         return col();
     }

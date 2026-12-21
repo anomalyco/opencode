@@ -90,22 +90,6 @@ fn dismiss(s: &mut App, restore: bool, tx: &mut Tx) {
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub(crate) fn begin_unloaded_projects(s: &mut App, tx: &mut Tx) -> bool {
-    let was_open = !matches!(s.kernel.slots.untracked(&crate::projects::HOME_STATE).browser, Browser::Closed);
-    let (restore_focus, restore_composer) = capture_restore(s, tx);
-    s.composer.focused = false;
-    step(&mut s.kernel.slots.get_mut(&crate::projects::HOME_STATE).browser, Event::Browse {
-        restore_focus: restore_focus.clone(),
-        restore_composer,
-    });
-    if !was_open {
-        split::actions::push_pending_overlay(s, OVERLAY_ID, restore_focus);
-    }
-    tx.instant();
-    was_open
-}
-
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) fn begin_unloaded_history(s: &mut App, key: &ServerKey, project: &model::Project, tx: &mut Tx) -> bool {
     let was_open = !matches!(s.kernel.slots.untracked(&crate::projects::HOME_STATE).browser, Browser::Closed);
     let (restore_focus, restore_composer) = capture_restore(s, tx);
@@ -156,13 +140,6 @@ pub(crate) fn open_impl(s: &mut App, tx: &mut Tx) {
     opencode_kernel::AppOverlays::on_overlay_opened(s, OVERLAY_ID, restore_focus);
     tx.instant();
     tx.focus("browse-query", false);
-}
-
-pub(crate) fn open(s: &mut App, tx: &mut Tx) {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    (split::eager_module().browse_open)(s, tx);
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = split::ready_module(s) { split::actions::cancel_pending_browse(s); (m.browse_open)(s, tx); } else { split::actions::request_browse_open(s, tx); }
 }
 
 pub(crate) fn history_impl(s: &mut App, key: &ServerKey, project: &model::Project, tx: &mut Tx) {

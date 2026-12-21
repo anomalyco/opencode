@@ -13,7 +13,7 @@ use crate::shell::navigation::row_actions::{ACTION_BTN, ACTION_GAP, ActionRow, a
 use opencode_feature_settings::new_navigation::RowAction;
 use crate::tabs::sections::{self as sec, LIVE};
 use opencode_i18n::t;
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use rune::{Drag, PointerPress};
 use rune_kit::shell::TabItemStatus;
 
@@ -42,6 +42,7 @@ pub(super) struct RowCtx<'a> {
     locale_id: &'static str,
     hover_none: bool,
     reduced_motion: bool,
+    virtual_band: bool,
     show_hints: bool,
     sidebar_w: f32,
     touch_caps: Option<(u8, u8)>,
@@ -54,7 +55,7 @@ pub(super) struct RowCtx<'a> {
 }
 
 impl<'a> RowCtx<'a> {
-    pub(super) fn new(s: &'a App, p: &Pal, show_hints: bool) -> Self {
+    pub(super) fn new(s: &'a App, p: &Pal, show_hints: bool, virtual_band: bool) -> Self {
         // Keep enclosing `sidebar-list` subscribed to async project-icon loads even on per-row hits.
         let _ = &*s.appearance_state.icons;
         let sidebar_w = *s.sidebar_w;
@@ -80,6 +81,7 @@ impl<'a> RowCtx<'a> {
             locale_id: opencode_i18n::locale().id(),
             hover_none,
             reduced_motion,
+            virtual_band,
             show_hints,
             sidebar_w,
             touch_caps,
@@ -508,8 +510,7 @@ fn build_pill(
         None if preview_only => status.map(|st| cut(tail_box().child(in_slot(st)))),
         None => {
             let close_uid: Rc<str> = uid.map_or_else(|| Rc::from(m.uid), Rc::clone);
-            let close = row()
-                .key(format!("sec-close-{}", m.uid))
+            let close = with_prefixed_key("sec-close-", m.uid, |k| row().key(k))
                 .role("button")
                 .label(close_tab_label(&m.face.title))
                 .focusable(true)
@@ -675,7 +676,7 @@ fn build_tab_row(
     let built = build_pill(s, p, m, Some(&uid), ctx.sidebar_w, touch_cap, ctx.show_hints, ctx.hover_none, editing, false, None, false, place.bare);
     let row_h = built.row_h;
     let anchor: Rc<str> = with_prefixed_key("sec-tab-", m.uid, |k| Rc::from(k));
-    let layout_key = format!("row:{}", m.uid);
+    let layout_uid = Rc::clone(&uid);
     let show_draft = m.has_draft && !is_editing;
     let mut r = built
         .pill
@@ -695,7 +696,8 @@ fn build_tab_row(
         .hover_group_focus()
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
             tx.live_only();
-            s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert(layout_key.clone(), r);
+            let mut rects = s.kernel.slots.untracked(&LIVE).rects.borrow_mut();
+            with_prefixed_key("row:", &layout_uid, |k| if let Some(entry) = rects.get_mut(k) { *entry = r; } else { rects.insert(k.to_owned(), r); });
         });
     if !is_editing {
         let (press_uid, middle_uid, hover_uid, drag_uid, menu_uid) =
@@ -719,18 +721,16 @@ fn build_tab_row(
             .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::tab_drag(s, &drag_uid, index, d, tx))
             .on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| super::menu::tab(s, &menu_uid, press, tx));
     }
-    let mut slot = el()
-        .key(slot_key.to_owned())
-        .w_full()
-        .h(row_h + super::REACH * 2.0)
-        .py(super::REACH)
-        .motion(super::GLIDE)
-        .transition(super::tab_transition(ctx.reduced_motion));
+    let mut slot = super::apply_row_transition(
+        el().key(slot_key).w_full().h(row_h + super::REACH * 2.0).py(super::REACH).motion(super::GLIDE),
+        ctx.reduced_motion,
+        ctx.virtual_band,
+    );
     // A layout switch flies a tab between the titlebar's strip and the sidebar. A tab that just
     // moved within the list (into or out of a section) has no partner to fly from: it fades out
     // where it was and in where it lands (`row_motion`).
     if !place.moved {
-        slot = slot.matched(format!("{}-{}", crate::view::tab_strip::MATCHED, m.uid));
+        slot = with_stack_key_parts(&[crate::view::tab_strip::MATCHED, "-", m.uid], |k| slot.matched(k));
     }
     slot = slot
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
@@ -786,7 +786,7 @@ pub(super) fn tab_row(
     let mut h = DefaultHasher::new();
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
-        (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits(), touch_fit_count),
+        (ctx.hover_none, ctx.reduced_motion, ctx.virtual_band, ctx.show_hints, ctx.sidebar_w.to_bits(), touch_fit_count),
         (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare, place.moved),
         (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
         (&meta.line2, meta.act.as_ref().map(|(row, actions)| (row.activity, row.hideable, *actions))),

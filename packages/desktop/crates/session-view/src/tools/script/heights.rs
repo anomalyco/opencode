@@ -1,9 +1,13 @@
 //! Non-generic height-estimation and fallback-expandability helpers outlined from [`super`].
 
+mod fallback;
+
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{ToolFileSummary, ToolPayload};
 
+pub(super) use self::fallback::block_has_open_fallback_in;
+pub(crate) use self::fallback::has_open_fallback;
 use super::super::{
     Call, execute, files, log, relative, sub_key, write_file_disclosure_key,
     write_script_file_disclosure_key,
@@ -132,9 +136,11 @@ fn estimate_entries_height_in<'f>(
     entries: &[EstEntry<'_>],
 ) -> Option<f32> {
     let mut items: Vec<EstItem<'_>> = Vec::new();
+    let mut index_by_path: Option<HashMap<&str, usize>> = None;
     for e in entries {
-        match items.iter_mut().find(|i| i.path == e.path) {
-            Some(i) => {
+        match find_key_index(index_by_path.as_ref(), &items, e.path, |i| i.path) {
+            Some(idx) => {
+                let i = &mut items[idx];
                 if let Some(msg) = e.lazy_msg {
                     i.lazy_add = i.lazy_add.saturating_add(e.add);
                     i.lazy_del = i.lazy_del.saturating_add(e.del);
@@ -146,31 +152,34 @@ fn estimate_entries_height_in<'f>(
                     i.all_chain &= e.chain;
                 }
             }
-            None => items.push(if let Some(msg) = e.lazy_msg {
-                EstItem {
-                    disc_id: e.disc_id,
-                    path: e.path,
-                    patch_add: 0,
-                    patch_del: 0,
-                    patch_count: 0,
-                    all_chain: true,
-                    lazy_add: e.add,
-                    lazy_del: e.del,
-                    lazy_msg: Some(msg),
-                }
-            } else {
-                EstItem {
-                    disc_id: e.disc_id,
-                    path: e.path,
-                    patch_add: e.add,
-                    patch_del: e.del,
-                    patch_count: 1,
-                    all_chain: e.chain,
-                    lazy_add: 0,
-                    lazy_del: 0,
-                    lazy_msg: None,
-                }
-            }),
+            None => {
+                let item = if let Some(msg) = e.lazy_msg {
+                    EstItem {
+                        disc_id: e.disc_id,
+                        path: e.path,
+                        patch_add: 0,
+                        patch_del: 0,
+                        patch_count: 0,
+                        all_chain: true,
+                        lazy_add: e.add,
+                        lazy_del: e.del,
+                        lazy_msg: Some(msg),
+                    }
+                } else {
+                    EstItem {
+                        disc_id: e.disc_id,
+                        path: e.path,
+                        patch_add: e.add,
+                        patch_del: e.del,
+                        patch_count: 1,
+                        all_chain: e.chain,
+                        lazy_add: 0,
+                        lazy_del: 0,
+                        lazy_msg: None,
+                    }
+                };
+                push_indexed(&mut items, &mut index_by_path, e.path, item, |i| i.path);
+            }
         }
     }
     if items.is_empty() {
@@ -279,15 +288,46 @@ impl<'a> PathSet<'a> {
 }
 
 #[inline]
+fn find_key_index<T>(
+    index: Option<&HashMap<&str, usize>>,
+    items: &[T],
+    key: &str,
+    key_of: impl Fn(&T) -> &str,
+) -> Option<usize> {
+    match index {
+        Some(map) => map.get(key).copied(),
+        None => items.iter().position(|it| key_of(it) == key),
+    }
+}
+
+#[inline]
+fn push_indexed<'a, T>(
+    items: &mut Vec<T>,
+    index: &mut Option<HashMap<&'a str, usize>>,
+    key: &'a str,
+    item: T,
+    key_of: impl Fn(&T) -> &'a str,
+) {
+    let idx = items.len();
+    items.push(item);
+    if let Some(map) = index.as_mut() {
+        map.entry(key).or_insert(idx);
+    } else if items.len() > LINEAR_PATH_LIMIT {
+        let mut map = HashMap::with_capacity(items.len());
+        for (i, it) in items.iter().enumerate() {
+            map.entry(key_of(it)).or_insert(i);
+        }
+        *index = Some(map);
+    }
+}
+
+#[inline]
 fn find_path_index(
     index: Option<&HashMap<&str, usize>>,
     items: &[LowerBoundItem<'_>],
     path: &str,
 ) -> Option<usize> {
-    match index {
-        Some(map) => map.get(path).copied(),
-        None => items.iter().position(|it| it.path == path),
-    }
+    find_key_index(index, items, path, |it| it.path)
 }
 
 #[inline]
@@ -672,98 +712,4 @@ pub(crate) fn is_expandable<S: TimelineHost>(
     file: &ToolFileSummary,
 ) -> bool {
     is_expandable_in(s, session, msg, file)
-}
-
-#[inline(never)]
-fn has_open_fallback_in(
-    s: &dyn ops::ScriptHeightsOps,
-    session: &str,
-    steps: &[crate::turns::Step<'_>],
-) -> bool {
-    let expanded = s.expanded();
-    let default_open = s.timeline_detail().expanded(crate::detail::Category::Edit);
-    let session_dir = s.session_directory(session);
-    let mut any_patchless = false;
-    for st in steps {
-        if let crate::turns::Step::Change { file, .. } = st
-            && !file.is_card()
-        {
-            if file.status == Some(opencode_kit::model::FileChangeStatus::Deleted) {
-                return true;
-            }
-            any_patchless = true;
-        }
-    }
-    if !any_patchless {
-        return false;
-    }
-    if !default_open && !expanded.any_script_file_active() {
-        return false;
-    }
-    let mut key_buf = String::new();
-    for st in steps {
-        if let crate::turns::Step::Change {
-            msg,
-            script,
-            index,
-            file,
-            ..
-        } = st
-        {
-            let shown = relative(&file.file, session_dir);
-            let k = write_script_file_disclosure_key(&mut key_buf, msg, script, *index, shown);
-            if is_open_in(expanded, k, default_open)
-                && steps.iter().any(|other| matches!(other, crate::turns::Step::Change { file: f, .. } if f.file == file.file && !f.is_card()))
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Whether `steps` contains an open patchless script file row (or a patchless `Deleted` row
-/// whose expandability can change once turn diffs arrive), so enclosing row memos subscribe to
-/// [`TimelineHost::script_file_version`] only when needed.
-#[inline]
-pub(crate) fn has_open_fallback<S: TimelineHost>(
-    s: &S,
-    session: &str,
-    steps: &[crate::turns::Step<'_>],
-) -> bool {
-    has_open_fallback_in(s, session, steps)
-}
-
-#[inline(never)]
-pub(super) fn block_has_open_fallback_in(
-    expanded: &Disclosures,
-    default_open: bool,
-    session_dir: Option<&str>,
-    list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
-    expandable: &[usize],
-) -> bool {
-    if !expandable.iter().any(|&i| !list[i].3.is_card()) {
-        return false;
-    }
-    if !default_open && !expanded.any_script_file_active() {
-        return false;
-    }
-    let mut first_by_path: Vec<(&str, usize, bool)> = Vec::new();
-    for &i in expandable {
-        let file = list[i].3;
-        match first_by_path.iter_mut().find(|x| x.0 == &*file.file) {
-            Some(entry) => entry.2 |= !file.is_card(),
-            None => first_by_path.push((&file.file, i, !file.is_card())),
-        }
-    }
-    let mut key_buf = String::new();
-    first_by_path.into_iter().any(|(path, first_i, has_lazy)| {
-        if !has_lazy {
-            return false;
-        }
-        let (m, sc, idx, ..) = list[first_i];
-        let shown = relative(path, session_dir);
-        let k = write_script_file_disclosure_key(&mut key_buf, m, sc, idx, shown);
-        is_open_in(expanded, k, default_open)
-    })
 }

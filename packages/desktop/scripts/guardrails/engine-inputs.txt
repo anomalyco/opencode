@@ -1,5 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
+# same-revision: reveal_in_file_manager is desktop-only; browser-engine inputs and behavior are unchanged
 revision 74
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
@@ -130,7 +131,7 @@ d1ab0cd5dd13349d293cd5277df1d9f2324f8348 crates/browser-extensions/src/icon.rs
 fd695c91463f02fc003e27b99e1561cccbbde8e1 crates/browser-extensions/src/integrity.rs
 08478172717d72893b3b98c9df1abb3442baae11 crates/browser-extensions/src/manifest.rs
 9b0a94467948a9200609963e2e66a80ffba78482 crates/browser-pane/src/device.rs
-1703019419e7c515d72c1c0d40fb524d92e98339 crates/browser-policy/Cargo.toml
+bfcc181fdc2007a6b051ec23052a118aab2d4fff crates/browser-policy/Cargo.toml
 74744afa9faf7203f0b5b94f89b1cbf7c4d9255d crates/browser-policy/src/agent.rs
 4cb4cd306aa43a13e2fcd7b7eaa389b50671fff9 crates/browser-policy/src/app_links.rs
 93dfbd8cd79155a4703c98828f2de470a637f9fa crates/browser-policy/src/cdp.rs
@@ -139,7 +140,7 @@ ffb5f1a3574f828ba1a74b4131e8b6cd90e95938 crates/browser-policy/src/download.rs
 a8cb5ad1a9072bcd52dec70d357f80ddd953d1f2 crates/browser-policy/src/local_fs/mod.rs
 d09c5d2c9c9e5e2a2fd7ba4e35b38026adfc780c crates/browser-policy/src/local_fs/unix.rs
 ea943696dec3cdc1b7e8f4b9cabd7542180229bc crates/browser-policy/src/local_fs/unix_mounts.rs
-a260ccd48524d614242614eee24b9465d3403e54 crates/browser-policy/src/local_fs/windows.rs
+b9bdd3801b6fc41b8770202c36dc1907a3fe887f crates/browser-policy/src/local_fs/windows.rs
 75417878741befdb4603ceeb4f5e97a9a5325664 crates/browser-policy/src/local_path.rs
 08f9a47f1bbc112c5035414eb15c6ba0892aaa65 crates/browser-policy/src/network.rs
 4c61a651fc8347ba785ed76afaa33c12a83e0981 crates/browser-policy/src/osc8_display.rs

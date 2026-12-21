@@ -165,7 +165,7 @@ impl DictationHost for App {
         let route = rune::Tracked::version(&self.route);
         // A child session may have a question even though it has no prompt.
         if let Some(request) = self.dock_request() {
-            let Pending::Form { id, fields, secret: None, .. } = request else { return None };
+            let Pending::Form { id, fields, .. } = request else { return None };
             if self.dock_busy(id) {
                 return None;
             }
@@ -204,7 +204,7 @@ impl DictationHost for App {
             }
             DictationTarget::Question { route, form, field } => {
                 current == *route && self.pending.iter().any(|p| {
-                    matches!(p, Pending::Form { id, fields, secret: None, .. }
+                    matches!(p, Pending::Form { id, fields, .. }
                         if id.as_str() == form.as_ref() && fields.iter().any(|f|
                             f.key == field.as_ref() && session_view::dock::question::has_custom(f)))
                 })
@@ -299,6 +299,10 @@ impl Feature<App> for DictationFeature {
         });
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.dictation")
+                .with_is_open(|s| {
+                    let d = s.kernel.slots.get(&DICTATION);
+                    d.recording() || d.error().is_some()
+                })
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     crate::dictation::overlay(s, p)

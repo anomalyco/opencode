@@ -1,6 +1,7 @@
 //! UI for the model preset control and popover menu
 //! (`packages/app/src/providers/models/preset-menu.tsx` and `preset-menu.css`, `opencode#69456`).
 
+mod details;
 mod rows;
 mod sections;
 
@@ -412,6 +413,7 @@ fn layer_inner(
             ));
         }
     }
+    out.extend(details::card(s, p, win_w));
     out
 }
 
@@ -432,6 +434,7 @@ fn search_header<S: PickerHost>(s: &S, p: &Pal, active_desc: String) -> El {
             pm.drag.cancel();
             pm.active.clear();
             pm.speed_menu.step(SpeedEvent::Close);
+            super::details::dismiss(s.pickers_mut());
             tx.scroll_to_y("model-presets-scroll", 0.0);
         })
         .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx));

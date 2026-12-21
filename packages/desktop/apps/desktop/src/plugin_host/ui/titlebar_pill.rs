@@ -147,8 +147,19 @@ fn identity_for(app: &App, key: &'static str, label: &str, title: Option<&str>) 
     }
 }
 
-/// `pill` as a titlebar (`vertical` false) or sidebar footer item; a press runs `press`.
-pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl Fn(&mut App, &mut Tx) + 'static>) -> El {
+struct PillWrap {
+    key: &'static str,
+    side: f32,
+    vertical: bool,
+    open: bool,
+    ride_trailing: bool,
+    icon_color: rune::Color,
+    cue: attention::Cue,
+    spring: Spring,
+}
+
+#[inline(never)]
+fn build_button(app: &App, p: &Pal, vertical: bool, pill: Pill) -> (El, PillWrap) {
     let light_blue = (!p.dark).then(|| session_view::palette::token(false, "blue-700").unwrap_or(p.accent));
     let icon_color = light_blue.unwrap_or(p.v2.icon_accent);
     let label_color = light_blue.unwrap_or_else(|| session_view::palette::token(true, "text-text-accent").unwrap_or(p.accent));
@@ -246,12 +257,13 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
     }
     if busy {
         button = button.layer_opacity(0.6).disabled(true);
-    } else if let Some(press) = press {
-        button = button.on_press(move |s: &mut App, tx: &mut Tx| {
-            let _ = attention::interact(s, key);
-            press(s, tx);
-        });
     }
+    (button, PillWrap { key, side, vertical, open, ride_trailing, icon_color, cue, spring })
+}
+
+#[inline(never)]
+fn wrap_pill(p: &Pal, frame: PillWrap, button: El) -> El {
+    let PillWrap { key, side, vertical, open, ride_trailing, icon_color, cue, spring } = frame;
     let mut group = with_prefixed_key("plugin-titlebar-wrap-", key, |k| el().key(k))
         .h(side)
         .min_w(side)
@@ -274,4 +286,21 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
         wrap = wrap.w(side);
     }
     wrap
+}
+
+/// `pill` as a titlebar (`vertical` false) or sidebar footer item; a press runs `press`.
+#[inline]
+pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl Fn(&mut App, &mut Tx) + 'static>) -> El {
+    let key = pill.key;
+    let busy = pill.busy;
+    let (mut button, frame) = build_button(app, p, vertical, pill);
+    if !busy
+        && let Some(press) = press
+    {
+        button = button.on_press(move |s: &mut App, tx: &mut Tx| {
+            attention::interact(s, key);
+            press(s, tx);
+        });
+    }
+    wrap_pill(p, frame, button)
 }

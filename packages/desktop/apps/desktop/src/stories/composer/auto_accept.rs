@@ -27,7 +27,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
         action: "bash".into(),
         resources: vec!["bun run test".into()],
         message: String::new(),
-        input: Vec::new(),
+        input: None,
         can_save: true,
         automation: None,
         required: false,

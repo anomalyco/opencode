@@ -165,12 +165,10 @@ pub(super) fn render_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) mod lazy {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use opencode_i18n::t;
     use opencode_kit::servers::ServerKey;
-    use opencode_ui::palette::Elevate;
     use rune::lazy::{LazyError, LazyView};
     use rune::split::SplitError;
     use rune::{Cx, El, Key, KeyEvent, PointerPress, Tracked, Transition, Tx, Waker, col, el, row, text};
@@ -178,33 +176,15 @@ pub(super) mod lazy {
 
     use super::super::{composer_visible, timeline_chip_present, timeline_visible};
     use super::{MENTIONS_SPLIT, MentionsModule, MentionsSplit, ready_module};
-    use crate::jobs::Apply;
     use crate::palette::{Elevate as _, Pal, kit};
     use crate::suggestions::{SUGGEST, machine};
     use crate::surfaces::split::{
-        ActionOrigin, LoadPhase, reload_browser_page, skeleton_bar, slot_failed_stale,
-        toast_load_failure, wake_app,
+        ActionOrigin, LoadPhase, WakeGate, arm_deadline, build_poll_waker, reload_browser_page,
+        skeleton_bar, slot_failed_stale, toast_load_failure, wake_app,
     };
     use crate::{App, Route, Source, widgets};
 
     const SURFACE_NAME: &str = "Mentions";
-
-    #[derive(Default)]
-    struct WakeGate { next_gen: AtomicU64, armed_gen: AtomicU64, bits: AtomicU64, failed: AtomicBool }
-
-    impl WakeGate {
-        fn arm(&self, bits: u64, now_past_due: bool) -> Option<u64> {
-            let same = self.bits.load(Ordering::Acquire) == bits;
-            if same && (self.armed_gen.load(Ordering::Acquire) != 0 || (self.failed.load(Ordering::Acquire) && !now_past_due)) { return None; }
-            let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-            if id == 0 { id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1); }
-            self.bits.store(bits, Ordering::Release); self.failed.store(false, Ordering::Release); self.armed_gen.store(id, Ordering::Release);
-            Some(id)
-        }
-        fn mark_failed(&self, id: u64) { if self.take_fired(id) { self.failed.store(true, Ordering::Release); } }
-        fn disarm(&self) { self.armed_gen.store(0, Ordering::Release); self.failed.store(false, Ordering::Release); }
-        fn take_fired(&self, id: u64) -> bool { self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() }
-    }
 
     fn source_matches_origin(s: &App, origin: &ActionOrigin) -> bool {
         matches!(&*s.source, Source::Live { .. }) == origin.server.is_some()
@@ -397,17 +377,7 @@ pub(super) mod lazy {
     }
 
     pub(super) fn setup_waker(s: &mut App, w: Waker) {
-        let queued = Arc::new(AtomicBool::new(false));
-        let deliver = Mutex::new(s.deliverer());
-        let schedule: Waker = Arc::new(move || {
-            if queued.swap(true, Ordering::AcqRel) { return; }
-            let clear = Arc::clone(&queued);
-            let job: Apply = Box::new(move |app: &mut App, tx: &mut Tx| {
-                clear.store(false, Ordering::Release);
-                let _polled = poll(app, tx);
-            });
-            match deliver.lock() { Ok(send) => send(job), Err(poisoned) => (poisoned.into_inner())(job) }
-        });
+        let schedule = build_poll_waker(s, poll);
         let st = s.kernel.slots.get_or_default_mut_untracked(&MENTIONS_SPLIT);
         st.lazy.app_waker = Some(w);
         st.lazy.schedule_poll = Some(Arc::clone(&schedule));
@@ -425,23 +395,9 @@ pub(super) mod lazy {
     fn sync_wake_timer(s: &App, now: f64) {
         let Some(st) = s.kernel.slots.try_untracked(&MENTIONS_SPLIT) else { return };
         let Some(due) = st.slot.next_wake_at().filter(|d| d.is_finite()) else { st.lazy.wake_gate.disarm(); return };
-        let (Some(window), Some(schedule)) = (web_sys::window(), st.lazy.schedule_poll.clone()) else { return };
-        let Some(id) = st.lazy.wake_gate.arm(due.to_bits(), now >= due) else { return };
-        let gate = Arc::clone(&st.lazy.wake_gate);
-        let delay_ms = ((due - now).max(0.0) * 1000.0).ceil().clamp(1.0, 300_000.0);
-        let mut scheduled = false;
-        let promise = js_sys::Promise::new(&mut |resolve, _| {
-            if let Ok(val) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
-                && let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val)
-                && func.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
-            { scheduled = true; return; }
-            drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
-        });
-        if !scheduled { gate.mark_failed(id); return; }
-        wasm_bindgen_futures::spawn_local(async move {
-            drop(wasm_bindgen_futures::JsFuture::from(promise).await);
-            if gate.take_fired(id) { schedule(); }
-        });
+        if let Some(schedule) = st.lazy.schedule_poll.as_ref() {
+            arm_deadline(&st.lazy.wake_gate, schedule, Some(due), now);
+        }
     }
 
     fn request_load(s: &mut App, tx: &mut Tx) {

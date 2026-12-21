@@ -208,8 +208,8 @@ pub(crate) struct Link {
     pub preview_chunk_budget: Arc<crate::preview::PreviewChunkBudget>,
     /// True when the host window settled on software presentation (`SoftwareCpu` / `SoftwareGpu`).
     pub software_frames: bool,
-    /// Shared pure-CPU `Pixels` toggle inherited by surfaces recreated on `TabList` reconnect.
-    pub cpu_pixels_mode: Arc<std::sync::atomic::AtomicBool>,
+    /// Shared presentation mode (`frame::MODE_*`) inherited by surfaces recreated on `TabList` reconnect.
+    pub cpu_pixels_mode: Arc<std::sync::atomic::AtomicU8>,
     #[cfg(target_os = "linux")]
     pub dmabuf_pools: Arc<Mutex<Option<Arc<crate::dmabuf::SharedPools>>>>,
     pub cpu_slots: Arc<Mutex<Option<Arc<SharedCpuSlots>>>>,

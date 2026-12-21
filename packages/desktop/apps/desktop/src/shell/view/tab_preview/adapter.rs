@@ -23,6 +23,52 @@ use crate::App;
 static TAB_PREVIEW_POPUP: Slot<TabPreviewPopup> = Slot::new();
 
 #[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// `(Tracked::id(&app.gestures.tab_preview), wake_epoch)` after `stage_none` last ran cleanly
+    /// without bumping `wake_epoch` (`0` is always clean before any popup opens or races release).
+    static CLEAN_POPUP_EPOCH: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+fn is_overlay_open(s: &App) -> bool {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if crate::todos::split::ready_module(s).is_none() {
+        return true;
+    }
+    if s.previewed_tab().is_some() {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let epoch = floating::wake_epoch(s);
+        epoch != 0 && CLEAN_POPUP_EPOCH.get() != Some((Tracked::id(&s.gestures.tab_preview), epoch))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn render_overlay(s: &App, cx: &mut rune::Cx<App>) -> Vec<rune::El> {
+    let before = floating::wake_epoch(s);
+    let p = crate::palette::pal(s.dark(cx));
+    let out: Vec<rune::El> = super::view(s, &p, cx).into_iter().collect();
+    if s.previewed_tab().is_none() {
+        let after = floating::wake_epoch(s);
+        if after == before && after != 0 {
+            CLEAN_POPUP_EPOCH.set(Some((Tracked::id(&s.gestures.tab_preview), after)));
+        }
+    }
+    out
+}
+
+#[cfg(target_arch = "wasm32")]
+fn render_overlay(s: &App, cx: &mut rune::Cx<App>) -> Vec<rune::El> {
+    let p = crate::palette::pal(s.dark(cx));
+    super::view(s, &p, cx).into_iter().collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn install(app: &mut App, bridge: PopupBridge) {
     app.kernel
         .slots
@@ -277,13 +323,9 @@ impl Feature<App> for TabPreviewFeature {
             crate::todos::split::on_close(s);
         });
         b.register_overlay(
-            OverlayRegistration::<App>::new("overlay.tab_preview").with_render(
-                crate::overlays::layer::CHROME_POPUP,
-                |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
-                    super::view(s, &p, cx).into_iter().collect()
-                },
-            ),
+            OverlayRegistration::<App>::new("overlay.tab_preview")
+                .with_is_open(is_overlay_open)
+                .with_render(crate::overlays::layer::CHROME_POPUP, render_overlay),
         );
         // Known: reads `narrow()` and `tab_layout()` settled by `layout_state.poll` -> `narrow.poll`.
         b.schedule(

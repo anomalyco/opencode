@@ -350,30 +350,50 @@ pub fn is_ready() -> bool {
     DOCS_INDEX_READY.load(Ordering::Acquire)
 }
 
-/// Runs `f` with the storage when it's ready; otherwise with the boot packet and the queue.
-fn with<R>(ready: impl FnOnce(&Storage) -> R, booting: impl FnOnce(&BootPacket, &mut Queued) -> R) -> R {
+enum PhaseAccess {
+    Ready(Storage),
+    Booting(MutexGuard<'static, Option<Phase>>),
+}
+
+#[inline(never)]
+fn acquire_phase() -> PhaseAccess {
     let mut guard = lock();
     if matches!(&*guard, Some(Phase::Opening { .. })) {
         drop(guard);
         send(Event::TakeBoot);
         guard = lock();
     }
-    match &mut *guard {
-        Some(Phase::Ready(s) | Phase::Early { storage: s, .. } | Phase::Memory(s)) => {
-            let s = s.clone();
-            drop(guard);
-            ready(&s)
-        }
-        Some(Phase::Booted { boot, queued, .. } | Phase::Joining { boot, queued }) => {
-            let boot = boot.clone();
-            booting(&boot, queued)
-        }
+    let init = match &*guard {
+        Some(Phase::Ready(s) | Phase::Early { storage: s, .. } | Phase::Memory(s)) => Some(s.clone()),
+        Some(Phase::Booted { .. } | Phase::Joining { .. }) => None,
         Some(Phase::Opening { .. }) => unreachable!("the boot packet was just taken"),
-        None => {
-            let s = Storage::memory();
+        None => Some(Storage::memory()),
+    };
+    if let Some(s) = init {
+        if guard.is_none() {
             set_phase(&mut guard, Phase::Memory(s.clone()));
-            drop(guard);
-            ready(&s)
+        }
+        return PhaseAccess::Ready(s);
+    }
+    PhaseAccess::Booting(guard)
+}
+
+#[inline(never)]
+fn booting_parts(phase: &mut Option<Phase>) -> (&BootPacket, &mut Queued) {
+    match phase {
+        Some(Phase::Booted { boot, queued, .. } | Phase::Joining { boot, queued }) => (boot, queued),
+        _ => unreachable!("acquire_phase only returns Booting for Booted or Joining"),
+    }
+}
+
+/// Runs `f` with the storage when it's ready; otherwise with the boot packet and the queue.
+#[inline]
+fn with<R>(ready: impl FnOnce(&Storage) -> R, booting: impl FnOnce(&BootPacket, &mut Queued) -> R) -> R {
+    match acquire_phase() {
+        PhaseAccess::Ready(s) => ready(&s),
+        PhaseAccess::Booting(mut guard) => {
+            let (boot, queued) = booting_parts(&mut guard);
+            booting(boot, queued)
         }
     }
 }

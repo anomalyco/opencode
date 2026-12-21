@@ -30,6 +30,15 @@ pub(crate) fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
     if !host.switcher().is_open() || !Bind::QuickOpen.matches_tx(ev, tx) {
         return false;
     }
+    if host.unified_search() {
+        tx.instant();
+        if host.switcher().pick.is_some() {
+            crate::scope::cancel_pick(host, tx);
+        } else {
+            crate::scope::open_pick(host, Some(tx));
+        }
+        return true;
+    }
     if host.switcher().mode == SwitcherMode::QuickOpen {
         tx.instant();
         close_with_tx(host, true, tx);

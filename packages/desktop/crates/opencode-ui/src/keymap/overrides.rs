@@ -5,7 +5,7 @@
 //! in an authoritative `Arc<rune::Keymap>` reclaimed on replacement.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -35,6 +35,7 @@ const HAS_COMMANDS: u8 = 1 << 1;
 const HAS_CHORDS: u8 = 1 << 2;
 
 type CommandOverrides = Arc<[(String, Arc<Keybind>)]>;
+type IdIndex = HashMap<Box<str>, usize>;
 
 /// Active override generation installed by [`apply`].
 ///
@@ -45,9 +46,13 @@ struct Snapshot {
     table: Vec<Option<Arc<Keybind>>>,
     /// Single-stroke overrides for commands without a row in the table, by id (`None` when none).
     commands: Option<CommandOverrides>,
+    /// SipHash index from command id to the first matching slot in `commands` (`None` when empty).
+    command_index: Option<IdIndex>,
     /// Full ordered `KeyBindings` for every overridden command (preserving first-choice display
     /// order across mixed single-stroke and multi-stroke alternatives).
     bindings: Vec<(String, KeyBindings)>,
+    /// SipHash index from command id to the first matching slot in `bindings` (`None` when empty).
+    binding_index: Option<IdIndex>,
     /// Authoritative `rune::Keymap` of all multi-stroke (`len >= 2`) chord bindings (`None` when
     /// no multi-stroke chord is bound).
     chords: Option<Arc<Keymap>>,
@@ -55,8 +60,45 @@ struct Snapshot {
 
 impl Snapshot {
     const fn empty() -> Self {
-        Self { table: Vec::new(), commands: None, bindings: Vec::new(), chords: None }
+        Self {
+            table: Vec::new(),
+            commands: None,
+            command_index: None,
+            bindings: Vec::new(),
+            binding_index: None,
+            chords: None,
+        }
     }
+
+    fn command(&self, id: &str) -> Option<&Arc<Keybind>> {
+        let idx = *self.command_index.as_ref()?.get(id)?;
+        self.commands.as_deref()?.get(idx).map(|(_, kb)| kb)
+    }
+
+    fn binding(&self, id: &str) -> Option<&KeyBindings> {
+        let idx = *self.binding_index.as_ref()?.get(id)?;
+        self.bindings.get(idx).map(|(_, kb)| kb)
+    }
+}
+
+/// Builds a first-wins SipHash lookup index from command id to slice index (`None` when empty).
+fn build_index<V>(entries: &[(String, V)]) -> Option<IdIndex> {
+    if entries.is_empty() {
+        return None;
+    }
+    let mut index = HashMap::with_capacity(entries.len());
+    for (idx, (id, _)) in entries.iter().enumerate() {
+        index.entry(Box::<str>::from(id.as_str())).or_insert(idx);
+    }
+    Some(index)
+}
+
+fn index_bytes(index: Option<&IdIndex>) -> usize {
+    let Some(map) = index else {
+        return 0;
+    };
+    let table = map.capacity().saturating_mul(size_of::<Box<str>>() + size_of::<usize>() + 1);
+    map.keys().fold(table, |acc, key| acc.saturating_add(key.len()))
 }
 
 /// Currently installed shortcut overrides.
@@ -179,13 +221,20 @@ pub fn apply(map: &BTreeMap<String, String>) {
     }
     // A command saved under its old id keeps that keybind under its new one, unless the new one is
     // saved too (a renamed row reads its old id above).
+    // Pre-index built-in row ids only past tiny maps so 0..=4 overrides skip the set allocation.
+    let row_ids: Option<HashSet<&'static str>> =
+        (map.len() > 4).then(|| rows.iter().map(|b| b.id).collect());
+    let is_row = |id: &str| match row_ids.as_ref() {
+        Some(ids) => ids.contains(id),
+        None => rows.iter().any(|b| b.id == id),
+    };
     let mut commands = Vec::new();
     for (id, spec) in map {
-        if rows.iter().any(|b| b.id == id.as_str()) {
+        if is_row(id.as_str()) {
             continue;
         }
         let resolved = match RENAMES.iter().find(|(old, _)| *old == id.as_str()).map(|(_, now)| *now) {
-            Some(now) if map.contains_key(now) || rows.iter().any(|b| b.id == now) => continue,
+            Some(now) if map.contains_key(now) || is_row(now) => continue,
             Some(now) => now.to_owned(),
             None => id.clone(),
         };
@@ -202,6 +251,8 @@ pub fn apply(map: &BTreeMap<String, String>) {
     }
     let commands: Option<CommandOverrides> =
         (!commands.is_empty()).then(|| Arc::from(commands));
+    let command_index = commands.as_deref().and_then(build_index);
+    let binding_index = build_index(&bindings);
     let chords = (!chords.is_empty()).then(|| Arc::new(chords));
     let mut flags = 0u8;
     if has_table {
@@ -221,7 +272,10 @@ pub fn apply(map: &BTreeMap<String, String>) {
                 super::base::set_override(v, override_kb);
             }
         }
-        let previous = std::mem::replace(&mut *state, Snapshot { table, commands, bindings, chords });
+        let previous = std::mem::replace(
+            &mut *state,
+            Snapshot { table, commands, command_index, bindings, binding_index, chords },
+        );
         FLAGS.store(flags, Ordering::Release);
         VERSION.fetch_add(1, Ordering::Release);
         previous
@@ -248,7 +302,7 @@ pub fn command(id: &str) -> Option<Arc<Keybind>> {
         return None;
     }
     let state = STATE.read().unwrap_or_else(|e| e.into_inner());
-    state.commands.as_deref()?.iter().find(|(c, _)| c == id).map(|(_, k)| Arc::clone(k))
+    state.command(id).map(Arc::clone)
 }
 
 /// Runs `f` with the single-stroke keybind Settings gave non-table command `id`, if any,
@@ -259,7 +313,7 @@ pub fn command(id: &str) -> Option<Arc<Keybind>> {
 pub(super) fn with_command<R>(id: &str, f: impl FnOnce(Option<&Keybind>) -> R) -> R {
     if FLAGS.load(Ordering::Acquire) & HAS_COMMANDS != 0 {
         let state = STATE.read().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, kb)) = state.commands.as_deref().and_then(|cmds| cmds.iter().find(|(c, _)| c == id)) {
+        if let Some(kb) = state.command(id) {
             return f(Some(kb.as_ref()));
         }
     }
@@ -318,13 +372,13 @@ pub fn bindings(id: &str) -> Option<KeyBindings> {
         return None;
     }
     let state = STATE.read().unwrap_or_else(|e| e.into_inner());
-    state.bindings.iter().find(|(c, _)| c == id).map(|(_, kb)| kb.clone())
+    state.binding(id).cloned()
 }
 
 fn with_bindings_first<R>(id: &str, mask: u8, f: impl FnOnce(Option<&[Chord]>) -> R) -> R {
     if FLAGS.load(Ordering::Acquire) & mask != 0 {
         let state = STATE.read().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, kb)) = state.bindings.iter().find(|(c, _)| c == id) {
+        if let Some(kb) = state.binding(id) {
             let strokes = match kb.first() {
                 Some(seq) => seq.chords(),
                 None => &[],
@@ -387,6 +441,9 @@ pub fn estimated_bytes() -> usize {
             total = total.saturating_add(seq.chords().len().saturating_mul(size_of::<Chord>()));
         }
     }
+    total = total
+        .saturating_add(index_bytes(state.command_index.as_ref()))
+        .saturating_add(index_bytes(state.binding_index.as_ref()));
     if state.chords.is_some() {
         total = total.saturating_add(size_of::<Keymap>());
     }
@@ -401,10 +458,8 @@ pub fn first_chord(id: &str) -> Option<Vec<Chord>> {
     }
     let state = STATE.read().unwrap_or_else(|e| e.into_inner());
     state
-        .bindings
-        .iter()
-        .find(|(c, _)| c == id)
-        .and_then(|(_, kb)| kb.first())
+        .binding(id)?
+        .first()
         .filter(|seq| seq.len() >= 2)
         .map(|seq| seq.chords().to_vec())
 }

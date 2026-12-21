@@ -410,14 +410,7 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
         Effect::TimerStop => {}
         // Settings' per-server pages follow the server saved (`onServerChange` selects it).
         Effect::Save(Save::Add(mut server)) => {
-            if cfg!(target_arch = "wasm32")
-                && super::find(&server.http.url, |_| ()).is_none()
-                && let Some(own) = super::runtime::own_server()
-                && super::runtime::same_endpoint_base(&server.http.url, &own.base)
-            {
-                apply_page_server_auth(s, &own, &server, tx);
-                return;
-            }
+            if let Some(own) = page_server_target(&server.http.url) { apply_page_server_auth(s, &own, &server, tx); return; }
             // Re-pairing an address already in the registry keeps its display name (#64139).
             if let Some(state) = s.kernel.slots.untracked(&DIALOG).session.state()
                 && state.target == Target::Add
@@ -435,12 +428,18 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
         Effect::Save(Save::Replace { original, server }) => {
             let old_key = super::key_for_url(&original);
             let new_key = super::key_for_url(&server.http.url);
-            follow(s, &server.http.url);
             if let Some((mut old, _)) = super::remove(&original)
                 && let Some(pw) = old.password.as_mut()
             {
                 machine::wipe_string(pw);
             }
+            if let Some(own) = page_server_target(&server.http.url) {
+                s.remove_server_tabs_everywhere(&old_key, tx);
+                s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).server.key = opencode_kit::servers::ServerKey::sidecar();
+                apply_page_server_auth(s, &own, &server, tx);
+                return;
+            }
+            follow(s, &server.http.url);
             super::add(s, server);
             super::health::nudge(s, &new_key, tx);
             if old_key != new_key {
@@ -459,6 +458,17 @@ fn follow(s: &mut App, url: &str) {
     if let Some(key) = pairing::normalize(url).and_then(|u| opencode_servers::ServerConn::http_server(&u)).map(|c| c.key()) {
         s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).server.key = key;
     }
+}
+
+fn page_server_target(url: &str) -> Option<opencode_kit::client::Server> {
+    if cfg!(target_arch = "wasm32")
+        && let Some(own) = super::runtime::own_server()
+        && super::runtime::same_endpoint_base(url, &own.base)
+        && !super::list().iter().any(|x| super::runtime::same_endpoint_base(&x.url, &own.base))
+    {
+        return Some(own);
+    }
+    None
 }
 
 /// Applies verified credentials in-place to the hosting page server (`ServerKey::sidecar()`)
@@ -490,51 +500,50 @@ pub(super) fn apply_page_server_auth(
     super::health::nudge(s, &opencode_kit::servers::ServerKey::sidecar(), tx);
 }
 
-/// `controller.ts`'s `pair`: redeems the link (or reuses the token of the code it redeemed last),
-/// then checks the server, the edited address first.
-pub(super) async fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(String, pairing::Pairing)>) -> (Event, Option<(String, pairing::Pairing)>) {
-    let failed = |error| (Event::SubmitFailed { attempt, error }, None);
+enum PairPlan { Reuse(String, pairing::Pairing), Redeem(pairing::Link) }
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn prepare_pair(value: &str, last: Option<(String, pairing::Pairing)>) -> Result<PairPlan, Error> {
     let Some(link) = pairing::pairing_link(value) else {
-        if pairing::legacy_pairing_link(value) {
-            return failed(Error::Redeem(t!("server.connect.link.legacy").to_owned()));
-        }
-        return failed(Error::LinkInvalid);
+        return Err(if pairing::legacy_pairing_link(value) { Error::Redeem(t!("server.connect.link.legacy").to_owned()) } else { Error::LinkInvalid });
     };
-    let paired = match last.filter(|(code, _)| *code == link.code) {
-        // The same code again: an address the user edited since wins.
-        Some((_, p)) => pairing::Pairing { url: if link.urls.contains(&p.url) { p.url } else { link.urls.first().cloned().unwrap_or(p.url) }, password: p.password },
-        None => match pairing::redeem(&link).await {
-            pairing::Redeemed::Paired(p) => p,
-            pairing::Redeemed::Expired => return failed(Error::Redeem(t!("server.connect.link.expired").to_owned())),
-            pairing::Redeemed::Unreachable => return failed(Error::Redeem(opencode_i18n::t!("server.connect.link.unreachable", url = link.urls.join(", ")))),
-        },
-    };
-    if let Some(url) = preferred.filter(|u| *u != paired.url)
-        && check_paired(&url, &paired.password).await == super::Health::Healthy
-    {
-        return (
-            Event::SubmitSucceeded { attempt, http: machine::Http { url, username: None, password: Some(paired.password) } },
-            None,
-        );
+    let Some((_, p)) = last.filter(|(code, _)| *code == link.code) else { return Ok(PairPlan::Redeem(link)) };
+    // The same code again: an address the user edited since wins.
+    let url = if link.urls.contains(&p.url) { p.url } else { link.urls.first().cloned().unwrap_or(p.url) };
+    Ok(PairPlan::Reuse(link.code, pairing::Pairing { url, password: p.password }))
+}
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_redeem(redeemed: pairing::Redeemed, link: pairing::Link) -> Result<(String, pairing::Pairing), Error> {
+    match redeemed {
+        pairing::Redeemed::Paired(p) => Ok((link.code, p)),
+        pairing::Redeemed::Expired => Err(Error::Redeem(t!("server.connect.link.expired").to_owned())),
+        pairing::Redeemed::Unreachable => Err(Error::Redeem(opencode_i18n::t!("server.connect.link.unreachable", url = link.urls.join(", ")))),
     }
-    let error = match check_paired(&paired.url, &paired.password).await {
-        super::Health::Healthy => {
-            return (
-                Event::SubmitSucceeded {
-                    attempt,
-                    http: machine::Http { url: paired.url, username: None, password: Some(paired.password) },
-                },
-                None,
-            );
-        }
+}
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_pair(attempt: u64, code: String, paired: pairing::Pairing, health: super::Health) -> (Event, Option<(String, pairing::Pairing)>) {
+    let error = match health {
+        super::Health::Healthy => return (Event::SubmitSucceeded { attempt, http: machine::Http { url: paired.url, username: None, password: Some(paired.password) } }, None),
         super::Health::Unauthorized => Error::Unauthorized,
         super::Health::Unreachable => Error::ConnectionFailed,
     };
-    (Event::SubmitFailed { attempt, error }, Some((link.code, paired)))
+    (Event::SubmitFailed { attempt, error }, Some((code, paired)))
 }
-
-async fn check_paired(url: &str, password: &SecretString) -> super::Health {
-    super::check_secret(url, None, Some(password), Duration::from_secs(30)).await
+/// `controller.ts`'s `pair`: redeems the link (or reuses the token of the code it redeemed last),
+/// then checks the server, the edited address first.
+pub(super) async fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(String, pairing::Pairing)>) -> (Event, Option<(String, pairing::Pairing)>) {
+    let plan = match prepare_pair(value, last) { Ok(p) => p, Err(error) => return (Event::SubmitFailed { attempt, error }, None) };
+    let (code, paired) = match plan {
+        PairPlan::Reuse(code, paired) => (code, paired),
+        PairPlan::Redeem(link) => {
+            let redeemed = pairing::redeem(&link).await;
+            match finish_redeem(redeemed, link) { Ok(p) => p, Err(error) => return (Event::SubmitFailed { attempt, error }, None) }
+        }
+    };
+    if let Some(url) = preferred.filter(|u| *u != paired.url) && super::check_secret(&url, None, Some(&paired.password), Duration::from_secs(30)).await == super::Health::Healthy {
+        return finish_pair(attempt, code, pairing::Pairing { url, password: paired.password }, super::Health::Healthy);
+    }
+    let health = super::check_secret(&paired.url, None, Some(&paired.password), Duration::from_secs(30)).await;
+    finish_pair(attempt, code, paired, health)
 }
 
 pub(crate) fn close(s: &mut App, tx: &mut Tx) {

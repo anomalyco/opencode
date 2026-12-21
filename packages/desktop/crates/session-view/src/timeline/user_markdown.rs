@@ -173,6 +173,7 @@ struct MemoAuxHost<'a> {
     wrap_code_blocks: &'a dyn Fn() -> bool,
     code_wrap_row_stamp: &'a dyn Fn() -> u64,
     copied_stamp: &'a dyn Fn() -> u64,
+    code_blocks_version: &'a dyn Fn() -> u64,
     session_dir: &'a dyn Fn() -> Option<&'a str>,
     code_links_version: &'a dyn Fn() -> u64,
     diagram_open_id: &'a dyn Fn() -> Option<u64>,
@@ -192,6 +193,7 @@ fn memo_aux_in(
         (host.wrap_code_blocks)().hash(&mut h);
         (host.code_wrap_row_stamp)().hash(&mut h);
         (host.copied_stamp)().hash(&mut h);
+        (host.code_blocks_version)().hash(&mut h);
     }
     let has_tick = scan.has_tick();
     let has_media = scan.has_media();
@@ -238,6 +240,7 @@ fn memo_aux_with<S: TimelineHost>(
             wrap_code_blocks: &|| s.wrap_code_blocks(),
             code_wrap_row_stamp: &|| s.code_wrap_row_info(row_key).0,
             copied_stamp: &|| crate::copied::stamp(s),
+            code_blocks_version: &|| s.code_blocks_version(),
             session_dir: &|| s.session_directory(session),
             code_links_version: &|| s.code_links_version(session),
             diagram_open_id: &|| s.diagrams().open_id(),
@@ -439,7 +442,7 @@ fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -
     let md = s.configure_markdown(
         p,
         Markdown::borrowed().dialect(DIALECT).copy_source(!rewritten),
-        MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, may_have_links: true, has_fence, code_links, code_wrap, link_opts, selectable: true },
+        MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, may_have_links: true, has_fence, code_links, code_wrap, link_opts, selectable: true, streaming: false, diff_index_offset: 0, diff_src: md_src },
     );
     let media = crate::images::markdown::MdMedia {
         message: Some(Rc::from(id)),

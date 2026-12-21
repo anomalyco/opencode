@@ -6,10 +6,6 @@
 //! stay readable) and past that scrolls sideways, as a wide table or code block does; this is
 //! where it's read whole.
 
-// `session-view` has no `build.rs` check-cfg for `rune_wasm_split` (passed via `RUSTFLAGS` by
-// `scripts/web.ps1`); keep `Cargo.toml` untouched and scope the allow to this module.
-#![allow(unexpected_cfgs)]
-
 pub mod lightbox;
 
 use std::cell::Cell;
@@ -365,6 +361,21 @@ fn key_inner(s: &mut dyn ops::DiagramOps, ev: &KeyEvent, tx: &mut Tx) -> KeyActi
         _ => return KeyAction::Ignored,
     }
     KeyAction::Handled
+}
+
+/// Like [`frame`], yielding to a matching plugin `AddCodeBlock` renderer for `mermaid` first.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn frame_scoped<S: TimelineHost>(
+    p: &Pal, card: El, d: &DiagramFrame<'_>, style: &Rc<MarkdownStyle>,
+    scope: &str, code_index_offset: usize, streaming: bool,
+) -> El {
+    if S::has_markdown_code_blocks() {
+        let key = format!("mermaid:{scope}:{}", d.index + code_index_offset);
+        if let Some(custom) = S::markdown_code_block(p, "mermaid", &key, d.source, streaming) {
+            return custom;
+        }
+    }
+    frame::<S>(p, card, d, style)
 }
 
 /// The reply's diagram card `card`, opening full size on click; `style` draws it again full size.
