@@ -201,58 +201,30 @@ impl Item<'_> {
         h.finish()
     }
 
-    /// Batches unresolved `LazyPatch` entries that share a `ToolPayload` (2+ slots) so each
-    /// payload's compressed metadata is decompressed and streamed once per `Item`.
+    fn can_chain(&self) -> bool {
+        self.entries.len() >= 2 && self.entries.iter().all(|e| e.source.can_chain())
+    }
+
+    /// Whether this row holds an unresolved `LazyPatch` whose decode is not gated on
+    /// `cached_chained_diff` (chain-eligible rows stay lazy until `compute_chained` misses so
+    /// cache hits never decompress metadata).
+    fn needs_group_patch_prefetch(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| matches!(&e.source, Source::LazyPatch { patch, .. } if patch.get().is_none()))
+            && !self.can_chain()
+    }
+
     fn prefetch_lazy_patches(&self) {
-        type Slot<'a> = (usize, &'a OnceCell<Option<String>>);
-        type Group<'a> = (&'a opencode_kit::model::ToolPayload, Slot<'a>, Vec<Slot<'a>>);
         if self.entries.len() < 2 {
             return;
         }
-        let mut first: Option<(usize, &opencode_kit::model::ToolPayload, Slot<'_>)> = None;
-        let mut groups: rustc_hash::FxHashMap<usize, Group<'_>> = rustc_hash::FxHashMap::default();
-        for entry in &self.entries {
-            let Source::LazyPatch { call, raw_index, patch, .. } = &entry.source else { continue };
-            if patch.get().is_some() {
-                continue;
-            }
-            // Key by inner `ToolPayload` address (via `summary()` inside its `Arc`) so cloned
-            // handles to the same payload batch together without `unsafe`.
-            let key = std::ptr::from_ref(call.payload.summary()).addr();
-            let slot = (*raw_index, patch);
-            if groups.is_empty() {
-                match first.take() {
-                    None => {
-                        first = Some((key, call.payload, slot));
-                        continue;
-                    }
-                    Some((fk, fp, fslot)) => {
-                        groups.insert(fk, (fp, fslot, Vec::new()));
-                    }
-                }
-            }
-            groups.entry(key).and_modify(|g| g.2.push(slot)).or_insert((call.payload, slot, Vec::new()));
-        }
-        for (payload, first_slot, rest) in groups.into_values() {
-            if rest.is_empty() {
-                continue;
-            }
-            let mut indices = Vec::with_capacity(1 + rest.len());
-            indices.push(first_slot.0);
-            indices.extend(rest.iter().map(|&(raw_index, _)| raw_index));
-            let mut values = payload.file_patches_for(&indices).into_iter();
-            if let Some(value) = values.next() {
-                first_slot.1.get_or_init(|| value);
-            }
-            for ((_, patch), value) in rest.into_iter().zip(values) {
-                patch.get_or_init(|| value);
-            }
-        }
+        prefetch_lazy_patches(&[self]);
     }
 
     /// The net diff when each change starts where the one before ended (unmemoized compute).
     fn compute_chained(&self) -> Option<FileDiff> {
-        if self.entries.len() < 2 || !self.entries.iter().all(|e| e.source.can_chain()) {
+        if !self.can_chain() {
             return None;
         }
         self.prefetch_lazy_patches();
@@ -263,7 +235,7 @@ impl Item<'_> {
     /// Memoized net diff for open multi-edit cards, returning a stable `Rc<FileDiff>` so
     /// `diff_cache::prepare` hits Tier-1 `Weak<FileDiff>` without re-diffing or dual-hashing.
     fn chained(&self, session: &str) -> Option<Rc<FileDiff>> {
-        if self.entries.len() < 2 || !self.entries.iter().all(|e| e.source.can_chain()) {
+        if !self.can_chain() {
             return None;
         }
         let digest = self.chain_digest();
@@ -278,7 +250,7 @@ impl Item<'_> {
     }
 
     fn collapsed_update_counts(&self) -> (u64, u64) {
-        if self.entries.len() < 2 || !self.entries.iter().all(|e| e.source.can_chain()) {
+        if !self.can_chain() {
             return self.counts(None);
         }
         let key = self.chain_digest();
@@ -303,6 +275,55 @@ impl Item<'_> {
                     .map(|e| e.source.diff(e.path, e.kind))
                     .collect()
             }
+        }
+    }
+}
+
+/// Batches unresolved `LazyPatch` entries that share a `ToolPayload` (2+ slots) across `items` so
+/// each payload's compressed metadata is decompressed and streamed once. Singleton groups remain
+/// lazy so rows whose patches are never read avoid decompression.
+fn prefetch_lazy_patches(items: &[&Item<'_>]) {
+    type Slot<'a> = (usize, &'a OnceCell<Option<String>>);
+    type Group<'a> = (&'a opencode_kit::model::ToolPayload, Slot<'a>, Vec<Slot<'a>>);
+    let mut first: Option<(usize, &opencode_kit::model::ToolPayload, Slot<'_>)> = None;
+    let mut groups: rustc_hash::FxHashMap<usize, Group<'_>> = rustc_hash::FxHashMap::default();
+    for item in items {
+        for entry in &item.entries {
+            let Source::LazyPatch { call, raw_index, patch, .. } = &entry.source else { continue };
+            if patch.get().is_some() {
+                continue;
+            }
+            // Key by inner `ToolPayload` address (via `summary()` inside its `Arc`) so cloned
+            // handles to the same payload batch together without `unsafe`.
+            let key = std::ptr::from_ref(call.payload.summary()).addr();
+            let slot = (*raw_index, patch);
+            if groups.is_empty() {
+                match first.take() {
+                    None => {
+                        first = Some((key, call.payload, slot));
+                        continue;
+                    }
+                    Some((fk, fp, fslot)) => {
+                        groups.insert(fk, (fp, fslot, Vec::new()));
+                    }
+                }
+            }
+            groups.entry(key).and_modify(|g| g.2.push(slot)).or_insert((call.payload, slot, Vec::new()));
+        }
+    }
+    for (payload, first_slot, rest) in groups.into_values() {
+        if rest.is_empty() {
+            continue;
+        }
+        let mut indices = Vec::with_capacity(1 + rest.len());
+        indices.push(first_slot.0);
+        indices.extend(rest.iter().map(|&(raw_index, _)| raw_index));
+        let mut values = payload.file_patches_for(&indices).into_iter();
+        if let Some(value) = values.next() {
+            first_slot.1.get_or_init(|| value);
+        }
+        for ((_, patch), value) in rest.into_iter().zip(values) {
+            patch.get_or_init(|| value);
         }
     }
 }
