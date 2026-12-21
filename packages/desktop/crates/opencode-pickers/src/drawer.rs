@@ -252,15 +252,26 @@ fn action<S: PickerHost>(p: &Pal, a: ModelAction) -> El {
         .child(text(a.label()).font(BUTTON).color(p.text))
 }
 
-/// The agent's or effort's choices as a drawer's card (`session-mobile-view-options`' look).
+/// Scroll viewport key for a picker rendered in the bottom-sheet drawer.
+pub(crate) const fn menu_scroll_key(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Agent => "picker-drawer-agent-scroll",
+        Kind::Effort => "picker-drawer-effort-scroll",
+        Kind::Speed => "picker-drawer-speed-scroll",
+        Kind::Model => "picker-drawer-scroll",
+        Kind::Project => "picker-scroll",
+    }
+}
+
+/// The agent's, effort's, or speed's choices as a drawer's card (`session-mobile-view-options`' look).
 fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
     let selected = s.picker_current(kind);
-    s.picker_items().into_iter().fold(
-        col().key("picker-drawer-menu").w_full().gap(2.0).padding(2.0).radius(6.0).fill(if p.dark { p.layer1 } else { p.bg_base }).elevate(p.raised),
-        |card, item| {
+    let list = s.picker_items().into_iter().fold(
+        col().key("picker-drawer-options").w_full().gap(2.0).padding(2.0),
+        |list, item| {
             let pick = item.key.clone();
             let on = item.key == selected;
-            card.child(
+            list.child(
                 with_prefixed_key("option-", item.key.as_str(), |k| row().key(k))
                     .role("option")
                     .label(item.label.clone())
@@ -272,6 +283,8 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
                     .gap(8.0)
                     .center_y()
                     .radius(4.0)
+                    .focusable(true)
+                    .focus_inset(p)
                     .fill(if on { p.pressed } else { rune::Color::TRANSPARENT })
                     .hover(if on { rune::Color::TRANSPARENT } else { p.hover })
                     .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
@@ -279,5 +292,17 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
                     .children(on.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted).ml(4.0))),
             )
         },
-    )
+    );
+    // Keep the rounded clip on the inner scroll viewport: on the card it would clip `p.raised`'s
+    // outer shadow and ring. No bar, matching `models()` and `narrow-more-options`.
+    let viewport = col().w_full().shrink().min_h(0.0).clip_rounded(6.0);
+    col()
+        .key("picker-drawer-menu")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .radius(6.0)
+        .fill(if p.dark { p.layer1 } else { p.bg_base })
+        .elevate(p.raised)
+        .child(opencode_ui::scroller::scroller(menu_scroll_key(kind)).hidden(viewport, list))
 }

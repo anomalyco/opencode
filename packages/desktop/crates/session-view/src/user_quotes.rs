@@ -189,6 +189,24 @@ fn view_inner(s: &dyn ops::QuotesOps, p: &Pal, session: &str, id: &str, pending:
 /// steer the server hasn't delivered, which reads fainter.
 #[inline]
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, pending: bool) -> Option<El> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        view_inner(s, p, session, id, pending)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        crate::fold::split_bridge::user_quotes_view(s, p, session, id, pending)
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn view_split_impl<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    session: &str,
+    id: &str,
+    pending: bool,
+) -> Option<El> {
     view_inner(s, p, session, id, pending)
 }
 

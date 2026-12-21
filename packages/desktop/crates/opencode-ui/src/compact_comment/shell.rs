@@ -195,26 +195,38 @@ fn mention_row_shell(p: &Pal, i: usize, path: &str, active: bool) -> El {
 pub type FieldAct<H> = Rc<dyn Fn(&mut H, FieldEvent, &mut Tx)>;
 
 /// `line-comment-v2-mention-list`: up to ten paths under the field (`line-comment.css:294-296`).
+#[inline]
 pub fn mention_rows<H: 'static>(p: &Pal, mention: &Mention, act: FieldAct<H>) -> Option<El> {
+    mention_rows_inner(p, mention, &|item, i| {
+        let (hover, pick) = (Rc::clone(&act), Rc::clone(&act));
+        item.on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| {
+            tx.instant();
+            hover(s, FieldEvent::Hovered(i), tx);
+        })
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            pick(s, FieldEvent::Picked(i), tx);
+        })
+    })
+}
+
+#[inline(never)]
+fn mention_rows_inner(
+    p: &Pal,
+    mention: &Mention,
+    wire: &dyn Fn(El, usize) -> El,
+) -> Option<El> {
     let items = mention.items();
     if items.is_empty() {
         return None;
     }
     let active = mention.active();
-    let rows = items.iter().enumerate().map(|(i, path)| {
-        let (hover, pick) = (Rc::clone(&act), Rc::clone(&act));
-        mention_row_shell(p, i, path, active == Some(path.as_str()))
-            .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| {
-                tx.instant();
-                hover(s, FieldEvent::Hovered(i), tx);
-            })
-            .on_press(move |s: &mut H, tx: &mut Tx| {
-                tx.instant();
-                pick(s, FieldEvent::Picked(i), tx);
-            })
-    });
+    let rows = items
+        .iter()
+        .enumerate()
+        .map(|(i, path)| wire(mention_row_shell(p, i, path, active == Some(path.as_str())), i));
     Some(
-        crate::scroller::scroller("line-comment-mentions").build::<H>(
+        crate::scroller::scroller("line-comment-mentions").build::<()>(
             p,
             col()
                 .w_full()

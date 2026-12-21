@@ -29,7 +29,7 @@ use opencode_feature_mentions::{
 };
 pub use opencode_feature_mentions::{
     Item, Kind, MentionsHost, active_mention_range, attachment_mention_labels, context_input,
-    demote_attachment_pills, insert_attachment_mention, search, shown_path, whole_file_input,
+    insert_attachment_mention, remove_attachment_pills, search, shown_path, whole_file_input,
 };
 use opencode_kernel::{AppEnv, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::client::{Request, Server};

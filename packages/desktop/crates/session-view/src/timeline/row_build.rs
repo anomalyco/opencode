@@ -186,7 +186,7 @@ impl RowSpec {
     #[inline]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_with<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, ctx: &TimelineRowCtx, shell: Option<RowShell<'_>>, cache: Option<CacheWrite>) -> El {
-        self.build_with_inner(s, p, BuildWithArgs { t, proj, ctx, shell, cache })
+        s.enter_code_blocks(Some(&t.session), || self.build_with_inner(s, p, BuildWithArgs { t, proj, ctx, shell, cache }))
     }
 
     #[inline(never)]
@@ -357,7 +357,7 @@ impl RowSpec {
 
     #[inline]
     pub(super) fn build_unmemoized<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, fade: f32, latest_copy: Option<usize>) -> El {
-        self.build_unmemoized_inner(s, p, t, proj, (fade, latest_copy))
+        s.enter_code_blocks(Some(&t.session), || self.build_unmemoized_inner(s, p, t, proj, (fade, latest_copy)))
     }
 
     #[inline(never)]

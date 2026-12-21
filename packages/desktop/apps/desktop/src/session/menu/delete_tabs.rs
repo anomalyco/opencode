@@ -1,5 +1,7 @@
 //! Optimistic tab teardown, stash/restore, bulk delete, and permanent cleanup for session deletion.
 
+mod index;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -11,8 +13,12 @@ use rune::Tx;
 use opencode_feature_session_menu::{send_delete, send_deletes, undelete};
 use crate::archive_trail::TabWas;
 use crate::pickers::PickerHost as _;
-use crate::tabs::{ClosedGroup, ClosedTab, Tab, TabKind};
+use crate::tabs::{ClosedTab, Tab};
 use crate::{App, Route};
+use index::{
+    BatchSnapshot, INDEX_THRESHOLD, RemainingOpenTabs, RestoreTabIndex, StrLookup,
+    anchored_insert_index, anchored_uid_index, has_session_tab,
+};
 
 /// State hidden on delete confirm so Undo or server failure restores it cleanly without
 /// mutating "Recently closed" (`gestures.closed`) or `tab_closed_ms` during the undo window.
@@ -35,12 +41,12 @@ pub(crate) enum DeletedTab {
 }
 
 impl DeletedTab {
-    fn matches(&self, server: &ServerKey, gone: &[String]) -> bool {
+    fn matches(&self, server: &ServerKey, gone: &StrLookup<'_>) -> bool {
         match self {
             Self::Tab { entry, .. } | Self::ClosedOnly { entry } => {
-                !entry.tab.is_draft() && entry.tab.server == *server && gone.iter().any(|g| g == &entry.tab.id)
+                !entry.tab.is_draft() && entry.tab.server == *server && gone.contains(&entry.tab.id)
             }
-            Self::Page { server: srv, id } => srv == server && gone.iter().any(|g| g == id),
+            Self::Page { server: srv, id } => srv == server && gone.contains(id),
         }
     }
 }
@@ -61,59 +67,6 @@ pub(crate) struct DeletedTabs {
 }
 
 pub(crate) static DELETED_TABS: Slot<DeletedTabs> = Slot::new();
-
-const INDEX_THRESHOLD: usize = 8;
-
-/// Pre-batch tab strip and section membership snapshot captured before any tab in a delete batch
-/// is removed so every detached tab records its true original index, section membership, and
-/// right-hand neighbor UIDs for arrival-order-independent restoration.
-struct BatchSnapshot {
-    uids: Vec<String>,
-    groups: Vec<(String, ClosedGroup, Vec<String>)>,
-}
-
-impl BatchSnapshot {
-    fn capture(s: &App) -> Self {
-        let uids: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
-        let groups = uids
-            .iter()
-            .enumerate()
-            .filter_map(|(pos, uid)| {
-                let group = crate::tabs::sections::closed_membership(s, uid)?;
-                let group_after = crate::tabs::sections::state(s)
-                    .doc
-                    .get(&group.id)
-                    .map(|sec| sec.members.get(group.member_index + 1..).unwrap_or(&[]).to_vec())
-                    .unwrap_or_else(|| uids[pos + 1..].to_vec());
-                Some((uid.clone(), group, group_after))
-            })
-            .collect();
-        Self { uids, groups }
-    }
-}
-
-/// Computes the insertion index for a detached tab: right before the earliest tab in `after_uids`
-/// currently present in `tabs`, falling back to `orig_index.min(tabs.len())`.
-fn anchored_insert_index(tabs: &[Tab], after_uids: &[String], orig_index: usize) -> usize {
-    for after in after_uids {
-        if let Some(pos) = tabs.iter().position(|t| t.uid() == *after) {
-            return pos;
-        }
-    }
-    orig_index.min(tabs.len())
-}
-
-/// Computes the member insertion index within a section's live `members` UID list: right before
-/// the earliest UID in `after_uids` currently present, falling back to
-/// `orig_member_index.min(members.len())`.
-fn anchored_uid_index(members: &[String], after_uids: &[String], orig_member_index: usize) -> usize {
-    for after in after_uids {
-        if let Some(pos) = members.iter().position(|m| m == after) {
-            return pos;
-        }
-    }
-    orig_member_index.min(members.len())
-}
 
 /// Returns `s.tabs` merged with any open session tabs detached for unsent (undo-window) deletes,
 /// in their original order, so an unrelated `save_tabs()` during the 8 s undo window preserves
@@ -141,23 +94,14 @@ pub(super) fn tabs_with_pending_deletes_impl(s: &App) -> Cow<'_, [Tab]> {
     if pending.is_empty() {
         return Cow::Borrowed(current.as_slice());
     }
-    let mut merged = current.to_vec();
-    for (entry, after_uids) in pending.into_iter().rev() {
-        let already = merged
-            .iter()
-            .any(|t| t.kind == TabKind::Session && t.is(&entry.tab.server, &entry.tab.id));
-        if !already {
-            let at = anchored_insert_index(&merged, after_uids, entry.index);
-            merged.insert(at, entry.tab.clone());
-        }
-    }
-    Cow::Owned(merged)
+    Cow::Owned(index::merge_pending_tabs(current.as_slice(), &pending))
 }
 
 impl App {
     pub(super) fn on_sessions_hidden_impl(&mut self, server: &ServerKey, ids: &[String], tx: &mut Tx) {
         if let Some(arch) = self.sidebar_inbox.archives.get_mut(server) {
-            arch.list.retain(|a| !ids.iter().any(|id| id.as_str() == a.id.as_str()));
+            let lookup = StrLookup::for_len(ids, arch.list.len());
+            arch.list.retain(|a| !lookup.contains(a.id.as_str()));
         }
         self.hide_home_project_sessions(server, ids);
         self.session_search.invalidate();
@@ -185,11 +129,16 @@ impl App {
         let mut tabs = Vec::new();
         {
             let in_flight = &mut self.kernel.slots.get_mut(&DELETED_TABS).in_flight;
+            let restored_set: Option<HashSet<&str>> =
+                (restored.len() > INDEX_THRESHOLD && in_flight.len() > INDEX_THRESHOLD)
+                    .then(|| restored.iter().map(|info| info.id.as_str()).collect());
+            let has_restored = |id: &str| match &restored_set {
+                Some(set) => set.contains(id),
+                None => restored.iter().any(|info| info.id.as_str() == id),
+            };
             let mut keep = Vec::with_capacity(in_flight.len());
             for entry in in_flight.drain(..) {
-                if entry.0 == *server
-                    && (entry.1 == session || restored.iter().any(|info| info.id.as_str() == entry.1.as_str()))
-                {
+                if entry.0 == *server && (entry.1 == session || has_restored(entry.1.as_str())) {
                     tabs.extend(entry.2);
                 } else {
                     keep.push(entry);
@@ -202,7 +151,8 @@ impl App {
 
     pub(super) fn on_sessions_removed_impl(&mut self, server: &ServerKey, gone: &[String], tx: &mut Tx) {
         if let Some(arch) = self.sidebar_inbox.archives.get_mut(server) {
-            arch.list.retain(|a| !gone.iter().any(|g| g.as_str() == a.id.as_str()));
+            let lookup = StrLookup::for_len(gone, arch.list.len());
+            arch.list.retain(|a| !lookup.contains(a.id.as_str()));
         }
         self.hide_home_project_sessions(server, gone);
         self.invalidate_home_project_sessions(server);
@@ -222,19 +172,20 @@ impl App {
         if gone.is_empty() {
             return false;
         }
-        let is_gone = |id: &str| gone.iter().any(|g| g == id);
+        let gone_lookup = StrLookup::new(gone);
+        let is_gone = |id: &str| gone_lookup.contains(id);
         let mut pending_changed = false;
         let has_pending_slot = {
             let slot = self.kernel.slots.untracked(&DELETED_TABS);
-            slot.staged.iter().any(|item| item.matches(server, gone))
+            slot.staged.iter().any(|item| item.matches(server, &gone_lookup))
                 || slot.in_flight.iter().any(|(srv, sid, tabs)| {
-                    (*srv == *server && is_gone(sid)) || tabs.iter().any(|item| item.matches(server, gone))
+                    (*srv == *server && is_gone(sid)) || tabs.iter().any(|item| item.matches(server, &gone_lookup))
                 })
         };
         if has_pending_slot {
             let slot = self.kernel.slots.get_mut(&DELETED_TABS);
             let before_staged = slot.staged.len();
-            slot.staged.retain(|item| !item.matches(server, gone));
+            slot.staged.retain(|item| !item.matches(server, &gone_lookup));
             pending_changed |= slot.staged.len() != before_staged;
             let before_in_flight = slot.in_flight.len();
             slot.in_flight.retain_mut(|(srv, sid, tabs)| {
@@ -242,13 +193,13 @@ impl App {
                     return false;
                 }
                 let before = tabs.len();
-                tabs.retain(|item| !item.matches(server, gone));
+                tabs.retain(|item| !item.matches(server, &gone_lookup));
                 pending_changed |= tabs.len() != before;
                 !tabs.is_empty()
             });
             pending_changed |= slot.in_flight.len() != before_in_flight;
         }
-        pending_changed |= crate::undo::prune_pending_deleted(self, server, gone, |item| item.matches(server, gone));
+        pending_changed |= crate::undo::prune_pending_deleted(self, server, gone, |item| item.matches(server, &gone_lookup));
         pending_changed |= super::split::prune_sent_deletes(self, server, gone);
 
         let shown_uid = self.current_tab().and_then(|uid| {
@@ -281,7 +232,7 @@ impl App {
             None
         };
 
-        self.clear_deleted_tab_refs(server, gone, tx);
+        self.clear_deleted_tab_refs(server, &gone_lookup, tx);
         let removed_indices: Vec<usize> = self
             .tabs
             .iter()
@@ -308,7 +259,7 @@ impl App {
         });
         crate::tabs::snooze::forget(self, server, gone);
         crate::servers::runtime::with_server(self, server, |s| {
-            s.forget_history(|_, x| gone.iter().any(|g| g == x));
+            s.forget_history(|_, x| is_gone(x));
         });
         if self.persists()
             && !self.window.is_settings()
@@ -338,30 +289,35 @@ impl App {
             false
         };
         let tabs_changed = !closed_sessions.is_empty();
+        let open_tabs = RemainingOpenTabs::for_closed(&self.tabs, closed_sessions.len(), &gone_lookup);
+        let batch_side = closed_sessions.len() > INDEX_THRESHOLD;
+        let mut side_drop: Vec<String> = Vec::new();
         for (srv, sid) in closed_sessions {
             crate::shell::memory_reclaim::on_tab_closed(self, &srv, &sid, navigated, tx);
-            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == srv && t.id == sid)
-                || matches!(&*self.route, Route::Session { server: rsrv, id: rid } if *rsrv == srv && rid == &sid);
+            let still_open = match &open_tabs {
+                Some(idx) => idx.has_on_server(&srv, &sid),
+                None => self.tabs.iter().any(|t| !t.is_draft() && t.server == srv && t.id == sid),
+            } || matches!(&*self.route, Route::Session { server: rsrv, id: rid } if *rsrv == srv && rid == &sid);
             if !still_open {
                 crate::servers::runtime::with_server(self, &srv, |s| {
                     s.leave_session_queue_edit_local(&sid);
                 });
                 self.hibernate_browser_tabs_for_session(&srv, &sid);
-                let any_server_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == sid)
-                    || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &sid);
-                if !any_server_open && self.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|side| {
-                    side.sessions.contains_key(&sid)
-                        || side.closed_order.iter().any(|id| id == &sid)
-                        || side.shared_mounted.contains(&sid)
-                        || side.adding.iter().any(|n| n.session_id == sid)
-                }) {
-                    let side = self.kernel.slots.get_mut(&crate::panels::SIDE);
-                    side.sessions.remove(&sid);
-                    side.closed_order.retain(|id| id != &sid);
-                    side.shared_mounted.remove(&sid);
-                    side.adding.retain(|n| n.session_id != sid);
+                let any_server_open = match &open_tabs {
+                    Some(idx) => idx.has_any(&sid),
+                    None => self.tabs.iter().any(|t| !t.is_draft() && t.id == sid),
+                } || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &sid);
+                if !any_server_open {
+                    if batch_side {
+                        side_drop.push(sid);
+                    } else {
+                        index::prune_side_sessions(self, std::slice::from_ref(&sid));
+                    }
                 }
             }
+        }
+        if !side_drop.is_empty() {
+            index::prune_side_sessions(self, &side_drop);
         }
         if tabs_changed {
             tx.request_cold_trim();
@@ -434,11 +390,11 @@ impl App {
         self.restore_deleted_session_tabs(tabs, true, tx);
     }
 
-    fn clear_deleted_tab_refs(&mut self, server: &ServerKey, ids: &[String], tx: &mut Tx) {
+    fn clear_deleted_tab_refs(&mut self, server: &ServerKey, ids: &StrLookup<'_>, tx: &mut Tx) {
         if self
             .previewed_tab()
             .and_then(|uid| self.tab(uid))
-            .is_some_and(|t| !t.is_draft() && t.server == *server && ids.iter().any(|id| id == &t.id))
+            .is_some_and(|t| !t.is_draft() && t.server == *server && ids.contains(&t.id))
         {
             self.clear_preview(tx);
         }
@@ -447,7 +403,7 @@ impl App {
             .home_return_tab
             .as_deref()
             .and_then(|uid| self.tab(uid))
-            .is_some_and(|t| !t.is_draft() && t.server == *server && ids.iter().any(|id| id == &t.id))
+            .is_some_and(|t| !t.is_draft() && t.server == *server && ids.contains(&t.id))
         {
             *self.gestures.home_return_tab = None;
         }
@@ -471,12 +427,12 @@ impl App {
             tx.instant();
         }
         let next = if shown { self.next_tab_after_closing(uid) } else { None };
-        let (orig_index, after_uids) = match snapshot.uids.iter().position(|u| u == uid) {
-            Some(pos) => (pos, snapshot.uids[pos + 1..].to_vec()),
+        let (orig_index, after_uids) = match snapshot.position_and_after(uid) {
+            Some((pos, after)) => (pos, after.to_vec()),
             None => (i, self.tabs[i + 1..].iter().map(Tab::uid).collect()),
         };
-        let (group, group_after_uids) = match snapshot.groups.iter().find(|(u, _, _)| u == uid) {
-            Some((_, g, after)) => (Some(g.clone()), after.clone()),
+        let (group, group_after_uids) = match snapshot.group_of(uid) {
+            Some((g, after)) => (Some(g.clone()), after.to_vec()),
             None => (crate::tabs::sections::closed_membership(self, uid), after_uids.clone()),
         };
         let tab = self.tabs.remove(i);
@@ -514,7 +470,7 @@ impl App {
     /// Frame 0 without pushing into `gestures.closed`, bumping `tab_closed_ms`, or calling
     /// `save_tabs` before the delete commits, returning them for Undo or server failure restore.
     pub(crate) fn hide_deleted_session_tabs(&mut self, server: &ServerKey, ids: &[String], tx: &mut Tx) -> Vec<DeletedTab> {
-        let snapshot = BatchSnapshot::capture(self);
+        let snapshot = BatchSnapshot::capture(self, ids.len() > INDEX_THRESHOLD);
         self.hide_deleted_session_tabs_with(server, ids, &snapshot, tx)
     }
 
@@ -525,7 +481,7 @@ impl App {
         snapshot: &BatchSnapshot,
         tx: &mut Tx,
     ) -> Vec<DeletedTab> {
-        self.clear_deleted_tab_refs(server, ids, tx);
+        self.clear_deleted_tab_refs(server, &StrLookup::Slice(ids), tx);
         let current_uid = self.current_tab();
         let open_route_id = match &*self.route {
             Route::Session { id: open, server: on } if on == server => {
@@ -601,24 +557,37 @@ impl App {
         let mut saved = false;
         let mut reopen_page: Option<(ServerKey, String)> = None;
         let mut select_uid: Option<String> = None;
+        let mut tab_index = RestoreTabIndex::for_restore(&self.tabs, tabs.len());
         for item in tabs.into_iter().rev() {
             match item {
                 DeletedTab::Tab { mut entry, was, after_uids, group_after_uids } => {
-                    let already = self
-                        .tabs
-                        .iter()
-                        .any(|t| t.kind == TabKind::Session && t.is(&entry.tab.server, &entry.tab.id));
+                    let already = match &tab_index {
+                        Some(idx) => idx.has_session(&entry.tab.server, &entry.tab.id),
+                        None => has_session_tab(&self.tabs, &entry.tab.server, &entry.tab.id),
+                    };
                     let uid = if already {
                         entry.tab.uid()
                     } else {
                         let activate = restore_focus && was == TabWas::Shown;
-                        entry.index = anchored_insert_index(&self.tabs, &after_uids, entry.index);
+                        let had_group = entry.group.is_some();
+                        let tabs_len = self.tabs.len();
+                        entry.index = match &tab_index {
+                            Some(idx) => idx.insert_index(&after_uids, entry.index, tabs_len),
+                            None => anchored_insert_index(&self.tabs, &after_uids, entry.index),
+                        };
                         if let Some(group) = &mut entry.group
                             && let Some(sec) = crate::tabs::sections::state(self).doc.get(&group.id)
                         {
-                            group.member_index = anchored_uid_index(&sec.members, &group_after_uids, group.member_index);
+                            group.member_index = anchored_uid_index(&sec.members, &group_after_uids, group.member_index, tab_index.is_some());
                         }
-                        let (_, uid) = self.insert_closed_entry(entry, false, activate, false);
+                        let insert_at = (!had_group && tab_index.is_some()).then_some(entry.index.min(tabs_len));
+                        let (inserted, uid) = self.insert_closed_entry(entry, false, activate, false);
+                        if let Some(idx) = &mut tab_index {
+                            match insert_at {
+                                Some(at) => idx.record_insert(at, &inserted, &uid),
+                                None => idx.refresh_positions(&self.tabs, &inserted),
+                            }
+                        }
                         if self.animate_sidebar_tabs() {
                             crate::tabs::strip_motion::mark_coming(self, &uid, tx);
                         }
@@ -630,10 +599,10 @@ impl App {
                     }
                 }
                 DeletedTab::ClosedOnly { entry } => {
-                    let already_open = self
-                        .tabs
-                        .iter()
-                        .any(|t| t.kind == TabKind::Session && t.is(&entry.tab.server, &entry.tab.id));
+                    let already_open = match &tab_index {
+                        Some(idx) => idx.has_session(&entry.tab.server, &entry.tab.id),
+                        None => has_session_tab(&self.tabs, &entry.tab.server, &entry.tab.id),
+                    };
                     if !already_open {
                         self.gestures.closed.push(entry);
                         saved = true;
@@ -680,7 +649,7 @@ impl App {
         };
         // Snapshot the full pre-batch tab strip once before any removal so every detached tab
         // captures its true original index and right-hand neighbor UIDs for restoration.
-        let snapshot = BatchSnapshot::capture(self);
+        let snapshot = BatchSnapshot::capture(self, deduped.len() > INDEX_THRESHOLD);
         let active_target = match &*self.route {
             Route::Session { id, server } => Some((server.clone(), crate::session_state::tab_root_of(self, server, id).into_owned())),
             _ => None,

@@ -283,6 +283,8 @@ impl SharedOutput<'_> {
 pub(super) fn event_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     let exp = s.expanded();
     if exp.none_touched() {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        split_bridge::forget_call_event_keys(s, c);
         return false;
     }
     let Some(shell_id) = c.summary().shell_id().filter(|id| !id.is_empty()) else {
@@ -291,11 +293,23 @@ pub(super) fn event_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     let Some(session) = s.active_session_id() else {
         return false;
     };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { event_open_impl(s, session, shell_id) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if !exp.any_open_shell_key(shell_id, |k| item_key_visible(exp, k)) {
+            split_bridge::forget_event_keys(session, shell_id);
+            return false;
+        }
+        split_bridge::event_open(s, session, shell_id)
+    }
+}
+
+fn event_open_impl<S: TimelineHost>(s: &S, session: &str, shell_id: &str) -> bool {
+    let exp = s.expanded();
     let tiles = s.timeline_tiles();
-    exp.iter().any(|k| {
-        if !k.strip_suffix(shell_id).is_some_and(|head| head.ends_with(":sh:"))
-            || !item_key_visible(exp, k)
-        {
+    exp.any_open_shell_key(shell_id, |k| {
+        if !item_key_visible(exp, k) {
             return false;
         }
         if let Some((parent, _)) = k.split_once(":solo:sh:") {
@@ -338,6 +352,19 @@ pub(super) fn current_output_shared<'a, S: TimelineHost>(
     session: Option<&str>,
     c: &Call<'a>,
 ) -> SharedOutput<'a> {
+    let out = current_output_shared_inner(s, session, c);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !out.as_str().is_empty() && out.as_str() != "\n" {
+        split_bridge::note_open_call(s, session, c);
+    }
+    out
+}
+
+fn current_output_shared_inner<'a, S: TimelineHost>(
+    s: &'a S,
+    session: Option<&str>,
+    c: &Call<'a>,
+) -> SharedOutput<'a> {
     if let Some((id, _)) = follow(c, |_| false) {
         match resolve_output(s, session, Some(id), None) {
             ResolvedShellOutput::Live(live) => return SharedOutput::Borrowed(Cow::Borrowed(live), None),
@@ -359,6 +386,8 @@ pub(super) fn current_output_len<S: TimelineHost>(
     session: Option<&str>,
     c: &Call<'_>,
 ) -> usize {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    split_bridge::sync_call_state(s, session, c);
     if let Some((id, _)) = follow(c, |_| false) {
         match resolve_output(s, session, Some(id), None) {
             ResolvedShellOutput::Live(live) => return live.len(),
@@ -368,6 +397,15 @@ pub(super) fn current_output_len<S: TimelineHost>(
         }
     }
     crate::tools::output_len(c)
+}
+
+struct ShellConsoleSpec<'a> {
+    session: &'a str,
+    card_id: &'a str,
+    command: Option<&'a str>,
+    body: Option<&'a str>,
+    shared: Option<Arc<str>>,
+    empty_label: Option<&'a str>,
 }
 
 /// Reuses [`super::console`]'s card, hairline border, `MAX_H`-capped scroll viewport, and
@@ -385,9 +423,23 @@ pub(crate) fn shell_console<S: TimelineHost>(
     copy_command: impl Fn(&mut S) -> Option<String> + 'static,
     copy_output: impl Fn(&mut S) -> Option<String> + 'static,
 ) -> El {
+    let spec = ShellConsoleSpec { session, card_id, command, body, shared, empty_label };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { shell_console_impl(s, p, spec, copy_command, copy_output) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::shell_console(s, p, spec, copy_command, copy_output) }
+}
+
+fn shell_console_impl<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    spec: ShellConsoleSpec<'_>,
+    copy_command: impl Fn(&mut S) -> Option<String> + 'static,
+    copy_output: impl Fn(&mut S) -> Option<String> + 'static,
+) -> El {
     let mut stack = col().key("bash-body").w_full();
     let mut has_cmd = false;
-    if let Some(cmd) = command.filter(|c| !c.is_empty()) {
+    if let Some(cmd) = spec.command.filter(|c| !c.is_empty()) {
         has_cmd = true;
         let words = if exceeds_inline_console(cmd) {
             log::rows::<S>(p, cmd, TOOL_CODE, p.text, false, TOOL_CODE.line_px())
@@ -400,18 +452,18 @@ pub(crate) fn shell_console<S: TimelineHost>(
             label: opencode_i18n::t!("ui.message.copy"),
             rule: false,
         };
-        stack = stack.child(section(s, p, card_id, part, words, copy_command));
+        stack = stack.child(section(s, p, spec.card_id, part, words, copy_command));
     }
-    if let Some(raw) = body.filter(|b| !b.is_empty()) {
-        let words = output_view_opt::<S>(p, session, None, raw, shared, true);
+    if let Some(raw) = spec.body.filter(|b| !b.is_empty()) {
+        let words = output_view_opt::<S>(p, spec.session, None, raw, spec.shared, true);
         let part = Part {
             name: "result",
             fill: p.layer1,
             label: opencode_i18n::t!("ui.message.copyOutput"),
             rule: has_cmd,
         };
-        stack = stack.child(section(s, p, card_id, part, words, copy_output));
-    } else if let Some(note) = empty_label.filter(|n| !n.is_empty()) {
+        stack = stack.child(section(s, p, spec.card_id, part, words, copy_output));
+    } else if let Some(note) = spec.empty_label.filter(|n| !n.is_empty()) {
         let rule_h = if has_cmd { crate::scroller::border_width(RING) } else { 0.0 };
         let words = text(note.to_owned()).font(TOOL_CODE).color(p.faint).wrap_anywhere();
         let mut sec = col().key("result").w_full().fill(p.layer1).child(section_text(p, words, rule_h));
@@ -421,4 +473,172 @@ pub(crate) fn shell_console<S: TimelineHost>(
         stack = stack.child(sec);
     }
     console_shell(p, stack, ConsoleFold::Static, false)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::any::Any;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use rune::{El, col};
+
+    use super::super::{ConsoleFold, console_shell};
+    use super::{Call, ShellConsoleSpec, event_open_impl, shell_console_impl};
+    use crate::TimelineHost;
+    use crate::diagram::DetailsSplitBridge;
+    use crate::disclosure::Disclosure;
+    use crate::palette::Pal;
+    use crate::tools::log;
+
+    type CopyAction = Rc<dyn Fn(&mut dyn Any) -> Option<String>>;
+
+    #[derive(Clone, Copy)]
+    struct ShellNoticeHooks {
+        event_open: fn(&dyn Any, &str, &str) -> bool,
+        shell_console: fn(&dyn Any, &Pal, ShellConsoleSpec<'_>, CopyAction, CopyAction) -> El,
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<ShellNoticeHooks>> = const { Cell::new(None) };
+    }
+
+    fn call_is_open<S: TimelineHost>(s: &S, c: &Call<'_>) -> bool {
+        s.expanded()
+            .get_prefixed("tool:", c.id)
+            .map_or_else(|| crate::tools::default_open(s, c), Disclosure::is_open)
+    }
+
+    fn shell_key_id(card_id: &str) -> &str {
+        card_id.rsplit_once(":sh:").map_or(card_id, |(_, id)| id)
+    }
+
+    fn wrap_copy<S: TimelineHost>(f: impl Fn(&mut S) -> Option<String> + 'static) -> CopyAction {
+        Rc::new(move |host: &mut dyn Any| {
+            let s = host.downcast_mut::<S>()?;
+            f(s)
+        })
+    }
+
+    fn event_open_hook<S: TimelineHost>(h: &dyn Any, session: &str, shell_id: &str) -> bool {
+        h.downcast_ref::<S>().is_some_and(|s| event_open_impl(s, session, shell_id))
+    }
+
+    fn shell_console_hook<S: TimelineHost>(
+        h: &dyn Any,
+        p: &Pal,
+        spec: ShellConsoleSpec<'_>,
+        copy_command: CopyAction,
+        copy_output: CopyAction,
+    ) -> El {
+        let Some(s) = h.downcast_ref::<S>() else { return col() };
+        shell_console_impl(
+            s,
+            p,
+            spec,
+            move |app: &mut S| copy_command(app),
+            move |app: &mut S| copy_output(app),
+        )
+    }
+
+    impl DetailsSplitBridge {
+        #[doc(hidden)]
+        pub fn console_logs_install_shell_notice<S: TimelineHost>() {
+            HOOKS.set(Some(ShellNoticeHooks {
+                event_open: event_open_hook::<S>,
+                shell_console: shell_console_hook::<S>,
+            }));
+        }
+    }
+
+    pub(super) fn sync_call_state<S: TimelineHost>(s: &S, session: Option<&str>, c: &Call<'_>) {
+        if HOOKS.get().is_some() || !log::split_bridge::has_seen() {
+            return;
+        }
+        if s.expanded().none_touched()
+            && let Some(sid) = session.filter(|v| !v.is_empty())
+            && let Some(shell_id) = c.summary().shell_id().filter(|id| !id.is_empty())
+        {
+            forget_event_keys(sid, shell_id);
+        }
+        if call_is_open(s, c) {
+            log::split_bridge::forget_seen(log::split_bridge::hash_key(b'm', "", c.id));
+        } else {
+            log::split_bridge::forget_seen(log::split_bridge::hash_key(
+                b'l',
+                session.unwrap_or(""),
+                c.id,
+            ));
+        }
+    }
+
+    pub(super) fn note_open_call<S: TimelineHost>(s: &S, session: Option<&str>, c: &Call<'_>) {
+        if HOOKS.get().is_none() && call_is_open(s, c) {
+            log::split_bridge::request_load_for_key(log::split_bridge::hash_key(
+                b'l',
+                session.unwrap_or(""),
+                c.id,
+            ));
+        }
+    }
+
+    pub(super) fn event_open<S: TimelineHost>(s: &S, session: &str, shell_id: &str) -> bool {
+        if let Some(h) = HOOKS.get() {
+            return (h.event_open)(s, session, shell_id);
+        }
+        log::split_bridge::defer_event_open_for_key(log::split_bridge::hash_key(
+            b'e', session, shell_id,
+        ));
+        false
+    }
+
+    pub(super) fn forget_call_event_keys<S: TimelineHost>(s: &S, c: &Call<'_>) {
+        if HOOKS.get().is_some() || !log::split_bridge::has_seen() {
+            return;
+        }
+        if let Some(shell_id) = c.summary().shell_id().filter(|id| !id.is_empty())
+            && let Some(session) = s.active_session_id()
+        {
+            forget_event_keys(session, shell_id);
+        }
+    }
+
+    pub(super) fn forget_event_keys(session: &str, shell_id: &str) {
+        if HOOKS.get().is_none() && log::split_bridge::has_seen() {
+            log::split_bridge::forget_seen(log::split_bridge::hash_key(b'e', session, shell_id));
+            log::split_bridge::forget_seen(log::split_bridge::hash_key(b'c', session, shell_id));
+        }
+    }
+
+    pub(super) fn shell_console<S: TimelineHost>(
+        s: &S,
+        p: &Pal,
+        spec: ShellConsoleSpec<'_>,
+        copy_command: impl Fn(&mut S) -> Option<String> + 'static,
+        copy_output: impl Fn(&mut S) -> Option<String> + 'static,
+    ) -> El {
+        if let Some(h) = HOOKS.get() {
+            return (h.shell_console)(s, p, spec, wrap_copy(copy_command), wrap_copy(copy_output));
+        }
+        let key = log::split_bridge::hash_key(b'c', spec.session, shell_key_id(spec.card_id));
+        let open = s.expanded().contains(spec.card_id);
+        if !open {
+            log::split_bridge::forget_seen(key);
+        }
+        let has_content = spec.command.is_some_and(|c| !c.is_empty())
+            || spec.body.is_some_and(|b| !b.is_empty())
+            || spec.empty_label.is_some_and(|n| !n.is_empty());
+        let stack = if has_content {
+            log::split_bridge::unloaded_shell_body(
+                p,
+                spec.command,
+                spec.body,
+                spec.empty_label,
+                open.then_some(key),
+            )
+        } else {
+            col().key("bash-body").w_full()
+        };
+        console_shell(p, stack, ConsoleFold::Static, false)
+    }
 }

@@ -24,8 +24,6 @@ mod pending;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod unloaded;
 mod vtable;
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod wake;
 
 use std::sync::Arc;
 #[cfg(any(not(all(target_arch = "wasm32", rune_wasm_split)), feature = "perf-monitor"))]

@@ -1,15 +1,21 @@
 //! Non-blocking [`SyntaxSessionPool`](rune_kit::syntax::SyntaxSessionPool)-backed
 //! [`DiffHighlightProvider`] and byte-budgeted `Arc<str>` attached full-text LRU for [`DiffDocState`].
 
+mod sources;
+
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use rune_kit::diff::{
-    DiffHighlightProvider, FileDiff, LineRef, ProvidedHighlights, SharedFileDiffs, Side,
+    DiffHighlightProvider, FileDiff, Line, LineRef, ProvidedHighlights, SharedFileDiffs, Side,
 };
+
+pub(crate) use sources::{SharedLines, SourceLru};
+use sources::{attach_source, trim_inactive_sources};
 
 use crate::highlight::{
     ChunkQuery, DiffDocGuard, PendingFlag, RefreshOutcome, SessionKey, has_any_diff_job,
@@ -84,31 +90,6 @@ pub(crate) fn empty_shared_files() -> SharedFileDiffs {
     E.with(Rc::clone)
 }
 
-/// Line-indexed view over the exact `Arc<str>` shared with `rune_kit::diff::DiffState` (1x text RAM).
-pub(crate) struct SharedLines {
-    pub(crate) text: Arc<str>,
-    starts: Box<[u32]>,
-}
-
-impl SharedLines {
-    pub(crate) fn new(text: Arc<str>) -> Self {
-        let mut starts = if text.is_empty() { Vec::new() } else { vec![0u32] };
-        starts.extend(text.match_indices('\n').filter_map(|(i, _)| (i + 1 < text.len()).then_some((i + 1) as u32)));
-        Self { text, starts: starts.into_boxed_slice() }
-    }
-
-    pub(crate) fn len(&self) -> u32 { self.starts.len() as u32 }
-
-    pub(crate) fn line(&self, n: u32) -> Option<&str> {
-        let idx = (n as usize).checked_sub(1)?;
-        let (a, b) = (*self.starts.get(idx)? as usize, self.starts.get(idx + 1).map_or(self.text.len(), |&v| v as usize));
-        Some(self.text[a..b].trim_end_matches(['\r', '\n']))
-    }
-
-    /// 1x shared `Arc<str>` bytes + 2x `u32` line-start tables (DiffState + DiffSyntax).
-    pub(crate) fn bytes(&self) -> usize { self.text.len().saturating_add(self.starts.len() * size_of::<u32>() * 2) }
-}
-
 #[inline]
 const fn side_slot(side: Side) -> usize {
     match side { Side::Old => 0, Side::New => 1 }
@@ -122,10 +103,10 @@ pub(crate) struct DiffSyntaxData {
     last_web_gen: u64,
     chunks: ChunkMap<(u32, Side, u32)>,
     recent: [Option<((u32, u32), Arc<HighlightChunk>)>; 2],
-    pub(crate) attached: Vec<(usize, SharedLines)>,
+    pub(crate) attached: SourceLru<SharedLines>,
     /// Unindexed `Side::New` texts kept for non-active files in single-file `only == Some(_)`
     /// diffs so switching files attaches text lazily without eager dual line tables.
-    pub(crate) deferred: Vec<(usize, Arc<str>)>,
+    pub(crate) deferred: SourceLru<Arc<str>>,
     /// Sorted per-file `(file_idx, hash, len)` fingerprints of every `Side::New` full text seen at
     /// preparation or attach time so `attached_matches` never skips a refresh when an uncached
     /// non-active file's out-of-hunk context changed.
@@ -134,7 +115,7 @@ pub(crate) struct DiffSyntaxData {
 
 impl DiffSyntaxData {
     pub(crate) fn empty() -> Self {
-        Self { doc: DiffDocGuard::new(), content_id: next_content_id(), has_pending: PendingFlag::default(), last_hl_epoch: 0, last_web_gen: rune_kit::syntax::web_ready_generation(), chunks: HashMap::new(), recent: [None, None], attached: Vec::new(), deferred: Vec::new(), source_fingerprints: Vec::new() }
+        Self { doc: DiffDocGuard::new(), content_id: next_content_id(), has_pending: PendingFlag::default(), last_hl_epoch: 0, last_web_gen: rune_kit::syntax::web_ready_generation(), chunks: HashMap::new(), recent: [None, None], attached: SourceLru::new(), deferred: SourceLru::new(), source_fingerprints: Vec::new() }
     }
 
     fn has_fallback_auto_chunks(&self) -> bool {
@@ -172,49 +153,37 @@ impl DiffSyntaxData {
         true
     }
 
-    pub(crate) fn attached_src(&self, f: usize) -> Option<&SharedLines> { self.attached.iter().find(|(i, _)| *i == f).map(|(_, s)| s) }
+    pub(crate) fn attached_src(&self, f: usize) -> Option<&SharedLines> { self.attached.get(f) }
     pub(crate) fn source_text(&self, f: usize) -> Option<&Arc<str>> {
-        self.attached_src(f)
-            .map(|s| &s.text)
-            .or_else(|| self.deferred.iter().find(|(i, _)| *i == f).map(|(_, t)| t))
+        self.attached.get(f).map(|s| &s.text).or_else(|| self.deferred.get(f))
     }
-    pub(crate) fn deferred_bytes(&self) -> usize {
-        self.deferred.iter().fold(0usize, |a, (_, t)| a.saturating_add(t.len()))
-    }
-
-    pub(crate) fn attached_bytes(&self) -> usize {
-        let attached = self.attached.iter().fold(0usize, |a, (_, s)| a.saturating_add(s.bytes()));
-        attached.saturating_add(self.deferred_bytes())
-    }
+    pub(crate) fn deferred_bytes(&self) -> usize { self.deferred.bytes() }
+    pub(crate) fn attached_bytes(&self) -> usize { self.attached.bytes().saturating_add(self.deferred.bytes()) }
 
     /// Extracts shared `Side::New` texts: when `only == Some(idx)` (single-file Review preview),
     /// builds `SharedLines` (and dual `u32` line-start tables) only for `idx` and retains remaining
     /// files as unindexed raw `Arc<str>`s in `deferred` within `deferred_cap` (keeping
     /// `MAX_FULL_TEXT_BYTES` intact when `only.is_none()`).
     pub(crate) fn extract_sources(&mut self, files: &[FileDiff], only: Option<usize>, deferred_cap: usize) {
-        let mut total = self.attached_bytes();
-        let mut deferred_total = self.deferred_bytes();
         self.source_fingerprints.clear();
         for f in only.into_iter().chain((0..files.len()).filter(|&f| Some(f) != only)) {
             let Some(text) = files[f].text(Side::New) else { continue };
             let (hash, len) = source_fingerprint(text);
             self.source_fingerprints.push((f, hash, len));
+            let total = self.attached_bytes();
             if only.is_none() || only == Some(f) {
                 let src = SharedLines::new(Arc::from(text));
                 let bytes = src.bytes();
                 if !self.attached.is_empty() && total.saturating_add(bytes) > MAX_FULL_TEXT_BYTES { continue; }
-                total = total.saturating_add(bytes);
-                self.attached.push((f, src));
-            } else {
-                if deferred_total.saturating_add(len) > deferred_cap
-                    || total.saturating_add(len) > MAX_FULL_TEXT_BYTES
-                {
-                    continue;
-                }
-                deferred_total = deferred_total.saturating_add(len);
-                total = total.saturating_add(len);
-                self.deferred.push((f, Arc::from(text)));
+                self.attached.insert(f, src, bytes);
+                continue;
             }
+            if self.deferred_bytes().saturating_add(len) > deferred_cap
+                || total.saturating_add(len) > MAX_FULL_TEXT_BYTES
+            {
+                continue;
+            }
+            self.deferred.insert(f, Arc::from(text), len);
         }
         self.source_fingerprints.sort_unstable_by_key(|&(f, _, _)| f);
         self.source_fingerprints.shrink_to_fit();
@@ -228,7 +197,9 @@ impl DiffSyntaxData {
         self.source_fingerprints.clear();
         self.source_fingerprints.push((0, hash, len));
         self.source_fingerprints.shrink_to_fit();
-        self.attached.push((0, SharedLines::new(text)));
+        let src = SharedLines::new(text);
+        let bytes = src.bytes();
+        self.attached.insert(0, src, bytes);
     }
 
     pub(crate) fn prewarm(&mut self, files: &[FileDiff], only: Option<usize>) {
@@ -246,7 +217,7 @@ impl DiffSyntaxData {
                     let Some(n) = l.number(side) else { continue };
                     let (c, key) = (n.saturating_sub(1) / CHUNK_LINES, (f as u32, side, n.saturating_sub(1) / CHUNK_LINES));
                     if !seen.insert(key) { continue; }
-                    let src = *cached_src.get_or_insert_with(|| self.attached.iter().find(|(i, _)| *i == f).map(|(_, s)| s));
+                    let src = *cached_src.get_or_insert_with(|| self.attached.get(f));
                     let (ch, pend) = fetch_chunk(doc_id, cid, f, &files[f], src, lang, side, c, None, true);
                     if let Some((base, cap)) = pend {
                         let skey = SessionKey::Diff { doc: doc_id, file: f as u32, side };
@@ -280,7 +251,7 @@ impl DiffSyntax {
             || (d.last_web_gen != rune_kit::syntax::web_ready_generation()
                 && d.has_fallback_auto_chunks())
     }
-    pub(crate) fn set_attached(&self, a: Vec<(usize, SharedLines)>) -> Vec<(usize, SharedLines)> { std::mem::replace(&mut self.0.borrow_mut().1.attached, a) }
+    pub(crate) fn set_attached(&self, a: SourceLru<SharedLines>) -> SourceLru<SharedLines> { std::mem::replace(&mut self.0.borrow_mut().1.attached, a) }
 
     pub(crate) fn take_data(&self) -> DiffSyntaxData {
         let mut g = self.0.borrow_mut();
@@ -322,28 +293,17 @@ impl DiffSyntax {
         d.has_pending.set(any);
     }
 
-    pub(crate) fn touch_attached(&self, file: usize) -> bool {
-        let att = &mut self.0.borrow_mut().1.attached;
-        if let Some(pos) = att.iter().position(|(f, _)| *f == file) {
-            let item = att.remove(pos);
-            att.push(item);
-            true
-        } else {
-            false
-        }
-    }
+    pub(crate) fn touch_attached(&self, file: usize) -> bool { self.0.borrow_mut().1.attached.touch(file) }
 
     pub(crate) fn take_deferred(&self, file: usize) -> Option<Arc<str>> {
         let def = &mut self.0.borrow_mut().1.deferred;
-        let pos = def.iter().position(|(f, _)| *f == file)?;
-        let (_, text) = def.remove(pos);
-        if def.is_empty() { def.shrink_to_fit(); }
+        let text = def.remove(file)?;
+        def.shrink_if_empty();
         Some(text)
     }
 
     pub(crate) fn take_all_deferred(&self) -> Vec<(usize, Arc<str>)> {
-        let def = &mut self.0.borrow_mut().1.deferred;
-        std::mem::take(def)
+        std::mem::take(&mut self.0.borrow_mut().1.deferred).into_vec()
     }
 
     pub(crate) fn attach(
@@ -357,28 +317,11 @@ impl DiffSyntax {
         if let Some(act) = active.filter(|&a| a != file)
             && d.attached_src(act).map_or(0, SharedLines::bytes).saturating_add(src.bytes()) > max_bytes
         { return None; }
-        let mut evicted = Vec::new();
-        let mut evicted_deferred = Vec::new();
-        if let Some(pos) = d.deferred.iter().position(|(f, _)| *f == file) {
-            evicted_deferred.push(d.deferred.remove(pos).1);
-        }
         if let Ok(pos) = d.source_fingerprints.binary_search_by_key(&file, |&(f, _, _)| f) {
             let (hash, len) = source_fingerprint(&src.text);
             d.source_fingerprints[pos] = (file, hash, len);
         }
-        if let Some(pos) = d.attached.iter().position(|(f, _)| *f == file) { evicted.push(d.attached.remove(pos)); }
-        d.attached.push((file, src));
-        while d.attached_bytes() > max_bytes {
-            if let Some(pos) = d.deferred.iter().position(|(f, _)| *f != file && active != Some(*f)) {
-                evicted_deferred.push(d.deferred.remove(pos).1);
-                continue;
-            }
-            if d.attached.len() <= 1 { break; }
-            let Some(pos) = d.attached.iter().position(|(f, _)| *f != file && active != Some(*f)) else { break };
-            evicted.push(d.attached.remove(pos));
-        }
-        if d.deferred.is_empty() && d.deferred.capacity() > 0 { d.deferred.shrink_to_fit(); }
-        Some((evicted, evicted_deferred))
+        Some(attach_source(&mut d.attached, &mut d.deferred, file, src, active, max_bytes))
     }
 
     /// Trims non-active caches for single-file preview while always preserving `active`.
@@ -398,50 +341,8 @@ impl DiffSyntax {
     ) -> (Vec<(usize, SharedLines)>, Vec<Arc<str>>, Vec<Arc<HighlightChunk>>) {
         let (doc_id, cid, detached, evicted_deferred, evicted_chunks) = {
             let d = &mut self.0.borrow_mut().1;
-            let mut detached = Vec::new();
-            let mut evicted_deferred = Vec::new();
-            if strip_sources {
-                while d.attached_bytes() > max_bytes {
-                    if let Some(pos) = d.deferred.iter().position(|(f, _)| *f != active) {
-                        evicted_deferred.push(d.deferred.remove(pos).1);
-                        continue;
-                    }
-                    let Some(pos) = d.attached.iter().position(|(f, _)| *f != active) else {
-                        break;
-                    };
-                    detached.push(d.attached.remove(pos));
-                }
-            } else {
-                let mut keep = Vec::with_capacity(d.attached.len().min(1));
-                let total = d.attached.len().saturating_add(d.deferred.len());
-                let mut deferred_set = (d.attached.len() > 1 && total > SMALL_SET_MAX).then(|| {
-                    let mut set = HashSet::with_capacity(total);
-                    set.extend(d.deferred.iter().map(|(df, _)| *df));
-                    set
-                });
-                for (f, src) in d.attached.drain(..) {
-                    if f == active {
-                        keep.push((f, src));
-                    } else {
-                        let is_new = deferred_set.as_mut().map_or_else(
-                            || !d.deferred.iter().any(|(df, _)| *df == f),
-                            |set| set.insert(f),
-                        );
-                        if is_new {
-                            d.deferred.push((f, Arc::clone(&src.text)));
-                        }
-                        detached.push((f, src));
-                    }
-                }
-                d.attached = keep;
-            }
-            if d.deferred.is_empty() && d.deferred.capacity() > 0 {
-                d.deferred.shrink_to_fit();
-            }
-            if d.attached.capacity() > d.attached.len().max(2).saturating_mul(2) {
-                let len = d.attached.len();
-                d.attached.shrink_to(len);
-            }
+            let (detached, evicted_deferred) =
+                trim_inactive_sources(&mut d.attached, &mut d.deferred, active, max_bytes, strip_sources);
             let active_u32 = active as u32;
             let mut evicted_chunks = Vec::new();
             if d.chunks.keys().any(|&(f, _, _)| f != active_u32) {
@@ -471,10 +372,8 @@ impl DiffSyntax {
 
     pub(crate) fn clear_attached(&self) -> (Vec<SharedLines>, Vec<Arc<str>>) {
         let d = &mut self.0.borrow_mut().1;
-        let out = d.attached.drain(..).map(|(_, s)| s).collect();
-        d.attached.shrink_to_fit();
-        let def = d.deferred.drain(..).map(|(_, t)| t).collect();
-        d.deferred.shrink_to_fit();
+        let out = std::mem::take(&mut d.attached).into_values();
+        let def = std::mem::take(&mut d.deferred).into_values();
         d.source_fingerprints.clear();
         d.source_fingerprints.shrink_to_fit();
         (out, def)
@@ -536,7 +435,13 @@ impl DiffSyntax {
         Some(built)
     }
 
+    #[inline]
     pub(crate) fn poll(&self, mut near: impl FnMut(u32, u32) -> bool) -> bool {
+        self.poll_inner(&mut near)
+    }
+
+    #[inline(never)]
+    fn poll_inner(&self, near: &mut dyn FnMut(u32, u32) -> bool) -> bool {
         let mut g = self.0.borrow_mut();
         let (files, d) = &mut *g;
         if d.sync_web_syntax_gen() { return true; }
@@ -772,10 +677,36 @@ fn build_source(file: &FileDiff, full: Option<&SharedLines>, side: Side, base: u
     Arc::from(buf)
 }
 
+fn binary_search_side(lines: &[Line], side: Side, n: u32) -> Option<&str> {
+    let (mut lo, mut hi) = (0usize, lines.len());
+    let mut found = None;
+    while lo < hi {
+        let mid = lo.midpoint(hi);
+        let Some((pos, v, line)) = lines[lo..=mid]
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(off, l)| l.number(side).map(|v| (lo + off, v, l)))
+        else {
+            lo = mid + 1;
+            continue;
+        };
+        match v.cmp(&n) {
+            Ordering::Less => lo = mid + 1,
+            Ordering::Equal => {
+                found = Some(line.text.as_str());
+                hi = pos;
+            }
+            Ordering::Greater => hi = pos,
+        }
+    }
+    found
+}
+
 fn file_side_line<'a>(file: &'a FileDiff, full: Option<&'a SharedLines>, side: Side, n: u32) -> Option<&'a str> {
     if let Some(s) = file.side_text_line(side, n) { return Some(s); }
     let (n64, h) = (u64::from(n), file.hunks.partition_point(|hk| hk.end_u64(side) <= u64::from(n)));
-    let in_hk = |hk: &'a rune_kit::diff::Hunk| hk.lines.iter().find(|l| l.number(side) == Some(n)).map(|l| l.text.as_str());
+    let in_hk = |hk: &'a rune_kit::diff::Hunk| binary_search_side(&hk.lines, side, n);
     if let Some(s) = file.hunks.get(h).filter(|hk| hk.first_u64(side) <= n64).and_then(in_hk) { return Some(s); }
     if let Some(s) = file.hunks.iter().filter(|hk| hk.first_u64(side) <= n64 && n64 < hk.end_u64(side)).find_map(in_hk) { return Some(s); }
     let (go, gn) = h.checked_sub(1).and_then(|i| file.hunks.get(i)).map_or((1, 1), |p| (p.end_u64(Side::Old) as u32, p.end_u64(Side::New) as u32));

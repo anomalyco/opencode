@@ -2,12 +2,14 @@
 //! `rename_dialog`, `view`) re-exported from `session::menu` (and `session_menu_view`).
 //!
 //! Each entrypoint specializes `host` to `App` so callers outside `session/menu` keep their exact
-//! call sites without unsizing `App` into `dyn SessionMenuHost` on split `wasm32`.
+//! call sites without forming a `SessionMenuHost` trait object on split `wasm32`.
 
 #![deny(unsafe_code)]
 
 /// Split-safe facade for `opencode_feature_session_menu::unread`.
 pub mod unread {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    use opencode_feature_session_menu::unread::{ReadOp, StoreOp};
     pub use opencode_feature_session_menu::unread::current_generation;
     #[cfg(feature = "perf-monitor")]
     pub use opencode_feature_session_menu::unread::estimated_bytes;
@@ -19,11 +21,41 @@ pub mod unread {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     use super::super::unloaded;
 
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    fn dispatch_store(s: &mut App, op: StoreOp<'_>) {
+        match op {
+            StoreOp::Poll => {
+                poll(s);
+            }
+            StoreOp::Write { namespace, key, value } => {
+                crate::storage::set_json(namespace, key, value);
+            }
+            StoreOp::TouchPeers => crate::windows::peer::touch(s),
+        }
+    }
+
     pub fn poll(s: &mut App) -> bool {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { opencode_feature_session_menu::unread::poll(s) }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { unloaded::with_prefs_host(s, opencode_feature_session_menu::unread::poll) }
+        {
+            let storage_ready = crate::storage::is_ready();
+            let boot_readable = storage_ready || crate::storage::boot_packet().is_some();
+            let mut generation = s.kernel.slots.get(&MENUS).unread_generation();
+            if !opencode_feature_session_menu::unread::poll_with(
+                &mut generation,
+                storage_ready,
+                boot_readable,
+                &mut crate::storage::json,
+            ) {
+                return false;
+            }
+            opencode_feature_session_menu::unread::set_generation(
+                s.kernel.slots.get_mut(&MENUS),
+                generation,
+            );
+            true
+        }
     }
 
     pub fn ready(s: &App) -> bool {
@@ -44,19 +76,35 @@ pub mod unread {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { opencode_feature_session_menu::unread::set(s, server, root, on); }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { unloaded::with_prefs_host(s, |h| opencode_feature_session_menu::unread::set(h, server, root, on)); }
+        {
+            opencode_feature_session_menu::unread::set_with(
+                server,
+                root,
+                on,
+                &mut |op| dispatch_store(s, op),
+            );
+        }
     }
 
     pub fn read(s: &mut App, id: &str) {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { opencode_feature_session_menu::unread::read(s, id); }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { unloaded::with_prefs_host(s, |h| opencode_feature_session_menu::unread::read(h, id)); }
+        {
+            let root = App::root_of(s, id).to_owned();
+            let server = crate::servers::runtime::active(s).clone();
+            opencode_feature_session_menu::unread::read_with(&server, &root, &mut |op| match op {
+                ReadOp::Store(store) => dispatch_store(s, store),
+                ReadOp::MarkViewed(root_id) => crate::session_viewed::mark(s, root_id),
+            });
+        }
     }
 }
 
 /// Split-safe facade for `opencode_feature_session_menu::preferences`.
 pub mod preferences {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    use opencode_feature_session_menu::preferences::StoreOp;
     #[cfg(feature = "perf-monitor")]
     pub use opencode_feature_session_menu::preferences::estimated_bytes;
     pub use opencode_feature_session_menu::preferences::{
@@ -67,13 +115,43 @@ pub mod preferences {
 
     use crate::App;
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    use super::super::unloaded;
+    use crate::session::menu::MENUS;
+
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    fn dispatch_store(s: &mut App, op: StoreOp<'_>) {
+        match op {
+            StoreOp::Poll => {
+                poll(s);
+            }
+            StoreOp::Write { namespace, key, value } => {
+                crate::storage::set_json(namespace, key, value);
+            }
+            StoreOp::TouchPeers => crate::windows::peer::touch(s),
+        }
+    }
 
     pub fn poll(s: &mut App) -> bool {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { opencode_feature_session_menu::preferences::poll(s) }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { unloaded::with_prefs_host(s, opencode_feature_session_menu::preferences::poll) }
+        {
+            let storage_ready = crate::storage::is_ready();
+            let boot_readable = storage_ready || crate::storage::boot_packet().is_some();
+            let mut generation = s.kernel.slots.get(&MENUS).preferences_generation();
+            if !opencode_feature_session_menu::preferences::poll_with(
+                &mut generation,
+                storage_ready,
+                boot_readable,
+                &mut crate::storage::json,
+            ) {
+                return false;
+            }
+            opencode_feature_session_menu::preferences::set_generation(
+                s.kernel.slots.get_mut(&MENUS),
+                generation,
+            );
+            true
+        }
     }
 
     pub fn silenced(s: &App, server: &ServerKey, id: &str) -> bool {
@@ -87,42 +165,81 @@ pub mod preferences {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { opencode_feature_session_menu::preferences::update(s, kind, server, id, on); }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { unloaded::with_prefs_host(s, |h| opencode_feature_session_menu::preferences::update(h, kind, server, id, on)); }
+        {
+            opencode_feature_session_menu::preferences::update_with(
+                kind,
+                server,
+                id,
+                on,
+                &mut |op| dispatch_store(s, op),
+            );
+        }
     }
 
     pub fn hide_until_reply(s: &mut App, server: &ServerKey, id: &str, active_ms: i64) {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { opencode_feature_session_menu::preferences::hide_until_reply(s, server, id, active_ms); }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { unloaded::with_prefs_host(s, |h| opencode_feature_session_menu::preferences::hide_until_reply(h, server, id, active_ms)); }
+        {
+            opencode_feature_session_menu::preferences::hide_until_reply_with(
+                server,
+                id,
+                active_ms,
+                &mut |op| dispatch_store(s, op),
+            );
+        }
     }
 
     pub fn hide_until(s: &mut App, server: &ServerKey, id: &str, until_ms: i64) {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { opencode_feature_session_menu::preferences::hide_until(s, server, id, until_ms); }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { unloaded::with_prefs_host(s, |h| opencode_feature_session_menu::preferences::hide_until(h, server, id, until_ms)); }
+        {
+            opencode_feature_session_menu::preferences::hide_until_with(
+                server,
+                id,
+                until_ms,
+                &mut |op| dispatch_store(s, op),
+            );
+        }
     }
 
     pub fn show_again(s: &mut App, server: &ServerKey, id: &str) {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { opencode_feature_session_menu::preferences::show_again(s, server, id); }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { unloaded::with_prefs_host(s, |h| opencode_feature_session_menu::preferences::show_again(h, server, id)); }
+        {
+            opencode_feature_session_menu::preferences::show_again_with(
+                server,
+                id,
+                &mut |op| dispatch_store(s, op),
+            );
+        }
     }
 
     pub fn show_expired(s: &mut App, now_ms: i64) -> bool {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { opencode_feature_session_menu::preferences::show_expired(s, now_ms) }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { unloaded::with_prefs_host(s, |h| opencode_feature_session_menu::preferences::show_expired(h, now_ms)) }
+        {
+            opencode_feature_session_menu::preferences::show_expired_with(
+                now_ms,
+                &mut |op| dispatch_store(s, op),
+            )
+        }
     }
 
     pub fn forget(s: &mut App, server: &ServerKey, id: &str) {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { opencode_feature_session_menu::preferences::forget(s, server, id); }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { unloaded::with_prefs_host(s, |h| opencode_feature_session_menu::preferences::forget(h, server, id)); }
+        {
+            opencode_feature_session_menu::preferences::forget_with(
+                server,
+                id,
+                &mut |op| dispatch_store(s, op),
+            );
+        }
     }
 }
 

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-mod evict;
+pub(crate) mod evict;
 
 use opencode_kit::client::{Request, Server};
 use opencode_kit::project::{WireProject, commit_projects, parse_active_session_ids_bytes, parse_projects_wire_bytes};

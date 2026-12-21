@@ -773,7 +773,7 @@ pub(super) fn markdown_styled_wrap_split_inner(p: &Pal, a: WrapSplitArgs<'_>) ->
                 code_links,
                 code_wrap: code_wrap.bind_stream_slice(code_ok, role, md_src.len()),
                 link_opts,
-                selectable: true,
+                selectable: true, streaming: streaming || split_opts.reply_streaming, diff_index_offset: split_opts.diff_index_offset, diff_src: md_src,
             },
             split_opts.code_index_offset,
         );

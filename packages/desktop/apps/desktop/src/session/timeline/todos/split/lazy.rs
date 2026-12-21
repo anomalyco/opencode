@@ -19,11 +19,13 @@ use super::pending::{
 };
 use super::unloaded::SeenEmpty;
 use super::vtable::SessionOverlaysModule;
-use super::wake::{WakeGate, arm_deadline, build_poll_waker};
 use super::{SESSION_OVERLAYS_SPLIT, SessionOverlaysSplit, ready_module};
 use crate::App;
 use crate::pill_menu::PillMenu;
-use crate::surfaces::split::{LoadPhase, slot_failed_stale, toast_load_failure, wake_app};
+use crate::surfaces::split::{
+    LoadPhase, WakeGate, arm_deadline, build_poll_waker, slot_failed_stale, toast_load_failure,
+    wake_app,
+};
 
 pub(super) const SURFACE_NAME: &str = "session overlays";
 const BG_RETRY_COOLDOWN_SECS: f64 = 15.0;

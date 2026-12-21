@@ -9,6 +9,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use super::backoff::with_idle;
 use super::{INFO_FETCH_TIMEOUT, ProbePolicy, cancel_body, probe_info_cached};
+use crate::async_task::spawn_async;
 use crate::client::Server;
 use crate::servers::probe::{clear_intercepted, note_intercepted};
 use crate::wire_error::is_json;
@@ -123,9 +124,9 @@ fn notify_page_auth_rejected(base: &str, auth: Option<&str>) {
 
 fn cancel_reader(reader: &web_sys::ReadableStreamDefaultReader) {
     let cancel = reader.cancel();
-    wasm_bindgen_futures::spawn_local(async move {
+    drop(spawn_async("web-cancel-reader", async move {
         let _ = JsFuture::from(cancel).await;
-    });
+    }));
 }
 
 async fn read_auth_body_bounded(
@@ -207,6 +208,8 @@ async fn read_auth_body_bounded(
 /// - Confirmed `403` from any other endpoint and bodyless JSON `HEAD` `401`/`403` responses
 ///   confirm `(base, auth)` via a fresh `GET /api/info` probe (never recursing into `HEAD`)
 ///   before revoking stored credentials.
+#[cold]
+#[inline(never)]
 pub(in crate::client) fn handle_auth_response(server: &Server, resp: AuthResponse<'_>) -> bool {
     if !matches!(resp.status, 401 | 403) {
         return false;
@@ -223,10 +226,10 @@ pub(in crate::client) fn handle_auth_response(server: &Server, resp: AuthRespons
         }
         AuthClassification::ConfirmedOpenCode | AuthClassification::AmbiguousHead => {
             let server = server.clone();
-            wasm_bindgen_futures::spawn_local(async move {
+            drop(spawn_async("web-auth-probe", async move {
                 let _ =
                     probe_info_cached(&server, INFO_FETCH_TIMEOUT, ProbePolicy::Fresh, None).await;
-            });
+            }));
             false
         }
     }

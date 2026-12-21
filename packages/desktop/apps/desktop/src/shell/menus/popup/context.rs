@@ -10,12 +10,72 @@ use session_view::images::menu::{self as image_menu, MenuAt};
 use crate::App;
 use crate::popup::{Item, Menu};
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use std::rc::{Rc, Weak};
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use rune::Tracked;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use session_view::diagram::DetailsSplitBridge;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use session_view::images::markdown::MdImagesLoadState;
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use crate::surfaces::split::{ActionOrigin, reload_browser_page, toast_load_failure};
 
 const COPY_SELECTION: &str = "selection-copy";
 const COPY_MESSAGE: &str = "message-copy";
 const QUOTE_SELECTION: &str = "selection-quote";
 const PLUGIN_MSG_PREFIX: &str = "plugin-msg:";
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+const IMAGE_RETRY: &str = "image-split-retry";
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+const IMAGE_RELOAD: &str = "image-split-reload";
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+const IMAGE_SURFACE: &str = "Markdown images";
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+struct PendingImageMenu {
+    alive: Weak<()>,
+    at: MenuAt,
+    anchor: PopupAnchor,
+    drawn: bool,
+    origin: ActionOrigin,
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+thread_local! {
+    static PENDING_IMAGE_MENU: RefCell<Option<PendingImageMenu>> = const { RefCell::new(None) };
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn clone_anchor(anchor: &PopupAnchor) -> PopupAnchor {
+    match anchor {
+        PopupAnchor::Key(key) => PopupAnchor::Key(key.clone()),
+        PopupAnchor::Point(x, y) => PopupAnchor::Point(*x, *y),
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn clear_pending_image_menu() {
+    PENDING_IMAGE_MENU.with(|cell| *cell.borrow_mut() = None);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn refresh_pending_image_menu(s: &mut App, tx: &mut Tx) {
+    let pending = PENDING_IMAGE_MENU.with(|cell| cell.borrow_mut().take());
+    let Some(pending) = pending else { return };
+    if pending.alive.upgrade().is_none()
+        || !Tracked::untracked(&s.popup).is_open()
+        || !pending.origin.matches_foreground(s)
+    {
+        return;
+    }
+    super::split::show_context(s, pending.at, pending.anchor, pending.drawn, true, tx);
+}
 
 /// Snapshotted message metadata captured when a message menu opens, avoiding per-frame
 /// transcript scans and full-body formatting in `PopupHost::menu_footer`.
@@ -171,7 +231,7 @@ pub fn menu(s: &App, at: &MenuAt) -> Option<Menu> {
         if any {
             menu = menu.separator();
         }
-        menu = menu.items(image_menu::items().into_iter().map(|(id, title)| Item::new(id, title).icon(image_icon(id))));
+        menu = append_image_items(menu);
         any = true;
     }
     if let (Some(session), Some(message)) = (at.session.as_deref(), at.message.as_deref()) {
@@ -215,6 +275,29 @@ pub fn menu(s: &App, at: &MenuAt) -> Option<Menu> {
     any.then_some(menu)
 }
 
+fn append_image_items(menu: Menu) -> Menu {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !DetailsSplitBridge::md_images_is_ready() {
+        return match DetailsSplitBridge::md_images_load_state() {
+            MdImagesLoadState::Failed { stale: true } => menu.item(
+                Item::new(IMAGE_RELOAD, opencode_i18n::t!("rune.plugins.reload"))
+                    .icon(&ic::SQUARE_ARROW_TOP_RIGHT),
+            ),
+            MdImagesLoadState::Failed { stale: false } => {
+                menu.item(Item::new(IMAGE_RETRY, opencode_i18n::t!("common.retry")))
+            }
+            MdImagesLoadState::Idle | MdImagesLoadState::Loading | MdImagesLoadState::Ready => {
+                menu.items(
+                    image_menu::items()
+                        .into_iter()
+                        .map(|(id, title)| Item::new(id, title).icon(image_icon(id)).enabled(false)),
+                )
+            }
+        };
+    }
+    menu.items(image_menu::items().into_iter().map(|(id, title)| Item::new(id, title).icon(image_icon(id))))
+}
+
 fn image_icon(id: &str) -> &'static rune::Icon {
     match id {
         image_menu::COPY => &ic::OUTLINE_COPY,
@@ -230,15 +313,61 @@ pub fn open(s: &mut App, at: MenuAt, press: PointerPress, tx: &mut Tx) {
 
 /// [`open`] at `anchor`, drawn on every platform when `drawn` (the storybook's still).
 pub fn show(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, tx: &mut Tx) {
-    let Some(menu) = menu(s, &at) else { return };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    show_with(s, at, anchor, drawn, false, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    super::split::show_context(s, at, anchor, drawn, false, tx);
+}
+
+pub(super) fn show_with(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, from_refresh: bool, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    let _unused_refresh = from_refresh;
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let pending_alive = if at.image.is_some() && !DetailsSplitBridge::md_images_is_ready() {
+        if !from_refresh {
+            DetailsSplitBridge::md_images_request_load_or_retry();
+        }
+        if !from_refresh
+            && matches!(
+                DetailsSplitBridge::md_images_load_state(),
+                MdImagesLoadState::Idle | MdImagesLoadState::Loading
+            )
+        {
+            let alive = Rc::new(());
+            let entry = PendingImageMenu {
+                alive: Rc::downgrade(&alive),
+                at: at.clone(),
+                anchor: clone_anchor(&anchor),
+                drawn,
+                origin: ActionOrigin::capture(s),
+            };
+            PENDING_IMAGE_MENU.with(|cell| *cell.borrow_mut() = Some(entry));
+            Some(alive)
+        } else {
+            clear_pending_image_menu();
+            None
+        }
+    } else {
+        clear_pending_image_menu();
+        None
+    };
+    let Some(menu) = menu(s, &at) else {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        clear_pending_image_menu();
+        return;
+    };
     let selected = at.message.as_deref().and_then(|m| crate::quote::selected_in(s, m));
     let tagged = menu.tag_str().is_some_and(|t| t.starts_with("session.message\0"));
     let use_drawn = drawn || (tagged && crate::plugin_host::has_slot(s, opencode_plugin_spec::SlotName::SessionMessageMenu));
-    if use_drawn && tagged && let (Some(sid), Some(mid)) = (at.session.as_deref(), at.message.as_deref()) {
-        snapshot_message_menu(s, sid, mid);
-    }
+    let snapshot_target = if use_drawn && tagged {
+        at.session.clone().zip(at.message.clone())
+    } else {
+        None
+    };
     tx.instant();
     let pick: Pick = Box::new(move |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        drop(pending_alive);
         clear_message_menu_snapshot(s);
         let Some(id) = picked else { return };
         match id {
@@ -255,6 +384,16 @@ pub fn show(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, tx: &mut 
             QUOTE_SELECTION => {
                 if let Some(text) = &selected {
                     crate::quote::quote_selected(s, text, tx);
+                }
+            }
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            IMAGE_RETRY => {
+                DetailsSplitBridge::md_images_request_load_or_retry();
+            }
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            IMAGE_RELOAD => {
+                if !reload_browser_page() {
+                    toast_load_failure(s, IMAGE_SURFACE, true);
                 }
             }
             _ => {
@@ -279,6 +418,11 @@ pub fn show(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, tx: &mut 
     });
     if use_drawn {
         crate::popup::open_drawn(s, menu, anchor, tx, pick);
+        // Install after `open_drawn`: `ops::begin_open_drawn` closes any prior popup synchronously,
+        // whose pick callback clears `MESSAGE_MENU_SNAPSHOT` (including during split refresh).
+        if let Some((sid, mid)) = snapshot_target {
+            snapshot_message_menu(s, &sid, &mid);
+        }
     } else {
         crate::popup::open(s, menu, anchor, tx, pick);
     }

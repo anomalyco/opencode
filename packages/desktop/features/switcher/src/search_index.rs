@@ -198,13 +198,21 @@ fn same_surface(a: &Scope, b: &Scope) -> bool {
 /// for `IDLE`; the next surface that searches builds it again.
 pub fn rest(host: &mut dyn SwitcherHost) {
     let event = Event::Rest { wall: Instant::now(), open: is_wanted(host) };
-    let ss = host.session_search_mut();
-    if let Some(Effect::Cancel(retired)) = ss.state.get_mut().step(event) {
-        ss.worker.cancel();
-        clear_cached_answers(ss.last.get_mut());
-        if let Some(old) = retired {
-            retire_built(old);
+    let canceled = {
+        let ss = host.session_search_mut();
+        if let Some(Effect::Cancel(retired)) = ss.state.get_mut().step(event) {
+            ss.worker.cancel();
+            clear_cached_answers(ss.last.get_mut());
+            if let Some(old) = retired {
+                retire_built(old);
+            }
+            true
+        } else {
+            false
         }
+    };
+    if canceled {
+        host.switcher().index_wake_due.set(None);
     }
 }
 
@@ -250,6 +258,7 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     }
     // `State::Empty` ignores closed polls; skip version reads and `Instant::now()`.
     if !changed && demand == Demand::Closed && host.session_search().is_empty() {
+        host.switcher().set_index_wake(None, tx);
         return false;
     }
     let version = session_version(host);
@@ -257,6 +266,7 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     if !matches!(effect, Some(Effect::WakeNext)) {
         clear_open_frame(host, tx);
     }
+    let mut settle_due = None;
     match effect {
         Some(Effect::Build) => {
             let snapshot = session_snapshot(host);
@@ -268,7 +278,7 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
             }
             ss.worker.request(snapshot, |s| Built::from(s, true));
         }
-        Some(Effect::WakeAt(due)) => tx.wake_at(due),
+        Some(Effect::WakeAt(due)) => settle_due = Some(due),
         Some(Effect::WakeNext) => match host.switcher().open_frame {
             OpenFrame::PendingUnarmed { view_run: opened } => {
                 let due = now + OPEN_DEFER_MAX_WAIT;
@@ -294,6 +304,14 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
         Some(Effect::Retire(old)) => retire_built(old),
         None => {}
     }
+    if settle_due.is_none()
+        && matches!(demand, Demand::Eager | Demand::DeferOpen)
+        && let State::Settling { due, .. } = &*host.session_search().state.borrow()
+        && now < *due
+    {
+        settle_due = Some(*due);
+    }
+    host.switcher().set_index_wake(settle_due, tx);
     changed
 }
 

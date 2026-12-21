@@ -261,8 +261,24 @@ fn view_ops(s: &dyn ops::ViewOps, p: &Pal, h: &ViewHandlers) -> Vec<El> {
 }
 
 /// The drawn menu and the scrim under it that dismisses it, for the window's top layer.
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 #[inline(never)]
 pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
+    view_impl(s, p)
+}
+
+/// The drawn menu and the scrim under it that dismisses it, for the window's top layer.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
+    if s.popup().shown.is_none() {
+        s.popup().rows.borrow_mut().clear();
+        return Vec::new();
+    }
+    super::split::view(s, p)
+}
+
+#[inline(never)]
+pub(super) fn view_impl<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
     view_ops(s, p, &view_handlers::<S>())
 }
 
@@ -283,7 +299,20 @@ fn wrap_modal<S: PopupHost + 'static>(over_modal: bool, layer: Vec<El>) -> Vec<E
 
 /// `menu` as a drawn surface, row `active` lit. Its rows light and pick the open menu's, so a
 /// copy drawn while none is open (a storybook preview) stays still.
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub fn surface<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<usize>) -> El {
+    surface_impl::<S>(p, menu, active)
+}
+
+/// `menu` as a drawn surface, row `active` lit. Its rows light and pick the open menu's, so a
+/// copy drawn while none is open (a storybook preview) stays still.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn surface<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<usize>) -> El {
+    super::split::surface(p, menu, active)
+}
+
+#[inline(never)]
+pub(super) fn surface_impl<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<usize>) -> El {
     build_ops(
         None,
         p,

@@ -487,11 +487,13 @@ impl Feature<App> for AnnotationsFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.quote_toolbar")
+                .with_is_open(split::is_quote_toolbar_open)
                 .with_render(crate::overlays::layer::FLOATING_CHROME, split::render_quote_toolbar_overlay)
                 .above("overlay.quote_editor"),
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.line_comment_toolbar")
+                .with_is_open(split::is_line_comment_toolbar_open)
                 .with_render(crate::overlays::layer::FLOATING_CHROME, split::render_line_comment_toolbar_overlay)
                 .above("overlay.quote_toolbar"),
         );

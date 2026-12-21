@@ -231,6 +231,7 @@ struct MdSegArgs<'a> {
     body: &'a str,
     fade: f32,
     live: bool,
+    reply_streaming: bool,
     animate: bool,
     width: f32,
     marks: &'a [MdHighlight<'a>],
@@ -269,7 +270,7 @@ mod reply_ops {
     };
     use crate::TimelineHost;
     use crate::palette::Pal;
-    use crate::style::{CodeWrap, markdown_style, markdown_styled, markdown_styled_wrap_scanned};
+    use crate::style::{CodeWrap, SplitMarkdownOpts, markdown_style, markdown_styled, markdown_styled_wrap_split};
 
     pub(super) trait GenuiReplyOps: 'static {
         fn width_for(&self, session: &str) -> f32;
@@ -286,10 +287,16 @@ mod reply_ops {
         fn width_for(&self, session: &str) -> f32 { width_for(self, Some(session)) }
         fn streaming_motion(&self) -> bool { crate::style::streaming_motion(self) }
         fn md_segment(&self, p: &Pal, a: &MdSegArgs<'_>, links: Option<CodeLinks>) -> El {
-            markdown_styled_wrap_scanned::<S>(
+            markdown_styled_wrap_split::<S>(
                 p, a.body, a.fade, a.live, a.animate, markdown_style(p, p.text, a.width), a.marks,
                 crate::copied::shared(self), || None, || Some(crate::images::md_media(self, a.session)),
-                a.chips, None, links, CodeWrap::of(self, a.seg_scope), None, None, a.heading_offset,
+                a.chips, None, links, CodeWrap::of(self, a.seg_scope), None, None,
+                SplitMarkdownOpts {
+                    table_key: None,
+                    code_index_offset: 0, diff_index_offset: 0,
+                    heading_level_offset: a.heading_offset,
+                    windowed: false, reply_streaming: a.reply_streaming,
+                },
             )
         }
         fn outline(&self, p: &Pal, a: &OutlineArgs<'_>, marks: Vec<inline::Mark>) -> El {
@@ -336,6 +343,7 @@ fn reply_in_inner(s: &dyn reply_ops::GenuiReplyOps, p: &Pal, a: ReplyInArgs<'_>,
                         body: &src[r.clone()],
                         fade: seg_fade,
                         live: seg_live,
+                        reply_streaming: streaming,
                         animate,
                         width,
                         marks: &marks,
@@ -603,10 +611,10 @@ mod split_bridge {
     use std::hash::{Hash, Hasher};
     use std::ops::Range;
     use std::rc::Rc;
-    use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
+    use opencode_ui::virtual_key::with_u64_key;
     use rune::{El, Tracked, Tx, col, row, text};
     use rune_kit::markdown;
-    use super::{ReplyInArgs, Seg, find_impl, folded, has_ui_fence, reply_in_impl, split_impl, standalone_impl, width_for};
+    use super::{ReplyInArgs, Seg, find_impl, folded, has_ui_fence, reply_in_impl, split_impl, standalone_impl};
     use crate::focus::FocusExt;
     use crate::palette::Pal;
     use crate::style::{UI, markdown_style, markdown_styled};
@@ -720,15 +728,10 @@ mod split_bridge {
             let mut call_fade = || fade.take().map_or(0.0, |f| f());
             return (h.reply_in)(s, p, a, &mut call_fade);
         }
-        if !has_ui_fence(completed_lines(a.src, a.streaming)) || !s.code_block_lang("ui") { return None; }
-        defer_load();
-        let state = LOAD_STATE.get();
-        let status = with_prefixed_key("genui-split-", a.scope, |key| status_region::<S>(p, key, state, false));
-        let md = markdown_styled::<S>(
-            p, a.src, fade(), a.streaming, markdown_style(p, p.text, width_for(s, Some(a.session))), &[],
-            crate::copied::current(s), None, a.chips, None, a.links,
-        );
-        Some(col().w_full().child(md).child(status))
+        // Return `None` so `timeline/markdown.rs` keeps its full Markdown fallback path;
+        // `genui::split::poll` invalidates memos on ready and toasts failures via `toast_load_failure`.
+        if has_ui_fence(completed_lines(a.src, a.streaming)) && s.code_block_lang("ui") { defer_load(); }
+        None
     }
 
     pub(super) fn standalone<S: TimelineHost>(p: &Pal, source: &str, width: f32, streaming: bool) -> Option<El> {

@@ -1,16 +1,31 @@
 //! Polls Home navigation, session-list loading, and their deadlines.
 
+use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::servers::ServerKey;
 use opencode_servers::health::{Health, ProbeResult};
 use opencode_servers::home_load::{self, Connection, Target, Timer, Unavailable};
-use rune::Tx;
+use rune::{Tx, WakeKey};
 use rune::machine::Effects;
 
 use super::navigation::{sync, sync_stamp, topology_stamp, with_selection};
 use super::{Adding, Armed, Browser, server};
 use crate::host::ProjectsHost;
+
+/// Unique even ASCII `WakeKey` (`b"home_ldp"`, LSB `0`) for `home_load` timer deadlines.
+const HOME_LOAD_WAKE_KEY: WakeKey = WakeKey::new(0x686f_6d65_5f6c_6470);
+/// Cap on tracked per-window armed deadlines so closed windows cannot retain entries unboundedly.
+const MAX_ARMED_WINDOWS: usize = 64;
+
+struct ArmedWakes {
+    entries: Vec<(u64, f64)>,
+    evicted: bool,
+}
+
+thread_local! {
+    static ARMED_WAKES: RefCell<ArmedWakes> = const { RefCell::new(ArmedWakes { entries: Vec::new(), evicted: false }) };
+}
 
 /// Read-only check matching `home_load::retarget`: `true` when `ContextChanged(target)` would
 /// transition state or emit effects, so idle Home frames never take `home_state_mut()`.
@@ -97,7 +112,7 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
     let now = host.clock();
     let any_due = host.home_state().timers.iter().any(|t| matches!(t, Armed::At { due, .. } if *due <= now));
     if !needs_sync && !retarget && !any_due {
-        wake_timers(&host.home_state().timers, tx);
+        sync_wake(host, now, tx);
         return import_settled;
     }
     let before = if closed || import_settled {
@@ -133,7 +148,7 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
         let fx = home_load::step(&mut host.home_state_mut().load, event);
         run_load(host, fx, tx);
     }
-    wake_timers(&host.home_state().timers, tx);
+    sync_wake(host, now, tx);
     match before {
         BeforeSnapshot::Ignored => true,
         BeforeSnapshot::List(prev) => prev != list_view(host),
@@ -141,11 +156,51 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
     }
 }
 
-fn wake_timers(timers: &[Armed; 3], tx: &mut Tx) {
-    for t in timers {
-        if let Armed::At { due, .. } = t {
-            tx.wake_at(*due);
+fn earliest_due(timers: &[Armed; 3]) -> Option<f64> {
+    timers
+        .iter()
+        .filter_map(|t| match t {
+            Armed::At { due, .. } if due.is_finite() => Some(*due),
+            Armed::At { .. } | Armed::Idle => None,
+        })
+        .reduce(f64::min)
+}
+
+fn sync_wake(host: &dyn ProjectsHost, now: f64, tx: &mut Tx) {
+    let window_id = host.project_state().state_id();
+    let due = now.is_finite().then(|| earliest_due(&host.home_state().timers)).flatten();
+    if let Some(at) = due {
+        let clock = tx.clock();
+        let already = ARMED_WAKES.with_borrow_mut(|armed| {
+            if let Some((_, prev)) = armed.entries.iter_mut().find(|(id, _)| *id == window_id) {
+                if *prev > clock && prev.to_bits() == at.to_bits() {
+                    return true;
+                }
+                *prev = at;
+                return false;
+            }
+            if armed.entries.len() >= MAX_ARMED_WINDOWS {
+                armed.entries.remove(0);
+                armed.evicted = true;
+            }
+            armed.entries.push((window_id, at));
+            false
+        });
+        if !already {
+            tx.wake_at_key(HOME_LOAD_WAKE_KEY, at);
         }
+        return;
+    }
+    let should_cancel = ARMED_WAKES.with_borrow_mut(|armed| {
+        if let Some(pos) = armed.entries.iter().position(|(id, _)| *id == window_id) {
+            armed.entries.swap_remove(pos);
+            true
+        } else {
+            armed.evicted
+        }
+    });
+    if should_cancel {
+        tx.cancel_wake(HOME_LOAD_WAKE_KEY);
     }
 }
 
@@ -184,7 +239,6 @@ fn run_load(host: &mut dyn ProjectsHost, fx: Effects<home_load::Effect>, tx: &mu
             home_load::Effect::TimerStart { timer, delay_ms, event } => {
                 let due = host.clock() + delay_ms as f64 / 1000.0;
                 host.home_state_mut().timers[slot(timer)] = Armed::At { due, event };
-                tx.wake_at(due);
             }
             home_load::Effect::TimerStop(timer) => host.home_state_mut().timers[slot(timer)] = Armed::Idle,
         }
@@ -223,5 +277,7 @@ pub fn retry(host: &mut dyn ProjectsHost, tx: &mut Tx) {
     }
     let fx = home_load::step(&mut host.home_state_mut().load, home_load::Event::Retry);
     run_load(host, fx, tx);
+    let now = host.clock();
+    sync_wake(host, now, tx);
     tx.instant();
 }

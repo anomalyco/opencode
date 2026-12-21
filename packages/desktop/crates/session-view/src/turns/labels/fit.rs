@@ -1,6 +1,9 @@
 //! Persistent-column-width measurement and greedy clause/chip truncation for collapsed activity
 //! group labels ([`super`]).
 
+use opencode_ui::virtual_key::format_u64;
+use rune::TextStyle;
+
 use crate::activity::label::{self as activity, Car, Clause};
 use crate::style::UI;
 
@@ -88,32 +91,55 @@ fn measure_clause_width(c: &Clause) -> f32 {
     rune::text::measure(&c.text, &[], UI, None).0
 }
 
+#[inline]
+fn format_plus(n: usize, buf: &mut [u8; 24]) -> &str {
+    let mut digits = [0u8; 20];
+    let text = format_u64(n as u64, &mut digits);
+    buf[0] = b'+';
+    let end = 1 + text.len();
+    buf[1..end].copy_from_slice(text.as_bytes());
+    std::str::from_utf8(&buf[..end]).unwrap_or("+0")
+}
+
+fn add_slice_width(
+    mut w: f32,
+    s: &CarSlice<'_>,
+    comma_w: f32,
+    badge_pad: f32,
+    chip_font: TextStyle,
+    more_font: TextStyle,
+) -> f32 {
+    let measure = |txt: &str, style| rune::text::measure(txt, &[], style, None).0;
+    if !s.car.verb.is_empty() {
+        w += measure(&s.car.verb, UI) + 6.0;
+    }
+    let pill_total = s.chips + usize::from(s.extra_chips > 0);
+    for (i, ns) in s.car.chips.iter().take(s.chips).enumerate() {
+        w += measure(ns, chip_font) + badge_pad + if i + 1 < pill_total { 4.0 } else { 0.0 };
+    }
+    if s.extra_chips > 0 {
+        let mut buf = [0u8; 24];
+        w += measure(format_plus(s.extra_chips, &mut buf), more_font) + badge_pad;
+    }
+    if pill_total > 0 && s.clauses > 0 {
+        w += 1.0 + comma_w;
+    }
+    for (ci, c) in s.car.clauses.iter().take(s.clauses).enumerate() {
+        if ci > 0 {
+            w += comma_w;
+        }
+        w += measure_clause_width(c);
+    }
+    w
+}
+
 fn measure_slices_width(slices: &[CarSlice<'_>], comma_w: f32, dot_w: f32) -> f32 {
     let badge_pad = 2.0 * crate::activity::BADGE_PX;
     let chip_font = UI.lh(crate::activity::BADGE_H);
     let more_font = chip_font.features("\"tnum\"");
-    let measure = |s: &str, style| rune::text::measure(s, &[], style, None).0;
     let mut w = 0.0f32;
     for (idx, s) in slices.iter().enumerate() {
-        if !s.car.verb.is_empty() {
-            w += measure(&s.car.verb, UI) + 6.0;
-        }
-        let pill_total = s.chips + usize::from(s.extra_chips > 0);
-        for (i, ns) in s.car.chips.iter().take(s.chips).enumerate() {
-            w += measure(ns, chip_font) + badge_pad + if i + 1 < pill_total { 4.0 } else { 0.0 };
-        }
-        if s.extra_chips > 0 {
-            w += measure(&format!("+{}", s.extra_chips), more_font) + badge_pad;
-        }
-        if pill_total > 0 && s.clauses > 0 {
-            w += 1.0 + comma_w;
-        }
-        for (ci, c) in s.car.clauses.iter().take(s.clauses).enumerate() {
-            if ci > 0 {
-                w += comma_w;
-            }
-            w += measure_clause_width(c);
-        }
+        w = add_slice_width(w, s, comma_w, badge_pad, chip_font, more_font);
         if idx + 1 < slices.len() {
             w += dot_w;
         }
@@ -125,17 +151,23 @@ fn measure_slices_width(slices: &[CarSlice<'_>], comma_w: f32, dot_w: f32) -> f3
 pub(super) fn measure_full_track(a: &activity::Activity) -> (f32, f32, f32) {
     let comma_w = rune::text::measure(", ", &[], UI, None).0;
     let dot_w = rune::text::measure("\u{00b7}", &[], UI, None).0 + 12.0;
-    let full_slices: Vec<CarSlice<'_>> = a
-        .cars
-        .iter()
-        .map(|car| CarSlice {
+    let badge_pad = 2.0 * crate::activity::BADGE_PX;
+    let chip_font = UI.lh(crate::activity::BADGE_H);
+    let more_font = chip_font.features("\"tnum\"");
+    let len = a.cars.len();
+    let mut exact = 0.0f32;
+    for (idx, car) in a.cars.iter().enumerate() {
+        let slice = CarSlice {
             car,
             chips: car.chips.len(),
             extra_chips: 0,
             clauses: car.clauses.len(),
-        })
-        .collect();
-    let exact = measure_slices_width(&full_slices, comma_w, dot_w);
+        };
+        exact = add_slice_width(exact, &slice, comma_w, badge_pad, chip_font, more_font);
+        if idx + 1 < len {
+            exact += dot_w;
+        }
+    }
     (exact, comma_w, dot_w)
 }
 
@@ -188,8 +220,14 @@ pub(super) fn fit_track_for_avail<'a>(
     let more_chip_font = chip_font.features("\"tnum\"");
     let tnum = UI.features("\"tnum\"");
     let chip_w = |ns: &str| measure(ns, chip_font) + badge_pad;
-    let more_chip_w = |n: usize| measure(&format!("+{n}"), more_chip_font) + badge_pad;
-    let tail_more_w = |n: usize| dot_w + measure(&format!("+{n}"), tnum);
+    let more_chip_w = |n: usize| {
+        let mut buf = [0u8; 24];
+        measure(format_plus(n, &mut buf), more_chip_font) + badge_pad
+    };
+    let tail_more_w = |n: usize| {
+        let mut buf = [0u8; 24];
+        dot_w + measure(format_plus(n, &mut buf), tnum)
+    };
 
     let mut slices: Vec<CarSlice<'a>> = Vec::with_capacity(a.cars.len());
     let mut used_w = 0.0f32;

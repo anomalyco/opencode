@@ -94,7 +94,7 @@ fn pending_requests_stamp(s: &App) -> u64 {
                     action.as_str(),
                     resources.as_slice(),
                     message.as_str(),
-                    input.as_slice(),
+                    input,
                     *can_save,
                     *required,
                 )
@@ -164,18 +164,17 @@ pub(in crate::shell::view) fn selected_model_badge(s: &App) -> Option<(u64, Opti
     if s.picker_model_presets() {
         return None;
     }
-    let model = s.selection().model;
-    if model.id.is_empty() {
-        return None;
-    }
-    super::super::header::plugins::with_colon_key(&model.provider, &model.id, |key| {
-        let free = s.composer_ext.pickers.catalog_untracked().models.find_key(key)?.free();
-        let left = (!free)
-            .then(|| s.model_budget_left(key).map(f64::to_bits))
-            .flatten();
-        let mut h = DefaultHasher::new();
-        key.hash(&mut h);
-        Some((h.finish(), left, free))
+    s.with_selection(|_, provider, id, _| {
+        if id.is_empty() {
+            return None;
+        }
+        super::super::header::plugins::with_colon_key(provider, id, |key| {
+            let free = s.composer_ext.pickers.catalog_untracked().models.find_key(key)?.free();
+            let left = (!free).then(|| s.model_budget_left(key).map(f64::to_bits)).flatten();
+            let mut h = DefaultHasher::new();
+            key.hash(&mut h);
+            Some((h.finish(), left, free))
+        })
     })
 }
 
@@ -350,6 +349,9 @@ fn active_dock_stamp(s: &App, pending_stamp: u64) -> Option<ActiveDockStamp> {
     let region = rh.finish();
     let mut sh = DefaultHasher::new();
     (region, q_step).hash(&mut sh);
+    if let opencode_kit::model::Pending::Permission { .. } = req {
+        s.kernel.slots.untracked(&crate::question::QUESTION).permission.expanded().hash(&mut sh);
+    }
     Some(ActiveDockStamp { region, state: sh.finish() })
 }
 
@@ -357,6 +359,7 @@ fn active_dock_stamp(s: &App, pending_stamp: u64) -> Option<ActiveDockStamp> {
 pub(in crate::shell::view) struct ComposerDockStamp {
     dock_hash: u64,
     above_hash: u64,
+    before_hash: u64,
     queue_stamp: u64,
     surfaces_ver: u64,
     is_child: bool,
@@ -396,11 +399,12 @@ fn composer_body_hash(
     let touch_server_ver = touch.then(|| (crate::servers::runtime::version(), crate::servers::health::version()));
     let kb = opencode_ui::style::keyboard_inset();
     let kb_bits = if kb > 0.0 { kb.to_bits() } else { 0 };
-    let selected = s.selection();
     let presets = s.picker_model_presets();
-    let badge_stamp = (!presets)
-        .then(|| model_badge_stamp_for(s, &selected.model.provider, &selected.model.id))
-        .flatten();
+    let (selection_stamp, badge_stamp) = s.with_selection(|agent, provider, id, variant| {
+        let mut sh = DefaultHasher::new();
+        (id, provider, variant, agent).hash(&mut sh);
+        (sh.finish(), (!presets).then(|| model_badge_stamp_for(s, provider, id)).flatten())
+    });
     let ghost_ver = crate::plugin_host::services::composer_state::ghost_version(s);
     let ghost_active = (ghost_ver != 0)
         .then(|| crate::plugin_host::services::composer_state::active_ghost_text(s));
@@ -473,8 +477,7 @@ fn composer_body_hash(
             std::mem::discriminant(&s.settings.follow_up),
         ),
         (
-            &selected.model,
-            &selected.agent,
+            selection_stamp,
             s.picker_show_agent(),
             presets,
             badge_stamp,
@@ -553,26 +556,35 @@ pub(in crate::shell::view) fn composer_dock_hash(
             qh.finish()
         })
         .unwrap_or(0);
-    let above_hash = (has_go_limit || free_limited)
-        .then(|| {
-            let mut ah = DefaultHasher::new();
-            (pal_key, locale_id, dock_w_bits, route_server, checkout_server, go_stamp, free_limited).hash(&mut ah);
-            ah.finish()
-        })
+    let above_hash = (has_go_limit || free_limited).then(|| {
+        let mut ah = DefaultHasher::new();
+        (pal_key, locale_id, dock_w_bits, route_server, checkout_server, go_stamp, free_limited).hash(&mut ah);
+        ah.finish()
+    }).unwrap_or(0);
+    let before_slots_ver = (!is_child && !missing)
+        .then(|| crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::ComposerBefore))
         .unwrap_or(0);
+    let before_hash = (before_slots_ver != 0).then(|| {
+        let mut bh = DefaultHasher::new();
+        let dir = match rune::Tracked::untracked(&s.route) { Route::Session { server, id } => s.route_session_dir(server, id), _ => None };
+        let non_sess = session_id.is_none().then(|| (rune::Tracked::version(&s.route), rune::Tracked::version(&s.tabs), s.checkout.version(), crate::servers::runtime::version()));
+        (pal_key, dock_w_bits, session_view::scroller::device_scale().to_bits(), (session_view::style::hover_none(), session_view::style::touch_controls()), before_slots_ver, route_server, checkout_server, session_id, dir, non_sess).hash(&mut bh);
+        bh.finish().max(1)
+    }).unwrap_or(0);
     let inputs = (
         pal_key,
         locale_id,
         dock_w_bits,
         composer_surfaces_ver,
         (route_server, checkout_server, session_id, is_child, missing, free_limited, session_chrome, queue_key, body_hash),
-        (go_stamp, pending_stamp, active_dock.map(|d| d.state), selected_badge),
+        (go_stamp, pending_stamp, active_dock.map(|d| d.state), selected_badge, before_hash),
     );
     let mut h = DefaultHasher::new();
     inputs.hash(&mut h);
     ComposerDockStamp {
         dock_hash: h.finish(),
         above_hash,
+        before_hash,
         queue_stamp,
         surfaces_ver: composer_surfaces_ver,
         is_child,
@@ -611,6 +623,7 @@ pub(in crate::shell::view) fn composer_dock_with(
     let ComposerDockStamp {
         dock_hash,
         above_hash,
+        before_hash,
         queue_stamp,
         surfaces_ver,
         is_child,
@@ -690,20 +703,13 @@ pub(in crate::shell::view) fn composer_dock_with(
             })
         })
     });
-    let plugin_before = (!missing)
-        .then(|| {
+    let plugin_before = (!missing && before_hash != 0).then(|| {
+        rune::region_with("plugin-composer-before", before_hash, || {
             let before = crate::plugin_host::composer_before_slots(s, p, false);
-            (!before.is_empty()).then(|| {
-                col()
-                    .key("plugin-composer-before")
-                    .w_full()
-                    .max_w(session_view::style::dock_w())
-                    .mb(8.0)
-                    .gap(6.0)
-                    .children(before)
-            })
+            if before.is_empty() { return col().transition(Transition::none()); }
+            col().w_full().max_w(session_view::style::dock_w()).mb(8.0).gap(6.0).children(before)
         })
-        .flatten();
+    });
     let body = if missing {
         if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
         with_prefixed_key("composer-missing-", target, |miss_key| {

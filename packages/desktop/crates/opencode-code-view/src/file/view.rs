@@ -262,26 +262,38 @@ fn shaped_line_window(raw: &str, line_matches: (&[FileMatch], Option<usize>)) ->
     (start, end)
 }
 
+#[inline(never)]
+fn scan_max_cols(st: &CodeDocState) -> u32 {
+    let mut max_cols = 0u32;
+    for i in 0..st.line_count() {
+        let n = (i + 1) as u32;
+        let raw = st.line(n).unwrap_or("");
+        if raw.len() <= MAX_SHAPED_LINE_BYTES {
+            if raw.len().saturating_mul(crate::TAB as usize) > max_cols as usize {
+                max_cols = max_cols.max(crate::visual_columns(raw));
+            }
+        } else {
+            let (s, e) = shaped_line_window(raw, st.line_matches(n));
+            let ellipses = u32::from(s > 0) + u32::from(e < raw.len());
+            max_cols = max_cols.max(crate::visual_columns(&raw[s..e]).saturating_add(ellipses));
+        }
+    }
+    max_cols
+}
+
 fn content_width(look: &CodeLook, st: &CodeDocState) -> f32 {
     let raw_cols = st.columns();
     let cols = if raw_cols <= MAX_SHAPED_LINE_BYTES as u32 {
         raw_cols
     } else if st.line_count() <= EXACT_WIDTH_SCAN_MAX_LINES {
-        let mut max_cols = 0u32;
-        for i in 0..st.line_count() {
-            let n = (i + 1) as u32;
-            let raw = st.line(n).unwrap_or("");
-            if raw.len() <= MAX_SHAPED_LINE_BYTES {
-                if raw.len().saturating_mul(crate::TAB as usize) > max_cols as usize {
-                    max_cols = max_cols.max(crate::visual_columns(raw));
-                }
-            } else {
-                let (s, e) = shaped_line_window(raw, st.line_matches(n));
-                let ellipses = u32::from(s > 0) + u32::from(e < raw.len());
-                max_cols = max_cols.max(crate::visual_columns(&raw[s..e]).saturating_add(ellipses));
+        match st.max_cols_cache.get() {
+            Some((cid, epoch, cached)) if cid == st.content_id && epoch == st.pose_epoch => cached,
+            _ => {
+                let max_cols = scan_max_cols(st);
+                st.max_cols_cache.set(Some((st.content_id, st.pose_epoch, max_cols)));
+                max_cols
             }
         }
-        max_cols
     } else {
         MAX_SHAPED_LINE_BYTES as u32 + 2
     };

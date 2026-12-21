@@ -6,6 +6,9 @@
 //! `main.wasm`. On native desktop and unsplit `-Dev` web builds, [`SplitSlot::load`] resolves
 //! synchronously in zero frames.
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod theme_icons;
+
 use std::any::Any;
 use std::cell::Cell;
 #[cfg(feature = "perf-monitor")]
@@ -133,6 +136,10 @@ pub(crate) struct EngineSplit {
 
 impl Default for EngineSplit {
     fn default() -> Self {
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        opencode_plugin_runtime::icons::register_theme_icon_lookup(
+            opencode_plugin_runtime::icons::lookup_all_theme_icons,
+        );
         Self {
             slot: slot(load_psychoscript_engine),
             phase: EnginePhase::Idle,

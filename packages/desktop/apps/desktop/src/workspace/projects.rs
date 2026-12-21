@@ -340,6 +340,7 @@ impl ProjectsHost for App {
             }
             if self.draft_dir() != dir {
                 self.set_draft_dir(dir);
+                self.apply_default_destination();
             } else if switching {
                 self.save_tabs();
             }

@@ -18,8 +18,6 @@
 mod lazy;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod pending;
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod wake;
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::sync::OnceLock;
