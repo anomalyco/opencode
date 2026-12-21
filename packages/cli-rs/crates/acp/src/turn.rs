@@ -1,13 +1,14 @@
 //! Each prompt runs in its own task so it can settle and respond after cancellation. A background follower tracks
 //! unfinished children and the parent turns their reports start. The next prompt inherits those children.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
+use indexmap::IndexSet;
 use opencode_api::client::Client;
 use opencode_api::events::CONNECTED;
 use opencode_api::generated::{
@@ -36,9 +37,9 @@ use crate::translate::{self, Output, StartKind, Terminal, TurnContext, TurnState
 /// Core acknowledges an interrupt before its cleanup settles, and its shell tool waits 3 s before SIGKILL.
 pub const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Bounded dedup history for ask events shared across concurrent listener streams.
 const SEEN_LIMIT: usize = 4096;
 
+type Event = Result<Item, Failure>;
 type Job = BoxFuture<'static, ()>;
 
 struct Ask {
@@ -49,13 +50,6 @@ struct Ask {
 }
 
 enum Item {
-    Event(Box<Result<translate::Event, opencode_api::error::Error>>),
-    Prompt,
-    Replied,
-    Closed,
-}
-
-enum Signal {
     Event(Box<translate::Event>),
     Prompt,
     Replied,
@@ -64,54 +58,22 @@ enum Signal {
 struct Listener {
     depths: HashMap<String, u64>,
     scope: CancellationToken,
-    /// The attached session's scope while parked in background; cancelled synchronously on detach or shutdown.
     parked: Option<CancellationToken>,
-}
-
-impl Listener {
-    fn alive(&self) -> bool {
-        !self.scope.is_cancelled() && self.parked.as_ref().is_none_or(|scope| !scope.is_cancelled())
-    }
-}
-
-#[derive(Default)]
-struct Seen {
-    set: HashSet<String>,
-    order: VecDeque<String>,
-}
-
-impl Seen {
-    fn insert(&mut self, key: &str) -> bool {
-        if key.is_empty() {
-            return true;
-        }
-        if !self.set.insert(key.to_owned()) {
-            return false;
-        }
-        self.order.push_back(key.to_owned());
-        if self.order.len() > SEEN_LIMIT
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.set.remove(&oldest);
-        }
-        true
-    }
 }
 
 #[derive(Default)]
 struct Routing {
     listeners: HashMap<u64, Listener>,
-    seen: Seen,
+    seen: IndexSet<String>,
 }
 
 struct Subscription {
     id: u64,
     /// Closing it ends the event stream and the ask worker.
     scope: CancellationToken,
-    sender: mpsc::UnboundedSender<Item>,
-    events: tokio::sync::Mutex<mpsc::UnboundedReceiver<Item>>,
-    /// Set once the stream yields an error or EOF so subsequent reads fail immediately while `sender` remains alive.
-    closed: AtomicBool,
+    sender: mpsc::UnboundedSender<Event>,
+    /// Cleared after an error or EOF so subsequent reads fail immediately while `sender` remains alive.
+    events: tokio::sync::Mutex<Option<mpsc::UnboundedReceiver<Event>>>,
     ask_queue: mpsc::UnboundedSender<Job>,
     asks: Mutex<HashMap<String, Ask>>,
     routing: Arc<Mutex<Routing>>,
@@ -139,16 +101,11 @@ struct Prompt {
     background: Arc<Mutex<Option<Turn>>>,
 }
 
-struct Active {
-    turn: Turn,
-    ended: CancellationToken,
-}
-
-/// The state a session's next turn inherits from, and the active follower that still reads its subscription.
+/// The state a session's next turn inherits from, and the active follower `(turn, ended)` reading its subscription.
 struct Background {
     attached: Weak<Attached>,
     state: Arc<Mutex<TurnState>>,
-    active: Option<Active>,
+    active: Option<(Turn, CancellationToken)>,
 }
 
 /// How `execute` ended.
@@ -315,10 +272,10 @@ impl Turns {
 
     /// Stops any parked background listener synchronously once its session detaches.
     pub fn detach(&self, session_id: &str) {
-        if let Some(background) = lock(&self.backgrounds).remove(session_id)
-            && let Some(active) = background.active
+        if let Some(bg) = lock(&self.backgrounds).remove(session_id)
+            && let Some((turn, _)) = bg.active
         {
-            self.close_subscription(&active.turn.subscription);
+            self.close_subscription(&turn.subscription);
         }
     }
 
@@ -347,19 +304,19 @@ impl Turns {
         let attached = self.sessions.require(session_id)?;
         self.sessions.restore_mcp(&attached).await?;
         let prepared = prompt::prepare(&self.catalogs.get(&attached.cwd).await?, content).await?;
-        let has_active = lock(&self.backgrounds)
-            .get(&attached.id)
-            .is_some_and(|bg| Weak::ptr_eq(&bg.attached, &Arc::downgrade(&attached)) && bg.active.is_some());
         // Commands don't have a matching inbox delivery. Leave the existing consumer running.
-        if prepared.command.is_some() && has_active {
+        if prepared.command.is_some()
+            && lock(&self.backgrounds)
+                .get(&attached.id)
+                .is_some_and(|bg| Weak::ptr_eq(&bg.attached, &Arc::downgrade(&attached)) && bg.active.is_some())
+        {
             let exit = if cancel.is_cancelled() {
                 Exit::Interrupted
             } else {
                 tokio::select! {
-                    result = self.submit(&attached, &prepared) => match result {
-                        Ok(()) => Exit::Done(Terminal::Succeeded),
-                        Err(failure) => Exit::Failed(failure),
-                    },
+                    result = self.submit(&attached, &prepared) => {
+                        result.map_or_else(Exit::Failed, |()| Exit::Done(Terminal::Succeeded))
+                    }
                     () = cancel.cancelled() => {
                         self.interrupt(&attached.id).await;
                         Exit::Interrupted
@@ -399,38 +356,34 @@ impl Turns {
         {
             // Let the background consumer finish its current update and drain to the marker.
             // The subscription, its queued events and its ask worker stay alive across prompts.
-            if let Some(active) = previous.active {
-                let _ = active.turn.subscription.sender.send(Item::Prompt);
-                active.ended.cancelled().await;
-                if !active.turn.subscription.scope.is_cancelled() {
-                    if let Some(listener) = lock(&self.routing).listeners.get_mut(&active.turn.subscription.id) {
+            if let Some((turn, ended)) = previous.active {
+                let _ = turn.subscription.sender.send(Ok(Item::Prompt));
+                ended.cancelled().await;
+                if !turn.subscription.scope.is_cancelled() {
+                    if let Some(listener) = lock(&self.routing).listeners.get_mut(&turn.subscription.id) {
                         listener.parked = None;
                     }
-                    return Prompt {
-                        turn: Turn {
-                            ctx: Arc::new(ctx),
-                            state: Arc::new(Mutex::new(state)),
-                            subscription: active.turn.subscription.clone(),
-                            cancelled: CancellationToken::new(),
-                        },
-                        background: Arc::new(Mutex::new(Some(active.turn))),
+                    let subscription = turn.subscription.clone();
+                    let next = Turn {
+                        ctx: Arc::new(ctx),
+                        state: Arc::new(Mutex::new(state)),
+                        subscription,
+                        cancelled: CancellationToken::new(),
                     };
+                    return Prompt { turn: next, background: Arc::new(Mutex::new(Some(turn))) };
                 }
             }
             state = inherit(&lock(&previous.state));
         }
         let scope = self.scope.child_token();
         let id = self.serial.fetch_add(1, Ordering::Relaxed);
-        let mut depths = HashMap::from([(attached.id.clone(), 0u64)]);
-        for child in state.children.values() {
-            depths.insert(child.id.clone(), child.depth);
-        }
+        let depths = std::iter::once((attached.id.clone(), 0))
+            .chain(state.children.values().map(|child| (child.id.clone(), child.depth)))
+            .collect();
         lock(&self.routing).listeners.insert(id, Listener { depths, scope: scope.clone(), parked: None });
         let (sender, events) = mpsc::unbounded_channel();
         let event_sender = sender.clone();
-        let client = self.client.clone();
-        let stream_scope = scope.clone();
-        let routing = self.routing.clone();
+        let (client, stream_scope, routing) = (self.client.clone(), scope.clone(), self.routing.clone());
         tokio::spawn(async move {
             let mut stream = subscribe::<translate::Event>(&client);
             loop {
@@ -438,26 +391,26 @@ impl Turns {
                     event = stream.next() => event,
                     () = stream_scope.cancelled() => return,
                 };
-                let Some(event) = event else {
-                    let _ = event_sender.send(Item::Closed);
-                    return;
-                };
-                // Index each newly created child across every active listener before any consumer can handle a
-                // descendant ask, even if the closer listener is still sending tool updates.
-                if let Ok(incoming) = &event
-                    && let V2Event::SessionCreated(created) = &incoming.event
-                    && let Some(parent_id) =
-                        created.data.parent_id.as_ref().map(SessionID::as_str).filter(|id| !id.is_empty())
-                {
-                    let mut routing = lock(&routing);
-                    for listener in routing.listeners.values_mut() {
-                        if let Some(&depth) = listener.depths.get(parent_id) {
-                            listener.depths.entry(created.data.session_id.0.clone()).or_insert(depth + 1);
+                let item = match event {
+                    Some(Ok(event)) => {
+                        // Index new children across every listener before any consumer can handle a descendant ask.
+                        if let V2Event::SessionCreated(created) = &event.event
+                            && let Some(parent) =
+                                created.data.parent_id.as_ref().map(SessionID::as_str).filter(|id| !id.is_empty())
+                        {
+                            for listener in lock(&routing).listeners.values_mut() {
+                                if let Some(&depth) = listener.depths.get(parent) {
+                                    listener.depths.entry(created.data.session_id.0.clone()).or_insert(depth + 1);
+                                }
+                            }
                         }
+                        Ok(Item::Event(Box::new(event)))
                     }
-                }
-                let failed = event.is_err();
-                if event_sender.send(Item::Event(Box::new(event))).is_err() || failed {
+                    Some(Err(error)) => Err(classify(&error)),
+                    None => Err(Failure::ServerUnavailable),
+                };
+                let failed = item.is_err();
+                if event_sender.send(item).is_err() || failed {
                     return;
                 }
             }
@@ -485,15 +438,14 @@ impl Turns {
                     id,
                     scope,
                     sender,
-                    events: tokio::sync::Mutex::new(events),
-                    closed: AtomicBool::new(false),
+                    events: tokio::sync::Mutex::new(Some(events)),
                     ask_queue,
                     asks: Mutex::default(),
                     routing: self.routing.clone(),
                 }),
                 cancelled: CancellationToken::new(),
             },
-            background: Arc::new(Mutex::new(None)),
+            background: Arc::default(),
         }
     }
 
@@ -504,15 +456,16 @@ impl Turns {
         prompt: &Prompt,
         cancel: &CancellationToken,
     ) -> Exit {
+        let turn = &prompt.turn;
         // The feed opens with `server.connected`, so every event the submission causes comes after it.
         if lock(&prompt.background).is_none() {
             let first = tokio::select! {
-                event = take(&prompt.turn.subscription) => event,
+                event = take(&turn.subscription) => event,
                 () = cancel.cancelled() => return Exit::Interrupted,
             };
             match first {
                 Err(failure) => return Exit::Failed(failure),
-                Ok(Signal::Event(event)) if event.event.tag() == CONNECTED => {}
+                Ok(Item::Event(event)) if event.event.tag() == CONNECTED => {}
                 Ok(_) => {
                     return Exit::Failed(Failure::Defect {
                         name: Some("Error".to_owned()),
@@ -544,7 +497,7 @@ impl Turns {
                 Err(failure) => Exit::Failed(failure),
             },
             () = cancel.cancelled() => {
-                self.wind_down(&prompt.turn, &mut result, &abort).await;
+                self.wind_down(turn, &mut result, &abort).await;
                 Exit::Interrupted
             }
         }
@@ -670,31 +623,30 @@ impl Turns {
         exit: &Exit,
         mut responded: watch::Receiver<bool>,
     ) {
+        let turn = &prompt.turn;
         let existing = lock(&prompt.background).take();
         if existing.is_none() && matches!(exit, Exit::Failed(_)) {
-            self.close_subscription(&prompt.turn.subscription);
-            return;
+            return self.close_subscription(&turn.subscription);
         }
-        let state = lock(&prompt.turn.state).clone();
         // A cancelled prompt may already have scheduled work that will wake this session.
-        if existing.is_none()
-            && matches!(exit, Exit::Failed(_) | Exit::Interrupted)
-            && !state.started
-            && !translate::pending(&state)
-        {
-            if !state.children.is_empty() {
-                lock(&self.backgrounds).insert(
-                    attached.id.clone(),
-                    Background { attached: Arc::downgrade(attached), state: prompt.turn.state.clone(), active: None },
-                );
+        if existing.is_none() && matches!(exit, Exit::Interrupted) {
+            let (idle, has_children) = {
+                let state = lock(&turn.state);
+                (!state.started && !translate::pending(&state), !state.children.is_empty())
+            };
+            if idle {
+                if has_children {
+                    lock(&self.backgrounds).insert(
+                        attached.id.clone(),
+                        Background { attached: Arc::downgrade(attached), state: turn.state.clone(), active: None },
+                    );
+                }
+                return self.close_subscription(&turn.subscription);
             }
-            self.close_subscription(&prompt.turn.subscription);
-            return;
         }
-        let next = existing.unwrap_or_else(|| background_turn(&prompt.turn));
+        let next = existing.unwrap_or_else(|| background_turn(turn));
         let Some(session_scope) = self.sessions.scope(attached) else {
-            self.close_subscription(&next.subscription);
-            return;
+            return self.close_subscription(&next.subscription);
         };
         if let Some(listener) = lock(&self.routing).listeners.get_mut(&next.subscription.id) {
             listener.parked = Some(session_scope.clone());
@@ -705,28 +657,25 @@ impl Turns {
             Background {
                 attached: Arc::downgrade(attached),
                 state: next.state.clone(),
-                active: Some(Active { turn: next.clone(), ended: ended.clone() }),
+                active: Some((next.clone(), ended.clone())),
             },
         );
         // MCP events and job completions can wake an idle session repeatedly without a known child or shell.
         // Returning normally transfers the subscription to open(); errors and session teardown close it.
-        let cleanup = Cleanup {
-            turns: self.clone(),
-            session_id: attached.id.clone(),
-            subscription: next.subscription.clone(),
-            transferred: false,
-            ended,
-        };
         let this = self.clone();
-        let work = async move {
-            let mut cleanup = cleanup;
+        let session_id = attached.id.clone();
+        let _ = self.sessions.fork(attached, async move {
+            let mut cleanup = Cleanup {
+                turns: this.clone(),
+                session_id,
+                subscription: next.subscription.clone(),
+                transferred: false,
+                ended,
+            };
             // The prompt's response goes first.
             let _ = responded.wait_for(|done| *done).await;
-            if this.follow_background(&next, &session_scope).await.is_ok() {
-                cleanup.transferred = true;
-            }
-        };
-        let _ = self.sessions.fork(attached, work);
+            cleanup.transferred = this.follow_background(&next, &session_scope).await.is_ok();
+        });
     }
 
     async fn settle(
@@ -780,56 +729,64 @@ impl Turns {
 
     fn claim_ask(&self, subscription: &Subscription, child: Option<&child::Session>, key: &str) -> bool {
         let mut routing = lock(&self.routing);
-        if !routing.listeners.get(&subscription.id).is_some_and(Listener::alive) {
+        let alive = |l: &Listener| !l.scope.is_cancelled() && l.parked.as_ref().is_none_or(|s| !s.is_cancelled());
+        if !routing.listeners.get(&subscription.id).is_some_and(alive) {
             return false;
         }
         // The closest listener projects the tool call. A direct listener has depth zero.
         if let Some(child) = child
-            && routing.listeners.iter().any(|(&id, listener)| {
-                id != subscription.id
-                    && listener.alive()
-                    && listener.depths.get(&child.id).is_some_and(|&depth| depth < child.depth)
+            && routing.listeners.iter().any(|(&id, l)| {
+                id != subscription.id && alive(l) && l.depths.get(&child.id).is_some_and(|&d| d < child.depth)
             })
         {
             return false;
         }
-        routing.seen.insert(key)
+        if !key.is_empty() && !routing.seen.insert(key.to_owned()) {
+            return false;
+        }
+        if routing.seen.len() > SEEN_LIMIT {
+            routing.seen.shift_remove_index(0);
+        }
+        true
     }
 
     async fn advance(self: &Arc<Self>, turn: &Turn, event: &translate::Event) -> Result<Option<Terminal>, Failure> {
-        // A script can move to the background while one of its permissions is still pending.
-        if let V2Event::SessionToolSuccess(success) = &event.event
-            && success.data.metadata.as_ref().and_then(|meta| meta.get("jobID")).and_then(Value::as_str).is_some()
-        {
-            for ask in lock(&turn.subscription.asks).values_mut() {
-                if ask.session_id == success.data.session_id.as_str()
-                    && ask.tool.as_deref() == Some(success.data.id.as_str())
-                {
-                    ask.tool = None;
-                    ask.prompt_id = None;
+        match &event.event {
+            // A script can move to the background while one of its permissions is still pending.
+            V2Event::SessionToolSuccess(s)
+                if s.data.metadata.as_ref().and_then(|m| m.get("jobID")).and_then(Value::as_str).is_some() =>
+            {
+                for ask in lock(&turn.subscription.asks).values_mut() {
+                    if ask.session_id == s.data.session_id.as_str() && ask.tool.as_deref() == Some(s.data.id.as_str()) {
+                        ask.tool = None;
+                        ask.prompt_id = None;
+                    }
                 }
             }
-        }
-        // Permission.assert silently removes interrupted tool requests. Other sessions can still be running.
-        if let V2Event::SessionExecutionInterrupted(interrupted) = &event.event {
-            let ids: Vec<String> = lock(&turn.subscription.asks)
-                .iter()
-                .filter(|(_, ask)| ask.tool.is_some() && ask.session_id == interrupted.data.session_id.as_str())
-                .map(|(id, _)| id.clone())
-                .collect();
-            if !ids.is_empty() {
-                let mut state = lock(&turn.state);
-                for id in ids {
-                    withdraw(&turn.subscription, &id);
-                    state.asks.remove(&id);
+            // Permission.assert silently removes interrupted tool requests. Other sessions can still be running.
+            V2Event::SessionExecutionInterrupted(i) => {
+                let ids: Vec<String> = lock(&turn.subscription.asks)
+                    .extract_if(|_, ask| ask.tool.is_some() && ask.session_id == i.data.session_id.as_str())
+                    .map(|(id, ask)| {
+                        let _ = ask.settled.send(());
+                        id
+                    })
+                    .collect();
+                if !ids.is_empty() {
+                    let mut state = lock(&turn.state);
+                    for id in ids {
+                        state.asks.remove(&id);
+                    }
                 }
             }
+            _ => {}
         }
-        let folded = {
-            let mut state = lock(&turn.state);
-            translate::fold(&mut state, event, &turn.ctx)
+        let folded = translate::fold(&mut lock(&turn.state), event, &turn.ctx);
+        let event_id = match &event.event {
+            V2Event::PermissionAsked(asked) => asked.id.as_str(),
+            V2Event::FormCreated(created) => created.id.as_str(),
+            _ => "",
         };
-        let event_id = ask_event_id(&event.event);
         for output in folded.outputs {
             self.interpret(turn, output, event_id).await?;
         }
@@ -837,33 +794,34 @@ impl Turns {
     }
 
     async fn consume(self: &Arc<Self>, prompt: &Prompt) -> Result<Terminal, Failure> {
-        let start_id = prompt.turn.ctx.start.as_ref().map(|start| start.id.as_str());
+        let turn = &prompt.turn;
+        let start_id = turn.ctx.start.as_ref().map(|start| start.id.as_str());
         loop {
-            let Signal::Event(event) = take(&prompt.turn.subscription).await? else { continue };
+            let Item::Event(event) = take(&turn.subscription).await? else { continue };
             // An idle session can wake even after we submit a prompt, up to its matching delivery.
             let background = lock(&prompt.background).clone();
             if let Some(bg) = background {
                 let delivered = matches!(
                     &event.event,
-                    V2Event::SessionInboxDelivered(delivered)
-                        if delivered.data.session_id.as_str() == prompt.turn.ctx.session_id
-                            && Some(delivered.data.inbox_id.as_str()) == start_id
+                    V2Event::SessionInboxDelivered(d)
+                        if d.data.session_id.as_str() == turn.ctx.session_id
+                            && Some(d.data.inbox_id.as_str()) == start_id
                 );
                 if !delivered {
                     self.advance(&bg, &event).await?;
                     continue;
                 }
-                *lock(&prompt.turn.state) = inherit(&lock(&bg.state));
+                *lock(&turn.state) = inherit(&lock(&bg.state));
                 *lock(&prompt.background) = None;
             }
-            let Some(terminal) = self.advance(&prompt.turn, &event).await? else { continue };
+            let Some(terminal) = self.advance(turn, &event).await? else { continue };
             // Keep reading settlements even when a foreground reply is queued behind a child's dialog.
-            let bg = background_turn(&prompt.turn);
+            let bg = background_turn(turn);
             *lock(&prompt.background) = Some(bg.clone());
             while start_id.is_some_and(|id| {
-                lock(&prompt.turn.subscription.asks).values().any(|ask| ask.prompt_id.as_deref() == Some(id))
+                lock(&turn.subscription.asks).values().any(|ask| ask.prompt_id.as_deref() == Some(id))
             }) {
-                if let Signal::Event(next) = take(&prompt.turn.subscription).await? {
+                if let Item::Event(next) = take(&turn.subscription).await? {
                     self.advance(&bg, &next).await?;
                 }
             }
@@ -871,43 +829,30 @@ impl Turns {
         }
     }
 
-    /// Keep consuming replies that settle outstanding child asks, even when the parent goes idle.
-    async fn follow_background(
-        self: &Arc<Self>,
-        turn: &Turn,
-        session_scope: &CancellationToken,
-    ) -> Result<(), Failure> {
+    async fn follow_background(self: &Arc<Self>, turn: &Turn, scope: &CancellationToken) -> Result<(), Failure> {
         loop {
-            let signal = tokio::select! {
+            match tokio::select! {
                 biased;
-                () = session_scope.cancelled() => return Err(Failure::ServerUnavailable),
-                signal = take(&turn.subscription) => signal?,
-            };
-            match signal {
-                Signal::Prompt => return Ok(()),
-                Signal::Replied => {}
-                Signal::Event(event) => {
-                    self.advance(turn, &event).await?;
-                }
+                () = scope.cancelled() => return Err(Failure::ServerUnavailable),
+                item = take(&turn.subscription) => item?,
+            } {
+                Item::Prompt => return Ok(()),
+                Item::Replied => {}
+                Item::Event(event) => _ = self.advance(turn, &event).await?,
             }
         }
     }
 
     async fn interpret(self: &Arc<Self>, turn: &Turn, output: Output<'_>, event_id: &str) -> Result<(), Failure> {
-        match &output {
-            Output::PermissionAsk { ask, child, .. } => {
-                let key = if event_id.is_empty() { ask.id.as_str() } else { event_id };
-                if !self.claim_ask(&turn.subscription, child.as_deref(), key) {
-                    return Ok(());
-                }
-            }
-            Output::FormAsk { form, child } => {
-                let key = if event_id.is_empty() { form.id.as_str() } else { event_id };
-                if !self.claim_ask(&turn.subscription, child.as_deref(), key) {
-                    return Ok(());
-                }
-            }
-            _ => {}
+        let claim = match &output {
+            Output::PermissionAsk { ask, child, .. } => Some((ask.id.as_str(), child.as_deref())),
+            Output::FormAsk { form, child } => Some((form.id.as_str(), child.as_deref())),
+            _ => None,
+        };
+        if let Some((id, child)) = claim
+            && !self.claim_ask(&turn.subscription, child, if event_id.is_empty() { id } else { event_id })
+        {
+            return Ok(());
         }
         match output {
             Output::SessionUpdate { mut update, diff } => {
@@ -924,10 +869,8 @@ impl Turns {
                 Ok(())
             }
             Output::PermissionAsk { ask, tool, child } => {
-                let id = ask.id.0.clone();
-                let session_id = ask.session_id.0.clone();
-                let has_source = ask.source.is_some();
-                let tool_id = tool.is_some().then(|| ask.source.as_ref().map(|source| source.id.clone())).flatten();
+                let (id, session_id, has_source) = (ask.id.0.clone(), ask.session_id.0.clone(), ask.source.is_some());
+                let tool_id = ask.source.as_ref().filter(|_| tool.is_some()).map(|source| source.id.clone());
                 let input = Arc::new(permission::Input {
                     client: self.client.clone(),
                     connection: self.connection.clone(),
@@ -984,7 +927,9 @@ impl Turns {
                 Ok(())
             }
             Output::AskSettled { id } => {
-                withdraw(&turn.subscription, id);
+                if let Some(ask) = lock(&turn.subscription.asks).remove(id) {
+                    let _ = ask.settled.send(());
+                }
                 Ok(())
             }
         }
@@ -1014,8 +959,7 @@ impl Drop for Cleanup {
             let mut backgrounds = lock(&self.turns.backgrounds);
             if backgrounds
                 .get(&self.session_id)
-                .and_then(|bg| bg.active.as_ref())
-                .is_some_and(|active| active.turn.subscription.id == self.subscription.id)
+                .is_some_and(|bg| bg.active.as_ref().is_some_and(|(t, _)| t.subscription.id == self.subscription.id))
             {
                 backgrounds.remove(&self.session_id);
             }
@@ -1031,10 +975,8 @@ struct FinishAsk {
 
 impl Drop for FinishAsk {
     fn drop(&mut self) {
-        if let Some(ask) = lock(&self.subscription.asks).remove(&self.id)
-            && ask.prompt_id.is_some()
-        {
-            let _ = self.subscription.sender.send(Item::Replied);
+        if lock(&self.subscription.asks).remove(&self.id).is_some_and(|ask| ask.prompt_id.is_some()) {
+            let _ = self.subscription.sender.send(Ok(Item::Replied));
         }
     }
 }
@@ -1051,26 +993,11 @@ fn inherit(state: &TurnState) -> TurnState {
 }
 
 fn background_turn(turn: &Turn) -> Turn {
-    let state = TurnState { started: false, ..lock(&turn.state).clone() };
     Turn {
         ctx: Arc::new(TurnContext { start: None, ..(*turn.ctx).clone() }),
-        state: Arc::new(Mutex::new(state)),
+        state: Arc::new(Mutex::new(TurnState { started: false, ..lock(&turn.state).clone() })),
         subscription: turn.subscription.clone(),
         cancelled: CancellationToken::new(),
-    }
-}
-
-fn ask_event_id(event: &V2Event) -> &str {
-    match event {
-        V2Event::PermissionAsked(asked) => asked.id.as_str(),
-        V2Event::FormCreated(created) => created.id.as_str(),
-        _ => "",
-    }
-}
-
-fn withdraw(subscription: &Subscription, id: &str) {
-    if let Some(ask) = lock(&subscription.asks).remove(id) {
-        let _ = ask.settled.send(());
     }
 }
 
@@ -1081,29 +1008,17 @@ async fn join(result: &mut watch::Receiver<Option<Result<Terminal, Failure>>>) -
     }
 }
 
-async fn take(subscription: &Subscription) -> Result<Signal, Failure> {
-    if subscription.closed.load(Ordering::Acquire) {
-        return Err(Failure::ServerUnavailable);
+async fn take(subscription: &Subscription) -> Result<Item, Failure> {
+    let mut events = subscription.events.lock().await;
+    let Some(rx) = events.as_mut() else { return Err(Failure::ServerUnavailable) };
+    let item = rx.recv().await.unwrap_or(Err(Failure::ServerUnavailable));
+    if item.is_err() {
+        *events = None;
     }
-    match subscription.events.lock().await.recv().await {
-        Some(Item::Event(event)) => match *event {
-            Ok(event) => Ok(Signal::Event(Box::new(event))),
-            Err(error) => {
-                subscription.closed.store(true, Ordering::Release);
-                Err(classify(&error))
-            }
-        },
-
-        Some(Item::Prompt) => Ok(Signal::Prompt),
-        Some(Item::Replied) => Ok(Signal::Replied),
-        Some(Item::Closed) | None => {
-            subscription.closed.store(true, Ordering::Release);
-            Err(Failure::ServerUnavailable)
-        }
-    }
+    item
 }
 
-#[allow(clippy::too_many_arguments, reason = "matches TS queueAsk parameters without introducing a one-off wrapper")]
+#[allow(clippy::too_many_arguments)]
 fn queue_ask<A: Send + 'static>(
     turn: &Turn,
     id: String,
@@ -1125,10 +1040,9 @@ fn queue_ask<A: Send + 'static>(
         let finish = FinishAsk { subscription, id };
         let cancel_ask = async {
             cancelled.cancelled().await;
-            if lock(&finish.subscription.asks).get(&finish.id).is_some_and(|ask| ask.prompt_id.is_some()) {
-                return;
+            if lock(&finish.subscription.asks).get(&finish.id).is_none_or(|ask| ask.prompt_id.is_none()) {
+                std::future::pending::<()>().await;
             }
-            std::future::pending::<()>().await;
         };
         // Checked in order, so a settlement or an earlier cancel never starts the ask.
         let outcome = tokio::select! {
