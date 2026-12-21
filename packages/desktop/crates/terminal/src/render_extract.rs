@@ -76,10 +76,10 @@ impl HyperlinkTable {
     }
 }
 
-/// Returns `true` if two hyperlink-bearing rows share a `RowId`, making shifted reuse ambiguous.
-fn has_duplicate_linked_id(rows: &[Arc<TerminalRow>]) -> bool {
+/// Returns `true` if two viewport rows share a `RowId`, making shifted reuse ambiguous.
+fn has_duplicate_row_id(rows: &[Arc<TerminalRow>]) -> bool {
     let mut seen: rune_core::HashMap<u128, ()> = rune_core::HashMap::default();
-    rows.iter().filter(|r| r.has_hyperlinks).any(|r| seen.insert(r.id, ()).is_some())
+    rows.iter().any(|r| seen.insert(r.id, ()).is_some())
 }
 
 /// O(1) lookup of a row with `id` in the previous viewport slice: probes `row_idx` in place,
@@ -277,8 +277,8 @@ impl VtCore {
         let can_reuse_shifted = !hyperlinks_reusable
             && screen_rows.len() == self.last_viewport_rows.len()
             && !reuse_links.is_empty()
-            && !has_duplicate_linked_id(&self.last_viewport_rows)
-            && !has_duplicate_linked_id(&screen_rows);
+            && !has_duplicate_row_id(&self.last_viewport_rows)
+            && !has_duplicate_row_id(&screen_rows);
         if hyperlinks_reusable
             && self
                 .last_viewport_rows
