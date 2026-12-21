@@ -21744,9 +21744,6 @@
               "bifrost": {
                 "type": "boolean"
               },
-              "identity_status": {
-                "type": "boolean"
-              },
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
