@@ -53,7 +53,7 @@ impl QuestionHost for App {
     }
 
     fn question_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        session_view::dock::question::key(self, ev, tx)
+        session_view::dock::question_key(self, ev, tx)
     }
 
     fn fixture_question(&self) -> Option<&Value> {
