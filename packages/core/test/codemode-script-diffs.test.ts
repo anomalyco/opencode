@@ -122,9 +122,9 @@ describe("a script's changes from the real file tools", () => {
           ["a.txt", "modified", 1, 1],
           ["b.txt", "added", 1, 0],
           ["old.txt", "deleted", 0, 1],
-          ["a.txt", "modified", undefined, undefined],
+          ["a.txt", "modified", 1, 1],
         ])
-        expect(files.slice(0, 4).every((file) => typeof file.patch === "string")).toBe(true)
+        expect(files.every((file) => typeof file.patch === "string")).toBe(true)
       }),
     ),
   )

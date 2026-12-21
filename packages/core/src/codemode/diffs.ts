@@ -113,31 +113,19 @@ const ChangedFile = Schema.Struct({
 
 const decodeFiles = Schema.decodeUnknownOption(Schema.Struct({ files: Schema.Array(Schema.Unknown) }))
 const decodeFile = Schema.decodeUnknownOption(ChangedFile)
-const decodeWrite = Schema.decodeUnknownOption(Schema.Struct({ path: Schema.String, content: Schema.String }))
 
-/**
- * The changes an inner call made, from its own result. Edit and patch return each file's diff in `metadata.files`.
- * Write returns none, so its change comes from what it was asked to write: a created file's lines are its content;
- * an overwrite's counts aren't known without reading the file.
- */
-export const changes = (tool: string, input: unknown, result: Result): ReadonlyArray<File> => {
-  if (tool === "edit" || tool === "patch")
-    return Option.match(decodeFiles(result.metadata), {
-      onNone: () => [],
-      onSome: ({ files }) =>
-        files.flatMap((value) =>
-          Option.toArray(decodeFile(value)).map(({ status = "modified", ...file }) => ({ ...file, status })),
-        ),
-    })
-  if (tool !== "write") return []
-  const args = Option.getOrUndefined(decodeWrite(input))
-  const match =
-    typeof result.output === "string" ? /^(Created|Wrote) file successfully: (.+)$/.exec(result.output) : null
-  if (!args || !match) return []
-  const file = match[2]!
-  if (match[1] === "Wrote") return [{ file, status: "modified" }]
-  const diff = fileDiff(file, "", args.content, "added")
-  return [{ file, status: "added", additions: diff.additions, deletions: 0, patch: diff.patch }]
+/** The changes an inner call made, from its own result. Edit, patch and write return each file's diff in `metadata.files`. */
+export const changes = (tool: string, _input: unknown, result: Result): ReadonlyArray<File> => {
+  if (tool !== "edit" && tool !== "patch" && tool !== "write") return []
+  const files = Option.match(decodeFiles(result.metadata), {
+    onNone: () => [],
+    onSome: ({ files }) =>
+      files.flatMap((value) =>
+        Option.toArray(decodeFile(value)).map(({ status = "modified", ...file }) => ({ ...file, status })),
+      ),
+  })
+  if (tool === "edit" || tool === "patch") return files
+  return files.filter((file) => file.status !== "modified" || (file.additions ?? 0) + (file.deletions ?? 0) > 0)
 }
 
 /** Runs an inner tool call and records the changes its result reports. */

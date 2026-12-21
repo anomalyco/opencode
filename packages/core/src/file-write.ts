@@ -22,6 +22,11 @@ export interface Written extends FileMutation.TextWriteResult {
   readonly formatted?: string
 }
 
+export interface WrittenDiff extends Written {
+  /** The full-file diff after the write and any formatter finished. */
+  readonly diff: FileDiff.Info
+}
+
 export interface Interface {
   /** Resolve a file to write and obtain external-directory approval. */
   readonly target: (
@@ -44,7 +49,7 @@ export interface Interface {
     input: WriteInput,
     context: FileAccess.Invocation,
   ) => Effect.Effect<
-    Written,
+    WrittenDiff,
     Environment.NotFound | Environment.WrongKind | Environment.Failed | Permission.Error | SessionErrors.NotFoundError
   >
 }
@@ -79,7 +84,10 @@ const layer = Layer.effect(
       })
     })
 
-    const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
+    const commit: Interface["commit"] = Effect.fn("FileWrite.commit")(function* (
+      target: FileAccess.Target,
+      content: string,
+    ) {
       const written = yield* fileMutation.writeTextPreservingBom({ target, content })
       if (!(yield* formatter.file(target))) return written
       return {
@@ -92,12 +100,18 @@ const layer = Layer.effect(
       const resolved = yield* target(input.path, context)
       return yield* Effect.gen(function* () {
         const current = yield* FileMutation.readOptionalText(resolved.environment.files, resolved.absolute)
-        yield* authorize(
-          resolved,
-          context,
-          fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
-        )
-        return yield* commit(resolved, input.content)
+        const status = current ? "modified" : "added"
+        const before = current?.text ?? ""
+        const requested = Bom.split(input.content).text
+        const preview = fileDiff(resolved.resource, before, requested, status)
+        yield* authorize(resolved, context, { ...preview })
+        const written = yield* commit(resolved, input.content)
+        const after = written.formatted ?? requested
+        const diff =
+          written.resource === resolved.resource && after === requested
+            ? preview
+            : fileDiff(written.resource, before, after, status)
+        return { ...written, diff }
       }).pipe(fileMutation.withLock([resolved]))
     })
 
