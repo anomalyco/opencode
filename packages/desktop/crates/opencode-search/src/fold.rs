@@ -1,7 +1,9 @@
 use std::ops::Range;
 
-use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
+use icu_normalizer::ComposingNormalizerBorrowed;
 use unicode_segmentation::UnicodeSegmentation;
+
+static NFKC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfkc();
 
 /// A query chooses which distinctions it asks to keep. An unmarked query is the
 /// projection kept in the index. A marked query verifies candidates against the source.
@@ -42,7 +44,7 @@ impl SearchFold {
                 || matches!(c.to_ascii_lowercase(), 'ø' | 'Ø' | 'ł' | 'Ł' | 'đ' | 'Đ')
                 || (c != 'İ'
                     && matches!(c as u32, 0xc0..=0x24f | 0x370..=0x52f | 0x1e00..=0x1fff)
-                    && DecomposingNormalizerBorrowed::new_nfd()
+                    && crate::nfd()
                         .normalize_iter([c].into_iter())
                         .any(accent));
         }
@@ -84,7 +86,7 @@ impl SearchFold {
         }
         // Compose before folding, including half-width kana plus a voiced mark and
         // Arabic presentation forms. Keep a whole source cluster as one highlight.
-        let normalized = ComposingNormalizerBorrowed::new_nfkc().normalize(cluster);
+        let normalized = NFKC.normalize(cluster);
         for c in normalized.chars() {
             match c {
                 'ß' | 'ẞ' => out.push_str("ss"),
@@ -123,7 +125,7 @@ impl SearchFold {
                     && matches!(c as u32, 0xc0..=0x24f | 0x370..=0x52f | 0x1e00..=0x1fff) =>
                 {
                     out.extend(
-                        DecomposingNormalizerBorrowed::new_nfd()
+                        crate::nfd()
                             .normalize_iter([c].into_iter())
                             .filter(|d| !accent(*d))
                             .flat_map(char::to_lowercase),
