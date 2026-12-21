@@ -1,0 +1,13 @@
+{
+  "automations": "Automatisations",
+  "automations.all": "Toutes les automatisations",
+  "automations.next.now": "maintenant",
+  "automations.next.minutes": "dans {{count}} min",
+  "automations.next.hours": "dans {{count}} h",
+  "automations.next.days": "dans {{count}} j",
+  "readOnly": "Cette fenêtre est en lecture seule. Relancez sans --read-only pour agir.",
+  "mcp.signIn.paste.label": "URL de redirection",
+  "mcp.signIn.paste.placeholder": "http://127.0.0.1:…/callback?code=…",
+  "mcp.signIn.paste.required": "Collez l’URL de la barre d’adresse du navigateur",
+  "tryAgain": "Réessayer"
+}
