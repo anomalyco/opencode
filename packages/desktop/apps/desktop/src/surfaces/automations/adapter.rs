@@ -294,6 +294,8 @@ impl Feature<App> for AutomationsFeature {
             builder.add_setup("panel_chrome.waker", panels_split::setup_waker);
             builder.add_setup("workspace_diff.waker", crate::surfaces::code_view::setup_waker);
             builder.add_close("workspace_diff.close", crate::surfaces::code_view::on_close);
+            builder.add_setup("workspace_file.waker", crate::surfaces::code_view::setup_file_waker);
+            builder.add_close("workspace_file.close", crate::surfaces::code_view::on_file_close);
         }
         builder.add_command(
             CommandEntry::<App>::from_key(

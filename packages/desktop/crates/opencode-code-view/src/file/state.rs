@@ -75,6 +75,8 @@ pub struct CodeDocState {
     pub(super) slab: Slab,
     /// Compact `12 B` hits sorted by `(line, start)` for `O(log M)` per-line `partition_point`.
     pub(super) matches: Vec<FileMatch>,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) deferred_refind: bool,
     pub(crate) scroll: crate::ScrollMetrics,
     /// The rows' laid-out heights, for a drag down the numbers.
     pub(crate) heights: LineHeights,
@@ -143,6 +145,8 @@ impl CodeDocState {
             find: DocFind::Closed,
             slab: Slab::Absent,
             matches: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            deferred_refind: false,
             scroll: Default::default(),
             heights: LineHeights::default(),
             rev: 1,
@@ -205,7 +209,17 @@ impl CodeDocState {
     /// lines and the scroll stay, Find keeps its query and lights the first match again
     /// (`pierre/file-find-machine.ts`, `refresh.requested` with `reset`), without scrolling, and
     /// unchanged highlight chunks and row identities carry across.
-    pub fn refresh(&mut self, mut prepared: Prepared) {
+    pub fn refresh(&mut self, prepared: Prepared) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::split_bridge::refresh(self, prepared);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.refresh_impl(prepared);
+    }
+
+    pub(super) fn refresh_impl(&mut self, mut prepared: Prepared) {
         let _ = self.content.step(ContentEvent::LoadedText { size: prepared.source.text().len() });
         self.trailing = prepared.trailing;
         self.adopt_prepared_session(&mut prepared);
@@ -249,12 +263,12 @@ impl CodeDocState {
                     self.matches = find.matches;
                 } else {
                     // The query changed during the read: found again as a keystroke finds.
-                    self.recompute_matches();
+                    self.recompute_matches_impl();
                 }
             }
             _ => {
                 self.prepare_slab();
-                self.recompute_matches();
+                self.recompute_matches_impl();
             }
         }
         self.bump_keys();
@@ -369,6 +383,10 @@ impl CodeDocState {
             self.cursor_in_view.set(true);
             self.hovered_line = None;
             self.matches = Vec::new();
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.deferred_refind = false;
+            }
             self.bump_keys();
         }
     }
@@ -381,7 +399,19 @@ impl CodeDocState {
     /// The loaded file's size in bytes (0 while loading, missing, or failed).
     pub fn size_bytes(&self) -> usize { self.content.size_bytes() }
 
-    fn bump_keys(&mut self) {
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(super) fn find_query_str(&self) -> &str {
+        self.find.query()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(super) fn restart_find(&mut self) {
+        self.find.restart();
+    }
+
+    pub(super) fn bump_keys(&mut self) {
         self.rev += 1;
         static KEYS: AtomicU64 = AtomicU64::new(1);
         self.keys_rev = KEYS.fetch_add(1, Ordering::Relaxed);
@@ -423,7 +453,7 @@ impl CodeDocState {
     }
 
     pub fn line_count(&self) -> usize { self.lines() as usize }
-    fn lines(&self) -> u32 { self.source.len() + u32::from(self.trailing) }
+    pub(super) fn lines(&self) -> u32 { self.source.len() + u32::from(self.trailing) }
     pub fn line(&self, n: u32) -> Option<&str> { self.source.line(n).or((self.trailing && n == self.lines()).then_some("")) }
     pub fn digits(&self) -> u32 { self.digits }
     pub fn columns(&self) -> u32 { self.source.columns() }
@@ -594,4 +624,4 @@ impl CodeDocState {
     }
 }
 
-fn digits_for(count: usize) -> u32 { (count.max(1).ilog10() + 1).max(3) }
+pub(super) fn digits_for(count: usize) -> u32 { (count.max(1).ilog10() + 1).max(3) }
