@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use opencode_kit::client::{AgentInput, FileInput, Mention, SkillInput};
+use opencode_kit::client::{AgentInput, FileInput, Mention, Prompt, SkillInput};
 use opencode_kit::json::lenient::{
     DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientBool, StrictLenientString, strict_map,
 };
@@ -60,6 +60,37 @@ pub struct Wire {
 }
 
 pub(super) type PillIter<'a> = dyn Iterator<Item = (Range<usize>, &'a str)> + 'a;
+
+impl Wire {
+    /// Complete the owning editor's `prompt` with the resolved mentions and
+    /// inline `files`. The caller supplies its context files, path references,
+    /// comments and selection. A server `command` supplies its name and arguments
+    /// instead of a prompt body. Keep the display text and marks for local echoes.
+    pub fn prompt(
+        &mut self,
+        mut prompt: Prompt,
+        files: &[opencode_kit::model::Attachment],
+        command: Option<(String, String)>,
+    ) -> Prompt {
+        use opencode_kit::prompt::{attachment_inputs_with_mentions, path_attachment_key, path_lines};
+        for path in &mut prompt.attachments {
+            path.mentions = self.attachment_mentions.get(&path_attachment_key(&path.path)).cloned().unwrap_or_default();
+        }
+        if let Some((name, args)) = command {
+            prompt.command = Some(name);
+            prompt.text = args;
+        } else {
+            prompt.text = opencode_kit::quote::model_text(&path_lines(&self.text, &prompt.attachments), &prompt.comments);
+        }
+        self.files.append(&mut prompt.files);
+        self.files.extend(attachment_inputs_with_mentions(files, &self.attachment_mentions));
+        prompt.files = std::mem::take(&mut self.files);
+        prompt.agents = std::mem::take(&mut self.agents);
+        prompt.skills = std::mem::take(&mut self.skills);
+        prompt.display_text = Some(self.display.clone());
+        prompt
+    }
+}
 
 /// `text`'s trimmed span as byte offsets, and the pills inside it (empty ones and ones spanning
 /// an edge dropped).
@@ -181,26 +212,38 @@ fn wire_resolved_inner(
 pub fn mention_wire(host: &dyn crate::MentionsHost) -> Wire {
     let composer = host.composer();
     let pills: Vec<_> = composer.pills().collect();
-    let directory = host.active_directory();
-    let server = host.server_key();
-    let skills = if host.is_live() {
-        host.mentions().skills_for_matching(&server, &directory, |a, b| host.same_peer_key(a, b))
-    } else {
-        host.mentions().fixture_skills(&server)
-    };
     let attached = if pills.iter().any(|(_, pid)| pid.starts_with("attachment:")) {
         host.mention_attachments()
     } else {
         Vec::new()
     };
-    let (lead, end, inside) = inside_trimmed(&composer.text, &pills);
+    draft_wire(host, &host.server_key(), &host.active_directory(), &composer.text, &pills, &attached)
+}
+
+/// Resolve `text` and selected `pills` against the `server` and `directory`
+/// owning this draft. The window `host` supplies the skill catalog. `attached`
+/// provides media types when the editor needs badges for a local prompt echo.
+pub fn draft_wire<S: AsRef<str>>(
+    host: &dyn crate::MentionsHost,
+    server: &opencode_kit::servers::ServerKey,
+    directory: &str,
+    text: &str,
+    pills: &[(Range<usize>, S)],
+    attached: &[crate::AttachedItem],
+) -> Wire {
+    let skills = if host.is_live() {
+        host.mentions().skills_for_matching(server, directory, |a, b| host.same_peer_key(a, b))
+    } else {
+        host.mentions().fixture_skills(server)
+    };
+    let (lead, end, inside) = inside_trimmed(text, pills);
     wire_resolved_inner(
-        &composer.text,
+        text,
         lead..end,
-        &mut inside.map(|(r, s)| (r.clone(), *s)),
-        &directory,
-        &|id: &str| skills.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone()),
-        &|att_id: &str| attached.iter().find(|a| a.id == att_id).and_then(|a| super::badge::attached_kind(&a.mime)),
+        &mut inside.map(|(r, id)| (r.clone(), id.as_ref())),
+        directory,
+        &|id| skills.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone()),
+        &|att_id| attached.iter().find(|a| a.id == att_id).and_then(|a| super::badge::attached_kind(&a.mime)),
     )
 }
 

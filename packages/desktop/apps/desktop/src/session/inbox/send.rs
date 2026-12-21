@@ -266,7 +266,7 @@ impl App {
             );
             return;
         }
-        let wire = self.mention_wire();
+        let mut wire = self.mention_wire();
         if wire.text.is_empty() && !self.composer_ext.attach.any() && !self.kernel.slots.get(&crate::quote::QUOTE).any() {
             return;
         }
@@ -337,14 +337,7 @@ impl App {
             self.flush_pending_draft();
         }
         // Commands take no path attachments or quotes; they wait in the composer for the next prompt.
-        let mut refs = if command.is_none() { std::mem::take(&mut self.composer_ext.attach.paths) } else { Vec::new() };
-        for r in &mut refs {
-            r.mentions = wire
-                .attachment_mentions
-                .get(&opencode_kit::prompt::path_attachment_key(&r.path))
-                .cloned()
-                .unwrap_or_default();
-        }
+        let refs = if command.is_none() { std::mem::take(&mut self.composer_ext.attach.paths) } else { Vec::new() };
         let quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
         let secret_scope = crate::session::composer::secrets::scope_key(self);
         let attached_secrets = if command.is_none() { crate::session::composer::secrets::capture_for(self, &secret_scope) } else { Vec::new() };
@@ -373,38 +366,22 @@ impl App {
         });
         let saved_context = if command.is_none() { self.composer_ext.attach.context.clone() } else { Vec::new() };
         let context: Vec<_> = if command.is_none() { commented.chain(crate::add_selection::take(self)).collect() } else { Vec::new() };
-        let text = match &command {
-            Some((_, args)) => args.clone(),
-            None => opencode_kit::quote::model_text(&attachments::path_lines(&wire.text, &refs), &quotes),
-        };
         // Direct sends from a floating/inline comment field launch from that field; otherwise a
         // prompt of only composer quote chips leaves from its first chip, and any other from `"prompt"`.
         let from = origin.launch_from().map_or_else(|| self.composer_launch_from(&wire.display), str::to_owned);
         let (agent, model) = self.picked_choice();
         // The server's user message takes this id, so it replaces the local copy below.
-        let prompt = Prompt {
+        let prompt = wire.prompt(Prompt {
             id: Some(opencode_kit::client::message_id()),
-            text: text.clone(),
-            files: wire
-                .files
-                .into_iter()
-                .chain(context)
-                .chain(opencode_kit::prompt::attachment_inputs_with_mentions(
-                    &self.composer_ext.attach.files,
-                    &wire.attachment_mentions,
-                ))
-                .collect(),
-            agents: wire.agents,
-            skills: wire.skills,
-            display_text: Some(wire.display.clone()),
-            delivery: None,
+            files: context,
             attachments: refs,
-            command: command.map(|(name, _)| name),
             comments: quotes,
             agent,
             model,
             secrets: attached_secrets.clone(),
-        };
+            ..Default::default()
+        }, &self.composer_ext.attach.files, command);
+        let text = prompt.text.clone();
         // The person's prompt goes out from this window, so its session's browser is this
         // window's (`packages/gui-plugins/src/browser/model.ts` `ready`).
         #[cfg(not(target_arch = "wasm32"))]
