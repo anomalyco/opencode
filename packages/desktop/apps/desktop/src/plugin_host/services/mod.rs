@@ -513,6 +513,9 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::ComposerAgent => {
             app.with_selection(|agent, _, _, _| agent.hash(&mut h));
         }
+        Dep::ComposerAutoAccept => {
+            app.auto_accepting().hash(&mut h);
+        }
         Dep::ComposerSelection => app.composer.range().hash(&mut h),
         Dep::ComposerEmpty => app.composer_draft_is_empty().hash(&mut h),
         Dep::Sessions => return watch::sessions_dep_hash(app),

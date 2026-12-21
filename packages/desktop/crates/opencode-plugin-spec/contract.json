@@ -3291,6 +3291,8 @@
       { "name": "IsEmpty", "kind": "method", "since": "1.22", "sig": "() -> boolean", "doc": "True when the active draft has no text, files, quotes, or notes. Files still loading or uploading count as attachments." },
       { "name": "Agent", "kind": "method", "since": "1.22", "sig": "() -> string?", "doc": "The currently selected composer agent name, if any." },
       { "name": "SetAgent", "kind": "method", "since": "1.22", "sig": "(agent: string) -> boolean", "doc": "Selects a composer agent by name. Returns true when the agent exists in the catalog." },
+      { "name": "AutoAccept", "kind": "method", "since": "1.22", "sig": "() -> boolean", "doc": "Whether permission requests in the active composer's session or project are auto-accepted." },
+      { "name": "SetAutoAccept", "kind": "method", "since": "1.22", "sig": "(on: boolean) -> boolean", "capability": "server-write", "doc": "Turns auto-accept permissions on or off for the active composer's project (or the default on a draft), returning the requested state." },
       { "name": "Selection", "kind": "method", "since": "1.22", "sig": "() -> EditorSelection", "doc": "The composer's active selection range in 0-based UTF-16 code-unit offsets." },
       { "name": "SetSelection", "kind": "method", "since": "1.22", "sig": "(anchor: integer, focus: integer) -> boolean", "doc": "Sets the composer's selection range in 0-based UTF-16 code-unit offsets." },
       { "name": "RevealCaret", "kind": "method", "since": "1.22", "sig": "() -> ()", "doc": "Scrolls the composer field so the caret is visible." },

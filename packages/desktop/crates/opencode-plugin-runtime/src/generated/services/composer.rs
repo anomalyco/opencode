@@ -52,6 +52,8 @@ pub const KEY_SEND_ATTACHMENT: Key = Key::new("SendAttachment");
 pub const KEY_IS_EMPTY: Key = Key::new("IsEmpty");
 pub const KEY_AGENT: Key = Key::new("Agent");
 pub const KEY_SET_AGENT: Key = Key::new("SetAgent");
+pub const KEY_AUTO_ACCEPT: Key = Key::new("AutoAccept");
+pub const KEY_SET_AUTO_ACCEPT: Key = Key::new("SetAutoAccept");
 pub const KEY_SELECTION: Key = Key::new("Selection");
 pub const KEY_SET_SELECTION: Key = Key::new("SetSelection");
 pub const KEY_REVEAL_CARET: Key = Key::new("RevealCaret");
@@ -110,6 +112,10 @@ pub trait Service: 'static {
     fn agent(&self, ctx: &mut HostCtx<'_>) -> JsResult<Option<String>>;
     /// Selects a composer agent by name. Returns true when the agent exists in the catalog.
     fn set_agent(&self, ctx: &mut HostCtx<'_>, agent: String) -> JsResult<bool>;
+    /// Whether permission requests in the active composer's session or project are auto-accepted.
+    fn auto_accept(&self, ctx: &mut HostCtx<'_>) -> JsResult<bool>;
+    /// Turns auto-accept permissions on or off for the active composer's project (or the default on a draft), returning the requested state.
+    fn set_auto_accept(&self, ctx: &mut HostCtx<'_>, on: bool) -> JsResult<bool>;
     /// The composer's active selection range in 0-based UTF-16 code-unit offsets.
     fn selection(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::EditorSelection>>;
     /// Sets the composer's selection range in 0-based UTF-16 code-unit offsets.
@@ -244,14 +250,23 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         Ok(svc_25.set_agent(ctx, p0)?.encode_val(ctx))
     });
     let svc_26 = Rc::clone(&svc);
-    method(ctx, obj, KEY_SELECTION.as_str(), move |ctx, _args| {
-        Ok(svc_26.selection(ctx)?.into_val(ctx))
+    method(ctx, obj, KEY_AUTO_ACCEPT.as_str(), move |ctx, _args| {
+        Ok(svc_26.auto_accept(ctx)?.encode_val(ctx))
     });
     let svc_27 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SET_AUTO_ACCEPT.as_str(), move |ctx, args| {
+        let p0 = arg_bool(args, 0)?;
+        Ok(svc_27.set_auto_accept(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_28 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SELECTION.as_str(), move |ctx, _args| {
+        Ok(svc_28.selection(ctx)?.into_val(ctx))
+    });
+    let svc_29 = Rc::clone(&svc);
     method(ctx, obj, KEY_SET_SELECTION.as_str(), move |ctx, args| {
         let p0 = arg_i64(args, 0)?;
         let p1 = arg_i64(args, 1)?;
-        Ok(svc_27.set_selection(ctx, p0, p1)?.encode_val(ctx))
+        Ok(svc_29.set_selection(ctx, p0, p1)?.encode_val(ctx))
     });
     method(ctx, obj, KEY_REVEAL_CARET.as_str(), move |ctx, _args| {
         Ok(svc.reveal_caret(ctx)?.encode_val(ctx))

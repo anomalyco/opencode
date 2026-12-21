@@ -294,6 +294,8 @@ pub enum Dep {
     Registry(String),
     /// Selected composer agent name (`Composer.Agent`).
     ComposerAgent,
+    /// Whether the active composer's project auto-accepts permissions (`Composer.AutoAccept`).
+    ComposerAutoAccept,
     /// Composer caret/selection byte range (`Composer.Selection`).
     ComposerSelection,
     /// Composer empty/attachment/quote state (`Composer.IsEmpty`).

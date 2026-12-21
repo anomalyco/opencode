@@ -458,6 +458,8 @@ pub static COMPOSER_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "IsEmpty", yields: false, halves: &[], params: &[], ret: "boolean" },
         MethodSpec { name: "Agent", yields: false, halves: &[], params: &[], ret: "string?" },
         MethodSpec { name: "SetAgent", yields: false, halves: &[], params: &[ParamSpec { name: "agent", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "AutoAccept", yields: false, halves: &[], params: &[], ret: "boolean" },
+        MethodSpec { name: "SetAutoAccept", yields: false, halves: &[], params: &[ParamSpec { name: "on", ty: "boolean", optional: false }], ret: "boolean" },
         MethodSpec { name: "Selection", yields: false, halves: &[], params: &[], ret: "EditorSelection" },
         MethodSpec { name: "SetSelection", yields: false, halves: &[], params: &[ParamSpec { name: "anchor", ty: "integer", optional: false }, ParamSpec { name: "focus", ty: "integer", optional: false }], ret: "boolean" },
         MethodSpec { name: "RevealCaret", yields: false, halves: &[], params: &[], ret: "()" },

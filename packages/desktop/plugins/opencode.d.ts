@@ -13168,6 +13168,17 @@ interface ComposerService {
      */
     SetAgent(agent: string): boolean;
     /**
+     * Whether permission requests in the active composer's session or project are auto-accepted.
+     * @since 1.22
+     */
+    AutoAccept(): boolean;
+    /**
+     * Turns auto-accept permissions on or off for the active composer's project (or the default on a draft), returning the requested state.
+     * @capability server-write
+     * @since 1.22
+     */
+    SetAutoAccept(on: boolean): boolean;
+    /**
      * The composer's active selection range in 0-based UTF-16 code-unit offsets.
      * @since 1.22
      */

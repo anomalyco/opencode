@@ -752,7 +752,7 @@ fn deps_bytes(deps: &Vec<crate::plugin_host::cx::Dep>) -> usize {
             | Dep::AllSessions
             | Dep::TimelineActive
             | Dep::ComposerFocus
-            | Dep::CustomDiff(_) | Dep::Route | Dep::Shaders | Dep::ComposerAgent | Dep::ComposerSelection | Dep::ComposerEmpty => 0,
+            | Dep::CustomDiff(_) | Dep::Route | Dep::Shaders | Dep::ComposerAgent | Dep::ComposerAutoAccept | Dep::ComposerSelection | Dep::ComposerEmpty => 0,
             Dep::Registry(id) => id.capacity(),
         };
         acc.saturating_add(extra)

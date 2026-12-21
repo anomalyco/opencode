@@ -547,6 +547,8 @@ The active session's or draft's composer. Halves: window.
 | `.IsEmpty` | `() => boolean` | True when the active draft has no text, files, quotes, or notes. Files still loading or uploading count as attachments. Since 1.22. |
 | `.Agent` | `() => string \| null` | The currently selected composer agent name, if any. Since 1.22. |
 | `.SetAgent` | `(agent: string) => boolean` | Selects a composer agent by name. Returns true when the agent exists in the catalog. Since 1.22. |
+| `.AutoAccept` | `() => boolean` | Whether permission requests in the active composer's session or project are auto-accepted. Since 1.22. |
+| `.SetAutoAccept` | `(on: boolean) => boolean` | Turns auto-accept permissions on or off for the active composer's project (or the default on a draft), returning the requested state. Since 1.22. Requires capability: `"server-write"`. |
 | `.Selection` | `() => EditorSelection` | The composer's active selection range in 0-based UTF-16 code-unit offsets. Since 1.22. |
 | `.SetSelection` | `(anchor: number, focus: number) => boolean` | Sets the composer's selection range in 0-based UTF-16 code-unit offsets. Since 1.22. |
 | `.RevealCaret` | `() => void` | Scrolls the composer field so the caret is visible. Since 1.22. |

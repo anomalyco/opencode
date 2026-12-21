@@ -91,7 +91,7 @@ mod imp {
         Session(..), Routed, Sessions, Model(..), Models, Resource(..), Store(..), MemoryStore(..),
         Editor(..), Popover(..), Flyout(..), Dialog(..), AnyDialog, Panel(..), SideWidth,
         StoredPanels(..), LayoutScroll(..), SplitPane(..), Narrow, Locale, ReducedMotion,
-        HostWindowCount, Tooltip(..), Route, Shaders, Registry(..), ComposerAgent, ComposerSelection, ComposerEmpty, Server, Servers, Contract(..), Dev(..), Console, Perf, Diff(..),
+        HostWindowCount, Tooltip(..), Route, Shaders, Registry(..), ComposerAgent, ComposerAutoAccept, ComposerSelection, ComposerEmpty, Server, Servers, Contract(..), Dev(..), Console, Perf, Diff(..),
         DiffMode, DiffTotals(..), DiffTree(..), DiffMeta(..), NarrowReview(..), Files(..),
         FilesMissing(..), FilesTree(..), FilesTreeView(..), FilesDoc(..), Terminals(..), TerminalScreen(..), Sidebar,
         Plugin(..), Office(..), Updater, Browser, EmbedEngine, Embed(..), AuxWindow(..), AuxWindows(..),

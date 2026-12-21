@@ -456,6 +456,25 @@ impl binding::Service for ComposerServiceHost {
         Ok(true)
     }
 
+    fn auto_accept(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
+        cx::read(Dep::ComposerAutoAccept);
+        with_app("Composer.AutoAccept", |app| Ok(app.auto_accepting()))
+    }
+
+    fn set_auto_accept(&self, _ctx: &mut HostCtx<'_>, on: bool) -> JsResult<bool> {
+        self.vmx.half.require(spec::Capability::ServerWrite, "Composer.SetAutoAccept")?;
+        if !with_app("Composer.SetAutoAccept", |app| Ok(composer_editable(app)))? {
+            return Ok(false);
+        }
+        composer_later("Composer.SetAutoAccept", move |s, tx| {
+            if s.auto_accepting() != on {
+                s.toggle_auto_accept(tx);
+            }
+            crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Composer);
+        })?;
+        Ok(on)
+    }
+
     fn selection(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::EditorSelection>> {
         cx::read(Dep::ComposerSelection);
         with_app("Composer.Selection", |app| {
