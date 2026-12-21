@@ -63,7 +63,7 @@ pub(super) struct LaunchEnv {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BackgroundFocusOrigin {
     Hint,
-    BlockingExecuteRow,
+    Timeline { was_screen_reader: bool, ring: bool },
 }
 
 /// Non-generic, object-safe per-window host boundary for appearance, language, text rendering,

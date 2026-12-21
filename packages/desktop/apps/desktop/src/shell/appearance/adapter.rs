@@ -7,7 +7,7 @@
 use opencode_feature_settings::preferences::{PreferenceRow, SwitchWrite};
 use opencode_feature_settings::{ReduceMotion, Renderer, Settings, TextRenderer};
 use opencode_kit::client::Write;
-use opencode_kit::model::{Pending, Transcript};
+use opencode_kit::model::Transcript;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::Menu;
 #[cfg(not(target_arch = "wasm32"))]
@@ -410,80 +410,43 @@ impl AppearanceHost for App {
     }
 
     fn handoff_background_focus(&mut self, session: &str, origin: BackgroundFocusOrigin, tx: &mut Tx) {
-        let on_active = matches!(
-            &*self.route,
-            Route::Session { server, id }
-                if id.as_str() == session
-                    && (!self.live()
-                        || crate::servers::runtime::same_peer_key(
-                            server,
-                            crate::servers::runtime::active(self),
-                        ))
-        );
-        if !on_active || self.settings_open() {
+        if self.active_session_id() != Some(session)
+            || !self.on_active_peer()
+            || self.settings_open()
+        {
             return;
         }
-        let ring = tx.by_keys() || tx.focus_visible();
+        let (was_screen_reader, ring) = match origin {
+            BackgroundFocusOrigin::Hint => (false, tx.by_keys() || tx.focus_visible()),
+            BackgroundFocusOrigin::Timeline { was_screen_reader, ring } => {
+                (was_screen_reader || tx.system_screen_reader(), ring)
+            }
+        };
         let assistive = <App as session_view::TimelineHost>::assistive(self);
-        if origin == BackgroundFocusOrigin::BlockingExecuteRow
-            && tx.system_screen_reader()
-            && assistive
-        {
+        if was_screen_reader && assistive {
+            if self.fixture_run.stage.is_some() {
+                return;
+            }
             if Tracked::untracked(&self.composer).focused {
                 self.composer.focused = false;
             }
             tx.focus("timeline", ring);
             return;
         }
-        let auto_focus = crate::auto_focus_composer(tx);
-        if let Some(req) = self.dock_request() {
-            let busy_form = matches!(
-                req,
-                Pending::Form { id, .. }
-                    if <App as session_view::dock::DockHost>::dock_busy(self, id)
-            );
-            if auto_focus && !busy_form {
-                blur_competing_fields(self);
-                session_view::dock::focus(self, tx);
-                return;
-            }
-        } else if self.has_composer()
-            && !crate::location_missing::replaces_composer(self)
-            && auto_focus
+        let can_compose = !crate::location_missing::replaces_composer(self);
+        if self.focus_session_entry(can_compose, ring, tx)
+            == crate::question::SessionEntryFocus::Skipped
         {
-            blur_competing_fields(self);
-            if !Tracked::untracked(&self.composer).focused {
-                self.composer.focused = true;
+            if Tracked::untracked(&self.composer).focused {
+                self.composer.focused = false;
             }
-            tx.focus("prompt", ring);
-            return;
-        }
-        if Tracked::untracked(&self.composer).focused {
-            self.composer.focused = false;
-        }
-        if assistive {
-            tx.focus("timeline", ring);
-        } else {
-            tx.focus(format!("scroll-{session}"), ring);
+            if assistive {
+                tx.focus("timeline", ring);
+            } else {
+                tx.focus(format!("scroll-{session}"), ring);
+            }
         }
     }
-}
-
-fn blur_competing_fields(app: &mut App) {
-    if Tracked::untracked(&app.search).focused {
-        app.search.focused = false;
-    }
-    if app.kernel.slots.untracked(&crate::find::FIND).input.focused {
-        app.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
-    }
-    crate::panels::blur_side_focus(app);
-    if app.kernel.slots.untracked(&crate::panels::SIDE).active_pane_focus
-        != crate::panels::SessionPane::Side
-    {
-        app.kernel.slots.get_mut(&crate::panels::SIDE).active_pane_focus =
-            crate::panels::SessionPane::Side;
-    }
-    crate::plugin_host::blur_fields(app);
 }
 
 impl App {

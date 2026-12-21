@@ -31,6 +31,7 @@ use super::host::{AppearanceHost, BackgroundFocusOrigin};
 pub fn hint_label() -> String {
     opencode_i18n::t!("session.background.moveInline", keybind = Bind::Background.label())
 }
+const HINT_KEY: &str = "background-hint";
 const HINT_H: f32 = 24.0;
 /// How long the latest blocking call runs before the hint shows, counted from when the call
 /// started, so a quick command never flashes it and one already running shows it at once.
@@ -39,6 +40,8 @@ const HINT_H: f32 = 24.0;
 /// frame or two half drawn, so it waits 1000.
 const HINT_DELAY_MS: i64 = 1000;
 const HINT_WAKE: rune::WakeKey = rune::WakeKey::new(0x6267_5f68_696e_7473);
+const ROW_HANDOFF_WAKE: rune::WakeKey = rune::WakeKey::new(0x6267_5f72_6f77_686f);
+const ROW_HANDOFF_TIMEOUT_MS: i64 = 10_000;
 /// The hint's fade in and out, in seconds.
 const FADE_IN: f32 = 0.18;
 const FADE_OUT_MS: i64 = 140;
@@ -56,6 +59,8 @@ pub struct Background {
     opacity: rune::Live<f32>,
     /// Currently armed keyed wake `(target_ms, due_clock)` (`NaN` when armed via relative fallback).
     armed_wake: Cell<Option<(i64, f64)>>,
+    row_handoff: RowHandoff,
+    row_wake: Cell<Option<(i64, f64)>>,
 }
 
 impl Default for Background {
@@ -66,6 +71,8 @@ impl Default for Background {
             hint: Hint::default(),
             opacity: rune::Live::new(0.0),
             armed_wake: Cell::new(None),
+            row_handoff: RowHandoff::default(),
+            row_wake: Cell::new(None),
         }
     }
 }
@@ -154,10 +161,12 @@ fn step(state: &Hint, active: Option<&str>, latest: Option<Blocking<'_>>, now: i
 }
 
 pub(super) fn has_due_timer_host(host: &dyn AppearanceHost, now_ms: i64) -> bool {
-    host.background_untracked().hint.deadline().is_some_and(|at| at <= now_ms)
+    let bg = host.background_untracked();
+    bg.hint.deadline().is_some_and(|at| at <= now_ms)
+        || bg.row_handoff.deadline().is_some_and(|at| at <= now_ms)
 }
 
-fn sync_hint_wake(armed: &Cell<Option<(i64, f64)>>, now_ms: i64, target_ms: Option<i64>, tx: &mut Tx) {
+fn sync_wake(key: rune::WakeKey, armed: &Cell<Option<(i64, f64)>>, now_ms: i64, target_ms: Option<i64>, tx: &mut Tx) {
     if let Some(until) = target_ms {
         let wait_ms = until.saturating_sub(now_ms).max(0) as u64;
         let clock = tx.clock();
@@ -169,15 +178,15 @@ fn sync_hint_wake(armed: &Cell<Option<(i64, f64)>>, now_ms: i64, target_ms: Opti
                 return;
             }
             armed.set(Some((until, due_clock)));
-            tx.wake_at_key(HINT_WAKE, due_clock);
+            tx.wake_at_key(key, due_clock);
         } else {
             armed.set(Some((until, f64::NAN)));
-            tx.wake_after_key(HINT_WAKE, std::time::Duration::from_millis(wait_ms));
+            tx.wake_after_key(key, std::time::Duration::from_millis(wait_ms));
         }
         return;
     }
     if armed.take().is_some() {
-        tx.cancel_wake(HINT_WAKE);
+        tx.cancel_wake(key);
     }
 }
 
@@ -196,7 +205,7 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
         _ => None,
     };
     let target_ms = next.as_ref().unwrap_or(&bg.hint).deadline();
-    sync_hint_wake(&bg.armed_wake, now_ms, target_ms, tx);
+    sync_wake(HINT_WAKE, &bg.armed_wake, now_ms, target_ms, tx);
     if let Some((to, other)) = fx.opacity {
         let opacity = &host.background().opacity;
         let _ = if other || host.reduced_motion() { opacity.snap(to) } else { opacity.set(to) };
@@ -204,8 +213,33 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     if let Some(hint) = next {
         host.background_mut().hint = hint;
     }
+    let (next_row, row_focus) = if matches!(host.background_untracked().row_handoff, RowHandoff::Idle) {
+        (None, None)
+    } else {
+        let bg = host.background_untracked();
+        let input = RowPoll {
+            active: host.active_session_route(),
+            focused: tx.focused(),
+            in_timeline: tx.focus_within("timeline"),
+            now_ms,
+        };
+        step_row_handoff(&bg.row_handoff, input, |sid, part_id| {
+            blocking_step(host, sid).is_some_and(|(_, reply)| {
+                reply.parts.iter().filter_map(is_blocking_execute).any(|id| id == part_id)
+            })
+        })
+    };
+    if let Some(row) = next_row {
+        host.background_mut().row_handoff = row;
+    }
+    {
+        let bg = host.background_untracked();
+        sync_wake(ROW_HANDOFF_WAKE, &bg.row_wake, now_ms, bg.row_handoff.deadline(), tx);
+    }
     if let Some(session) = handoff_session {
         host.handoff_background_focus(&session, BackgroundFocusOrigin::Hint, tx);
+    } else if let Some(focus) = row_focus {
+        host.handoff_background_focus(&focus.session, focus.origin, tx);
     }
     fx.changed
 }
@@ -255,8 +289,163 @@ pub(super) fn steer_reverted_host(host: &mut dyn AppearanceHost, session: &str, 
     host.background_mut().awaiting.remove(&(session.to_owned(), id.to_owned()));
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct RowWatch {
+    session: String,
+    parts: Vec<String>,
+    origin_key: String,
+    was_screen_reader: bool,
+    ring: bool,
+    deadline_ms: i64,
+}
+
+impl RowWatch {
+    fn prune_running(&self, still_running: &impl Fn(&str, &str) -> bool) -> Option<Self> {
+        if self.parts.iter().all(|id| still_running(&self.session, id)) {
+            return None;
+        }
+        let mut next = self.clone();
+        next.parts.retain(|id| still_running(&self.session, id));
+        Some(next)
+    }
+
+    fn focus(&self) -> RowFocus {
+        RowFocus {
+            session: self.session.clone(),
+            origin: BackgroundFocusOrigin::Timeline {
+                was_screen_reader: self.was_screen_reader,
+                ring: self.ring,
+            },
+        }
+    }
+}
+
+/// Watches a focused timeline control across an accepted move-to-background of running `execute`
+/// parts, rescuing focus only if it actually drops to `None` or `scroll-{session}` after a watched
+/// part stops blocking and commits.
+#[derive(Clone, Default, PartialEq, Eq)]
+enum RowHandoff {
+    #[default]
+    Idle,
+    /// Dispatched from the command palette; waiting through its close commit for `origin_key`.
+    AwaitingPaletteCommit(RowWatch),
+    /// First post-dispatch poll still saw the palette; waits one more tick for restored focus.
+    AwaitingPaletteReturn(RowWatch),
+    /// Focus sits on `origin_key` inside `"timeline"` while watched `execute` parts still block.
+    Waiting(RowWatch),
+    /// At least one watched `execute` part stopped blocking; waiting for its unmount commit.
+    Settling(RowWatch),
+    /// Post-unmount commit kept `origin_key`; checks one final tick for any deferred unmount.
+    Checking(RowWatch),
+}
+
+impl RowHandoff {
+    fn watch(&self) -> Option<&RowWatch> {
+        match self {
+            RowHandoff::Idle => None,
+            RowHandoff::AwaitingPaletteCommit(w)
+            | RowHandoff::AwaitingPaletteReturn(w)
+            | RowHandoff::Waiting(w)
+            | RowHandoff::Settling(w)
+            | RowHandoff::Checking(w) => Some(w),
+        }
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        match self {
+            RowHandoff::Idle => None,
+            RowHandoff::Waiting(w) => Some(w.deadline_ms),
+            RowHandoff::AwaitingPaletteCommit(_)
+            | RowHandoff::AwaitingPaletteReturn(_)
+            | RowHandoff::Settling(_)
+            | RowHandoff::Checking(_) => Some(i64::MIN),
+        }
+    }
+}
+
+struct RowPoll<'a> {
+    active: Option<&'a str>,
+    focused: Option<&'a str>,
+    in_timeline: bool,
+    now_ms: i64,
+}
+
+struct RowFocus {
+    session: String,
+    origin: BackgroundFocusOrigin,
+}
+
+fn step_row_handoff(
+    state: &RowHandoff,
+    input: RowPoll<'_>,
+    still_running: impl Fn(&str, &str) -> bool,
+) -> (Option<RowHandoff>, Option<RowFocus>) {
+    let Some(watch) = state.watch() else { return (None, None) };
+    if input.active != Some(watch.session.as_str()) || input.now_ms >= watch.deadline_ms {
+        return (Some(RowHandoff::Idle), None);
+    }
+    let dropped = focus_dropped(input.focused, &watch.session);
+    let on_origin = input.focused == Some(watch.origin_key.as_str());
+    match state {
+        RowHandoff::Idle => (None, None),
+        RowHandoff::AwaitingPaletteCommit(_) | RowHandoff::AwaitingPaletteReturn(_) => {
+            if on_origin {
+                if !input.in_timeline {
+                    return (Some(RowHandoff::Idle), None);
+                }
+                let next = match watch.prune_running(&still_running) {
+                    Some(pruned) => RowHandoff::Settling(pruned),
+                    None => RowHandoff::Waiting(watch.clone()),
+                };
+                return (Some(next), None);
+            }
+            if let Some(pruned) = watch.prune_running(&still_running) {
+                return (Some(RowHandoff::Settling(pruned)), None);
+            }
+            if matches!(state, RowHandoff::AwaitingPaletteCommit(_)) {
+                (Some(RowHandoff::AwaitingPaletteReturn(watch.clone())), None)
+            } else {
+                (Some(RowHandoff::Idle), None)
+            }
+        }
+        RowHandoff::Waiting(_) => {
+            if !on_origin || !input.in_timeline {
+                return (Some(RowHandoff::Idle), None);
+            }
+            match watch.prune_running(&still_running) {
+                Some(pruned) => (Some(RowHandoff::Settling(pruned)), None),
+                None => (None, None),
+            }
+        }
+        RowHandoff::Settling(_) => {
+            if dropped {
+                return (Some(RowHandoff::Idle), Some(watch.focus()));
+            }
+            if !on_origin || !input.in_timeline {
+                return (Some(RowHandoff::Idle), None);
+            }
+            let next_watch = watch.prune_running(&still_running).unwrap_or_else(|| watch.clone());
+            let next = if next_watch.parts.is_empty() {
+                RowHandoff::Checking(next_watch)
+            } else {
+                RowHandoff::Waiting(next_watch)
+            };
+            (Some(next), None)
+        }
+        RowHandoff::Checking(_) => (Some(RowHandoff::Idle), dropped.then(|| watch.focus())),
+    }
+}
+
 fn hint_focused(tx: &Tx) -> bool {
-    tx.focused() == Some("background-hint") || tx.focus_within("background-hint")
+    tx.focused() == Some(HINT_KEY) || tx.focus_within(HINT_KEY)
+}
+
+fn is_scroll_key(key: &str, session: &str) -> bool {
+    key.strip_prefix("scroll-") == Some(session)
+}
+
+fn focus_dropped(focused: Option<&str>, session: &str) -> bool {
+    focused.is_none_or(|k| is_scroll_key(k, session))
 }
 
 fn is_blocking_execute(p: &Part) -> Option<&str> {
@@ -268,227 +457,59 @@ fn is_blocking_execute(p: &Part) -> Option<&str> {
         .then_some(&*t.id)
 }
 
-fn starts_with_digit(s: &str) -> bool {
-    s.bytes().next().is_some_and(|b| b.is_ascii_digit())
+fn blocking_execute_parts(host: &dyn AppearanceHost, session: &str) -> Vec<String> {
+    let Some((_, reply)) = blocking_step(host, session) else { return Vec::new() };
+    reply.parts.iter().filter_map(is_blocking_execute).map(str::to_owned).collect()
 }
 
-fn is_all_digits(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn is_bare_execute_call_key(key: &str) -> bool {
-    key == "calls-more" || key.strip_prefix("call-").is_some_and(is_all_digits)
-}
-
-fn is_static_tool_key(seg: &str) -> bool {
-    matches!(seg, "calls-more" | "files-shown" | "files-tail" | "open-file" | "open-full")
-}
-
-fn is_flattened_part_stem(rest: &str, part_id: &str) -> bool {
-    rest.strip_prefix(part_id)
-        .is_some_and(|tail| tail == ":error" || tail.strip_prefix(":call:").is_some_and(starts_with_digit))
-}
-
-fn matches_part_stem(rest: &str, part_id: &str) -> bool {
-    rest == part_id || is_flattened_part_stem(rest, part_id)
-}
-
-fn matches_change_stem(rest: &str, msg_id: &str, part_id: &str) -> bool {
-    rest.strip_prefix(msg_id)
-        .and_then(|s| s.strip_prefix('-'))
-        .and_then(|s| s.strip_prefix(part_id))
-        .and_then(|s| s.strip_prefix("-f"))
-        .is_some_and(|tail| {
-            starts_with_digit(tail) || tail.strip_prefix("ile-").is_some_and(starts_with_digit)
-        })
-}
-
-fn matches_any_blocking_execute(reply: &Assistant, pred: impl Fn(&str, &str) -> bool) -> bool {
-    let msg_id = reply.id.as_str();
-    reply.parts.iter().filter_map(is_blocking_execute).any(|part_id| pred(msg_id, part_id))
-}
-
-fn strip_file_actions_row<'a>(key: &'a str, session: &str) -> Option<&'a str> {
-    key.strip_prefix("file-actions-")
-        .and_then(|s| s.strip_prefix(session))
-        .and_then(|s| s.strip_prefix('-'))
-        .filter(|row| !row.is_empty())
-}
-
-fn key_matches_execute(key: &str, session: &str, msg_id: &str, part_id: &str) -> bool {
-    let key = if key.starts_with("file-actions-") {
-        let Some(row) = strip_file_actions_row(key, session) else { return false };
-        row
-    } else {
-        key
+fn arm_row_handoff(
+    host: &dyn AppearanceHost,
+    session: &str,
+    restore: Option<String>,
+    tx: &Tx,
+) -> RowHandoff {
+    let valid_key = |k: &str| k != "timeline" && k != HINT_KEY && !is_scroll_key(k, session);
+    let make_watch = |origin_key: String, parts: Vec<String>| RowWatch {
+        session: session.to_owned(),
+        parts,
+        origin_key,
+        was_screen_reader: tx.system_screen_reader(),
+        ring: tx.by_keys() || tx.focus_visible(),
+        deadline_ms: host.now_ms().saturating_add(ROW_HANDOFF_TIMEOUT_MS),
     };
-    if is_static_tool_key(key) {
-        return false;
-    }
-    if let Some(rest) = key
-        .strip_prefix("p-")
-        .or_else(|| key.strip_prefix("c-ev-"))
-        .or_else(|| key.strip_prefix("c-"))
-        .or_else(|| key.strip_prefix("tool-"))
-        .or_else(|| key.strip_prefix("open-"))
+    if let Some(key) = restore.filter(|k| valid_key(k)) {
+        let parts = blocking_execute_parts(host, session);
+        if !parts.is_empty() {
+            return RowHandoff::AwaitingPaletteCommit(make_watch(key, parts));
+        }
+    } else if tx.focus_within("timeline")
+        && let Some(key) = tx.focused().filter(|k| valid_key(k))
     {
-        return matches_part_stem(rest, part_id) || matches_change_stem(rest, msg_id, part_id);
-    }
-    if let Some(rest) = key
-        .strip_prefix("calls-")
-        .or_else(|| key.strip_prefix("script-output-"))
-        .or_else(|| key.strip_prefix("output-row-"))
-    {
-        return rest == part_id;
-    }
-    key.strip_prefix("change-")
-        .or_else(|| key.strip_prefix("patch-"))
-        .or_else(|| key.strip_prefix("file-"))
-        .is_some_and(|rest| matches_change_stem(rest, msg_id, part_id))
-}
-
-#[derive(Clone, Copy)]
-enum SegOwner<'a> {
-    Part(&'a str),
-    ExactPart(&'a str),
-    Change(&'a str),
-    Other,
-}
-
-fn step_owner<'a>(seg: &'a str, session: &str) -> Option<SegOwner<'a>> {
-    if seg.starts_with("file-actions-") {
-        return strip_file_actions_row(seg, session).and_then(step_owner_key);
-    }
-    step_owner_key(seg)
-}
-
-fn step_owner_key(seg: &str) -> Option<SegOwner<'_>> {
-    if is_static_tool_key(seg) {
-        return None;
-    }
-    if let Some(rest) = seg
-        .strip_prefix("tool-")
-        .or_else(|| seg.strip_prefix("open-"))
-        .or_else(|| seg.strip_prefix("p-"))
-        .or_else(|| seg.strip_prefix("step-images-"))
-        .or_else(|| seg.strip_prefix("step-"))
-        .or_else(|| seg.strip_prefix("tm-"))
-        .or_else(|| seg.strip_prefix("reads-"))
-        .or_else(|| seg.strip_prefix("skills-"))
-        .or_else(|| seg.strip_prefix("a-"))
-    {
-        return Some(SegOwner::Part(rest));
-    }
-    if let Some(rest) = seg
-        .strip_prefix("calls-")
-        .or_else(|| seg.strip_prefix("script-output-"))
-        .or_else(|| seg.strip_prefix("output-row-"))
-    {
-        return Some(SegOwner::ExactPart(rest));
-    }
-    if let Some(rest) = seg
-        .strip_prefix("change-")
-        .or_else(|| seg.strip_prefix("patch-"))
-        .or_else(|| seg.strip_prefix("files-"))
-        .or_else(|| seg.strip_prefix("run-"))
-    {
-        return Some(SegOwner::Change(rest));
-    }
-    if let Some(rest) = seg.strip_prefix("file-") {
-        return rest
-            .rsplit_once('-')
-            .is_some_and(|(base, idx)| !base.is_empty() && is_all_digits(idx))
-            .then_some(SegOwner::Change(rest));
-    }
-    (seg.starts_with("work-")
-        || seg.starts_with("r-")
-        || seg.starts_with("notice-")
-        || seg.starts_with("text-"))
-        .then_some(SegOwner::Other)
-}
-
-/// Walks `path` innermost-to-outermost so sibling steps inside a shared `c-{part}:call:0` group
-/// are judged by their own step key rather than the outer group wrapper, and direct `view-code`
-/// buttons stay excluded.
-fn path_targets_blocking_execute(path: &str, leaf: &str, session: &str, reply: &Assistant) -> bool {
-    let is_view_code = leaf == "view-code";
-    for seg in path.split('/').rev() {
-        if seg == "timeline" || seg == "steps-box" {
-            return false;
-        }
-        if let Some(owner) = step_owner(seg, session) {
-            return matches_any_blocking_execute(reply, |msg_id, part_id| match owner {
-                SegOwner::Part(rest) if is_view_code => is_flattened_part_stem(rest, part_id),
-                SegOwner::Part(rest) => {
-                    matches_part_stem(rest, part_id) || matches_change_stem(rest, msg_id, part_id)
-                }
-                SegOwner::ExactPart(rest) => !is_view_code && rest == part_id,
-                SegOwner::Change(rest) => !is_view_code && matches_change_stem(rest, msg_id, part_id),
-                SegOwner::Other => false,
-            });
-        }
-        if !is_view_code
-            && let Some(rest) = seg.strip_prefix("c-ev-").or_else(|| seg.strip_prefix("c-"))
-            && matches_any_blocking_execute(reply, |msg_id, part_id| {
-                matches_part_stem(rest, part_id) || matches_change_stem(rest, msg_id, part_id)
-            })
-        {
-            return true;
+        let parts = blocking_execute_parts(host, session);
+        if !parts.is_empty() {
+            return RowHandoff::Waiting(make_watch(key.to_owned(), parts));
         }
     }
-    false
-}
-
-/// Identifies when focus (or the command palette's pending return target) sits on the hint or an
-/// unmounting control of a running backgroundable `execute` part. Running `shell` rows stay mounted.
-fn focus_origin(host: &dyn AppearanceHost, session: &str, tx: &Tx) -> Option<BackgroundFocusOrigin> {
-    let restore = host.dispatching_restore_focus();
-    if hint_focused(tx) || restore.as_deref() == Some("background-hint") {
-        return Some(BackgroundFocusOrigin::Hint);
-    }
-    let (path, leaf) = if tx.focus_within("timeline") {
-        (tx.focused_path(), tx.focused())
-    } else {
-        (None, None)
-    };
-    if path.is_none() && leaf.is_none() && restore.is_none() {
-        return None;
-    }
-    let (_, reply) = blocking_step(host, session)?;
-    if let Some(key) = restore.as_deref() {
-        if matches_any_blocking_execute(reply, |msg_id, part_id| {
-            key_matches_execute(key, session, msg_id, part_id)
-        }) {
-            return Some(BackgroundFocusOrigin::BlockingExecuteRow);
-        }
-        // `Switcher` stores only the bare leaf key (`tx.focused()`), so on palette restore
-        // `calls-more` / `call-{n}` cannot distinguish another `execute` row or details sheet.
-        if is_bare_execute_call_key(key)
-            && reply.parts.iter().any(|p| is_blocking_execute(p).is_some())
-        {
-            return Some(BackgroundFocusOrigin::BlockingExecuteRow);
-        }
-    }
-    let matched = match (path, leaf) {
-        (Some(p), l) => {
-            let target = l.or_else(|| p.rsplit('/').next()).unwrap_or("");
-            path_targets_blocking_execute(p, target, session, reply)
-        }
-        (None, Some(l)) => matches_any_blocking_execute(reply, |msg_id, part_id| {
-            key_matches_execute(l, session, msg_id, part_id)
-        }),
-        (None, None) => false,
-    };
-    matched.then_some(BackgroundFocusOrigin::BlockingExecuteRow)
+    RowHandoff::Idle
 }
 
 /// ⌃B and the hint: moves the open session's blocking work, reporting a failure.
 pub(super) fn move_to_background_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     let Some(id) = host.active_session_route().map(str::to_owned) else { return false };
-    let handoff = focus_origin(host, &id, tx);
+    let restore = host.dispatching_restore_focus();
+    let on_hint = hint_focused(tx) || restore.as_deref() == Some(HINT_KEY);
+    let next_state = if on_hint { RowHandoff::Idle } else { arm_row_handoff(host, &id, restore, tx) };
     if !move_blocking(host, &id, false) { return false; }
-    if let Some(origin) = handoff {
-        host.handoff_background_focus(&id, origin, tx);
+    let now_ms = host.now_ms();
+    let target_ms = next_state.deadline();
+    if !matches!(host.background_untracked().row_handoff, RowHandoff::Idle)
+        || !matches!(next_state, RowHandoff::Idle)
+    {
+        host.background_mut().row_handoff = next_state;
+    }
+    sync_wake(ROW_HANDOFF_WAKE, &host.background_untracked().row_wake, now_ms, target_ms, tx);
+    if on_hint {
+        host.handoff_background_focus(&id, BackgroundFocusOrigin::Hint, tx);
     }
     tx.instant();
     true
@@ -547,7 +568,7 @@ fn hint_shell(host: &dyn AppearanceHost, p: &Pal, session: &str, turn: &str) -> 
     let bg = host.background();
     if hint_mounted(host, session)? != turn { return None; }
     let el = row()
-        .key("background-hint")
+        .key(HINT_KEY)
         .role("button")
         .label(hint_label())
         .h(HINT_H)
