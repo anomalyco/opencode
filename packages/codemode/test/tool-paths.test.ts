@@ -524,7 +524,7 @@ describe("unknown tool calls reject their promise", () => {
     expect(unknown.suggestions).toEqual(["Use search to find available tools."])
   })
 
-  test("an unknown tool does not suggest the same rejected expression", async () => {
+  test("a display-prefixed walk points to the extra tools segment", async () => {
     const diagnostic = await failure(
       runtime,
       `let fn = tools
@@ -532,8 +532,9 @@ describe("unknown tool calls reject their promise", () => {
        return await fn({})`,
     )
     expect(diagnostic.kind).toBe("UnknownTool")
-    expect(diagnostic.message).toStartWith("Error: Unknown tool 'tools.shop.show'.\n")
-    expect(diagnostic.message).not.toContain("Did you mean")
+    expect(diagnostic.message).toStartWith(
+      "Error: Unknown tool 'tools.tools.shop.show'. Did you mean tools.shop.show?\n",
+    )
     expect(diagnostic.suggestions).toEqual(["Use search to find available tools."])
   })
 
