@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.22)
+# OpenCode plugin API reference (contract 1.23)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.22`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.23`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -645,6 +645,7 @@ Native hardware-accelerated video playback controllers for `ui.video`. Handles a
 | `.Play` | `(video: VideoId) => void` | Starts or resumes playback. Since 1.14. |
 | `.Pause` | `(video: VideoId) => void` | Pauses playback. Since 1.14. |
 | `.Seek` | `(video: VideoId, seconds: number) => void` | Seeks playback to `seconds`. Since 1.14. |
+| `.SetRate` | `(video: VideoId, rate: number) => void` | Sets playback speed for this video (1 is normal), including while loading. Since 1.23. |
 | `.SetMuted` | `(video: VideoId, muted: boolean) => void` | Mutes or unmutes audio. Since 1.14. |
 | `.SetVolume` | `(video: VideoId, volume: number) => void` | Sets audio gain in `[0, 1]`. Since 1.14. |
 | `.SetLoop` | `(video: VideoId, looping: boolean) => void` | Enables or disables end-of-stream looping. Since 1.14. |
@@ -667,6 +668,9 @@ Bidirectional audio: clip and in-memory buffer playback, cross-platform system T
 | `.Resume` | `() => void` | Resumes paused audio clip playback started by this plugin. Since 1.15. |
 | `.Stop` | `() => void` | Immediately stops any active audio clip playback started by this plugin. Since 1.14. |
 | `.SetVolume` | `(volume: number) => void` | Sets playback gain (`0.0`..`1.0`, clamped) on the active audio clip owned by this plugin (no-op on platforms whose clip backend lacks live gain control). Since 1.22. |
+| `.Position` | `() => AudioPosition \| null` | Reads this plugin's active or paused clip on macOS and Windows. Returns nothing while preparing the player or when unavailable. Does not subscribe to updates. Since 1.23. |
+| `.Seek` | `(seconds: number) => void` | Moves to a position in seconds without changing play or pause. No effect when `Audio.Position` is unavailable. Since 1.23. |
+| `.SetRate` | `(rate: number) => void` | Sets playback speed for the current clip (1 is normal). No effect when `Audio.Position` is unavailable. Since 1.23. |
 | `.ListInputDevicesAsync` | `() => Promise<AudioInputDevice[]>` | Lists available microphone input devices (empty on web builds). Async (`Promise`). Since 1.15. |
 | `.StartCaptureAsync` | `(opts?: AudioCaptureOptions) => Promise<AudioCaptureHandle \| null>` | Starts supervised microphone capture and returns a capture handle, or `null \| undefined` when unavailable. Async (`Promise`). Since 1.15. Requires capability: `"microphone"`. |
 
@@ -4386,11 +4390,22 @@ Playback state and metadata of a video handle, from `Video.State`.
 | `muted` | `boolean` | Whether audio is muted. |
 | `loop` | `boolean` | Whether playback loops. |
 | `volume` | `number` | Current audio gain in `[0, 1]`. |
+| `rate` | `number` | Playback speed multiplier, including while paused. Since 1.23. |
 | `time` | `number` | Current playback position in seconds. |
 | `duration` | `number` | Total duration in seconds, or 0 until known. |
 | `width` | `number` | Natural video width in pixels, or 0 until known. |
 | `height` | `number` | Natural video height in pixels, or 0 until known. |
 | `error` | `string \| undefined` | Failure message when `status` is `failed`. |
+
+### AudioPosition
+
+A snapshot of the current clip from `Audio.Position`.
+
+| Field | Type | Description |
+|---|---|---|
+| `time` | `number` | Playback position in seconds. |
+| `duration` | `number` | Clip length in seconds, or 0 until known. |
+| `rate` | `number` | Playback speed multiplier, including while paused. |
 
 ### AudioSpeakOptions
 
