@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use opencode_ui::palette::Pal;
 use rune::time::Instant;
-use rune::{Color, Family, GridRow, LineCap, Shape, Span, TextStyle};
+use rune::{Color, Family, GridRow, Shape, Span, TextStyle};
 use rustc_hash::FxHashMap;
 use terminal::{CellFlags, RenderedCell, TerminalRow, TerminalSnapshot, UnderlineKind};
 
@@ -502,9 +502,9 @@ fn grid_row(
         let fg = cell_fg_color(cell);
         if cell.flags.contains(CellFlags::STRIKETHROUGH) {
             let x0 = f32::from(col_idx) * cell_w;
-            let x1 = x0 + f32::from(cell.width.max(1)) * cell_w;
+            let w = f32::from(cell.width.max(1)) * cell_w;
             let ym = (cell_h * 0.52).round();
-            shape = shape.line([x0, ym], [x1, ym], 1.0, LineCap::Butt, fg);
+            shape = shape.rect([x0, ym - 0.5, w, 1.0], fg);
             shape_ops += 1;
         }
         if !matches!(cell.underline, UnderlineKind::None | UnderlineKind::Single) {
