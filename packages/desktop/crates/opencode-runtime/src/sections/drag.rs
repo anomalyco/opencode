@@ -112,7 +112,7 @@ pub enum DragState {
     /// Settling after a drag: keeps the overlay preview gliding to its landing slot until `until`.
     Landed { settling: Settling, until: f64 },
     /// A tab dragged from another window hovering over this sidebar (never hides existing rows).
-    Incoming { raw_zone: Option<Drop>, drop: Option<Drop>, shifts: Shifts },
+    Incoming { raw_zone: Option<Drop>, drop: Option<Drop>, shifts: Shifts, indicator_y: Option<f32> },
 }
 
 pub enum Event {
@@ -619,11 +619,8 @@ pub fn incoming_state(
         _ => return None,
     };
     if items.is_empty() {
-        let next = DragState::Incoming {
-            raw_zone: None,
-            drop: Some(Drop::End),
-            shifts: Shifts { end_line: Some(REACH + 1.0), ..Shifts::default() },
-        };
+        let shifts = Shifts { end_line: Some(REACH + 1.0), ..Shifts::default() };
+        let next = DragState::Incoming { raw_zone: None, drop: Some(Drop::End), shifts, indicator_y: Some(REACH + 1.0) };
         return (next != *prev).then_some(next);
     }
     let before = model::measure(items, end);
@@ -640,24 +637,23 @@ pub fn incoming_state(
     model::land(&mut after_items, &carried, &candidate);
     model::regroup(&mut after_items, grouping);
     let max_y = (before.total_h + 8.0).max(REACH + 1.0);
-    let shifts = if after_items.as_slice() != items {
+    let (shifts, indicator_y) = if after_items.as_slice() != items {
         let after = model::measure(&after_items, end);
         let mut shifts = tab_shifts(&before, &after, &carried, &candidate);
-        if let Some(ey) = &mut shifts.end_line {
-            *ey = ey.min(max_y);
-        }
-        if shifts.end_line.is_none()
-            && shifts.tabs.is_empty()
-            && shifts.heads.is_empty()
-            && !matches!(candidate, Drop::Into { .. })
-        {
+        if let Some(ey) = &mut shifts.end_line { *ey = ey.min(max_y); }
+        if shifts.end_line.is_none() && shifts.tabs.is_empty() && shifts.heads.is_empty() && !matches!(candidate, Drop::Into { .. }) {
             shifts.end_line = Some(after.tab(INCOMING_UID).map_or(max_y, |ar| (ar.pill[0] - REACH).min(max_y)));
         }
-        shifts
+        let iy = shifts.end_line.or_else(|| after.tab(INCOMING_UID).map(|ar| ar.pill[0] - REACH)).or_else(|| match &candidate {
+            Drop::Into { id, .. } => before.head_top(id).map(|y| y + HEAD_H * 0.5),
+            _ => after.head_top(grouping.group_of(INCOMING_UID)),
+        });
+        (shifts, iy)
     } else {
-        Shifts { end_line: Some(before.total_h.max(REACH + 1.0)), ..Shifts::default() }
+        let ey = before.total_h.max(REACH + 1.0);
+        (Shifts { end_line: Some(ey), ..Shifts::default() }, Some(ey))
     };
-    let next = DragState::Incoming { raw_zone, drop: Some(candidate), shifts };
+    let next = DragState::Incoming { raw_zone, drop: Some(candidate), shifts, indicator_y };
     (next != *prev).then_some(next)
 }
 
@@ -719,6 +715,11 @@ impl DragState {
             DragState::Dragging { drop, .. } | DragState::Incoming { drop, .. } => drop.as_ref(),
             _ => None,
         }
+    }
+
+    /// Content-local Y of the active incoming drop indicator, if any.
+    pub fn incoming_y(&self) -> Option<f32> {
+        match self { DragState::Incoming { indicator_y, .. } => *indicator_y, _ => None }
     }
 
     /// Takes the active cross-window incoming drop target, returning the state to `Idle`.

@@ -31,6 +31,9 @@ impl crate::App {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
     #[cfg(target_os = "macos")]
     use rune::{MacTabbingMode, MacWindowOptions};
     use rune::{AppHandle, Tx, WindowHandle, WindowPlacement, WindowSpec};
@@ -109,6 +112,14 @@ mod native {
         lone: bool,
         /// Group-by-Project `(id, name)` sampled from the source window for target drop previews.
         group: (String, String),
+        /// Sequence gate keeping stale async hover updates from hiding a moved/promoted preview.
+        preview: Arc<PreviewGate>,
+    }
+
+    #[derive(Default)]
+    struct PreviewGate {
+        seq: AtomicU64,
+        hidden: AtomicBool,
     }
 
     /// Another window's strip with a gap open for the torn tab, and where the pointer last was on it.
@@ -151,19 +162,31 @@ mod native {
             out.handle.set_position((point.0 - out.offset.0, point.1 - out.offset.1));
             // Over another window's body the tab's window stays in sight: no gap shows where it goes.
             let target = target(point, &[&me, &out.id]).and_then(|t| Some((t.at?, t)));
-            if target.is_some() != out.over.is_some() {
-                if target.is_some() { out.handle.hide() } else { out.handle.show() }
-            }
             if out.over.as_ref().is_some_and(|o| target.as_ref().is_none_or(|(_, t)| t.id != o.id)) {
+                out.preview.seq.fetch_add(1, Ordering::AcqRel);
                 close_gap(out.over.take());
             }
-            let Some((at, t)) = target else { return };
+            let Some((at, t)) = target else {
+                if out.preview.hidden.swap(false, Ordering::AcqRel) {
+                    out.handle.show();
+                }
+                return;
+            };
             // The gap follows the pointer along the strip; a move within a point changes nothing.
             if out.over.as_ref().is_some_and(|o| (o.at[0] - at[0]).abs() < 1.0 && (o.at[1] - at[1]).abs() < 1.0) {
                 return;
             }
+            let seq = out.preview.seq.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
             let group = out.group.clone();
-            t.app.update_if(move |a, tx| a.tab_incoming_for(Some(at), Some(&group), tx));
+            let preview = out.handle.clone();
+            let gate = Arc::clone(&out.preview);
+            t.app.update_if(move |a, tx| {
+                let (changed, visible_gap) = a.tab_incoming_for(Some(at), Some(&group), tx);
+                if gate.seq.load(Ordering::Acquire) == seq && gate.hidden.swap(visible_gap, Ordering::AcqRel) != visible_gap {
+                    if visible_gap { preview.hide() } else { preview.show() }
+                }
+                changed
+            });
             out.over = Some(Over { id: t.id, app: t.app, at });
         }
 
@@ -192,6 +215,7 @@ mod native {
                     return;
                 }
             };
+            out.preview.seq.fetch_add(1, Ordering::AcqRel);
             match target(point, &[&self.window.id, &out.id]) {
                 Some(target) => {
                     out.handle.close();
@@ -239,6 +263,7 @@ mod native {
         /// The tab is back on the strip: its window goes, and a gap it opened in another closes.
         pub(crate) fn tear_back(&mut self) {
             if let Tear::Out(out) = std::mem::take(&mut self.window.tear) {
+                out.preview.seq.fetch_add(1, Ordering::AcqRel);
                 out.handle.close();
                 close_gap(out.over);
             }
@@ -261,7 +286,7 @@ mod native {
             let Some(handle) = open(self, w, Some(frame), true) else { return };
             self.gestures.tab_drag.hand_off();
             let group = sections::project_group(self, &tab);
-            self.window.tear = Tear::Out(Out { tab, id, handle, offset, over: None, lone, group });
+            self.window.tear = Tear::Out(Out { tab, id, handle, offset, over: None, lone, group, preview: Arc::new(PreviewGate::default()) });
         }
 
         /// Where a window showing the torn tab goes so the pointer at `point` holds it at `grab`
@@ -342,18 +367,20 @@ mod native {
         /// A tab dragged from another window is over this window's strip at `at` (window points), or
         /// left it: the strip opens a gap where it would land (`TabDragState::set_incoming`).
         pub(crate) fn tab_incoming(&mut self, at: Option<[f32; 2]>, tx: &mut Tx) -> bool {
-            self.tab_incoming_for(at, None, tx)
+            self.tab_incoming_for(at, None, tx).0
         }
 
-        fn tab_incoming_for(&mut self, at: Option<[f32; 2]>, group: Option<&(String, String)>, tx: &mut Tx) -> bool {
+        fn tab_incoming_for(&mut self, at: Option<[f32; 2]>, group: Option<&(String, String)>, tx: &mut Tx) -> (bool, bool) {
             if self.uses_section_strip() {
                 let mut changed = false;
                 if self.gestures.tab_drag.incoming_slot().is_some() {
                     self.gestures.tab_drag.set_incoming(None);
                     changed = true;
                 }
-                changed |= match at.and_then(|p| self.section_content_y(p)) {
-                    Some(y) => {
+                let items_y = at.and_then(|_| sections::items_window_box(self).map(|r| r[1]));
+                changed |= match at.zip(items_y) {
+                    Some((p, base_y)) => {
+                        let y = p[1] / self.effective_zoom() - base_y;
                         let items = sections::shown_items(self);
                         let style = crate::view::sidebar::sections::look::section_style(self);
                         let grouping = self.incoming_grouping(group);
@@ -377,7 +404,19 @@ mod native {
                 } else {
                     tx.live_only();
                 }
-                return changed;
+                let visible_gap = match (
+                    self.kernel.slots.untracked(&sections::SECTIONS).drag.incoming_y(),
+                    items_y,
+                    self.window.strip,
+                ) {
+                    (Some(iy), Some(base_y), Some([_, sy, _, sh])) if sh > 0.0 => {
+                        let zoom = self.effective_zoom();
+                        let reach = sections::model::REACH;
+                        (sy / zoom - reach..=(sy + sh) / zoom + reach).contains(&(base_y + iy))
+                    }
+                    _ => false,
+                };
+                return (changed, visible_gap);
             }
             let cleared_sec = self.clear_section_incoming();
             let open = self.gestures.tab_drag.incoming_slot().is_some();
@@ -386,9 +425,9 @@ mod native {
             self.gestures.tab_drag.set_incoming(at.map(|a| a.map(|v| v / zoom)));
             if !cleared_sec && !open && at.is_none() {
                 tx.live_only();
-                return false;
+                return (false, false);
             }
-            true
+            (true, at.is_some())
         }
 
         fn uses_section_strip(&self) -> bool {
@@ -500,13 +539,37 @@ mod native {
             let uid = tab.uid_str();
             if !self.tabs.iter().any(|t| t.uid_eq(uid)) {
                 let index = if is_pinned {
-                    self.tabs.iter().filter(|t| crate::tabs::pins::holds(self, t)).count()
+                    let (mut pin_count, mut seen_unpinned, mut partitioned) = (0usize, false, true);
+                    for t in self.tabs.iter() {
+                        if crate::tabs::pins::holds(self, t) {
+                            pin_count += 1;
+                            partitioned &= !seen_unpinned;
+                        } else {
+                            seen_unpinned = true;
+                        }
+                    }
+                    if partitioned {
+                        Some(pin_count)
+                    } else {
+                        let flags: Vec<bool> = self.tabs.iter().map(|t| crate::tabs::pins::holds(self, t)).collect();
+                        let mut pinned = Vec::with_capacity(pin_count + 1);
+                        let mut unpinned = Vec::with_capacity(flags.len() - pin_count);
+                        for (t, p) in self.tabs.drain(..).zip(flags) {
+                            if p { pinned.push(t); } else { unpinned.push(t); }
+                        }
+                        pinned.push(tab.clone());
+                        pinned.extend(unpinned);
+                        *self.tabs = pinned;
+                        None
+                    }
                 } else if in_sections {
-                    self.tabs.len()
+                    Some(self.tabs.len())
                 } else {
-                    slot.or_else(|| at.map(|at| self.drop_index(at))).unwrap_or(self.tabs.len()).min(self.tabs.len())
+                    Some(slot.or_else(|| at.map(|at| self.drop_index(at))).unwrap_or(self.tabs.len()).min(self.tabs.len()))
                 };
-                self.tabs.insert(index, tab.clone());
+                if let Some(index) = index {
+                    self.tabs.insert(index, tab.clone());
+                }
             }
             if let Some(drop) = section_drop
                 && !is_pinned
