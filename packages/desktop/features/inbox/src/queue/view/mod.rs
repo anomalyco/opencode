@@ -232,6 +232,7 @@ struct PanelInputs<'a> {
     busy: bool,
     dock_shown: bool,
     reduced_motion: bool,
+    dismissed: bool,
     reveals_empty: bool,
     metrics: (u64, u64),
     bypass_epoch: u64,
@@ -277,6 +278,7 @@ fn panel_version(inputs: &PanelInputs<'_>, p: &Pal, inbox: Option<&Inbox>) -> u6
         inputs.busy,
         inputs.dock_shown,
         inputs.reduced_motion,
+        inputs.dismissed,
         inputs.reveals_empty,
         inputs.bypass_epoch,
         model::prompt_extras_generation(),
@@ -309,15 +311,18 @@ fn panel_version(inputs: &PanelInputs<'_>, p: &Pal, inbox: Option<&Inbox>) -> u6
 
 #[inline(never)]
 fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &dyn QueuePanelOps) -> El {
-    // Keep all reactive `Tracked` reads outside `rune::memo` (which pauses tracking) so
-    // enclosing `region_with` scopes stay subscribed on cache hits.
+    // Keep all reactive `Tracked` reads and `RowReveals` mutations outside `rune::memo` (which
+    // pauses tracking and skips its closure on cache hits) so enclosing `region_with` scopes stay
+    // subscribed and stale dismissals/reveal entries are always pruned.
     let dock_shown = host.dock_shown();
     let inbox = host.inboxes().get(session);
-    let ops_active = host.queue_ops().get(session).is_some_and(|q| !q.is_prunable());
+    let queue_ops = host.queue_ops().get(session);
+    let ops_active = queue_ops.is_some_and(|q| !q.is_prunable());
     let drag_active = host.queue_drag().active(session);
     let card_flying = host.queue_card().is_flying();
     let reduced_motion = host.reduced_motion();
-    let reveals_empty = host.queue_reveals().is_empty();
+    let reveals = host.queue_reveals();
+    let revision = inbox.map(Inbox::revision);
     let cache_key = if ops_active || drag_active || card_flying {
         None
     } else {
@@ -325,7 +330,18 @@ fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
     };
     let Some((metrics, bypass_epoch)) = cache_key else {
         bump_panel_bypass_epoch();
-        return build_panel(host, p, session, busy, ops).key(PANEL_KEY);
+        let rows = shown_rows(host, session);
+        let dismissed = reveals.closing(session, revision, &rows);
+        reveals.retain_session_rows(session, &rows, queue_ops);
+        return build_panel(host, p, session, busy, ops, rows, dismissed).key(PANEL_KEY);
+    };
+    let (dismissed, reveals_empty) = if reveals.is_empty() {
+        (false, true)
+    } else {
+        let visible = if dock_shown { None } else { inbox };
+        let dismissed = reveals.closing_plain(session, revision, visible);
+        reveals.retain_session_plain(session, visible);
+        (dismissed, reveals.is_empty())
     };
     let ver = panel_version(
         &PanelInputs {
@@ -334,6 +350,7 @@ fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
             busy,
             dock_shown,
             reduced_motion,
+            dismissed,
             reveals_empty,
             metrics,
             bypass_epoch,
@@ -343,18 +360,21 @@ fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
     );
     // Omit `.key(...)` inside `build_panel`: `rune::memo` assigns `PANEL_KEY` without debug
     // `memo_key_replaced` warnings, and Rune's virtualizer remounts scrolled rows on its own.
-    rune::memo(PANEL_KEY, ver, || build_panel(host, p, session, busy, ops))
+    rune::memo(PANEL_KEY, ver, || build_panel(host, p, session, busy, ops, shown_rows(host, session), dismissed))
 }
 
 /// Builds the unkeyed queue tray root; any new input read inside must be included in `panel_version`.
 #[inline(never)]
-fn build_panel(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &dyn QueuePanelOps) -> El {
-    let rows = shown_rows(host, session);
+fn build_panel(
+    host: &dyn QueueHost,
+    p: &Pal,
+    session: &str,
+    busy: bool,
+    ops: &dyn QueuePanelOps,
+    rows: Vec<QueueRow>,
+    dismissed: bool,
+) -> El {
     let queue_ops = host.queue_ops().get(session);
-    let reveals = host.queue_reveals();
-    let revision = host.inboxes().get(session).map(|i| i.revision());
-    let dismissed = reveals.closing(session, revision, &rows);
-    reveals.retain_session_rows(session, &rows, queue_ops);
     // Override the departing child only on the commit that removes it. The
     // shell owns the final tray; on earlier removals the list owns its slots.
     let retire = |parent: El| {

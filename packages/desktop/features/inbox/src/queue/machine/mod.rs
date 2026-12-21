@@ -6,7 +6,7 @@
 
 mod types;
 
-use opencode_kit::model::{Delivery, InboxItem};
+use opencode_kit::model::{Delivery, Inbox, InboxItem};
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_ui::prompt_history::Entry;
 use rune::machine::{Attempt, Effects, Seq};
@@ -225,6 +225,44 @@ impl Queue {
                 kept.iter().filter(|r| !hidden.contains(&r.id.as_str())).cloned().chain(rows.into_iter().filter(|r| !covered(&r.id))).collect()
             }
             _ => rows,
+        }
+    }
+
+    /// Whether [`Self::rows`] would yield at least one visible row, without allocating or reading labels.
+    pub fn has_rows(&self, inbox: Option<&Inbox>) -> bool {
+        let Some(active) = self.active() else {
+            let Some(inbox) = inbox else { return false };
+            if self.gone.is_empty() {
+                return inbox.queued().next().is_some();
+            }
+            return inbox.queued().any(|i| !self.gone.iter().any(|(g, _)| g == &i.id));
+        };
+        let requeueing = self.requeueing();
+        let is_hidden = |id: &str| {
+            (Some(id) != requeueing && self.gone.iter().any(|(g, _)| g == id))
+                || self.operations().enumerate().any(|(k, o)| o.hides(k == 0) && o.id() == id)
+        };
+        if let Operation::Reorder { rows: kept, .. } = &active.operation
+            && kept.iter().any(|r| !is_hidden(&r.id))
+        {
+            return true;
+        }
+        let Some(inbox) = inbox else { return false };
+        let is_listed = |id: &str| inbox.queued().any(|i| i.id == id && !is_hidden(&i.id));
+        let is_replacement = |id: &str| {
+            self.operations().any(|o| {
+                matches!(o, Operation::Edit(e) if e.moved.iter().any(|(old, next)| next == id && is_listed(old)))
+            })
+        };
+        if let Operation::Reorder { rows: kept, moved, .. } = &active.operation {
+            inbox.queued().any(|i| {
+                !is_hidden(&i.id)
+                    && !kept.iter().any(|r| r.id == i.id)
+                    && !moved.iter().any(|(_, n)| n == &i.id)
+                    && !is_replacement(&i.id)
+            })
+        } else {
+            inbox.queued().any(|i| !is_hidden(&i.id) && !is_replacement(&i.id))
         }
     }
 

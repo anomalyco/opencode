@@ -69,6 +69,19 @@ pub mod transfer {
 }
 
 pub fn rows(host: &App, session: &str) -> Vec<machine::Row> { split::rows(host, session) }
+
+/// Whether [`rows`] would return at least one visible row, without allocating or reading labels.
+pub fn has_rows(host: &App, session: &str) -> bool {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if split::ready_module(host).is_none() {
+        return !crate::send_failed::split::rows(host, session).is_empty();
+    }
+    let inbox = host.inboxes.get(session);
+    match host.kernel.slots.get(&QUEUE_OPS).for_server(host.checkout.active_untracked()).get(session) {
+        Some(q) => q.has_rows(inbox),
+        None => inbox.is_some_and(|i| i.queued().next().is_some()),
+    }
+}
 pub fn panel(host: &App, p: &Pal, session: &str, busy: bool) -> El { split::panel(host, p, session, busy) }
 
 pub fn alternate_hint_for_room<H: QueueHost + 'static>(p: &Pal, room_key: &str, sm: bool, steer: bool, has_queue: bool) -> Option<El> {
