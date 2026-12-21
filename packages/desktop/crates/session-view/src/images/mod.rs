@@ -46,6 +46,12 @@ pub use viewer::{Strip, Viewing, opens, poll, shown, view_image, viewer};
 /// Newest message window checked by `transcript_ready` (matches `session_pages::LATEST`).
 pub const LATEST: usize = 12;
 
+enum WaitFor {
+    Pixels,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Layout,
+}
+
 const SMALL: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 
 /// `outline-photo` (`icons/catalog.ts`), shown inside a failed image tile
@@ -222,7 +228,13 @@ impl MediaStore {
     /// newest-first cap and pixel budget so excess screenshots stay demand-loaded on mount
     /// instead of hashing on the UI thread or self-evicting `PIXEL_BUDGET` while opening.
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] #[inline] pub fn transcript_ready(&self, t: &Transcript) -> bool { self.transcript_ready_impl(t) }
-    fn transcript_ready_impl(&self, t: &Transcript) -> bool {
+    fn transcript_ready_impl(&self, t: &Transcript) -> bool { self.poll_transcript(t, WaitFor::Pixels) }
+
+    /// Start the same image work, but release the opening hold once tiles can reserve space.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn poll_transcript_layout(&self, t: &Transcript) -> bool { self.poll_transcript(t, WaitFor::Layout) }
+
+    fn poll_transcript(&self, t: &Transcript, wait: WaitFor) -> bool {
         let scale = display_scale();
         let (mut ready, mut checked, mut weight) = (true, 0usize, 0usize);
         let window = &t.messages[t.messages.len().saturating_sub(LATEST)..];
@@ -232,11 +244,16 @@ impl MediaStore {
                 if !decodable(&f.mime) || (f.media.is_none() && f.bytes.is_empty()) || checked >= cache::PREPARE_MAX_IMAGES {
                     continue;
                 }
-                let w = scaled_weight(self.natural_size(f), max_px);
+                let size = self.natural_size(f);
+                let w = scaled_weight(size, max_px);
                 if checked > 0 && weight + w > cache::PREPARE_PIXEL_BUDGET { continue; }
                 checked += 1;
                 weight += w;
-                ready &= self.image_sized(f, max_pt).is_some_and(|i| i.is_ready())
+                // A ref can retain its size after eviction. Always start the read, which
+                // can also discover the dimensions of a ref that just finished fetching.
+                let image = self.image_sized(f, max_pt);
+                if matches!(wait, WaitFor::Layout) && (size.is_some() || self.natural_size(f).is_some()) { continue; }
+                ready &= image.is_some_and(|i| i.is_ready())
                     || matches!(self.fetched(f), Some(Fetched::Failed(_)));
             }
         });
