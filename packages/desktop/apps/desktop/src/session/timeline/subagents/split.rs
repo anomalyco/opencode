@@ -118,7 +118,7 @@ fn build_module() -> SubagentsModule {
         shells_sync_capsule: |s, active| shells::sync_capsule(s, active),
         jobs_list_all: |s| jobs::list_all(s),
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        jobs_seed_all: sync::seed_jobs_all,
+        jobs_seed_all: |s, value| jobs::seed_all(s, opencode_kit::model::parse_jobs(value)),
         jobs_list: |s, sid| jobs::list(s, sid),
         jobs_reset: |s| jobs::reset(s),
         jobs_event: |s, ty, data| jobs::event(s, ty, data),
