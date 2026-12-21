@@ -35,6 +35,20 @@ pub enum LoadState {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InternalState {
+    Idle,
+    Loading,
+    /// Retrying after a prior failure; keeps the fallback toast visible during backoff.
+    Retrying {
+        stale: bool,
+    },
+    Failed {
+        stale: bool,
+    },
+    Ready,
+}
+
 #[derive(Clone, Copy)]
 struct ToastHooks {
     view: fn(&dyn Any, &Pal) -> Option<El>,
@@ -49,8 +63,7 @@ static HOOKS: OnceLock<ToastHooks> = OnceLock::new();
 thread_local! {
     static READY_GEN: Tracked<()> = Tracked::new(());
     static MEMO_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
-    static LOAD_STATE: Cell<LoadState> = const { Cell::new(LoadState::Idle) };
-    static LOAD_FAILED: Cell<bool> = const { Cell::new(false) };
+    static LOAD_STATE: Cell<InternalState> = const { Cell::new(InternalState::Idle) };
     static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
     static HOST_RELOAD: Cell<Option<fn()>> = const { Cell::new(None) };
     static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
@@ -94,12 +107,22 @@ pub fn register_reload(reload: fn()) {
 
 /// Updates the mirrored split load state, bumping readiness tokens on change.
 pub fn set_load_state(next: LoadState) {
-    match next {
-        LoadState::Failed { .. } => LOAD_FAILED.set(true),
-        LoadState::Ready => LOAD_FAILED.set(false),
-        LoadState::Idle | LoadState::Loading => {}
-    }
-    if LOAD_STATE.replace(next) != next {
+    let prev = LOAD_STATE.get();
+    let updated = match next {
+        LoadState::Idle => InternalState::Idle,
+        LoadState::Loading => match prev {
+            InternalState::Failed { stale } | InternalState::Retrying { stale } => {
+                InternalState::Retrying { stale }
+            }
+            InternalState::Idle | InternalState::Loading | InternalState::Ready => {
+                InternalState::Loading
+            }
+        },
+        LoadState::Failed { stale } => InternalState::Failed { stale },
+        LoadState::Ready => InternalState::Ready,
+    };
+    if updated != prev {
+        LOAD_STATE.set(updated);
         MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
         READY_GEN.with(Tracked::touch);
     }
@@ -108,11 +131,10 @@ pub fn set_load_state(next: LoadState) {
 #[inline]
 fn failed_stale() -> Option<bool> {
     match LOAD_STATE.get() {
-        LoadState::Failed { stale } => Some(stale),
         // Keep the fallback visible across transient retries after a prior failure so queued
         // offline error toasts do not vanish during backoff.
-        _ if LOAD_FAILED.get() => Some(false),
-        _ => None,
+        InternalState::Failed { stale } | InternalState::Retrying { stale } => Some(stale),
+        InternalState::Idle | InternalState::Loading | InternalState::Ready => None,
     }
 }
 
@@ -128,6 +150,8 @@ fn fallback_button(p: &Pal, key: String, label: String, primary: bool) -> El {
         .label(label.clone())
         .h(24.0)
         .px(9.0)
+        .min_w(0.0)
+        .max_w_full()
         .radius(4.0)
         .center();
     let styled = if primary {
@@ -140,7 +164,7 @@ fn fallback_button(p: &Pal, key: String, label: String, primary: bool) -> El {
         .press(p.pressed)
         .focusable(true)
         .focus_inset(p)
-        .child(text(label).font(BODY_MED).color(p.text))
+        .child(text(label).font(BODY_MED).color(p.text).truncate())
 }
 
 fn fallback_actions<S: ToastHost>(
@@ -321,7 +345,7 @@ pub(super) fn request_load() {
     if HOOKS.get().is_some() {
         return;
     }
-    if LOAD_STATE.get() == LoadState::Idle
+    if LOAD_STATE.get() == InternalState::Idle
         && !LOAD_REQ.replace(true)
         && let Some(wake) = HOST_WAKE.get()
     {
@@ -334,8 +358,8 @@ pub(super) fn request_load_or_retry() {
         return;
     }
     match LOAD_STATE.get() {
-        LoadState::Idle => request_load(),
-        LoadState::Failed { stale: false } => {
+        InternalState::Idle => request_load(),
+        InternalState::Failed { stale: false } => {
             RETRY_REQ.set(true);
             LOAD_REQ.set(true);
             set_load_state(LoadState::Loading);
@@ -343,7 +367,10 @@ pub(super) fn request_load_or_retry() {
                 wake();
             }
         }
-        LoadState::Loading | LoadState::Ready | LoadState::Failed { stale: true } => {}
+        InternalState::Loading
+        | InternalState::Retrying { .. }
+        | InternalState::Ready
+        | InternalState::Failed { stale: true } => {}
     }
 }
 
@@ -387,7 +414,7 @@ pub(super) fn key<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return (h.key)(s, ev, tx);
     }
     if !s.toast().stack.entries().is_empty() {
-        if LOAD_FAILED.get() {
+        if failed_stale().is_some() {
             let s_ref: &S = s;
             let can_dismiss =
                 s_ref.toast().current().is_some_and(|e| !has_unrenderable_custom(s_ref, e));
