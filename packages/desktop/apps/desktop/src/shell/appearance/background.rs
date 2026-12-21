@@ -26,7 +26,7 @@ pub use super::adapter::{
     background_has_due_timer as has_due_timer, background_hint as hint,
     background_hint_version as hint_version, background_key as key, background_poll as poll,
 };
-use super::host::{AppearanceHost, BackgroundFocusOrigin};
+use super::host::{AppearanceHost, BackgroundFocusOrigin, BackgroundHandoff};
 
 /// The hint's accessible label: "Press ⌃B to move running work to the background".
 pub fn hint_label() -> String {
@@ -224,7 +224,6 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
             focused: tx.focused(),
             in_timeline: tx.focus_within("timeline"),
             focus_visible: tx.focus_visible(),
-            input_waiting: tx.input_waiting(),
             frame,
             now_ms,
         };
@@ -249,8 +248,17 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     }
     if let Some(session) = handoff_session {
         host.handoff_background_focus(&session, BackgroundFocusOrigin::Hint, tx);
-    } else if let Some(focus) = row_focus {
-        host.handoff_background_focus(&focus.session, focus.origin, tx);
+    } else if let Some(focus) = row_focus
+        && let BackgroundHandoff::Applied { set_composer, set_dock_text } =
+            host.handoff_background_focus(&focus.session, focus.origin, tx)
+        && frame != 0
+    {
+        host.background_mut().row_handoff = RowHandoff::Rescued {
+            frame,
+            session: focus.session,
+            set_composer,
+            set_dock_text,
+        };
     }
     fx.changed
 }
@@ -349,33 +357,31 @@ enum RowHandoff {
     Settling { watch: RowWatch, since_frame: u64 },
     /// Post-unmount commit kept `origin_key`; checks one final frame for any deferred unmount.
     Checking { watch: RowWatch, since_frame: u64 },
-    /// Focus dropped while `tx.input_waiting()` was true; defers one frame so queued input can
-    /// drain and cancel before rescuing (never defers a second time).
-    Deferred { watch: RowWatch, since_frame: u64 },
+    /// Handed focus off on `frame`; passively retained until the next frame (zero wake) so a
+    /// same-frame pointer press drained into `.on_any_press` after `poll` can cancel it.
+    Rescued { frame: u64, session: String, set_composer: bool, set_dock_text: bool },
 }
 
 impl RowHandoff {
     fn watch(&self) -> Option<&RowWatch> {
         match self {
-            RowHandoff::Idle => None,
+            RowHandoff::Idle | RowHandoff::Rescued { .. } => None,
             RowHandoff::AwaitingPaletteCommit { watch, .. }
             | RowHandoff::AwaitingPaletteReturn { watch, .. }
             | RowHandoff::Waiting(watch)
             | RowHandoff::Settling { watch, .. }
-            | RowHandoff::Checking { watch, .. }
-            | RowHandoff::Deferred { watch, .. } => Some(watch),
+            | RowHandoff::Checking { watch, .. } => Some(watch),
         }
     }
 
     fn deadline(&self) -> Option<i64> {
         match self {
-            RowHandoff::Idle => None,
+            RowHandoff::Idle | RowHandoff::Rescued { .. } => None,
             RowHandoff::Waiting(w) => Some(w.deadline_ms),
             RowHandoff::AwaitingPaletteCommit { .. }
             | RowHandoff::AwaitingPaletteReturn { .. }
             | RowHandoff::Settling { .. }
-            | RowHandoff::Checking { .. }
-            | RowHandoff::Deferred { .. } => Some(i64::MIN),
+            | RowHandoff::Checking { .. } => Some(i64::MIN),
         }
     }
 
@@ -391,7 +397,6 @@ struct RowPoll<'a> {
     focused: Option<&'a str>,
     in_timeline: bool,
     focus_visible: bool,
-    input_waiting: bool,
     frame: u64,
     now_ms: i64,
 }
@@ -406,9 +411,12 @@ fn step_row_handoff(
     input: RowPoll<'_>,
     still_running: impl Fn(&str, &str) -> bool,
 ) -> (Option<RowHandoff>, Option<RowFocus>) {
+    let frame = input.frame;
+    if let RowHandoff::Rescued { frame: rescued_frame, .. } = state {
+        return ((frame != *rescued_frame).then_some(RowHandoff::Idle), None);
+    }
     let Some(watch) = state.watch() else { return (None, None) };
     let dropped = focus_dropped(input.focused, &watch.session);
-    let frame = input.frame;
     if input.active != Some(watch.session.as_str())
         || (watch.was_focus_visible && !input.focus_visible)
     {
@@ -419,14 +427,13 @@ fn step_row_handoff(
             state,
             RowHandoff::Settling { since_frame, .. }
                 | RowHandoff::Checking { since_frame, .. }
-                | RowHandoff::Deferred { since_frame, .. }
                 if dropped && frame != 0 && frame != *since_frame
         );
         return (Some(RowHandoff::Idle), rescue.then(|| watch.focus()));
     }
     let on_origin = input.focused == Some(watch.origin_key.as_str());
     match state {
-        RowHandoff::Idle => (None, None),
+        RowHandoff::Idle | RowHandoff::Rescued { .. } => (None, None),
         RowHandoff::AwaitingPaletteCommit { since_frame, .. }
         | RowHandoff::AwaitingPaletteReturn { since_frame, .. } => {
             if frame == 0 || frame == *since_frame {
@@ -465,9 +472,6 @@ fn step_row_handoff(
                 return (None, None);
             }
             if dropped {
-                if input.input_waiting {
-                    return (Some(RowHandoff::Deferred { watch: watch.clone(), since_frame: frame }), None);
-                }
                 return (Some(RowHandoff::Idle), Some(watch.focus()));
             }
             if !on_origin || !input.in_timeline {
@@ -488,9 +492,6 @@ fn step_row_handoff(
                 return (None, None);
             }
             if dropped {
-                if input.input_waiting {
-                    return (Some(RowHandoff::Deferred { watch: watch.clone(), since_frame: frame }), None);
-                }
                 return (Some(RowHandoff::Idle), Some(watch.focus()));
             }
             if on_origin
@@ -498,23 +499,6 @@ fn step_row_handoff(
                 && let Some(pruned) = watch.prune_running(&still_running)
             {
                 return (Some(RowHandoff::Settling { watch: pruned, since_frame: frame }), None);
-            }
-            (Some(RowHandoff::Idle), None)
-        }
-        RowHandoff::Deferred { since_frame, .. } => {
-            if frame == 0 || frame == *since_frame {
-                return (None, None);
-            }
-            if dropped {
-                return (Some(RowHandoff::Idle), Some(watch.focus()));
-            }
-            if on_origin && input.in_timeline {
-                if let Some(pruned) = watch.prune_running(&still_running) {
-                    return (Some(RowHandoff::Settling { watch: pruned, since_frame: frame }), None);
-                }
-                if !watch.parts.is_empty() {
-                    return (Some(RowHandoff::Waiting(watch.clone())), None);
-                }
             }
             (Some(RowHandoff::Idle), None)
         }
@@ -585,12 +569,31 @@ fn arm_row_handoff(
 /// Cancels any pending post-move row-focus watch on a pointer press (including blank-space clicks
 /// when focus originated from a pointer). Returns true when a watch was cleared.
 pub(super) fn cancel_row_handoff_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
-    if matches!(host.background_untracked().row_handoff, RowHandoff::Idle) {
-        return false;
-    }
+    let rescued = match &host.background_untracked().row_handoff {
+        RowHandoff::Idle => return false,
+        RowHandoff::Rescued { frame, session, set_composer, set_dock_text } => {
+            Some((*frame, session.clone(), *set_composer, *set_dock_text))
+        }
+        _ => None,
+    };
     host.background_mut().row_handoff = RowHandoff::Idle;
     let bg = host.background_untracked();
     sync_wake(ROW_HANDOFF_WAKE, &bg.row_wake, host.now_ms(), None, tx);
+    if let Some((frame, session, set_composer, set_dock_text)) = rescued
+        && frame != 0
+        && tx.frame_id() == frame
+        && focus_dropped(tx.focused(), &session)
+    {
+        // `queue::merge` folds `tx.blur` with `|=` without clearing `tx.cold.focus_to`, and
+        // `latch_focus` applies `focus_to` after `blur`. Step `blur()` (clearing any stale
+        // `handoff` on `Focus::None`) and overwrite `focus_to` with an empty-scope
+        // `FocusAsk::Focus` (rejected by `in_focus_scope` / `link_target`, never arming
+        // `focus_owed`, and never turning into `FocusRequest::Blur` that would clobber a
+        // subsequent `Action::FocusControl` or `Action::Focus` from the same press).
+        tx.blur();
+        tx.focus_in("", "", false);
+        host.revert_background_rescue(set_composer && tx.focused() != Some("prompt"), set_dock_text);
+    }
     true
 }
 

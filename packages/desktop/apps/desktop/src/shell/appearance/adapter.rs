@@ -23,7 +23,7 @@ use super::background::Background;
 #[cfg(not(target_arch = "wasm32"))]
 use super::custom_themes::{CUSTOM_THEMES, ObservedDir};
 use super::fonts::CommitMonoSource;
-use super::host::{AppearanceHost, BackgroundFocusOrigin, LaunchEnv};
+use super::host::{AppearanceHost, BackgroundFocusOrigin, BackgroundHandoff, LaunchEnv};
 #[cfg(feature = "knobs")]
 use super::knobs::{SAVED_KNOBS, SavedKnobs};
 use super::language::Applied;
@@ -409,12 +409,17 @@ impl AppearanceHost for App {
         }
     }
 
-    fn handoff_background_focus(&mut self, session: &str, origin: BackgroundFocusOrigin, tx: &mut Tx) {
+    fn handoff_background_focus(
+        &mut self,
+        session: &str,
+        origin: BackgroundFocusOrigin,
+        tx: &mut Tx,
+    ) -> BackgroundHandoff {
         if self.active_session_id() != Some(session)
             || !self.on_active_peer()
             || self.settings_open()
         {
-            return;
+            return BackgroundHandoff::Skipped;
         }
         let (was_screen_reader, ring) = match origin {
             BackgroundFocusOrigin::Hint => (false, tx.by_keys() || tx.focus_visible()),
@@ -425,26 +430,43 @@ impl AppearanceHost for App {
         let assistive = <App as session_view::TimelineHost>::assistive(self);
         if was_screen_reader && assistive {
             if self.fixture_run.stage.is_some() {
-                return;
+                return BackgroundHandoff::Skipped;
             }
             if Tracked::untracked(&self.composer).focused {
                 self.composer.focused = false;
             }
             tx.focus("timeline", ring);
-            return;
+            return BackgroundHandoff::Applied { set_composer: false, set_dock_text: false };
         }
+        let prev_composer = Tracked::untracked(&self.composer).focused;
+        let prev_dock_text = session_view::dock::question::takes_text(self);
         let can_compose = !crate::location_missing::replaces_composer(self);
-        if self.focus_session_entry(can_compose, ring, tx)
-            == crate::question::SessionEntryFocus::Skipped
-        {
-            if Tracked::untracked(&self.composer).focused {
-                self.composer.focused = false;
+        match self.focus_session_entry(can_compose, ring, tx) {
+            crate::question::SessionEntryFocus::StageHeld => BackgroundHandoff::Skipped,
+            crate::question::SessionEntryFocus::Focused => BackgroundHandoff::Applied {
+                set_composer: !prev_composer && Tracked::untracked(&self.composer).focused,
+                set_dock_text: !prev_dock_text && session_view::dock::question::takes_text(self),
+            },
+            crate::question::SessionEntryFocus::Skipped => {
+                if Tracked::untracked(&self.composer).focused {
+                    self.composer.focused = false;
+                }
+                if assistive {
+                    tx.focus("timeline", ring);
+                } else {
+                    tx.focus(format!("scroll-{session}"), ring);
+                }
+                BackgroundHandoff::Applied { set_composer: false, set_dock_text: false }
             }
-            if assistive {
-                tx.focus("timeline", ring);
-            } else {
-                tx.focus(format!("scroll-{session}"), ring);
-            }
+        }
+    }
+
+    fn revert_background_rescue(&mut self, set_composer: bool, set_dock_text: bool) {
+        if set_composer && Tracked::untracked(&self.composer).focused {
+            self.composer.focused = false;
+        }
+        if set_dock_text {
+            self.question_leave_field();
         }
     }
 }

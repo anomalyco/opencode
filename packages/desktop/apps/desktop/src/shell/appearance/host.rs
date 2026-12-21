@@ -66,6 +66,14 @@ pub(crate) enum BackgroundFocusOrigin {
     Timeline { was_screen_reader: bool, ring: bool },
 }
 
+/// Outcome of [`AppearanceHost::handoff_background_focus`], recording any text-field flags it set
+/// so a same-frame pointer press can roll back a post-move rescue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BackgroundHandoff {
+    Skipped,
+    Applied { set_composer: bool, set_dock_text: bool },
+}
+
 /// Non-generic, object-safe per-window host boundary for appearance, language, text rendering,
 /// custom themes, background-work hints, and live knobs.
 pub(crate) trait AppearanceHost {
@@ -162,7 +170,13 @@ pub(crate) trait AppearanceHost {
     fn dispatch_background_fixture(&mut self, session: &str, parts: &[String]);
     fn dispatch_background_live(&mut self, session: String, quiet: bool) -> bool;
     fn dispatching_restore_focus(&self) -> Option<String>;
-    fn handoff_background_focus(&mut self, session: &str, origin: BackgroundFocusOrigin, tx: &mut Tx);
+    fn handoff_background_focus(
+        &mut self,
+        session: &str,
+        origin: BackgroundFocusOrigin,
+        tx: &mut Tx,
+    ) -> BackgroundHandoff;
+    fn revert_background_rescue(&mut self, set_composer: bool, set_dock_text: bool);
 }
 
 /// Bridges a one-shot settings mutation across the object-safe
