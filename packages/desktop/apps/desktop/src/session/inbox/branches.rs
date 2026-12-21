@@ -6,10 +6,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use opencode_kit::servers::ServerKey;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 use rustc_hash::FxHashMap;
 
 use crate::Source;
@@ -24,6 +23,8 @@ pub(super) const BRANCH_RETRY_LIMIT: u32 = 2;
 /// `CHECKOUT_PLACEHOLDER_DELAY_MS` (`new-session/workspace/checkout-machine.ts:2`): wait 250 ms
 /// before showing the skeleton pill so fast `/api/vcs` loads paint the branch name directly.
 const CHECKOUT_PLACEHOLDER_DELAY: f64 = 0.25;
+/// Unique even ASCII `WakeKey` (`b"inbx_brp"`, LSB `0`) for branch placeholder and retry timers.
+const INBOX_BRANCH_WAKE_KEY: WakeKey = WakeKey::new(0x696e_6278_5f62_7270);
 
 type BranchKey = (ServerKey, Box<str>);
 
@@ -336,7 +337,7 @@ impl Branches {
         }
         let mut next_due = None::<f64>;
         if self.in_flight_timers > 0 {
-            let mut note_due = |due: f64| next_due = Some(next_due.map_or(due, |d| d.min(due)));
+            let mut note_due = |due: f64| if now.is_finite() && due.is_finite() { next_due = Some(next_due.map_or(due, f64::min)); };
             for dirs in self.by_dir.values() {
                 for b in dirs.values() {
                     match b {
@@ -364,7 +365,7 @@ impl Branches {
         }
         match (self.wake, next_due) {
             (BranchWake::Idle, None) => {}
-            (BranchWake::Armed(prev), Some(due)) if prev > now + 1e-9 && prev <= due + 1e-9 => {}
+            (BranchWake::Armed(prev), Some(due)) if prev > now + 1e-9 && prev.to_bits() == due.to_bits() => {}
             _ => return false,
         }
         if !matches!(s, Source::Live { .. }) {
@@ -480,9 +481,6 @@ impl Branches {
             if landed.is_empty() { self.has_landed.store(false, Ordering::Relaxed); }
             let _ = shrink_vec(&mut *landed);
         }
-        if self.in_flight_timers == 0 {
-            self.wake = BranchWake::Idle;
-        }
         let _ = shrink_map(&mut self.by_dir);
         let _ = shrink_vec(&mut self.queue);
         let _ = shrink_vec(&mut self.local_observed);
@@ -553,9 +551,6 @@ impl Branches {
             if landed.is_empty() { self.has_landed.store(false, Ordering::Relaxed); }
             (landed.len() != prev) | shrink_vec(&mut *landed)
         };
-        if self.in_flight_timers == 0 {
-            self.wake = BranchWake::Idle;
-        }
         shrunk |= shrink_map(&mut self.by_dir) | shrink_vec(&mut self.queue) | shrink_vec(&mut self.local_observed);
         if dropped_ok { self.version = self.version.wrapping_add(1); }
         dropped_any || (self.queue.len() + self.local_observed.len() != before) || landed_changed || shrunk
@@ -564,6 +559,40 @@ impl Branches {
     fn loading(&self) -> usize {
         if self.in_flight_timers == 0 { return 0; }
         self.by_dir.values().map(|dirs| dirs.values().filter(|b| matches!(b, Branch::Loading { .. })).count()).sum()
+    }
+
+    fn earliest_due(&self) -> Option<f64> {
+        if self.in_flight_timers == 0 { return None; }
+        let mut next = None::<f64>;
+        let mut note = |due: f64| if due.is_finite() { next = Some(next.map_or(due, f64::min)); };
+        for dirs in self.by_dir.values() {
+            for b in dirs.values() {
+                match b {
+                    Branch::Queued { since: Some(t), skeleton: false, .. }
+                    | Branch::Loading { since: t, skeleton: false, .. } => note(*t + CHECKOUT_PLACEHOLDER_DELAY),
+                    Branch::Retrying { due, since, skeleton, .. } => {
+                        if !*skeleton { note(*since + CHECKOUT_PLACEHOLDER_DELAY); }
+                        note(*due);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        next
+    }
+
+    fn sync_wake(&mut self, due: Option<f64>, now: f64, tx: &mut Tx) {
+        if now.is_finite() && let Some(at) = due.filter(|d| d.is_finite()) {
+            let clock = tx.clock();
+            if matches!(self.wake, BranchWake::Armed(prev) if prev > clock && prev > now + 1e-9 && prev.to_bits() == at.to_bits()) { return; }
+            self.wake = BranchWake::Armed(at);
+            tx.wake_at_key(INBOX_BRANCH_WAKE_KEY, at);
+            return;
+        }
+        if matches!(self.wake, BranchWake::Armed(_)) {
+            self.wake = BranchWake::Idle;
+            tx.cancel_wake(INBOX_BRANCH_WAKE_KEY);
+        }
     }
 
     /// Takes in finished loads, starts due retries and fills the free slots. True on a change.
@@ -608,59 +637,28 @@ impl Branches {
                 }
             }
         }
-        let mut next_due = None::<f64>;
         if self.in_flight_timers > 0 {
-            let mut note_due = |due: f64| next_due = Some(next_due.map_or(due, |d| d.min(due)));
             for (srv, dirs) in &mut self.by_dir {
                 for (norm, b) in dirs {
                     match b {
                         Branch::Queued { since, skeleton, .. } => {
                             let t = *since.get_or_insert(now);
-                            if !*skeleton {
-                                if now - t >= CHECKOUT_PLACEHOLDER_DELAY {
-                                    *skeleton = true;
-                                    changed = true;
-                                } else {
-                                    note_due(t + CHECKOUT_PLACEHOLDER_DELAY);
-                                }
-                            }
+                            if !*skeleton && now - t >= CHECKOUT_PLACEHOLDER_DELAY { (*skeleton, changed) = (true, true); }
                         }
-                        Branch::Loading { since, skeleton, .. } if !*skeleton => {
-                            if now - *since >= CHECKOUT_PLACEHOLDER_DELAY {
-                                *skeleton = true;
-                                changed = true;
-                            } else {
-                                note_due(*since + CHECKOUT_PLACEHOLDER_DELAY);
-                            }
+                        Branch::Loading { since, skeleton, .. } if !*skeleton && now - *since >= CHECKOUT_PLACEHOLDER_DELAY => {
+                            (*skeleton, changed) = (true, true);
                         }
                         Branch::Retrying { failures, due, since, skeleton, dir } => {
-                            if !*skeleton {
-                                if now - *since >= CHECKOUT_PLACEHOLDER_DELAY {
-                                    *skeleton = true;
-                                    changed = true;
-                                } else {
-                                    note_due(*since + CHECKOUT_PLACEHOLDER_DELAY);
-                                }
-                            }
+                            if !*skeleton && now - *since >= CHECKOUT_PLACEHOLDER_DELAY { (*skeleton, changed) = (true, true); }
                             if *due <= now + 1e-9 {
                                 let raw = dir.clone();
                                 *b = Branch::Queued { failures: *failures, since: Some(*since), skeleton: *skeleton };
                                 self.queue.push(((srv.clone(), norm.clone()), raw));
-                            } else {
-                                note_due(*due);
                             }
                         }
                         _ => {}
                     }
                 }
-            }
-        }
-        match (self.wake, next_due) {
-            (_, None) => self.wake = BranchWake::Idle,
-            (BranchWake::Armed(prev), Some(due)) if prev > now + 1e-9 && prev <= due + 1e-9 => {}
-            (_, Some(due)) => {
-                self.wake = BranchWake::Armed(due);
-                tx.wake_at(due);
             }
         }
         let Source::Live { server, .. } = s else {
@@ -673,6 +671,8 @@ impl Branches {
                 changed = true;
             }
             self.local_observed.clear();
+            let due = self.earliest_due();
+            self.sync_wake(due, now, tx);
             return changed;
         };
         // Passive Inbox/Home rows on a local server read `.git/HEAD` directly off-thread,
@@ -731,9 +731,6 @@ impl Branches {
             let Branch::Queued { failures, since, skeleton } = *slot else { continue };
             let since = since.unwrap_or(now);
             let skeleton = skeleton || now - since >= CHECKOUT_PLACEHOLDER_DELAY;
-            if !skeleton {
-                tx.wake_after(Duration::from_secs_f64((since + CHECKOUT_PLACEHOLDER_DELAY - now).max(0.0)));
-            }
             *slot = Branch::Loading { failures, since, skeleton };
             let (server, landed, has_landed, wake) =
                 (server.clone(), Arc::clone(&self.landed), Arc::clone(&self.has_landed), waker.cloned());
@@ -772,6 +769,8 @@ impl Branches {
                 break;
             }
         }
+        let due = self.earliest_due();
+        self.sync_wake(due, now, tx);
         changed
     }
 }
