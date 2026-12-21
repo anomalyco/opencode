@@ -330,7 +330,9 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
     let opened = matches!(event, Event::StreamUp);
     let stream_down = matches!(event, Event::StreamDown { .. });
     let call_intercepted = matches!(event, Event::CallIntercepted { .. });
-    let stream_closed = matches!(event, Event::StreamDown { .. } | Event::Unanswered { .. } | Event::Unauthorized | Event::Unreachable { .. });
+    let probe_failed = matches!(event, Event::Unauthorized | Event::Unreachable { .. });
+    let link_failed = stream_down || call_intercepted || matches!(event, Event::Unanswered { .. } | Event::NetworkChanged | Event::CallFailed { .. } | Event::FirstReadsSlow { .. });
+    let stream_closed = probe_failed || matches!(event, Event::StreamDown { .. } | Event::Unanswered { .. });
     let effects = state.step(event);
     let signed_out = matches!(state, Link::SignedOut);
     if opened {
@@ -349,7 +351,10 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
     if online_now {
         s.services.server_links.states.remove(server);
     } else {
-        if matches!(s.services.server_links.heard.get(server), None | Some(Probe::Unknown)) && let Some(a) = crate::servers::health::settled_healthy(&key) { s.services.server_links.heard.insert(server.to_owned(), Probe::Answering(a)); }
+        if (link_failed || probe_failed) && let Some(b) = crate::servers::health::settled_healthy(&key) {
+            let cur = s.services.server_links.heard.get(server).copied().unwrap_or(Probe::Unknown);
+            if !matches!(cur, Probe::Answering(a) if a >= b) && (link_failed || matches!(cur, Probe::Unknown | Probe::Answering(_))) { s.services.server_links.heard.insert(server.to_owned(), Probe::Answering(b)); }
+        }
         if s.services.server_links.states.get(server) != Some(&state) { s.services.server_links.states.insert(server.to_owned(), state); }
     }
     // `health::streaming` is strictly true iff a real `/api/event` SSE stream is open AND `Link`
