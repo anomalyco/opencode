@@ -91,7 +91,7 @@ impl PdfPreviewEntry {
                 *p = P::Attached { tab_id, last_loading: true, last_load_error: None, pending: PendingNav::Idle };
                 return old;
             }
-            (p, E::TabDetached(closed)) if matches!(p, P::Attached { tab_id, .. } if *tab_id == closed) => {
+            (p, E::TabDetached(closed)) if matches!(&*p, P::Attached { tab_id, .. } if *tab_id == closed) => {
                 *p = P::Spawning;
                 return Some(closed);
             }
