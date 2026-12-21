@@ -302,7 +302,7 @@ pub const CODE_FONTS: [Font; 3] = [
 pub(crate) const PLATFORM_FONT_FAMILY: &str = "Rune Platform";
 
 /// Returns `true` when `a` and `b` match ignoring ASCII case and whitespace.
-pub(crate) fn matches_font_name(a: &str, b: &str) -> bool {
+pub fn matches_font_name(a: &str, b: &str) -> bool {
     a.chars()
         .filter(|c| !c.is_whitespace())
         .map(|c| c.to_ascii_lowercase())
