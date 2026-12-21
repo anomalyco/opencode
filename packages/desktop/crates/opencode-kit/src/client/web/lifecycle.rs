@@ -13,6 +13,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use super::ProbePolicy;
 use super::machine::{ClockSample, ConnectionSnapshot, PageEffect, PageEvent, PageState, Visibility, page_step};
+use crate::async_task::spawn_async;
 use crate::client::Server;
 use crate::client::worker::CONNECT_TIMEOUT;
 
@@ -350,9 +351,9 @@ fn apply_page_event_inner(control: &Rc<RefCell<PageControl>>, event: PageEvent, 
     }
     if let Some(launch) = probe_launch {
         let c = Rc::clone(control);
-        wasm_bindgen_futures::spawn_local(async move {
+        drop(spawn_async("web-lifecycle-probe", async move {
             run_probe(c, launch, ProbePolicy::Cached).await;
-        });
+        }));
     }
 }
 
@@ -648,9 +649,9 @@ impl Drop for StreamGuard {
         }
         if let Some(reader) = self.reader.take() {
             let cancel = reader.cancel();
-            wasm_bindgen_futures::spawn_local(async move {
+            drop(spawn_async("web-cancel-reader", async move {
                 JsFuture::from(cancel).await.ok();
-            });
+            }));
         }
         self.abort.abort();
     }

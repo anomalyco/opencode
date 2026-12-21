@@ -41,6 +41,7 @@ use self::machine::{ClockSample, PageEvent};
 use super::sse::FrameAccumulator;
 use super::worker::{CONNECT_TIMEOUT, StreamEffect, StreamEvent, StreamState, stream_step};
 use super::{Incoming, Server};
+use crate::async_task::spawn_async;
 use crate::servers::probe::{
     PROBE_RETRIES, PROBE_RETRY_DELAY, ProbeResult, ServerInfo, clear_intercepted, note_intercepted,
 };
@@ -110,7 +111,7 @@ pub(super) fn read_events(server: &Server, idle: Duration, inbox_tx: &Sender<Inc
 pub(super) fn start_events(server: &Server, idle: Duration, inbox_tx: &Sender<Incoming>, wake: &Waker) -> WebStreamHandle {
     let (handle, id, closed) = WebStreamHandle::new();
     let (server, inbox_tx, wake) = (server.clone(), inbox_tx.clone(), wake.clone());
-    wasm_bindgen_futures::spawn_local(async move {
+    drop(spawn_async("web-events", async move {
         if closed.load(Ordering::Acquire) {
             return;
         }
@@ -197,7 +198,7 @@ pub(super) fn start_events(server: &Server, idle: Duration, inbox_tx: &Sender<In
                 }
             }
         }
-    });
+    }));
     handle
 }
 
@@ -493,7 +494,7 @@ pub async fn probe_info_cached(
         Lookup::Wait(done, outcome, launch) => {
             if let Some((server_owned, key_task, fetch_timeout, resolve_fn)) = launch {
                 let outcome_task = Rc::clone(&outcome);
-                wasm_bindgen_futures::spawn_local(async move {
+                drop(spawn_async("web-info-probe", async move {
                     let (result, pid) = fetch_info_with_retries(&server_owned, fetch_timeout).await;
                     *outcome_task.borrow_mut() = Some((result.clone(), pid));
                     INFO_CACHE.with(|cache| {
@@ -505,7 +506,7 @@ pub async fn probe_info_cached(
                     if let Some(resolve) = resolve_fn {
                         resolve.call0(&JsValue::NULL).ok();
                     }
-                });
+                }));
             }
             if wait_probe_promise(done, timeout, caller_abort).await {
                 outcome.borrow().clone().unwrap_or((ProbeResult::Unreachable, None))
@@ -589,9 +590,9 @@ async fn fetch_info_with_retries(server: &Server, timeout: Duration) -> (ProbeRe
 fn cancel_body(resp: &web_sys::Response) {
     if let Some(body) = resp.body() {
         let cancel = body.cancel();
-        wasm_bindgen_futures::spawn_local(async move {
+        drop(spawn_async("web-cancel-body", async move {
             JsFuture::from(cancel).await.ok();
-        });
+        }));
     }
 }
 
