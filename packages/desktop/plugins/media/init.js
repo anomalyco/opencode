@@ -120,7 +120,10 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const env = {
         state, Server, Sessions, I18n, changed, reset, restart, page, total, kinds,
+        App: ctx.GetService("App"),
         Dialog: ctx.GetService("Dialog"),
+        Menu: ctx.GetService("Menu"),
+        System: ctx.GetService("System"),
         Workspace: ctx.GetService("Workspace"),
         Timeline: ctx.GetService("Timeline"),
         Images: ctx.GetService("Images"),
