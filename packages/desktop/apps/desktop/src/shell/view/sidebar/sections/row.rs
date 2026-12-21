@@ -44,7 +44,7 @@ pub(super) struct RowCtx<'a> {
     reduced_motion: bool,
     virtual_band: bool,
     show_hints: bool,
-    sidebar_w: f32,
+    title_clear_w: f32,
     touch_caps: Option<(u8, u8)>,
     pub(super) current_tab: Option<&'a str>,
     menu_on: Option<&'a Target>,
@@ -58,7 +58,7 @@ impl<'a> RowCtx<'a> {
     pub(super) fn new(s: &'a App, p: &Pal, show_hints: bool, virtual_band: bool) -> Self {
         // Keep enclosing `sidebar-list` subscribed to async project-icon loads even on per-row hits.
         let _ = &*s.appearance_state.icons;
-        let sidebar_w = *s.sidebar_w;
+        let title_clear_w = (*s.sidebar_w - super::super::INSET_START - super::super::INSET_END - ROW_CHROME_W).max(0.0) - END_CLEAR - TITLE_FIT_SLACK;
         let hover_none = session_view::style::hover_none();
         let actions = &s.settings.new_navigation.row_actions;
         let touch_caps = hover_none.then(|| {
@@ -83,7 +83,7 @@ impl<'a> RowCtx<'a> {
             reduced_motion,
             virtual_band,
             show_hints,
-            sidebar_w,
+            title_clear_w,
             touch_caps,
             current_tab,
             menu_on,
@@ -236,6 +236,7 @@ struct TabMeta<'a> {
     /// The session the hover's actions act on, and the actions turned on; none on a draft or a
     /// drag preview.
     act: Option<(ActionRow<'a>, &'a [RowAction])>,
+    single_title_layer: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -290,7 +291,7 @@ fn tab_meta<'a>(
         };
         (row, actions)
     });
-    TabMeta { uid, draft, face, target, marked, active, picked, raw_mark, muted, has_draft, heard, shortcut, line2, act }
+    TabMeta { uid, draft, face, target, marked, active, picked, raw_mark, muted, has_draft, heard, shortcut, line2, act, single_title_layer: false }
 }
 
 fn lookup_facts<'a>(
@@ -376,7 +377,7 @@ fn build_pill(
     p: &Pal,
     m: &TabMeta<'_>,
     uid: Option<&Rc<str>>,
-    sidebar_w: f32,
+    single_title_layer: bool,
     touch_cap: Option<u8>,
     show_hints: bool,
     hover_none: bool,
@@ -480,26 +481,18 @@ fn build_pill(
         None if preview_only => {
             row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(make_label().truncate_fade_width(TITLE_FADE / font.size))
         }
+        // Status-free, same-direction rows whose title cannot reach the hover close slot emit a single
+        // text node instead of `rest` + `emph` layers; `.pr(END_CLEAR)` keeps text clear during drag.
+        None if single_title_layer => {
+            row().key("title").grow(1.0).shrink().min_w(0.0).h_full().pr(END_CLEAR).center_y()
+                .child(make_label().truncate_fade_width(TITLE_FADE / font.size))
+        }
         None => {
-            // Status-free, same-direction rows whose title conservatively cannot reach
-            // the hover close slot emit a single text node instead of duplicated `rest` + `emph`
-            // `group_opacity` crossfade layers. Reserving `.pr(END_CLEAR)` on the wrapper ensures
-            // even a live narrow sidebar drag can never push text into the `×` button.
-            let available_title_w = (sidebar_w - super::super::INSET_START - super::super::INSET_END - ROW_CHROME_W).max(0.0);
-            let clear_w = available_title_w - END_CLEAR - TITLE_FIT_SLACK;
-            if clear_w > 0.0
-                && title_matches_ui_dir(&m.face.title)
-                && rune::text::measure(&m.face.title, &[], font, None).0 <= clear_w
-            {
-                row().key("title").grow(1.0).shrink().min_w(0.0).h_full().pr(END_CLEAR).center_y()
-                    .child(make_label().truncate_fade_width(TITLE_FADE / font.size))
-            } else {
-                let rest = row().key("rest").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center_y()
-                    .child(make_label().truncate_fade_width(TITLE_FADE / font.size)).group_opacity(1.0, 0.0);
-                let hov = row().key("emph").pin(Some(0.0), Some(0.0), Some(END_CLEAR), Some(0.0)).center_y()
-                    .clip_fade_x_linear(0.0, TITLE_FADE).child(make_label().truncate_fade_width(0.0).mr(-END_CLEAR)).group_opacity(0.0, 1.0);
-                el().key("title").grow(1.0).shrink().min_w(0.0).h_full().child(rest).child(hov)
-            }
+            let rest = row().key("rest").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center_y()
+                .child(make_label().truncate_fade_width(TITLE_FADE / font.size)).group_opacity(1.0, 0.0);
+            let hov = row().key("emph").pin(Some(0.0), Some(0.0), Some(END_CLEAR), Some(0.0)).center_y()
+                .clip_fade_x_linear(0.0, TITLE_FADE).child(make_label().truncate_fade_width(0.0).mr(-END_CLEAR)).group_opacity(0.0, 1.0);
+            el().key("title").grow(1.0).shrink().min_w(0.0).h_full().child(rest).child(hov)
         }
     };
     let cut = |e: El| e.transition(rune::Transition::none()).motion_intent(rune::MotionIntent::CUT);
@@ -628,7 +621,7 @@ pub(super) fn preview_tab(
     let shown = super::look::shown(s);
     let now_minute_ms = shown.time.then(|| s.now_minute_ms());
     let meta = tab_meta(s, t, nav_order, active, None, true, shown, now_minute_ms, &[], bare);
-    let built = build_pill(s, p, &meta, None, 0.0, None, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true, bare);
+    let built = build_pill(s, p, &meta, None, false, None, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true, bare);
     let row_h = built.row_h;
     let two = row_h > super::ROW_H;
     let stacked = drag_count.map(|_| {
@@ -673,7 +666,7 @@ fn build_tab_row(
     let has_avatar = m.draft || (!place.bare && m.line2.design.tile());
     let touch_cap = ctx.touch_caps.map(|(with_av, no_av)| if has_avatar { with_av } else { no_av });
     let uid: Rc<str> = Rc::from(m.uid);
-    let built = build_pill(s, p, m, Some(&uid), ctx.sidebar_w, touch_cap, ctx.show_hints, ctx.hover_none, editing, false, None, false, place.bare);
+    let built = build_pill(s, p, m, Some(&uid), m.single_title_layer, touch_cap, ctx.show_hints, ctx.hover_none, editing, false, None, false, place.bare);
     let row_h = built.row_h;
     let anchor: Rc<str> = with_prefixed_key("sec-tab-", m.uid, |k| Rc::from(k));
     let layout_uid = Rc::clone(&uid);
@@ -760,8 +753,15 @@ pub(super) fn tab_row(
     place: super::look::Place,
 ) -> El {
     let uid = t.uid_str();
-    let meta = tab_meta(s, t, nav_order, ctx.current_tab == Some(uid), ctx.menu_on, false, ctx.shown, ctx.now_minute_ms, ctx.actions, place.bare);
+    let mut meta = tab_meta(s, t, nav_order, ctx.current_tab == Some(uid), ctx.menu_on, false, ctx.shown, ctx.now_minute_ms, ctx.actions, place.bare);
     let editing = crate::session_menu_view::field(s, p, &meta.target, UI_MED);
+    let has_status = row_status(&meta).is_some();
+    let has_slot_age = meta.line2.design.slot_age(meta.line2.age.is_some().then_some(""), has_status || meta.has_draft || meta.muted).is_some();
+    meta.single_title_layer = editing.is_none() && !ctx.hover_none && !has_status && !has_slot_age && !meta.has_draft && meta.heard.is_none()
+        && ctx.title_clear_w > 0.0
+        && meta.act.as_ref().is_none_or(|(row, actions)| visible_action_count(row, actions) == 0)
+        && title_matches_ui_dir(&meta.face.title)
+        && rune::text::measure(&meta.face.title, &[], super::super::section_head::row_font(p, meta.active || meta.picked), None).0 <= ctx.title_clear_w;
     let shift = if place.hidden { 0.0 } else { sec::state(s).drag.tab_shift(uid) };
     if editing.is_some() || place.hidden || place.over || shift != 0.0 {
         return with_prefixed_key("sec-slot-", uid, |slot_key| {
@@ -770,7 +770,7 @@ pub(super) fn tab_row(
     }
 
     let touch_fit_count = ctx.touch_caps.and_then(|(with_av, no_av)| {
-        row_status(&meta)?;
+        if !has_status && !has_slot_age { return None; }
         let cap = if meta.draft || (!place.bare && meta.line2.design.tile()) {
             with_av
         } else {
@@ -786,7 +786,7 @@ pub(super) fn tab_row(
     let mut h = DefaultHasher::new();
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
-        (ctx.hover_none, ctx.reduced_motion, ctx.virtual_band, ctx.show_hints, ctx.sidebar_w.to_bits(), touch_fit_count),
+        (ctx.hover_none, ctx.reduced_motion, ctx.virtual_band, ctx.show_hints, meta.single_title_layer, touch_fit_count),
         (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare, place.moved),
         (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
         (&meta.line2, meta.act.as_ref().map(|(row, actions)| (row.activity, row.hideable, *actions))),
