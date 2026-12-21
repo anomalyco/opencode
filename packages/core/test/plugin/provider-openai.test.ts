@@ -23,7 +23,8 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { GithubCopilotPlugin } from "@opencode/core/plugin/provider/github-copilot"
-import { OpenAIPersistentRemindersPlugin, OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
+import { PersistentPlugin } from "@opencode/core/plugin/persistent"
+import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -41,7 +42,7 @@ const addPlugin = Effect.fn(function* () {
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, "test")
   yield* OpenAIPlugin.effect(host)
-  yield* OpenAIPersistentRemindersPlugin.effect(host)
+  yield* PersistentPlugin.effect(host)
 })
 
 // A catalog whose OpenAI entry carries the given subscription model lists; `lists.current` can be swapped before a refresh.
@@ -522,7 +523,25 @@ describe("OpenAIPlugin", () => {
         type: "system",
         text: 'The context under "openai.persistent-mode" no longer applies. Disregard it.',
       })
-      yield* select(astra("persistent"))
+      const providers = yield* Provider.Service
+      const gateway = Model.Ref.make({ ...astra("persistent"), providerID: Provider.ID.opencode })
+      yield* providers.transform((editor) => {
+        editor.add({
+          info: Provider.Info.make({
+            id: gateway.providerID,
+            name: "OpenCode",
+            activation: "auto",
+            package: "@opencode/ai/providers/openai/responses",
+          }),
+          models: [
+            Model.Info.make({
+              ...Model.Info.default(gateway.providerID, gateway.id),
+              variants: [{ id: Model.VariantID.make("persistent"), settings: { reasoningEffort: "disabled" } }],
+            }),
+          ],
+        })
+      })
+      yield* select(gateway)
       expect(yield* keys).toEqual(["openai.persistent-mode"])
       yield* select(Model.Ref.make({ providerID: Provider.ID.make("anthropic"), id: Model.ID.make("claude") }))
       expect(yield* keys).toEqual([])
@@ -714,7 +733,16 @@ describe("OpenAIPlugin", () => {
             activation: "auto",
             package: "@opencode/ai/providers/openai",
           }),
-          models: [astra, astra62],
+          models: [
+            astra,
+            astra62,
+            Model.Info.make({
+              ...astra,
+              id: Model.ID.make("astra-chat"),
+              modelID: astra.id,
+              package: "@opencode/ai/providers/openai/chat",
+            }),
+          ],
         })
       })
       yield* credentials.create({
@@ -741,6 +769,10 @@ describe("OpenAIPlugin", () => {
       expect(
         required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.2-astra"))).variants.map((v) => v.id),
       ).toEqual([Model.VariantID.make("high")])
+
+      expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("astra-chat"))).variants).toEqual(
+        astra.variants,
+      )
 
       // Switching to OAuth keeps the same persistent variant.
       yield* credentials.create({
