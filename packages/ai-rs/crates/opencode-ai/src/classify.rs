@@ -86,6 +86,24 @@ static PAYLOAD_TOO_LARGE_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(||
     ])
 });
 
+// Local inference servers such as llama.cpp (`llama-server --jinja`) and vLLM report
+// deterministic chat-template rejections as HTTP 500 `server_error` responses.
+// Use ASCII-only `(?i-u)` so `\b` and `\s` match JavaScript RegExp boundaries identically.
+static CHAT_TEMPLATE_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
+    compile_set(&[
+        r"(?i-u)\bjinja2?\s+exception\b",
+        r"(?i-u)\bjinja2?(?:\.exceptions)?\.(?:template(?:syntax|runtime|assertion)?error|undefinederror)\b",
+        r"(?i-u)\bjinja2?\s+(?:template|runtime|syntax)\s+error\b",
+        r"(?i-u)\berror rendering prompt with jinja template\b",
+        r"(?i-u)\b(?:failed to (?:render|apply|parse)|error (?:rendering|applying|parsing)) (?:the )?chat template\b",
+        r"(?i-u)\bchat template (?:error|exception)\b",
+        r"(?i-u)\bnot supported by (?:the )?chat template\b",
+        r"(?i-u)\bchat template does not support\b",
+        r"(?i-u)\bunexpected reasoning[-_ ]effort\b",
+        r"(?i-u)\bconflicting thinking settings\b",
+    ])
+});
+
 #[derive(Clone, Copy)]
 enum MediaFollowExclusion {
     None,
@@ -388,6 +406,12 @@ pub fn is_context_overflow_message(message: &str) -> bool {
 
 fn is_payload_too_large(message: &str) -> bool {
     PAYLOAD_TOO_LARGE_PATTERNS
+        .as_ref()
+        .is_some_and(|set| set.is_match(message))
+}
+
+fn is_chat_template_error(message: &str) -> bool {
+    CHAT_TEMPLATE_PATTERNS
         .as_ref()
         .is_some_and(|set| set.is_match(message))
 }
@@ -721,6 +745,10 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> crate::error::A
             retry_after,
             rate_limit: input.rate_limit,
         }
+    } else if matches!(input.status, None | Some(400) | Some(422) | Some(500))
+        && is_chat_template_error(&input.message)
+    {
+        AiErrorReason::InvalidRequest { parameter: None }
     } else if matches!(input.status, Some(408) | Some(409))
         || input.status.is_some_and(|s| s >= 500)
         || (input.status.is_none_or(|s| s < 400)
@@ -867,6 +895,7 @@ mod tests {
         assert!(OVERFLOW_NO_BODY.is_some());
         assert!(OVERFLOW_EXCLUSIONS.is_some());
         assert!(PAYLOAD_TOO_LARGE_PATTERNS.is_some());
+        assert!(CHAT_TEMPLATE_PATTERNS.is_some());
         assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 9);
         assert!(MEDIA_NON_COUNT_FOLLOW.is_some());
         assert!(MEDIA_NON_COUNT_OR_SIZE_FOLLOW.is_some());
@@ -970,6 +999,166 @@ mod tests {
         ] {
             assert_eq!(provider_error_message(ignored), None);
             assert!(provider_codes_from_str(ignored).is_empty());
+        }
+    }
+
+    #[test]
+    fn classifies_deterministic_chat_template_errors_as_non_retryable() {
+        let deterministic_cases = [
+            (
+                Some(500),
+                r#"{"error":{"code":500,"message":"Error: Jinja Exception: Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low.","type":"server_error"}}"#,
+            ),
+            (
+                Some(500),
+                r#"{"error":{"code":500,"message":"\n------------\nWhile executing CallExpression at line 106, column 28 in source:\n...== 'off' -%}↵        {{- raise_exception('Conflicting thinking settings: enable_...\n                                           ^\nError: Jinja Exception: Conflicting thinking settings: enable_thinking=true with reasoning_effort=off.","type":"server_error"}}"#,
+            ),
+            (
+                Some(400),
+                r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#,
+            ),
+            (
+                Some(500),
+                r#"{"error":{"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"server_error"}}"#,
+            ),
+            (
+                Some(500),
+                r#"{"error":{"message":"jinja2.exceptions.TemplateError: Conversation roles must alternate user/assistant/user/assistant","type":"server_error"}}"#,
+            ),
+            (
+                Some(500),
+                r#"{"error":{"message":"Error rendering prompt with jinja template: unexpected token","type":"server_error"}}"#,
+            ),
+            (
+                Some(500),
+                r#"{"error":{"message":"Failed to apply chat template: invalid message role","type":"server_error"}}"#,
+            ),
+            (
+                Some(500),
+                r#"{"error":{"message":"This model's chat template does not support tool calls","type":"server_error"}}"#,
+            ),
+            (
+                Some(500),
+                r#"{"error":{"message":"Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low.","type":"server_error"}}"#,
+            ),
+            (
+                Some(500),
+                r#"{"error":{"message":"Conflicting thinking settings: enable_thinking=true with reasoning_effort=off.","type":"server_error"}}"#,
+            ),
+            (
+                None,
+                r#"{"error":{"message":"Error: Jinja Exception: System message must be at the beginning.","type":"server_error"}}"#,
+            ),
+            (
+                Some(422),
+                r#"{"error":{"message":"Failed to parse chat template: unclosed block tag","type":"unprocessable_entity_error"}}"#,
+            ),
+            (
+                // ASCII word boundary parity with JS RegExp: non-ASCII letters adjacent to `Jinja` still match.
+                Some(500),
+                r#"{"error":{"message":"模板Jinja Exception: invalid role","type":"server_error"}}"#,
+            ),
+        ];
+
+        for (status, body) in deterministic_cases {
+            let err = classify(status, body, BTreeMap::new());
+            assert!(
+                matches!(err.reason(), AiErrorReason::InvalidRequest { .. }),
+                "expected InvalidRequest for {body}, got {:?}",
+                err.reason()
+            );
+            assert!(!err.is_retryable(), "expected non-retryable for {body}");
+            assert_eq!(err.status(), status);
+        }
+
+        let issue_53202 = classify(Some(500), deterministic_cases[0].1, BTreeMap::new());
+        assert_eq!(issue_53202.code(), Some("server_error"));
+
+        let rate_limited = classify(
+            Some(429),
+            r#"{"error":{"message":"Error: Jinja Exception: throttled"}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(
+            rate_limited.reason(),
+            AiErrorReason::RateLimit { .. }
+        ));
+        let auth_failed = classify(
+            Some(401),
+            r#"{"error":{"message":"Error: Jinja Exception: unauthorized"}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(
+            auth_failed.reason(),
+            AiErrorReason::Authentication
+        ));
+    }
+
+    #[test]
+    fn keeps_generic_5xx_server_errors_retryable() {
+        let transient_cases = [
+            (
+                500,
+                r#"{"error":{"code":500,"message":"Internal server error","type":"server_error"}}"#,
+            ),
+            (
+                500,
+                r#"{"error":{"code":500,"message":"CUDA out of memory","type":"server_error"}}"#,
+            ),
+            (
+                503,
+                r#"{"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}"#,
+            ),
+            (
+                500,
+                r#"{"error":{"code":500,"message":"Template service temporarily unavailable","type":"server_error"}}"#,
+            ),
+            (
+                500,
+                r#"{"error":{"code":500,"message":"Jinja service unavailable","type":"server_error"}}"#,
+            ),
+            (
+                500,
+                r#"{"error":{"code":500,"message":"myJinja Exception: internal failure","type":"server_error"}}"#,
+            ),
+            (
+                502,
+                r#"{"error":{"code":502,"message":"Bad Gateway","type":"server_error"}}"#,
+            ),
+            // Gateway / unavailable 5xx statuses never classify as InvalidRequest even if template text appears.
+            (
+                502,
+                r#"{"error":{"code":502,"message":"Error: Jinja Exception: upstream bad gateway","type":"server_error"}}"#,
+            ),
+            (
+                503,
+                r#"{"error":{"code":503,"message":"Error: Jinja Exception: service unavailable","type":"unavailable_error"}}"#,
+            ),
+            (
+                504,
+                r#"{"error":{"code":504,"message":"Failed to render chat template: gateway timeout","type":"server_error"}}"#,
+            ),
+            // Echoed prompt or extra rawBody fields must not turn a generic 500 into InvalidRequest.
+            (
+                500,
+                r#"{"error":{"code":500,"message":"Internal server error","type":"server_error"},"request":{"prompt":"Why did llama.cpp print Error: Jinja Exception: Unexpected reasoning effort high?"}}"#,
+            ),
+        ];
+
+        for (status, body) in transient_cases {
+            let err = classify(Some(status), body, BTreeMap::new());
+            assert!(
+                matches!(
+                    err.reason(),
+                    AiErrorReason::Provider {
+                        problem: ProviderProblem::Internal,
+                        ..
+                    }
+                ),
+                "expected Provider(Internal) for {body}, got {:?}",
+                err.reason()
+            );
+            assert!(err.is_retryable(), "expected retryable for {body}");
         }
     }
 }
