@@ -95,16 +95,91 @@ impl<'a> ColdPackInspector<'a> {
 
     #[cfg(feature = "perf-monitor")]
     pub fn capture(host: &'a dyn ColdPackHost) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self::capture_with_active(host, host.refs().active_session)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(hooks) = super::split::hooks() {
+                return (hooks.inspector_capture)(host);
+            }
+            super::split::request_load();
+            Self {
+                host,
+                active_id: host.refs().active_session,
+                active_root: OnceCell::new(),
+                parents: OnceCell::new(),
+                other_shown: Vec::new(),
+                near_top: None,
+            }
+        }
+    }
+
+    #[cfg(all(feature = "perf-monitor", target_arch = "wasm32"))]
+    pub(super) fn capture_impl(host: &'a dyn ColdPackHost) -> Self {
         Self::capture_with_active(host, host.refs().active_session)
     }
 
     #[cfg(feature = "perf-monitor")]
     pub fn timing(&self, now: Instant) -> ColdPackTiming {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.host.refs().driver.borrow().timing(now)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(hooks) = super::split::hooks() {
+                return (hooks.inspector_timing)(self, now);
+            }
+            super::split::request_load();
+            ColdPackTiming {
+                cooldown_ms: BG_IDLE.as_millis() as u64,
+                chunk_pace_ms: CHUNK_PACE.as_millis() as u64,
+                keep_tail_messages: BG_KEEP_TAIL as u64,
+                min_pack_extra_messages: BG_MIN_PACK_EXTRA as u64,
+                driver_phase: "idle",
+                wake_slot: "synced",
+                next_due_in_ms: None,
+                cooling_tracked_count: 0,
+                cooling_cooled_count: 0,
+                max_cooldown_elapsed_ms: None,
+            }
+        }
+    }
+
+    #[cfg(all(feature = "perf-monitor", target_arch = "wasm32"))]
+    pub(super) fn timing_impl(&self, now: Instant) -> ColdPackTiming {
         self.host.refs().driver.borrow().timing(now)
     }
 
     #[cfg(feature = "perf-monitor")]
     pub fn classify_active(&self, sid: &str, t: &Transcript, now: Instant) -> TranscriptPackClass {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.evaluate(sid, t, now).0
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(hooks) = super::split::hooks() {
+                return (hooks.inspector_classify_active)(self, sid, t, now);
+            }
+            super::split::request_load();
+            if self.active_id == Some(sid) {
+                TranscriptPackClass::Foreground
+            } else {
+                TranscriptPackClass::BgEligibleCooling { avail: 0, remaining_ms: None }
+            }
+        }
+    }
+
+    #[cfg(all(feature = "perf-monitor", target_arch = "wasm32"))]
+    pub(super) fn classify_active_impl(
+        &self,
+        sid: &str,
+        t: &Transcript,
+        now: Instant,
+    ) -> TranscriptPackClass {
         self.evaluate(sid, t, now).0
     }
 
