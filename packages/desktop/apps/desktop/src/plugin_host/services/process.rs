@@ -61,17 +61,126 @@ fn resolve_wsl(program: &str) -> Option<String> {
     candidate.is_file().then(|| candidate.to_string_lossy().into_owned())
 }
 
+/// Resolves bare `ssh` / `ssh.exe` on Windows in order:
+/// 1. First native (non-MSYS/Cygwin) `ssh.exe` in an absolute `PATH` directory, preserving user order.
+/// 2. Inbox `%SystemRoot%\System32\OpenSSH\ssh.exe` (falling back to `%windir%`).
+/// 3. Off-`PATH` MSI Win32-OpenSSH under `%ProgramFiles%\OpenSSH\ssh.exe` (then `%ProgramW6432%`).
+/// 4. First skipped MSYS/Cygwin `ssh.exe` from an absolute `PATH` directory as a last resort.
+///
+/// Empty and relative `PATH` entries (including `.`, `\dir`, and `C:dir`) are ignored so this
+/// resolver never picks up `ssh.exe` from the working directory or executable directory.
 #[cfg(windows)]
 fn resolve_ssh(program: &str) -> Option<String> {
     if !(program.eq_ignore_ascii_case("ssh.exe") || program.eq_ignore_ascii_case("ssh")) {
         return None;
     }
-    let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir"))?;
-    let candidate = std::path::PathBuf::from(root)
-        .join("System32")
-        .join("OpenSSH")
-        .join("ssh.exe");
-    candidate.is_file().then(|| candidate.to_string_lossy().into_owned())
+    let mut first_posix = None;
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if !is_absolute_dir(&dir) {
+                continue;
+            }
+            let candidate = dir.join("ssh.exe");
+            if !candidate.is_file() {
+                continue;
+            }
+            if is_posix_ssh(&candidate) {
+                first_posix.get_or_insert(candidate);
+                continue;
+            }
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+    }
+    env_ssh("SystemRoot", &["System32", "OpenSSH", "ssh.exe"])
+        .or_else(|| env_ssh("windir", &["System32", "OpenSSH", "ssh.exe"]))
+        .or_else(|| env_ssh("ProgramFiles", &["OpenSSH", "ssh.exe"]))
+        .or_else(|| env_ssh("ProgramW6432", &["OpenSSH", "ssh.exe"]))
+        .or(first_posix)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[cfg(windows)]
+fn is_absolute_dir(dir: &std::path::Path) -> bool {
+    !dir.as_os_str().is_empty() && dir.is_absolute()
+}
+
+#[cfg(windows)]
+fn env_ssh(var: &str, parts: &[&str]) -> Option<std::path::PathBuf> {
+    let mut candidate = std::path::PathBuf::from(std::env::var_os(var)?);
+    if !is_absolute_dir(&candidate) {
+        return None;
+    }
+    for &part in parts {
+        candidate.push(part);
+    }
+    candidate.is_file().then_some(candidate)
+}
+
+#[cfg(windows)]
+fn is_posix_ssh(candidate: &std::path::Path) -> bool {
+    let Some(dir) = candidate.parent() else {
+        return false;
+    };
+    if has_posix_runtime(dir) {
+        return true;
+    }
+    if std::fs::read_link(candidate).is_ok_and(|target| resolved_is_posix_ssh(dir, target)) {
+        return true;
+    }
+    read_scoop_shim_target(dir).is_some_and(|target| resolved_is_posix_ssh(dir, target))
+}
+
+#[cfg(windows)]
+fn resolved_is_posix_ssh(base_dir: &std::path::Path, target: std::path::PathBuf) -> bool {
+    let resolved = if target.is_absolute() { target } else { base_dir.join(target) };
+    if !resolved.is_absolute() {
+        return false;
+    }
+    if resolved.parent().is_some_and(has_posix_runtime) {
+        return true;
+    }
+    resolved.is_file()
+        && std::fs::canonicalize(&resolved)
+            .is_ok_and(|canon| canon.parent().is_some_and(has_posix_runtime))
+}
+
+#[cfg(windows)]
+fn has_posix_runtime(dir: &std::path::Path) -> bool {
+    ["msys-2.0.dll", "msys-1.0.dll", "cygwin1.dll"].into_iter().any(|dll| dir.join(dll).is_file())
+}
+
+#[cfg(windows)]
+fn read_scoop_shim_target(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::io::Read;
+
+    const MAX_SHIM_BYTES: u64 = 16 * 1024;
+    let file = std::fs::File::open(dir.join("ssh.shim")).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_SHIM_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_SHIM_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_SHIM_BYTES {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !key.trim_ascii().eq_ignore_ascii_case("path") {
+            continue;
+        }
+        let trimmed = value.trim_ascii();
+        let unquoted =
+            trimmed.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).unwrap_or(trimmed);
+        if unquoted.is_empty() {
+            return None;
+        }
+        return Some(std::path::PathBuf::from(unquoted));
+    }
+    None
 }
 
 #[cfg(not(target_arch = "wasm32"))]
