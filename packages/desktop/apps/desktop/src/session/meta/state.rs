@@ -9,6 +9,7 @@
 //! an unsupported server it stays readable, and the header says which ([`status`]).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kit::servers::ServerKey;
 
@@ -24,9 +25,13 @@ use crate::{App, Route};
 /// reach it (`SESSION_RESOLUTION_TIMEOUT_MS`).
 pub const TIMEOUT: f64 = 30.0;
 const INDEX_THRESHOLD: usize = 8;
-/// Unique even ASCII `WakeKey` (`b"meta_rer"`, LSB `0`) for session resolution timeout wakes.
-const META_RES_WAKE_KEY: WakeKey = WakeKey::new(0x6d65_7461_5f72_6572);
-static ARMED_WAKE: opencode_kernel::Slot<Option<f64>> = opencode_kernel::Slot::new_untracked_mut();
+/// Per-`App` even `WakeKey` allocator (`0x0400_META_...`, step `+2`) for Storybook shared runtimes.
+static NEXT_META_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0400_4D45_5441_0000);
+static ARMED_WAKE: opencode_kernel::Slot<MetaWake> = opencode_kernel::Slot::new_untracked_mut();
+struct MetaWake { key: WakeKey, armed: Option<f64> }
+impl Default for MetaWake {
+    fn default() -> Self { Self { key: WakeKey::new(NEXT_META_WAKE_KEY.fetch_add(2, Ordering::Relaxed)), armed: None } }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Resolution {
@@ -486,7 +491,7 @@ fn direct_parent_on(s: &App, srv: &ServerKey, id: &str) -> Option<String> {
     off_checkout_ancestors(s, srv, id).into_iter().nth(1)
 }
 
-fn wake_armed(s: &App) -> bool { s.kernel.slots.try_untracked(&ARMED_WAKE).is_some_and(Option::is_some) }
+fn wake_armed(s: &App) -> bool { s.kernel.slots.try_untracked(&ARMED_WAKE).is_some_and(|w| w.armed.is_some()) }
 fn run_effects(effects: Effects<ResolutionEffect>, mut tx: Option<&mut Tx>) -> (bool, bool) {
     effects.into_iter().fold((false, false), |(changed, wake), effect| match effect {
         ResolutionEffect::WakeAt(_) => (changed, true),
@@ -498,15 +503,16 @@ fn sync_wake(s: &mut App, tx: &mut Tx) {
     let due = (now.is_finite() && clock.is_finite()).then(|| {
         let (states, active) = (rune::Tracked::untracked(&s.services.session_states), s.checkout.active_untracked());
         s.checkout.keys_untracked_ref().filter_map(|k| states.0.get(k.as_str())?.values().filter_map(|e| match e.resolution {
-            Resolution::Resolving { since } => Some(since + TIMEOUT).filter(|d| d.is_finite()),
+            Resolution::Resolving { since } => Some(since + TIMEOUT).filter(|&d| d.is_finite() && (k == active || d > now)),
             _ => None,
-        }).reduce(f64::min).filter(|&d| k == active || d > now)).reduce(f64::min)
+        }).reduce(f64::min)).reduce(f64::min)
     }).flatten();
     if let Some(at) = due {
-        if s.kernel.slots.try_untracked(&ARMED_WAKE).copied().flatten().is_some_and(|p| p > clock && p > now && p.to_bits() == at.to_bits()) { return; }
-        *s.kernel.slots.get_or_default_mut_untracked(&ARMED_WAKE) = Some(at);
-        tx.wake_at_key(META_RES_WAKE_KEY, at);
-    } else if s.kernel.slots.try_get_mut_untracked(&ARMED_WAKE).and_then(Option::take).is_some() { tx.cancel_wake(META_RES_WAKE_KEY); }
+        if s.kernel.slots.try_untracked(&ARMED_WAKE).and_then(|w| w.armed).is_some_and(|p| p > clock && p > now && p.to_bits() == at.to_bits()) { return; }
+        let slot = s.kernel.slots.get_or_default_mut_untracked(&ARMED_WAKE);
+        slot.armed = Some(at);
+        tx.wake_at_key(slot.key, at);
+    } else if let Some(slot) = s.kernel.slots.try_get_mut_untracked(&ARMED_WAKE) && slot.armed.take().is_some() { tx.cancel_wake(slot.key); }
 }
 fn run_opt(s: &mut App, effects: Effects<ResolutionEffect>, mut tx: Option<&mut Tx>) -> bool {
     let (changed, wake) = run_effects(effects, tx.as_deref_mut());
