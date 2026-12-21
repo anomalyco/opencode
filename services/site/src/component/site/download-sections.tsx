@@ -9,6 +9,7 @@ import type { DownloadPlatform } from "~/routes/download/types"
 import { downloadContent, productDownloads } from "~/lib/download-content"
 import { localize } from "~/i18n/content"
 import { productDownloadsSource } from "~/i18n/content/areas/product-downloads"
+import { extensionLeadParts } from "./extension-data"
 import { NewTab } from "./icons"
 import { PairPanel } from "./pair-panel"
 import { SectionHeading } from "./on-this-page"
@@ -372,11 +373,13 @@ export function ExtensionDownload(props: {
   lead: string
   command?: string
   commands?: { method: string; command: string }[]
-  /** Where the lead's [bracketed] words link to. */
+  /** Where the lead's [bracketed] words link to, in order. */
   store?: string
+  firefoxStore?: string
 }) {
   const i18n = useI18n()
   const state = useCopy()
+  const parts = () => extensionLeadParts(props.lead, [props.store, props.firefoxStore])
   let root!: HTMLDivElement
   onMount(() => alignActions(root))
   return (
@@ -384,20 +387,17 @@ export function ExtensionDownload(props: {
       <SectionHeading id="download" title={i18n.t("download.action.install")} label />
       <div data-slot="body" ref={root}>
         <p data-slot="lead">
-          <For each={props.lead.split(/(\[[^\]]+\])/)}>
-            {(part) =>
-              part.startsWith("[") && part.endsWith("]") ? (
-                <Show when={props.store} fallback={part.slice(1, -1)}>
-                  {(href) => (
-                    <a href={href()} target="_blank" rel="noopener">
-                      {part.slice(1, -1)}
-                    </a>
-                  )}
-                </Show>
-              ) : (
-                part
-              )
-            }
+          <For each={parts()}>
+            {(part) => (
+              <Show when={part.href} fallback={part.text}>
+                {(href) => (
+                  <a href={href()} target="_blank" rel="noopener">
+                    {part.text}
+                    <NewTab />
+                  </a>
+                )}
+              </Show>
+            )}
           </For>
         </p>
         <Show
