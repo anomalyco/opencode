@@ -162,8 +162,9 @@ pub(super) fn wrap_bubble_row(
         .items_end()
         .child(bubble);
     // Use the existing space before the reply. The footer must not size the bubble or its row.
-    if let Some(footer) = footer.filter(|_| status.is_none() && !moving_fold) {
-        lane = lane.child(footer);
+    // An open or shutting fold keeps its footer and rides the moving edge, like the status row.
+    if let Some(footer) = footer.filter(|_| status.is_none()) {
+        lane = lane.child(if moving_fold { footer.ride_bottom(0.0) } else { footer });
     }
     let c = col().w_full().pt(over).child(lane);
     match status {
