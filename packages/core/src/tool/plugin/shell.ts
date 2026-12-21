@@ -15,7 +15,6 @@ import { CodeModeAgents } from "../../codemode/agents.js"
 import { CodeModeTool } from "../../codemode/tool.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
-import { waitOffered } from "../wait-guidance.js"
 import { Job } from "../../job.js"
 import { FileAccess } from "../../file-access.js"
 import { Machine } from "../../machine/index.js"
@@ -41,20 +40,8 @@ export const CODEMODE_MAX_TIMEOUT_MS = 2 * 60 * 60 * 1_000
 // How long a call the user interrupted waits for its stopped command to exit before settling with the output so far.
 const INTERRUPT_WAIT = "500 millis"
 
-const BACKGROUND_INSTRUCTION =
+export const BACKGROUND_INSTRUCTION =
   "You will be notified automatically when the command finishes. The notification will include the command's output. Unless the user explicitly asks otherwise, DO NOT poll for completion, even if you need the final result to continue. Repeatedly sleeping and reading or searching the output file is polling, not useful work. You may read the current output if it lets you do useful work now, but do not repeatedly check it while waiting for the command to finish. Keep working on anything that does not depend on the result. If you have nothing else to do, end your response; you will be resumed automatically when the command finishes."
-
-/** What a backgrounded command's result tells the model, once `wait` can block on it. */
-export const backgroundInstruction = (wait: boolean) =>
-  wait
-    ? "You will be notified when the command finishes, with its output. Keep working on anything that doesn't depend on it, and call `wait` when you have nothing else to do. Don't poll, sleep, or re-read its output while waiting."
-    : BACKGROUND_INSTRUCTION
-
-/** The `background` input's description, which points at `wait` once it is offered. */
-export const backgroundParameter = (wait: boolean) =>
-  wait
-    ? "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes; call `wait` if you need the result before continuing. Don't poll for completion."
-    : "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion."
 const OS =
   process.platform === "darwin"
     ? "macOS"
@@ -89,22 +76,22 @@ const description = (shell?: string, codeMode = false, codeModeTimeout = false, 
 const withPersistent = <Fields extends Schema.Struct.Fields>(base: Schema.Struct<Fields>) =>
   Schema.Struct({ ...base.fields, ...ShellPersistent.inputFields })
 
-const input = (wait: boolean, persistent = false) => {
-  const base = Schema.Struct({
-    command: Schema.String.annotate({ description: "Shell command string to execute" }),
-    workdir: Schema.optionalKey(Schema.String).annotate({
-      description:
-        "Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead.",
-    }),
-    timeout: Schema.optionalKey(NonNegativeInt).annotate({
-      description: `Optional timeout in milliseconds. The foreground wait defaults to ${DEFAULT_TIMEOUT_MS} and is capped at ${MAX_TIMEOUT_MS} (10 minutes). After that, the command moves to the background and you will be notified when it finishes. With background: true, an explicit timeout stops the command.`,
-    }),
-    background: Schema.optionalKey(Schema.Boolean).annotate({ description: backgroundParameter(wait) }),
-  })
-  return persistent ? withPersistent(base) : base
-}
+export const Input = Schema.Struct({
+  command: Schema.String.annotate({ description: "Shell command string to execute" }),
+  workdir: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead.",
+  }),
+  timeout: Schema.optionalKey(NonNegativeInt).annotate({
+    description: `Optional timeout in milliseconds. The foreground wait defaults to ${DEFAULT_TIMEOUT_MS} and is capped at ${MAX_TIMEOUT_MS} (10 minutes). After that, the command moves to the background and you will be notified when it finishes. With background: true, an explicit timeout stops the command.`,
+  }),
+  background: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.",
+  }),
+})
 
-export const Input = input(false)
+const PersistentInput = withPersistent(Input)
 
 const CodeModeInput = Schema.Struct(Struct.omit(Input.fields, ["timeout", "background"]))
 
@@ -180,18 +167,18 @@ type Output = ReturnType<typeof ShellResult.output> & {
   pid?: number
 }
 
-const resultMessages = (output: Output, wait: boolean, timeout?: number) => {
-  const notice = output.status === "running" ? backgroundInstruction(wait) : ShellResult.notice(output, timeout)
+const resultMessages = (output: Output, timeout?: number) => {
+  const notice = output.status === "running" ? BACKGROUND_INSTRUCTION : ShellResult.notice(output, timeout)
   return [output.output || ShellResult.noOutput(output.exit), ...(notice ? [notice] : [])]
 }
 
-const toolResult = (output: Output, wait: boolean, timeout?: number) => {
+const toolResult = (output: Output, timeout?: number) => {
   return {
     output: {
       ...Struct.omit(output, ["exit", "status", "timeout"]),
       exitCode: output.exit ?? null,
     },
-    content: resultMessages(output, wait, timeout).map((text) => ({
+    content: resultMessages(output, timeout).map((text) => ({
       type: "text" as const,
       text,
     })),
@@ -264,12 +251,10 @@ const notify = Effect.fnUntraced(function* (
   if (!info || info.status === "running") return
   // Worker teardown (`cancelSession`) cancels jobs without emitting cancel notices.
   if (input.worker && info.status === "cancelled" && !(yield* jobs.isCancelled(input.id))) return
-  // Teardown or `wait` already returning this result inline skips the notice.
   if (
     CodeModeAgents.isStopping(input.sessionID) ||
     (input.worker && !CodeModeAgents.isOpenWorker(input.sessionID)) ||
-    (input.isClosed !== undefined && (yield* input.isClosed())) ||
-    !(yield* jobs.deliver(input.id))
+    (input.isClosed !== undefined && (yield* input.isClosed()))
   ) {
     if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
     return yield* input.release
@@ -326,11 +311,6 @@ const startJob = Effect.fnUntraced(function* (
   const info = input.info
   const persistent = ShellPersistent.isMarked(info.metadata)
   const settled = yield* Deferred.make<Output>()
-  const metadata = {
-    sessionID: input.sessionID,
-    shellID: info.id,
-    ...(persistent ? ShellPersistent.marked : {}),
-  }
   // Once the job is gone nothing waits on the result, so the shell need not stay retained.
   const releasing = shell.release(info.id).pipe(Effect.ignore)
   const job = yield* jobs.start({
@@ -338,7 +318,11 @@ const startJob = Effect.fnUntraced(function* (
     id: info.id,
     type: name,
     title: info.command,
-    metadata,
+    metadata: {
+      sessionID: input.sessionID,
+      shellID: info.id,
+      ...(persistent ? ShellPersistent.marked : {}),
+    },
     recovery: {
       kind: "shell",
       sessionID: input.sessionID,
@@ -350,11 +334,7 @@ const startJob = Effect.fnUntraced(function* (
     background: input.background,
     run: finished(shell, info).pipe(
       Effect.tap((output) => Deferred.succeed(settled, output)),
-      Effect.map((output) => {
-        // A wait can claim the job before notify sends the same outcome to the inbox.
-        Object.assign(metadata, ShellResult.backgroundMetadata(output))
-        return resultMessages(output, false, input.timeout?.()).join("\n\n")
-      }),
+      Effect.map((output) => resultMessages(output, input.timeout?.()).join("\n\n")),
       // Interrupting the job (its registry closing) stops the command too, unless the server is handing this daemon
       // command over: then it keeps running for the next server, which still needs its result.
       Effect.onInterrupt(() =>
@@ -370,7 +350,7 @@ const startJob = Effect.fnUntraced(function* (
 })
 
 /** The tool result of a call whose command moved to the background. */
-export const backgroundToolResult = (info: ShellSchema.Info, wait: boolean) => {
+export const backgroundToolResult = (info: ShellSchema.Info) => {
   // Narrowed to what a backgrounded command reports, so it can be published as is.
   const metadata = {
     shellID: info.id,
@@ -379,7 +359,7 @@ export const backgroundToolResult = (info: ShellSchema.Info, wait: boolean) => {
     ...(info.pid === undefined ? {} : { pid: info.pid }),
   }
   return {
-    content: [backgroundText(info), backgroundInstruction(wait)].map((text) => ({
+    content: [backgroundText(info), BACKGROUND_INSTRUCTION].map((text) => ({
       type: "text" as const,
       text,
     })),
@@ -767,7 +747,7 @@ export const Plugin = {
               context.codemode === true && flags.current().codemode_shell_timeout.enabled,
             ),
           })
-        return toolResult(output, waitOffered(flags), timeout.value)
+        return toolResult(output, timeout.value)
       }).pipe(
         // Shell spans, including the job that waits for a backgrounded command, name the call that started them.
         Effect.annotateSpans({
@@ -951,7 +931,7 @@ export const Plugin = {
               }
             : { codemode: false },
           description: description(shellName, false, false, join),
-          input: input(waitOffered(flags), join),
+          input: join ? PersistentInput : Input,
           output: StructuredOutput,
           execute,
         })
