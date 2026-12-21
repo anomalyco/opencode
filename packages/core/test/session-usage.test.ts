@@ -12,17 +12,6 @@ const costs = [
   },
 ]
 
-test("idle compaction uses the shorter OpenAI write lifetime for mixed prefixes and ignores zero writes", () => {
-  const usage = (ttl_30m_tokens: number, ttl_12h_tokens: number) =>
-    new Usage({
-      native: {
-        gateway: { prompt_tokens_details: { cache_write_tokens_details: { ttl_30m_tokens, ttl_12h_tokens } } },
-      },
-    })
-  expect(SessionUsage.cacheTTL(usage(1_000, 20_000), "gateway")).toBe("30m")
-  expect(SessionUsage.cacheTTL(usage(0, 0), "gateway")).toBeUndefined()
-})
-
 test("prices the tokens from the catalog when the endpoint reports no cost", () => {
   expect(SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000 }), costs).cost).toBe(Money.USD.make(1))
 })

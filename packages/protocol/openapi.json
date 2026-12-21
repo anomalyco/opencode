@@ -21732,9 +21732,6 @@
               "opencode_api": {
                 "type": "boolean"
               },
-              "idle_compaction": {
-                "type": "boolean"
-              },
               "compaction_jobs": {
                 "type": "boolean"
               },
