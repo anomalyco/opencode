@@ -44,6 +44,7 @@ fn bounded_row<'a>(rows: &'a BTreeMap<String, Arc<str>>, key: &str, max_bytes: u
 fn mark_migrated(marker_key: &str) { host::storage_set_json(SETTINGS_NS, marker_key, &Value::Bool(true)); }
 fn is_json_ws(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\r' | b'\n') }
 fn has_raw_value_escape(raw: &str) -> bool { raw.contains(RAW_VALUE_TOKEN) || raw.contains("\\u00") }
+fn parse_json_map(raw: &str) -> Option<Map<String, Value>> { serde_json::from_str::<Value>(raw).ok().and_then(|v| match v { Value::Object(m) => Some(m), _ => None }) }
 fn is_valid_json(raw: &str) -> bool {
     if has_raw_value_escape(raw) { return serde_json::from_str::<Value>(raw).is_ok(); }
     serde_json::from_str::<StrictIgnored>(raw).is_ok()
@@ -54,6 +55,7 @@ fn is_json_object(raw: &str) -> bool {
     serde_json::from_str::<StrictIgnored>(raw).is_ok()
 }
 fn is_empty_json_object(raw: &str) -> bool {
+    if has_raw_value_escape(raw) { return serde_json::from_str::<Value>(raw).is_ok_and(|v| v.as_object().is_some_and(Map::is_empty)); }
     let mut bytes = raw.bytes().filter(|&b| !is_json_ws(b));
     bytes.next() == Some(b'{') && bytes.next() == Some(b'}') && bytes.next().is_none()
 }
@@ -247,19 +249,20 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
     }
     let write_info = base_rows.get("tabs.info").is_none_or(|r| is_empty_json_object(r));
     let write_side = base_rows.get("side").is_none_or(|r| is_empty_side(r));
-    let tabs_info_map = (write_info || write_side)
-        .then(|| bounded_row(&legacy_rows, "tabs.info", MAX_WINDOW_VALUE_BYTES))
-        .flatten()
-        .and_then(|raw| remap_tab_key_object(raw, &key_renames, &dropped_tab_keys, canonical_ref));
-    if write_info
-        && let Some(info) = tabs_info_map.as_ref()
-        && let Ok(encoded) = serde_json::to_string(info)
-    {
-        host::storage_set(&dst_ns, "tabs.info", encoded);
-    }
+    let raw_info = (write_info || write_side).then(|| bounded_row(&legacy_rows, "tabs.info", MAX_WINDOW_VALUE_BYTES)).flatten();
+    let mut tabs_info_map = raw_info.and_then(|raw| remap_tab_key_object(raw, &key_renames, &dropped_tab_keys, canonical_ref));
+    let reparse_info = write_side && raw_info.is_some_and(has_raw_value_escape);
+    let encoded_info = (write_info || reparse_info)
+        .then(|| tabs_info_map.as_ref().and_then(|info| serde_json::to_string(info).ok()))
+        .flatten();
+    if reparse_info { tabs_info_map = encoded_info.as_deref().and_then(parse_json_map); }
+    if write_info && let Some(encoded) = encoded_info { host::storage_set(&dst_ns, "tabs.info", encoded); }
     if write_side {
-        let panes_map = bounded_row(&legacy_rows, "tabs.panes", MAX_WINDOW_VALUE_BYTES)
-            .and_then(|raw| remap_tab_key_object(raw, &key_renames, &dropped_tab_keys, canonical_ref));
+        let panes_map = bounded_row(&legacy_rows, "tabs.panes", MAX_WINDOW_VALUE_BYTES).and_then(|raw| {
+            let map = remap_tab_key_object(raw, &key_renames, &dropped_tab_keys, canonical_ref)?;
+            if has_raw_value_escape(raw) { return serde_json::to_string(&map).ok().and_then(|s| parse_json_map(&s)); }
+            Some(map)
+        });
         let shared_val = bounded_row(&legacy_rows, "tabs.panes.shared", MAX_SMALL_VALUE_BYTES)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
         let raw_layout = host::storage_text(GLOBAL_NS, "layout")
@@ -403,7 +406,7 @@ fn remap_tab_key(raw: &str, renames: &HashMap<String, String>, dropped: &HashSet
 }
 
 fn remap_tab_key_object(raw: &str, renames: &HashMap<String, String>, dropped: &HashSet<String>, canonical_key: Option<&str>) -> Option<Map<String, Value>> {
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) else { return None };
+    let map = parse_json_map(raw)?;
     let mut out = Map::with_capacity(map.len());
     for (k, v) in map {
         match remap_tab_key(&k, renames, dropped, canonical_key) {
@@ -489,10 +492,13 @@ fn resolve_last_active_url(
     renames: &HashMap<String, String>,
     canonical_key: Option<&str>,
 ) -> Option<String> {
-    if let Some(raw_json) = stored_url_json
-        && let Ok(raw) = serde_json::from_str::<String>(raw_json)
-        && let Some(href) = normalize_route(&raw, surviving_tabs, renames, canonical_key)
-    {
+    let stored_url = stored_url_json.and_then(|s| {
+        if has_raw_value_escape(s) {
+            return serde_json::from_str::<Value>(s).ok().and_then(|v| v.as_str().map(str::to_owned));
+        }
+        serde_json::from_str::<String>(s).ok()
+    });
+    if let Some(raw) = stored_url && let Some(href) = normalize_route(&raw, surviving_tabs, renames, canonical_key) {
         return Some(Value::String(href).to_string());
     }
     let recent_val = serde_json::from_str::<Value>(tabs_recent_json?).ok()?;
