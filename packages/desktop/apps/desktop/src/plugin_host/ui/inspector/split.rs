@@ -20,19 +20,19 @@ mod imp {
     use crate::App;
 
     #[inline]
-    pub(super) fn setup_waker(_app: &mut App, _waker: Waker) {}
+    pub(in super::super) fn setup_waker(_app: &mut App, _waker: Waker) {}
     #[inline]
-    pub(super) fn open(app: &mut App, plugin_id: String, tx: &mut Tx) { open_impl(app, plugin_id, tx); }
+    pub(in super::super) fn open(app: &mut App, plugin_id: String, tx: &mut Tx) { open_impl(app, plugin_id, tx); }
     #[inline]
-    pub(super) fn cancel_pending(_app: &mut App) -> bool { false }
+    pub(in super::super) fn cancel_pending(_app: &mut App) -> bool { false }
     #[inline]
-    pub(super) fn on_setup(app: &mut App) { on_setup_impl(app); }
+    pub(in super::super) fn on_setup(app: &mut App) { on_setup_impl(app); }
     #[inline]
-    pub(super) fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool { is_open_untracked(app) && poll_impl(app, now, tx) }
+    pub(in super::super) fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool { is_open_untracked(app) && poll_impl(app, now, tx) }
     #[inline]
-    pub(super) fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool { key_impl(app, ev, tx) }
+    pub(in super::super) fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool { key_impl(app, ev, tx) }
     #[inline]
-    pub(super) fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> { view_impl(s, p, cx) }
+    pub(in super::super) fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> { view_impl(s, p, cx) }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -122,7 +122,17 @@ mod imp {
     }
 
     fn load_boxed() -> HookFuture { Box::pin(loader::load_plugin_inspector_module()) }
-    fn drive_poll(s: &mut App, tx: &mut Tx) -> bool { SPEC.poll(s, tx) }
+
+    fn cancel_if_settings_closed(app: &mut App, tx: &mut Tx) {
+        if has_pending(app) && !app.settings_open() && cancel_pending(app) {
+            tx.instant();
+        }
+    }
+
+    fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
+        cancel_if_settings_closed(s, tx);
+        matches!(STATE.get(), BridgeState::Requested { .. } | BridgeState::Loading) && SPEC.poll(s, tx)
+    }
     fn has_pending(s: &App) -> bool { s.kernel.slots.try_untracked(&PENDING).is_some_and(Option::is_some) }
     fn take_pending(s: &mut App) -> Option<String> { s.kernel.slots.try_get_mut_untracked(&PENDING).and_then(Option::take) }
     fn has_request() -> bool { matches!(STATE.get(), BridgeState::Requested { .. }) }
@@ -146,9 +156,9 @@ mod imp {
         }
     }
 
-    pub(super) fn setup_waker(app: &mut App, waker: Waker) { SPEC.setup_waker(app, waker); }
+    pub(in super::super) fn setup_waker(app: &mut App, waker: Waker) { SPEC.setup_waker(app, waker); }
 
-    pub(super) fn open(app: &mut App, plugin_id: String, tx: &mut Tx) {
+    pub(in super::super) fn open(app: &mut App, plugin_id: String, tx: &mut Tx) {
         if let Some(m) = MODULE.get() { (m.open)(app, plugin_id, tx); return; }
         let next = match STATE.get() {
             BridgeState::Failed { stale: true } | BridgeState::Ready => return,
@@ -164,7 +174,7 @@ mod imp {
         tx.instant();
     }
 
-    pub(super) fn cancel_pending(app: &mut App) -> bool {
+    pub(in super::super) fn cancel_pending(app: &mut App) -> bool {
         let cleared = take_pending(app).is_some();
         if cleared && let BridgeState::Requested { retry } = STATE.get() {
             STATE.set(if retry { BridgeState::Failed { stale: false } } else { BridgeState::Idle });
@@ -172,20 +182,18 @@ mod imp {
         cleared
     }
 
-    pub(super) fn on_setup(app: &mut App) {
+    pub(in super::super) fn on_setup(app: &mut App) {
         if let Some(m) = MODULE.get() { (m.on_setup)(app); }
     }
 
-    pub(super) fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
+    pub(in super::super) fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
         if let Some(m) = MODULE.get() {
             return is_open_untracked(app) && (m.poll)(app, now, tx);
         }
-        let cancelled = has_pending(app) && !app.settings_open() && cancel_pending(app);
-        if cancelled { tx.instant(); }
-        cancelled | (matches!(STATE.get(), BridgeState::Requested { .. } | BridgeState::Loading) && SPEC.poll(app, tx))
+        drive_poll(app, tx)
     }
 
-    pub(super) fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    pub(in super::super) fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if let Some(m) = MODULE.get() { return (m.key)(app, ev, tx); }
         if ev.key == Key::Escape && !app.kernel.overlays.top().is_some_and(|top| top.id != OVERLAY_ID) {
             dismiss_unloaded(app, tx);
@@ -194,7 +202,7 @@ mod imp {
         false
     }
 
-    pub(super) fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    pub(in super::super) fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         MODULE.get().map_or_else(Vec::new, |m| (m.view)(s, p, cx))
     }
 }
