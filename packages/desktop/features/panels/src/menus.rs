@@ -464,7 +464,7 @@ fn launcher_card_shell(
     card
 }
 
-enum TabMenuAction { OpenOut(u64), CopyUrl(Option<String>), Close(String), CloseList(Vec<String>) }
+enum TabMenuAction { ToggleFreeze(String), OpenOut(u64), CopyUrl(Option<String>), Close(String), CloseList(Vec<String>) }
 
 #[derive(Clone, Copy)]
 struct AddRowMeta { pane: SessionPane, idx: usize, launch: Launch, id: &'static str }
@@ -503,6 +503,7 @@ impl<H: PanelsHost + 'static> ContextMenuOps for H {
 
 fn on_tab_menu_action(host: &mut dyn PanelsHost, action: &TabMenuAction, tx: &mut Tx) {
     match action {
+        TabMenuAction::ToggleFreeze(key) => crate::state::toggle_freeze(host, key, tx),
         TabMenuAction::OpenOut(id) => on_tab_menu_open_out(host, *id, tx),
         TabMenuAction::CopyUrl(url) => on_tab_menu_copy_url(host, url.as_deref(), tx),
         TabMenuAction::Close(key) => on_tab_menu_close(host, key, tx),
@@ -554,16 +555,7 @@ fn context_menus_inner(host: &dyn PanelsHost, ops: &dyn ContextMenuOps, p: &Pal)
             let (has_others, has_after) = (!meta.others.is_empty(), !meta.after.is_empty());
             let mut rows = col().key("side-tab-menu-rows").w_full().padding(MENU.inset);
             if let Some(label) = meta.freeze_label {
-                let key = tk.clone();
-                rows = rows.child(menu_row::<H>(
-                    p,
-                    "side-tab-menu-freeze",
-                    None,
-                    label,
-                    &[],
-                    true,
-                    move |s: &mut H, tx: &mut Tx| crate::state::toggle_freeze(s, &key, tx),
-                ));
+                rows = rows.child(ops.tab_row(p, "side-tab-menu-freeze", label, true, TabMenuAction::ToggleFreeze(tk.clone())));
             }
             // A browser tab's page: open it in the default browser, or copy its address.
             if let Some((id, url)) = meta.browser {
