@@ -4,9 +4,15 @@
 //! (`restore::draft_doc`). Written behind when a session's list changes, never per keystroke in a
 //! comment box; read once after the storage opens, off the UI thread.
 
+use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use opencode_kit::json::lenient::{
+    KeyStr, SeqItem, StrictIgnored, StrictLenientI64, StrictLenientStr, StrictLenientU64,
+    StrictSeq, strict_map,
+};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::servers::key::SCOPE_SEPARATOR;
 use rune_kit::diff::Side;
@@ -261,12 +267,16 @@ fn side(s: Option<Side>) -> Value {
     }
 }
 
-fn side_of(v: &Value) -> Option<Side> {
-    match v.as_str()? {
+fn side_of_str(s: &str) -> Option<Side> {
+    match s {
         "deletions" => Some(Side::Old),
         "additions" => Some(Side::New),
         _ => None,
     }
+}
+
+fn side_of(v: &Value) -> Option<Side> {
+    side_of_str(v.as_str()?)
 }
 
 pub fn encode(list: &[LineComment]) -> Value {
@@ -314,6 +324,137 @@ pub fn decode(v: &Value) -> Vec<LineComment> {
         .collect();
     list.sort_by_key(|c| c.time);
     list
+}
+
+struct WireSelection(Option<Range>);
+
+strict_map!('de, WireSelection, WireSelection(None), |map| {
+    let (mut start, mut end, mut side, mut end_side) = (None, None, None, None);
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "start" => start = map.next_value::<StrictLenientU64>()?.0,
+            "end" => end = map.next_value::<StrictLenientU64>()?.0,
+            "side" => side = map.next_value::<StrictLenientStr<'de>>()?.0.as_deref().and_then(side_of_str),
+            "endSide" => end_side = map.next_value::<StrictLenientStr<'de>>()?.0.as_deref().and_then(side_of_str),
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(WireSelection(start.zip(end).map(|(start, end)| Range {
+        start: start as u32,
+        end: end as u32,
+        side,
+        end_side,
+    })))
+});
+
+struct WireComment(Option<LineComment>);
+
+impl SeqItem for WireComment {
+    type Out = LineComment;
+    fn into_out(self) -> Option<Self::Out> {
+        self.0
+    }
+}
+
+strict_map!('de, WireComment, WireComment(None), |map| {
+    let (mut id, mut file, mut comment) = (None, None, None);
+    let mut selection = None;
+    let mut time = 0i64;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "id" => id = map.next_value::<StrictLenientStr<'de>>()?.0,
+            "file" => file = map.next_value::<StrictLenientStr<'de>>()?.0,
+            "selection" => selection = map.next_value::<WireSelection>()?.0,
+            "comment" => comment = map.next_value::<StrictLenientStr<'de>>()?.0,
+            "time" => time = map.next_value::<StrictLenientI64>()?.0.unwrap_or(0),
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    let (Some(id), Some(file), Some(selection), Some(comment)) = (id, file, selection, comment) else {
+        return Ok(WireComment(None));
+    };
+    Ok(WireComment(Some(LineComment {
+        id: id.into_owned(),
+        file: file.into_owned(),
+        selection,
+        comment: comment.into_owned(),
+        time,
+    })))
+});
+
+struct WireComments(Vec<LineComment>);
+
+strict_map!('de, WireComments, WireComments(Vec::new()), |map| {
+    let mut buckets: Vec<Vec<LineComment>> = Vec::new();
+    let mut seen: HashMap<Cow<'de, str>, usize> = HashMap::new();
+    while let Some(KeyStr(file)) = map.next_key::<KeyStr<'de>>()? {
+        let items = map.next_value::<StrictSeq<WireComment>>()?.0;
+        match seen.entry(file) {
+            Entry::Occupied(entry) => buckets[*entry.get()] = items,
+            Entry::Vacant(entry) => {
+                entry.insert(buckets.len());
+                buckets.push(items);
+            }
+        }
+    }
+    drop(seen);
+    let list = if buckets.len() <= 1 {
+        buckets.pop().unwrap_or_default()
+    } else {
+        let mut out = Vec::with_capacity(buckets.iter().map(Vec::len).sum());
+        for items in buckets {
+            out.extend(items);
+        }
+        out
+    };
+    Ok(WireComments(list))
+});
+
+struct WireRoot(Vec<LineComment>);
+
+strict_map!('de, WireRoot, WireRoot(Vec::new()), |map| {
+    let mut list = Vec::new();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "comments" {
+            list = map.next_value::<WireComments>()?.0;
+        } else {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(WireRoot(list))
+});
+
+// Reserved sentinel honored by `serde_json::Value` when the workspace's `raw_value` feature is
+// enabled (at any nesting depth, including ignored/unknown objects; mirrors
+// `opencode-storage/src/native/search/index.rs`). Every byte of the token is printable ASCII with
+// no short JSON escape, so any key spelling it either contains the literal token or a `\u00XX`
+// escape; fall back to `Value` so those rare rows keep exact parity without changing shared
+// `StrictIgnored`.
+const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+
+#[cold]
+#[inline(never)]
+fn decode_str_value_cold(raw: &str) -> Option<Vec<LineComment>> {
+    serde_json::from_str::<Value>(raw).ok().map(|v| decode(&v))
+}
+
+/// Streams a persisted `opencode.comments` JSON string directly into sorted [`LineComment`]s
+/// without allocating a `serde_json::Value` DOM, preserving `serde_json::from_str::<Value>` +
+/// [`decode`] semantics (strict RFC 8259 whitespace and trailing-token checks, lone-surrogate and
+/// number-overflow rejection via `StrictIgnored`, wrong-type skipping, `preserve_order`
+/// last-key-wins replacement on duplicate keys, and cold `Value` fallback for the reserved
+/// `raw_value` sentinel key).
+fn decode_str(raw: &str) -> Option<Vec<LineComment>> {
+    if raw.contains(RAW_VALUE_TOKEN) || raw.contains("\\u00") {
+        return decode_str_value_cold(raw);
+    }
+    let mut list = serde_json::from_str::<WireRoot>(raw).ok()?.0;
+    list.sort_by_key(|c| c.time);
+    Some(list)
 }
 
 /// Every poll of a window that keeps state: the stored lists are read once, and lists that
@@ -394,8 +535,7 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                             None => None,
                         };
                         let Some((server, session)) = parsed else { continue };
-                        let Ok(val) = serde_json::from_str(&v) else { continue };
-                        let list = decode(&val);
+                        let Some(list) = decode_str(&v) else { continue };
                         match server {
                             Some(srv) => loaded.scoped.push((srv, session, list)),
                             None => loaded.legacy.push((session, list)),
