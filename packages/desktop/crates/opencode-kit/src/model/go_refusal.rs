@@ -216,8 +216,8 @@ pub fn legacy_go_link(workspace: Option<&str>) -> String {
 /// Parses `raw` as JSON only when it can be a top-level object carrying `"metadata"` (and, when
 /// `require_action` is true, `"action"` or `"secondary"`).
 ///
-/// In RFC 8259 JSON, only `\uXXXX` escapes can spell ASCII key letters without emitting the
-/// literal quoted string, so bodies containing `\u` fall through to `serde_json`.
+/// Any body containing `\` falls through to `serde_json`, covering both RFC 8259 `\uXXXX`-escaped
+/// keys and escaped quotes inside `serde_json`'s `raw_value` sentinel object.
 fn parse_metadata_envelope(raw: &str, require_action: bool) -> Option<Value> {
     let trimmed = raw.trim_ascii();
     if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
@@ -225,7 +225,7 @@ fn parse_metadata_envelope(raw: &str, require_action: bool) -> Option<Value> {
     }
     let has_keys = trimmed.contains("\"metadata\"")
         && (!require_action || trimmed.contains("\"action\"") || trimmed.contains("\"secondary\""));
-    if !has_keys && !trimmed.contains("\\u") {
+    if !has_keys && !trimmed.contains('\\') {
         return None;
     }
     // Parse the original slice so ASCII form feed (`\x0c`) stays rejected per RFC 8259.
