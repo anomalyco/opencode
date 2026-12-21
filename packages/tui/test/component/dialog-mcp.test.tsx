@@ -56,7 +56,7 @@ test("MCP sign out requires confirmation and removes stored credentials", async 
   expect(removed).toEqual(["cred_old"])
 })
 
-test("MCP re-authentication replaces old credentials only after OAuth succeeds", async () => {
+test("failed OAuth MCP signs in again from its error view, replacing old credentials only after OAuth succeeds", async () => {
   const removed: string[] = []
   const added = { value: false }
   const completed = { value: false }
@@ -64,7 +64,10 @@ test("MCP re-authentication replaces old credentials only after OAuth succeeds",
   const state = fixture(removed, added)
   await using setup = await renderLocal({
     fetch: (url, request) => {
-      if (url.pathname === "/api/mcp") return json({ location: { directory }, data: [state.server()] })
+      if (url.pathname === "/api/mcp") {
+        const server = added.value ? state.server() : { ...state.server(), status: { status: "failed", error: "connect ECONNREFUSED" } }
+        return json({ location: { directory }, data: [server] })
+      }
       if (url.pathname === "/api/integration") return json({ location: { directory }, data: [state.integration()] })
       if (url.pathname === "/api/integration/mcp_test/connect/oauth" && request.method === "POST") {
         return json({
@@ -92,9 +95,14 @@ test("MCP re-authentication replaces old credentials only after OAuth succeeds",
   })
   setup.dialog.replace(() => <DialogMcp initialServer="test" />)
   await setup.renderOnce()
-  expect(setup.captureCharFrame()).toContain("sign in ctrl+r")
+  setup.mockInput.pressEnter()
+  await until(async () => {
+    await setup.renderOnce()
+    return setup.captureCharFrame().includes("ECONNREFUSED")
+  })
+  expect(setup.captureCharFrame()).toContain("sign in s")
 
-  setup.mockInput.pressKey("r", { ctrl: true })
+  setup.mockInput.pressKey("s")
   await until(async () => {
     await setup.renderOnce()
     return polls > 0
@@ -110,26 +118,4 @@ test("MCP re-authentication replaces old credentials only after OAuth succeeds",
   expect(added.value).toBe(true)
   expect(removed).toEqual(["cred_old"])
   expect(removed).not.toContain("cred_new")
-})
-
-test("failed OAuth MCP offers signing in again from its error view", async () => {
-  const removed: string[] = []
-  const state = fixture(removed, { value: false })
-  await using setup = await renderLocal({
-    fetch: (url) => {
-      if (url.pathname === "/api/mcp")
-        return json({ location: { directory }, data: [{ ...state.server(), status: { status: "failed", error: "connect ECONNREFUSED" } }] })
-      if (url.pathname === "/api/integration") return json({ location: { directory }, data: [state.integration()] })
-    },
-  })
-  setup.dialog.replace(() => <DialogMcp initialServer="test" />)
-  await setup.renderOnce()
-  expect(setup.captureCharFrame()).not.toContain("ctrl+r")
-
-  setup.mockInput.pressEnter()
-  await until(async () => {
-    await setup.renderOnce()
-    return setup.captureCharFrame().includes("ECONNREFUSED")
-  })
-  expect(setup.captureCharFrame()).toContain("sign in s")
 })

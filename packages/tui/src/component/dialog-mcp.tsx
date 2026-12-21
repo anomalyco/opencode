@@ -114,13 +114,6 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
       .find((integration) => integration.id === server.integrationID)
       ?.methods.some((method) => method.type === "oauth") ?? false
 
-  // A failed server offers this from its error view, where enter leads.
-  const canReauthenticate = createMemo(() => {
-    const server = focusedServer()
-    if (!server || server.status.status === "needs_auth" || server.status.status === "failed") return false
-    return oauth(server)
-  })
-
   const storedCredentials = createMemo(() => {
     const integration = focusedIntegration()
     return integration ? credentialConnections(integration) : []
@@ -231,18 +224,6 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
                 onTrigger: (option) => {
                   setFocused(option.value as string)
                   toggle(option.value as string)
-                },
-              },
-              {
-                title: "sign in",
-                command: "dialog.mcp.reauthenticate",
-                hidden: !canReauthenticate(),
-                disabled: (option) => !!option && loading().has(option.value),
-                onTrigger: (option) => {
-                  const server = servers().find((entry) => entry.name === option.value)
-                  if (!server) return
-                  setFocused(server.name)
-                  authenticate(server, true)
                 },
               },
               {

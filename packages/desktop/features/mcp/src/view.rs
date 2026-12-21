@@ -158,12 +158,10 @@ fn trailing_on<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server
         action_shell(p, "mcp-view-error", opencode_i18n::t!("dialog.mcp.error.view"), &opencode_i18n::t!("dialog.mcp.error.viewLabel", name = m.name), false)
             .on_press(move |s: &mut H, tx: &mut Tx| crate::open_error_from_row(s, &srv, &dir2, &name, tx))
     });
-    let (oauth, has_credentials) = account_state(s, server, dir, m);
     let pending = busy || m.status == McpStatus::Pending;
     let mut controls = Vec::new();
-    let reauthenticate = oauth && !matches!(m.status, McpStatus::NeedsAuth(_));
-    if !pending && (reauthenticate || has_credentials) {
-        controls.push(options_menu::<H>(s, p, server, dir, &m.name, reauthenticate, has_credentials));
+    if !pending && account_state(s, server, dir, m).1 {
+        controls.push(options_menu::<H>(s, p, server, dir, &m.name));
     }
     if matches!(m.status, McpStatus::NeedsAuth(_)) && m.integration.is_some() {
         let (srv, dir, name) = (server.clone(), dir.to_owned(), m.name.clone());
@@ -199,8 +197,8 @@ fn account_state(s: &dyn McpHost, server: &ServerKey, dir: &str, m: &McpServer) 
     (integration.methods.iter().any(|method| method.kind == MethodKind::Oauth), integration.connections.iter().any(|c| c.credential))
 }
 
-/// The row's ⋯ menu: Sign in again and Sign out, kept off the row so the switch stays its one control.
-fn options_menu<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, name: &str, reauthenticate: bool, sign_out: bool) -> El {
+/// The row's ⋯ menu with Sign out, kept off the row so the switch stays its one control.
+fn options_menu<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, name: &str) -> El {
     let anchor = format!("mcp-options-{name}");
     let open = s.popup().open_at(&anchor);
     let face = row()
@@ -216,23 +214,20 @@ fn options_menu<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Serve
         .press(p.pressed)
         .child(icon(&ic::OUTLINE_DOTS, 14.0).color(p.icon_muted));
     let (srv, dir, name) = (server.clone(), dir.to_owned(), name.to_owned());
-    popup::menu_button::<H>(face, anchor, move |s: &mut H, tx: &mut Tx| open_options(s, &srv, &dir, &name, reauthenticate, sign_out, tx))
+    popup::menu_button::<H>(face, anchor, move |s: &mut H, tx: &mut Tx| open_options(s, &srv, &dir, &name, tx))
 }
 
 /// Opens server `name`'s ⋯ menu under its row's button.
-pub fn open_options<H: McpHost + PopupHost + 'static>(s: &mut H, server: &ServerKey, dir: &str, name: &str, reauthenticate: bool, sign_out: bool, tx: &mut Tx) {
-    let mut menu = Menu::new(opencode_i18n::t!("common.moreOptions")).align(Align::End).gap(6.0);
-    if reauthenticate {
-        menu = menu.item(Item::new("reauthenticate", opencode_i18n::t!("dialog.mcp.reauthenticate")));
-    }
-    if sign_out {
-        menu = menu.item(Item::new("sign-out", opencode_i18n::t!("dialog.mcp.signOut.item")).danger(true));
-    }
+pub fn open_options<H: McpHost + PopupHost + 'static>(s: &mut H, server: &ServerKey, dir: &str, name: &str, tx: &mut Tx) {
+    let menu = Menu::new(opencode_i18n::t!("common.moreOptions"))
+        .align(Align::End)
+        .gap(6.0)
+        .item(Item::new("sign-out", opencode_i18n::t!("dialog.mcp.signOut")).danger(true));
     let (srv, dir, name) = (server.clone(), dir.to_owned(), name.to_owned());
-    popup::open(s, menu, format!("mcp-options-{name}"), tx, move |s: &mut H, picked, tx| match picked {
-        Some("reauthenticate") => crate::reauthenticate_from_ui(s, &srv, &dir, &name, tx),
-        Some("sign-out") => crate::prompt_sign_out_from_ui(s, &srv, &dir, &name, tx),
-        _ => {}
+    popup::open(s, menu, format!("mcp-options-{name}"), tx, move |s: &mut H, picked, tx| {
+        if picked == Some("sign-out") {
+            crate::prompt_sign_out_from_ui(s, &srv, &dir, &name, tx);
+        }
     });
 }
 
@@ -256,7 +251,7 @@ fn detail<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &ServerKey, 
         .build(&kit(p));
     let reauth_btn = s.mcp().servers_on(server, dir).and_then(|l| l.iter().find(|m| m.name == name)).filter(|m| account_state(s, server, dir, m).0).map(|_| {
         let (srv, dir, name) = (server.clone(), dir.to_owned(), name.to_owned());
-        button(opencode_i18n::t!("dialog.mcp.reauthenticate"), ButtonVariant::Ghost)
+        button(opencode_i18n::t!("dialog.mcp.signIn"), ButtonVariant::Ghost)
             .disabled(busy)
             .on_press(move |s: &mut H, tx: &mut Tx| crate::reauthenticate_from_ui(s, &srv, &dir, &name, tx))
             .build(&kit(p))

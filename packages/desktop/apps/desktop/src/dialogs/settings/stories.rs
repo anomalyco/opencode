@@ -195,11 +195,11 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         on(s, Page::Shortcuts);
         s.kernel.slots.get_mut(&super::SETTINGS_PAGES).shortcuts.capture = crate::settings::pages::shortcuts::Capture::Recording { id: "permissions.autoaccept".into(), prefix: Vec::new() };
     }),
-    // An OAuth MCP with a stored credential: the row's ⋯ menu offers Sign in again and Sign out.
+    // An OAuth MCP with a stored credential: the row's ⋯ menu offers Sign out.
     ("mcp-auth", |s| { mcp_with_credential(s); }),
     ("mcp-options", |s| {
         let dir = mcp_with_credential(s);
-        opencode_feature_mcp::view::open_options(s, &opencode_kit::servers::ServerKey::sidecar(), &dir, "test", true, true, &mut rune::Tx::default());
+        opencode_feature_mcp::view::open_options(s, &opencode_kit::servers::ServerKey::sidecar(), &dir, "test", &mut rune::Tx::default());
     }),
     ("mcp-sign-out", |s| {
         let dir = mcp_with_credential(s);
