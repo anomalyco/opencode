@@ -819,6 +819,32 @@ describe("DatabaseMigration", () => {
     )
   })
 
+  test("does not import legacy OAuth credentials for the google integration", async () => {
+    await using tmp = await tmpdir()
+    const source = path.join(tmp.path, "auth.json")
+    await Bun.write(
+      source,
+      JSON.stringify({
+        google: { type: "oauth", refresh: "refresh", access: "access", expires: 123 },
+        anthropic: { type: "api", key: "legacy-key" },
+      }),
+    )
+
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* DatabaseMigration.apply(db)
+        yield* db.run(sql`DELETE FROM migration WHERE id = ${legacyCredentialsMigration.id}`)
+        yield* DatabaseMigration.applyOnly(db, [legacyCredentialsMigration])
+
+        expect(yield* db.all(sql`SELECT integration_id, label FROM credential ORDER BY integration_id`)).toEqual([
+          { integration_id: "anthropic", label: "API key" },
+        ])
+      }),
+      Global.make({ data: tmp.path }),
+    )
+  })
+
   test("moves Azure CLI connections saved as OAuth credentials to external credentials", async () => {
     await run(
       Effect.gen(function* () {

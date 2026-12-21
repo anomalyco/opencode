@@ -800,6 +800,55 @@ describe("Integration", () => {
       }),
     )
   })
+
+  it.effect("does not project credentials whose method the integration does not register", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const credentials = yield* Credential.Service
+      const integrationID = Integration.ID.make("acme")
+      yield* integrations.transform((editor) =>
+        editor.method.update({
+          integrationID,
+          method: { type: "key", label: "API key" },
+        }),
+      )
+      // A legacy/migrated OAuth credential can land on an integration that only offers API
+      // keys (google is the reported case): it must not become a listed/active connection,
+      // or its token is sent as an API key.
+      const stray = yield* credentials.create({
+        integrationID,
+        label: "OAuth",
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("oauth"),
+          refresh: "refresh",
+          access: "access",
+          expires: 123,
+        }),
+      })
+      expect((yield* integrations.get(integrationID))?.connections).toEqual([])
+      expect(yield* integrations.connection.active(integrationID)).toBeUndefined()
+
+      const key = yield* credentials.create({
+        integrationID,
+        label: "API key",
+        value: Credential.Key.make({ type: "key", key: "secret" }),
+      })
+      expect((yield* integrations.get(integrationID))?.connections).toEqual([
+        { type: "credential", method: "key", id: key.id, label: "API key" },
+      ])
+      expect(yield* integrations.connection.active(integrationID)).toEqual({
+        type: "credential",
+        method: "key",
+        id: key.id,
+        label: "API key",
+      })
+
+      // The stray credential is hidden, not deleted: removing it by ID still works.
+      yield* integrations.connection.remove(stray.id)
+      expect(yield* credentials.get(stray.id)).toBeUndefined()
+    }),
+  )
 })
 
 describe("AuthorizationError", () => {
