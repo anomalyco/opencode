@@ -7,10 +7,10 @@
 //   - cargo check -p session-view --examples
 //   - pwsh scripts/web.ps1 -Check
 // Runs on Bun or Node >= 18. Usage: scripts/guardrails.sh (or pwsh scripts/guardrails.ps1)
-import { spawn } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -60,7 +60,39 @@ function flushFile(filePath, stream) {
   }
 }
 
-function runCheck(check, index, tmpDir) {
+function prepareCacheEnv(tmpDir) {
+  const env = { ...process.env };
+  delete env.OPENCODE_GUARDRAILS_ROOT;
+  delete env.OPENCODE_GUARDRAILS_GIT_PREFIX;
+  delete env.OPENCODE_GUARDRAILS_FILES_PATH;
+  if (!tmpDir) return env;
+  let cached = false;
+  try {
+    env.OPENCODE_GUARDRAILS_GIT_PREFIX = execFileSync("git", ["rev-parse", "--show-prefix"], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    cached = true;
+  } catch {}
+  try {
+    const files = execFileSync("git", ["ls-files", "-z"], {
+      cwd: root,
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const filesPath = join(tmpDir, "tracked-files.nul");
+    writeFileSync(filesPath, files);
+    env.OPENCODE_GUARDRAILS_FILES_PATH = filesPath;
+    cached = true;
+  } catch {}
+  if (cached) {
+    env.OPENCODE_GUARDRAILS_ROOT = resolve(root);
+  }
+  return env;
+}
+
+function runCheck(check, index, tmpDir, env) {
   return new Promise((resolve) => {
     const t0 = Date.now();
     const outPath = join(tmpDir, `${index}.out`);
@@ -79,6 +111,7 @@ function runCheck(check, index, tmpDir) {
       errFd = openSync(errPath, "w");
       const child = spawn(process.execPath, [check.script], {
         cwd: root,
+        env,
         stdio: ["ignore", outFd, errFd],
       });
       child.on("error", (error) => finish({ error, status: null, signal: null, outPath, errPath }));
@@ -141,17 +174,19 @@ function flushReady() {
 }
 
 const tmpDir = checks.length > 0 ? mkdtempSync(join(os.tmpdir(), "opencode-guardrails-")) : "";
+let childEnv;
 
 async function worker() {
   while (nextStart < checks.length) {
     const index = nextStart;
     nextStart++;
-    results[index] = await runCheck(checks[index], index, tmpDir);
+    results[index] = await runCheck(checks[index], index, tmpDir, childEnv);
     flushReady();
   }
 }
 
 try {
+  childEnv = prepareCacheEnv(tmpDir);
   const concurrency = Math.min(checks.length, Math.max(1, os.availableParallelism?.() ?? 4));
   await Promise.all(Array.from({ length: concurrency }, worker));
 } finally {
