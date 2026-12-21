@@ -380,7 +380,7 @@ function encodedWinSweepScript(): string {
  * Normalizes a Windows directory path for isolated process-sweep matching, returning `null` for
  * empty, relative, drive-root, or single-segment top-level directories.
  */
-export function normalizeWinWorkDir(dir: string): string | null {
+function normalizeWinWorkDir(dir: string): string | null {
   const trimmed = dir.trim()
   if (!trimmed) return null
   const norm = trimmed.replace(/^\\\\\?\\/, "").replace(/\//g, "\\").replace(/\\+$/, "")
