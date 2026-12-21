@@ -19,7 +19,7 @@ fn hash_side_tab_state(side: &SideState, panel_sid: Option<&str>, h: &mut Defaul
     if let Some(st) = side.sessions.get(sid) {
         1u8.hash(h);
         let tabs = &st.tab_state.tabs;
-        (tabs.active.as_deref(), &tabs.all, tabs.panes.len()).hash(h);
+        (tabs.active.as_deref(), &tabs.all, &tabs.frozen, tabs.panes.len()).hash(h);
         let (mut sum_a, mut sum_b, mut xor) = (0u64, 0u64, 0u64);
         for (pk, pane) in &tabs.panes {
             let mut ph = DefaultHasher::new();

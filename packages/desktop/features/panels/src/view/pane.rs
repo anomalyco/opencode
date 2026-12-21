@@ -132,7 +132,7 @@ pub(super) fn hash_side_region_stamp(
             (
                 (&e.key, e.plugin, e.pane as u8, &e.tab.id, &e.tab.title),
                 (&e.tab.file, &e.tab.badge),
-                (e.tab.group, e.tab.pinned, e.tab.first, e.tab.fallback, e.tab.closable as u8),
+                (e.frozen, e.tab.group, e.tab.pinned, e.tab.first, e.tab.fallback, e.tab.closable as u8),
                 (e.tab.missing, e.tab.hidden, e.tab.transient, e.tab.draggable),
                 e.provider.lead_stamp(host, p, &e.tab, active && focused),
             )
@@ -460,6 +460,7 @@ fn compute_bar_hash(
         (
             (&e.key, e.plugin, &e.tab.id, &e.tab.title, &e.tab.file, &e.tab.badge),
             (
+                e.frozen,
                 e.tab.pinned,
                 e.tab.first,
                 e.tab.closable as u8,

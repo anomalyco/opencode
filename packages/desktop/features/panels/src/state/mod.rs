@@ -29,6 +29,7 @@ pub use actions::{
     press_side_toggle, promote_preview_tab, reopen_closed_side_tab, routed_unlisted, select_side_tab, show_pane_tab, show_side_tab,
     sync_empty_side, toggle_bottom_region, toggle_side_region,
 };
+pub use actions::toggle_freeze;
 pub(crate) use actions::shut_side_region_left_empty;
 pub use resolve::{peek_resolved_side_region, resolve_side_region};
 
@@ -480,6 +481,7 @@ impl Default for SideState {
 }
 #[derive(Clone)]
 pub struct ResolvedEntry {
+    pub frozen: bool,
     pub key: String,
     pub plugin: &'static str,
     pub tab: PanelTabDesc,

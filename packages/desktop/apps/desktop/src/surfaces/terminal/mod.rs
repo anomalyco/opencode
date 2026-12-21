@@ -100,6 +100,14 @@ impl TerminalSurfaceHost for App {
     }
     crate::kernel::impl_app_spawn_reply_job!(TerminalJob, execute_job, apply_reply);
 
+    fn side_tab_freeze_label(&self, key: &str) -> Option<&'static str> {
+        self.freeze_label(key)
+    }
+
+    fn toggle_side_tab_freeze(&mut self, key: &str, tx: &mut Tx) {
+        self.toggle_freeze(key, tx);
+    }
+
     fn terminal_palette(
         &self,
         system_dark: bool,

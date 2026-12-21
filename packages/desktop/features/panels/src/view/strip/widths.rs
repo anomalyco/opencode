@@ -13,8 +13,8 @@ use rune::TextStyle;
 use crate::TERMINAL_PLUGIN;
 use crate::state::ResolvedEntry;
 
-/// A strip's narrowest tab (`tabs.css:503`).
-pub(super) const TAB_MIN_W: f32 = 72.0;
+/// Leave room for a recognizable name between the icon and the trailing control.
+pub(super) const TAB_MIN_W: f32 = 124.0;
 
 /// A tab's words: Desktop's trigger sets `font-variant-numeric: tabular-nums` (`tabs.css:554`),
 /// whose `tnum` in Inter changes letters' advances too (`New tab` 50.797 against 50.891).
@@ -196,7 +196,7 @@ pub(super) fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
     } else {
         10.0
     };
-    let end = if entry.tab.can_close() {
+    let end = if entry.frozen || entry.tab.can_close() {
         CLOSE_END
     } else {
         10.0
@@ -204,18 +204,51 @@ pub(super) fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
     start + body + badge + end
 }
 
-/// How wide a strip's tabs are, given each one's content width and the room they share (the
-/// strip's, less its gaps): Desktop's `flex: 1 1 0; min-width: 72px; max-width: max-content`
-/// (`tabs.css:501`). The room is shared evenly; a tab whose content needs less than its share
-/// keeps to its content and leaves the rest to the others; none is narrower than 72, so past 72
-/// each the strip is wider than its room and scrolls.
-pub(super) fn strip_widths(naturals: &[f32], room: f32) -> Vec<f32> {
+const SHORT_TAB_W: f32 = 72.0;
+const DIVIDER_W: f32 = 17.0; // Hairline with an 8 pt gap on each side.
+
+/// Below the normal drag minimum, keep the frozen order but share a single
+/// viewport rather than leaving either group with an unusable sliver.
+pub(super) fn separate_groups(room: f32) -> bool {
+    room >= SHORT_TAB_W + DIVIDER_W + TAB_MIN_W
+}
+
+/// Share the room equally while both groups overflow. Reserve one readable
+/// regular tab and return the full frozen content width for live flex layout.
+pub(super) fn pane_widths(naturals: &[f32], frozen: usize, room: f32) -> (Vec<f32>, f32, bool) {
+    let gap = |count: usize| 8.0 * count.saturating_sub(1) as f32;
+    if frozen == 0 {
+        let free = room - gap(naturals.len());
+        let widths = strip_widths(naturals, free);
+        let overflowing = widths.iter().sum::<f32>() > free + 0.5;
+        return (widths, 0.0, overflowing);
+    }
+    let (fixed, rest) = naturals.split_at(frozen);
+    let divider = if rest.is_empty() { 0.0 } else { DIVIDER_W };
+    let budget = (room - divider).max(0.0);
+    let cap = if rest.is_empty() {
+        budget
+    } else {
+        (budget * 0.5).min(budget - TAB_MIN_W)
+    };
+    let mut widths = strip_widths(fixed, cap - gap(frozen));
+    let natural = widths.iter().sum::<f32>() + gap(frozen);
+    let frozen_w = natural.min(cap);
+    let free = budget - frozen_w - gap(rest.len());
+    widths.extend(strip_widths(rest, free));
+    let overflowing = widths[frozen..].iter().sum::<f32>() > free + 0.5;
+    (widths, natural, overflowing)
+}
+
+/// Share space evenly up to each tab's natural width. Once the remaining titles
+/// hit the readability floor, let the group scroll instead of reducing them to initials.
+fn strip_widths(naturals: &[f32], room: f32) -> Vec<f32> {
     let mut order: Vec<usize> = (0..naturals.len()).collect();
     order.sort_by(|&a, &b| naturals[a].total_cmp(&naturals[b]));
     let mut out = vec![TAB_MIN_W; naturals.len()];
     let (mut left, mut rest) = (room, naturals.len());
     for i in order {
-        let w = naturals[i].min(left / rest as f32).max(TAB_MIN_W);
+        let w = naturals[i].max(SHORT_TAB_W).min((left / rest as f32).max(TAB_MIN_W));
         out[i] = w;
         left -= w;
         rest -= 1;

@@ -151,22 +151,27 @@ pub fn start(host: &mut dyn TerminalSurfaceHost, id: &str, _source: Source, tx: 
     run(host, effects, tx);
 }
 
-/// The label's context menu (`Menu.Context`): Rename, and Close.
+/// The label's context menu (`Menu.Context`): Freeze or Unfreeze when the strip offers it,
+/// Rename, and Close.
 pub fn menu(host: &mut dyn TerminalSurfaceHost, id: &str, press: PointerPress, tx: &mut Tx) {
     tx.instant();
-    let spec = ContextMenuSpec {
-        label: t!("plugin.terminal.tab.title"),
-        entries: vec![
+    let freeze = host.side_tab_freeze_label(&panel_key(id));
+    let entries = freeze
+        .map(|label| ContextMenuEntry::Item { id: "freeze", label, enabled: true })
+        .into_iter()
+        .chain([
             ContextMenuEntry::Item { id: "rename", label: t!("common.rename"), enabled: true },
             ContextMenuEntry::Item { id: "close", label: t!("common.close"), enabled: true },
-        ],
-    };
+        ])
+        .collect();
+    let spec = ContextMenuSpec { label: t!("plugin.terminal.tab.title"), entries };
     let id = id.to_owned();
     host.open_context_menu(
         spec,
         press,
         tx,
         Box::new(move |host, pick, tx| match pick {
+            Some("freeze") => host.toggle_side_tab_freeze(&panel_key(&id), tx),
             Some("rename") => start(host, &id, Source::Menu, tx),
             Some("close") => close(host, &id, tx),
             _ => {}

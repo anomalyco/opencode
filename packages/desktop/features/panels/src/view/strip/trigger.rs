@@ -298,7 +298,7 @@ fn tab_trigger_inner(
             entry.tab.title.as_str(),
             entry.tab.file.as_deref(),
             entry.tab.badge.as_deref(),
-            (entry.tab.missing, entry.tab.pinned, entry.tab.draggable, entry.tab.closable as u8),
+            (entry.frozen, entry.tab.missing, entry.tab.pinned, entry.tab.draggable, entry.tab.closable as u8),
         ),
     )
         .hash(&mut h);
@@ -334,6 +334,7 @@ struct TabTriggerArgs<'a> {
     entry: &'a ResolvedEntry,
     lead: Option<El>,
     pill_key: &'a str,
+    overflowing: bool,
     width: f32,
     active: bool,
     focused: bool,
@@ -342,6 +343,7 @@ struct TabTriggerArgs<'a> {
 
 struct TabTriggerHooks<'a> {
     wire_pill: &'a dyn Fn(El) -> El,
+    unfreeze: &'a dyn Fn(El) -> El,
     close_btn: &'a dyn Fn(String, bool) -> El,
 }
 
@@ -361,7 +363,7 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
 ) -> El {
     let key: Rc<str> = Rc::from(entry.key.as_str());
     let can_close = entry.tab.can_close();
-    let (draggable, shown) = (!entry.tab.pinned && entry.tab.draggable, active && focused);
+    let (draggable, shown) = (!entry.frozen && !entry.tab.pinned && entry.tab.draggable, active && focused);
     let wire_pill = |pill: El| {
         let (select_key, promote_key, menu_key, drag_key) = (key.clone(), key.clone(), key.clone(), key.clone());
         let drag_title = entry.tab.title.clone();
@@ -381,6 +383,10 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
             side_tab_gesture(s, &drag_key, &drag_title, draggable, shown, d, tx);
         })
     };
+    let unfreeze = |btn: El| {
+        let key = key.clone();
+        btn.on_press(move |s: &mut H, tx: &mut Tx| crate::state::toggle_freeze(s, &key, tx))
+    };
     let close_btn = |close_key: String, always_visible: bool| {
         let (tab_key, close_sid) = (key.clone(), sid.clone());
         close_button::<H>(p, close_key, &entry.tab.title, always_visible, move |s: &mut H, tx: &mut Tx| {
@@ -389,14 +395,14 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
     };
     build_tab_trigger_inner(
         p,
-        TabTriggerArgs { pane, entry, lead, pill_key, width, active, focused, dragging },
-        &TabTriggerHooks { wire_pill: &wire_pill, close_btn: &close_btn },
+        TabTriggerArgs { pane, entry, lead, pill_key, overflowing: close.overflowing, width, active, focused, dragging },
+        &TabTriggerHooks { unfreeze: &unfreeze, wire_pill: &wire_pill, close_btn: &close_btn },
     )
 }
 
 #[inline(never)]
 fn build_tab_trigger_inner(p: &Pal, args: TabTriggerArgs<'_>, hooks: &TabTriggerHooks<'_>) -> El {
-    let TabTriggerArgs { pane, entry, lead, pill_key, width, active, focused, dragging } = args;
+    let TabTriggerArgs { pane, entry, lead, pill_key, overflowing, width, active, focused, dragging } = args;
 
     let label_color = if entry.tab.missing {
         p.faint
@@ -413,13 +419,16 @@ fn build_tab_trigger_inner(p: &Pal, args: TabTriggerArgs<'_>, hooks: &TabTrigger
         pill_key.to_owned(),
         width,
         if is_file { 8.0 } else { 10.0 },
-        if entry.tab.can_close() { 4.0 } else { 10.0 },
+        if entry.frozen || entry.tab.can_close() { 4.0 } else { 10.0 },
         active,
     )
     .label(entry.tab.title.clone())
     .opacity(if dragging { 0.4 } else { 1.0 });
-    if let Some(file) = &entry.tab.file {
-        pill = pill.help(file.clone());
+    // Match the session-tab preview delay. The title is already available even for
+    // dormant panels, so hovering never has to render or wake a background tab.
+    pill = pill.help(entry.tab.title.clone()).help_side(rune::Side::Bottom).help_delay(0.75);
+    if let Some(file) = &entry.tab.file && *file != entry.tab.title {
+        pill = pill.help_row(file.clone());
     }
     pill = (hooks.wire_pill)(pill);
 
@@ -484,8 +493,22 @@ fn build_tab_trigger_inner(p: &Pal, args: TabTriggerArgs<'_>, hooks: &TabTrigger
         pill = pill.child(text(badge.clone()).font(TAB_SMALL).color(p.faint));
     }
 
-    if entry.tab.can_close() {
-        let always_visible = entry.tab.closable == CloseButtonMode::Standard || active;
+    if entry.frozen {
+        let label = opencode_i18n::t!("rune.tabs.unfreeze");
+        pill = pill.child((hooks.unfreeze)(
+            el().key("unfreeze")
+                .role("button")
+                .label(format!("{label} {}", entry.tab.title))
+                .help(label)
+                .size(20.0, 20.0)
+                .radius(4.0)
+                .center()
+                .hover(p.hover)
+                .child(icon(&ic::LAYOUT_LEFT_FULL, 14.0).color(p.icon_muted).mirror_in_rtl()),
+        ));
+    } else if entry.tab.can_close() {
+        let always_visible = active || opencode_ui::style::hover_none()
+            || (!overflowing && entry.tab.closable == CloseButtonMode::Standard);
         let id = pill_key.strip_prefix("side-tab-").unwrap_or(&entry.key);
         pill = pill.child((hooks.close_btn)(format!("side-tab-close-{id}"), always_visible));
     }
@@ -510,16 +533,13 @@ fn close_button<H: PanelsHost + 'static>(
     } else {
         btn.label(format!("{close_word} {title}"))
     };
+    let btn = if shown { btn } else { btn.group_opacity(0.0, 1.0) };
     btn.size(20.0, 20.0)
         .radius(4.0)
         .center()
         .hover(p.hover)
         .on_press(close)
-        .child(
-            icon(&ic::CLOSE, 16.0)
-                .color(if shown { p.icon_muted } else { Color::TRANSPARENT })
-                .group_color(p.icon_muted),
-        )
+        .child(icon(&ic::CLOSE, 16.0).color(p.icon_muted))
 }
 
 fn on_new_tab_press(host: &mut dyn PanelsHost, pane: SessionPane, nid: &str, tx: &mut Tx) {

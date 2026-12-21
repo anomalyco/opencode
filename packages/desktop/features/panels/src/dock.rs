@@ -270,6 +270,7 @@ fn bottom_dock_inner(
             (
                 &e.tab.badge,
                 e.tab.group,
+                e.frozen,
                 e.tab.pinned,
                 e.tab.first,
                 e.tab.fallback,

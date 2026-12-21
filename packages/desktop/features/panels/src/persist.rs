@@ -22,6 +22,7 @@ fn scrub_legacy_perf(tab_state: &mut SessionTabState, visibility: &mut Visibilit
         .iter()
         .any(|k| k == LEGACY_PERF_KEY && session_tab_pane(tabs, k) != SessionPane::Bottom);
     tabs.all.retain(|k| k != LEGACY_PERF_KEY);
+    tabs.frozen.retain(|k| k != LEGACY_PERF_KEY);
     tabs.panes.remove(LEGACY_PERF_KEY);
     if tabs.active.as_deref() == Some(LEGACY_PERF_KEY) {
         tabs.active = tabs.all.first().cloned();
@@ -101,7 +102,7 @@ fn hash_session_side_entry(session_key: &str, st: &SessionSideState, h: &mut imp
         visibility,
         bottom_open,
         tab_state: SessionTabState {
-            tabs: SessionTabs { active, all, panes, selected },
+            tabs: SessionTabs { active, all, frozen, panes, selected },
             preview,
         },
         closed,
@@ -114,6 +115,7 @@ fn hash_session_side_entry(session_key: &str, st: &SessionSideState, h: &mut imp
     bottom_open.hash(h);
     active.hash(h);
     all.hash(h);
+    frozen.hash(h);
     panes.len().hash(h);
     let (mut panes_sum_a, mut panes_sum_b, mut panes_xor) = (0u64, 0u64, 0u64);
     for (pk, pane) in panes {
@@ -485,6 +487,11 @@ impl SideState {
                     tabs.selected.remove(&pane);
                     changed = true;
                 }
+                // Consume each surviving key once: two old tabs can map to the same new tab.
+                tabs.frozen.retain_mut(|k| {
+                    changed |= rekey_key_with(k, &map_key);
+                    seen.remove(k)
+                });
             }
             if let Some(preview) = &mut st.tab_state.preview {
                 changed |= rekey_key_with(preview, map_key);

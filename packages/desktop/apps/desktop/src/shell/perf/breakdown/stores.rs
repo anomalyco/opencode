@@ -416,6 +416,8 @@ fn side_panel_bytes(side: &crate::panels::SideState) -> usize {
             .saturating_add(sid.capacity())
             .saturating_add(opt_cap(st.tab_state.preview.as_ref()))
             .saturating_add(opt_cap(tabs.active.as_ref()))
+            .saturating_add(vec_bytes(&tabs.frozen))
+            .saturating_add(sat_sum(tabs.frozen.iter().map(String::capacity)))
             .saturating_add(vec_bytes(&tabs.all))
             .saturating_add(sat_sum(tabs.all.iter().map(String::capacity)))
             .saturating_add(table_bytes::<String, SessionPane>(tabs.panes.capacity()))

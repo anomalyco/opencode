@@ -464,7 +464,7 @@ fn launcher_card_shell(
     card
 }
 
-enum TabMenuAction { OpenOut(u64), CopyUrl(Option<String>), Close(String), CloseList(Vec<String>) }
+enum TabMenuAction { ToggleFreeze(String), OpenOut(u64), CopyUrl(Option<String>), Close(String), CloseList(Vec<String>) }
 
 #[derive(Clone, Copy)]
 struct AddRowMeta { pane: SessionPane, idx: usize, launch: Launch, id: &'static str }
@@ -503,6 +503,7 @@ impl<H: PanelsHost + 'static> ContextMenuOps for H {
 
 fn on_tab_menu_action(host: &mut dyn PanelsHost, action: &TabMenuAction, tx: &mut Tx) {
     match action {
+        TabMenuAction::ToggleFreeze(key) => crate::state::toggle_freeze(host, key, tx),
         TabMenuAction::OpenOut(id) => on_tab_menu_open_out(host, *id, tx),
         TabMenuAction::CopyUrl(url) => on_tab_menu_copy_url(host, url.as_deref(), tx),
         TabMenuAction::Close(key) => on_tab_menu_close(host, key, tx),
@@ -553,6 +554,9 @@ fn context_menus_inner(host: &dyn PanelsHost, ops: &dyn ContextMenuOps, p: &Pal)
             let meta = tab_menu_meta(host, target_key);
             let (has_others, has_after) = (!meta.others.is_empty(), !meta.after.is_empty());
             let mut rows = col().key("side-tab-menu-rows").w_full().padding(MENU.inset);
+            if let Some(label) = meta.freeze_label {
+                rows = rows.child(ops.tab_row(p, "side-tab-menu-freeze", label, true, TabMenuAction::ToggleFreeze(tk.clone())));
+            }
             // A browser tab's page: open it in the default browser, or copy its address.
             if let Some((id, url)) = meta.browser {
                 let has_url = url.is_some();
@@ -598,6 +602,7 @@ fn context_menus_inner(host: &dyn PanelsHost, ops: &dyn ContextMenuOps, p: &Pal)
 }
 
 struct TabMenuMeta {
+    freeze_label: Option<&'static str>,
     can_close: bool,
     others: Vec<String>,
     after: Vec<String>,
@@ -605,17 +610,30 @@ struct TabMenuMeta {
     browser: Option<(u64, Option<String>)>,
 }
 
+/// The Freeze or Unfreeze row for tab `key`'s menu, also offered by panels with their own
+/// tab menu (such as terminals).
+pub fn freeze_label(host: &dyn PanelsHost, key: &str) -> Option<&'static str> {
+    let reg = resolve_side_region(host)?;
+    let entry = reg.entry(key)?;
+    if entry.frozen {
+        return Some(opencode_i18n::t!("rune.tabs.unfreeze"));
+    }
+    (!entry.tab.pinned && !entry.tab.transient)
+        .then(|| opencode_i18n::t!("rune.tabs.freeze"))
+}
+
 fn tab_menu_meta(host: &dyn PanelsHost, target_key: &str) -> TabMenuMeta {
     let reg = resolve_side_region(host);
     let entry = reg.as_ref().and_then(|r| r.entry(target_key));
     let can_close = entry.is_some_and(|e| e.tab.can_close());
+    let freeze_label = freeze_label(host, target_key);
     let pane = entry.map_or(SessionPane::Side, |e| e.pane);
     let others: Vec<String> = reg
         .as_ref()
         .map(|r| {
             r.pane_entries(pane)
                 .into_iter()
-                .filter(|e| e.key != *target_key && e.tab.can_close())
+                .filter(|e| e.key != *target_key && !e.frozen && e.tab.can_close())
                 .map(|e| e.key.clone())
                 .collect()
         })
@@ -628,7 +646,7 @@ fn tab_menu_meta(host: &dyn PanelsHost, target_key: &str) -> TabMenuMeta {
                 .into_iter()
                 .skip_while(|e| e.key != *target_key)
                 .skip(1)
-                .filter(|e| e.tab.can_close())
+                .filter(|e| !e.frozen && e.tab.can_close())
                 .map(|e| e.key.clone())
                 .collect()
         })
@@ -642,13 +660,13 @@ fn tab_menu_meta(host: &dyn PanelsHost, target_key: &str) -> TabMenuMeta {
         .filter(|(plugin, _)| *plugin == "browser")
         .and_then(|(_, tid)| tid.parse::<u64>().ok())
         .map(|id| (id, host.browser_tab_external_url(id)));
-    TabMenuMeta { can_close, others, after, after_label, browser }
+    TabMenuMeta { freeze_label, can_close, others, after, after_label, browser }
 }
 
 /// `menu` at the point (`x`, `y`), kept inside the window, over a dismiss scrim as siblings.
 fn layer<H: PanelsHost + 'static>(host: &H, (x, y): (f32, f32), menu: El, close: fn(&mut dyn PanelsHost)) -> Vec<El> {
     let scrim = menu_scrim::<H>(close);
-    let point = el().key("side-menu-point").absolute(x, y).size(0.0, 0.0);
+    let point = el().key("side-menu-point").absolute(x, y).unmirrored().size(0.0, 0.0);
     let placed = popover::place(host.knobs(), menu, "side-menu-point", Side::Bottom, Align::Start, 2.0);
     vec![scrim, point, placed]
 }

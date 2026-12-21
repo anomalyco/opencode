@@ -233,6 +233,8 @@
   "rune.subagent.background": "{{title}} (في الخلفية)",
   "rune.subagent.starting": "جارٍ البدء",
   "rune.subagent.steered": "تم التوجيه",
+  "rune.tabs.freeze": "تجميد علامة التبويب",
+  "rune.tabs.unfreeze": "إلغاء تجميد علامة التبويب",
   "rune.tabs.reopen": "إعادة فتح {{title}}",
   "rune.terminal.find": "بحث",
   "rune.terminal.mark.failed": "انتهى بالرمز {{code}} بعد {{duration}}",

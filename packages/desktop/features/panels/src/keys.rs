@@ -597,6 +597,7 @@ fn prune_stale_transient(
 
     let before_all = tabs.all.len();
     tabs.all.retain(|k| !is_stale(k));
+    tabs.frozen.retain(|k| !is_stale(k));
     changed |= tabs.all.len() != before_all;
 
     let stale_active_pane = tabs

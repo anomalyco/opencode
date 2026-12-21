@@ -24,6 +24,8 @@ pub fn split_panel_key(key: &str) -> Option<(&str, &str)> {
 pub struct SessionTabs {
     pub active: Option<String>,
     pub all: Vec<String>,
+    /// Frozen keys in freeze order. Leave `all` intact so unfreezing restores the original position.
+    pub frozen: Vec<String>,
     pub panes: HashMap<String, SessionPane>,
     pub selected: HashMap<SessionPane, String>,
 }
@@ -53,6 +55,7 @@ impl SessionTabs {
         json!({
             "active": self.active,
             "all": self.all,
+            "frozen": self.frozen,
             "panes": panes,
             "selected": selected,
         })
@@ -60,7 +63,7 @@ impl SessionTabs {
 
     pub fn from_json(v: &Value) -> Self {
         let active = v["active"].as_str().map(str::to_owned);
-        let all = v["all"]
+        let all: Vec<String> = v["all"]
             .as_array()
             .into_iter()
             .flatten()
@@ -78,7 +81,13 @@ impl SessionTabs {
             .flatten()
             .filter_map(|(p, val)| Some((SessionPane::parse(p)?, val.as_str()?.to_owned())))
             .collect();
-        Self { active, all, panes, selected }
+        let mut frozen = Vec::new();
+        for key in v["frozen"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if all.iter().any(|k| k == key) && !frozen.iter().any(|k| k == key) {
+                frozen.push(key.to_owned());
+            }
+        }
+        Self { active, all, frozen, panes, selected }
     }
 }
 
@@ -89,6 +98,17 @@ pub struct SessionTabState {
 }
 
 impl SessionTabState {
+    pub(crate) fn toggle_freeze(&mut self, key: &str) {
+        if let Some(i) = self.tabs.frozen.iter().position(|k| k == key) {
+            self.tabs.frozen.remove(i);
+        } else if self.tabs.all.iter().any(|k| k == key) {
+            if self.preview.as_deref() == Some(key) {
+                self.preview = None;
+            }
+            self.tabs.frozen.push(key.to_owned());
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "tabs": self.tabs.to_json(),
@@ -146,8 +166,10 @@ pub fn session_tab_pane(tabs: &SessionTabs, tab: &str) -> SessionPane {
 }
 
 pub fn pane_tabs(tabs: &SessionTabs, pane: SessionPane) -> Vec<&str> {
-    tabs.all
+    // Closing the active tab should select its visible neighbour.
+    tabs.frozen
         .iter()
+        .chain(tabs.all.iter().filter(|key| !tabs.frozen.contains(key)))
         .map(String::as_str)
         .filter(|t| session_tab_pane(tabs, t) == pane)
         .collect()
@@ -211,6 +233,7 @@ pub fn place_session_tabs(
     }
 
     let mut out = SessionTabs {
+        frozen: Vec::new(),
         all: next.all,
         active: next.active,
         panes,
@@ -224,6 +247,7 @@ pub fn place_session_tabs(
         let in_next = |tab: &str| {
             next_set.as_ref().map_or_else(|| out.all.iter().any(|k| k == tab), |s| s.contains(tab))
         };
+        out.frozen.extend(previous.frozen.iter().filter(|k| in_next(k)).cloned());
         let mut selected = HashMap::new();
         for pane in SESSION_PANES {
             if Some(pane) == active_pane {
@@ -320,6 +344,7 @@ pub fn move_session_tab(
         current,
         SessionTabs {
             all: rest,
+            frozen: Vec::new(),
             active: Some(tab.to_owned()),
             panes,
             selected: HashMap::new(),

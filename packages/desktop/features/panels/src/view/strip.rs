@@ -23,13 +23,14 @@ use crate::state::{
 
 use trigger::{CloseSpec, new_tab_trigger, tab_trigger};
 pub use widths::TAB_UI;
-use widths::{TAB_MIN_W, TAB_SMALL, new_tab_natural, strip_widths, tab_natural};
+use widths::{TAB_MIN_W, TAB_SMALL, new_tab_natural, pane_widths, separate_groups, tab_natural};
 
 /// Inline-start/end scroll-fade width (`tab-strip-scroll.ts`).
 const FADE: f32 = 24.0;
 
 struct PaneKeys {
     scroll: &'static str,
+    frozen: &'static str,
     tab_list: &'static str,
     tabs: &'static str,
     add: &'static str,
@@ -43,6 +44,7 @@ struct PaneKeys {
 macro_rules! make_pane_keys {
     ($slug:literal) => {
         PaneKeys {
+            frozen: concat!("side-tab-frozen-", $slug),
             scroll: concat!("side-tab-scroll-", $slug),
             tab_list: concat!("side-tab-list-", $slug),
             tabs: concat!("side-tabs-", $slug),
@@ -126,6 +128,8 @@ struct TabBarPrep {
     leads: Vec<Option<El>>,
     widths: Vec<f32>,
     total_tabs: usize,
+    frozen: usize,
+    frozen_w: f32,
     overflowing: bool,
     lead: bool,
     scroll_key: &'static str,
@@ -152,7 +156,7 @@ fn prepare_tab_bar(
 ) -> TabBarPrep {
     // Desktop's panel strip (`tabs.css`, `#review-panel` / `#bottom-panel`): 28 tall tabs 8 apart
     // from a 12 inset, the "+" after the last. The tabs share the room evenly, none wider than
-    // its content nor narrower than 72 (`tabs.css:501`); past that the strip scrolls, the "+"
+    // its content. When titles run out of room, the strip scrolls, the "+"
     // staying at its end, and each edge feathers by as much as is scrolled past it, up to 24
     // (`tab-strip-scroll.ts`).
     let keys = pane_keys(pane);
@@ -175,13 +179,13 @@ fn prepare_tab_bar(
     let total_tabs = naturals.len();
     let slot = pane as usize;
     let hold = host.side().width_holds[slot].active(session_id, pane_w, total_tabs);
-    let gaps = 8.0 * total_tabs.saturating_sub(1) as f32;
-    let widths = strip_widths(&naturals, (room - hold).max(0.0) - gaps);
-    let total_drawn_w: f32 = widths.iter().sum::<f32>() + gaps;
-    let overflowing = total_drawn_w > room + 0.5;
+    let frozen = entries.iter().take_while(|e| e.frozen).count();
+    let frozen = if frozen == total_tabs || separate_groups(room) { frozen } else { 0 };
+    let available = if frozen == 0 || separate_groups(room - hold) { room - hold } else { room };
+    let (widths, frozen_w, overflowing) = pane_widths(&naturals, frozen, available);
     let lead = entries
         .iter()
-        .find(|e| !e.tab.pinned)
+        .find(|e| !e.frozen && !e.tab.pinned)
         .is_some_and(|e| e.tab.first);
     let scroll_key = keys.scroll;
     let at = host.side().strips.clone();
@@ -194,6 +198,8 @@ fn prepare_tab_bar(
         leads,
         widths,
         total_tabs,
+        frozen,
+        frozen_w,
         overflowing,
         lead,
         scroll_key,
@@ -311,7 +317,8 @@ fn side_toggle_slot_face(in_strip: bool) -> El {
 fn assemble_tab_bar(
     p: &Pal,
     keys: &'static PaneKeys,
-    viewport: El,
+    viewport: Option<El>,
+    scroll_content: Option<f32>,
     [start_fade, end_fade]: [Live<f32>; 2],
     strip: El,
     add_btn: El,
@@ -350,15 +357,19 @@ fn assemble_tab_bar(
         .live_w_frac(&end_fade)
         .inert()
         .a11y_hidden();
-    let viewport_frame = row()
-        .key(keys.frame)
-        .h(28.0)
-        .shrink()
-        .min_w(0.0)
-        .child(viewport)
-        .child(start_scrim)
-        .child(end_scrim);
-    let strip = strip.child(viewport_frame).child(add_btn);
+    let viewport_frame = viewport.map(|viewport| {
+        let frame = row().key(keys.frame).h(28.0);
+        // Tab widths are cached during resize. Let flex resize both viewports
+        // on every frame, reserving room for one regular tab.
+        let frame = match scroll_content {
+            Some(w) => frame.grow(1.0).min_w(TAB_MIN_W.min(w)).max_w(w),
+            None => frame.shrink().min_w(0.0),
+        };
+        frame.child(viewport)
+            .child(start_scrim)
+            .child(end_scrim)
+    });
+    let strip = strip.children(viewport_frame).child(add_btn);
     // Every pane's strip is `--tabs-bar-height` tall (or compact 28 pt for Bottom tape).
     let bar_h = if compact {
         crate::width::COMPACT_BOTTOM_BAR_H
@@ -400,7 +411,7 @@ trait TabBarOps {
     fn wire_list(&self, list: El, at: Rc<[StripScroll; 3]>, slot: usize, sid: Rc<str>, lead: bool, scroll_key: &'static str) -> El;
     fn tab(&self, p: &Pal, item: TabItem<'_>, entry: &ResolvedEntry, lead: Option<El>, dragging: bool) -> El;
     fn new_tab(&self, p: &Pal, item: TabItem<'_>, nid: &str) -> El;
-    fn wire_viewport(&self, vp: El, at: Rc<[StripScroll; 3]>, slot: usize, scroll_key: &'static str) -> El;
+    fn wire_viewport(&self, vp: El, at: Rc<[StripScroll; 3]>, slot: usize, scroll_key: &'static str, frozen: bool) -> El;
     fn wire_strip(&self, strip: El, pane: SessionPane) -> El;
     fn wire_add(&self, btn: El, pane: SessionPane) -> El;
     fn wire_trailing(&self, btn: El, bottom: bool) -> El;
@@ -416,8 +427,11 @@ impl<H: PanelsHost + 'static> TabBarOps for H {
     fn new_tab(&self, p: &Pal, item: TabItem<'_>, nid: &str) -> El {
         new_tab_trigger::<H>(p, item.pane, item.sid, nid, item.width, item.active, item.focused, item.close)
     }
-    fn wire_viewport(&self, vp: El, at: Rc<[StripScroll; 3]>, slot: usize, scroll_key: &'static str) -> El {
-        vp.on_wheel(move |_: &mut H, e: WheelEvent, tx: &mut Tx| on_strip_wheel(&at, slot, scroll_key, e, tx))
+    fn wire_viewport(&self, vp: El, at: Rc<[StripScroll; 3]>, slot: usize, scroll_key: &'static str, frozen: bool) -> El {
+        vp.on_wheel(move |_: &mut H, e: WheelEvent, tx: &mut Tx| {
+            let offset = if frozen { at[slot].frozen_x.get() } else { at[slot].x.get() };
+            on_strip_wheel(offset, scroll_key, e, tx)
+        })
     }
     fn wire_strip(&self, strip: El, pane: SessionPane) -> El {
         strip.on_hover_change(move |s: &mut H, inside: bool, tx: &mut Tx| on_strip_hover(s, pane, inside, tx))
@@ -468,13 +482,32 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
     // strip only notes where it stands.
     let mut list = ops.wire_list(tab_list_base(prep.keys), laid_at, slot, sid.clone(), lead, scroll_key);
     let make_close = |closed_w: f32, idx: usize| CloseSpec { pane_w, closed_w, is_last: idx + 1 == total_tabs, overflowing, remaining: total_tabs.saturating_sub(1) };
+    let mut frozen = (prep.frozen > 0).then(|| row().role("tablist").gap(8.0).center_y());
+    let scroll_content = (prep.frozen > 0 && prep.frozen < total_tabs).then(|| {
+        let rest = &prep.widths[prep.frozen..];
+        rest.iter().sum::<f32>() + 8.0 * (rest.len() - 1) as f32
+    });
     let mut widths = prep.widths.into_iter();
     let mut tab_idx = 0usize;
     for (entry, lead_el) in entries.iter().zip(prep.leads) {
         let dragging = host.side().pane_drag.dragging() == Some(entry.key.as_str());
         let width = widths.next().unwrap_or(TAB_MIN_W);
         let active = shown_new_id.is_none() && pane_active == Some(entry.key.as_str());
-        list = list.child(ops.tab(p, TabItem { pane, sid: &sid, width, active, focused: prep.focused, close: make_close(width, tab_idx) }, entry, lead_el, dragging));
+        let tab = ops.tab(p, TabItem { pane, sid: &sid, width, active, focused: prep.focused, close: make_close(width, tab_idx) }, entry, lead_el, dragging);
+        let tab = if entry.plugin == "browser"
+            && let Ok(id) = entry.tab.id.parse()
+            && let Some(url) = host.browser_tab_external_url(id)
+        {
+            let address = url.split(['?', '#']).next().unwrap_or_default();
+            if address != entry.tab.title { tab.help_row(address) } else { tab }
+        } else {
+            tab
+        };
+        if tab_idx < prep.frozen {
+            frozen = frozen.map(|group| group.child(tab));
+        } else {
+            list = list.child(tab);
+        }
         tab_idx += 1;
     }
     for nt in live_new {
@@ -483,12 +516,33 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
         list = list.child(ops.new_tab(p, TabItem { pane, sid: &sid, width, active, focused: prep.focused, close: make_close(width, tab_idx) }, &nt.id));
         tab_idx += 1;
     }
+
+    let has_rest = prep.frozen < total_tabs || total_tabs == 0;
+    let frozen = frozen.map(|group| {
+        let at = prep.at.clone();
+        let key = prep.keys.frozen;
+        let viewport = row().key(key)
+            .h(28.0)
+            .grow(1.0)
+            .min_w(0.0)
+            .max_w(prep.frozen_w)
+            .scroll_x()
+            .on_scroll_offset(move |pos| at[slot].frozen_x.set(pos.offset[0]));
+        ops.wire_viewport(viewport, prep.at.clone(), slot, key, true).child(group)
+    });
     let (viewport, fades) = tab_viewport_base(prep.at, slot, scroll_key, overflowing);
     // A notch of an upright wheel moves the strip 50 sideways, down to the right
     // (`tab-strip-scroll.ts`); a sideways one scrolls it as any horizontal viewport.
-    let viewport = ops.wire_viewport(viewport, wheel_at, slot, scroll_key).child(list);
+    let viewport = ops.wire_viewport(viewport, wheel_at, slot, scroll_key, false).child(list);
     // Leaving the strip releases any mouse-close tab width hold (`tab-strip-widths.ts:74`).
     let strip = ops.wire_strip(tab_strip_base(prep.keys), pane);
+    let strip = strip.children(frozen);
+    let strip = if prep.frozen > 0 && has_rest {
+        strip.child(el().w(1.0).h(18.0).fill(p.border))
+    } else {
+        strip
+    };
+    let viewport = has_rest.then_some(viewport);
     let add_btn = ops.wire_add(add_tab_button_face(p, prep.keys, prep.menu_open), pane);
     let trailing = if pane == SessionPane::Bottom {
         Some(ops.wire_trailing(bottom_hide_button_face(p), true))
@@ -499,7 +553,7 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
         None
     };
     let end_slots = host.panel_end_slots(p, session_id, pane);
-    let bar = assemble_tab_bar(p, prep.keys, viewport, fades, strip, add_btn, compact, end_slots, trailing);
+    let bar = assemble_tab_bar(p, prep.keys, viewport, scroll_content, fades, strip, add_btn, compact, end_slots, trailing);
     if pane == SessionPane::Side && !compact && host.panel_header_window_drag() { bar.window_drag_thresholded() } else { bar }
 }
 
@@ -589,7 +643,7 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
         entry.key.clone(),
         entry.key.clone(),
     );
-    let draggable = !entry.tab.pinned && entry.tab.draggable;
+    let draggable = !entry.frozen && !entry.tab.pinned && entry.tab.draggable;
     let grip = compact_grip_face(p, keys, entry, active, focused)
         .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| {
             on_open_tab_menu(s, &menu_key, ev, tx)
@@ -641,8 +695,7 @@ fn on_strip_layout(
 }
 
 fn on_strip_wheel(
-    wheel_at: &Rc<[StripScroll; 3]>,
-    slot: usize,
+    offset: f32,
     wheel_key: &str,
     e: WheelEvent,
     tx: &mut Tx,
@@ -655,7 +708,7 @@ fn on_strip_wheel(
     }
     tx.scroll_to_x(
         wheel_key.to_owned(),
-        wheel_at[slot].x.get() + if dy < 0.0 { 50.0 } else { -50.0 },
+        offset + if dy < 0.0 { 50.0 } else { -50.0 },
     );
     true
 }

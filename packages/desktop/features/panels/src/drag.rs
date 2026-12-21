@@ -353,6 +353,7 @@ pub(crate) fn note_zones_impl(host: &dyn PanelsHost) {
         if let Some(strip) = rect(&format!("side-tabs-{slug}")) {
             let tabs = entries
                 .iter()
+                .filter(|e| !e.frozen)
                 .filter_map(|e| Some((e.key.clone(), rect(&format!("side-tab-{}", crate::view::safe_id(&e.key)))?)))
                 .collect();
             z.strips.push((pane, strip, tabs));
