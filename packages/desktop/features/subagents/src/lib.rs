@@ -537,6 +537,12 @@ pub fn chip(host: &dyn SubagentsHost, p: &Pal, key: &str, label: String, open: b
 
 /// [`chip`] parameterized directly by `knobs`, usable without a full [`SubagentsHost`].
 pub fn chip_with_knobs(knobs: &Knobs, p: &Pal, key: &str, label: String, open: bool) -> El {
+    chip_with_knobs_expanded(knobs, p, key, label, Some(open))
+}
+
+/// [`chip_with_knobs`] with an optional `aria-expanded` state; pass `None` for action-only pills.
+pub fn chip_with_knobs_expanded(knobs: &Knobs, p: &Pal, key: &str, label: String, expanded: Option<bool>) -> El {
+    let open = expanded.unwrap_or(false);
     let solid = knobs.get(&CAPSULE_FILL);
     let bg = match (open, p.dark) {
         (false, _) => session_view::composer::composer_fill(p),
@@ -550,7 +556,6 @@ pub fn chip_with_knobs(knobs: &Knobs, p: &Pal, key: &str, label: String, open: b
         .key(key)
         .role("button")
         .label(label)
-        .expanded(open)
         .focus_default(p)
         .h(session_view::jump::chip_height())
         .px(10.0)
@@ -562,6 +567,7 @@ pub fn chip_with_knobs(knobs: &Knobs, p: &Pal, key: &str, label: String, open: b
         .box_shadow(thin(near))
         .box_shadow(ring)
         .box_shadow(thin(edge));
+    let chip = if let Some(expanded) = expanded { chip.expanded(expanded) } else { chip };
     if open { chip } else { chip.hover(p.hover).press(p.pressed) }
 }
 

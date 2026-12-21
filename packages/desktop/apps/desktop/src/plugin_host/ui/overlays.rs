@@ -181,10 +181,14 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
         };
         // For `renderMenu`, the host keeps only the frame; for `rows`, it renders a standard
         // popover menu. In both cases the view's title (else its label) names it (`plugin-pills.tsx`).
-        let card = col()
+        let mut card = col()
             .key(if sid.is_empty() { ["plugin-pill-popover-", key].concat() } else { ["plugin-pill-popover-", sid, "-", key].concat() })
             .role(role)
             .label(name)
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
+            .focus_return(anchor.clone())
             .w(320.0)
             // `w-80 p-1` inside a 0.5 transparent border (`[data-composer-pill-panel]`).
             .padding(4.5)
@@ -193,6 +197,9 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
             .elevate(p.floating)
             .on_press(|_: &mut App| {})
             .child(content);
+        if role == "dialog" {
+            card = card.described_by("pill-summary");
+        }
         return wrap_popover_modal(app, vec![scrim, crate::popover::place(&app.diag.knobs, card, anchor, rune::Side::Top, rune::Align::Start, 8.0)]);
     }
     let Overlay::Popover { anchor, point, offset, side, align, gap, flyout, .. } = &app.plugins.overlay else { return Vec::new() };
