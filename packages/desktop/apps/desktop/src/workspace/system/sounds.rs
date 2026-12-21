@@ -13,7 +13,7 @@ use std::collections::HashSet;
 
 use crate::App;
 
-#[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
+#[cfg(all(not(target_arch = "wasm32"), any(target_os = "windows", not(bundle_assets))))]
 mod packed;
 
 /// Plays sound `id` now, stopping any sound still playing. Unknown ids play nothing.
@@ -337,13 +337,13 @@ mod platform {
         fn PlaySoundW(sound: *const u16, module: *mut c_void, flags: u32) -> i32;
     }
 
-    fn stop_sound() {
+    fn stop_sound() -> bool {
         // SAFETY: Null `sound` with `flags == 0` stops any async `PlaySoundW` playback
-        // synchronously before returning so prior `SND_MEMORY` buffers are no longer read.
-        unsafe { PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0); }
+        // synchronously before returning; prior `SND_MEMORY` buffers are safe to drop when `!= 0`.
+        unsafe { PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0) != 0 }
     }
 
-    /// `PlaySound` from one decoded clip (`<= 163,884 B`): asynchronous, replacing what plays.
+    /// `PlaySound` from one decoded clip (`<= 163,884 B` retained; `<= 327,768 B` across swap).
     pub fn play(_: &str, idx: usize) {
         let Some(bytes) = super::packed::decode(idx) else { return };
         let len = bytes.len();
@@ -351,28 +351,35 @@ mod platform {
         let prev = active.replace((bytes, Instant::now()));
         let ptr: *const u16 = active.as_ref().map_or(std::ptr::null(), |(buf, _)| buf.as_ptr().cast());
         // SAFETY: `ptr` borrows the non-empty heap WAV already moved into `ACTIVE`, `prev` stays
-        // alive until after `PlaySoundW` returns (stopping prior playback synchronously), and
-        // `ACTIVE` stays locked until `PlaySoundW` finishes. Null module is valid for `SND_MEMORY`.
+        // alive until `PlaySoundW` succeeds or `stop_sound()` returns `true` (else restored), and
+        // `ACTIVE` stays locked until the call completes. Null module is valid for `SND_MEMORY`.
         let ok = unsafe { PlaySoundW(ptr, std::ptr::null_mut(), SND_ASYNC | SND_NODEFAULT | SND_MEMORY) != 0 };
-        let rejected = if ok {
+        let (drop_prev, rejected) = if ok {
             ACTIVE_BYTES.store(len, Ordering::Release);
-            None
+            (prev, None)
+        } else if let Some(old) = prev {
+            if stop_sound() {
+                ACTIVE_BYTES.store(0, Ordering::Release);
+                (Some(old), active.take())
+            } else {
+                ACTIVE_BYTES.store(old.0.len(), Ordering::Release);
+                (None, active.replace(old))
+            }
         } else {
-            if prev.is_some() { stop_sound(); }
             ACTIVE_BYTES.store(0, Ordering::Release);
-            active.take()
+            (None, active.take())
         };
         drop(active);
-        drop(prev);
+        drop(drop_prev);
         drop(rejected);
     }
 
-    /// Evicts the retained buffer after synchronously stopping `PlaySoundW`.
+    /// Evicts the retained buffer only after `PlaySoundW` stops playback (`!= 0`).
     pub fn trim(force: bool) {
         if ACTIVE_BYTES.load(Ordering::Acquire) == 0 { return; }
         let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         if !active.as_ref().is_some_and(|(_, at)| force || at.elapsed() >= SOFT_TRIM_AFTER) { return; }
-        stop_sound();
+        if !stop_sound() { return; }
         ACTIVE_BYTES.store(0, Ordering::Release);
         let prev = active.take();
         drop(active);
