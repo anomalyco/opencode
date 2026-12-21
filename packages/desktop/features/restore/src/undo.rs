@@ -24,6 +24,7 @@ use rune::Tx;
 use crate::RestoreHost;
 use crate::places::{Settle, SettleEffect, SettleEvent};
 use crate::state::{Digest, digest_str};
+use crate::wake::{ArmedWake, RESTORE_UNDO_WAKE_KEY};
 
 /// How many undo steps are kept per draft.
 const STEPS: usize = 32;
@@ -135,6 +136,10 @@ pub struct Kept {
     /// Per undo document: the newest write sent to a worker and not stored yet.
     sent: HashMap<String, u64>,
     writes: u64,
+    /// Per-window keyed wake shadows (inline on `Restore.undo`: zero `RESTORE` bumps or TLS).
+    wake: ArmedWake,
+    pub(crate) persist_wake: ArmedWake,
+    pub(crate) route_draft_wake: ArmedWake,
 }
 
 impl Kept {
@@ -218,21 +223,26 @@ struct Print {
 pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
     store_done_histories(host);
     if !host.persists() || host.window_id().is_empty() {
+        host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
         return;
     }
     flush_parked_candidate(host);
     // Borrowed O(1) fast path shared with `arm_undo_settle` before cloning `shown` or hashing text.
     match check_undo_fast(host.restore(), host.window_id(), host.composer(), host.composer_version(), now, false) {
-        UndoFast::Skip => return,
-        UndoFast::Clear => { host.restore().undo.candidate.borrow_mut().clear(); return; }
-        UndoFast::WakeAt(at) => return tx.wake_at(at),
+        UndoFast::Skip => { host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
+        UndoFast::Clear => { let u = &host.restore().undo; u.candidate.borrow_mut().clear(); u.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
+        UndoFast::WakeAt(at) => { host.restore().undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, at); return; }
         UndoFast::NeedsPoll | UndoFast::Changed => {}
     }
-    let Some(key) = host.restore().shown.clone() else { return };
+    let Some(key) = host.restore().shown.clone() else {
+        host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
+        return;
+    };
     let restored = matches!(host.restore().undo.drafts.get(&key), Some(Draft::Empty | Draft::Written { .. }));
     if !restored {
         let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
         if !take_back_history(host, &key, &doc) {
+            host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
             return;
         }
     }
@@ -257,16 +267,19 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
     }
     if unchanged {
         // Written only when it holds one: interior-mutable so clearing never bumps `RESTORE`.
-        let mut cand = host.restore().undo.candidate.borrow_mut();
+        let undo = &host.restore().undo;
+        let mut cand = undo.candidate.borrow_mut();
         if !cand.settle.is_idle() {
             cand.clear();
         }
+        undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
         return;
     }
     // Debounce all undo mutations (including step closes such as backspace/paste/undo/redo)
     // through `SETTLE`; switching away from the tab flushes the parked editor immediately.
     if let Some(at) = host.restore().undo.candidate.borrow().settle.wake_if(|(k, pr)| *k == key && *pr == p, now, SETTLE) {
-        return tx.wake_at(at);
+        host.restore().undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, at);
+        return;
     }
     let version = host.composer_version();
     let (effect, need_doc) = {
@@ -283,15 +296,16 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
         (effect, !same_key || cand.doc.is_none())
     };
     match effect {
-        SettleEffect::Ready(_) => {}
+        SettleEffect::Ready(_) => host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY),
         SettleEffect::WakeAt(at) => {
             if need_doc {
                 let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
                 host.restore().undo.candidate.borrow_mut().doc = Some(doc);
             }
-            return tx.wake_at(at);
+            host.restore().undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, at);
+            return;
         }
-        SettleEffect::None => return,
+        SettleEffect::None => { host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
     }
     let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
     let edit = host.composer().clone();
@@ -525,33 +539,33 @@ pub fn arm_undo_settle(
     tx: &mut Tx,
 ) {
     match check_undo_fast(r, window_id, composer, composer_version, now, true) {
-        UndoFast::Skip | UndoFast::WakeAt(_) => return,
-        UndoFast::Clear => { r.undo.candidate.borrow_mut().clear(); return; }
-        UndoFast::NeedsPoll => { tx.wake_after(std::time::Duration::ZERO); return; }
+        UndoFast::Skip => { if r.undo.candidate.borrow().settle.is_idle() { r.undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); } return; }
+        UndoFast::WakeAt(at) => { r.undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, at); return; }
+        UndoFast::Clear => { r.undo.candidate.borrow_mut().clear(); r.undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
+        UndoFast::NeedsPoll => { r.undo.wake.arm_immediate(tx, RESTORE_UNDO_WAKE_KEY); return; }
         UndoFast::Changed => {}
     }
-    if !now.is_finite() {
-        tx.wake_after(std::time::Duration::ZERO);
-        return;
-    }
+    if !now.is_finite() { r.undo.wake.arm_immediate(tx, RESTORE_UNDO_WAKE_KEY); return; }
     let Some(key) = r.shown.as_deref() else { return };
-    let mut cand = r.undo.candidate.borrow_mut();
-    let cand = &mut *cand;
-    match &mut cand.settle {
-        Settle::Waiting { value: (k, pr), since } if k.as_str() == key => {
-            *pr = 0;
-            *since = now;
-            if cand.doc.is_none() {
+    {
+        let mut cand = r.undo.candidate.borrow_mut();
+        let cand = &mut *cand;
+        match &mut cand.settle {
+            Settle::Waiting { value: (k, pr), since } if k.as_str() == key => {
+                *pr = 0;
+                *since = now;
+                if cand.doc.is_none() {
+                    cand.doc = Some(undo_document(window_id, &shown_tab_key(r, key, server)));
+                }
+            }
+            _ => {
+                cand.settle = Settle::Waiting { value: (key.to_owned(), 0), since: now };
                 cand.doc = Some(undo_document(window_id, &shown_tab_key(r, key, server)));
             }
         }
-        _ => {
-            cand.settle = Settle::Waiting { value: (key.to_owned(), 0), since: now };
-            cand.doc = Some(undo_document(window_id, &shown_tab_key(r, key, server)));
-        }
+        cand.deferred_version = Some(composer_version);
     }
-    cand.deferred_version = Some(composer_version);
-    tx.wake_at(now + SETTLE);
+    r.undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, now + SETTLE);
 }
 
 /// The shown draft's print: the same while its step counts and words are.
