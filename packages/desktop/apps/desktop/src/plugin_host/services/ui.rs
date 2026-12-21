@@ -323,6 +323,9 @@ fn build_menu_entries(
                     if let Some(detail) = e.detail.filter(|d| !d.is_empty()) {
                         item = item.note(detail);
                     }
+                    if let Some(help) = e.help.filter(|text| !text.trim().is_empty()) {
+                        item = item.help(help);
+                    }
                     let raw_keys = e.shortcut.as_deref().filter(|s| !s.is_empty()).or_else(|| e.keys.as_deref().filter(|s| !s.is_empty()));
                     let strokes = match (raw_keys, &e.keybind) {
                         (Some(keys), _) => keys

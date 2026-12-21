@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.22",
+  "contract": "1.23",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -1770,6 +1770,7 @@
       { "name": "kind", "type": "MenuEntryKind?", "doc": "Defaults to `item`." },
       { "name": "id", "type": "string?", "doc": "An item's id, returned when the user picks it." },
       { "name": "title", "type": "string?", "doc": "An item's label, or a group's title." },
+      { "name": "help", "type": "string?", "since": "1.23", "doc": "A tooltip shown when the pointer hovers over an item or the keyboard focuses it." },
       { "name": "icon", "type": "IconName?", "doc": "An item's icon." },
       { "name": "detail", "type": "string?", "doc": "Muted text at an item's end." },
       { "name": "keybind", "type": "string?", "doc": "A published command id whose shortcut the item shows." },

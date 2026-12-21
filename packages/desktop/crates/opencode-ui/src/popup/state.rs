@@ -188,7 +188,7 @@ fn open_boxed<S: PopupHost + 'static>(
     tx: &mut Tx,
     pick: PickFn<S>,
 ) {
-    if s.native_menus() {
+    if s.native_menus() && !menu.has_help() {
         let by_keys = tx.by_keys();
         if native_open_swallowed(&mut s.popup_mut().native, &anchor, by_keys) {
             pick(s, None, tx);

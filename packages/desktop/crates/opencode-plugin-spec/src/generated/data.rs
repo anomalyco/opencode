@@ -652,6 +652,8 @@ pub struct MenuEntry {
     pub id: Option<String>,
     /// An item's label, or a group's title.
     pub title: Option<String>,
+    /// A tooltip shown when the pointer hovers over an item or the keyboard focuses it.
+    pub help: Option<String>,
     /// An item's icon.
     pub icon: Option<String>,
     /// Muted text at an item's end.
@@ -672,7 +674,7 @@ pub struct MenuEntry {
     #[serde(default, deserialize_with = "crate::lenient::opt_seq")]
     pub children: Option<Vec<MenuEntry>>,
 }
-impl_record!(MenuEntry, ["kind", "id", "title", "icon", "detail", "keybind", "keys", "shortcut", "enabled", "danger", "checked", "children"], [], []);
+impl_record!(MenuEntry, ["kind", "id", "title", "help", "icon", "detail", "keybind", "keys", "shortcut", "enabled", "danger", "checked", "children"], [], []);
 
 /// A menu to open beside an element or at window coordinates.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

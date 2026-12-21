@@ -49,6 +49,8 @@ pub struct Item {
     pub(super) hint: Option<String>,
     /// A faint word at the row's end (the server switcher's "Unreachable"; drawn menus only).
     pub(super) note: Option<String>,
+    /// Hover and keyboard help stays outside the row's measured contents.
+    pub(super) help: Option<Box<str>>,
     /// Medium-weight (530) label, as the session location card's project title uses.
     pub(super) medium: bool,
     /// Picking it leaves the menu open, its rows built again ([`open_drawn_live`](super::open_drawn_live)).
@@ -118,6 +120,7 @@ impl Item {
             diff: None,
             hint: None,
             note: None,
+            help: None,
             medium: false,
             keep_open: false,
         }
@@ -162,6 +165,12 @@ impl Item {
     /// A faint word at the row's end, as a server's "Unreachable".
     #[inline] pub fn note(self, note: impl Into<String>) -> Item { self.note_in(note.into()) }
     #[inline(never)] fn note_in(mut self, note: String) -> Item { self.note = Some(note); self }
+
+    /// Show `text` as a tooltip when the pointer or keyboard reaches this item.
+    pub fn help(mut self, text: impl Into<Box<str>>) -> Item {
+        self.help = Some(text.into());
+        self
+    }
 
     pub fn enabled(mut self, on: bool) -> Item {
         self.enabled = on;
@@ -359,6 +368,15 @@ pub struct Menu {
 }
 
 impl Menu {
+    /// System menus cannot show row tooltips, including those in nested menus.
+    pub(super) fn has_help(&self) -> bool {
+        self.entries.iter().any(|entry| match entry {
+            Entry::Item(item) => item.help.is_some(),
+            Entry::Sub(sub) => sub.menu.has_help(),
+            _ => false,
+        })
+    }
+
     /// `label` names the menu for assistive technology ("Session", "Theme").
     #[inline]
     /// Whether item `id`, at any depth, leaves the menu open when picked.

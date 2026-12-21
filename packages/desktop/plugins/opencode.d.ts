@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.22: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.23: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -8724,6 +8724,11 @@ interface MenuEntry {
     id?: string;
     /** An item's label, or a group's title. */
     title?: string;
+    /**
+     * A tooltip shown when the pointer hovers over an item or the keyboard focuses it.
+     * @since 1.23
+     */
+    help?: string;
     /** An item's icon. */
     icon?: IconName;
     /** Muted text at an item's end. */

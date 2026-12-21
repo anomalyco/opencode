@@ -516,7 +516,25 @@ pub(super) fn build_inner(p: &Pal, menu: &Menu, params: BuildParams, hooks: &Bui
                     custom_glyph,
                     project_badge,
                 );
-                let row = (hooks.item_row)(item_look, o, n);
+                let mut row = (hooks.item_row)(item_look, o, n);
+                // Rune prefers pointer help to keyboard focus. A stationary
+                // pointer over the previous row must not mask the new choice.
+                // Hover already moves the highlight for every enabled item.
+                if let Some(help) = i.help.as_deref()
+                    && (params.active == Some(n) || !i.enabled)
+                {
+                    row = row.help(help);
+                    // When the viewport limits the menu width, a tip beside the
+                    // row could cover both choices. Anchor it below the whole menu.
+                    row = if params.max_width.is_some() {
+                        row.help_anchor(menu_name(params.level, super::SURFACE, "popup-submenu"))
+                            .help_side(Side::Bottom)
+                    } else {
+                        row.help_side(Side::Left)
+                    };
+                } else if let Some(help) = i.help.as_deref() {
+                    row = row.description(help);
+                }
                 list.row(if i.enabled { takes_focus(row) } else { row });
             }
             Entry::Separator => {

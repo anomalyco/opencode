@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.22)
+# OpenCode plugin API reference (contract 1.23)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.22`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.23`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -3906,6 +3906,7 @@ One entry of a menu.
 | `kind` | `MenuEntryKind \| undefined` | Defaults to `item`. |
 | `id` | `string \| undefined` | An item's id, returned when the user picks it. |
 | `title` | `string \| undefined` | An item's label, or a group's title. |
+| `help` | `string \| undefined` | A tooltip shown when the pointer hovers over an item or the keyboard focuses it. Since 1.23. |
 | `icon` | `IconName \| undefined` | An item's icon. |
 | `detail` | `string \| undefined` | Muted text at an item's end. |
 | `keybind` | `string \| undefined` | A published command id whose shortcut the item shows. |
