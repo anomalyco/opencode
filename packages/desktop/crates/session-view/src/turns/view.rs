@@ -72,16 +72,19 @@ struct VirtualRowSpec {
 }
 struct StepHostSnap<'a> {
     expanded: &'a crate::disclosure::Disclosures, knobs: &'a rune_knobs::Knobs,
-    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 8],
+    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 9],
 }
 trait StepMemoHost: 'static {
     fn step_snap(&self, session: &str) -> StepHostSnap<'_>;
     fn copied_stamp(&self) -> u64;
     fn copied_session_stamp(&self, session: &str) -> u64;
+    fn copied_stamp_containing(&self, needle: &str) -> u64;
     fn wrap_and_blocks(&self, key: &str) -> (bool, u64, u64);
     fn link_stamps(&self, session: &str) -> (u64, Option<u64>);
     fn find_row_version(&self, key: &str) -> u64;
     fn action_version(&self, id: &str) -> u64;
+    fn shown_calls(&self, id: &str) -> (usize, usize);
+    fn can_view_code(&self, session: &str, id: &str) -> bool;
     fn shell_version(&self) -> u64;
     fn shell_output_len(&self, id: &str) -> Option<usize>;
     fn finished_shell(&self, session: &str, id: &str) -> Option<crate::tools::FinishedShellStamp>;
@@ -96,7 +99,7 @@ type DiagramStamp = (Option<u64>, Option<u64>, u32);
 struct StepMemoCtx<'a> {
     host: &'a dyn StepMemoHost, expanded: &'a crate::disclosure::Disclosures, knobs: &'a rune_knobs::Knobs,
     session: &'a str, group_key: &'a str, env_hash: u64,
-    geom: (f32, bool, f32, bool), reduced_motion: bool, detail_thinking: bool,
+    geom: (f32, bool, f32, bool), reduced_motion: bool, detail_thinking: bool, flatten: bool, full_codemode: bool,
     diff_gaps: std::cell::Cell<Option<bool>>, media: std::cell::Cell<Option<Option<u64>>>,
     text: std::cell::Cell<Option<Option<u64>>>, diagram: std::cell::Cell<Option<DiagramStamp>>,
     col_min: std::cell::Cell<Option<u32>>,
@@ -180,15 +183,19 @@ mod ops {
                     <S as TimelineHost>::smooth_timeline(self), <S as TimelineHost>::reduced_motion(self),
                     crate::disclosure::springing(self), <S as TimelineHost>::assistive(self),
                     <S as TimelineHost>::timeline_tiles(self), <S as TimelineHost>::flatten_code_mode(self),
+                    <S as TimelineHost>::full_codemode(self, session),
                 ],
             }
         }
         fn copied_stamp(&self) -> u64 { crate::copied::stamp(self) }
         fn copied_session_stamp(&self, session: &str) -> u64 { <S as TimelineHost>::copied_state(self).session_stamp(session) }
+        fn copied_stamp_containing(&self, needle: &str) -> u64 { crate::copied::stamp_containing(self, needle) }
         fn wrap_and_blocks(&self, key: &str) -> (bool, u64, u64) { (<S as TimelineHost>::wrap_code_blocks(self), <S as TimelineHost>::code_blocks_version(self), <S as TimelineHost>::code_wrap_row_info(self, key).0) }
         fn link_stamps(&self, session: &str) -> (u64, Option<u64>) { (<S as TimelineHost>::code_links_version(self, session), <S as TimelineHost>::reply_link_help_version()) }
         fn find_row_version(&self, key: &str) -> u64 { <S as TimelineHost>::find_row_version(self, key) }
         fn action_version(&self, id: &str) -> u64 { <S as TimelineHost>::tool_row_action_version(self, id) }
+        fn shown_calls(&self, id: &str) -> (usize, usize) { crate::tools::shown_calls(self, id) }
+        fn can_view_code(&self, session: &str, id: &str) -> bool { crate::tools::can_view_code(self, session, id) }
         fn shell_version(&self) -> u64 { <S as TimelineHost>::shell_output_version(self) }
         fn shell_output_len(&self, id: &str) -> Option<usize> { <S as TimelineHost>::shell_output(self, id).map(str::len) }
         fn finished_shell(&self, session: &str, id: &str) -> Option<crate::tools::FinishedShellStamp> { crate::tools::finished_shell_stamp(self, session, id) }
@@ -512,6 +519,7 @@ impl<'a> StepMemoCtx<'a> {
             host, expanded: snap.expanded, knobs: snap.knobs, session: scope.0, group_key: scope.1,
             env_hash: h.finish(), geom, reduced_motion: snap.flags[3],
             detail_thinking: snap.detail.expanded(crate::detail::Category::Thinking),
+            flatten: snap.flags[7], full_codemode: snap.flags[8],
             diff_gaps: Cell::new(None), media: Cell::new(None), text: Cell::new(None), diagram: Cell::new(None), col_min: Cell::new(None),
         }
     }

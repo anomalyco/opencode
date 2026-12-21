@@ -15,6 +15,7 @@ use crate::disclosure::{Disclosure, Disclosures};
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{HOVER_FADE, arrow};
+use crate::timeline::group_hash::{detail_part_hash, hash_notice_kind};
 
 pub(super) fn is_shutting_in(expanded: &Disclosures, key: &str) -> bool {
     matches!(expanded.get(key), Some(Disclosure::Shutting { .. }))
@@ -507,7 +508,7 @@ pub(super) struct DrawGroupHooks<'a> {
 fn hash_tool_id(ctx: &StepMemoCtx<'_>, items: &GroupPlan, flags: u16, id: &str, h: &mut DefaultHasher) -> bool {
     let touched = !ctx.expanded.none_touched();
     if touched && ctx.expanded.any_shutting_parts("tool:", id, "") { return false; }
-    (ctx.host.action_version(id), if touched { ctx.expanded.stamp_parts("tool:", id, "") } else { 0u64 }).hash(h);
+    (ctx.host.action_version(id), ctx.host.copied_stamp_containing(id), if touched { ctx.expanded.stamp_parts("tool:", id, "") } else { 0u64 }).hash(h);
     if flags & plan::RUN_FILE_DIFF != 0 {
         let has_gaps = touched && lazy_cell(&ctx.diff_gaps, || ctx.expanded.stamp_parts(crate::disclosure::DIFF_GAP_PREFIX, ctx.session, ":tool:") != 0);
         (if has_gaps { with_key(format_args!("{}{}:tool:{id}", crate::disclosure::DIFF_GAP_PREFIX, ctx.session), |gk| ctx.expanded.stamp(gk)) } else { 0u64 }).hash(h);
@@ -516,7 +517,7 @@ fn hash_tool_id(ctx: &StepMemoCtx<'_>, items: &GroupPlan, flags: u16, id: &str, 
         items.after.contains(id).hash(h);
         match items.output.get(id) {
             Some(m) if touched && ctx.expanded.any_shutting_parts("tool:", &m.script_id, "") => return false,
-            Some(m) => (true, &m.script_id, discriminant(&m.status), m.clean_lines, m.raw_len, if touched { ctx.expanded.stamp_parts("tool:", &m.script_id, "") } else { 0u64 }).hash(h),
+            Some(m) => (true, &m.script_id, discriminant(&m.status), m.clean_lines, m.raw_len, ctx.host.copied_stamp_containing(&m.script_id), if touched { ctx.expanded.stamp_parts("tool:", &m.script_id, "") } else { 0u64 }).hash(h),
             None => false.hash(h),
         }
     }
@@ -524,11 +525,23 @@ fn hash_tool_id(ctx: &StepMemoCtx<'_>, items: &GroupPlan, flags: u16, id: &str, 
 }
 fn hash_parent_script(ctx: &StepMemoCtx<'_>, id: &str, touched: bool, h: &mut DefaultHasher) -> bool {
     if touched && ctx.expanded.any_shutting_parts("tool:", id, "") { return false; }
-    (ctx.host.action_version(id), if touched { ctx.expanded.stamp_parts("tool:", id, "") } else { 0u64 }).hash(h);
+    (ctx.host.action_version(id), ctx.host.copied_stamp_containing(id), if touched { ctx.expanded.stamp_parts("tool:", id, "") } else { 0u64 }).hash(h);
     true
 }
+fn hash_codemode_call(ctx: &StepMemoCtx<'_>, id: &str, name: &str, script_error: bool, source_id: Option<&str>, h: &mut DefaultHasher) {
+    if ctx.full_codemode && !ctx.flatten && name == "execute" {
+        (1u8, ctx.host.shown_calls(id)).hash(h);
+    } else if (ctx.flatten || script_error) && let Some(sid) = source_id {
+        (2u8, ctx.host.can_view_code(ctx.session, sid)).hash(h);
+    } else {
+        0u8.hash(h);
+    }
+}
 fn hash_shell(ctx: &StepMemoCtx<'_>, call: &crate::tools::Call<'_>, h: &mut DefaultHasher) {
-    if let Some((sid, _)) = crate::tools::shell_follow(call, |_| false) { (true, ctx.host.shell_version(), ctx.host.shell_output_len(sid), ctx.host.finished_shell(ctx.session, sid)).hash(h); }
+    match crate::tools::shell_follow(call, |_| false) {
+        Some((sid, _)) => (true, ctx.host.shell_version(), ctx.host.shell_output_len(sid), ctx.host.finished_shell(ctx.session, sid)).hash(h),
+        None => false.hash(h),
+    }
 }
 
 fn step_ver(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, (skip, count, j): (usize, usize, usize), gap: f32) -> Option<u64> {
@@ -548,7 +561,8 @@ fn step_ver(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, (ski
             let Message::Notice(notice) = m else { return None };
             if matches!(notice.kind, NoticeKind::Job { script: Some(_), .. }) || crate::activity::events::notice_event(notice).is_some()
                 || (touched && ctx.expanded.any_shutting_parts("ev-", &notice.id, "")) { return None; }
-            plan::hash_notice_content(notice, &mut h);
+            notice.id.hash(&mut h);
+            hash_notice_kind(&notice.kind, &mut h);
             continue;
         }
         let (a, is_note) = match m {
@@ -558,7 +572,8 @@ fn step_ver(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, (ski
         };
         let pi = loc.part as usize;
         (&a.id, is_note, a.part_gen(pi)).hash(&mut h);
-        match (a.parts.get(pi)?, loc.kind) {
+        let part = a.parts.get(pi)?;
+        match (part, loc.kind) {
             (Part::Text { .. }, _) if off == 0 && live && is_last && !is_note && a.completed.is_none() && pi + 1 == a.parts.len() => return None,
             (Part::Text { text }, _) => (2u8, text).hash(&mut h),
             (Part::Reasoning { started, completed, .. }, LocKind::Thought(_)) if live && (completed.is_none() || *started <= 0) => return None,
@@ -577,24 +592,58 @@ fn step_ver(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, (ski
                 }
             }
             (Part::Tool(t), kind) => {
-                if (live || is_note) && matches!(t.status, ToolStatus::Pending | ToolStatus::Running) { return None; }
-                if let LocKind::FlattenedCall(idx) = kind
-                    && t.payload.summary().execute().and_then(|e| e.collapsed.as_deref()).and_then(|c| c.get(idx as usize)).is_none_or(|c| matches!(c.status.tool_status(), ToolStatus::Pending | ToolStatus::Running))
-                { return None; }
-                plan::hash_tool_part(t, &mut h);
+                let sum = t.payload.summary();
+                if (live || is_note || sum.shell_message) && matches!(t.status, ToolStatus::Pending | ToolStatus::Running) { return None; }
+                let flat_call = match kind {
+                    LocKind::FlattenedCall(idx) => Some(sum.execute().and_then(|e| e.collapsed.as_deref()).and_then(|c| c.get(idx as usize)).filter(|c| !matches!(c.status.tool_status(), ToolStatus::Pending | ToolStatus::Running))?),
+                    _ => None,
+                };
+                detail_part_hash(part).hash(&mut h);
+                if !live && (sum.shell_message || flat_call.is_some()) { crate::knobs::working_shimmer_knobs(ctx.knobs).hash(&mut h); }
+                let parent_src: Option<&str> = (!t.id.is_empty()).then_some(t.id.as_ref());
                 let ok = match kind {
-                    LocKind::Direct => hash_tool_id(ctx, items, flags, &t.id, &mut h),
-                    LocKind::FlattenedCall(idx) => with_key(format_args!("{}:call:{idx}", t.id), |id| hash_tool_id(ctx, items, flags, id, &mut h)),
-                    LocKind::FlattenedError => with_key(format_args!("{}:error", t.id), |id| hash_tool_id(ctx, items, flags, id, &mut h)),
-                    LocKind::Change(idx) => with_key(format_args!("{}-{}-file-{idx}", a.id, t.id), |id| hash_tool_id(ctx, items, flags, id, &mut h)) && hash_parent_script(ctx, &t.id, touched, &mut h),
+                    LocKind::Direct => {
+                        let ok = hash_tool_id(ctx, items, flags, &t.id, &mut h);
+                        if ok { hash_codemode_call(ctx, &t.id, t.name.as_str(), t.name.as_str() == "execute" && sum.script_error(), sum.source_call_id(), &mut h); }
+                        ok
+                    }
+                    LocKind::FlattenedCall(idx) => {
+                        let tool = flat_call.map_or("", |c| c.tool.as_ref());
+                        let script_err = !ctx.full_codemode && !ctx.flatten && tool == "execute"
+                            && loc.step(messages, script_diffs).is_some_and(|st| st.tool_ref().is_some_and(|tr| tr.summary().script_error()));
+                        with_key(format_args!("{}:call:{idx}", t.id), |id| {
+                            if !hash_tool_id(ctx, items, flags, id, &mut h) { return false; }
+                            hash_codemode_call(ctx, id, tool, script_err, parent_src, &mut h);
+                            true
+                        })
+                    }
+                    LocKind::FlattenedError => with_key(format_args!("{}:error", t.id), |id| {
+                        if !hash_tool_id(ctx, items, flags, id, &mut h) { return false; }
+                        hash_codemode_call(ctx, id, "execute", true, parent_src, &mut h);
+                        true
+                    }),
+                    LocKind::Change(idx) => with_key(format_args!("{}-{}-file-{idx}", a.id, t.id), |id| {
+                        if !hash_tool_id(ctx, items, flags, id, &mut h) || !hash_parent_script(ctx, &t.id, touched, &mut h) { return false; }
+                        hash_codemode_call(ctx, id, "patch", false, sum.source_call_id(), &mut h);
+                        true
+                    }),
                     _ => false,
                 };
                 if !ok { return None; }
-                if flags & plan::RUN_SHELL != 0 && kind == LocKind::Direct && matches!(t.name.as_str(), "shell" | "bash") {
-                    hash_shell(ctx, &crate::tools::Call::from_payload(&t.id, &t.name, &t.status, &t.payload), &mut h);
-                } else if flags & plan::RUN_SHELL != 0 && matches!(kind, LocKind::FlattenedCall(_) | LocKind::FlattenedError)
-                    && let Some(st) = loc.step(messages, script_diffs) && let Some(tr) = st.tool_ref().filter(|tr| matches!(tr.name, "shell" | "bash"))
-                { hash_shell(ctx, &crate::tools::Call::from_payload(tr.id, tr.name, tr.status, tr.payload), &mut h); }
+                if flags & plan::RUN_SHELL != 0 {
+                    match kind {
+                        LocKind::Direct if sum.shell_id().is_some() => hash_shell(ctx, &crate::tools::Call::from_payload(&t.id, &t.name, &t.status, &t.payload), &mut h),
+                        LocKind::Change(_) if sum.shell_id().is_some() => hash_shell(ctx, &crate::tools::Call::from_payload(&t.id, "patch", &ToolStatus::Completed, &t.payload), &mut h),
+                        LocKind::FlattenedCall(_) | LocKind::FlattenedError => {
+                            if let Some(st) = loc.step(messages, script_diffs) && let Some(tr) = st.tool_ref().filter(|tr| tr.summary().shell_id().is_some()) {
+                                hash_shell(ctx, &crate::tools::Call::from_payload(tr.id, tr.name, tr.status, tr.payload), &mut h);
+                            } else {
+                                false.hash(&mut h);
+                            }
+                        }
+                        _ => false.hash(&mut h),
+                    }
+                }
             }
             _ => return None,
         }
@@ -634,6 +683,7 @@ fn render_planned_step(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &Grou
 pub(super) fn build_virtual_group_row(a: VirtualGroupRowArgs<'_>, visit_transcript: &VisitTranscriptFn<'_>, build_step: &dyn Fn(crate::tools::Ctx<'_>, &[Step<'_>], f32) -> El) -> El {
     crate::style::set_sticky_top(a.top);
     let _marks = crate::recall::enter(std::rc::Rc::clone(a.group_marks));
+    let _viewable_pass = crate::tools::enter_viewable_pass();
     let ctx = StepMemoCtx::new(a.step_memo, a.pal, (a.session, a.group_key, std::rc::Rc::as_ptr(a.group_marks) as usize), (a.top, a.live, a.fade, a.script_diffs));
     let mut found = None;
     let has_t = visit_transcript(&mut |t| { if let Some(span) = resolve_group_span(t, a.span, a.start_id) { found = Some(render_planned_step(&ctx, &t.messages, a.items, span, (a.skip, a.count, a.j, false), build_step)); } });
@@ -685,6 +735,7 @@ pub(super) fn draw_group_inner(p: &Pal, a: DrawGroupArgs<'_>, h: &DrawGroupHooks
                 let marks = (h.ends)().recall.marks(session);
                 let ctx = StepMemoCtx::new(h.step_memo, p, (session, key, std::rc::Rc::as_ptr(&marks) as usize), (top, live, fade, script_diffs));
                 let _marks = crate::recall::enter(marks);
+                let _viewable_pass = crate::tools::enter_viewable_pass();
                 let mut built_rows: Option<Vec<El>> = None;
                 let has_t = (h.visit_transcript)(&mut |t| {
                     let Some(span) = resolve_group_span(t, &turn, start_id) else { return };
