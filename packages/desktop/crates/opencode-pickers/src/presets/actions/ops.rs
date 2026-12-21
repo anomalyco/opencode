@@ -40,7 +40,7 @@ impl<S: PickerHost> PresetOps for S {
     }
 
     fn selection(&self) -> Selection {
-        <S as PickerHost>::selection(self)
+        <S as PickerHost>::picker_selection(self)
     }
 
     fn commit_selection(&mut self, selected: Selection, kind: Kind) {
@@ -111,7 +111,7 @@ fn pick_initial_active(cur: Option<&Preset>, list: &[Row<'_>]) -> String {
 
 #[inline(never)]
 pub(super) fn init_open(s: &mut dyn PresetOps) {
-    if s.pickers().presets_store.saved().is_none() {
+    if s.pickers().embedded_scope().is_none() && s.pickers().presets_store.saved().is_none() {
         let initial = presets_list(s);
         s.pickers_mut().presets_store.save(initial);
     }
@@ -141,11 +141,13 @@ fn prepare_apply_preset(pk: &mut Pickers, preset: &Preset, selected: &mut Select
         .to_owned();
     m.provider().clone_into(&mut selected.model.provider);
     m.id().clone_into(&mut selected.model.id);
-    pk.prefs.set_speed(&std_key, preset.speed.as_deref());
-    pk.prefs.set_variant(&std_key, &variant);
+    if pk.embedded_scope().is_none() {
+        pk.prefs.set_speed(&std_key, preset.speed.as_deref());
+        pk.prefs.set_variant(&std_key, &variant);
+        pk.prefs.picked(&std_key);
+    }
     selected.model.variant = variant;
     selected.effort = Effort::Chosen;
-    pk.prefs.picked(&std_key);
     true
 }
 
@@ -212,7 +214,9 @@ pub(super) fn adjust_row(
 ) {
     let in_use = same_preset(Some(cur_preset), current_preset(s).as_ref());
     match kind {
-        RowKind::Preset(idx) => {
+        // An embedded composer may tune a favorite for this draft, but it must
+        // never edit the saved slot or its membership in the global favorites.
+        RowKind::Preset(idx) if s.pickers().embedded_scope().is_none() => {
             let mut list = presets_list(s);
             if let Some(slot) = list.get_mut(idx) {
                 *slot = next.clone();
@@ -233,7 +237,7 @@ pub(super) fn adjust_row(
                 pk.presets_store.save(list);
             }
         }
-        RowKind::Model => {
+        RowKind::Model | RowKind::Preset(_) => {
             let tid = own_id(row_id).to_owned();
             s.pickers_mut().preset_menu.tweak.insert(tid, next.clone());
         }
@@ -385,6 +389,7 @@ pub(in super::super) fn next_provider(s: &mut dyn PresetOps) {
 
 #[inline(never)]
 pub(in super::super) fn toggle_favorite_row(s: &mut dyn PresetOps, row_id: &str, tx: &mut Tx) {
+    if s.pickers().embedded_scope().is_some() { return; }
     let info = {
         let ro: &dyn PresetOps = s;
         rows(ro).into_iter().find(|r| r.id == row_id).map(|r| {
@@ -516,6 +521,7 @@ fn unfavorite_at(s: &mut dyn PresetOps, index: usize) {
 
 #[inline(never)]
 pub(in super::super) fn reorder_active_preset(s: &mut dyn PresetOps, delta: i32, tx: &mut Tx) {
+    if s.pickers().embedded_scope().is_some() { return; }
     let index = active_row(s).and_then(|row| match row.kind {
         RowKind::Preset(index) if !row.is_catalog_row() => Some(index),
         _ => None,

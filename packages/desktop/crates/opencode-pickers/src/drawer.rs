@@ -15,6 +15,8 @@ use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
+use super::menu::CloseReason;
+use super::overlay::Guard;
 use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, RECENT};
 
 /// A row's name (`settings-row-title`): 13 / 16 at 440.
@@ -32,18 +34,33 @@ pub const SHEET: &str = "picker-drawer";
 pub fn layer<S: PickerHost>(s: &S, p: &Pal, win_h: f32) -> Vec<El> {
     let Some(kind) = s.pickers().open() else { return Vec::new() };
     let content = if kind == Kind::Model { models(s, p) } else { menu(s, p, kind) };
-    opencode_ui::sheet::sheet(p, SHEET, false, win_h, win_h, content, |s: &mut S, tx: &mut Tx| {
+    if s.pickers().embedded_scope().is_some() {
+        // A touch that began on one drawer must not finish on another composer's scrim.
+        let key = format!("{SHEET}-{}", s.pickers().menu.target().anchor(kind));
+        opencode_ui::sheet::sheet(p, &key, false, win_h, win_h, content, dismiss::<S, true>)
+    } else {
+        opencode_ui::sheet::sheet(p, SHEET, false, win_h, win_h, content, dismiss::<S, false>)
+    }
+}
+
+/// The sheet takes a function pointer. `EMBEDDED` identifies the composer type
+/// that mounted it, `s` is the live host and `tx` carries the focus return.
+fn dismiss<S: PickerHost, const EMBEDDED: bool>(s: &mut S, tx: &mut Tx) {
+    if s.pickers().embedded_scope().is_some() == EMBEDDED
+        && s.pickers().open().is_some_and(|kind| s.picker_uses_drawer(kind))
+    {
         tx.instant();
-        s.close_picker(true);
-    })
+        s.close_picker_with(CloseReason::Escape, tx);
+    }
 }
 
 fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
     let pk = s.pickers();
     let field = pop::search_field(p, "picker-search", &pk.search, opencode_i18n::t!("dialog.model.search.placeholder"))
-        .on_edit(|s: &mut S| &mut s.pickers_mut().search)
-        .on_input_change(|s: &mut S, _: &mut Tx| s.pickers_mut().query_changed())
-        .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx) || s.picker_search_key(ev, tx));
+        .label_static(opencode_i18n::t!("dialog.model.search.placeholder"))
+        .on_edit_opt(pk.guard().search::<S>())
+        .on_input_change(pk.guard().press(|s: &mut S, _| s.pickers_mut().query_changed()))
+        .on_input_key(pk.guard().keys::<S>(true));
     // `text-input-v2` on the base surface: 28 tall, 6 pt corners, the query 8 in.
     let search = row()
         .key("picker-drawer-search")
@@ -57,8 +74,12 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
         .elevate(p.raised)
         .child(field);
     let searching = !s.pickers().search.text.trim().is_empty();
-    let selected = s.picker_current(Kind::Model);
-    let items: Vec<Item> = s.picker_items().into_iter().filter(|i| i.group != FAVORITES && i.group != RECENT).collect();
+    let selected = pk.standard_key(&s.picker_current(Kind::Model));
+    // Favorites and recent entries have already been removed from the provider
+    // groups. A side drawer still needs those rows to select the initial model.
+    let items: Vec<Item> = s.picker_items().into_iter()
+        .filter(|i| pk.embedded_scope().is_some() || (i.group != FAVORITES && i.group != RECENT))
+        .collect();
     let mut groups = col().key("picker-drawer-groups").w_full().gap(12.0).pt(4.0).pb(16.0);
     let mut at = 0;
     while at < items.len() {
@@ -70,7 +91,11 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
     if items.is_empty() {
         groups = groups.child(el().key("picker-empty").w_full().h(120.0).center().child(text(opencode_i18n::t!("dialog.model.empty")).font(opencode_ui::style::UI).color(p.muted)));
     }
-    let actions = s.picker_model_actions().into_iter().rev().fold(col().key("picker-drawer-actions").w_full().gap(8.0), |c, a| c.child(action::<S>(p, a)));
+    let actions = pk.embedded_scope().is_none().then(|| {
+        s.picker_model_actions().into_iter().rev().fold(
+            col().key("picker-drawer-actions").w_full().gap(8.0), |c, a| c.child(action::<S>(p, a)),
+        )
+    });
     col()
         .key("picker-drawer-models")
         .w_full()
@@ -87,7 +112,7 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
                 // `settings-panel`: no bar, as Desktop hides it (`select-dialog.tsx:174-178`, `settings.css:593-607`).
                 .child(opencode_ui::scroller::scroller("picker-drawer-scroll").hidden(col().w_full().shrink().min_h(0.0), groups)),
         )
-        .child(actions)
+        .children(actions)
 }
 
 mod provider_ops {
@@ -109,13 +134,13 @@ mod provider_ops {
         fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
         fn provider_mark(&self, p: &Pal, provider: &str) -> Option<El> { self.picker_provider_mark(p, provider) }
         fn wire_toggle(&self, header: El, fold: String) -> El {
-            header.on_press(move |s: &mut S, tx: &mut Tx| {
+            header.on_press(<S as PickerHost>::pickers(self).guard().press(move |s: &mut S, tx: &mut Tx| {
                 tx.instant();
                 super::toggle_collapsed(s.pickers_mut(), &fold);
-            })
+            }))
         }
         fn wire_pick(&self, opt: El, pick: String) -> El {
-            opt.on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
+            opt.on_press(<S as PickerHost>::pickers(self).guard().press(move |s: &mut S, tx| s.choose_picker_tx(&pick, tx)))
         }
     }
 }
@@ -134,6 +159,10 @@ fn provider_inner(s: &dyn provider_ops::ProviderOps, p: &Pal, items: &[Item], se
     let fold = first.group.clone();
     let open = searching || !s.pickers().collapsed_providers.contains(&fold);
     let mark_id = if first.group == FREE { "opencode" } else { first.group.as_str() };
+    let mark = match mark_id {
+        FAVORITES | RECENT => None,
+        provider => s.provider_mark(p, provider),
+    };
     let name = if first.group == FREE {
         opencode_i18n::t!("provider.connect.opencode.freeName").to_owned()
     } else if first.heading.is_empty() {
@@ -159,7 +188,7 @@ fn provider_inner(s: &dyn provider_ops::ProviderOps, p: &Pal, items: &[Item], se
         .center_y()
         .radius(6.0)
         .child(row().size(20.0, 20.0).center().child(chevron))
-        .child(row().gap(8.0).center_y().children(s.provider_mark(p, mark_id)).child(text(name).font(GROUP).color(p.text)));
+        .child(row().gap(8.0).center_y().children(mark).child(text(name).font(GROUP).color(p.text)));
     if let Some(label) = button_label {
         header = s.wire_toggle(
             header
@@ -241,6 +270,7 @@ fn action<S: PickerHost>(p: &Pal, a: ModelAction) -> El {
         .radius(6.0)
         .hover(p.hover)
         .on_press(move |s: &mut S, tx: &mut Tx| {
+            if !Guard::MAIN_MODEL.current(s.pickers()) { return; }
             tx.instant();
             s.close_picker(false);
             match a {
@@ -266,8 +296,14 @@ pub(crate) const fn menu_scroll_key(kind: Kind) -> &'static str {
 /// The agent's, effort's, or speed's choices as a drawer's card (`session-mobile-view-options`' look).
 fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
     let selected = s.picker_current(kind);
+    let pk = s.pickers();
+    let options = col().key("picker-drawer-options").w_full().gap(2.0).padding(2.0);
+    let options = if pk.embedded_scope().is_some() {
+        options.key(format!("picker-{}", pk.menu.target().anchor(kind)))
+            .focusable(true).tab_index(-1).no_focus_ring().on_key(pk.guard().keys::<S>(false))
+    } else { options };
     let list = s.picker_items().into_iter().fold(
-        col().key("picker-drawer-options").w_full().gap(2.0).padding(2.0),
+        options,
         |list, item| {
             let pick = item.key.clone();
             let on = item.key == selected;
@@ -287,7 +323,7 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
                     .focus_inset(p)
                     .fill(if on { p.pressed } else { rune::Color::TRANSPARENT })
                     .hover(if on { rune::Color::TRANSPARENT } else { p.hover })
-                    .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
+                    .on_press(pk.guard().press(move |s: &mut S, tx| s.choose_picker_tx(&pick, tx)))
                     .child(text(item.label.clone()).font(MENU).color(p.text).truncate().grow(1.0).shrink().min_w(0.0))
                     .children(on.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted).ml(4.0))),
             )

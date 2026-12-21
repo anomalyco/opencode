@@ -104,11 +104,17 @@ fn picker_ime_ops(s: &mut dyn ops::HostOps, ime: &Ime, tx: &mut Tx) -> bool {
 
 #[inline(never)]
 fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    use opencode_ui::keymap::base::Bind;
+    // A second model shortcut should close the side picker even from its search field.
+    if s.pickers().embedded_scope().is_some() && Bind::Model.matches_tx(ev, tx) {
+        s.close_picker_with(menu::CloseReason::Escape, tx);
+        return true;
+    }
     if let Some(open) = s.pickers().open() {
         if open == Kind::Model && s.picker_uses_presets() {
             return s.preset_key(ev, tx);
         }
-        if open == Kind::Model && s.header_menu_key(ev, tx) { return true; }
+        if open == Kind::Model && s.pickers().embedded_scope().is_none() && s.header_menu_key(ev, tx) { return true; }
         let in_drawer = open == Kind::Model && s.picker_uses_drawer(Kind::Model);
         // The narrow/mobile drawer never renders the effort flyout.
         if open == Kind::Model && !in_drawer && flyout_key(s, ev, tx) { return true; }
@@ -200,7 +206,6 @@ fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool
         s.open_picker_with(kind, menu::Gesture::Keyboard(entry), tx);
         return true;
     }
-    use opencode_ui::keymap::base::Bind;
     if Bind::Model.matches_tx(ev, tx) { s.open_picker_with(Kind::Model, menu::Gesture::Keyboard(menu::EntryFocus::First), tx); return true; }
     let cycle = match () {
         _ if Bind::Agent.matches_tx(ev, tx) && s.picker_agent_enabled() => Some((Kind::Agent, false)),
@@ -221,7 +226,8 @@ fn flyout_key(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(index) = s.pickers().hover.option() else { return false };
     let Some(id) = s.pickers().hover.flyout_model().map(str::to_owned) else { return false };
     let Some(model) = s.pickers().catalog.models.find_first_key(&id) else { return false };
-    let count = model.variants.len() + 2;
+    let favorite = s.pickers().embedded_scope().is_none();
+    let count = model.effort_levels().count() + 1 + usize::from(favorite);
     let backward = if opencode_i18n::direction() == opencode_i18n::Direction::Ltr { Key::Left } else { Key::Right };
     let option = match &ev.key {
         Key::Down => (index + 1) % count,
@@ -235,9 +241,9 @@ fn flyout_key(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         Key::Enter => {
-            if index == count - 1 { s.toggle_favorite(&id, false); s.model_flyout_dismissed(tx); }
+            if favorite && index == count - 1 { s.toggle_favorite(&id, false); s.model_flyout_dismissed(tx); }
             else {
-                let effort = index.checked_sub(1).and_then(|i| model.variants.get(i)).cloned().unwrap_or_default();
+                let effort = index.checked_sub(1).and_then(|i| model.effort_levels().nth(i)).unwrap_or_default().to_owned();
                 s.choose_effort(&id, &effort, tx);
             }
             return true;

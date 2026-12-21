@@ -1,14 +1,20 @@
 //! The pickers on screen: the toolbar's triggers, the open menu, and the layer a host mounts
 //! over its window ([`layer`]). The model picker is a dialog of its own ([`super::dialog`]).
 
+mod controls;
+
+pub use controls::embedded;
+pub(super) use controls::bind;
+
 use opencode_kit::model::{ModelRef, capitalize, effort_label, is_default_effort};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, MENU, Opt};
 use opencode_ui::style::UI;
-use rune::{Align, Color, El, Side, Spring, Tx, col, el, icon, row, text};
+use rune::{Align, Color, El, Side, Spring, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
+use super::menu::Target;
 use super::provider_box::Look;
 use super::{ADD_PROJECT_KEY, Item, Kind, PickerHost, Pickers};
 
@@ -28,9 +34,9 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         // Kobalte's non-modal menu (`modal={false}`, `editor.tsx:1152`) dismisses on an outside
         // `pointerdown` and leaves focus where that press landed (`outside.interacted`).
         Some(_) => vec![
-            pop::scrim_with::<S>("picker-dismiss", |s: &S| s.knobs(), |s: &mut S, tx| {
+            pop::scrim_with::<S>("picker-dismiss", |s: &S| s.knobs(), s.pickers().guard().press(|s: &mut S, tx| {
                 s.close_picker_with(super::menu::CloseReason::Outside, tx)
-            })
+            }))
             .press_on_down()
             .press_focuses_below(),
             picker(s, p),
@@ -124,10 +130,11 @@ pub fn trigger<S: PickerHost>(
     color: Color,
     chevron: bool,
 ) -> El {
-    let open = s.pickers().open() == Some(kind);
+    let open = s.pickers().menu.open_for(kind, &Target::Main);
     wrap(
         s,
         p,
+        &Target::Main,
         kind,
         label,
         trigger_button(p, kind, label, color, chevron, open),
@@ -264,19 +271,15 @@ pub fn model_trigger<S: PickerHost>(
     badge: Option<(&str, bool)>,
     chevron: bool,
 ) -> El {
-    let button = model_trigger_button(
-        s.knobs(),
-        p,
-        ModelTriggerParts {
-            m,
-            provider,
-            model,
-            badge,
-            chevron,
-        },
-    );
-    let current = model_current_label(s.knobs(), provider, model, badge);
-    wrap(s, p, Kind::Model, &current, button)
+    model_trigger_for(s, p, &Target::Main, ModelTriggerParts { m, provider, model, badge, chevron })
+}
+
+/// Builds the model control for composer `target` from host `s`, palette `p` and the
+/// displayed `parts`. Its accessible name describes the same model and budget badge.
+fn model_trigger_for<S: PickerHost>(s: &S, p: &Pal, target: &Target, parts: ModelTriggerParts<'_>) -> El {
+    let current = model_current_label(s.knobs(), parts.provider, parts.model, parts.badge);
+    let button = model_trigger_button(s.knobs(), p, parts);
+    wrap(s, p, target, Kind::Model, &current, button)
 }
 
 fn model_current_label(
@@ -414,20 +417,12 @@ fn wrap_button_face(
     button
 }
 
-/// A trigger's states: pressed while its list is open (the
-/// ghost's `[data-expanded]`, `button.css:259-278`, which drops the hover), and opening its
-/// list on a press.
-fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, current: &str, button: El) -> El {
-    let open_here = s.pickers().open() == Some(kind);
-    let button = wrap_button_face(p, kind, current, open_here, s.picker_uses_drawer(kind), button)
-        .on_press(move |s: &mut S, tx: &mut Tx| open::<S>(s, kind, tx));
-    // A Kobalte `Menu.Trigger` (`editor.tsx:1153`) opens on the mouse's `pointerdown`; the model's
-    // dialog opens on the click.
-    if kind == Kind::Model {
-        button
-    } else {
-        button.press_on_down()
-    }
+/// Styles an unbound `button` for picker `kind` on composer `target`. Host `s` supplies
+/// the open state and drawer policy, `p` the colors, and `current` the accessible value.
+fn wrap<S: PickerHost>(s: &S, p: &Pal, target: &Target, kind: Kind, current: &str, button: El) -> El {
+    let open_here = s.pickers().menu.open_for(kind, target);
+    let button = wrap_button_face(p, kind, current, open_here, s.picker_uses_drawer(kind), button);
+    bind::<S>(button, target, kind)
 }
 
 #[inline(never)]
@@ -445,8 +440,7 @@ fn agent_icon_face(p: &Pal, name: &str, open_here: bool, uses_drawer: bool) -> E
         .center()
         .motion(Spring::NONE)
         .focus_inset(p)
-        .child(icon(&ic::BRAIN, 16.0).color(if open_here { p.icon } else { p.icon_muted }))
-        .press_on_down();
+        .child(icon(&ic::BRAIN, 16.0).color(if open_here { p.icon } else { p.icon_muted }));
     if open_here {
         b.fill(p.pressed)
     } else {
@@ -462,42 +456,8 @@ fn agent_icon_face(p: &Pal, name: &str, open_here: bool, uses_drawer: bool) -> E
 
 /// The agent's picker folded to its mark; it still opens the agent list.
 pub fn agent_icon<S: PickerHost>(s: &S, p: &Pal, name: &str) -> El {
-    let open_here = s.pickers().open() == Some(Kind::Agent);
-    agent_icon_face(p, name, open_here, s.picker_uses_drawer(Kind::Agent))
-        .on_press(|s: &mut S, tx: &mut Tx| open::<S>(s, Kind::Agent, tx))
-}
-
-#[inline(never)]
-fn open_gesture(kind: Kind, tx: &Tx) -> super::menu::Gesture {
-    // Real mouse press queued `Action::FocusControl` right before `Action::Press`, so
-    // `tx.focused() == Some(kind.key())` with `!tx.focus_visible()` and `!tx.by_keys()`.
-    // Keyboard (`Enter` / `Space`) and assistive presses (`AXPress` / UIA `Invoke`) open with
-    // keyboard modality and focus the first `menuitemradio` (`editor.tsx:1152-1183`).
-    if !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(kind.key()) {
-        super::menu::Gesture::Pointer
-    } else {
-        super::menu::Gesture::Keyboard(super::menu::EntryFocus::First)
-    }
-}
-
-#[inline(never)]
-fn finish_open(pk: &Pickers, tx: &mut Tx) -> bool {
-    match pk.open() {
-        // Desktop's dialog is whole in the frame it opens (`context/dialog.tsx`).
-        Some(Kind::Model) => tx.instant(),
-        Some(_) => return true,
-        None => {}
-    }
-    false
-}
-
-#[inline]
-fn open<S: PickerHost>(s: &mut S, kind: Kind, tx: &mut Tx) {
-    let gesture = open_gesture(kind, tx);
-    s.open_picker_with(kind, gesture, tx);
-    if finish_open(s.pickers(), tx) {
-        pop::motion::opening(s.knobs(), tx);
-    }
+    let open_here = s.pickers().menu.open_for(Kind::Agent, &Target::Main);
+    bind::<S>(agent_icon_face(p, name, open_here, s.picker_uses_drawer(Kind::Agent)), &Target::Main, Kind::Agent)
 }
 
 /// The agent, model and effort triggers for a toolbar with room for all of them: the
@@ -573,20 +533,24 @@ fn effort_trigger_wrap(button: El, shown: bool) -> El {
     el().key("effort-slot").child(button)
 }
 
+/// Returns the localized label for effort `variant`, including the model default.
+fn effort_name(variant: &str) -> String {
+    if is_default_effort(variant) {
+        opencode_i18n::t!("common.default").to_owned()
+    } else {
+        effort_label(variant)
+    }
+}
+
 /// The effort's button. "Default", the absence of a choice, shows only while the pointer is
 /// over the composer, keyboard focus is on the effort button itself, or its list is open
 /// (`editor.css:87`); it keeps its room meanwhile without leaking on prompt keyboard focus.
 pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: bool) -> El {
-    let default = is_default_effort(variant);
-    let label = if default {
-        opencode_i18n::t!("common.default").to_owned()
-    } else {
-        effort_label(variant)
-    };
+    let label = effort_name(variant);
     let button = trigger(s, p, Kind::Effort, &label, p.muted, chevron);
     let shown = opencode_ui::style::hover_none()
-        || !default
-        || s.pickers().open() == Some(Kind::Effort);
+        || !is_default_effort(variant)
+        || s.pickers().menu.open_for(Kind::Effort, &Target::Main);
     effort_trigger_wrap(button, shown)
 }
 
@@ -698,7 +662,7 @@ fn picker_item_opt(
 fn finish_picker_menu(
     knobs: &rune_knobs::Knobs,
     p: &Pal,
-    kind: Kind,
+    anchor: &str,
     search: &str,
     mut menu: El,
     mut list: pop::List,
@@ -721,13 +685,13 @@ fn finish_picker_menu(
                 .child(add_row),
         );
     }
-    pop::place(knobs, menu, kind.key(), Side::Top, Align::Start, 6.0)
+    pop::place(knobs, menu, anchor, Side::Top, Align::Start, 6.0)
 }
 
 mod picker_ops {
     use opencode_ui::palette::Pal;
     use opencode_ui::popover::{self as pop, MENU, Opt};
-    use rune::{El, Tx};
+    use rune::El;
     use rune_knobs::Knobs;
     use super::super::{Kind, PickerHost, PickerItems, Pickers};
 
@@ -752,12 +716,15 @@ mod picker_ops {
         fn picker_items(&self) -> PickerItems { <S as PickerHost>::picker_items(self) }
         fn project_lead(&self, p: &Pal, key: &str, label: &str) -> Option<El> { self.picker_project_lead(p, key, label) }
         fn surface(&self, p: &Pal, kind: Kind) -> El {
-            pop::surface::<S>(p, MENU, format!("picker-{}", kind.key()), kind.choose_label())
-                .on_key(|s: &mut S, ev, tx| s.picker_key(ev, tx))
+            pop::surface::<S>(p, MENU, format!("picker-{}", <S as PickerHost>::pickers(self).menu.target().anchor(kind)), kind.choose_label())
+                .on_key(<S as PickerHost>::pickers(self).guard().keys::<S>(false))
         }
         fn option(&self, p: &Pal, opt: Opt, key: String) -> El {
             let hover_key = key.clone();
-            pop::option_tx(p, MENU, opt, move |s: &mut S, tx: &mut Tx| s.hover_picker_option(hover_key.clone(), tx), move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&key, tx))
+            let pk = <S as PickerHost>::pickers(self);
+            pop::option_tx(p, MENU, opt,
+                pk.guard().press(move |s: &mut S, tx| s.hover_picker_option(hover_key.clone(), tx)),
+                pk.guard().press(move |s: &mut S, tx| s.choose_picker_tx(&key, tx)))
         }
     }
 }
@@ -781,7 +748,7 @@ fn picker_inner(s: &dyn picker_ops::PickerOps, p: &Pal) -> El {
         let row = s.option(p, o, item.key.clone()).focusable(true).tab_index(-1).no_focus_ring();
         if is_add { footer = Some(row); } else { list.option(row, is_active); }
     }
-    finish_picker_menu(s.knobs(), p, kind, &s.pickers().search.text, menu, list, footer)
+    finish_picker_menu(s.knobs(), p, &s.pickers().menu.target().anchor(kind), &s.pickers().search.text, menu, list, footer)
 }
 
 /// The open menu (agent, effort or project), above its trigger.

@@ -23,7 +23,8 @@ use rune::{El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, tex
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
 
-use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, WorkspaceRole, flyout, hover, workspace};
+use super::overlay::Guard;
+use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, WorkspaceRole, flyout, hover, menu, workspace};
 
 /// `<Dialog size="large" fit>` (`select-dialog.tsx`): the large size, 32 short of a narrower window
 /// and 96 short of a shorter one (the scrim's padding). It fits its rows up to the size's
@@ -52,6 +53,7 @@ pub(super) fn favorite_star(p: &Pal) -> El {
 
 /// The scrim, the dialog and the lit model's flyout, while the model picker is open.
 pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
+    let pk = s.pickers();
     let flyout = flyout::view(s, p);
     let has_flyout = flyout.is_some();
     // A press on the scrim closes it and hands focus back to the composer, as Desktop's picker
@@ -64,26 +66,26 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         // hover tracking.
         .role("none")
         .focusable(false)
-        .on_press(|s: &mut S, tx: &mut Tx| {
+        .on_press(pk.guard().press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
-            s.close_picker(true);
-        })
+            s.close_picker_with(menu::CloseReason::Outside, tx);
+        }))
         // Desktop's dialog: Tab cycles its search, Connect and Manage; Escape or a press outside
         // closes it and the composer takes the keys back. The modal is the scrim rather than the
         // dialog, as Desktop's overlay holds both, so the pointer over the scrim still reaches the
         // flyout's watch (`hover::watch`) and the flyout drawn after it.
         .escape_band(rune::EscapeBand::MODAL)
-        .modal_tx(true, |s: &mut S, tx: &mut Tx| {
+        .modal_tx(true, pk.guard().press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
             if s.pickers().header_menu.is_open() {
                 workspace::dispatch_header_menu(s, workspace::HeaderMenuEvent::Close, tx);
             } else {
-                s.close_picker(true);
+                s.close_picker_with(menu::CloseReason::Escape, tx);
             }
-        })
+        }))
         // The size's box holds the fitting dialog at its top; the room under it is the scrim's.
         .child(col().key("picker-model-box").w_full().max_w(SIZE.width(f32::INFINITY)).h(SIZE.height(f32::INFINITY)).shrink().min_h(0.0).child(dialog(s, p, has_flyout)));
-    let mut out = vec![hover::watch::<S>(scrim)];
+    let mut out = vec![hover::watch_for::<S>(pk.guard(), scrim)];
     out.extend(flyout);
     out
 }
@@ -112,13 +114,17 @@ mod dialog_ops {
         fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
         fn flyout_active(&self) -> bool { flyout::active_option_key(self).is_some() }
         fn picker_active(&self) -> Option<String> { <S as PickerHost>::picker_active(self) }
-        fn model_actions(&self) -> Vec<ModelAction> { self.picker_model_actions() }
+        fn model_actions(&self) -> Vec<ModelAction> {
+            if <S as PickerHost>::pickers(self).embedded_scope().is_some() { return Vec::new(); }
+            self.picker_model_actions()
+        }
         fn model_action(&self, p: &Pal, action: ModelAction) -> El { super::model_action::<S>(p, action) }
         fn wire_search_field(&self, field: El) -> El {
+            let pk = <S as PickerHost>::pickers(self);
             field
-                .on_edit(|s: &mut S| &mut s.pickers_mut().search)
-                .on_input_change(|s: &mut S, _: &mut Tx| s.pickers_mut().query_changed())
-                .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx) || s.picker_search_key(ev, tx))
+                .on_edit_opt(pk.guard().search::<S>())
+                .on_input_change(pk.guard().press(|s: &mut S, _| s.pickers_mut().query_changed()))
+                .on_input_key(pk.guard().keys::<S>(true))
                 .on_focus_change(|s: &mut S, focused: bool, tx: &mut Tx| {
                     if focused && <S as PickerHost>::pickers(s).hover.is_composing() {
                         s.pickers_mut().hover.set_ime_preedit("");
@@ -130,13 +136,14 @@ mod dialog_ops {
             dialog
                 // Presses on its own space stay in it, off the scrim.
                 .on_press(|_: &mut S| {})
-                .on_key(workspace::header_menu_key::<S>)
+                .on_key(|s: &mut S, ev, tx| super::Guard::MAIN_MODEL.current(<S as PickerHost>::pickers(s)) && workspace::header_menu_key(s, ev, tx))
         }
         fn list(&self, p: &Pal) -> El { super::list::<S>(self, p) }
         fn wire_model_row(&self, row: El, key: &str) -> El {
             let pick = key.to_owned();
-            let row = row.on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx));
-            hover::row::<S>(row, key).children(flyout::anchor(self, key))
+            let pk = <S as PickerHost>::pickers(self);
+            let row = row.on_press(pk.guard().press(move |s: &mut S, tx| s.choose_picker_tx(&pick, tx)));
+            hover::row_for::<S>(pk.guard(), row, key).children(flyout::anchor(self, key))
         }
     }
 }
@@ -260,7 +267,7 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
     let items = s.picker_items();
     let active = s.picker_active();
     let selected = pk.standard_key(&s.picker_current(Kind::Model));
-    let ws_header = s.picker_workspace_header();
+    let ws_header = pk.embedded_scope().is_none().then(|| s.picker_workspace_header()).flatten();
     let flyout_model = pk.hover.flyout_model();
     let max_vp_h = (SIZE.height(f32::INFINITY) - (pop::SEARCH_H + 2.0 * LIST.inset + 1.0)).max(240.0);
     let total_h = exact_list_height(&items, ws_header.is_some());
@@ -302,7 +309,7 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
     }
     list.slide(s.knobs(), p, &pk.search.text);
     list.on_scroll_offset(hover::watch_scroll(s));
-    hover::scroll::<S>(list.build("picker-scroll", f32::MAX).shrink().min_h(0.0))
+    hover::scroll_for::<S>(pk.guard(), list.build("picker-scroll", f32::MAX).shrink().min_h(0.0))
 }
 
 struct ModelRowInputs {
@@ -331,6 +338,8 @@ fn memo_model_row<S: PickerHost>(
     });
     let mark = search_match(&item.label, query);
     let mut h = FxHasher::default();
+    // The cached press handler must be rebuilt when a different composer opens this row.
+    s.pickers().embedded_scope().hash(&mut h);
     (TypeId::of::<S>(), p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
     (opencode_i18n::locale().id(), opencode_i18n::direction() as u8).hash(&mut h);
     (item.key.as_str(), item.label.as_str(), item.group.as_str(), item.note.as_str(), item.free, item.latest).hash(&mut h);
@@ -461,6 +470,7 @@ fn model_action<S: PickerHost>(p: &Pal, action: ModelAction) -> El {
         ModelAction::Manage => ("picker-manage", &ic::OUTLINE_SLIDERS),
     };
     pop::search_button::<S>(p, key, glyph, action.label(), move |s: &mut S, tx: &mut Tx| {
+        if !Guard::MAIN_MODEL.current(s.pickers()) { return; }
         tx.instant();
         s.close_picker(false);
         match action {

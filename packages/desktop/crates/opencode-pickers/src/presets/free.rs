@@ -3,7 +3,7 @@
 use opencode_kit::model::Model;
 
 use super::state::{Row, RowKind, ValidPreset, catalog_row, integration_of, model_row, row_offer};
-use super::{Payer, payer_of};
+use super::{Payer, Preset, payer_of};
 use crate::Pickers;
 
 /// Whether `text` contains `"free"` as an ASCII case-insensitive standalone word.
@@ -44,14 +44,17 @@ fn speed_is_free(pk: &Pickers, model: &Model, speed: &str) -> bool {
 
 /// Builds a row for a `"free"` match without inheriting a paid speed from a saved favorite or
 /// an in-menu tweak; falls back to a favorite at `speed` or a model row at `speed`.
+/// `current` supplies the originating editor's settings for `model` among `agent`'s
+/// available presets `valid` in picker state `pk`.
 pub(super) fn free_row<'a>(
     pk: &Pickers,
     agent: &str,
     valid: &[ValidPreset<'a>],
     model: &'a Model,
     speed: Option<String>,
+    current: Option<&Preset>,
 ) -> Row<'a> {
-    let row = catalog_row(pk, agent, valid, model, speed.clone());
+    let row = catalog_row(pk, agent, valid, model, speed.clone(), current);
     if row.preset.speed == speed
         || row
             .preset

@@ -280,6 +280,13 @@ impl Pickers {
                     .capacity()
                     .saturating_mul(size_of::<String>() + size_of::<String>() + 1),
             );
+        if let super::menu::Target::Embedded { scope, selection } = s.menu.target() {
+            total = total
+                .saturating_add(scope.len())
+                .saturating_add(size_of::<super::Selection>())
+                .saturating_add(selection.agent.capacity())
+                .saturating_add(model_bytes(&selection.model));
+        }
         for (k, m) in &s.last_switched {
             total = total.saturating_add(k.capacity()).saturating_add(model_bytes(m));
         }

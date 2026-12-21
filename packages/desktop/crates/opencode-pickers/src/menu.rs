@@ -17,7 +17,10 @@
 //! - Dismissing a non-modal menu (`modal={false}`, `editor.tsx:1152`) by an outside press leaves
 //!   focus where that press landed (`outside.interacted` in `machine.ts:88-94`).
 
-use super::Kind;
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use super::{Kind, Selection};
 
 /// How a dropdown menu opened (`MenuOpenModality` in `packages/ui/src/navigation/menu/machine.ts:8`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,14 +73,48 @@ impl MenuKind {
     }
 }
 
+/// The composer that owns an open picker. The embedded controls share one selection
+/// snapshot until a pick changes it; the routed composer always reads its live selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Main,
+    Embedded {
+        /// The host's stable identifier for the composer, also used in its element keys.
+        scope: Arc<str>,
+        /// The selection shown by that composer, including any changes made in the open menu.
+        selection: Arc<Selection>,
+    },
+}
+
+impl Target {
+    /// Returns the embedded composer's identifier, or `None` for the routed composer.
+    pub(super) fn scope(&self) -> Option<&str> {
+        match self {
+            Self::Main => None,
+            Self::Embedded { scope, .. } => Some(scope),
+        }
+    }
+
+    /// Returns the element key for this composer's trigger of type `kind`.
+    pub(super) fn anchor(&self, kind: Kind) -> Cow<'static, str> {
+        match self.scope() {
+            Some(scope) => format!("{}-{scope}", kind.key()).into(),
+            None => kind.key().into(),
+        }
+    }
+}
+
 /// Single state enum for the picker overlay (`State::Closed` carries nothing; `State::Model` has
 /// no menu modality; `State::Menu` carries its `MenuKind`, `Modality`, and optional lit row).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum State {
     #[default]
     Closed,
-    Model,
+    Model {
+        target: Target,
+    },
     Menu {
+        target: Target,
         kind: MenuKind,
         modality: Modality,
         active: Option<String>,
@@ -88,7 +125,7 @@ impl State {
     pub fn kind(&self) -> Option<Kind> {
         match self {
             Self::Closed => None,
-            Self::Model => Some(Kind::Model),
+            Self::Model { .. } => Some(Kind::Model),
             Self::Menu { kind, .. } => Some(kind.kind()),
         }
     }
@@ -98,6 +135,19 @@ impl State {
             Self::Menu { active, .. } => active.as_deref(),
             _ => None,
         }
+    }
+
+    /// Returns the open picker's owner. Direct commands outside a picker use the routed composer.
+    pub(super) fn target(&self) -> &Target {
+        match self {
+            Self::Closed => &Target::Main,
+            Self::Model { target } | Self::Menu { target, .. } => target,
+        }
+    }
+
+    /// Reports whether the trigger of type `kind` on composer `target` owns this overlay.
+    pub(super) fn open_for(&self, kind: Kind, target: &Target) -> bool {
+        self.kind() == Some(kind) && self.target().scope() == target.scope()
     }
 }
 
@@ -115,10 +165,13 @@ pub enum CloseReason {
 
 pub enum Event<'a> {
     Open {
+        target: Target,
         kind: Kind,
         gesture: Gesture,
         items: &'a [String],
     },
+    /// A selection can change while the preset menu stays open for further tuning.
+    Selected(Arc<Selection>),
     Close(CloseReason),
     Hover(String),
     Step {
@@ -147,6 +200,8 @@ pub enum Effect {
         key: &'static str,
         ring: bool,
     },
+    /// Return focus to a scoped trigger or editor without accessing the routed composer.
+    ReturnEmbedded { key: String, ring: bool },
     /// Hand focus back to the composer (`Model` dialog close, `Project` pick/escape).
     FocusComposer,
     /// Clear composer focus and leave DOM/runtime focus where the caller or outside press placed it.
@@ -155,13 +210,13 @@ pub enum Effect {
 
 pub fn step(state: &mut State, event: Event<'_>) -> Effect {
     match event {
-        Event::Open { kind, gesture, items } => {
-            if state.kind() == Some(kind) {
+        Event::Open { target, kind, gesture, items } => {
+            if state.open_for(kind, &target) {
                 return step(state, Event::Close(CloseReason::Escape));
             }
             match MenuKind::from_kind(kind) {
                 None => {
-                    *state = State::Model;
+                    *state = State::Model { target };
                     Effect::FocusModelSearch
                 }
                 Some(mk) => {
@@ -176,19 +231,37 @@ pub fn step(state: &mut State, event: Event<'_>) -> Effect {
                     };
                     let (key, ring) = match (&active, modality) {
                         (Some(k), Modality::Keyboard) => (format!("option-{k}"), true),
-                        _ => (format!("picker-{}", kind.key()), false),
+                        _ => (format!("picker-{}", target.anchor(kind)), false),
                     };
                     let scroll_option = active.clone();
-                    *state = State::Menu { kind: mk, modality, active };
+                    *state = State::Menu { target, kind: mk, modality, active };
                     Effect::Focus { key, ring, scroll_option }
                 }
             }
         }
+        Event::Selected(next) => {
+            if let State::Model { target: Target::Embedded { selection, .. } }
+                | State::Menu { target: Target::Embedded { selection, .. }, .. } = state
+            {
+                *selection = next;
+            }
+            Effect::None
+        }
         Event::Close(reason) => {
             let prev = std::mem::take(state);
+            if let Some(scope) = prev.target().scope() {
+                return match (&prev, reason) {
+                    (_, CloseReason::Replaced) | (State::Menu { .. }, CloseReason::Outside) => Effect::None,
+                    (State::Menu { kind, modality, .. }, CloseReason::Escape | CloseReason::Tab) => Effect::ReturnEmbedded {
+                        key: prev.target().anchor(kind.kind()).into_owned(),
+                        ring: *modality == Modality::Keyboard,
+                    },
+                    _ => Effect::ReturnEmbedded { key: format!("prompt-{scope}"), ring: false },
+                };
+            }
             match prev {
                 State::Closed => Effect::None,
-                State::Model => match reason {
+                State::Model { .. } => match reason {
                     CloseReason::Replaced => Effect::LeaveFocus,
                     CloseReason::Picked | CloseReason::Escape | CloseReason::Tab | CloseReason::Outside => Effect::FocusComposer,
                 },

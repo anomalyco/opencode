@@ -101,10 +101,10 @@ pub(super) fn tune_bar<S: PickerHost>(s: &S, p: &Pal, row_item: &Row<'_>, offere
     for level in levels {
         let on = row_item.preset.variant.as_deref() == Some(level.as_str());
         let face = level_button_face(p, &level, on, crowded);
-        buttons.push(face.on_press(move |s: &mut S, tx: &mut Tx| {
+        buttons.push(face.on_press(s.pickers().guard().press(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
             set_effort(s, level.clone(), true);
-        }));
+        })));
     }
     tune_bar_frame(
         p,
@@ -144,10 +144,10 @@ fn speed_button<S: PickerHost>(
         // Reserve the same space for the clock, one bolt and two bolts.
         .w(32.0)
         .child(if current.is_some() { mark } else { mark.group_opacity(0.65, 1.0) })
-        .on_press(|s: &mut S, tx: &mut Tx| {
+        .on_press(s.pickers().guard().press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
             flip_speed(s, true);
-        });
+        }));
     let title = opencode_i18n::t!("model.presets.speeds");
     let options = button()
         .key("model-presets-speed")
@@ -158,10 +158,10 @@ fn speed_button<S: PickerHost>(
         .w(24.0)
         .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)
             .icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(Spring::NONE))
-        .on_press(|s: &mut S, tx: &mut Tx| {
+        .on_press(s.pickers().guard().press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
             open_speeds(s, !s.pickers().preset_menu.speed_menu.is_open());
-        });
+        }));
     Some(row()
         .center_y()
         .radius(6.0)
@@ -417,17 +417,19 @@ pub(super) fn speed_submenu<S: PickerHost>(
 ) -> El {
     let pk = s.pickers();
     let layout = speed_submenu_layout(offered, menu_w, win_w);
+    let guard = pk.guard();
     let surface = speed_submenu_surface_face(p, layout.width)
         .on_press(|_: &mut S| {})
         // Observe instead of adding another scrim: the same press can still choose a
         // different model, change effort or dismiss the picker. The bolt handles its own tap.
-        .on_any_press(|_: &mut S, _, point, tx| {
+        .on_any_press(move |_: &mut S, _, point, tx| {
             tx.live_only();
             if (0.0..point.w).contains(&point.x) && (0.0..point.h).contains(&point.y) {
                 return;
             }
+            let guard = guard.clone();
             tx.read_presented("model-presets-speed", move |s: &mut S, rect, tx| {
-                if rect.is_some_and(|([x, y, w, h], _)| {
+                if !guard.current(s.pickers()) || rect.is_some_and(|([x, y, w, h], _)| {
                     (x..x + w).contains(&point.window_x) && (y..y + h).contains(&point.window_y)
                 }) {
                     tx.live_only();
@@ -449,10 +451,10 @@ pub(super) fn speed_submenu<S: PickerHost>(
             place == active_idx,
             &layout,
         );
-        options.push(face.on_press(move |s: &mut S, tx: &mut Tx| {
+        options.push(face.on_press(pk.guard().press(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
             set_speed(s, sp.clone(), true);
-        }));
+        })));
     }
     finish_speed_submenu(p, &row_item.model.name, surface, options, &layout)
 }

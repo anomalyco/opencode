@@ -318,6 +318,7 @@ mod header_ops {
         fn now_ms(&self) -> i64 { self.picker_now_ms() }
         fn wire_account_trigger(&self, btn: El, first_row_key: Option<String>) -> El {
             let mut btn = btn.on_press(|s: &mut S, tx: &mut Tx| {
+                if !super::super::overlay::Guard::MAIN_MODEL.current(<S as PickerHost>::pickers(s)) { return; }
                 tx.instant();
                 dispatch_header_menu(s, HeaderMenuEvent::ToggleAccounts, tx);
             });
@@ -359,6 +360,7 @@ mod header_ops {
                 move |s: &mut S| s.pickers_mut().header_menu.hover(idx),
                 move |s: &mut S, tx: &mut Tx| {
                     tx.instant();
+                    if !super::super::overlay::Guard::MAIN_MODEL.current(<S as PickerHost>::pickers(s)) { return; }
                     match &pick {
                         AccountPick::Account { account, is_active } => {
                             dispatch_header_menu(s, HeaderMenuEvent::Close, tx);

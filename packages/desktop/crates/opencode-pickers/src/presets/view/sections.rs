@@ -127,6 +127,7 @@ fn list_section_inner(
                     let is_active = active.is_some_and(|a| a.id == r.id);
                     let is_cur = same_preset(Some(&r.preset), current);
                     let drag = if query.is_empty()
+                        && pk.embedded_scope().is_none()
                         && !r.is_catalog_row()
                         && (idx > 0 && favorite(&entry_list[idx - 1]).is_some()
                             || entry_list.get(idx + 1).and_then(favorite).is_some())
@@ -345,10 +346,10 @@ pub(super) fn list_section<S: PickerHost>(
             )
         },
         &|btn| {
-            btn.on_press(|s: &mut S, tx: &mut Tx| {
+            btn.on_press(pk.guard().press(|s: &mut S, tx: &mut Tx| {
                 tx.instant();
                 s.pickers_mut().presets_store.note_speeds();
-            })
+            }))
         },
     )
 }

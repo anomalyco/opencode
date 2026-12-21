@@ -115,7 +115,7 @@ pub(super) fn entries<'a>(
     section(opencode_i18n::t!("model.presets.view.presets"), favorites, favorite_hosts);
     section(opencode_i18n::t!("dialog.model.recent"), recent, recent_hosts);
 
-    if catalog_offers_speeds(pk) && !pk.presets_store.speeds_noted() {
+    if pk.embedded_scope().is_none() && catalog_offers_speeds(pk) && !pk.presets_store.speeds_noted() {
         out.push(Entry::Moved);
     }
     // Keep account groups stable when starring a model. Offers appear on their own rows.
@@ -125,7 +125,7 @@ pub(super) fn entries<'a>(
     listed.sort_by_key(|model| model.free());
     let models: Vec<Row<'a>> = listed
         .into_iter()
-        .map(|model| catalog_row_with_prefix(pk, agent, valid, model, None, CATALOG))
+        .map(|model| catalog_row_with_prefix(pk, agent, valid, model, None, CATALOG, now.as_ref()))
         .collect();
     out.extend(group_rows(pk, models));
 

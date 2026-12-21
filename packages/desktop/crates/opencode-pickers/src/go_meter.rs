@@ -8,6 +8,7 @@ use opencode_ui::palette::Pal;
 use rune::{El, Tx};
 
 use super::PickerHost;
+use super::overlay::Guard;
 use super::workspace::{HeaderMenuEvent, dispatch_header_menu};
 
 /// The 26x8 Go meter trigger button on the OpenCode group header (`GoMeter`, `go-meter.tsx:25-50`).
@@ -23,8 +24,8 @@ pub(super) fn trigger<S: PickerHost>(
         dispatch_header_menu(s, HeaderMenuEvent::ToggleGo, tx);
     });
     if let Some(scroll_key) = first_row_key {
-        btn = btn.on_focus_change(move |_: &mut S, focused: bool, tx: &mut Tx| {
-            if focused && tx.focus_visible() {
+        btn = btn.on_focus_change(move |s: &mut S, focused: bool, tx: &mut Tx| {
+            if focused && tx.focus_visible() && Guard::MAIN_MODEL.current(s.pickers()) {
                 tx.scroll_into_view_in("picker-scroll", scroll_key.clone());
             }
             tx.live_only();
@@ -42,10 +43,10 @@ pub(super) fn popover<S: PickerHost>(p: &Pal, go: &GoUsage, now_ms: i64, view_al
         now_ms,
         view_all_active,
         |s: &mut S| s.pickers_mut().header_menu.hover(0),
-        |s: &mut S, tx: &mut Tx| {
+        Guard::MAIN_MODEL.press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
             s.pickers_mut().header_menu.close();
             s.picker_view_usage(tx);
-        },
+        }),
     )
 }

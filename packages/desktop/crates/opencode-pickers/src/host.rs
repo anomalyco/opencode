@@ -36,6 +36,8 @@ mod ops {
         fn pickers_mut(&mut self) -> &mut Pickers;
         fn composer_edit_mut(&mut self) -> &mut TextEdit;
         fn selection(&self) -> Selection;
+        /// Store `selection` in the secondary composer identified by `scope`.
+        fn picker_commit_embedded(&mut self, scope: &str, selection: &Selection);
         fn picker_project_current(&self) -> String;
         fn picker_items(&self) -> PickerItems;
         fn picker_show_agent(&self) -> bool;
@@ -73,7 +75,11 @@ mod ops {
         fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
         fn pickers_mut(&mut self) -> &mut Pickers { <S as PickerHost>::pickers_mut(self) }
         fn composer_edit_mut(&mut self) -> &mut TextEdit { <S as PickerHost>::composer_edit_mut(self) }
-        fn selection(&self) -> Selection { <S as PickerHost>::selection(self) }
+        /// Forward `selection` only to the editor that opened this picker, identified by `scope`.
+        fn picker_commit_embedded(&mut self, scope: &str, selection: &Selection) {
+            <S as PickerHost>::picker_commit_embedded(self, scope, selection);
+        }
+        fn selection(&self) -> Selection { <S as PickerHost>::picker_selection(self) }
         fn picker_project_current(&self) -> String { <S as PickerHost>::picker_project_current(self) }
         fn picker_items(&self) -> PickerItems { <S as PickerHost>::picker_items(self) }
         fn picker_show_agent(&self) -> bool { <S as PickerHost>::picker_show_agent(self) }
@@ -148,10 +154,10 @@ fn apply_menu_effect_ops(s: &mut dyn ops::HostOps, effect: menu::Effect, tx: &mu
         menu::Effect::None => {}
         menu::Effect::FocusModelSearch => {
             s.pickers_mut().search.focused = true;
-            s.composer_edit_mut().focused = false;
+            if s.pickers().embedded_scope().is_none() { s.composer_edit_mut().focused = false; }
         }
         menu::Effect::Focus { key, ring, scroll_option } => {
-            s.composer_edit_mut().focused = false;
+            if s.pickers().embedded_scope().is_none() { s.composer_edit_mut().focused = false; }
             if let Some(opt) = scroll_option { tx.scroll_into_view_in(s.picker_menu_scroll_key(), format!("option-{opt}")); }
             tx.focus(key, ring);
         }
@@ -159,10 +165,11 @@ fn apply_menu_effect_ops(s: &mut dyn ops::HostOps, effect: menu::Effect, tx: &mu
             if key == Kind::Agent.key() && !s.picker_show_agent() {
                 s.composer_edit_mut().focused = true;
             } else {
-                s.composer_edit_mut().focused = false;
+                if s.pickers().embedded_scope().is_none() { s.composer_edit_mut().focused = false; }
                 tx.return_focus(key, ring);
             }
         }
+        menu::Effect::ReturnEmbedded { key, ring } => tx.return_focus(key, ring),
         menu::Effect::FocusComposer => s.composer_edit_mut().focused = true,
         menu::Effect::LeaveFocus => s.composer_edit_mut().focused = false,
     }
@@ -211,6 +218,9 @@ pub trait PickerHost: Sized + 'static {
     /// The picks kept for `scope` changed: a host that keeps them across a relaunch writes
     /// them (`selection-machine.ts` `persist.write`).
     fn picker_changed(&mut self, _scope: &str) {}
+    /// Stores the full `selection` for the embedded composer identified by `scope`.
+    /// Hosts that do not render embedded controls have no secondary draft to update.
+    fn picker_commit_embedded(&mut self, _scope: &str, _selection: &Selection) {}
     /// Whether switching agents is enabled by host settings (`general.showCustomAgents`).
     fn picker_agent_enabled(&self) -> bool { true }
     /// Whether the toolbar shows the agent's picker (`packages/app/src/composer/model.ts`
@@ -219,7 +229,8 @@ pub trait PickerHost: Sized + 'static {
     /// page, or while the agent menu is already open.
     fn picker_show_agent(&self) -> bool {
         self.picker_subagent().is_some()
-            || (self.picker_agent_enabled() && (!self.pickers().catalog.agents.is_empty() || self.pickers().open() == Some(Kind::Agent)))
+            || (self.picker_agent_enabled() && (!self.pickers().catalog.agents.is_empty()
+                || self.pickers().menu.open_for(Kind::Agent, &menu::Target::Main)))
     }
     /// Whether `kind` opens as a bottom-sheet drawer instead of a desktop dialog or popover.
     /// Narrow viewports use drawers for all composer pickers (except projects); touch composers
@@ -305,6 +316,15 @@ pub trait PickerHost: Sized + 'static {
         }
     }
 
+    /// Returns the selection being edited in the open picker. The routed toolbar and
+    /// its outgoing prompts continue to use `selection()` even while another editor owns it.
+    fn picker_selection(&self) -> Selection {
+        match self.pickers().menu.target() {
+            menu::Target::Main => self.selection(),
+            menu::Target::Embedded { selection, .. } => selection.as_ref().clone(),
+        }
+    }
+
     /// `pick` with the effort its model inherits now, when it chose none: the saved effort
     /// and the configured one may have changed since it was kept (`composer/selection.ts`
     /// `variant.current`).
@@ -374,7 +394,12 @@ pub trait PickerHost: Sized + 'static {
     }
 
     fn picker_items_for(&self, kind: Kind) -> PickerItems {
-        let selection = self.selection();
+        self.picker_items_for_selection(kind, &self.picker_selection())
+    }
+
+    /// Lists options for `kind` using the incoming composer's `selection`, including
+    /// when the menu has yet to open and needs its first or last keyboard entry.
+    fn picker_items_for_selection(&self, kind: Kind, selection: &Selection) -> PickerItems {
         let pk = self.pickers();
         match kind {
             Kind::Model => pk.cached_model_items(
@@ -419,8 +444,11 @@ pub trait PickerHost: Sized + 'static {
     fn model_effort(&self, key: &str) -> Option<String> {
         let pk = self.pickers();
         let m = pk.catalog.models.find_first_key(key).filter(|m| !m.variants.is_empty())?;
-        let s = self.selection();
-        let current = s.model.id == m.id() && s.model.provider == m.provider();
+        let s = self.picker_selection();
+        // Speed variants share a row with their base model. The embedded draft's
+        // effort for that row is independent of the saved model preference.
+        let current = (s.model.id == m.id() && s.model.provider == m.provider())
+            || (pk.embedded_scope().is_some() && pk.standard_key(&s.model.key()) == key);
         let effort = pk.staged.get(key).cloned()
             .or_else(|| current.then(|| s.model.variant.clone()))
             // Any other model's is the one it would inherit (`select-dialog.tsx` `variant`).
@@ -443,6 +471,7 @@ pub trait PickerHost: Sized + 'static {
 
     /// Stars or unstars a model (⌘F on the highlighted row, or Favorite in its flyout).
     fn toggle_favorite(&mut self, key: &str, by_pointer: bool) {
+        if self.pickers().embedded_scope().is_some() { return; }
         let pk = self.pickers_mut();
         pk.toggle_favorite_key(key);
         // The row moves between groups; the highlight goes with it, and typing still searches.
@@ -465,8 +494,9 @@ pub trait PickerHost: Sized + 'static {
     fn has_faster_speed(&self) -> bool { self.pickers().speeds_for(&self.selection().model.key()).iter().any(|sp| sp.faster) }
     fn current_speed(&self) -> Option<String> { self.pickers().speed_of(&self.selection().model.key()).map(str::to_owned) }
     fn toggle_fast_speed(&mut self) {
-        let speeds = self.pickers().speeds_for(&self.selection().model.key());
-        let next = if self.current_speed().is_some() { Some("standard".to_owned()) } else { super::presets::toggle_speed(&speeds) };
+        let key = self.picker_selection().model.key();
+        let speeds = self.pickers().speeds_for(&key);
+        let next = if self.pickers().speed_of(&key).is_some() { Some("standard".to_owned()) } else { super::presets::toggle_speed(&speeds) };
         if let Some(id) = next { self.apply_selection_for(Kind::Speed, &id); }
     }
 
@@ -486,27 +516,44 @@ pub trait PickerHost: Sized + 'static {
     }
 
     fn open_picker_with(&mut self, kind: Kind, gesture: menu::Gesture, tx: &mut Tx) {
+        self.open_picker_for(menu::Target::Main, kind, gesture, tx);
+    }
+
+    /// Opens the `kind` picker for composer `target`. The initiating `gesture` sets
+    /// keyboard entry and focus rings; `tx` carries focus and catalog refresh requests.
+    fn open_picker_for(&mut self, target: menu::Target, kind: Kind, gesture: menu::Gesture, tx: &mut Tx) {
+        if target.scope().is_some() && kind == Kind::Project { return; }
+        if self.pickers().menu.open_for(kind, &target) {
+            self.close_picker_with(menu::CloseReason::Escape, tx);
+            return;
+        }
+        if self.pickers().open().is_some() && self.pickers().embedded_scope() != target.scope() {
+            self.close_picker_with(menu::CloseReason::Replaced, tx);
+        }
         self.picker_prepare_prefs();
-        let opening_model = kind == Kind::Model && self.pickers().open() != Some(Kind::Model);
-        let opening_agent = kind == Kind::Agent && self.pickers().open() != Some(Kind::Agent);
-        if opening_model
+        if kind == Kind::Model
+            && target.scope().is_none()
             && !self.pickers().has_paid_provider()
             && self.picker_open_unpaid(tx)
         {
             return;
         }
-        if opening_agent {
+        if kind == Kind::Agent {
             self.picker_agent_opening(tx);
         }
         let item_keys: Vec<String> = if menu::MenuKind::from_kind(kind).is_some() {
-            self.picker_items_for(kind).iter().map(|i| i.key.clone()).collect()
+            let items = match &target {
+                menu::Target::Main => self.picker_items_for(kind),
+                menu::Target::Embedded { selection, .. } => self.picker_items_for_selection(kind, selection),
+            };
+            items.iter().map(|i| i.key.clone()).collect()
         } else {
             Vec::new()
         };
         let use_presets = self.picker_model_presets();
         let pk = self.pickers_mut();
         let was_filtered = pk.provider_filter.take().is_some();
-        let eff = menu::step(&mut pk.menu, menu::Event::Open { kind, gesture, items: &item_keys });
+        let eff = menu::step(&mut pk.menu, menu::Event::Open { target, kind, gesture, items: &item_keys });
         if was_filtered || pk.open() != Some(Kind::Model) || use_presets {
             pk.clear_items_cache();
         }
@@ -520,7 +567,7 @@ pub trait PickerHost: Sized + 'static {
             pk.active.clear();
         }
         self.apply_menu_effect(eff, tx);
-        if opening_model {
+        if kind == Kind::Model {
             self.picker_model_opening(tx);
             if self.picker_model_presets() {
                 super::presets::actions::init_open(self);
@@ -539,15 +586,20 @@ pub trait PickerHost: Sized + 'static {
     /// `opencode#69823`), bypassing the unpaid free-model dialog and preset popover.
     fn open_model_picker_for_provider(&mut self, provider: &str, tx: &mut Tx) {
         self.picker_prepare_prefs();
-        let pk = self.pickers_mut();
-        if pk.open().is_some() {
-            let _ = menu::step(&mut pk.menu, menu::Event::Close(menu::CloseReason::Replaced));
+        if self.pickers().open().is_some() {
+            self.close_picker_with(menu::CloseReason::Replaced, tx);
         }
+        let pk = self.pickers_mut();
         pk.provider_filter = Some(provider.to_owned());
         pk.clear_items_cache();
         let eff = menu::step(
             &mut pk.menu,
-            menu::Event::Open { kind: Kind::Model, gesture: menu::Gesture::Keyboard(menu::EntryFocus::First), items: &[] },
+            menu::Event::Open {
+                target: menu::Target::Main,
+                kind: Kind::Model,
+                gesture: menu::Gesture::Keyboard(menu::EntryFocus::First),
+                items: &[],
+            },
         );
         *pk.search = TextEdit::new("");
         pk.search.focused = false;
@@ -572,6 +624,10 @@ pub trait PickerHost: Sized + 'static {
             return;
         }
         let pk = self.pickers_mut();
+        if pk.embedded_scope().is_some() {
+            pk.staged.clear();
+            pk.preset_menu.reset();
+        }
         pk.clear_items_cache();
         let eff = {
             let st = &mut *pk.state;
@@ -592,6 +648,14 @@ pub trait PickerHost: Sized + 'static {
 
     fn close_picker(&mut self, restore: bool) {
         self.close_picker_with(if restore { menu::CloseReason::Escape } else { menu::CloseReason::Replaced }, &mut Tx::default());
+    }
+
+    /// Dismisses only the picker belonging to `scope` when its composer is removed.
+    /// Focus stays with the host rather than returning to a disappearing trigger.
+    fn close_embedded_picker(&mut self, scope: &str) {
+        if self.pickers().embedded_scope() == Some(scope) {
+            self.close_picker(false);
+        }
     }
 
     fn hover_picker_option(&mut self, key: String, tx: &mut Tx) {

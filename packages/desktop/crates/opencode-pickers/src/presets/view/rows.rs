@@ -47,6 +47,8 @@ fn preset_row_hash(
         RowKind::Model => (0u8, 0),
     };
     let mut h = FxHasher::default();
+    // A cached row also owns its press handlers and favorite controls.
+    pk.embedded_scope().hash(&mut h);
     (type_id, p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
     (
         opencode_i18n::locale().id(),
@@ -163,7 +165,7 @@ fn preset_row_inner(
     } else {
         p.icon_faint
     };
-    let star_btn = (hooks.wire_star)(
+    let star_btn = || (hooks.wire_star)(
         el().key("preset-star")
             .role("button")
             .label_static(fav_label)
@@ -186,6 +188,10 @@ fn preset_row_inner(
         actions = actions.child(
             text(keys_label(&[mod_label(), &number.to_string()])).font(KEY_SLOT).color(p.text),
         );
+    } else if pk.embedded_scope().is_some() {
+        if is_preset {
+            actions = actions.child(icon(&STAR_FILLED, 14.0).color(p.icon_muted));
+        }
     } else {
         if d.drag.is_some() {
             let dot = || el().size(2.0, 2.0).radius(1.0).fill(p.icon_muted);
@@ -194,7 +200,7 @@ fn preset_row_inner(
                 row().size(22.0, ROW_H).center().gap(2.0).child(column()).child(column()),
             );
         }
-        actions = actions.child(star_btn);
+        actions = actions.child(star_btn());
         if !opencode_ui::style::hover_none() && !matches!(d.drag, Some((_, Placement::Lifted(_)))) {
             actions = actions.group_opacity(0.0, 1.0);
         }
@@ -285,19 +291,22 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     with_prefixed_key("model-presets-row-", r.id.as_str(), |key| {
         rune::memo(key, hash, || {
             let wire_star = |btn: El, star_id: String| {
-                btn.on_press(move |s: &mut S, tx: &mut Tx| {
+                btn.on_press(pk.guard().press(move |s: &mut S, tx: &mut Tx| {
                     tx.instant();
                     toggle_favorite_row(s, &star_id, tx);
-                })
+                }))
             };
             let wire_grip = |handle: El, index: usize| {
-                handle.on_drag(move |s: &mut S, d, tx| reorder::pointer(s, index, d, tx))
+                let guard = pk.guard();
+                handle.on_drag(move |s: &mut S, d, tx| {
+                    if guard.current(s.pickers()) { reorder::pointer(s, index, d, tx); }
+                })
             };
             let wire_row = |line: El, row_id: String| {
-                line.on_press(move |s: &mut S, tx: &mut Tx| {
+                line.on_press(pk.guard().press(move |s: &mut S, tx: &mut Tx| {
                     tx.instant();
                     choose_row(s, &row_id, tx);
-                })
+                }))
             };
             preset_row_inner(
                 p,

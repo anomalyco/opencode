@@ -47,7 +47,7 @@ pub struct SelectedEvent {
 
 /// An agent and its model. `effort` says whether the model's `variant` was chosen or is the one
 /// the model inherits.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection { pub model: ModelRef, pub agent: String, pub effort: Effort }
 
 /// The durable `(agent, model)` a submitted prompt asked the server to switch to

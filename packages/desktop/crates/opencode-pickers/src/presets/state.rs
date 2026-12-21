@@ -277,6 +277,13 @@ pub(super) fn valid_presets_inner<'a>(pk: &'a Pickers, agent: &str) -> Vec<Valid
         .into_iter()
         .enumerate()
         .filter_map(|(index, mut preset)| {
+            // The same favorite can appear under multiple headings. Resolve its local
+            // edits by slot before deriving either the row's model or its settings.
+            if pk.embedded_scope().is_some()
+                && let Some(local) = pk.preset_menu.tweak.get(&format!("preset:{index}"))
+            {
+                preset.clone_from(local);
+            }
             let model = pk
                 .catalog
                 .models
@@ -511,12 +518,7 @@ fn model_row_with_prefix<'a>(
             speed,
         }
     });
-    Row {
-        kind: RowKind::Model,
-        id,
-        preset,
-        model,
-    }
+    Row { kind: RowKind::Model, id, preset, model }
 }
 
 /// A model's own row: the changes made to it while the menu is open, else the effort last used
@@ -539,6 +541,7 @@ pub(super) fn catalog_row_with_prefix<'a>(
     model: &'a Model,
     speed: Option<String>,
     prefix: &str,
+    current: Option<&Preset>,
 ) -> Row<'a> {
     if let Some(entry) = valid
         .iter()
@@ -547,12 +550,7 @@ pub(super) fn catalog_row_with_prefix<'a>(
         if !pk.preset_menu.tweak.is_empty() {
             let id = format_row_id(prefix, "model:", &model.key);
             if let Some(tweaked) = pk.preset_menu.tweak.get(&id[prefix.len()..]) {
-                return Row {
-                    kind: RowKind::Model,
-                    id,
-                    preset: tweaked.clone(),
-                    model,
-                };
+                return Row { kind: RowKind::Model, id, preset: tweaked.clone(), model };
             }
         }
         return Row {
@@ -561,6 +559,15 @@ pub(super) fn catalog_row_with_prefix<'a>(
             preset: entry.preset.clone(),
             model: entry.model,
         };
+    }
+    // Only the embedded draft remembers its selection; no preference is written.
+    if pk.embedded_scope().is_some()
+        && let Some(now) = current.filter(|c| c.model_id == model.id() && c.provider_id == model.provider())
+    {
+        let id = format_row_id(prefix, "model:", &model.key);
+        let mut preset = pk.preset_menu.tweak.get(&id[prefix.len()..]).unwrap_or(now).clone();
+        if speed.is_some() { preset.speed = speed; }
+        return Row { kind: RowKind::Model, id, preset, model };
     }
     model_row_with_prefix(pk, agent, model, speed, prefix)
 }
@@ -573,8 +580,9 @@ pub(super) fn catalog_row<'a>(
     valid: &[ValidPreset<'a>],
     model: &'a Model,
     speed: Option<String>,
+    current: Option<&Preset>,
 ) -> Row<'a> {
-    catalog_row_with_prefix(pk, agent, valid, model, speed, "")
+    catalog_row_with_prefix(pk, agent, valid, model, speed, "", current)
 }
 
 pub(super) fn entries_inner<'a>(
@@ -584,8 +592,9 @@ pub(super) fn entries_inner<'a>(
     valid: Vec<ValidPreset<'a>>,
 ) -> Vec<Entry<'a>> {
     let query = pk.search.text.trim();
+    let current = current_preset_inner(pk, sel);
     let catalog_row =
-        |model: &'a Model, speed: Option<String>| catalog_row(pk, agent, &valid, model, speed);
+        |model: &'a Model, speed: Option<String>| catalog_row(pk, agent, &valid, model, speed, current.as_ref());
 
     if !query.is_empty() {
         let (asked_offer, offer_text) = offer_query(query);
@@ -600,7 +609,7 @@ pub(super) fn entries_inner<'a>(
             };
             let offer_row = |model: &'a Model, speed: Option<String>| {
                 if filter == OfferFilter::Free {
-                    free_row(pk, agent, &valid, model, speed)
+                    free_row(pk, agent, &valid, model, speed, current.as_ref())
                 } else {
                     catalog_row(model, speed)
                 }
@@ -741,7 +750,7 @@ pub(super) fn entries_inner<'a>(
         return rows;
     }
 
-    super::list::entries(pk, agent, current_preset_inner(pk, sel), &valid)
+    super::list::entries(pk, agent, current, &valid)
 }
 
 /// Complete ordered list of entries (notes, headings, rows) shown in the preset menu.

@@ -8,6 +8,9 @@
 //!
 //! The state is [`Pickers`]; a host implements [`PickerHost`] for the session it shows, mounts
 //! [`view::layer`] over its window and calls [`hover::poll`] each frame.
+//! Each secondary editor renders [`view::embedded`] with its own selection. The host
+//! stores changes through [`PickerHost::picker_commit_embedded`] and calls
+//! [`PickerHost::close_embedded_picker`] when removing that editor.
 
 #![forbid(unsafe_code)]
 
@@ -28,6 +31,7 @@ pub mod manage;
 pub use opencode_ui::provider_mark as mark;
 pub mod menu;
 mod order;
+mod overlay;
 mod parse_stream;
 pub mod prefs;
 pub mod presets;
@@ -377,6 +381,11 @@ impl Pickers {
             && !st.header_menu.is_open()
             && !search.focused
             && !search.is_composing()
+    }
+
+    /// Returns the owning composer's identifier only while an embedded picker is open.
+    pub fn embedded_scope(&self) -> Option<&str> {
+        self.menu.target().scope()
     }
 
     pub fn load(&mut self, fixture: &Value) {

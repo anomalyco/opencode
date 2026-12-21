@@ -58,10 +58,9 @@ fn active_option_key_in(pk: &Pickers) -> Option<String> {
     let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
     let i = pk.hover.option()?;
     let model = pk.catalog.models.find_first_key(flyout)?;
-    Some(match i {
-        0 => "effort-default".to_owned(),
-        i => model.variants.get(i - 1).map_or_else(|| "effort-favorite".into(), |v| format!("effort-{v}")),
-    })
+    if i == 0 { return Some("effort-default".to_owned()); }
+    model.effort_levels().nth(i - 1).map(|v| format!("effort-{v}"))
+        .or_else(|| pk.embedded_scope().is_none().then(|| "effort-favorite".to_owned()))
 }
 
 /// Element key of the keyboard-highlighted option inside `#effort-flyout` (`effort-default`,
@@ -114,7 +113,7 @@ mod flyout_ops {
         fn model_effort(&self, key: &str) -> Option<String> { <S as PickerHost>::model_effort(self, key) }
         fn model_budget(&self, key: &str) -> Option<(String, bool)> { <S as PickerHost>::model_budget(self, key) }
         fn item(&self, p: &Pal, spec: ItemSpec<'_>, action: ItemAction) -> El {
-            super::item::<S>(p, spec, move |s: &mut S, tx: &mut Tx| {
+            super::item::<S>(p, spec, <S as PickerHost>::pickers(self).guard(), move |s: &mut S, tx: &mut Tx| {
                 match &action {
                     ItemAction::ChooseEffort { key, effort } => s.choose_effort(key, effort, tx),
                     ItemAction::ToggleFavorite { key } => {
@@ -136,7 +135,7 @@ mod flyout_ops {
             })
             .on_key(super::menu_key::<S>)
         }
-        fn wrap_flyout(&self, menu: El) -> El { hover::flyout::<S>(menu) }
+        fn wrap_flyout(&self, menu: El) -> El { hover::flyout_for::<S>(<S as PickerHost>::pickers(self).guard(), menu) }
     }
 }
 
@@ -171,14 +170,16 @@ fn view_inner(s: &dyn flyout_ops::FlyoutOps, p: &Pal) -> Option<El> {
         let spec = flyout_ops::ItemSpec { lit, id: &id, role: "menuitemradio", checked: Some(is_checked), label: &label, end: indicator };
         list = list.child(s.item(p, spec, flyout_ops::ItemAction::ChooseEffort { key, effort }));
     }
-    list = list.child(separator(p, "effort-separator"));
-    let favorite = if pk.prefs.is_favorite(flyout) { opencode_i18n::t!("dialog.model.unfavorite") } else { opencode_i18n::t!("dialog.model.favorite") };
-    let fav_caps = opencode_ui::keymap::base::Bind::Favorite.keycaps();
-    flyout_w = flyout_w.max(row_chrome + measure(favorite, UI) + opencode_ui::keycap::chord_width(&fav_caps, opencode_ui::keycap::Size::Sm));
-    let key = flyout.to_owned();
-    let fav_lit = lit == Some("effort-favorite");
-    let fav_spec = flyout_ops::ItemSpec { lit, id: "effort-favorite", role: "menuitem", checked: None, label: favorite, end: keycaps(p, fav_caps, fav_lit) };
-    list = list.child(s.item(p, fav_spec, flyout_ops::ItemAction::ToggleFavorite { key }));
+    if pk.embedded_scope().is_none() {
+        list = list.child(separator(p, "effort-separator"));
+        let favorite = if pk.prefs.is_favorite(flyout) { opencode_i18n::t!("dialog.model.unfavorite") } else { opencode_i18n::t!("dialog.model.favorite") };
+        let fav_caps = opencode_ui::keymap::base::Bind::Favorite.keycaps();
+        flyout_w = flyout_w.max(row_chrome + measure(favorite, UI) + opencode_ui::keycap::chord_width(&fav_caps, opencode_ui::keycap::Size::Sm));
+        let key = flyout.to_owned();
+        let fav_lit = lit == Some("effort-favorite");
+        let fav_spec = flyout_ops::ItemSpec { lit, id: "effort-favorite", role: "menuitem", checked: None, label: favorite, end: keycaps(p, fav_caps, fav_lit) };
+        list = list.child(s.item(p, fav_spec, flyout_ops::ItemAction::ToggleFavorite { key }));
+    }
     list = list.child(separator(p, "details-separator"));
     let context = pk.catalog.limits.get(&model.key).copied().unwrap_or(0);
     let summary = opencode_i18n::t!("model.details.summary", provider = &*model.group, context = compact(context));
@@ -277,9 +278,11 @@ fn slide_inward_dx(w: f32) -> Option<f32> {
 fn item<S: PickerHost>(
     p: &Pal,
     spec: flyout_ops::ItemSpec<'_>,
+    guard: super::overlay::Guard,
     press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let flyout_ops::ItemSpec { lit, id, role, checked, label, end } = spec;
+    let press = guard.clone().press(press);
     let option = id.to_owned();
     let lit = lit == Some(id);
     let mut r = row().key(id.to_owned()).role(role).label(label.to_owned()).h(MENU.row_h).w_full().pl(MENU.pad_l).pr(MENU.pad_r).gap(8.0).center_y().radius(MENU.row_radius)
@@ -287,7 +290,7 @@ fn item<S: PickerHost>(
         .transition(Transition::none())
         .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| {
             tx.instant();
-            super::hover::option_hovered(s, &option, inside);
+            if guard.current(s.pickers()) { super::hover::option_hovered(s, &option, inside); }
         })
         .on_press(press)
         .child(text(label.to_owned()).key("label").font(UI).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())

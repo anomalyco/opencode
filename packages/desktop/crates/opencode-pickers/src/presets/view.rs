@@ -4,14 +4,14 @@
 mod rows;
 mod sections;
 
-use opencode_kit::model::{Model, effort_label};
+use opencode_kit::model::{Model, ModelRef, effort_label};
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover as pop;
 use opencode_ui::style::UI;
 use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
 
 use super::actions::ops as preset_ops;
-use super::state::{Row, SpeedEvent, SpeedMenu, active_row_in, current_model, current_preset};
+use super::state::{Row, SpeedEvent, SpeedMenu, active_row_in, current_model_inner, current_preset_inner};
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, speed_name};
 use crate::{Kind, PickerHost, menu};
 
@@ -97,12 +97,19 @@ fn trigger_account(model: &Model) -> Option<&'static str> {
 
 /// Composer trigger for the model preset menu (`ModelPresetControl`).
 pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
-    let open = s.pickers().open() == Some(Kind::Model);
-    let sel = s.selection().model;
+    trigger_for(s, p, &menu::Target::Main, &s.selection().model, chevron)
+}
+
+/// Builds the preset button for composer `target`, using host `s`, palette `p` and
+/// that composer's model `sel`. `chevron` also reserves room for the account label.
+pub(crate) fn trigger_for<S: PickerHost>(
+    s: &S, p: &Pal, target: &menu::Target, sel: &ModelRef, chevron: bool,
+) -> El {
     let pk = s.pickers();
-    let item = current_model(s).filter(|_| pk.is_model_available(&sel));
-    let cur = item.and_then(|_| current_preset(s));
-    let name = pk.model_name(&sel);
+    let open = pk.menu.open_for(Kind::Model, target);
+    let item = current_model_inner(pk, sel).filter(|_| pk.is_model_available(sel));
+    let cur = item.and_then(|_| current_preset_inner(pk, sel));
+    let name = pk.model_name(sel);
     let show_go = crate::go_badge::is_go(item.map_or(sel.provider.as_str(), Model::provider));
     let variant = cur.as_ref().and_then(|c| c.variant.as_deref());
     let speed = item.zip(cur.as_ref().and_then(|c| c.speed.as_deref()));
@@ -159,24 +166,15 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
             .help_above()
             .help_keys(opencode_ui::keymap::Bind::Model.keycaps());
     }
-    button.on_press(|s: &mut S, tx: &mut Tx| {
-        let pointer = !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(Kind::Model.key());
-        let gesture = if pointer {
-            menu::Gesture::Pointer
-        } else {
-            menu::Gesture::Keyboard(menu::EntryFocus::First)
-        };
-        s.open_picker_with(Kind::Model, gesture, tx);
-        tx.instant();
-    })
+    crate::view::bind::<S>(button, target, Kind::Model)
 }
 
 /// Measured `[no_chevron, chevron]` width of the preset trigger for narrow toolbar folding.
 pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [f32; 2] {
     let sel = s.selection().model;
     let pk = s.pickers();
-    let item = current_model(s).filter(|_| pk.is_model_available(&sel));
-    let cur = item.and_then(|_| current_preset(s));
+    let item = current_model_inner(pk, &sel).filter(|_| pk.is_model_available(&sel));
+    let cur = item.and_then(|_| current_preset_inner(pk, &sel));
     let name = pk.model_name(&sel);
     let show_go = crate::go_badge::is_go(item.map_or(sel.provider.as_str(), Model::provider));
     let variant = cur.as_ref().and_then(|c| c.variant.as_deref());
@@ -248,7 +246,7 @@ mod layer_ops {
             pop::scrim_with::<S>(
                 "picker-presets-dismiss",
                 <S as PickerHost>::knobs,
-                |s: &mut S, tx| s.close_picker_with(menu::CloseReason::Outside, tx),
+                self.pickers().guard().press(|s: &mut S, tx| s.close_picker_with(menu::CloseReason::Outside, tx)),
             )
         }
         fn search_header(&self, p: &Pal, active_desc: String) -> El {
@@ -312,6 +310,7 @@ fn layer_inner(
         (menu_w.to_bits(), scroll_max_h.to_bits()),
         (&sel.agent, &sel.model, sel.effort as u8),
         ops.number_hints(),
+        s.pickers().embedded_scope(),
     );
     let mut open_submenu: Option<(Row<'_>, Vec<Speed>)> = None;
     // Memoize the clipped interior (leaving the outer `"model-presets"` surface and
@@ -386,7 +385,10 @@ fn layer_inner(
     // its default flip (`preset-menu.tsx:297`), which is plainly a bug here: on a new session
     // the short Favorites list fits above the composer and a search's longer one doesn't, so
     // the menu jumped over its trigger between two keystrokes.
-    let anchored = pop::place_pinned(ops.knobs(), surface, Kind::Model.key(), ops.presets_side(), Align::Start, 6.0);
+    let pk = s.pickers();
+    let anchor = pk.menu.target().anchor(Kind::Model);
+    let side = if pk.embedded_scope().is_some() { rune::Side::Top } else { ops.presets_side() };
+    let anchored = pop::place_pinned(ops.knobs(), surface, &anchor, side, Align::Start, 6.0);
     let mut out = vec![scrim, anchored];
 
     if let SpeedMenu::Open(sel_idx) = s.pickers().preset_menu.speed_menu {
@@ -426,21 +428,21 @@ fn search_header<S: PickerHost>(s: &S, p: &Pal, active_desc: String) -> El {
         .label_static(placeholder)
         .active_descendant(active_desc)
         .pl(10.0)
-        .on_edit(|s: &mut S| &mut s.pickers_mut().search)
-        .on_input_change(|s: &mut S, tx: &mut Tx| {
+        .on_edit_opt(s.pickers().guard().search::<S>())
+        .on_input_change(s.pickers().guard().press(|s: &mut S, tx: &mut Tx| {
             let pm = &mut *s.pickers_mut().preset_menu;
             pm.drag.cancel();
             pm.active.clear();
             pm.speed_menu.step(SpeedEvent::Close);
             tx.scroll_to_y("model-presets-scroll", 0.0);
-        })
-        .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx));
+        }))
+        .on_input_key(s.pickers().guard().keys::<S>(false));
 
     let clear = (!s.pickers().search.text.is_empty()).then(|| {
         pop::search_button::<S>(
             p, "model-presets-clear", &rune_theme_opencode::icons::CLOSE,
             opencode_i18n::t!("common.clear"),
-            |s, tx| super::keys::clear_search(s.pickers_mut(), tx),
+            s.pickers().guard().press(|s: &mut S, tx| super::keys::clear_search(s.pickers_mut(), tx)),
         )
         .tab_index(-1)
         .preserve_focus_on_press(true)

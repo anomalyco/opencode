@@ -27,6 +27,7 @@ use rune::{El, PointerEvent, ScrollPos, ScrollSource, Tx, WakeKey};
 use rustc_hash::FxHasher;
 
 use super::{Item, Kind, PickerHost};
+use super::overlay::Guard;
 use machine::{Effect, Event, Onto, Point, Rect, State, Timer};
 
 /// Settle delay after the last scroll tick before committing hover-driven row/flyout updates.
@@ -214,43 +215,7 @@ fn is_option_path(path: &str) -> bool {
     path.split('/').any(|seg| seg.starts_with("option-"))
 }
 
-mod ops {
-    use rune::Tx;
-
-    use super::super::{PickerHost, PickerItems, Pickers};
-    use super::{Onto, Point, is_option_path};
-
-    /// Dyn-compatible host boundary for non-`El` hover helpers in this module.
-    ///
-    /// Kept inside a private submodule so generic `El` builders in `super` do not hit method
-    /// ambiguity with [`PickerHost`].
-    pub(super) trait HoverOps: 'static {
-        fn pickers(&self) -> &Pickers;
-        fn pickers_mut(&mut self) -> &mut Pickers;
-        fn picker_active(&self) -> Option<String>;
-        fn picker_items(&self) -> PickerItems;
-        fn probe_onto(&self, over_flyout: bool, at: Point, tx: &mut Tx, then: fn(&mut dyn HoverOps, Onto, Point, &mut Tx));
-    }
-
-    const _: Option<&dyn HoverOps> = None;
-
-    impl<S: PickerHost> HoverOps for S {
-        fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
-        fn pickers_mut(&mut self) -> &mut Pickers { <S as PickerHost>::pickers_mut(self) }
-        fn picker_active(&self) -> Option<String> { <S as PickerHost>::picker_active(self) }
-        fn picker_items(&self) -> PickerItems { <S as PickerHost>::picker_items(self) }
-        fn probe_onto(&self, over_flyout: bool, at: Point, tx: &mut Tx, then: fn(&mut dyn HoverOps, Onto, Point, &mut Tx)) {
-            if over_flyout {
-                tx.element_at_in("effort-flyout", at[0], at[1], move |s: &mut S, _, tx: &mut Tx| then(s, Onto::Flyout, at, tx));
-            } else {
-                tx.element_at_in("picker-scroll", at[0], at[1], move |s: &mut S, picked, tx: &mut Tx| {
-                    let hit = if picked.is_some_and(|p| is_option_path(p.path())) { Onto::Row } else { Onto::Outside };
-                    then(s, hit, at, tx);
-                });
-            }
-        }
-    }
-}
+mod ops;
 
 /// What the pointer at `at` is over, as Desktop's `relatedTarget` and `event.target` say: the
 /// flyout, a model row (`[data-slot="search-list-row"]`) rather than a header or the list's
@@ -675,12 +640,23 @@ pub fn poll<S: PickerHost + 'static>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     poll_ops(s, now, tx)
 }
 
-/// The model list's row `key`: the pointer moving on it lights it and opens its efforts.
+/// Binds pointer movement on element `e` for model `key` in the routed dialog.
 pub fn row<S: PickerHost + 'static>(e: El, key: &str) -> El {
+    row_for::<S>(Guard::MAIN_MODEL, e, key)
+}
+
+/// Lights model `key` and opens its efforts when the pointer reaches row `e`
+/// while `guard` still identifies the dialog that drew it.
+pub(super) fn row_for<S: PickerHost>(guard: Guard, e: El, key: &str) -> El {
     let moved: Rc<str> = Rc::from(key);
     let hovered = Rc::clone(&moved);
-    e.on_pointer_move_local(move |s: &mut S, p: PointerEvent, tx: &mut Tx| s.model_row_moved(&moved, [p.window_x, p.window_y], tx))
-        .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| s.model_row_hovered(&hovered, inside, tx))
+    let movement = guard.clone();
+    e.on_pointer_move_local(move |s: &mut S, p: PointerEvent, tx: &mut Tx| {
+        if movement.current(s.pickers()) { s.model_row_moved(&moved, [p.window_x, p.window_y], tx); }
+    })
+    .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| {
+        if guard.current(s.pickers()) { s.model_row_hovered(&hovered, inside, tx); }
+    })
 }
 
 #[inline(never)]
@@ -723,7 +699,15 @@ pub fn watch_scroll<S: PickerHost>(s: &S) -> impl Fn(ScrollPos) + 'static {
 /// activation until scroll settles. The list moving (Desktop's window `resize`) closes the
 /// flyout, which was placed beside its row.
 pub fn scroll<S: PickerHost + 'static>(e: El) -> El {
-    e.on_drawn_layout_tx(|s: &mut S, r, tx: &mut Tx| {
+    scroll_for::<S>(Guard::MAIN_MODEL, e)
+}
+
+/// Tracks list `e` while its owner matches `guard`. Moving the list invalidates
+/// the flyout position; wheel scrolling suppresses hover until the list settles.
+pub(super) fn scroll_for<S: PickerHost>(guard: Guard, e: El) -> El {
+    let layout = guard.clone();
+    e.on_drawn_layout_tx(move |s: &mut S, r, tx: &mut Tx| {
+        if !layout.current(s.pickers()) { return; }
         let was = s.pickers().hover.list.replace(Some(r));
         if was.is_some_and(|w| w != r)
             && !matches!(s.pickers().hover.state, State::Closed { warm: false, .. })
@@ -733,20 +717,26 @@ pub fn scroll<S: PickerHost + 'static>(e: El) -> El {
             tx.live_only();
         }
     })
-    .on_wheel(|s: &mut S, _, tx: &mut Tx| {
-        s.model_list_wheeled(tx);
+    .on_wheel(move |s: &mut S, _, tx: &mut Tx| {
+        if guard.current(s.pickers()) { s.model_list_wheeled(tx); }
         false
     })
 }
 
-/// The flyout: where it draws, and the pointer reaching it.
+/// Tracks the routed model dialog's effort flyout `e`.
 pub fn flyout<S: PickerHost + 'static>(e: El) -> El {
-    e.on_drawn_layout_tx(|s: &mut S, r, tx: &mut Tx| {
-        s.pickers().hover.flyout.set(Some(r));
+    flyout_for::<S>(Guard::MAIN_MODEL, e)
+}
+
+/// Records the bounds of flyout `e` and pointer entry only in the dialog named by `guard`.
+pub(super) fn flyout_for<S: PickerHost>(guard: Guard, e: El) -> El {
+    let layout = guard.clone();
+    e.on_drawn_layout_tx(move |s: &mut S, r, tx: &mut Tx| {
+        if layout.current(s.pickers()) { s.pickers().hover.flyout.set(Some(r)); }
         tx.live_only();
     })
-    .on_hover_change(|s: &mut S, inside, tx: &mut Tx| {
-        if inside {
+    .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| {
+        if inside && guard.current(s.pickers()) {
             s.flyout_event(Event::FlyoutEntered, tx);
         }
     })
@@ -771,5 +761,13 @@ pub fn option_hovered<S: PickerHost>(s: &mut S, option: &str, inside: bool) {
 /// The layer under the open list: the pointer leaving the rows, the flyout and the triangle
 /// closes the flyout.
 pub fn watch<S: PickerHost + 'static>(e: El) -> El {
-    e.on_pointer_move_local(|s: &mut S, p: PointerEvent, tx: &mut Tx| s.model_pointer_moved([p.window_x, p.window_y], tx))
+    watch_for::<S>(Guard::MAIN_MODEL, e)
+}
+
+/// Closes the flyout when the pointer moves outside its rows and approach area
+/// on layer `e`, provided `guard` still identifies the active dialog.
+pub(super) fn watch_for<S: PickerHost>(guard: Guard, e: El) -> El {
+    e.on_pointer_move_local(move |s: &mut S, p: PointerEvent, tx: &mut Tx| {
+        if guard.current(s.pickers()) { s.model_pointer_moved([p.window_x, p.window_y], tx); }
+    })
 }
