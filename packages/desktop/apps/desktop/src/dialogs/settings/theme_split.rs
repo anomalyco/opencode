@@ -1,6 +1,8 @@
 //! Lazy WebAssembly code-splitting boundary (`#[rune::split("theme_catalog")]`) for
 //! `opencode_ui::themes`'s non-default catalog (`BUNDLED_HEADERS`, `themes.json` fetch/parser,
-//! `serde_json` token overlaying, `contrast`, and `default_oc2::{base_value, oc2_json}`).
+//! `serde_json` token overlaying, `contrast`, and `default_oc2::{base_value, oc2_json}`) and
+//! `opencode_plugin_runtime::theme`'s custom/plugin variant resolver (`resolve`, `v1`, `color`,
+//! `tokens`).
 //!
 //! Hosted in `SettingsFeature::register` via `#[path = "theme_split.rs"]` from `feature.rs` and
 //! compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
@@ -48,9 +50,13 @@ static SPEC: HookSplitSpec = HookSplitSpec {
     },
 };
 
-/// Installs `opencode_ui::themes`'s hook table and replays queued theme mutations without clearing
-/// unrelated app-wide memos (callers key directly on `themes::active()` and `themes::generation()`).
-fn install_hooks(_: &mut App, tx: &mut Tx) {
+/// Installs `opencode_plugin_runtime::theme` and `opencode_ui::themes`'s hook tables, replays any
+/// plugin themes deferred before `theme_catalog` loaded so queued active-theme selection sees them,
+/// and replays queued catalog mutations without clearing unrelated app-wide memos (callers key
+/// directly on `themes::active()` and `themes::generation()`).
+fn install_hooks(app: &mut App, tx: &mut Tx) {
+    opencode_plugin_runtime::theme::install_resolve_hook();
+    crate::plugin_host::contrib::flush_deferred_themes(app);
     if split_bridge::install_hooks() {
         tx.instant();
     }
