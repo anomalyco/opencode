@@ -1224,8 +1224,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         lo <= first && end <= hi
     }
 
-    // `scrollToSelection`. Each `scroll_by` stops at the start at once, while Core's sums the moves made before a
-    // frame and clamps them once (parity/deviations/OT2278-scroll-by-floor.md).
+    // `scrollToSelection`. Each `scroll_by` stops at the start at once, as Core's does after anomalyco/opentui#2249.
     fn scroll_to_selection(&self, center: bool) {
         let Some(y) = self.selected_y() else { return };
         let height = f64::from(self.list_height());
