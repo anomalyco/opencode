@@ -47,15 +47,25 @@ pub(crate) fn cancel_cell(slot: &Cell<Option<f64>>, tx: &mut Tx, key: WakeKey) {
 }
 
 /// Reconciles both independent persist wake keys against the current debounce cell states,
-/// cancelling any stale armed wake left behind by a `Tx`-less flush or state reset.
+/// cancelling any stale or already-elapsed armed wake left behind by a `Tx`-less flush,
+/// state reset, or early return before stepping (so past deadlines never re-arm every poll).
 pub(crate) fn sync_persist(r: &Restore, tx: &mut Tx) {
+    let clock = tx.clock();
     match r.route_draft_debounce.get() {
-        RouteDraftDebounce::Pending { wake_armed, .. } => r.undo.route_draft_wake.arm_at(tx, RESTORE_ROUTE_DRAFT_WAKE_KEY, wake_armed),
-        RouteDraftDebounce::Clean => r.undo.route_draft_wake.cancel(tx, RESTORE_ROUTE_DRAFT_WAKE_KEY),
+        RouteDraftDebounce::Pending { wake_armed, .. } if wake_armed.is_finite() && wake_armed > clock => {
+            r.undo.route_draft_wake.arm_at(tx, RESTORE_ROUTE_DRAFT_WAKE_KEY, wake_armed);
+        }
+        RouteDraftDebounce::Pending { .. } | RouteDraftDebounce::Clean => {
+            r.undo.route_draft_wake.cancel(tx, RESTORE_ROUTE_DRAFT_WAKE_KEY);
+        }
     }
     match r.debounce.get() {
-        PersistDebounce::Pending { wake_armed, .. } => r.undo.persist_wake.arm_at(tx, RESTORE_PERSIST_WAKE_KEY, wake_armed),
-        PersistDebounce::Clean => r.undo.persist_wake.cancel(tx, RESTORE_PERSIST_WAKE_KEY),
+        PersistDebounce::Pending { wake_armed, .. } if wake_armed.is_finite() && wake_armed > clock => {
+            r.undo.persist_wake.arm_at(tx, RESTORE_PERSIST_WAKE_KEY, wake_armed);
+        }
+        PersistDebounce::Pending { .. } | PersistDebounce::Clean => {
+            r.undo.persist_wake.cancel(tx, RESTORE_PERSIST_WAKE_KEY);
+        }
     }
 }
 
