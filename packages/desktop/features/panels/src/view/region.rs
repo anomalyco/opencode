@@ -343,6 +343,12 @@ fn side_region_inner(
         }
         finish_side_card(card, prep.col_open, shown)
     });
+    #[cfg(target_arch = "wasm32")]
+    if crate::split_bridge::tracks_reopen()
+        && (!prep.on_session || (!prep.col_open && !(crate::dock::bottom_has_candidate(host) && crate::state::bottom_open(host))))
+    {
+        crate::split_bridge::arm_reopen();
+    }
     finish_side_region(host, p, &prep, outer, card, bottom_reserve, main)
 }
 

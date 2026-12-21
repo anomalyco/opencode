@@ -84,11 +84,15 @@ struct PanelChromeHooks {
     drag_layer: fn(&dyn PanelsHost, &Pal) -> Option<El>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReopenGate { Off, WaitClose, Armed }
+
 static HOOKS: OnceLock<PanelChromeHooks> = OnceLock::new();
 thread_local! {
     static READY_GEN: Tracked<()> = Tracked::new(());
     static MEMO_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
     static LOAD_STATE: Cell<LoadState> = const { Cell::new(LoadState::Idle) };
+    static REOPEN_GATE: Cell<ReopenGate> = const { Cell::new(ReopenGate::Off) };
     static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
     static HOST_RELOAD: Cell<Option<fn()>> = const { Cell::new(None) };
     static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
@@ -101,11 +105,19 @@ pub fn register_host(wake: fn(), reload: fn()) { HOST_WAKE.set(Some(wake)); HOST
 
 /// Updates the mirrored loader phase and invalidates subscribed panel regions on transitions.
 pub fn set_load_state(next: LoadState) {
+    if !matches!(next, LoadState::Failed { stale: false }) { REOPEN_GATE.set(ReopenGate::Off); }
     if LOAD_STATE.replace(next) != next {
         MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
         READY_GEN.with(Tracked::touch);
     }
 }
+
+/// Waits for all panels to close after cooldown expiry so the next reopen wakes a fresh cycle.
+pub fn wait_for_reopen() {
+    if matches!(LOAD_STATE.get(), LoadState::Failed { stale: false }) { REOPEN_GATE.set(ReopenGate::WaitClose); }
+}
+#[inline] pub(crate) fn tracks_reopen() -> bool { REOPEN_GATE.get() == ReopenGate::WaitClose }
+#[inline] pub(crate) fn arm_reopen() { if REOPEN_GATE.get() == ReopenGate::WaitClose { REOPEN_GATE.set(ReopenGate::Armed); } }
 
 #[inline] pub fn is_ready() -> bool { HOOKS.get().is_some() }
 #[inline] pub fn has_request() -> bool { LOAD_REQ.get() || RETRY_REQ.get() }
@@ -140,7 +152,12 @@ fn subscribe_ready() {
 }
 
 pub(crate) fn request_load() {
-    if HOOKS.get().is_some() || LOAD_STATE.get() != LoadState::Idle { return; }
+    if HOOKS.get().is_some() { return; }
+    match LOAD_STATE.get() {
+        LoadState::Idle => {}
+        LoadState::Failed { stale: false } if REOPEN_GATE.get() == ReopenGate::Armed => REOPEN_GATE.set(ReopenGate::Off),
+        _ => return,
+    }
     if !LOAD_REQ.replace(true) && let Some(wake) = HOST_WAKE.get() { wake(); }
 }
 
