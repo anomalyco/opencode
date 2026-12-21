@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use opencode_kit::json::lenient::StrictIgnored;
 use opencode_kit::servers::key::{Route, ServerKey, TabKey, base64_url_encode, normalize_server_url};
 use opencode_servers::tabs::Tab;
 use serde_json::{Map, Value, json};
@@ -26,6 +27,9 @@ const LEGACY_WINDOW_ID: &str = "browser";
 const MAX_WINDOW_VALUE_BYTES: usize = 1024 * 1024;
 const MAX_SMALL_VALUE_BYTES: usize = 4096;
 const MAX_CLOSED_SIDE_TABS: usize = 30;
+// Reserved `serde_json/raw_value` sentinel honored by `Value` at any depth; any matching key spells
+// it verbatim or with a `\u00XX` escape, so those rare rows fall back to `Value` for exact parity.
+const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 
 /// Whether `rows` holds a non-empty `tabs` JSON array.
 pub(super) fn rows_have_tabs(rows: &BTreeMap<String, Arc<str>>) -> bool {
@@ -38,8 +42,20 @@ fn bounded_row<'a>(rows: &'a BTreeMap<String, Arc<str>>, key: &str, max_bytes: u
     rows.get(key).map(Arc::as_ref).filter(|s| s.len() <= max_bytes)
 }
 fn mark_migrated(marker_key: &str) { host::storage_set_json(SETTINGS_NS, marker_key, &Value::Bool(true)); }
+fn is_json_ws(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\r' | b'\n') }
+fn has_raw_value_escape(raw: &str) -> bool { raw.contains(RAW_VALUE_TOKEN) || raw.contains("\\u00") }
+fn is_valid_json(raw: &str) -> bool {
+    if has_raw_value_escape(raw) { return serde_json::from_str::<Value>(raw).is_ok(); }
+    serde_json::from_str::<StrictIgnored>(raw).is_ok()
+}
+fn is_json_object(raw: &str) -> bool {
+    if raw.bytes().find(|&b| !is_json_ws(b)) != Some(b'{') { return false; }
+    if has_raw_value_escape(raw) { return serde_json::from_str::<Value>(raw).is_ok_and(|v| v.is_object()); }
+    serde_json::from_str::<StrictIgnored>(raw).is_ok()
+}
 fn is_empty_json_object(raw: &str) -> bool {
-    serde_json::from_str::<Value>(raw).ok().and_then(|v| v.as_object().map(Map::is_empty)).unwrap_or(false)
+    let mut bytes = raw.bytes().filter(|&b| !is_json_ws(b));
+    bytes.next() == Some(b'{') && bytes.next() == Some(b'}') && bytes.next().is_none()
 }
 fn is_empty_side(raw: &str) -> bool {
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) else { return false };
@@ -136,10 +152,9 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
         let mut mutated_any = false;
         for mut raw_tab in arr {
             let orig_srv = raw_tab.get("server").and_then(Value::as_str).map(str::to_owned);
-            let orig_tk = Tab::from_json(&raw_tab).map(|t| t.key().encode());
             let Some((mutated, rename)) = normalize_tab_entry(&mut raw_tab, canonical_ref) else {
                 mutated_any = true;
-                if let Some(tk) = orig_tk {
+                if let Some(tk) = Tab::from_json(&raw_tab).map(|t| t.key().encode()) {
                     dropped_tab_keys.insert(tk);
                 }
                 continue;
@@ -170,15 +185,13 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
         let mut kept = Vec::with_capacity(closed.len());
         let mut mutated_any = false;
         for mut entry in closed {
-            let orig_tk = entry.get("tab").or(Some(&entry)).and_then(Tab::from_json).map(|t| t.key().encode());
-            let res = if entry.get("tab").is_some() {
-                entry.get_mut("tab").map_or(Some((false, None)), |tab| normalize_tab_entry(tab, canonical_ref))
-            } else {
-                normalize_tab_entry(&mut entry, canonical_ref)
+            let res = match entry.get_mut("tab") {
+                Some(tab) => normalize_tab_entry(tab, canonical_ref),
+                None => normalize_tab_entry(&mut entry, canonical_ref),
             };
             let Some((mutated, rename)) = res else {
                 mutated_any = true;
-                if let Some(tk) = orig_tk {
+                if let Some(tk) = entry.get("tab").or(Some(&entry)).and_then(Tab::from_json).map(|t| t.key().encode()) {
                     dropped_tab_keys.insert(tk);
                 }
                 continue;
@@ -195,8 +208,6 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
         Some(if mutated_any { Value::Array(kept).to_string() } else { raw.to_owned() })
     });
 
-    let remapped_info = bounded_row(&legacy_rows, "tabs.info", MAX_WINDOW_VALUE_BYTES)
-        .and_then(|raw| remap_tab_key_object(raw, &key_renames, &dropped_tab_keys, canonical_ref));
     let remapped_recent = bounded_row(&legacy_rows, "tabs.recent", MAX_WINDOW_VALUE_BYTES)
         .and_then(|raw| remap_tabs_recent(raw, &key_renames, &dropped_tab_keys, canonical_ref, &surviving_tabs));
     let resolved_url = resolve_last_active_url(
@@ -234,19 +245,21 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
     {
         host::storage_set(&dst_ns, "lastActiveUrl", url_json);
     }
-    let tabs_info_map = remapped_info
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .and_then(|v| v.as_object().cloned());
-    if let Some(info) = remapped_info
-        && base_rows.get("tabs.info").is_none_or(|r| is_empty_json_object(r))
+    let write_info = base_rows.get("tabs.info").is_none_or(|r| is_empty_json_object(r));
+    let write_side = base_rows.get("side").is_none_or(|r| is_empty_side(r));
+    let tabs_info_map = (write_info || write_side)
+        .then(|| bounded_row(&legacy_rows, "tabs.info", MAX_WINDOW_VALUE_BYTES))
+        .flatten()
+        .and_then(|raw| remap_tab_key_object(raw, &key_renames, &dropped_tab_keys, canonical_ref));
+    if write_info
+        && let Some(info) = tabs_info_map.as_ref()
+        && let Ok(encoded) = serde_json::to_string(info)
     {
-        host::storage_set(&dst_ns, "tabs.info", info);
+        host::storage_set(&dst_ns, "tabs.info", encoded);
     }
-    if base_rows.get("side").is_none_or(|r| is_empty_side(r)) {
-        let panes_val = bounded_row(&legacy_rows, "tabs.panes", MAX_WINDOW_VALUE_BYTES)
-            .and_then(|raw| remap_tab_key_object(raw, &key_renames, &dropped_tab_keys, canonical_ref))
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    if write_side {
+        let panes_map = bounded_row(&legacy_rows, "tabs.panes", MAX_WINDOW_VALUE_BYTES)
+            .and_then(|raw| remap_tab_key_object(raw, &key_renames, &dropped_tab_keys, canonical_ref));
         let shared_val = bounded_row(&legacy_rows, "tabs.panes.shared", MAX_SMALL_VALUE_BYTES)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
         let raw_layout = host::storage_text(GLOBAL_NS, "layout")
@@ -255,14 +268,14 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
         if let Some(side_json) = build_window_side_json(
             &surviving_tabs,
             tabs_info_map.as_ref(),
-            panes_val.as_ref(),
+            panes_map.as_ref(),
             shared_val.as_ref(),
             raw_layout.as_ref(),
             &orig_servers,
         ) {
             host::storage_set(&dst_ns, "side", side_json);
         } else if let Some(raw_side) = bounded_row(&legacy_rows, "side", MAX_WINDOW_VALUE_BYTES)
-            && serde_json::from_str::<Value>(raw_side).ok().is_some_and(|v| v.is_object())
+            && is_json_object(raw_side)
         {
             host::storage_set(&dst_ns, "side", raw_side.to_owned());
         }
@@ -270,7 +283,7 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
     for key in ["navigation.tabs", "navigation.sessions"] {
         if !base_rows.contains_key(key)
             && let Some(raw) = bounded_row(&legacy_rows, key, MAX_WINDOW_VALUE_BYTES)
-            && serde_json::from_str::<Value>(raw).is_ok()
+            && is_valid_json(raw)
         {
             host::storage_set(&dst_ns, key, raw.to_owned());
         }
@@ -296,7 +309,7 @@ fn scrub_http_url(raw: &str) -> Option<String> {
     parsed.set_password(None).ok()?;
     parsed.set_query(None);
     parsed.set_fragment(None);
-    Some(parsed.to_string().trim_end_matches('/').to_owned())
+    Some(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
 fn scrub_server_key(key: &str) -> Option<String> {
@@ -332,34 +345,42 @@ fn rewrite_server(raw: &str, canonical_key: Option<&str>) -> Option<String> {
     Some(clean)
 }
 
-/// Returns `None` when the entry carries a malformed server string that fails sanitization.
+/// Returns `None` when the entry carries a malformed server string that fails sanitization,
+/// leaving `raw_tab` untouched.
 fn normalize_tab_entry(raw_tab: &mut Value, canonical_key: Option<&str>) -> Option<(bool, Option<(String, String)>)> {
-    let Some(obj) = raw_tab.as_object_mut() else {
-        return Some((false, None));
+    let server_update = match raw_tab.get("server").and_then(Value::as_str) {
+        Some(old_srv) => {
+            let new_srv = rewrite_server(old_srv, canonical_key)?;
+            (new_srv != old_srv).then_some(new_srv)
+        }
+        None => None,
     };
     let mut mutated = false;
     let mut rename: Option<(String, String)> = None;
-    if let Some(old_srv) = obj.get("server").and_then(Value::as_str).map(str::to_owned) {
-        let new_srv = rewrite_server(&old_srv, canonical_key)?;
-        if new_srv != old_srv {
-            let old_tk = Tab::from_json(&Value::Object(obj.clone())).map(|t| t.key().encode());
-            obj.insert("server".into(), Value::String(new_srv));
-            let new_tk = Tab::from_json(&Value::Object(obj.clone())).map(|t| t.key().encode());
-            mutated = true;
-            if let Some((a, b)) = old_tk.zip(new_tk).filter(|(a, b)| a != b) {
-                rename = Some((a, b));
-            }
+    if let Some(new_srv) = server_update {
+        let old_tk = Tab::from_json(raw_tab).map(|t| t.key().encode());
+        if let Some(slot) = raw_tab.get_mut("server") {
+            *slot = Value::String(new_srv);
+        }
+        let new_tk = Tab::from_json(raw_tab).map(|t| t.key().encode());
+        mutated = true;
+        if let Some((a, b)) = old_tk.zip(new_tk).filter(|(a, b)| a != b) {
+            rename = Some((a, b));
         }
     }
-    if obj.get("type").and_then(Value::as_str) == Some("draft")
-        && let Some(old_id) = obj.get("draftID").and_then(Value::as_str).map(str::to_owned)
-        && !old_id.is_empty()
-        && !old_id.starts_with("draft_")
+    if let Some(obj) = raw_tab.as_object_mut()
+        && obj.get("type").and_then(Value::as_str) == Some("draft")
+        && let Some((old_tk, new_tk, new_id)) = obj
+            .get("draftID")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && !id.starts_with("draft_"))
+            .map(|id| (format!("draft:{id}"), format!("draft:draft_{id}"), format!("draft_{id}")))
     {
-        let new_id = format!("draft_{old_id}");
-        obj.insert("draftID".into(), Value::String(new_id.clone()));
+        if let Some(slot) = obj.get_mut("draftID") {
+            *slot = Value::String(new_id);
+        }
         mutated = true;
-        rename = Some((format!("draft:{old_id}"), format!("draft:{new_id}")));
+        rename = Some((old_tk, new_tk));
     }
     Some((mutated, rename))
 }
@@ -381,7 +402,7 @@ fn remap_tab_key(raw: &str, renames: &HashMap<String, String>, dropped: &HashSet
     RemappedKey::Unchanged
 }
 
-fn remap_tab_key_object(raw: &str, renames: &HashMap<String, String>, dropped: &HashSet<String>, canonical_key: Option<&str>) -> Option<String> {
+fn remap_tab_key_object(raw: &str, renames: &HashMap<String, String>, dropped: &HashSet<String>, canonical_key: Option<&str>) -> Option<Map<String, Value>> {
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) else { return None };
     let mut out = Map::with_capacity(map.len());
     for (k, v) in map {
@@ -391,7 +412,7 @@ fn remap_tab_key_object(raw: &str, renames: &HashMap<String, String>, dropped: &
             RemappedKey::Reject => {}
         }
     }
-    (!out.is_empty()).then(|| Value::Object(out).to_string())
+    (!out.is_empty()).then_some(out)
 }
 
 fn remap_tabs_recent(
@@ -405,19 +426,19 @@ fn remap_tabs_recent(
         return None;
     };
     let mut changed = false;
-    if let Some(key_str) = map.get("key").and_then(Value::as_str).map(str::to_owned) {
-        match remap_tab_key(&key_str, renames, dropped, canonical_key) {
-            RemappedKey::Unchanged => {}
-            RemappedKey::Renamed(nk) => {
-                map.insert("key".into(), Value::String(nk));
-                changed = true;
+    match map.get("key").and_then(Value::as_str).map(|k| remap_tab_key(k, renames, dropped, canonical_key)) {
+        Some(RemappedKey::Renamed(nk)) => {
+            if let Some(slot) = map.get_mut("key") {
+                *slot = Value::String(nk);
             }
-            RemappedKey::Reject => {
-                map.remove("key");
-                map.remove("routeSessionId");
-                changed = true;
-            }
+            changed = true;
         }
+        Some(RemappedKey::Reject) => {
+            map.remove("key");
+            map.remove("routeSessionId");
+            changed = true;
+        }
+        Some(RemappedKey::Unchanged) | None => {}
     }
     if let Some(rk) = map.get("key").and_then(Value::as_str).and_then(TabKey::parse)
         && let Some(Tab::Session(sess)) = surviving_tabs.iter().find(|t| t.key() == rk)
@@ -430,26 +451,28 @@ fn remap_tabs_recent(
         map.insert("routeSessionId".into(), Value::String(child.to_owned()));
         changed = true;
     }
-    let target_srv = map
+    let target_action = map
         .get("target")
         .and_then(Value::as_object)
         .and_then(|t| t.get("server"))
         .and_then(Value::as_str)
-        .map(str::to_owned);
-    if let Some(srv) = target_srv {
-        match rewrite_server(&srv, canonical_key) {
-            Some(clean) if clean != srv => {
-                if let Some(target) = map.get_mut("target").and_then(Value::as_object_mut) {
-                    target.insert("server".into(), Value::String(clean));
-                    changed = true;
-                }
-            }
-            Some(_) => {}
-            None => {
-                map.remove("target");
+        .map(|srv| match rewrite_server(srv, canonical_key) {
+            Some(clean) if clean != srv => RemappedKey::Renamed(clean),
+            Some(_) => RemappedKey::Unchanged,
+            None => RemappedKey::Reject,
+        });
+    match target_action {
+        Some(RemappedKey::Renamed(clean)) => {
+            if let Some(slot) = map.get_mut("target").and_then(Value::as_object_mut).and_then(|t| t.get_mut("server")) {
+                *slot = Value::String(clean);
                 changed = true;
             }
         }
+        Some(RemappedKey::Reject) => {
+            map.remove("target");
+            changed = true;
+        }
+        Some(RemappedKey::Unchanged) | None => {}
     }
     let has_key = map.get("key").is_some_and(|v| !v.is_null());
     let has_target = map.get("target").is_some_and(|v| !v.is_null());
@@ -467,10 +490,10 @@ fn resolve_last_active_url(
     canonical_key: Option<&str>,
 ) -> Option<String> {
     if let Some(raw_json) = stored_url_json
-        && let Ok(Value::String(raw)) = serde_json::from_str::<Value>(raw_json)
+        && let Ok(raw) = serde_json::from_str::<String>(raw_json)
         && let Some(href) = normalize_route(&raw, surviving_tabs, renames, canonical_key)
     {
-        return Some(json!(href).to_string());
+        return Some(Value::String(href).to_string());
     }
     let recent_val = serde_json::from_str::<Value>(tabs_recent_json?).ok()?;
     let recent_key = recent_val.get("key")?.as_str().and_then(TabKey::parse)?;
@@ -487,7 +510,7 @@ fn resolve_last_active_url(
         }
         Tab::Draft(draft) => Route::Draft(draft.draft_id.clone()).href(),
     };
-    Some(json!(href).to_string())
+    Some(Value::String(href).to_string())
 }
 
 fn normalize_route(
@@ -604,12 +627,11 @@ fn decode_file_panel_path(encoded: &str) -> Option<String> {
 fn build_window_side_json(
     tabs: &[Tab],
     tabs_info: Option<&Map<String, Value>>,
-    tabs_panes: Option<&Value>,
+    panes_map: Option<&Map<String, Value>>,
     tabs_panes_shared: Option<&Value>,
     raw_layout: Option<&Value>,
     orig_servers: &HashMap<String, String>,
 ) -> Option<String> {
-    let panes_map = tabs_panes.and_then(Value::as_object);
     let shared_open = tabs_panes_shared.and_then(|v| v.get("opened")?.as_bool());
     let st_map = raw_layout.and_then(|l| l.get("sessionTabs")?.as_object());
     let sv_map = raw_layout.and_then(|l| l.get("sessionView")?.as_object());
@@ -641,33 +663,37 @@ fn build_window_side_json(
             continue;
         }
 
+        let raw_all = arr_slice(st_obj.and_then(|o| o.get("all")));
         let mut all = Vec::<String>::new();
-        let mut all_set = HashSet::<String>::new();
-        let mut key_map = HashMap::<String, String>::new();
-        for raw_k in arr_slice(st_obj.and_then(|o| o.get("all"))).iter().filter_map(Value::as_str).take(64) {
+        let mut key_map = HashMap::<&str, usize>::new();
+        for raw_k in raw_all.iter().filter_map(Value::as_str).take(64) {
             if let Some(conv) = convert_panel_key(raw_k) {
-                key_map.insert(raw_k.to_owned(), conv.clone());
-                if all_set.insert(conv.clone()) {
+                let idx = all.iter().position(|existing| existing.as_str() == conv.as_str()).unwrap_or_else(|| {
                     all.push(conv);
-                }
+                    all.len() - 1
+                });
+                key_map.insert(raw_k, idx);
             }
         }
 
         let panes_out: Map<String, Value> = obj_entries(st_obj.and_then(|o| o.get("panes")))
             .filter_map(|(raw_k, pval)| {
-                let conv = key_map.get(raw_k)?;
+                let &idx = key_map.get(raw_k.as_str())?;
                 let p = pval.as_str().filter(|p| matches!(*p, "side" | "split" | "bottom"))?;
-                Some((conv.clone(), json!(p)))
+                Some((all[idx].clone(), Value::String(p.to_owned())))
             })
             .collect();
 
         let selected_out: Map<String, Value> = obj_entries(st_obj.and_then(|o| o.get("selected")))
             .filter(|(pane_name, _)| matches!(pane_name.as_str(), "side" | "split" | "bottom"))
-            .filter_map(|(pane_name, raw_k)| Some((pane_name.clone(), json!(key_map.get(raw_k.as_str()?)?))))
+            .filter_map(|(pane_name, raw_k)| {
+                let &idx = key_map.get(raw_k.as_str()?)?;
+                Some((pane_name.clone(), Value::String(all[idx].clone())))
+            })
             .collect();
 
         let active = st_obj
-            .and_then(|o| key_map.get(o.get("active")?.as_str()?).cloned())
+            .and_then(|o| key_map.get(o.get("active")?.as_str()?).map(|&idx| all[idx].clone()))
             .or_else(|| all.first().cloned());
 
         let closed_out: Vec<Value> = arr_slice(sv_obj.and_then(|o| o.get("closed")))
@@ -695,7 +721,7 @@ fn build_window_side_json(
 
         let open_flag = pane_obj.and_then(|o| o.get("review")?.as_bool()).unwrap_or(false);
         let has_side_tab = all.iter().any(|k| panes_out.get(k).and_then(Value::as_str) != Some("bottom"));
-        let open = open_flag && (has_side_tab || arr_slice(st_obj.and_then(|o| o.get("all"))).is_empty());
+        let open = open_flag && (has_side_tab || raw_all.is_empty());
         let bottom_open = pane_obj.and_then(|o| o.get("bottom")?.as_bool()).unwrap_or(true);
         let finite = |k: &str| pane_obj.and_then(|o| o.get(k)?.as_f64()).filter(|n| n.is_finite() && *n > 0.0);
         let session_width = finite("sessionWidth");
