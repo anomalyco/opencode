@@ -259,6 +259,11 @@ impl<C> Attach<C> {
         self.store.transcript_ready(t)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn poll_transcript_layout(&self, t: &Transcript) -> bool {
+        self.store.poll_transcript_layout(t)
+    }
+
     /// Forwards [`MediaStore::adopt`] to [`Self::store`].
     pub fn adopt(&self, prepared: &[PreparedImage]) {
         self.store.adopt(prepared);

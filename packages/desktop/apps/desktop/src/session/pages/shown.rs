@@ -302,7 +302,13 @@ impl crate::App {
         let ready = opening.received()
             && rune::Tracked::untracked(&self.transcripts)
                 .get(&id)
-                .is_some_and(|t| self.composer_ext.attach.transcript_ready(t));
+                .is_some_and(|t| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if self.settings.transcript_media() {
+                        return self.composer_ext.attach.poll_transcript_layout(t);
+                    }
+                    self.composer_ext.attach.transcript_ready(t)
+                });
         if ready {
             *self.opening = None;
             // Mount the finished transcript at its end, or where it was read, without
