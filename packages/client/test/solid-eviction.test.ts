@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { createRoot } from "solid-js"
 import { createData, type CreateDataInput } from "../src/solid"
-import { OpenCode, type OpenCodeEvent, type SessionInfo } from "../src/promise"
+import { OpenCode, type FormInfo, type OpenCodeEvent, type SessionInfo } from "../src/promise"
 
 test("evicts a whole family while preserving metadata and attention", async () => {
   const setup = fixture()
@@ -53,7 +53,7 @@ test("evicts a whole family while preserving metadata and attention", async () =
   }
 })
 
-test("evicting an in-flight read leaves the next sync invalidated", async () => {
+test("evicting a session retires both the active transcript read and its queued replacement", async () => {
   const requested = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   let requests = 0
@@ -65,14 +65,63 @@ test("evicting an in-flight read leaves the next sync invalidated", async () => 
   try {
     const initial = setup.data.session.message.sync("ses_child")
     await requested.promise
+    setup.data.session.message.invalidate("ses_child")
+    const queued = setup.data.session.message.sync("ses_child")
     setup.data.session.evict("ses_parent")
     release.resolve()
-    await initial
+    await Promise.all([initial, queued])
+    expect(requests).toBe(1)
+    expect(setup.data.session.message.list("ses_child")).toEqual([])
     await setup.data.session.message.sync("ses_child")
     expect(requests).toBe(2)
     expect(setup.data.session.message.list("ses_child")).toHaveLength(1)
   } finally {
     release.resolve()
+    setup.dispose()
+  }
+})
+
+test("a deleted session's active and queued reads cannot clear a new read", async () => {
+  const first = Promise.withResolvers<void>()
+  const second = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const restarted = Promise.withResolvers<void>()
+  let requests = 0
+  const setup = fixture(async () => {
+    if (++requests === 1) {
+      started.resolve()
+      return first.promise
+    }
+    restarted.resolve()
+    return second.promise
+  })
+  const id = "ses_child"
+  const message = setup.data.session.message
+  try {
+    const active = message.sync(id)
+    await started.promise
+    message.invalidate(id)
+    const queued = message.sync(id)
+    setup.emit({
+      id: "evt_delete",
+      created: 1,
+      type: "session.deleted",
+      durable: { aggregateID: id, seq: 1, version: 2 },
+      data: { sessionID: id },
+    })
+    setup.data.session.remember(info(id))
+    const replacement = message.sync(id)
+    await restarted.promise
+    first.resolve()
+    await Promise.all([active, queued])
+    expect(message.list(id)).toEqual([])
+    second.resolve()
+    await replacement
+    expect(requests).toBe(2)
+    expect(message.list(id).map((item) => item.id)).toEqual(["msg_page"])
+  } finally {
+    first.resolve()
+    second.resolve()
     setup.dispose()
   }
 })
@@ -96,6 +145,135 @@ test.each(["echo", "reject"] as const)("eviction preserves optimistic submission
     await settled
     expect(setup.data.session.message.list("ses_child")).toHaveLength(mode === "echo" ? 1 : 0)
     expect(setup.data.session.pending.list("ses_child")).toHaveLength(mode === "echo" ? 1 : 0)
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test.each(["evict", "delete"])("a late page cannot publish or clear its replacement after %s", async (action) => {
+  const requested = Promise.withResolvers<void>()
+  const first = Promise.withResolvers<Response>()
+  const second = Promise.withResolvers<Response>()
+  let pages = 0
+  const setup = fixture(async (url) => {
+    if (!url.searchParams.has("cursor")) return
+    requested.resolve()
+    return ++pages === 1 ? first.promise : second.promise
+  })
+  const session = setup.data.session
+  const id = "ses_child"
+  try {
+    await session.message.sync(id)
+    let published = false
+    const stale = session.message.loadMore(id, { beforePublish: () => (published = true) })
+    await requested.promise
+    if (action === "evict") session.evict(id)
+    else
+      setup.emit({
+        id: "evt_delete",
+        created: 1,
+        type: "session.deleted",
+        durable: { aggregateID: id, seq: 1, version: 2 },
+        data: { sessionID: id },
+      })
+    expect(session.message.list(id)).toEqual([])
+    expect(session.missing(id)).toBe(action === "delete")
+    session.remember(info(id))
+    await session.message.sync(id)
+    const replacement = session.message.loadMore(id)
+    const page = (id: string) =>
+      Response.json({ data: [{ id, type: "user", text: id, time: { created: 0 } }], cursor: {} })
+    first.resolve(page("msg_stale"))
+    await stale
+    expect(published).toBe(false)
+    expect(session.message.list(id).map((item) => item.id)).toEqual(["msg_page"])
+    expect(session.message.loading(id)).toBe(true)
+    expect(session.message.more(id)).toBe(true)
+    second.resolve(page("msg_older"))
+    await replacement
+    expect(session.message.list(id).map((item) => item.id)).toEqual(["msg_older", "msg_page"])
+    expect(session.message.loading(id)).toBe(false)
+  } finally {
+    second.resolve(Response.json({ data: [], cursor: {} }))
+    setup.dispose()
+  }
+})
+
+test.each(["direct", "family"])("a move replaces the whole location and survives an older %s read", async (kind) => {
+  const id = "ses_child"
+  const child = { ...info(id, "ses_parent"), location: { directory: "/old", workspaceID: "wrk_old" }, subpath: "old" }
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const setup = fixture(async (url) => {
+    if (url.pathname.endsWith("/ses_parent")) return Response.json({ data: info("ses_parent") })
+    const list = url.pathname === "/api/session"
+    requested.resolve()
+    await release.promise
+    return Response.json(list ? { data: [child], cursor: {} } : { data: child })
+  })
+  const session = setup.data.session
+  try {
+    session.remember(structuredClone(child))
+    session.invalidate(id)
+    const reading = kind === "direct" ? session.sync(id) : session.sync("ses_parent", { children: true })
+    await requested.promise
+    setup.emit({
+      id: "evt_move",
+      created: 2,
+      type: "session.moved",
+      durable: { aggregateID: id, seq: 2, version: 1 },
+      data: { sessionID: id, location: { directory: "/new" }, projectID: "new" },
+    })
+    expect(session.get(id)?.location).toEqual({ directory: "/new" })
+    release.resolve()
+    await reading
+    expect(session.get(id)?.location).toEqual({ directory: "/new" })
+    expect(session.get(id)?.projectID).toBe("new")
+    expect(session.get(id)?.subpath).toBeUndefined()
+    session.invalidate(id)
+    await session.sync(id)
+    expect(session.get(id)?.location).toEqual(child.location)
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("form hydration merges creations and cancellations that overtake the list", async () => {
+  const sessionID = "ses_child"
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const form = (id: string): FormInfo => ({
+    id,
+    sessionID,
+    title: "Question",
+    fields: [{ type: "string", key: "answer" }],
+  })
+  const setup = fixture(async () => {
+    requested.resolve()
+    await release.promise
+    return Response.json({ data: [form("frm_keep"), form("frm_cancelled")] })
+  })
+  const forms = setup.data.session.form
+  try {
+    const reading = forms.sync(sessionID)
+    await requested.promise
+    setup.emit({
+      id: "evt_create",
+      created: 1,
+      location: { directory: "/project" },
+      type: "form.created",
+      data: { form: form("frm_live") },
+    })
+    setup.emit({ id: "evt_cancel", created: 2, type: "form.cancelled", data: { sessionID, id: "frm_cancelled" } })
+    expect(forms.list(sessionID)).toEqual([form("frm_live")])
+    release.resolve()
+    await reading
+    expect(forms.list(sessionID)).toEqual([form("frm_keep"), form("frm_live")])
+    forms.invalidate(sessionID)
+    await forms.sync(sessionID)
+    expect(forms.list(sessionID)).toEqual([form("frm_keep"), form("frm_cancelled")])
   } finally {
     release.resolve()
     setup.dispose()
