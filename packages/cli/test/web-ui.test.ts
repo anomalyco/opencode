@@ -153,6 +153,44 @@ describe("web UI", () => {
     )
   })
 
+  test("points an app route's page back at the mount with a relative base", async () => {
+    const html = '<!doctype html><meta charset="utf-8"><script type="module" src="boot.js"></script>'
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const transform = yield* WebUi.handler({ assets: { "index.html": html, "boot.js": "export {}" } })
+          const http = yield* NodeHttpServer.make(createServer, { host: "127.0.0.1", port: 0 })
+          yield* http.serve(transform(Effect.succeed(HttpServerResponse.empty({ status: 404 }))))
+          const origin = HttpServer.formatAddress(http.address)
+          const get = (pathname: string) =>
+            Effect.promise(async () => {
+              const response = await fetch(`${origin}${pathname}`)
+              return { status: response.status, etag: response.headers.get("etag"), body: await response.text() }
+            })
+
+          const root = yield* get("/")
+          expect(root.body).toBe(html)
+          const settings = yield* get("/settings")
+          expect(settings.body).toBe(html)
+          expect(settings.etag).toBe(root.etag)
+
+          const session = yield* get("/server/aHR0cDovLzEyNy4wLjAuMTo0MDk2/session/ses_abc")
+          expect(session.status).toBe(200)
+          expect(session.body).toBe(
+            '<!doctype html><meta charset="utf-8"><base href="../../../"><script type="module" src="boot.js"></script>',
+          )
+          expect(session.etag).not.toBe(root.etag)
+          const trailing = yield* get("/settings/")
+          expect(trailing.body).toContain('<base href="../">')
+
+          const boot = yield* get("/boot.js")
+          expect(boot.body).toBe("export {}")
+        }),
+      ).pipe(Effect.provide(NodeFileSystem.layer)),
+    )
+  })
+
   test("falls back from API routes to assets and the SPA index", async () => {
     const index = path.join(root, "index.html")
     const asset = path.join(root, "app.js")

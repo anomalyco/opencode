@@ -1,6 +1,6 @@
-// Serves the browser build's folder on 127.0.0.1 (scripts/web.ps1 runs it): files only, as a
-// static host does: each with an ETag the browser revalidates on every use (`no-cache`), so a
-// repeat visit takes the module from its cache, compiled code included, and a rebuild is fetched
+// Serves the browser build's folder on 127.0.0.1 (scripts/web.ps1 runs it): its files, as a
+// static host does, and the page for the app's routes, as `opencode serve` does: each with an
+// ETag the browser revalidates on every use (`no-cache`), so a repeat visit takes the module from its cache, compiled code included, and a rebuild is fetched
 // again; the wasm with its own type so the browser compiles it as it streams in; Brotli-compressed
 // where the build left a copy (a release).
 // With a log file, each request is a JSON line (time, method, path, status, user agent, and the
@@ -112,7 +112,18 @@ async function answer(request: Request, url: URL) {
   const file = path.endsWith("/") ? resolve(target, "index.html") : target
   if (file !== root && !file.startsWith(root + sep)) return new Response("forbidden", { status: 403 })
   const body = Bun.file(file)
-  if (!(await body.exists())) return new Response("not found", { status: 404 })
+  if (!(await body.exists())) {
+    // An extensionless path is one of the app's routes (`/settings`, `/server/<base64>/session/<id>`), as
+    // `opencode serve` answers it: the page, with a relative `<base>` back to the folder it's served from.
+    if (/\.[a-z0-9]{1,12}$/i.test(path)) return new Response("not found", { status: 404 })
+    const depth = path.replace(/^\/+/, "").split("/").length - 1
+    const html = await Bun.file(resolve(root, "index.html")).text()
+    const base = `<base href="${"../".repeat(depth)}">`
+    const page = depth > 0 && !/<base\b/i.test(html) ? html.replace(/<meta\s+charset[^>]*>/i, (meta) => meta + base) : html
+    return new Response(request.method === "HEAD" ? null : page, {
+      headers: { "content-type": types[".html"], "cache-control": "no-cache" },
+    })
+  }
   const dot = file.lastIndexOf(".")
   const ext = dot > file.lastIndexOf(sep) ? file.slice(dot).toLowerCase() : ""
   const br = Bun.file(file + ".br")
