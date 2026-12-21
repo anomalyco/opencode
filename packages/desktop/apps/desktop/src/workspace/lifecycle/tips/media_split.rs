@@ -1,0 +1,352 @@
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("attachment_media")]`) for
+//! `session_view`'s attachment `MediaStore` thumbnail decoding, `media:` ref fetching, bento
+//! multi-image layout, and cross-store pixel-budget LRU eviction.
+//!
+//! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
+//! unsplit web builds bypass this module completely. `TipsFeature::register` (registered
+//! unconditionally on `wasm32`) installs the `setup_waker` hook before Frame 0 with no new
+//! scheduled poll system. The first attachment image request queues a single coalesced
+//! `jobs.poll` pass via `App::deliverer()`, downloads `attachment_media`, installs the `Copy`
+//! function-pointer hook table inside `session_view`, advances readiness tokens, and bumps the
+//! attachment media version + touches `attach.store` + invalidates cached memos once if any
+//! unloaded placeholder or prefetch was deferred.
+
+// `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
+// `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use opencode_kernel::Slot;
+use rune::split::{SplitSlot, slot};
+use rune::tracked::Paused;
+use rune::{Tracked, Tx, WakeKey, Waker};
+use session_view::diagram::DetailsSplitBridge;
+use session_view::images::AttachmentMediaLoadState;
+
+use crate::App;
+use crate::surfaces::split::{
+    LoadPhase, WakeGate, arm_deadline, build_poll_waker, reload_browser_page, slot_failed_stale,
+    toast_load_failure, wake_app,
+};
+
+/// Unique even ASCII `WakeKey` (`b"att_medp"`, LSB `0`, disjoint from `cold_pack`'s odd `| 1`
+/// hashed keys and all other static or dynamic wake keys).
+const ATTACHMENT_MEDIA_WAKE_KEY: WakeKey = WakeKey::new(0x6174_745f_6d65_6470);
+const SURFACE_NAME: &str = "attachment media";
+
+/// Per-window split slot (`0` new `App` fields; populated lazily on first attachment image).
+static ATTACHMENT_MEDIA_SPLIT: Slot<AttachmentMediaSplit> = Slot::new_untracked_mut();
+
+thread_local! {
+    static HOST_WAKE: RefCell<Option<Waker>> = const { RefCell::new(None) };
+}
+
+/// `Copy` vtable containing the hook installer returned across `#[rune::split("attachment_media")]`.
+#[derive(Clone, Copy)]
+pub(super) struct AttachmentMediaModule {
+    install_hooks: fn() -> bool,
+}
+
+fn install_hooks_impl() -> bool {
+    DetailsSplitBridge::attachment_media_install::<App>()
+}
+
+fn build_module() -> AttachmentMediaModule {
+    AttachmentMediaModule { install_hooks: install_hooks_impl }
+}
+
+mod loader {
+    use super::{AttachmentMediaModule, build_module};
+
+    #[rune::split("attachment_media")]
+    pub(super) async fn load_attachment_media_module() -> AttachmentMediaModule {
+        build_module()
+    }
+}
+
+struct AttachmentMediaSplit {
+    slot: SplitSlot<AttachmentMediaModule>,
+    phase: LoadPhase,
+    schedule_poll: Option<Waker>,
+    wake_gate: Arc<WakeGate>,
+    stale_waker_set: bool,
+    failure_toast_shown: bool,
+}
+
+impl Default for AttachmentMediaSplit {
+    fn default() -> Self {
+        Self {
+            slot: slot(loader::load_attachment_media_module).with_wake_key(ATTACHMENT_MEDIA_WAKE_KEY),
+            phase: LoadPhase::Idle,
+            schedule_poll: None,
+            wake_gate: Arc::default(),
+            stale_waker_set: false,
+            failure_toast_shown: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Outcome {
+    Pending,
+    Failed { stale: bool, show_toast: bool },
+    Ready(AttachmentMediaModule),
+}
+
+fn slot_ref(s: &App) -> Option<&AttachmentMediaSplit> {
+    s.kernel.slots.try_untracked(&ATTACHMENT_MEDIA_SPLIT)
+}
+
+fn slot_mut(s: &mut App) -> Option<&mut AttachmentMediaSplit> {
+    s.kernel.slots.try_get_mut_untracked(&ATTACHMENT_MEDIA_SPLIT)
+}
+
+fn slot_init(s: &mut App) -> &mut AttachmentMediaSplit {
+    s.kernel.slots.get_or_default_mut_untracked(&ATTACHMENT_MEDIA_SPLIT)
+}
+
+fn wake_from_session_view() {
+    let wake = HOST_WAKE.with(|cell| cell.borrow().clone());
+    if let Some(wake) = wake {
+        wake();
+    }
+}
+
+fn reload_page() {
+    let _reloaded = reload_browser_page();
+}
+
+#[inline]
+fn is_backoff_due(slot: &SplitSlot<AttachmentMediaModule>, now: f64) -> bool {
+    slot.is_waiting_retry()
+        && slot.next_wake_at().is_none_or(|d| !d.is_finite() || (now.is_finite() && now >= d))
+}
+
+/// Wires the `jobs.poll`-backed `App::deliverer()` waker before Frame 0 so cold-start attachment
+/// images trigger loading without adding a new scheduled poll system.
+pub(super) fn setup_waker(s: &mut App, waker: Waker) {
+    if slot_ref(s).is_some_and(|st| st.phase == LoadPhase::Initialized) {
+        return;
+    }
+    rune::split::set_stale_build_waker(waker);
+    let schedule = {
+        let _paused = Paused::new();
+        build_poll_waker(s, poll)
+    };
+    HOST_WAKE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&schedule)));
+    let pending_slot = if let Some(st) = slot_mut(s) {
+        st.schedule_poll = Some(Arc::clone(&schedule));
+        st.stale_waker_set = true;
+        st.slot.set_waker(Arc::clone(&schedule));
+        let waiting_retry = st.slot.is_waiting_retry();
+        let active_load = st.slot.is_loading() && !waiting_retry;
+        let requested = st.phase.is_requested() && !waiting_retry;
+        requested
+            || active_load
+            || waiting_retry
+            || st.slot.value().is_some()
+            || slot_failed_stale(&st.slot).is_some()
+    } else {
+        false
+    };
+    DetailsSplitBridge::attachment_media_register_wake(wake_from_session_view);
+    DetailsSplitBridge::attachment_media_register_reload(reload_page);
+    if pending_slot || DetailsSplitBridge::attachment_media_has_request() {
+        schedule();
+    }
+}
+
+fn ensure_waker(s: &mut App) {
+    DetailsSplitBridge::attachment_media_register_wake(wake_from_session_view);
+    DetailsSplitBridge::attachment_media_register_reload(reload_page);
+    let (needs_poll, needs_stale) =
+        slot_ref(s).map_or((true, true), |st| (st.schedule_poll.is_none(), !st.stale_waker_set));
+    if needs_stale
+        && let Some(w) = Tracked::untracked(&s.waker).clone()
+    {
+        rune::split::set_stale_build_waker(w);
+        slot_init(s).stale_waker_set = true;
+    }
+    if !needs_poll {
+        return;
+    }
+    let existing = HOST_WAKE.with(|cell| cell.borrow().clone());
+    let schedule = existing.unwrap_or_else(|| {
+        let _paused = Paused::new();
+        let built = build_poll_waker(s, poll);
+        HOST_WAKE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&built)));
+        built
+    });
+    let st = slot_init(s);
+    st.schedule_poll = Some(Arc::clone(&schedule));
+    st.slot.set_waker(schedule);
+}
+
+fn sync_wake(s: &mut App, tx: &mut Tx, due: Option<f64>, now: f64) {
+    let valid = due.filter(|d| d.is_finite());
+    if let Some(st) = slot_mut(s) {
+        match st.schedule_poll.as_ref() {
+            Some(schedule) => arm_deadline(&st.wake_gate, schedule, valid, now),
+            None => st.wake_gate.disarm(),
+        }
+    }
+    if let Some(d) = valid {
+        tx.wake_at_key(ATTACHMENT_MEDIA_WAKE_KEY, d);
+    } else {
+        tx.cancel_wake(ATTACHMENT_MEDIA_WAKE_KEY);
+    }
+}
+
+fn drive_requested(st: &mut AttachmentMediaSplit, tx: &mut Tx) -> bool {
+    let LoadPhase::Requested { retry } = st.phase else { return false };
+    if st.slot.is_waiting_retry() {
+        return false;
+    }
+    if st.slot.is_idle() {
+        st.phase = LoadPhase::Requested { retry: false };
+        return st.slot.load(tx);
+    }
+    if retry && slot_failed_stale(&st.slot) == Some(false) {
+        st.phase = LoadPhase::Requested { retry: false };
+        return st.slot.retry(tx);
+    }
+    false
+}
+
+fn record_failure(st: &mut AttachmentMediaSplit, stale: bool, changed: bool) -> (bool, Outcome) {
+    let transitioned = st.phase != LoadPhase::Failed { stale };
+    st.phase = LoadPhase::Failed { stale };
+    st.wake_gate.disarm();
+    DetailsSplitBridge::attachment_media_set_state(AttachmentMediaLoadState::Failed { stale });
+    let show_toast = transitioned && !st.failure_toast_shown;
+    st.failure_toast_shown |= show_toast;
+    (changed || transitioned, Outcome::Failed { stale, show_toast })
+}
+
+fn step_slot(s: &mut App, load_req: bool, retry_req: bool, now: f64, tx: &mut Tx) -> (bool, Outcome) {
+    let st = slot_init(s);
+    if matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true) {
+        return record_failure(st, true, false);
+    }
+    let mut changed = false;
+    if st.phase == LoadPhase::Idle && load_req {
+        st.phase = LoadPhase::Requested { retry: false };
+        DetailsSplitBridge::attachment_media_set_state(AttachmentMediaLoadState::Loading);
+        changed = true;
+    } else if retry_req && matches!(st.phase, LoadPhase::Failed { stale: false }) {
+        st.failure_toast_shown = false;
+        st.wake_gate.disarm();
+        st.phase = LoadPhase::Requested { retry: true };
+        DetailsSplitBridge::attachment_media_set_state(AttachmentMediaLoadState::Loading);
+        changed = true;
+    }
+    let drove = drive_requested(st, tx);
+    changed |= drove;
+    let active_load = st.slot.is_loading() && !st.slot.is_waiting_retry();
+    let due = is_backoff_due(&st.slot, now);
+    if !drove && (active_load || due || st.slot.value().is_some()) {
+        changed |= st.slot.poll(tx);
+    }
+    if let Some(module) = st.slot.value().copied() {
+        st.phase = LoadPhase::Initialized;
+        st.failure_toast_shown = false;
+        st.wake_gate.disarm();
+        return (true, Outcome::Ready(module));
+    }
+    if let Some(stale) = slot_failed_stale(&st.slot) {
+        return record_failure(st, stale, changed);
+    }
+    (changed, Outcome::Pending)
+}
+
+fn needs_poll_step(st: Option<&AttachmentMediaSplit>, load_req: bool, retry_req: bool, now: f64) -> bool {
+    let Some(st) = st else { return load_req || retry_req };
+    if st.phase == LoadPhase::Initialized {
+        return false;
+    }
+    let waiting_retry = st.slot.is_waiting_retry();
+    let active_load = st.slot.is_loading() && !waiting_retry;
+    let requested = st.phase.is_requested() && !waiting_retry;
+    let backoff_due = is_backoff_due(&st.slot, now);
+    let failed_stale = slot_failed_stale(&st.slot);
+    let recorded_stale = match st.phase {
+        LoadPhase::Failed { stale } => Some(stale),
+        LoadPhase::Idle | LoadPhase::Requested { .. } | LoadPhase::Initialized => None,
+    };
+    let failed_unreported = failed_stale.is_some() && failed_stale != recorded_stale;
+    let needs_drive = (load_req && st.phase == LoadPhase::Idle && !waiting_retry)
+        || (retry_req && matches!(st.phase, LoadPhase::Failed { stale: false }))
+        || (requested && (st.slot.is_idle() || failed_stale == Some(false)));
+    needs_drive || active_load || backoff_due || failed_unreported || st.slot.value().is_some()
+}
+
+fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    if slot_ref(s).is_some_and(|st| st.phase == LoadPhase::Initialized) {
+        return false;
+    }
+    let (load_req, retry_req) = DetailsSplitBridge::attachment_media_take_requests();
+    if retry_req
+        && slot_ref(s).is_some_and(|st| matches!(st.phase, LoadPhase::Failed { stale: true }))
+    {
+        toast_load_failure(s, SURFACE_NAME, true);
+        wake_app(s);
+        return true;
+    }
+    let now = tx.clock();
+    if !needs_poll_step(slot_ref(s), load_req, retry_req, now) {
+        let rearm = slot_ref(s)
+            .filter(|st| st.slot.is_waiting_retry())
+            .and_then(|st| st.slot.next_wake_at());
+        sync_wake(s, tx, rearm, now);
+        return false;
+    }
+    ensure_waker(s);
+    let (changed, outcome) = step_slot(s, load_req, retry_req, now, tx);
+    let done_now = tx.clock();
+    match outcome {
+        Outcome::Ready(module) => {
+            let deferred = (module.install_hooks)();
+            DetailsSplitBridge::attachment_media_set_state(AttachmentMediaLoadState::Ready);
+            HOST_WAKE.with(|cell| *cell.borrow_mut() = None);
+            if deferred {
+                DetailsSplitBridge::attachment_media_bump_version();
+                Tracked::touch(&s.composer_ext.attach.store);
+                tx.invalidate_memos_by_prefix("");
+            }
+            sync_wake(s, tx, None, done_now);
+            tx.instant();
+            wake_app(s);
+            true
+        }
+        Outcome::Failed { stale, show_toast } => {
+            sync_wake(s, tx, None, done_now);
+            if changed && DetailsSplitBridge::attachment_media_has_deferred() {
+                Tracked::touch(&s.composer_ext.attach.store);
+                tx.invalidate_memos_by_prefix("");
+            }
+            if show_toast {
+                toast_load_failure(s, SURFACE_NAME, stale);
+            }
+            if changed {
+                wake_app(s);
+            }
+            changed
+        }
+        Outcome::Pending => {
+            let due = slot_ref(s)
+                .filter(|st| st.slot.is_loading() || st.slot.is_waiting_retry())
+                .and_then(|st| st.slot.next_wake_at());
+            sync_wake(s, tx, due, done_now);
+            if changed && retry_req && DetailsSplitBridge::attachment_media_has_deferred() {
+                Tracked::touch(&s.composer_ext.attach.store);
+                tx.invalidate_memos_by_prefix("");
+            }
+            if changed {
+                wake_app(s);
+            }
+            changed
+        }
+    }
+}

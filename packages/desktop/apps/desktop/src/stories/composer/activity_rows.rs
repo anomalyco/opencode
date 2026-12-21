@@ -133,8 +133,9 @@ fn open(s: &mut App, play: &mut Play<App>) {
             action: "bash".into(),
             resources: vec!["cargo bench -p scanner".into()],
             message: "Allow running cargo bench -p scanner?".into(),
-            input: Vec::new(),
+            input: None,
             can_save: true,
+            automation: None,
             required: true,
         });
         let mut failed = Assistant {

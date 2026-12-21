@@ -8,7 +8,7 @@
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{Field, FieldKind, FieldOption, Pending};
+use super::{Field, FieldKind, FieldOption, Pending, PermissionAutomation, PermissionInput};
 use crate::json::lenient::{
     DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientBool, StrictLenientString,
     StrictLenientU64, StrictSeq, StrictStringItem, lenient_arms, strict_drain_map,
@@ -95,25 +95,34 @@ impl<'de> Deserialize<'de> for InputVal {
     }
 }
 
-struct InputLines(Vec<String>);
+struct InputLines(Option<Vec<(String, String)>>);
 
-strict_map!('de, InputLines, InputLines(Vec::new()), |map| {
+strict_map!('de, InputLines, InputLines(None), |map| {
     let mut entries: Vec<(String, String)> = Vec::new();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         let val = map.next_value::<InputVal>()?.0;
-        let line = format!("{}: {val}", &*k);
         if let Some(slot) = entries.iter_mut().find(|(existing, _)| existing.as_str() == &*k) {
-            slot.1 = line;
+            slot.1 = val;
         } else {
-            entries.push((k.0.into_owned(), line));
+            entries.push((k.0.into_owned(), val));
         }
     }
-    Ok(InputLines(entries.into_iter().map(|(_, line)| line).collect()))
+    Ok(InputLines(Some(entries)))
 });
 
 #[derive(Default)]
 struct PermissionMeta {
-    input: Vec<String>,
+    automation: Option<String>,
+    unattended: bool,
+    trigger: Option<crate::model::AutomationTrigger>,
+    code: String,
+    command: String,
+    prompt: String,
+    input: Option<Vec<(String, String)>>,
+    provider: String,
+    destination: String,
+    title: String,
+    visibility: String,
     required: bool,
 }
 
@@ -121,6 +130,16 @@ strict_map!('de, PermissionMeta, PermissionMeta::default(), |map| {
     let mut out = PermissionMeta::default();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
+            "automation" => out.automation = map.next_value::<StrictLenientString>()?.0,
+            "unattended" => out.unattended = map.next_value::<StrictLenientBool>()?.0 == Some(true),
+            "trigger" => out.trigger = crate::model::automation::parse_trigger(&map.next_value::<serde_json::Value>()?),
+            "code" => out.code = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "command" => out.command = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "prompt" => out.prompt = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "provider" => out.provider = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "destination" => out.destination = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "title" => out.title = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "visibility" => out.visibility = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "input" => out.input = map.next_value::<InputLines>()?.0,
             "required" => out.required = map.next_value::<StrictLenientBool>()?.0 == Some(true),
             _ => {
@@ -144,6 +163,7 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
     let mut id = String::new();
     let mut session = String::new();
     let mut action = String::new();
+    let mut legacy_permission = None;
     let mut resources = Vec::new();
     let mut message = String::new();
     let mut meta = PermissionMeta::default();
@@ -154,6 +174,7 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
             "id" => id = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "sessionID" => session = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "action" => action = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "permission" => legacy_permission = map.next_value::<StrictLenientString>()?.0,
             "resources" => resources = map.next_value::<StrictSeq<StrictStringItem>>()?.0,
             "message" => message = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "metadata" => meta = map.next_value::<PermissionMeta>()?,
@@ -164,20 +185,51 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
         }
     }
 
+    if action.trim().is_empty()
+        && let Some(permission) = legacy_permission
+    {
+        action = permission;
+    }
+
     if id.is_empty() {
         return Ok(WirePermission(None));
     }
+    let input = if action == "artifact_publish" && !meta.title.is_empty() && !meta.destination.is_empty() {
+        Some(PermissionInput::Publish {
+            title: meta.title,
+            provider: meta.provider,
+            destination: meta.destination,
+            visibility: meta.visibility,
+        })
+    } else {
+        meta.input.map(PermissionInput::Arguments)
+    };
     Ok(WirePermission(Some(Pending::Permission {
         id,
         session,
         action,
         resources,
         message,
-        input: meta.input,
+        input: input.map(Into::into),
         can_save,
+        automation: meta.automation.filter(|_| meta.unattended).map(|name| {
+            PermissionAutomation {
+                name,
+                trigger: meta.trigger,
+                code: meta.code,
+                command: meta.command,
+                prompt: meta.prompt,
+            }
+            .into()
+        }),
         required: meta.required,
     })))
 });
+
+/// Use the same fields for live permission.asked events and restored pending requests.
+pub fn parse_permission(v: &serde_json::Value) -> Option<Pending> {
+    WirePermission::deserialize(v).ok()?.0
+}
 
 pub(super) fn parse_permissions_bytes(bytes: &[u8]) -> Result<Vec<Pending>, String> {
     crate::json::from_slice::<DataList<WirePermission>>(bytes)

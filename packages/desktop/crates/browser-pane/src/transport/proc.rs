@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 #[cfg(windows)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{MutexGuard, PoisonError, mpsc};
@@ -31,9 +31,11 @@ fn wait_win_launch_target(
     initial_software: bool,
     is_current: impl Fn() -> bool,
 ) -> Option<(bool, Option<(i32, u32)>)> {
-    use crate::client::{WinStartupTier, win_startup_tier_gate};
+    use std::sync::Once;
+
+    use crate::client::{WinStartupTier, notify_win_startup_tier_gate, win_startup_tier_gate};
     const HANDOVER_TIMEOUT: Duration = Duration::from_secs(10);
-    const POLL_SLICE: Duration = Duration::from_millis(16);
+    static LUID_HOOK: Once = Once::new();
 
     if initial_software {
         return Some((true, None));
@@ -43,6 +45,11 @@ fn wait_win_launch_target(
     }
     let started = Instant::now();
     let (lock, cvar) = win_startup_tier_gate();
+    // Subscribe after initializing the gate and before locking it so `on_adapter_luid`'s immediate
+    // callback (when already published) cannot deadlock and no publication is missed.
+    LUID_HOOK.call_once(|| {
+        rune::native_surface::windows::on_adapter_luid(|_| notify_win_startup_tier_gate());
+    });
     let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         if !is_current() {
@@ -57,18 +64,14 @@ fn wait_win_launch_target(
                 let luid = rune::native_surface::windows::adapter_luid();
                 return Some((luid.is_none(), luid));
             }
-            WinStartupTier::Untracked | WinStartupTier::AwaitingHandover
-                if started.elapsed() >= HANDOVER_TIMEOUT =>
-            {
-                let luid = rune::native_surface::windows::adapter_luid();
-                // Never spawn accelerated D3D11 mode without a settled DX12 adapter LUID.
-                return Some((luid.is_none(), luid));
-            }
             WinStartupTier::Untracked | WinStartupTier::AwaitingHandover => {
-                let (next, _) = cvar
-                    .wait_timeout(state, POLL_SLICE)
-                    .unwrap_or_else(PoisonError::into_inner);
-                state = next;
+                let remaining = HANDOVER_TIMEOUT.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    let luid = rune::native_surface::windows::adapter_luid();
+                    // Never spawn accelerated D3D11 mode without a settled DX12 adapter LUID.
+                    return Some((luid.is_none(), luid));
+                }
+                state = cvar.wait_timeout(state, remaining).unwrap_or_else(PoisonError::into_inner).0;
             }
         }
     }
@@ -182,7 +185,7 @@ fn prepare_unix_tmpdir_for_spawn(profile: &Path) -> Option<PathBuf> {
 /// Collision-resistant 64-bit (16 lowercase hex chars) hash of the canonical profile path.
 #[cfg(unix)]
 fn unix_profile_tag(profile: &Path) -> String {
-    use sha2::{Digest as _, Sha256};
+    use rune_sha::Sha256;
     use std::os::unix::ffi::OsStrExt as _;
     let canonical = canonical_profile_path(profile);
     let digest = Sha256::digest(canonical.as_os_str().as_bytes());
@@ -568,21 +571,120 @@ fn reap_detached(mut child: Child, mut group: os_proc::ChildGroup) {
         .ok();
 }
 
+const REAP_WAIT: Duration = Duration::from_millis(500);
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn wait_process_timeout(child: &Child, timeout: Duration) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+    let millis = u32::try_from(timeout.as_millis()).unwrap_or(INFINITE - 1).min(INFINITE - 1);
+    // SAFETY: `child` owns a live process handle for the duration of this call.
+    unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), millis) == WAIT_OBJECT_0 }
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn kill_unix_group(pid: u32, child: &mut Child) {
+    if let Ok(raw) = libc::pid_t::try_from(pid) && raw > 1 {
+        // SAFETY: `engine_command` isolates every sidecar in `pgid == pid`; `child` is held unreaped
+        // under mutex so neither `pid` nor `pgid` can recycle, and `raw > 1` ensures `-raw <= -2`.
+        unsafe { libc::kill(-raw, libc::SIGKILL); }
+    }
+    child.kill().ok();
+}
+
 /// Reaps a freshly killed child synchronously (bounded to 500 ms so uninterruptible kernel I/O
 /// cannot stall the connect thread, falling back to a detached reaper so no zombie remains).
 pub(super) fn reap_killed(mut child: Child) {
-    for _ in 0..50 {
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return,
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+    if !matches!(child.try_wait(), Ok(None)) { return; }
+    #[cfg(windows)]
+    {
+        if wait_process_timeout(&child, REAP_WAIT) { child.try_wait().ok(); return; }
+        std::thread::Builder::new().name("opencode-browser-reap".into()).spawn(move || { child.wait().ok(); }).ok();
+    }
+    #[cfg(unix)]
+    {
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+        let reaper = slot.clone();
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("opencode-browser-reap".into()).spawn(move || {
+            let taken = reaper.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(mut c) = taken { c.wait().ok(); }
+            tx.send(()).ok();
+        });
+        if spawned.is_ok() { rx.recv_timeout(REAP_WAIT).ok(); return; }
+        let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(mut c) = taken {
+            let deadline = Instant::now() + REAP_WAIT;
+            while matches!(c.try_wait(), Ok(None)) {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() { break; }
+                std::thread::sleep(rem.min(Duration::from_millis(10)));
+            }
         }
     }
-    std::thread::Builder::new()
-        .name("opencode-browser-reap".into())
-        .spawn(move || {
-            child.wait().ok();
-        })
-        .ok();
+}
+
+#[cfg(windows)]
+fn wait_exit_or_terminate(mut child: Child, group: os_proc::ChildGroup, timeout: Duration) -> Option<ExitStatus> {
+    if wait_process_timeout(&child, timeout) && let Some(status) = child.try_wait().ok().flatten() {
+        drop(child);
+        group.finish();
+        return Some(status);
+    }
+    group.terminate_and_reap(child);
+    None
+}
+
+/// Waits up to `timeout` via `os_proc::wait_unreaped` on a reaper thread (0 Hz), keeping `Child` in
+/// `slot` until that thread reaps it so a timeout kill cannot race with PID recycling.
+#[cfg(unix)]
+fn wait_exit_or_terminate(child: Child, group: os_proc::ChildGroup, timeout: Duration) -> Option<ExitStatus> {
+    let pid = child.id();
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+    let watcher = slot.clone();
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("opencode-browser-reap".into()).spawn(move || {
+        os_proc::wait_unreaped(pid);
+        let status = loop {
+            let next = {
+                let mut guard = watcher.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(child) = guard.as_mut() else { break None };
+                match child.try_wait() {
+                    Ok(Some(status)) => Some((Some(status), guard.take(), false)),
+                    Ok(None) => None,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        let reap = err.raw_os_error() != Some(libc::ECHILD);
+                        if reap { kill_unix_group(pid, child); }
+                        Some((None, guard.take(), reap))
+                    }
+                }
+            };
+            if let Some((status, child, reap)) = next {
+                if reap && let Some(mut child) = child { child.wait().ok(); }
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(50)); // Only if `waitid` returned early without exit.
+        };
+        tx.send(status).ok();
+    });
+    if spawned.is_err() {
+        if let Some(child) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            group.terminate_and_reap(child);
+        }
+        return None;
+    }
+    if let Ok(status) = rx.recv_timeout(timeout) { group.finish(); return status; }
+    let killed = slot.lock().unwrap_or_else(PoisonError::into_inner).as_mut().is_some_and(|c| {
+        kill_unix_group(pid, c);
+        true
+    });
+    let status = rx.recv_timeout(REAP_WAIT).ok().flatten();
+    group.finish();
+    if killed { None } else { status }
 }
 
 fn exit_fault(mut child: Child, mut group: os_proc::ChildGroup, engine: &Installed) -> Fault {
@@ -590,22 +692,11 @@ fn exit_fault(mut child: Child, mut group: os_proc::ChildGroup, engine: &Install
     let _ = engine;
     // Unregister from the live kill map before `try_wait` can reap `child`.
     group.unregister_before_reap();
-    let status = (0..40)
-        .find_map(|_| match child.try_wait() {
-            Ok(Some(status)) => Some(Some(status)),
-            Ok(None) => {
-                std::thread::sleep(Duration::from_millis(50));
-                None
-            }
-            Err(_) => Some(None),
-        })
-        .flatten();
-    if status.is_none() {
-        group.terminate_and_reap(child);
-    } else {
-        drop(child);
-        group.finish();
-    }
+    let status = match child.try_wait() {
+        Ok(Some(status)) => { drop(child); group.finish(); Some(status) }
+        Err(_) => { group.terminate_and_reap(child); None }
+        Ok(None) => wait_exit_or_terminate(child, group, Duration::from_secs(2)),
+    };
     let code = status.and_then(|s| s.code()).map(|c| c as u32);
     if let Some(code) = code {
         std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser engine: ended while starting with exit code {code:#010x}\n")).ok();

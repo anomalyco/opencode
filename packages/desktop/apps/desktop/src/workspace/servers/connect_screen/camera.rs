@@ -41,7 +41,7 @@ pub(super) enum CameraState {
 pub(super) enum ScanError {
     Camera,
     Invalid,
-    Decode,
+    Decode { stale: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,7 +131,14 @@ export function stopCameraScanner() {
   const current = activeScan;
   activeScan = null;
   current.stopped = true;
-  if (current.timer !== null) clearInterval(current.timer);
+  if (current.rvfcId !== null && typeof current.video?.cancelVideoFrameCallback === 'function') {
+    try { current.video.cancelVideoFrameCallback(current.rvfcId); } catch {}
+  }
+  current.rvfcId = null;
+  if (current.timer !== null) {
+    clearTimeout(current.timer);
+    current.timer = null;
+  }
   try {
     if (current.stream) {
       for (const track of current.stream.getTracks()) track.stop();
@@ -140,9 +147,9 @@ export function stopCameraScanner() {
   try { current.video?.remove(); } catch {}
 }
 
-export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, onCameraError, onDecodeError) {
+export function startCameraScanner(hostEl, onNeedSoftware, decodeSoftware, onReady, onDetected, onCameraError, onDecodeError) {
   stopCameraScanner();
-  const session = { stopped: false, stream: null, timer: null, video: null };
+  const session = { stopped: false, stream: null, timer: null, rvfcId: null, video: null };
   activeScan = session;
 
   const failCamera = () => {
@@ -150,10 +157,10 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
     stopCameraScanner();
     onCameraError();
   };
-  const failDecode = () => {
+  const failDecode = (stale = false) => {
     if (session.stopped) return;
     stopCameraScanner();
-    onDecodeError();
+    onDecodeError(!!stale);
   };
 
   (async () => {
@@ -189,6 +196,7 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
         failDecode();
         return;
       }
+      try { onNeedSoftware(); } catch {}
     }
 
     let stream = null;
@@ -227,10 +235,14 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
       return;
     }
     onReady();
+    if (session.stopped) return;
 
-    let busy = false;
+    const SCAN_INTERVAL_MS = 100;
     let lastInvalid = '';
     let lastInvalidAt = 0;
+    let lastScan = -Infinity;
+    let lastPresented = null;
+    let lastTime = null;
     const reportRaw = (raw) => {
       if (session.stopped || typeof raw !== 'string') return;
       const trimmed = raw.trim();
@@ -242,38 +254,101 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
       onDetected(trimmed);
     };
 
-    session.timer = setInterval(async () => {
-      if (session.stopped || busy || video.readyState < 2) return;
-      busy = true;
-      try {
-        if (detector) {
-          const codes = await detector.detect(video);
-          if (session.stopped) return;
-          reportRaw(codes?.[0]?.rawValue);
-        } else if (ctx && canvas) {
-          const vw = video.videoWidth | 0;
-          const vh = video.videoHeight | 0;
-          if (vw > 0 && vh > 0) {
-            const scale = Math.min(1, 480 / Math.max(vw, vh));
-            const w = Math.max(1, Math.round(vw * scale));
-            const h = Math.max(1, Math.round(vh * scale));
-            if (canvas.width !== w || canvas.height !== h) {
-              canvas.width = w;
-              canvas.height = h;
+    const scanFrame = async () => {
+      if (detector) {
+        const codes = await detector.detect(video);
+        if (session.stopped) return true;
+        reportRaw(codes?.[0]?.rawValue);
+        return true;
+      }
+      if (ctx && canvas) {
+        const vw = video.videoWidth | 0;
+        const vh = video.videoHeight | 0;
+        if (vw > 0 && vh > 0) {
+          const scale = Math.min(1, 480 / Math.max(vw, vh));
+          const w = Math.max(1, Math.round(vw * scale));
+          const h = Math.max(1, Math.round(vh * scale));
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+          }
+          ctx.drawImage(video, 0, 0, w, h);
+          const img = ctx.getImageData(0, 0, w, h);
+          const raw = decodeSoftware(w, h, new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength));
+          if (session.stopped) return true;
+          if (typeof raw === 'boolean') {
+            failDecode(raw);
+            return true;
+          }
+          reportRaw(raw);
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      const onFrame = async (now, meta) => {
+        session.rvfcId = null;
+        if (session.stopped) return;
+        const ts = typeof now === 'number' && Number.isFinite(now) ? now : performance.now();
+        const ready = !video.paused && !video.ended && video.readyState >= 2;
+        const presented = meta && typeof meta.presentedFrames === 'number' && Number.isFinite(meta.presentedFrames)
+          ? meta.presentedFrames
+          : null;
+        const mediaTime = presented !== null
+          ? null
+          : meta && Number.isFinite(meta.mediaTime)
+            ? meta.mediaTime
+            : Number.isFinite(video.currentTime)
+              ? video.currentTime
+              : null;
+        const isDuplicate = presented !== null
+          ? presented === lastPresented
+          : mediaTime !== null && mediaTime === lastTime;
+        if (ready && ts - lastScan >= SCAN_INTERVAL_MS && !isDuplicate) {
+          try {
+            if (await scanFrame()) {
+              lastScan = ts;
+              if (presented !== null) {
+                lastPresented = presented;
+              } else if (mediaTime !== null) {
+                lastTime = mediaTime;
+              }
             }
-            ctx.drawImage(video, 0, 0, w, h);
-            const img = ctx.getImageData(0, 0, w, h);
-            const raw = decodeSoftware(w, h, new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength));
-            if (session.stopped) return;
-            reportRaw(raw);
+          } catch {
+            failDecode(false);
           }
         }
-      } catch {
-        failDecode();
-      } finally {
-        busy = false;
-      }
-    }, 100);
+        if (!session.stopped) {
+          session.rvfcId = video.requestVideoFrameCallback(onFrame);
+        }
+      };
+      session.rvfcId = video.requestVideoFrameCallback(onFrame);
+    } else {
+      const onTick = async () => {
+        session.timer = null;
+        if (session.stopped) return;
+        const frameTime = Number.isFinite(video.currentTime) ? video.currentTime : null;
+        const ready = !video.paused && !video.ended && video.readyState >= 2;
+        const isDuplicate = frameTime !== null && frameTime === lastTime;
+        if (ready && !isDuplicate) {
+          try {
+            if (await scanFrame()) {
+              if (frameTime !== null) {
+                lastTime = frameTime;
+              }
+            }
+          } catch {
+            failDecode(false);
+          }
+        }
+        if (!session.stopped) {
+          session.timer = setTimeout(onTick, SCAN_INTERVAL_MS);
+        }
+      };
+      session.timer = setTimeout(onTick, SCAN_INTERVAL_MS);
+    }
   })();
 }
 ")]
@@ -285,6 +360,7 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
         #[wasm_bindgen(js_name = startCameraScanner)]
         fn start_camera_scanner_js(
             host_el: &JsValue,
+            on_need_software: &js_sys::Function,
             decode_software: &js_sys::Function,
             on_ready: &js_sys::Function,
             on_detected: &js_sys::Function,
@@ -297,7 +373,7 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
 
     /// Bundled pure-Rust QR decoder (`rqrr`) used on browsers without a native QR `BarcodeDetector`.
     /// Tries standard dark-on-light first, then inverted light-on-dark for terminal QR codes.
-    fn decode_qr_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<String> {
+    pub(crate) fn decode_qr_rgba_impl(width: u32, height: u32, rgba: &[u8]) -> Option<String> {
         let (w, h) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
         let needed = w.checked_mul(h)?.checked_mul(4)?;
         if w == 0 || h == 0 || rgba.len() < needed {
@@ -342,36 +418,47 @@ export function startCameraScanner(hostEl, decodeSoftware, onReady, onDetected, 
 
     pub fn start_scanner(
         view: &rune::NativeView,
+        scan_gen: u64,
+        on_need_software: impl FnMut() + 'static,
         on_ready: impl FnMut() + 'static,
         on_detected: impl FnMut(String) + 'static,
         on_camera_error: impl FnMut() + 'static,
-        on_decode_error: impl FnMut() + 'static,
+        on_decode_error: impl FnMut(bool) + 'static,
     ) {
         let host = view
             .html_element()
             .map(JsValue::from)
             .unwrap_or(JsValue::NULL);
+        let need_sw = Closure::<dyn FnMut()>::new(on_need_software);
         let decode_sw = Closure::<dyn FnMut(u32, u32, js_sys::Uint8Array) -> JsValue>::new(
             move |w: u32, h: u32, bytes: js_sys::Uint8Array| {
-                let buf = bytes.to_vec();
-                match decode_qr_rgba(w, h, &buf) {
-                    Some(text) => JsValue::from_str(&text),
-                    None => JsValue::NULL,
+                match crate::connect::qr_decoder_state(scan_gen) {
+                    crate::connect::QrDecoderState::Loading => JsValue::NULL,
+                    crate::connect::QrDecoderState::Ready => {
+                        let buf = bytes.to_vec();
+                        match crate::connect::decode_qr_rgba(w, h, &buf) {
+                            Some(text) => JsValue::from_str(&text),
+                            None => JsValue::NULL,
+                        }
+                    }
+                    crate::connect::QrDecoderState::Failed { stale } => JsValue::from_bool(stale),
                 }
             },
         );
         let ready = Closure::<dyn FnMut()>::new(on_ready);
         let detected = Closure::<dyn FnMut(String)>::new(on_detected);
         let cam_err = Closure::<dyn FnMut()>::new(on_camera_error);
-        let dec_err = Closure::<dyn FnMut()>::new(on_decode_error);
+        let dec_err = Closure::<dyn FnMut(bool)>::new(on_decode_error);
         start_camera_scanner_js(
             &host,
+            need_sw.as_ref().unchecked_ref(),
             decode_sw.as_ref().unchecked_ref(),
             ready.as_ref().unchecked_ref(),
             detected.as_ref().unchecked_ref(),
             cam_err.as_ref().unchecked_ref(),
             dec_err.as_ref().unchecked_ref(),
         );
+        need_sw.forget();
         decode_sw.forget();
         ready.forget();
         detected.forget();
@@ -396,15 +483,19 @@ mod native {
 
     pub fn start_scanner(
         _view: &rune::NativeView,
+        _scan_gen: u64,
+        _on_need_software: impl FnMut() + 'static,
         _on_ready: impl FnMut() + 'static,
         _on_detected: impl FnMut(String) + 'static,
         _on_camera_error: impl FnMut() + 'static,
-        _on_decode_error: impl FnMut() + 'static,
+        _on_decode_error: impl FnMut(bool) + 'static,
     ) {}
 
     pub fn stop_scanner() {}
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web::decode_qr_rgba_impl;
 #[cfg(target_arch = "wasm32")]
 pub(super) use web::{probe, start_scanner, stop_scanner, support};
 #[cfg(not(target_arch = "wasm32"))]

@@ -2,6 +2,7 @@
 
 use opencode_ui::dialog::DialogSize;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
+use opencode_ui::virtual_key::with_u64_key;
 use opencode_ui::widgets::{BODY, Fit, button, dialog_window, sized_modal};
 use rune::{Cx, El, TextStyle, Tx, col, el, row, spacer, text};
 use rune_kit::{ButtonVariant, Kit, TextInput};
@@ -62,12 +63,25 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 .placeholder(spec.placeholder.clone())
                 .label(title.clone())
                 .selection_style(p.field_selection)
-                .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&PROMPT_DIALOG).state {
-                    PromptDialogState::Open {
-                        active: ActivePromptDialog { kind: ActivePromptDialogKind::Prompt { input, .. }, .. },
-                        ..
-                    } => Some(input.as_mut()),
-                    _ => None,
+                .on_edit_opt(|s: &mut App| {
+                    if !s.kernel.slots.try_untracked(&PROMPT_DIALOG).is_some_and(|d| {
+                        matches!(
+                            &d.state,
+                            PromptDialogState::Open {
+                                active: ActivePromptDialog { kind: ActivePromptDialogKind::Prompt { .. }, .. },
+                                ..
+                            }
+                        )
+                    }) {
+                        return None;
+                    }
+                    match &mut s.kernel.slots.get_mut(&PROMPT_DIALOG).state {
+                        PromptDialogState::Open {
+                            active: ActivePromptDialog { kind: ActivePromptDialogKind::Prompt { input, .. }, .. },
+                            ..
+                        } => Some(input.as_mut()),
+                        _ => None,
+                    }
                 })
                 .on_submit(|s: &mut App, tx: &mut Tx| dispatch(s, PromptDialogEvent::Accept, Some(tx)));
             if spec.secret {
@@ -91,11 +105,17 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                     last_group = grp;
                     if let Some(g) = grp {
                         let label = text(g.to_owned()).font(GROUP_LABEL).color(p.faint);
-                        list = list.child(row().key(format!("plugin-prompt-grp-{idx}")).w_full().px(10.0).pt(8.0).pb(2.0).child(label));
+                        list = list.child(
+                            with_u64_key("plugin-prompt-grp-", idx as u64, |k| row().key(k))
+                                .w_full()
+                                .px(10.0)
+                                .pt(8.0)
+                                .pb(2.0)
+                                .child(label),
+                        );
                     }
                 }
-                let mut item = col()
-                    .key(format!("plugin-prompt-opt-{idx}"))
+                let mut item = with_u64_key("plugin-prompt-opt-", idx as u64, |k| col().key(k))
                     .role("option")
                     .label(opt.label.clone())
                     .w_full()
@@ -127,12 +147,25 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                     .placeholder(ph.clone())
                     .label(title.clone())
                     .selection_style(p.field_selection)
-                    .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&PROMPT_DIALOG).state {
-                        PromptDialogState::Open {
-                            active: ActivePromptDialog { kind: ActivePromptDialogKind::Select { filter: Some(ed), .. }, .. },
-                            ..
-                        } => Some(ed.as_mut()),
-                        _ => None,
+                    .on_edit_opt(|s: &mut App| {
+                        if !s.kernel.slots.try_untracked(&PROMPT_DIALOG).is_some_and(|d| {
+                            matches!(
+                                &d.state,
+                                PromptDialogState::Open {
+                                    active: ActivePromptDialog { kind: ActivePromptDialogKind::Select { filter: Some(_), .. }, .. },
+                                    ..
+                                }
+                            )
+                        }) {
+                            return None;
+                        }
+                        match &mut s.kernel.slots.get_mut(&PROMPT_DIALOG).state {
+                            PromptDialogState::Open {
+                                active: ActivePromptDialog { kind: ActivePromptDialogKind::Select { filter: Some(ed), .. }, .. },
+                                ..
+                            } => Some(ed.as_mut()),
+                            _ => None,
+                        }
                     })
                     .on_key(|s: &mut App, ev, tx| key(s, ev, tx))
                     .on_submit(|s: &mut App, tx: &mut Tx| dispatch(s, PromptDialogEvent::Accept, Some(tx)))

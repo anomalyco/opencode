@@ -130,6 +130,7 @@ impl crate::App {
     pub(crate) fn reload_session(&self, id: &str) {
         if self.queue.starts.has(id) { return; }
         let crate::Source::Live { requests: Some(r), .. } = &*self.source else { return };
+        crate::windows::peer::watch_session(self, id);
         match &self.pages.pool {
             Some(pages) => {
                 let active = self.route == crate::Route::here(id.to_owned())
@@ -214,7 +215,7 @@ impl crate::App {
     /// sessions: no one is near it, so nothing else starts for it.
     pub fn prefetch_page(&self, id: &str) {
         if self.queue.starts.has(id) { return; }
-        if let Some(pages) = &self.pages.pool { pages.request(self.page_key(id), false); }
+        if let Some(pages) = &self.pages.pool { crate::windows::peer::watch_session(self, id); pages.request(self.page_key(id), false); }
     }
 
     /// Runs before Rune's list focus traversal; start the next highlighted row's read now.
@@ -244,7 +245,7 @@ impl crate::App {
         let cached = if synced { pages.peek(id).map_or(ready::OpenCache::Miss, ready::OpenCache::Adopted) } else { pages.take_for_open(id) };
         let fresh = matches!(&cached, ready::OpenCache::ClaimedDelivery(e) | ready::OpenCache::Cached(e) if e.page.epoch == cur_epoch && e.page.key == key && e.page.explicit_open)
             || (has_t && matches!(&cached, ready::OpenCache::Adopted(p) if p.epoch == cur_epoch && p.key == key && p.explicit_open));
-        if !synced || key.updated == 0 || crate::reconnect::down(self) || !fresh { pages.request(key, true); }
+        if !synced || key.updated == 0 || crate::reconnect::down(self) || !fresh { crate::windows::peer::watch_session(self, id); pages.request(key, true); }
         match cached {
             ready::OpenCache::ClaimedDelivery(entry) => {
                 if entry.page.epoch == cur_epoch
@@ -556,6 +557,7 @@ impl crate::App {
                     && !self.queue.starts.has(&id)
                     && let Some(pages) = &self.pages.pool
                 {
+                    crate::windows::peer::watch_session(self, &id);
                     pages.request(self.page_key(&id), true);
                 } else if explicit_open
                     && !crate::reconnect::down(self)
@@ -580,7 +582,11 @@ impl crate::App {
                         self.reload_session(&id);
                     }
                 }
-                self.step_history(&id, super::machines::HistoryEvent::Discarded { sent: &cursor, now: rune::time::Instant::now() }, tx)
+                let changed = self.step_history(&id, super::machines::HistoryEvent::Discarded { sent: &cursor, now: rune::time::Instant::now() }, tx);
+                if changed && rune::Tracked::untracked(&self.timeline_fx.ends).due(&id) {
+                    tx.wake_after(std::time::Duration::ZERO);
+                }
+                changed
             }
             super::bridge::ReadOf::One => false,
         }

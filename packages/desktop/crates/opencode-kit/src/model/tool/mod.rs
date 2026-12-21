@@ -9,6 +9,7 @@ pub mod codemode;
 mod cold_str;
 mod input;
 mod output_scan;
+pub(super) use output_scan::PlainAsciiScan;
 mod prepared;
 pub mod summary;
 mod tail;
@@ -218,7 +219,7 @@ impl ToolPayload {
             input_cold,
             in_scan,
             metadata_raw,
-            content_output,
+            content_output.as_deref(),
             meta_output,
             error,
             ran,
@@ -226,6 +227,91 @@ impl ToolPayload {
             settled,
         );
         Self(Arc::new(inner))
+    }
+
+    /// Like [`Self::from_preview_settled`], accepting borrowed `content_output`, `meta_output`,
+    /// and `error` slices. When `metadata_raw` is `"null"` or `"{}"` (no JSON keys to scan or
+    /// splice), skips `serde_json` scanning and builds [`ColdStr`] outputs directly from the
+    /// borrowed slices without intermediate `String`/`Box<str>` allocations.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_preview_borrowed(
+        name: &str,
+        input_raw: &str,
+        metadata_raw: &str,
+        content_output: Option<&str>,
+        meta_output: Option<&str>,
+        error: Option<&str>,
+        ran: Option<i64>,
+        settled: bool,
+    ) -> Self {
+        Self::from_preview_borrowed_prescanned(name, input_raw, metadata_raw, content_output, None, meta_output, error, ran, settled)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_preview_borrowed_prescanned(
+        name: &str,
+        input_raw: &str,
+        metadata_raw: &str,
+        content_output: Option<&str>,
+        content_pre: Option<PlainAsciiScan>,
+        meta_output: Option<&str>,
+        error: Option<&str>,
+        ran: Option<i64>,
+        settled: bool,
+    ) -> Self {
+        if !matches!(metadata_raw, "null" | "{}") {
+            let in_scan = calls_scan::scan_input_json(name, input_raw);
+            let input_cold = if settled {
+                ColdStr::compress_raw_json(input_raw)
+            } else {
+                ColdStr::from_raw_json_plain(input_raw)
+            };
+            let (inner, _) = wire_scan::scan_metadata_inner(
+                name,
+                input_cold,
+                in_scan,
+                metadata_raw,
+                None,
+                content_output,
+                content_pre,
+                meta_output.map(Box::from),
+                error.map(Box::from),
+                ran,
+                meta_output.is_some(),
+                settled,
+            );
+            return Self(Arc::new(inner));
+        }
+        let in_scan = calls_scan::scan_input_json(name, input_raw);
+        let input_cold = if settled {
+            ColdStr::compress_raw_json(input_raw)
+        } else {
+            ColdStr::from_raw_json_plain(input_raw)
+        };
+        let base_hash = crate::model::parse::lenient::hash64_tool_parts(
+            metadata_raw,
+            content_output,
+            meta_output,
+            error,
+        );
+        let metadata_hash = wire_scan::mix_ran_hash(base_hash, ran);
+        let out_facts = output_scan::scan_output_facts(name, content_output.or(meta_output), None, true, content_output.and(content_pre));
+        let wire_error: Option<Box<str>> = error.map(Box::from);
+        let summary = summary::MetaSummaryBuilder::with_wire(wire_error.clone(), ran).finish(
+            in_scan,
+            metadata_hash,
+            out_facts,
+        );
+        let pack_opt = |opt: Option<&str>| {
+            opt.map(|s| if settled { ColdStr::compress_str(s) } else { ColdStr::from_str_plain(s) })
+        };
+        let tail = PayloadTail::pack(pack_opt(content_output), pack_opt(meta_output), wire_error);
+        Self(Arc::new(ToolPayloadInner {
+            summary,
+            input: input_cold,
+            metadata: ColdStr::from_raw_json_plain(metadata_raw),
+            tail,
+        }))
     }
 
     pub fn from_synthetic(
@@ -290,32 +376,43 @@ impl ToolPayload {
         &self.0.summary
     }
 
-    pub fn output(&self, status: &ToolStatus) -> Option<Cow<'_, str>> {
-        let slot = match status {
+    /// Whether this payload carries a `content_output` slot (wire `content` text or
+    /// `opencode-kit.output`). When `false`, [`ToolSummary::has_clean_output`] and
+    /// [`ToolSummary::clean_output_lines`] were scanned from `meta_output` alone.
+    #[inline]
+    pub fn has_content_output(&self) -> bool {
+        self.0.tail.content_output().is_some()
+    }
+
+    #[inline]
+    fn output_slot(&self, status: &ToolStatus) -> Option<&ColdStr> {
+        match status {
             ToolStatus::Running => self.0.tail.meta_output(),
             _ => self.0.tail.content_output().or_else(|| self.0.tail.meta_output()),
-        };
-        slot.map(ColdStr::as_cow)
+        }
+    }
+
+    pub fn output(&self, status: &ToolStatus) -> Option<Cow<'_, str>> {
+        self.output_slot(status).map(ColdStr::as_cow)
+    }
+
+    /// Clones the backing `Arc<str>` for [`Self::output`] in O(1) when stored uncompressed
+    /// (`Plain` or `Incompressible`), returning `None` when absent, empty, or compressed.
+    #[inline]
+    pub fn output_arc(&self, status: &ToolStatus) -> Option<Arc<str>> {
+        self.output_slot(status).and_then(ColdStr::as_arc)
     }
 
     /// Bounded UTF-8 prefix of [`Self::output`] (at most `max_bytes` bytes), streaming only the
     /// leading bytes when compressed instead of inflating multi-MB payloads.
     pub fn output_prefix(&self, status: &ToolStatus, max_bytes: usize) -> Option<Cow<'_, str>> {
-        let slot = match status {
-            ToolStatus::Running => self.0.tail.meta_output(),
-            _ => self.0.tail.content_output().or_else(|| self.0.tail.meta_output()),
-        };
-        slot.map(|s| s.prefix(max_bytes))
+        self.output_slot(status).map(|s| s.prefix(max_bytes))
     }
 
     /// Uncompressed byte length of [`Self::output`] in O(1) without decompressing.
     #[inline]
     pub fn output_len(&self, status: &ToolStatus) -> usize {
-        let slot = match status {
-            ToolStatus::Running => self.0.tail.meta_output(),
-            _ => self.0.tail.content_output().or_else(|| self.0.tail.meta_output()),
-        };
-        slot.map_or(0, ColdStr::raw_len)
+        self.output_slot(status).map_or(0, ColdStr::raw_len)
     }
 
     /// Raw stored metadata JSON slice, decompressing on demand if cold.
@@ -382,11 +479,11 @@ impl ToolPayload {
     }
 
     pub(super) fn write_preview(&self, w: &mut super::preview::W) {
-        // Encode and drop each field sequentially so peak transient decode memory is 1 field.
-        w.s(&self.0.input.as_cow());
-        w.s(&self.0.metadata.as_cow());
-        w.os(self.0.tail.content_output().map(ColdStr::as_cow).as_deref());
-        w.os(self.0.tail.meta_output().map(ColdStr::as_cow).as_deref());
+        // Stream compressed fields straight into the wire buffer (and skip decompression when sizing).
+        w.cold_str(&self.0.input);
+        w.cold_str(&self.0.metadata);
+        w.opt_cold_str(self.0.tail.content_output());
+        w.opt_cold_str(self.0.tail.meta_output());
         w.os(self.0.tail.wire_error());
         w.oi(self.0.wire_ran());
     }
@@ -412,7 +509,7 @@ impl ToolPayload {
             input,
             self.0.summary.input.clone(),
             meta_raw,
-            content_out,
+            content_out.as_deref(),
             meta_out,
             error,
             ran,

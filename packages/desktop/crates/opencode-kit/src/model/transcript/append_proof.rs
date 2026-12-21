@@ -187,7 +187,7 @@ impl TextAppendTracker {
                     let end = messages.iter().rposition(|m| matches!(m, Message::Assistant(_) | Message::User { .. }))
                         .map_or(0, |i| i + 1);
                     let run = messages[..end].iter().rev().take_while(|m| !matches!(m, Message::User { .. })
-                        && !matches!(m, Message::Notice(n) if n.kind == super::super::NoticeKind::Idle));
+                        && !matches!(m, Message::Notice(n) if matches!(n.kind, super::super::NoticeKind::Idle(_))));
                     b.entries.retain(|slot| run.clone().any(|m| matches!(m, Message::Assistant(a)
                         if a.id == slot.msg_id.as_ref()
                             && matches!(a.parts.get(slot.part_idx as usize), Some(Part::Text { text }) if !text.is_blank()))));
@@ -310,11 +310,16 @@ impl TextAppendTracker {
             }
             AppendEvent::InvalidateMessages(slice) => {
                 if let Self::Active(b) = self {
-                    b.entries.retain(|s| {
-                        !slice.iter().any(
-                            |m| matches!(m, Message::Assistant(a) if a.id == s.msg_id.as_ref()),
-                        )
-                    });
+                    // `b.entries` is capped at `MAX_TRACKED_SLOTS` (8); scan `slice` once instead
+                    // of rescanning up to 8x or allocating an `O(slice.len())` `HashSet`.
+                    for m in slice {
+                        if let Message::Assistant(a) = m {
+                            b.entries.retain(|s| s.msg_id.as_ref() != a.id.as_str());
+                            if b.entries.is_empty() {
+                                break;
+                            }
+                        }
+                    }
                     self.collapse_if_empty();
                 }
             }

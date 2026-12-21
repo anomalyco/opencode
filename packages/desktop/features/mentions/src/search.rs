@@ -103,6 +103,8 @@ pub enum Event<'a> {
     Files { attempt: Attempt, paths: Option<Vec<String>> },
     /// A session search answered (failed or not: the titles known still match).
     Sessions { attempt: Attempt },
+    /// Pending file and/or session searches were cancelled before dispatching (e.g. no live server).
+    Cancelled { files: bool, sessions: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -152,6 +154,17 @@ pub fn step(seq: &mut Seq, state: &mut Search, event: Event<'_>) -> Effects<Effe
                 && *a == attempt
             {
                 *sessions = Sessions::Settled { word: std::mem::take(word) };
+            }
+            Effects::none()
+        }
+        Event::Cancelled { files: drop_files, sessions: drop_sessions } => {
+            if let Search::Active { files, sessions, .. } = state {
+                if drop_files {
+                    *files = Files::Idle;
+                }
+                if drop_sessions {
+                    *sessions = Sessions::Disabled;
+                }
             }
             Effects::none()
         }

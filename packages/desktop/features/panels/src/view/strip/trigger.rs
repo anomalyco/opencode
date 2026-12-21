@@ -9,7 +9,7 @@ use opencode_ui::tab::TabExt;
 use rune::{Color, Drag, El, PointerPress, Tx, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use crate::drag::{choose_side_new_tab, side_new_tab_gesture, side_tab_gesture};
+use crate::drag::{choose_side_new_tab, side_tab_gesture};
 use crate::host::PanelsHost;
 use crate::state::{
     MouseClose, ResolvedEntry, WidthHoldEvent, close_side_tab, dismiss_side_new_tab,
@@ -19,7 +19,7 @@ use crate::{CloseButtonMode, SessionPane};
 
 use super::super::pane::hash_icon_source;
 use super::widths::{FILE_TAB_UI, TAB_SMALL, TAB_UI};
-use super::{INSTANT, on_open_tab_menu, safe_id};
+use super::{on_open_tab_menu, safe_id};
 
 /// Copyable mouse-close width-hold parameters; `MouseClose` (and its owned `session_id`) is
 /// materialized only when a close button or middle-click actually fires.
@@ -74,11 +74,34 @@ fn stack_safe_key<'a>(
     overflow.as_str()
 }
 
-fn tab_pill_shell(p: &Pal, key: String, width: f32, pl: f32, pr: f32, active: bool) -> El {
-    row()
+fn pane_panel_key(pane: SessionPane) -> &'static str {
+    match pane {
+        SessionPane::Side => "pane-panel-side",
+        SessionPane::Split => "pane-panel-split",
+        SessionPane::Bottom => "pane-panel-bottom",
+    }
+}
+
+fn tab_pill_shell(
+    p: &Pal,
+    pane: SessionPane,
+    key: String,
+    width: f32,
+    pl: f32,
+    pr: f32,
+    active: bool,
+) -> El {
+    let pill = row()
         .key(key)
         .role("tab")
-        .h(28.0)
+        .focus_selected(active)
+        .a11y_selected(active);
+    let pill = if active {
+        pill.controls(pane_panel_key(pane)).landmark_entry()
+    } else {
+        pill
+    };
+    pill.h(28.0)
         .w(width)
         .pl(pl)
         .pr(pr)
@@ -89,10 +112,134 @@ fn tab_pill_shell(p: &Pal, key: String, width: f32, pl: f32, pr: f32, active: bo
         .hover_group()
         .fill(if active { p.layer2 } else { Color::TRANSPARENT })
         .hover(if active { p.layer2 } else { p.hover })
-        .hover_motion(INSTANT, INSTANT)
+}
+
+struct NewTabArgs<'a> {
+    pane: SessionPane,
+    sid: &'a Rc<str>,
+    nid: &'a str,
+    width: f32,
+    active: bool,
+    focused: bool,
+    close: CloseSpec,
+}
+
+struct TabTriggerCall<'a> {
+    pane: SessionPane,
+    sid: &'a Rc<str>,
+    entry: &'a ResolvedEntry,
+    width: f32,
+    active: bool,
+    focused: bool,
+    dragging: bool,
+    close: CloseSpec,
+}
+
+mod trigger_ops {
+    use std::marker::PhantomData;
+    use std::rc::Rc;
+
+    use opencode_ui::palette::Pal;
+    use opencode_ui::tab::TabExt;
+    use rune::{Drag, El, Tx};
+
+    use super::{CloseSpec, close_button, on_mouse_dismiss_new_tab, on_new_tab_press};
+    use crate::SessionPane;
+    use crate::drag::side_new_tab_gesture;
+    use crate::host::PanelsHost;
+
+    pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
+
+    pub(super) const fn wire<H: PanelsHost + 'static>() -> Wire<H> {
+        Wire(PhantomData)
+    }
+
+    pub(super) struct NewTabWire {
+        pub(super) pane: SessionPane,
+        pub(super) sid: Rc<str>,
+        pub(super) nid: Rc<str>,
+        pub(super) shown: bool,
+        pub(super) close: CloseSpec,
+    }
+
+    pub(super) trait NewTabOps: 'static {
+        fn wire_pill(&self, pill: El, w: &NewTabWire) -> El;
+        fn close_btn(&self, p: &Pal, key: String, active: bool, w: &NewTabWire) -> El;
+    }
+
+    const _: Option<&dyn NewTabOps> = None;
+
+    impl<H: PanelsHost + 'static> NewTabOps for Wire<H> {
+        fn wire_pill(&self, pill: El, w: &NewTabWire) -> El {
+            let (pane, shown, close) = (w.pane, w.shown, w.close);
+            let (drag_nid, press_nid, middle_nid) = (w.nid.clone(), w.nid.clone(), w.nid.clone());
+            let middle_sid = w.sid.clone();
+            pill
+                // Selected as the mouse button goes down, as the pane's other tabs are (Kobalte's
+                // `Tabs.Trigger`); a key or a tap selects it on the press.
+                .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
+                    side_new_tab_gesture(s, pane, &drag_nid, shown, d, tx)
+                })
+                .on_press(move |s: &mut H, tx: &mut Tx| on_new_tab_press(s, pane, &press_nid, tx))
+                // A middle click closes it, as its × does (`side-region.tsx`'s `onMiddleClick`).
+                .closable_tab(move |s: &mut H, tx: &mut Tx| {
+                    on_mouse_dismiss_new_tab(
+                        s,
+                        pane,
+                        &middle_nid,
+                        close.into_mouse_close(&middle_sid),
+                        true,
+                        tx,
+                    )
+                })
+        }
+
+        fn close_btn(&self, p: &Pal, key: String, active: bool, w: &NewTabWire) -> El {
+            let (pane, close, close_nid, close_sid) = (w.pane, w.close, w.nid.clone(), w.sid.clone());
+            close_button::<H>(
+                p,
+                key,
+                opencode_i18n::t!("session.tab.new"),
+                active,
+                move |s: &mut H, tx: &mut Tx| {
+                    on_mouse_dismiss_new_tab(
+                        s,
+                        pane,
+                        &close_nid,
+                        close.into_mouse_close(&close_sid),
+                        !tx.focus_visible(),
+                        tx,
+                    )
+                },
+            )
+        }
+    }
+}
+
+#[inline(never)]
+fn new_tab_trigger_inner(p: &Pal, a: NewTabArgs<'_>, ops: &dyn trigger_ops::NewTabOps) -> El {
+    let wire = trigger_ops::NewTabWire {
+        pane: a.pane,
+        sid: a.sid.clone(),
+        nid: Rc::from(a.nid),
+        shown: a.active && a.focused,
+        close: a.close,
+    };
+    let pill = tab_pill_shell(p, a.pane, format!("side-new-{}", a.nid), a.width, 10.0, 4.0, a.active)
+        .label_static(opencode_i18n::t!("session.tab.new"));
+    ops.wire_pill(pill, &wire)
+        .child(
+            text(opencode_i18n::t!("session.tab.new"))
+                .font(TAB_UI)
+                .color(if wire.shown { p.text } else { p.muted })
+                .truncate_fade()
+                .shrink(),
+        )
+        .child(ops.close_btn(p, format!("side-new-close-{}", a.nid), a.active, &wire))
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline]
 pub(super) fn new_tab_trigger<H: PanelsHost + 'static>(
     p: &Pal,
     pane: SessionPane,
@@ -103,80 +250,21 @@ pub(super) fn new_tab_trigger<H: PanelsHost + 'static>(
     focused: bool,
     close: CloseSpec,
 ) -> El {
-    let nid_rc: Rc<str> = Rc::from(nid);
-    let drag_nid = nid_rc.clone();
-    let press_nid = nid_rc.clone();
-    let close_nid = nid_rc.clone();
-    let middle_nid = nid_rc;
-    let close_sid = sid.clone();
-    let middle_sid = sid.clone();
-    let shown = active && focused;
-    tab_pill_shell(p, format!("side-new-{nid}"), width, 10.0, 4.0, active)
-        .label_static(opencode_i18n::t!("session.tab.new"))
-        // Selected as the mouse button goes down, as the pane's other tabs are (Kobalte's
-        // `Tabs.Trigger`); a key or a tap selects it on the press.
-        .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
-            side_new_tab_gesture(s, pane, &drag_nid, shown, d, tx)
-        })
-        .on_press(move |s: &mut H, tx: &mut Tx| on_new_tab_press(s, pane, &press_nid, tx))
-        .child(
-            text(opencode_i18n::t!("session.tab.new"))
-                .font(TAB_UI)
-                .color(if active && focused { p.text } else { p.muted })
-                .truncate_fade()
-                .shrink(),
-        )
-        .child(close_button::<H>(
-            p,
-            format!("side-new-close-{nid}"),
-            active,
-            move |s: &mut H, tx: &mut Tx| {
-                on_mouse_dismiss_new_tab(
-                    s,
-                    pane,
-                    &close_nid,
-                    close.into_mouse_close(&close_sid),
-                    !tx.focus_visible(),
-                    tx,
-                )
-            },
-        ))
-        // A middle click closes it, as its × does (`side-region.tsx`'s `onMiddleClick`).
-        .closable_tab(move |s: &mut H, tx: &mut Tx| {
-            on_mouse_dismiss_new_tab(
-                s,
-                pane,
-                &middle_nid,
-                close.into_mouse_close(&middle_sid),
-                true,
-                tx,
-            )
-        })
+    new_tab_trigger_inner(p, NewTabArgs { pane, sid, nid, width, active, focused, close }, &trigger_ops::wire::<H>())
 }
 
-/// One tab of a pane's strip (`PanelTrigger`): 28 tall, 10 in, 72 at the narrowest, the
-/// selected one on `layer-02`; 13/440 labels in the muted ink, the selected one's in the base
-/// ink while its pane has the keyboard; the 20 pt close button 4 from its end. A press selects
-/// it as the button goes down, a drag moves it between panes, a right click opens its menu.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn tab_trigger<H: PanelsHost + 'static>(
+#[inline(never)]
+fn tab_trigger_inner(
     p: &Pal,
-    pane: SessionPane,
-    sid: &Rc<str>,
-    entry: &ResolvedEntry,
+    a: TabTriggerCall<'_>,
     lead: Option<El>,
-    width: f32,
-    active: bool,
-    focused: bool,
-    dragging: bool,
-    close: CloseSpec,
+    build: &dyn Fn(&str, Option<El>) -> El,
 ) -> El {
+    let TabTriggerCall { pane, sid, entry, width, active, focused, dragging, close } = a;
     let (mut key_buf, mut key_ov) = ([0u8; 160], String::new());
     let pill_key = stack_safe_key(&mut key_buf, &mut key_ov, "side-tab-", &entry.key);
     if dragging || lead.is_some() {
-        return build_tab_trigger::<H>(
-            p, pane, sid, entry, lead, pill_key, width, active, focused, dragging, close,
-        );
+        return build(pill_key, lead);
     }
 
     let session_id: &str = sid;
@@ -214,11 +302,47 @@ pub(super) fn tab_trigger<H: PanelsHost + 'static>(
         ),
     )
         .hash(&mut h);
-    rune::memo(pill_key, h.finish(), || {
-        build_tab_trigger::<H>(
-            p, pane, sid, entry, None, pill_key, width, active, focused, false, close,
-        )
+    rune::memo(pill_key, h.finish(), || build(pill_key, None))
+}
+
+/// One tab of a pane's strip (`PanelTrigger`): 28 tall, 10 in, 72 at the narrowest, the
+/// selected one on `layer-02`; 13/440 labels in the muted ink, the selected one's in the base
+/// ink while its pane has the keyboard; the 20 pt close button 4 from its end. A press selects
+/// it as the button goes down, a drag moves it between panes, a right click opens its menu.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(super) fn tab_trigger<H: PanelsHost + 'static>(
+    p: &Pal,
+    pane: SessionPane,
+    sid: &Rc<str>,
+    entry: &ResolvedEntry,
+    lead: Option<El>,
+    width: f32,
+    active: bool,
+    focused: bool,
+    dragging: bool,
+    close: CloseSpec,
+) -> El {
+    let call = TabTriggerCall { pane, sid, entry, width, active, focused, dragging, close };
+    tab_trigger_inner(p, call, lead, &|pill_key, lead| {
+        build_tab_trigger::<H>(p, pane, sid, entry, lead, pill_key, width, active, focused, dragging, close)
     })
+}
+
+struct TabTriggerArgs<'a> {
+    pane: SessionPane,
+    entry: &'a ResolvedEntry,
+    lead: Option<El>,
+    pill_key: &'a str,
+    width: f32,
+    active: bool,
+    focused: bool,
+    dragging: bool,
+}
+
+struct TabTriggerHooks<'a> {
+    wire_pill: &'a dyn Fn(El) -> El,
+    close_btn: &'a dyn Fn(String, bool) -> El,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -236,11 +360,43 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
     close: CloseSpec,
 ) -> El {
     let key: Rc<str> = Rc::from(entry.key.as_str());
-    let select_key = key.clone();
-    let promote_key = key.clone();
-    let menu_key = key.clone();
-    let drag_key = key.clone();
-    let drag_title = entry.tab.title.clone();
+    let can_close = entry.tab.can_close();
+    let (draggable, shown) = (!entry.tab.pinned && entry.tab.draggable, active && focused);
+    let wire_pill = |pill: El| {
+        let (select_key, promote_key, menu_key, drag_key) = (key.clone(), key.clone(), key.clone(), key.clone());
+        let drag_title = entry.tab.title.clone();
+        let mut pill = pill
+            .on_press(move |s: &mut H, tx: &mut Tx| on_tab_press(s, &select_key, tx))
+            .on_double_press(move |s: &mut H| promote_preview_tab(s, &promote_key))
+            .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| on_open_tab_menu(s, &menu_key, ev, tx));
+        // A middle click closes a tab that can close, on its release over the tab
+        // (`panel-trigger.tsx`'s `onMiddleClick`, Desktop's `auxclick`).
+        if can_close {
+            let (middle_key, middle_sid) = (key.clone(), sid.clone());
+            pill = pill.closable_tab(move |s: &mut H, tx: &mut Tx| {
+                on_mouse_close_tab(s, pane, &middle_key, close.into_mouse_close(&middle_sid), true, tx)
+            });
+        }
+        pill.on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
+            side_tab_gesture(s, &drag_key, &drag_title, draggable, shown, d, tx);
+        })
+    };
+    let close_btn = |close_key: String, always_visible: bool| {
+        let (tab_key, close_sid) = (key.clone(), sid.clone());
+        close_button::<H>(p, close_key, &entry.tab.title, always_visible, move |s: &mut H, tx: &mut Tx| {
+            on_mouse_close_tab(s, pane, &tab_key, close.into_mouse_close(&close_sid), !tx.focus_visible(), tx)
+        })
+    };
+    build_tab_trigger_inner(
+        p,
+        TabTriggerArgs { pane, entry, lead, pill_key, width, active, focused, dragging },
+        &TabTriggerHooks { wire_pill: &wire_pill, close_btn: &close_btn },
+    )
+}
+
+#[inline(never)]
+fn build_tab_trigger_inner(p: &Pal, args: TabTriggerArgs<'_>, hooks: &TabTriggerHooks<'_>) -> El {
+    let TabTriggerArgs { pane, entry, lead, pill_key, width, active, focused, dragging } = args;
 
     let label_color = if entry.tab.missing {
         p.faint
@@ -253,6 +409,7 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
     let is_file = lead.is_none() && entry.tab.file.is_some();
     let mut pill = tab_pill_shell(
         p,
+        pane,
         pill_key.to_owned(),
         width,
         if is_file { 8.0 } else { 10.0 },
@@ -260,28 +417,11 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
         active,
     )
     .label(entry.tab.title.clone())
-    .opacity(if dragging { 0.4 } else { 1.0 })
-    .on_press(move |s: &mut H, tx: &mut Tx| on_tab_press(s, &select_key, tx))
-    .on_double_press(move |s: &mut H| promote_preview_tab(s, &promote_key))
-    .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| {
-        on_open_tab_menu(s, &menu_key, ev, tx)
-    });
+    .opacity(if dragging { 0.4 } else { 1.0 });
     if let Some(file) = &entry.tab.file {
         pill = pill.help(file.clone());
     }
-    // A middle click closes a tab that can close, on its release over the tab
-    // (`panel-trigger.tsx`'s `onMiddleClick`, Desktop's `auxclick`).
-    if entry.tab.can_close() {
-        let middle_key = key.clone();
-        let middle_sid = sid.clone();
-        pill = pill.closable_tab(move |s: &mut H, tx: &mut Tx| {
-            on_mouse_close_tab(s, pane, &middle_key, close.into_mouse_close(&middle_sid), true, tx)
-        });
-    }
-    let (draggable, shown) = (!entry.tab.pinned && entry.tab.draggable, active && focused);
-    pill = pill.on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
-        side_tab_gesture(s, &drag_key, &drag_title, draggable, shown, d, tx);
-    });
+    pill = (hooks.wire_pill)(pill);
 
     if let Some(label) = lead {
         // Match `[data-slot="tabs-trigger"]` (`packages/ui/src/navigation/tabs/tabs.css:62,202,522-527`):
@@ -346,23 +486,8 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
 
     if entry.tab.can_close() {
         let always_visible = entry.tab.closable == CloseButtonMode::Standard || active;
-        let close_sid = sid.clone();
         let id = pill_key.strip_prefix("side-tab-").unwrap_or(&entry.key);
-        pill = pill.child(close_button::<H>(
-            p,
-            format!("side-tab-close-{id}"),
-            always_visible,
-            move |s: &mut H, tx: &mut Tx| {
-                on_mouse_close_tab(
-                    s,
-                    pane,
-                    &key,
-                    close.into_mouse_close(&close_sid),
-                    !tx.focus_visible(),
-                    tx,
-                )
-            },
-        ));
+        pill = pill.child((hooks.close_btn)(format!("side-tab-close-{id}"), always_visible));
     }
 
     pill
@@ -374,18 +499,21 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
 fn close_button<H: PanelsHost + 'static>(
     p: &Pal,
     key: String,
+    title: &str,
     shown: bool,
     close: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
-    el().key(key)
-        .ml(2.0)
-        .role("button")
-        .label_static(opencode_i18n::t!("common.closeTab"))
-        .size(20.0, 20.0)
+    let close_word = opencode_i18n::t!("common.closeTab");
+    let btn = el().key(key).ml(2.0).role("button");
+    let btn = if title.is_empty() {
+        btn.label_static(close_word)
+    } else {
+        btn.label(format!("{close_word} {title}"))
+    };
+    btn.size(20.0, 20.0)
         .radius(4.0)
         .center()
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .on_press(close)
         .child(
             icon(&ic::CLOSE, 16.0)

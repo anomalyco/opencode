@@ -1,8 +1,13 @@
 //! Keyboard, IME, and Wayland/X11 host-clipboard input routing for [`BrowserHost`].
 
+use std::sync::atomic::Ordering;
+
 use rune::{Ime, Key, KeyEvent, Tx};
 
-use crate::keys::{is_shell_shortcut, named_key_str, page_zoom_dir};
+use crate::keys::{
+    PageReload, is_page_edit_shortcut, is_page_edit_shortcut_tx, is_shell_shortcut, named_key_str,
+    page_reload_kind, page_zoom_dir,
+};
 use crate::protocol::{HostMsg, pack_mods};
 
 use super::BrowserHost;
@@ -28,6 +33,9 @@ pub(crate) enum SuppressedKey {
     Char(char),
     Insert,
     Delete,
+    /// `Ctrl+F6` (or `Ctrl+Shift+F6`) key-down forwarded as `F6` to this tab; keep matching its
+    /// key-up even if `Ctrl` is released first (cleared on key-up, blur, or tab switch/close).
+    F6Forwarded(u64),
 }
 
 fn suppressed_key_for(key: &Key) -> Option<SuppressedKey> {
@@ -58,6 +66,15 @@ pub(crate) enum KeyForward {
 }
 
 impl BrowserHost {
+    pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent, &Tx) -> bool) {
+        self.shell_shortcut = Some(check);
+    }
+
+    /// Records whether the owning window's multi-stroke chord machine awaits a continuation stroke.
+    pub fn set_sequence_pending(&self, pending: bool) {
+        self.sequence_pending.store(pending, Ordering::Release);
+    }
+
     /// Whether browser text Copy/Cut/Paste should route through Rune's host clipboard instead of
     /// CEF's native clipboard. Active on Linux when Rune runs on Wayland while CEF runs under X11
     /// Ozone (XWayland), where CEF touching the X11 clipboard breaks the Wayland host clipboard
@@ -117,8 +134,106 @@ impl BrowserHost {
         }
     }
 
-    pub(crate) fn clear_suppressed_keys(&mut self) {
+    pub fn clear_suppressed_keys(&mut self) {
         self.suppressed_keys.clear();
+    }
+
+    /// Whether `ev` is `Ctrl+F6` (or `Ctrl+Shift+F6`), which strips `Ctrl` and forwards `F6` to
+    /// the page rather than invoking Rune's `F6` landmark cycle.
+    pub fn is_ctrl_f6_passthrough(ev: &KeyEvent) -> bool {
+        ev.key == Key::Function(6)
+            && ev.mods.ctrl
+            && !ev.mods.alt
+            && !ev.mods.logo
+            && (!cfg!(target_os = "macos") || !ev.mods.cmd)
+    }
+
+    /// Synchronously predicts the [`crate::EmbedKeyOutcome`] of [`Self::embed_key`] for a detached
+    /// auxiliary window whose `AppHandle::update_if` queues asynchronously and returns `()`.
+    pub fn predict_embed_key(
+        ev: &KeyEvent,
+        down: bool,
+        has_blocking_modal: bool,
+        host_clipboard: bool,
+        f6_forwarded: bool,
+        claimed_shortcut: bool,
+        sequence_pending: bool,
+    ) -> crate::EmbedKeyOutcome {
+        use crate::EmbedKeyOutcome;
+        if has_blocking_modal {
+            return EmbedKeyOutcome::Ignored;
+        }
+        if ev.key == Key::Function(6) {
+            if !down && f6_forwarded {
+                return EmbedKeyOutcome::Handled;
+            }
+            if sequence_pending {
+                return EmbedKeyOutcome::Ignored;
+            }
+            if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.logo {
+                return EmbedKeyOutcome::Ignored;
+            }
+            if Self::is_ctrl_f6_passthrough(ev) {
+                return if down {
+                    EmbedKeyOutcome::Handled
+                } else {
+                    EmbedKeyOutcome::Ignored
+                };
+            }
+        }
+        if claimed_shortcut || (sequence_pending && !matches!(ev.key, Key::Modifier { .. })) {
+            return EmbedKeyOutcome::Ignored;
+        }
+        if !is_page_edit_shortcut(ev) && page_zoom_dir(ev).is_some() {
+            return EmbedKeyOutcome::Handled;
+        }
+        if host_clipboard {
+            if ev.key == Key::Insert
+                && ev.mods.ctrl
+                && !ev.mods.shift
+                && !ev.mods.alt
+                && !ev.mods.logo
+            {
+                return EmbedKeyOutcome::Handled;
+            }
+            if ev.key == Key::Insert
+                && ev.mods.shift
+                && !ev.mods.ctrl
+                && !ev.mods.cmd
+                && !ev.mods.alt
+                && !ev.mods.logo
+            {
+                return if down {
+                    EmbedKeyOutcome::PasteHost
+                } else {
+                    EmbedKeyOutcome::Handled
+                };
+            }
+            let no_extra_mods = !ev.mods.alt
+                && if cfg!(target_os = "macos") {
+                    !ev.mods.ctrl
+                } else {
+                    !ev.mods.logo
+                };
+            if let Key::Command(c) = ev.key
+                && no_extra_mods
+                && c.eq_ignore_ascii_case(&'v')
+            {
+                return if down {
+                    EmbedKeyOutcome::PasteHost
+                } else {
+                    EmbedKeyOutcome::Handled
+                };
+            }
+        }
+        let encodes = matches!(ev.key, Key::Text(_) | Key::Command(_))
+            || (matches!(ev.key, Key::Function(1..=12)) && !ev.mods.alt)
+            || named_key_str(&ev.key).is_some();
+        if encodes {
+            EmbedKeyOutcome::Handled
+        } else {
+            EmbedKeyOutcome::Ignored
+        }
     }
 
     fn record_suppressed_key(&mut self, key: &Key) {
@@ -127,8 +242,19 @@ impl BrowserHost {
         }
     }
 
-    pub(crate) fn forward_key(&mut self, tab_id: u64, ev: &KeyEvent, down: bool, tx: &Tx) -> KeyForward {
+    pub(crate) fn forward_key(
+        &mut self,
+        tab_id: u64,
+        ev: &KeyEvent,
+        down: bool,
+        tx: &Tx,
+        check_pending: bool,
+    ) -> KeyForward {
         if self.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
+            if !down && ev.key == Key::Function(6) {
+                self.suppressed_keys
+                    .remove(&SuppressedKey::F6Forwarded(tab_id));
+            }
             return KeyForward::Ignored;
         }
         if !down
@@ -147,10 +273,60 @@ impl BrowserHost {
             }
             return KeyForward::Forwarded;
         }
-        if self.shell_shortcut.map_or_else(|| is_shell_shortcut(ev, tx), |f| f(ev, tx)) {
+        // F6 and Shift+F6 leave the browser surface for Rune's landmark cycle (matching
+        // `terminal-surface`) so a page cannot trap keyboard focus; Ctrl+F6 forwards plain F6
+        // (and Ctrl+Shift+F6 forwards Shift+F6) to the page.
+        let pending_seq = check_pending && self.sequence_pending.load(Ordering::Acquire);
+        if ev.key == Key::Function(6) {
+            if !down
+                && self
+                    .suppressed_keys
+                    .remove(&SuppressedKey::F6Forwarded(tab_id))
+            {
+                let mut mods = ev.mods;
+                mods.ctrl = false;
+                mods.cmd = false;
+                self.send(HostMsg::Key {
+                    tab_id,
+                    down: false,
+                    text: None,
+                    named: Some("F6".to_owned()),
+                    mods: pack_mods(mods),
+                });
+                return KeyForward::Forwarded;
+            }
+            if pending_seq {
+                return KeyForward::Ignored;
+            }
+            if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.logo {
+                return KeyForward::Ignored;
+            }
+            if Self::is_ctrl_f6_passthrough(ev) {
+                if !down {
+                    return KeyForward::Ignored;
+                }
+                self.suppressed_keys
+                    .insert(SuppressedKey::F6Forwarded(tab_id));
+                let mut mods = ev.mods;
+                mods.ctrl = false;
+                mods.cmd = false;
+                self.send(HostMsg::Key {
+                    tab_id,
+                    down: true,
+                    text: None,
+                    named: Some("F6".to_owned()),
+                    mods: pack_mods(mods),
+                });
+                return KeyForward::Forwarded;
+            }
+        }
+        if (pending_seq && !matches!(ev.key, Key::Modifier { .. }))
+            || self.shell_shortcut.map_or_else(|| is_shell_shortcut(ev, tx), |f| f(ev, tx))
+        {
             return KeyForward::Ignored;
         }
-        if let Some(dir) = page_zoom_dir(ev) {
+        let page_edit = is_page_edit_shortcut_tx(ev, tx);
+        if !page_edit && let Some(dir) = page_zoom_dir(ev) {
             if down {
                 self.reset_zoom_wheel(tab_id);
                 self.step_zoom(tab_id, dir);
@@ -228,23 +404,21 @@ impl BrowserHost {
                 }
             }
         }
+        if !page_edit && let Some(kind) = page_reload_kind(ev, tx) {
+            if down {
+                self.record_suppressed_key(&ev.key);
+                match kind {
+                    PageReload::Normal => self.reload(tab_id),
+                    PageReload::IgnoreCache => self.reload_ignore_cache(tab_id),
+                }
+                return KeyForward::StateChanged;
+            }
+            return KeyForward::Forwarded;
+        }
         if let Key::Command(c) = ev.key
             && no_extra_mods
         {
-            let lc = c.to_ascii_lowercase();
-            if lc == 'r' {
-                if down {
-                    self.record_suppressed_key(&ev.key);
-                    if ev.mods.shift {
-                        self.reload_ignore_cache(tab_id);
-                    } else {
-                        self.reload(tab_id);
-                    }
-                    return KeyForward::StateChanged;
-                }
-                return KeyForward::Forwarded;
-            }
-            let cmd = match lc {
+            let cmd = match c.to_ascii_lowercase() {
                 'a' if !ev.mods.shift => Some("select_all"),
                 'c' if !ev.mods.shift => Some("copy"),
                 'v' if ev.mods.shift && self.caps.host_clipboard() => Some("paste_plain"),
@@ -261,10 +435,6 @@ impl BrowserHost {
                 }
                 return KeyForward::Forwarded;
             }
-        }
-        if down && !cfg!(target_os = "macos") && ev.mods.ctrl && !ev.mods.alt && !ev.mods.cmd && ev.key == Key::Function(5) {
-            self.reload_ignore_cache(tab_id);
-            return KeyForward::StateChanged;
         }
         // Every other chord and the function keys go to the page, as official leaves them there
         // (`keys.ts` `pageShortcut` forwards only the shell's own): Ctrl+P / S / U, Ctrl+Shift+I,

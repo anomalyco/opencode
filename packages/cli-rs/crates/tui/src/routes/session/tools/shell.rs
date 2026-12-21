@@ -59,6 +59,8 @@ struct Paint {
     output: String,
     background: bool,
     permission: bool,
+    /// In Quiet, where the live line alone spins.
+    still: bool,
 }
 
 impl Shell {
@@ -259,8 +261,10 @@ impl Inner {
         let theme = &self.theme.get();
         let expanded = self.expanded.get();
         let running = call.status == Status::Running || self.background_running();
+        let still = self.block.still();
+        let spins = running && !still;
         let output = self.output_text(call, expanded);
-        let max_chars = MAX_LINES * (call.width - 8 - if running { 2 } else { 0 }).max(20) as usize;
+        let max_chars = MAX_LINES * (call.width - 8 - if spins { 2 } else { 0 }).max(20) as usize;
         let prefix = if !call.workdir.is_empty() && call.workdir != "." {
             format!("cd {} && ", call.workdir)
         } else {
@@ -268,7 +272,7 @@ impl Inner {
         };
         let input = match &call.command {
             Some(command) if !command.is_empty() => {
-                format!("{}{prefix}{command}", if running { "" } else { "$ " })
+                format!("{}{prefix}{command}", if spins { "" } else { "$ " })
             }
             _ => String::new(),
         };
@@ -290,6 +294,7 @@ impl Inner {
             output: if expanded { output } else { collapsed.output },
             background: call.background,
             permission: call.permission,
+            still,
         };
         if self.painted.borrow().as_ref() == Some(&paint) {
             return;
@@ -315,13 +320,13 @@ impl Inner {
             text
         };
         if !paint.command {
-            if paint.running || paint.streaming {
+            if (paint.running || paint.streaming) && !paint.still {
                 body.add(&spinner(Spinner::new(app).label("Writing command…")));
             } else {
                 body.add(&text(Text::new(app, "Writing command…"), |theme| theme.text.muted));
             }
         } else {
-            if paint.running {
+            if paint.running && !paint.still {
                 let spinner = spinner(Spinner::new(app));
                 let input = limit(Text::new(app, paint.input.clone()).wrap(wrap).grow(1.0).min_width(0));
                 let painted = input.clone();

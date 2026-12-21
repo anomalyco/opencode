@@ -9,7 +9,6 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::OnceLock;
-#[cfg(unix)]
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -84,7 +83,7 @@ pub(super) fn cached_service_env(isolated: bool) -> BTreeMap<String, String> {
 fn apply_unix_shell_env(env: &mut BTreeMap<String, String>, shell_env: &BTreeMap<String, String>) {
     // Official deletes an inherited XDG_STATE_HOME when the user's shell didn't set one
     // (`environment.ts:53`), unless this run explicitly rooted dirs via RUNE_DIRS_ROOT.
-    if !shell_env.contains_key("XDG_STATE_HOME") && !crate::dirs::rooted() {
+    if !shell_env.contains_key("XDG_STATE_HOME") && !super::host::rooted() {
         env.remove("XDG_STATE_HOME");
     }
     for (k, v) in shell_env {
@@ -97,7 +96,7 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
     env.insert("OPENCODE_EXPERIMENTAL_FILEWATCHER".into(), "true".into());
     env.insert("OPENCODE_CLIENT".into(), "desktop".into());
 
-    if isolated && let Some(data) = crate::dirs::data() {
+    if isolated && let Some(data) = super::host::data_dir() {
         env.insert("XDG_STATE_HOME".into(), data.to_string_lossy().into_owned());
     }
 
@@ -267,6 +266,82 @@ fn parse_shell_env(out: &[u8]) -> BTreeMap<String, String> {
     env
 }
 
+/// Outcome of waiting for a child process while reading its stdout channel up to a deadline.
+pub(super) enum WaitOutput {
+    Exited(std::process::ExitStatus, Vec<u8>),
+    TimedOut,
+    Error(std::io::Error),
+}
+
+/// Waits for `child` to exit while capturing stdout from `rx` up to `timeout`.
+///
+/// Blocks on `rx` so stdout EOF wakes immediately instead of polling `try_wait` at 50 Hz. Each wait
+/// slice is capped at 250 ms so a child that already exited while a grandchild still holds stdout
+/// open is noticed without stalling the full `timeout` (matching the 250 ms post-exit drain grace).
+/// After EOF or disconnect, any remaining exit wait backs off exponentially (`1..=20 ms`) up to the
+/// same deadline before killing and reaping `child`.
+pub(super) fn wait_child_with_stdout(
+    child: &mut std::process::Child,
+    rx: &std::sync::mpsc::Receiver<Vec<u8>>,
+    timeout: Duration,
+) -> WaitOutput {
+    use std::sync::mpsc::RecvTimeoutError;
+    const EXIT_CHECK_SLICE: Duration = Duration::from_millis(250);
+    const MAX_REAP_BACKOFF: Duration = Duration::from_millis(20);
+
+    let deadline = rune::time::Instant::now() + timeout;
+    let output = loop {
+        let remaining = deadline.saturating_duration_since(rune::time::Instant::now());
+        match rx.recv_timeout(remaining.min(EXIT_CHECK_SLICE)) {
+            Ok(buf) => break buf,
+            Err(RecvTimeoutError::Disconnected) => break Vec::new(),
+            Err(RecvTimeoutError::Timeout) => match child.try_wait() {
+                Ok(Some(status)) => {
+                    let buf = if status.success() {
+                        rx.recv_timeout(EXIT_CHECK_SLICE).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    return WaitOutput::Exited(status, buf);
+                }
+                Ok(None) if rune::time::Instant::now() >= deadline => {
+                    child.kill().ok();
+                    child.wait().ok();
+                    return WaitOutput::TimedOut;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    child.kill().ok();
+                    child.wait().ok();
+                    return WaitOutput::Error(err);
+                }
+            },
+        }
+    };
+
+    let mut delay = Duration::from_millis(1);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return WaitOutput::Exited(status, output),
+            Ok(None) => {
+                let remaining = deadline.saturating_duration_since(rune::time::Instant::now());
+                if remaining.is_zero() {
+                    child.kill().ok();
+                    child.wait().ok();
+                    return WaitOutput::TimedOut;
+                }
+                std::thread::sleep(delay.min(remaining));
+                delay = (delay * 2).min(MAX_REAP_BACKOFF);
+            }
+            Err(err) => {
+                child.kill().ok();
+                child.wait().ok();
+                return WaitOutput::Error(err);
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 enum Probe {
     Loaded(BTreeMap<String, String>),
@@ -311,29 +386,14 @@ fn probe_shell(shell: &str, args: &[&str]) -> Probe {
         return Probe::Unavailable;
     }
 
-    let deadline = rune::time::Instant::now() + PROBE_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if rune::time::Instant::now() >= deadline => {
-                child.kill().ok();
-                child.wait().ok();
-                return Probe::Timeout;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(_) => {
-                child.kill().ok();
-                child.wait().ok();
-                return Probe::Unavailable;
-            }
+    match wait_child_with_stdout(&mut child, &rx, PROBE_TIMEOUT) {
+        WaitOutput::Exited(status, out) if status.success() => {
+            let env = parse_shell_env(&out);
+            if env.is_empty() { Probe::Unavailable } else { Probe::Loaded(env) }
         }
-    };
-    if !status.is_some_and(|s| s.success()) {
-        return Probe::Unavailable;
+        WaitOutput::Exited(..) | WaitOutput::Error(_) => Probe::Unavailable,
+        WaitOutput::TimedOut => Probe::Timeout,
     }
-    let out = rx.recv_timeout(Duration::from_millis(250)).unwrap_or_default();
-    let env = parse_shell_env(&out);
-    if env.is_empty() { Probe::Unavailable } else { Probe::Loaded(env) }
 }
 
 #[cfg(unix)]

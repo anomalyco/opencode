@@ -58,6 +58,10 @@ impl Platform for LocalizedPlatform {
         self.inner.install()
     }
 
+    fn install_with_click_epoch_us(&self, click_epoch_us: Option<u64>) -> Result<(), String> {
+        self.inner.install_with_click_epoch_us(click_epoch_us)
+    }
+
     fn relaunches(&self) -> bool {
         self.inner.relaunches()
     }
@@ -272,6 +276,11 @@ pub(crate) fn build_linux_config(
         format!("{pkg}/opencode-cli.version"),
         format!("{pkg}/apparmor-profile"),
     ];
+    linux.extra_share_files.extend(
+        opencode_i18n::BUNDLED_SHARE_FILES
+            .iter()
+            .map(|rel| format!("{pkg}/{rel}")),
+    );
     linux
 }
 

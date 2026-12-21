@@ -6,6 +6,7 @@
 //! tool errors render the declined card rather than a generic tool error box.
 
 use opencode_kit::model::{EnvSecretScope, ToolPayload, ToolStatus};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, TextStyle, Tx, col, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use serde_json::Value;
@@ -62,8 +63,7 @@ fn dismiss_inline<S: TimelineHost>(s: &mut S, form_id: &str, tx: &mut Tx) {
 }
 
 fn secret_card_frame(p: &Pal, call_id: &str, header: El, bottom: El) -> El {
-    col()
-        .key(format!("secret-card-{call_id}"))
+    with_prefixed_key("secret-card-", call_id, |k| col().key(k))
         .w_full()
         .max_w(CARD_W)
         .h(CARD_H)
@@ -79,12 +79,26 @@ fn secret_card_frame(p: &Pal, call_id: &str, header: El, bottom: El) -> El {
 }
 
 /// Renders the `request_secret` tool row (`SecretRequestTool`).
+#[inline]
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
+    crate::dock::secret::split_bridge::tool_view(s, p, session, id, status, payload)
+}
+
+/// Renders the `request_secret` tool row (`SecretRequestTool`).
+#[inline]
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
+    view_impl(s, p, session, id, status, payload)
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(crate) fn view_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
     let (input, metadata) = (payload.input(), payload.metadata());
     let err = payload.summary().error().filter(|_| *status == ToolStatus::Error);
     if *status == ToolStatus::Error && !is_cancelled_secret_error(&metadata, err) {
         let call = crate::tools::Call::from_payload(id, "request_secret", status, payload);
-        return col().key(format!("secret-err-{id}")).w_full().child(crate::tools::error::card(s, p, session, &call));
+        return with_prefixed_key("secret-err-", id, |k| col().key(k)).w_full().child(crate::tools::error::card(s, p, session, &call));
     }
     let info = parse_info(&input, &metadata);
     if !matches!(status, ToolStatus::Completed | ToolStatus::Error)
@@ -124,6 +138,7 @@ fn pending_card<S: TimelineHost>(s: &S, p: &Pal, call_id: &str, req: &PendingSec
             mut_draft: S::secret_draft_mut,
             on_dismiss: dismiss_inline::<S>,
             on_save: S::secret_save,
+            guard: None,
         },
     );
     secret_card_frame(p, call_id, header, action_row)

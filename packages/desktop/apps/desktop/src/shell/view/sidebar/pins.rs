@@ -23,8 +23,6 @@ pub(crate) fn draft_mark(p: &Pal) -> El {
     icon(&crate::view::tab_strip::DRAFT_PENCIL, 12.0).key("unsent-draft").color(p.icon_faint).help(t!("rune.sidebar.unsentDraft"))
 }
 
-pub(crate) fn draft_mark_right(p: &Pal) -> El { draft_mark(p).help_side(rune::Side::Right) }
-
 /// Narrow untracked draft-indicator stamp for titlebar and tab-strip cache gates: reads
 /// `s.composer` only while Settings covers a session so active typing never invalidates.
 pub(crate) fn draft_stamp(s: &App) -> (u64, bool) {
@@ -33,16 +31,6 @@ pub(crate) fn draft_stamp(s: &App) -> (u64, bool) {
         && r.shown.as_deref().is_some_and(|sh| !sh.starts_with("draft_"))
         && !rune::Tracked::untracked(&s.composer).text.trim().is_empty();
     (r.parked_drafts_version(), shown_under_settings)
-}
-
-/// Whether any inactive existing session tab in `indices` has unsent composer draft text.
-pub(crate) fn any_hidden_tab_draft(s: &App, indices: &[usize]) -> bool {
-    let current = if s.settings_open() { None } else { s.current_tab_str() };
-    indices.iter().any(|&i| {
-        s.tabs.get(i).is_some_and(|t| {
-            !t.is_draft() && current != Some(t.uid_str()) && session_has_draft(s, &t.server, &t.id, false)
-        })
-    })
 }
 
 /// Compact corner pencil badge for icon-only, compressed horizontal, and horizontal pinned tabs.
@@ -90,21 +78,6 @@ pub(crate) fn row_description(mark: Option<TabItemStatus>, muted: bool, has_draf
 /// Accessible description for a muted `role("tab")`: preserves both `"Muted"` and any underlying
 /// status (`Needs attention`, `Unread`, `Failed`, `Working`) that the muted bell replaced visually.
 pub(crate) fn muted_description(mark: Option<TabItemStatus>) -> String { row_description(mark, true, false) }
-
-pub(crate) fn inbox_draft_description(status: crate::inbox_model::InboxStatus) -> String {
-    use crate::inbox_model::InboxStatus;
-    if let InboxStatus::Queued(count) = status {
-        return format!("{}, {}", opencode_i18n::plural!("session.queue.count", count), t!("rune.sidebar.unsentDraft"));
-    }
-    let tab_status = match status {
-        InboxStatus::Working => Some(TabItemStatus::Busy),
-        InboxStatus::Approval | InboxStatus::Input => Some(TabItemStatus::Attention),
-        InboxStatus::Done => Some(TabItemStatus::Unread),
-        InboxStatus::Failed => Some(TabItemStatus::Failed),
-        InboxStatus::Ready | InboxStatus::Queued(_) => None,
-    };
-    row_description(tab_status, false, true)
-}
 
 /// The kit's decorated element wraps the entire tab. Reserve a column beside the
 /// pill so its title and close button keep their own space.

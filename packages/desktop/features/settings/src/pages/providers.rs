@@ -6,10 +6,11 @@ use opencode_i18n::t;
 use opencode_kit::integration::{ConnectionStatus, Integration};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::{self, Item, Menu as PopupMenu, MenuButton as _, PopupHost};
+use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, DialogSize, Fit, badge, button, dialog_window, sized_modal};
 use rune::machine::Effects;
 use rune::{Align, Color, Cursor, Cx, El, Key, KeyEvent, Link, LinkPaint, TextEdit, TextStyle, Tx, col, el, icon, row, spacer, text};
-use rune_kit::ButtonVariant;
+use rune_kit::{Button, ButtonVariant};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Pal, kit};
 
@@ -272,19 +273,115 @@ fn providers_page_frame(p: &Pal, switcher: Option<El>, connected_rows: Vec<El>, 
     page(p, "settings-providers-page", header_with(p, t!("settings.providers.title"), t!("settings.providers.description"), switcher), body)
 }
 
+struct AccountsMenuArgs {
+    anchor: String,
+    account_list: Vec<(String, String)>,
+    active_id: Option<String>,
+    has_identity: bool,
+    add_id: String,
+    provider_name: String,
+}
+
+struct OptionsMenuArgs {
+    anchor: String,
+    provider: String,
+    name: String,
+    active: Option<(String, String, Option<String>)>,
+    last: bool,
+}
+
+trait ProvidersOps {
+    fn wire_view_all(&self, el: El) -> El;
+    fn switcher(&self, p: &Pal) -> Option<El>;
+    fn wire_console_toggle(&self, el: El) -> El;
+    fn wire_console_item(&self, el: El, pid: String) -> El;
+    fn wire_disconnect(&self, btn: Button, id: String, name: String) -> Button;
+    fn wire_connect(&self, btn: Button, id: String) -> Button;
+    fn go_usage(&self, p: &Pal) -> Option<El>;
+    fn wire_rename(&self, input: rune_kit::TextInput) -> rune_kit::TextInput;
+    fn menu_open(&self, anchor: &str) -> bool;
+    fn wire_accounts_menu(&self, trigger: El, args: AccountsMenuArgs) -> El;
+    fn wire_options_menu(&self, dots: El, args: OptionsMenuArgs) -> El;
+}
+
+const _: Option<&dyn ProvidersOps> = None;
+
+impl<H: SettingsHost + PopupHost + 'static> ProvidersOps for H {
+    fn wire_view_all(&self, el: El) -> El {
+        el.on_link(|s: &mut H, _: &str, tx: &mut Tx| open_connect_from_settings(s, None, tx))
+    }
+    fn switcher(&self, p: &Pal) -> Option<El> {
+        super::servers::switcher(self, p)
+    }
+    fn wire_console_toggle(&self, el: El) -> El {
+        el.on_press(|s: &mut H, tx: &mut Tx| toggle_console_providers(s, tx))
+    }
+    fn wire_console_item(&self, el: El, pid: String) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| super::models::open_for_provider(s, &pid, tx))
+    }
+    fn wire_disconnect(&self, btn: Button, id: String, name: String) -> Button {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id, &name, tx))
+    }
+    fn wire_connect(&self, btn: Button, id: String) -> Button {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&id), tx))
+    }
+    fn go_usage(&self, p: &Pal) -> Option<El> {
+        super::go_usage::trigger(self, p)
+    }
+    fn wire_rename(&self, input: rune_kit::TextInput) -> rune_kit::TextInput {
+        input
+            .on_edit_opt(|s: &mut H| s.settings_pages_mut().accounts.field_mut())
+            .on_submit(|s: &mut H, tx: &mut Tx| step_accounts(s, Event::Submit, tx))
+            .on_key(|s: &mut H, ev: &KeyEvent, tx: &mut Tx| rename_key(s, ev, tx))
+    }
+    fn menu_open(&self, anchor: &str) -> bool {
+        self.popup().open_at(anchor)
+    }
+    fn wire_accounts_menu(&self, trigger: El, args: AccountsMenuArgs) -> El {
+        let AccountsMenuArgs { anchor, account_list, active_id, has_identity, add_id, provider_name } = args;
+        let anchor_click = anchor.clone();
+        trigger.menu_button(anchor, move |s: &mut H, tx: &mut Tx| {
+            let menu = build_accounts_popup_menu(&account_list, active_id.as_deref(), has_identity);
+            let (account_list, active_id, add_id, provider_name) =
+                (account_list.clone(), active_id.clone(), add_id.clone(), provider_name.clone());
+            popup::open(s, menu, anchor_click.clone(), tx, move |s: &mut H, picked, tx| {
+                handle_account_pick(s, picked, &add_id, active_id.as_deref(), &account_list, &provider_name, tx);
+            });
+        })
+    }
+    fn wire_options_menu(&self, dots: El, args: OptionsMenuArgs) -> El {
+        let OptionsMenuArgs { anchor, provider, name, active, last } = args;
+        let anchor_click = anchor.clone();
+        dots.menu_button(anchor, move |s: &mut H, tx: &mut Tx| {
+            let Some((cid, clabel, cidentity)) = active.clone() else { return };
+            let menu = build_options_popup_menu(cidentity.as_deref());
+            let target = AccountOptionTarget { provider: provider.clone(), name: name.clone(), cid, clabel, last, identity: cidentity };
+            popup::open(s, menu, anchor_click.clone(), tx, move |s: &mut H, picked, tx| {
+                handle_options_pick(s, picked, &target, tx);
+            });
+        })
+    }
+}
+
+#[inline]
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    view_inner(s, s, p)
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn SettingsHost, ops: &dyn ProvidersOps, p: &Pal) -> El {
     let integrations = s.integrations(None).unwrap_or_default();
     let integration = |pi: &ProviderRow| integrations.iter().find(|i| i.id == pi.integration.as_deref().unwrap_or(&pi.id)).map(std::sync::Arc::as_ref);
     let provider_rows = s.provider_rows(None);
     let managed = super::models::console_group(s);
     let (displayed, popular) = collect_provider_lists(s, &provider_rows, integrations, managed.as_ref());
     let rows: Vec<El> = displayed.iter().map(|pi| match &managed {
-        Some(cg) if cg.root_id == pi.id => console_row(s, p, pi, cg, integration(pi)),
-        _ => connected_row(s, p, pi, integration(pi)),
+        Some(cg) if cg.root_id == pi.id => console_row(s, ops, p, pi, cg, integration(pi)),
+        _ => connected_row(s, ops, p, pi, integration(pi)),
     }).collect();
-    let popular_rows: Vec<El> = popular.iter().map(|(id, name)| popular_row::<H>(p, id, name)).collect();
-    let more = view_all_face(p).on_link(|s: &mut H, _: &str, tx: &mut Tx| open_connect_from_settings(s, None, tx));
-    providers_page_frame(p, super::servers::switcher(s, p), rows, popular_rows, more)
+    let popular_rows: Vec<El> = popular.iter().map(|(id, name)| popular_row(ops, p, id, name)).collect();
+    let more = ops.wire_view_all(view_all_face(p));
+    providers_page_frame(p, ops.switcher(p), rows, popular_rows, more)
 }
 
 fn toggle_console_providers(s: &mut dyn SettingsHost, tx: &mut Tx) {
@@ -304,7 +401,7 @@ fn console_toggle_face(p: &Pal, count: usize, expanded: bool) -> El {
 
 #[inline(never)]
 fn console_item_face(p: &Pal, prov: &ProviderRow) -> El {
-    row().key(format!("settings-provider-console-item-{}", prov.id)).role("button").label(prov.name.clone())
+    with_prefixed_key("settings-provider-console-item-", &prov.id, |k| row().key(k)).role("button").label(prov.name.clone())
         .w_full().min_h(24.0).px(10.0).gap(2.0).center_y().radius(4.0).cursor(Cursor::Pointer).focus_default(p).hover(p.hover).hover_group_focus()
         .child(text(prov.name.clone()).font(super::NAME_REGULAR).color(p.text).truncate())
         .child(opencode_ui::style::turn_icon(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon), -std::f32::consts::FRAC_PI_2).mirror_in_rtl().group_opacity(0.0, 1.0))
@@ -322,7 +419,7 @@ fn console_row_frame(p: &Pal, pi_id: &str, workspace: &str, toggle: Option<El>, 
     if crate::rows_wrap() {
         header = header.wrap();
     }
-    let mut block = col().key(format!("settings-provider-{pi_id}")).w_full().child(header);
+    let mut block = with_prefixed_key("settings-provider-", pi_id, |k| col().key(k)).w_full().child(header);
     if let Some(items) = items {
         let list = col().key("settings-provider-console-list").w_full().gap(2.0).pb(10.0)
             .child(el().w_full().h(0.5).mb(6.0).fill(p.border)).children(items);
@@ -334,34 +431,30 @@ fn console_row_frame(p: &Pal, pi_id: &str, workspace: &str, toggle: Option<El>, 
 /// Connected OpenCode Console workspace row (`providers.tsx:551-612`, `settings.css:1079-1200`):
 /// `OpenCode` + workspace badge, expandable provider list where clicking any provider jumps to
 /// Settings › Models, expands its section, and scrolls/focuses it.
-fn console_row<H: SettingsHost + PopupHost + 'static>(
-    s: &H, p: &Pal, pi: &ProviderRow, cg: &super::models::ConsoleGroup, integration: Option<&Integration>,
+#[inline(never)]
+fn console_row(
+    s: &dyn SettingsHost, ops: &dyn ProvidersOps, p: &Pal, pi: &ProviderRow, cg: &super::models::ConsoleGroup, integration: Option<&Integration>,
 ) -> El {
     let expanded = s.settings_pages().console_expanded;
     let display = t!("provider.connect.opencode.name");
-    let toggle = (cg.providers.len() > 1).then(|| {
-        console_toggle_face(p, cg.providers.len(), expanded).on_press(|s: &mut H, tx: &mut Tx| toggle_console_providers(s, tx))
-    });
+    let toggle = (cg.providers.len() > 1).then(|| ops.wire_console_toggle(console_toggle_face(p, cg.providers.len(), expanded)));
     let accounts = integration.map(Integration::accounts).unwrap_or_default();
     let id = pi.integration.clone().unwrap_or_else(|| pi.id.clone());
     let trailing = if !accounts.is_empty() {
-        account_trailing(s, p, &pi.id, &id, display, integration)
+        account_trailing(s, ops, p, &pi.id, &id, display, integration)
     } else {
-        button(t!("common.disconnect"), ButtonVariant::GhostMuted)
-            .on_press(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id, display, tx))
-            .build(&kit(p))
+        ops.wire_disconnect(button(t!("common.disconnect"), ButtonVariant::GhostMuted), id, display.to_owned()).build(&kit(p))
     };
     let items = expanded.then(|| {
-        cg.providers.iter().map(|prov| {
-            let pid = prov.id.clone();
-            console_item_face(p, prov).on_press(move |s: &mut H, tx: &mut Tx| super::models::open_for_provider(s, &pid, tx))
-        }).collect()
+        cg.providers.iter().map(|prov| ops.wire_console_item(console_item_face(p, prov), prov.id.clone())).collect()
     });
     console_row_frame(p, &pi.id, &cg.workspace, toggle, trailing, items)
 }
 
-fn account_trailing<H: SettingsHost + PopupHost + 'static>(
-    s: &H,
+#[inline(never)]
+fn account_trailing(
+    s: &dyn SettingsHost,
+    ops: &dyn ProvidersOps,
     p: &Pal,
     provider: &str,
     id: &str,
@@ -373,17 +466,21 @@ fn account_trailing<H: SettingsHost + PopupHost + 'static>(
     // An account made with the provider's own method doesn't stand in for its identity's sign-in.
     let status = accounts.first().and_then(|a| a.status.as_ref()).or_else(|| integration.and_then(|i| i.status.as_deref()));
     if let Some(status) = status {
-        e = e.child(sign_in_button::<H>(p, id, status));
+        e = e.child(sign_in_button(ops, p, id, status));
     }
-    e.child(account_menu(s, p, provider, id, name, integration))
+    e.child(account_menu(s, ops, p, provider, id, name, integration))
 }
 
 /// "Needs sign-in", which opens the provider's connect step.
-fn sign_in_button<H: SettingsHost + PopupHost + 'static>(p: &Pal, id: &str, status: &ConnectionStatus) -> El {
-    let (again, warning) = (id.to_owned(), p.warning);
-    let btn = button(t!("dialog.provider.needsSignIn"), ButtonVariant::GhostMuted)
-        .label_with(move |font, _| text(t!("dialog.provider.needsSignIn")).font(font).color(warning))
-        .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&again), tx))
+#[inline(never)]
+fn sign_in_button(ops: &dyn ProvidersOps, p: &Pal, id: &str, status: &ConnectionStatus) -> El {
+    let warning = p.warning;
+    let btn = ops
+        .wire_connect(
+            button(t!("dialog.provider.needsSignIn"), ButtonVariant::GhostMuted)
+                .label_with(move |font, _| text(t!("dialog.provider.needsSignIn")).font(font).color(warning)),
+            id.to_owned(),
+        )
         .build(&kit(p))
         .key("settings-provider-sign-in");
     if status.message.is_empty() {
@@ -405,27 +502,27 @@ fn connected_row_frame(p: &Pal, pi: &ProviderRow, integration: Option<&Integrati
         text(t!("settings.providers.connected.environmentDescription"))
             .key("settings-provider-env-hint").font(super::NAME_REGULAR).color(p.muted).pr(12.0).group_opacity(0.0, 1.0)
     }));
-    row().key(format!("settings-provider-{}", pi.id)).w_full().min_h(48.0).py(10.0).gap(16.0).center_y()
+    with_prefixed_key("settings-provider-", &pi.id, |k| row().key(k)).w_full().min_h(48.0).py(10.0).gap(16.0).center_y()
         .hover_group_focus().child(lead).children(go_usage).children(trailing)
 }
 
-fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &ProviderRow, integration: Option<&Integration>) -> El {
+#[inline(never)]
+fn connected_row(s: &dyn SettingsHost, ops: &dyn ProvidersOps, p: &Pal, pi: &ProviderRow, integration: Option<&Integration>) -> El {
     let accounts = integration.map(Integration::accounts).unwrap_or_default();
     let can_disconnect = integration.is_some_and(|i| i.connections.iter().any(|c| c.credential));
     let env_connected = integration.is_some_and(|i| i.connections.iter().any(|c| !c.credential));
     let id = pi.integration.clone().unwrap_or_else(|| pi.id.clone());
     let trailing = if !accounts.is_empty() {
-        Some(account_trailing(s, p, &pi.id, &id, &pi.name, integration))
+        Some(account_trailing(s, ops, p, &pi.id, &id, &pi.name, integration))
     } else if let Some(status) = integration.and_then(|i| i.status.as_deref()) {
         // A sign-in nobody has made yet, such as a company identity's, has no account to carry it.
-        Some(sign_in_button::<H>(p, &id, status))
+        Some(sign_in_button(ops, p, &id, status))
     } else if can_disconnect {
-        let name = pi.name.clone();
-        Some(button(t!("common.disconnect"), ButtonVariant::GhostMuted).on_press(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id, &name, tx)).build(&kit(p)))
+        Some(ops.wire_disconnect(button(t!("common.disconnect"), ButtonVariant::GhostMuted), id, pi.name.clone()).build(&kit(p)))
     } else {
         None
     };
-    let go_usage = (pi.id == "opencode-go").then(|| super::go_usage::trigger(s, p)).flatten();
+    let go_usage = (pi.id == "opencode-go").then(|| ops.go_usage(p)).flatten();
     connected_row_frame(p, pi, integration, go_usage, trailing, env_connected)
 }
 
@@ -437,20 +534,20 @@ fn popular_row_frame(p: &Pal, id: &str, name: &str, connect_btn: El) -> El {
     }
     let copy = col().grow(1.0).shrink().min_w(0.0).gap(6.0).child(main).children(note(id).map(|n| text(n).font(BODY).color(p.muted).wrap()));
     let mark_ink = if id == "opencode" { if p.dark { Color::WHITE } else { Color::BLACK } } else { p.icon };
-    row().key(format!("settings-popular-{id}")).w_full().py(16.0).gap(16.0).center_y()
+    with_prefixed_key("settings-popular-", id, |k| row().key(k)).w_full().py(16.0).gap(16.0).center_y()
         .child(row().grow(1.0).shrink().min_w(0.0).gap(8.0).child(widgets::provider_mark(id, mark_ink)).child(copy))
         .child(connect_btn)
 }
 
-fn popular_row<H: SettingsHost + 'static>(p: &Pal, id: &str, name: &str) -> El {
-    let open = id.to_owned();
-    let btn = button(t!("common.connect"), ButtonVariant::Neutral).icon(&ic::PLUS)
-        .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&open), tx))
-        .build(&kit(p)).key(format!("settings-connect-{id}"));
+#[inline(never)]
+fn popular_row(ops: &dyn ProvidersOps, p: &Pal, id: &str, name: &str) -> El {
+    let btn = ops.wire_connect(button(t!("common.connect"), ButtonVariant::Neutral).icon(&ic::PLUS), id.to_owned()).build(&kit(p));
+    let btn = with_prefixed_key("settings-connect-", id, |k| btn.key(k));
     popular_row_frame(p, id, name, btn)
 }
 
-fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider: &str, id: &str, name: &str, integration: Option<&Integration>) -> El {
+#[inline(never)]
+fn account_menu(s: &dyn SettingsHost, ops: &dyn ProvidersOps, p: &Pal, provider: &str, id: &str, name: &str, integration: Option<&Integration>) -> El {
     let accounts = integration.map(Integration::accounts).unwrap_or_default();
     let has_identity = integration.and_then(Integration::identity_account).is_some();
     let active = accounts.first().map(|a| (a.id.clone(), a.label.clone(), a.identity.clone()));
@@ -458,47 +555,32 @@ fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider:
         && row == provider
         && credential == active_id
     {
-        return rune_kit::TextInput::new(field)
+        let input = rune_kit::TextInput::new(field)
             .label(t!("settings.providers.account.name"))
             .width(Some(240.0))
             .spellcheck(s.settings().spellcheck)
             .dir(rune::Direction::Auto)
-            .selection_style(p.field_selection)
-            .on_edit_opt(|s: &mut H| s.settings_pages_mut().accounts.field_mut())
-            .on_submit(|s: &mut H, tx: &mut Tx| step_accounts(s, Event::Submit, tx))
-            .on_key(|s: &mut H, ev: &KeyEvent, tx: &mut Tx| rename_key(s, ev, tx))
-            .build(&kit(p));
+            .selection_style(p.field_selection);
+        return ops.wire_rename(input).build(&kit(p));
     }
     let label = active.as_ref().map(|a| a.1.clone()).unwrap_or_default();
     let accounts_anchor = format!("settings-provider-accounts-{provider}");
     let options_anchor = format!("settings-provider-options-{provider}");
-    let accounts_open = s.popup().open_at(&accounts_anchor);
-    let options_open = s.popup().open_at(&options_anchor);
+    let accounts_open = ops.menu_open(&accounts_anchor);
+    let options_open = ops.menu_open(&options_anchor);
     let active_id = active.as_ref().map(|a| a.0.clone());
     let account_list = sorted_account_list(integration);
-    let (add_id, provider_name, accounts_anchor_click) = (id.to_owned(), name.to_owned(), accounts_anchor.clone());
-    let trigger = accounts_trigger_face(p, accounts_anchor.clone(), label, accounts_open)
-        .menu_button(accounts_anchor, move |s: &mut H, tx: &mut Tx| {
-            let menu = build_accounts_popup_menu(&account_list, active_id.as_deref(), has_identity);
-            let (account_list, active_id, add_id, provider_name) =
-                (account_list.clone(), active_id.clone(), add_id.clone(), provider_name.clone());
-            popup::open(s, menu, accounts_anchor_click.clone(), tx, move |s: &mut H, picked, tx| {
-                handle_account_pick(s, picked, &add_id, active_id.as_deref(), &account_list, &provider_name, tx);
-            });
-        });
+    let trigger_face = accounts_trigger_face(p, &accounts_anchor, label, accounts_open);
+    let trigger = ops.wire_accounts_menu(
+        trigger_face,
+        AccountsMenuArgs { anchor: accounts_anchor, account_list, active_id, has_identity, add_id: id.to_owned(), provider_name: name.to_owned() },
+    );
     let options_label = t!("dialog.provider.accounts.options", account = active.as_ref().map(|a| a.1.as_str()).unwrap_or_default());
-    let (opt_provider, opt_name, opt_active, opt_last) = (provider.to_owned(), name.to_owned(), active, accounts.len() == 1);
-    let options_anchor_click = options_anchor.clone();
-    let dots = options_dots_face(p, options_anchor.clone(), options_label, options_open)
-        .menu_button(options_anchor, move |s: &mut H, tx: &mut Tx| {
-            let Some((cid, clabel, cidentity)) = opt_active.clone() else { return };
-            let menu = build_options_popup_menu(cidentity.as_deref());
-            let (opt_provider, opt_name) = (opt_provider.clone(), opt_name.clone());
-            let target = AccountOptionTarget { provider: opt_provider, name: opt_name, cid, clabel, last: opt_last, identity: cidentity };
-            popup::open(s, menu, options_anchor_click.clone(), tx, move |s: &mut H, picked, tx| {
-                handle_options_pick(s, picked, &target, tx);
-            });
-        });
+    let dots_face = options_dots_face(p, &options_anchor, options_label, options_open);
+    let dots = ops.wire_options_menu(
+        dots_face,
+        OptionsMenuArgs { anchor: options_anchor, provider: provider.to_owned(), name: name.to_owned(), active, last: accounts.len() == 1 },
+    );
     row().key("settings-provider-account-actions").gap(0.0).center_y().child(trigger).child(dots)
 }
 
@@ -510,7 +592,7 @@ fn sorted_account_list(integration: Option<&Integration>) -> Vec<(String, String
 }
 
 #[inline(never)]
-fn accounts_trigger_face(p: &Pal, key: String, label: String, open: bool) -> El {
+fn accounts_trigger_face(p: &Pal, key: &str, label: String, open: bool) -> El {
     button(label.clone(), ButtonVariant::GhostMuted)
         .label_with(move |font, ink| row().gap(6.0).center_y().child(text(label.clone()).font(font).color(ink).truncate()).child(icon(&ic::CHEVRON_DOWN, 16.0).color(ink)))
         .expanded(open)
@@ -519,7 +601,7 @@ fn accounts_trigger_face(p: &Pal, key: String, label: String, open: bool) -> El 
 }
 
 #[inline(never)]
-fn options_dots_face(p: &Pal, key: String, label: String, open: bool) -> El {
+fn options_dots_face(p: &Pal, key: &str, label: String, open: bool) -> El {
     el().key(key).role("button").label(label).size(32.0, 32.0).radius(6.0).center().focus_default(p)
         .fill(if open { p.pressed } else { Color::TRANSPARENT }).hover(if open { p.pressed } else { p.hover }).press(p.pressed)
         .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted))

@@ -19,6 +19,7 @@ pub(crate) struct Inbox {
 }
 
 impl Inbox {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn channel(tx: Sender<WorkerCmd>) -> Inbox {
         Inbox { tx, waker: None }
     }

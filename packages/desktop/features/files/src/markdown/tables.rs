@@ -5,7 +5,6 @@
 //! ordinals `1..=N` = body rows) while caching one compiled [`TablePlan`] per visible table on
 //! [`super::cache::VirtualSlot`].
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::size_of;
 use std::ops::Range;
@@ -16,9 +15,9 @@ use opencode_ui::style::{markdown_mark, markdown_style};
 use rune::{Direction, El, el};
 use rune_kit::Markdown;
 use rune_kit::markdown::TablePlan;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::index::{RowEntry, VirtualDoc, decode_dir_flag, uses_ref_defs_flag};
+use super::index::{FLAG_HAS_MATH, RowEntry, VirtualDoc, decode_dir_flag, uses_ref_defs_flag};
 use super::configure_markdown_slice;
 use crate::FilesHost;
 
@@ -58,6 +57,11 @@ impl SplitTableMeta {
     pub(super) fn inherited_dir(&self) -> Option<Direction> {
         decode_dir_flag(self.flags)
     }
+
+    #[inline]
+    pub(super) fn has_math(&self) -> bool {
+        (self.flags & FLAG_HAS_MATH) != 0
+    }
 }
 
 /// Emits split header + body-row [`RowEntry`] items for a tall top-level `Block::Table`.
@@ -79,11 +83,16 @@ pub(super) fn try_push_split_table(
         return false;
     };
     let table_idx = split_tables.len() as u16;
+    let table_flags = if src.get(src_range.clone()).is_some_and(rune_kit::math::may_have_math) {
+        flags | FLAG_HAS_MATH
+    } else {
+        flags
+    };
     split_tables.push(SplitTableMeta {
         src_start: src_range.start as u32,
         src_end: src_range.end as u32,
         body_rows: body_rows as u32,
-        flags,
+        flags: table_flags,
     });
     for (ordinal, piece) in piece_ranges.into_iter().enumerate() {
         let piece_top = if ordinal == 0 { top_margin } else { 0.0 };
@@ -164,7 +173,7 @@ struct CachedTablePlan {
 /// `tls_estimated_bytes()`.
 #[derive(Default)]
 pub(super) struct TablePlanCache {
-    entries: HashMap<u16, CachedTablePlan>,
+    entries: FxHashMap<u16, CachedTablePlan>,
     tick: u64,
 }
 
@@ -341,8 +350,107 @@ fn build_table_plan<H: FilesHost + 'static>(
         highlights,
         Vec::new(),
         inherited_dir,
+        false,
     )
     .table_plan(0, &style)
+}
+
+type TableHighlight = (Vec<Range<usize>>, rune_kit::Highlight);
+type BuildTablePlan<'a> = &'a dyn Fn(String, Vec<TableHighlight>, Option<Direction>) -> Option<TablePlan>;
+
+struct RenderPieceArgs<'a> {
+    p: &'a Pal,
+    layout_stamp: u64,
+    vdoc: &'a VirtualDoc,
+    body: &'a str,
+    find_view: Option<&'a super::MdView>,
+    cache: &'a std::cell::RefCell<TablePlanCache>,
+    table_idx: u16,
+    ordinal: u32,
+}
+
+#[inline(never)]
+fn render_piece_inner(args: RenderPieceArgs<'_>, build: BuildTablePlan<'_>) -> El {
+    let Some(&table) = args.vdoc.split_tables.get(args.table_idx as usize) else {
+        return el();
+    };
+    let Some(raw_slice) = args.body.get(table.src_range()) else {
+        return el();
+    };
+    let (mr, f_stamp) = match args.find_view {
+        Some(v) if !v.matches.is_empty() => {
+            let mr = matches_in_range(&v.matches, table.src_range());
+            let st = table_find_stamp(&v.matches, &v.applied, v.active, &mr);
+            (mr, st)
+        }
+        _ => (0..0, 0),
+    };
+    // `build_table_plan` computes geometry without polling inline math (cells poll math during
+    // `render_header` / `render_body_row`), so key math-bearing tables directly on `MATH_GEN`.
+    let table_math_ver = if table.has_math() { super::math_gen_tracked() } else { 0 };
+    let mut sh = DefaultHasher::new();
+    (args.layout_stamp, f_stamp, table_math_ver).hash(&mut sh);
+    let plan_stamp = sh.finish();
+
+    let cached = args.cache.borrow_mut().get_with_stamp(args.table_idx, plan_stamp);
+    let plan = match cached {
+        Some(plan) => plan,
+        None => {
+            let base_off = table.src_start as usize;
+            let active_in_table = args.find_view.filter(|v| mr.contains(&v.active)).map(|v| v.active);
+            let shifted_matches: Vec<TableHighlight> = match args.find_view {
+                Some(v) if !mr.is_empty() => (mr.start..mr.end)
+                    .filter_map(|mi| {
+                        let ranges = v.matches.get(mi)?;
+                        let local: Vec<Range<usize>> = ranges
+                            .iter()
+                            .filter_map(|r| {
+                                let a = r.start.saturating_sub(base_off);
+                                let b = r.end.saturating_sub(base_off).min(raw_slice.len());
+                                (a < b).then_some(a..b)
+                            })
+                            .collect();
+                        (!local.is_empty()).then(|| {
+                            (local, markdown_mark(args.p, mi, Some(mi) == active_in_table))
+                        })
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let render_src = if table.uses_ref_defs() && !args.vdoc.ref_defs.is_empty() {
+                format!("{raw_slice}\n\n{}", args.vdoc.ref_defs)
+            } else {
+                raw_slice.to_owned()
+            };
+            let approx_bytes = render_src
+                .len()
+                .saturating_mul(4)
+                .saturating_add((table.body_rows as usize).saturating_mul(64));
+            let Some(built) = build(render_src, shifted_matches, table.inherited_dir()) else {
+                return el();
+            };
+            if args.cache.borrow_mut().insert(
+                args.table_idx,
+                args.layout_stamp,
+                plan_stamp,
+                built.clone(),
+                approx_bytes,
+            ) {
+                super::cache::enforce_budget_after_growth();
+            }
+            built
+        }
+    };
+    if args.ordinal == 0 {
+        plan.render_header()
+    } else {
+        let body_idx = (args.ordinal - 1) as usize;
+        if body_idx < plan.body_row_count() {
+            plan.render_body_row(body_idx)
+        } else {
+            el()
+        }
+    }
 }
 
 /// Renders piece `ordinal` (`0` = header, `1..=N` = body row `ordinal - 1`) of split table
@@ -363,88 +471,10 @@ pub(super) fn render_piece<H: FilesHost + 'static>(
     table_idx: u16,
     ordinal: u32,
 ) -> El {
-    let Some(&table) = vdoc.split_tables.get(table_idx as usize) else {
-        return el();
-    };
-    let Some(raw_slice) = body.get(table.src_range()) else {
-        return el();
-    };
-    let (mr, f_stamp) = match find_view {
-        Some(v) if !v.matches.is_empty() => {
-            let mr = matches_in_range(&v.matches, table.src_range());
-            let st = table_find_stamp(&v.matches, &v.applied, v.active, &mr);
-            (mr, st)
-        }
-        _ => (0..0, 0),
-    };
-    let mut sh = DefaultHasher::new();
-    (layout_stamp, f_stamp).hash(&mut sh);
-    let plan_stamp = sh.finish();
-
-    let cached = cache.borrow_mut().get_with_stamp(table_idx, plan_stamp);
-    let plan = match cached {
-        Some(plan) => plan,
-        None => {
-            let base_off = table.src_start as usize;
-            let active_in_table = find_view.filter(|v| mr.contains(&v.active)).map(|v| v.active);
-            let shifted_matches: Vec<(Vec<Range<usize>>, rune_kit::Highlight)> = match find_view {
-                Some(v) if !mr.is_empty() => (mr.start..mr.end)
-                    .filter_map(|mi| {
-                        let ranges = v.matches.get(mi)?;
-                        let local: Vec<Range<usize>> = ranges
-                            .iter()
-                            .filter_map(|r| {
-                                let a = r.start.saturating_sub(base_off);
-                                let b = r.end.saturating_sub(base_off).min(raw_slice.len());
-                                (a < b).then_some(a..b)
-                            })
-                            .collect();
-                        (!local.is_empty()).then(|| {
-                            (local, markdown_mark(p, mi, Some(mi) == active_in_table))
-                        })
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let render_src = if table.uses_ref_defs() && !vdoc.ref_defs.is_empty() {
-                format!("{raw_slice}\n\n{}", vdoc.ref_defs)
-            } else {
-                raw_slice.to_owned()
-            };
-            let approx_bytes = render_src
-                .len()
-                .saturating_mul(4)
-                .saturating_add((table.body_rows as usize).saturating_mul(64));
-            let Some(built) = build_table_plan::<H>(
-                p,
-                read_w,
-                sid,
-                path,
-                base,
-                found,
-                render_src,
-                shifted_matches,
-                table.inherited_dir(),
-            ) else {
-                return el();
-            };
-            if cache
-                .borrow_mut()
-                .insert(table_idx, layout_stamp, plan_stamp, built.clone(), approx_bytes)
-            {
-                super::cache::enforce_budget_after_growth();
-            }
-            built
-        }
-    };
-    if ordinal == 0 {
-        plan.render_header()
-    } else {
-        let body_idx = (ordinal - 1) as usize;
-        if body_idx < plan.body_row_count() {
-            plan.render_body_row(body_idx)
-        } else {
-            el()
-        }
-    }
+    render_piece_inner(
+        RenderPieceArgs { p, layout_stamp, vdoc, body, find_view, cache, table_idx, ordinal },
+        &|render_src, shifted_matches, inherited_dir| {
+            build_table_plan::<H>(p, read_w, sid, path, base, found, render_src, shifted_matches, inherited_dir)
+        },
+    )
 }

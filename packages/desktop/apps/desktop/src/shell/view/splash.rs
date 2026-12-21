@@ -554,7 +554,7 @@ pub(super) fn view(s: &App, p: &Pal, cx: &Cx<App>, safe: [f32; 4], reduced_motio
             el().key("first-launch-splash-drag")
                 .pin(Some(0.0), Some(0.0), Some(c.caption_w), None)
                 .h(top_pad)
-                .window_drag()
+                .window_drag_thresholded()
                 .unmirrored()
         }))
         .children(mark);

@@ -84,6 +84,7 @@ struct TabGridCache {
     vis: TabVis,
     style_sig: Option<RowStyleSig>,
     last_gen: u64,
+    last_row_offset: usize,
     last_snap: Weak<TerminalSnapshot>,
     /// Viewport-indexed rows from the previous build (`len <= slot_rows`).
     slots: Vec<SlotRow>,
@@ -205,6 +206,16 @@ pub(crate) fn has_cached_rows() -> bool {
     GRID_ROWS.with_borrow(|cache| !cache.is_empty())
 }
 
+/// Whether `GRID_ROWS` holds only `tab_id` and it is already marked wide/story-visible.
+pub(crate) fn only_cached_tab_is_shown(tab_id: &str) -> bool {
+    GRID_ROWS.with_borrow(|cache| {
+        cache.len() == 1
+            && cache
+                .get(tab_id)
+                .is_some_and(|e| matches!(e.vis, TabVis::Shown { narrow: false, .. }))
+    })
+}
+
 /// Zero-allocation visibility scan across tabs owned by `pane` (tabs owned by other windows in a
 /// multi-window session are left untouched). Returns `(has_expired, next_future_expiry)`.
 pub(crate) fn scan_hidden_rows(
@@ -321,6 +332,7 @@ pub(super) fn build_rows(
     cell_h: f32,
     scale: f32,
     slot_rows: usize,
+    row_offset: usize,
     shown: bool,
     narrow: bool,
 ) -> Vec<Rc<GridRow>> {
@@ -339,6 +351,7 @@ pub(super) fn build_rows(
                 },
                 style_sig: None,
                 last_gen: u64::MAX,
+                last_row_offset: 0,
                 last_snap: Weak::new(),
                 slots: Vec::with_capacity(slot_rows),
                 scratch: Vec::with_capacity(slot_rows),
@@ -352,9 +365,10 @@ pub(super) fn build_rows(
             tab_cache.vis = TabVis::Hidden { since: now };
         }
 
-        // Tier 0: identical live snapshot Arc (via Weak to prevent ABA reuse) + generation + style + row count.
+        // Tier 0: identical live snapshot Arc (via Weak to prevent ABA reuse) + generation + offset + style + row count.
         if tab_cache.style_sig == Some(style_sig)
             && tab_cache.last_gen == snap_gen
+            && tab_cache.last_row_offset == row_offset
             && tab_cache.last_snap.upgrade().is_some_and(|prev| Arc::ptr_eq(&prev, snap))
             && tab_cache.slots.len() == slot_rows
         {
@@ -378,7 +392,7 @@ pub(super) fn build_rows(
         let mut rows = Vec::with_capacity(slot_rows);
 
         for idx in 0..slot_rows {
-            let Some(row_data) = snap.screen_rows.get(idx) else {
+            let Some(row_data) = snap.screen_rows.get(row_offset.saturating_add(idx)) else {
                 let blank = empty_row.get_or_insert_with(|| CachedGridRow {
                     row: Rc::new(GridRow::new(String::new(), Vec::new(), style)),
                     est_bytes: std::mem::size_of::<GridRow>(),
@@ -441,6 +455,7 @@ pub(super) fn build_rows(
             lookup.shrink_to(0);
         }
         tab_cache.last_gen = snap_gen;
+        tab_cache.last_row_offset = row_offset;
         tab_cache.last_snap = Arc::downgrade(snap);
         rows
     })

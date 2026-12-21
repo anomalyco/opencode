@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Beat, Color, Easing, El, Sequence, Tx, el};
 
 use crate::App;
@@ -15,6 +16,9 @@ use crate::App;
 /// Kernel slot holding per-window pill attention lifecycle state (zero fields on `struct App`).
 pub(crate) static PILL_ATTENTION: opencode_kernel::Slot<AttentionRuntime> =
     opencode_kernel::Slot::new();
+
+/// Unique even ASCII `WakeKey` (`b"pill_atp"`, LSB `0`) for titlebar pill attention bursts.
+const PILL_ATTENTION_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7069_6c6c_5f61_7470);
 
 /// Sample cadence for ambient Update pill loops so they never spin at 120 Hz.
 const AMBIENT_FPS: f32 = 30.0;
@@ -227,6 +231,23 @@ pub(crate) struct AttentionRuntime {
     version: u64,
     known: RefCell<BTreeMap<&'static str, Identity>>,
     observed: RefCell<Vec<(&'static str, Identity, f64)>>,
+    /// Earliest playing-burst deadline currently armed under [`PILL_ATTENTION_WAKE_KEY`].
+    armed_wake: Cell<Option<f64>>,
+}
+
+fn sync_wake(armed: &Cell<Option<f64>>, due: Option<f64>, tx: &mut Tx) {
+    if let Some(at) = due.filter(|d| d.is_finite()) {
+        let clock = tx.clock();
+        if armed.get().is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits()) {
+            return;
+        }
+        armed.set(Some(at));
+        tx.wake_at_key(PILL_ATTENTION_WAKE_KEY, at);
+        return;
+    }
+    if armed.take().is_some() {
+        tx.cancel_wake(PILL_ATTENTION_WAKE_KEY);
+    }
 }
 
 fn time_scale(app: &App) -> f64 {
@@ -273,6 +294,7 @@ pub fn on_window_focus(app: &mut App, focused: bool, tx: &mut Tx) -> bool {
             && rt.pills.is_empty()
             && rt.observed.borrow().is_empty()
         {
+            sync_wake(&rt.armed_wake, None, tx);
             return false;
         }
         fx
@@ -318,9 +340,7 @@ pub fn on_window_focus(app: &mut App, focused: bool, tx: &mut Tx) -> bool {
         let rt = app.kernel.slots.get_mut(&PILL_ATTENTION);
         rt.version = rt.version.wrapping_add(1);
     }
-    if let Some(due_clock) = earliest_due {
-        tx.wake_at(due_clock);
-    }
+    sync_wake(&app.kernel.slots.untracked(&PILL_ATTENTION).armed_wake, earliest_due, tx);
     changed
 }
 
@@ -388,6 +408,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         let has_obs = !rt.observed.borrow().is_empty();
         let has_playing = rt.pills.values().any(PillState::is_playing);
         if !has_obs && !has_playing {
+            sync_wake(&rt.armed_wake, None, tx);
             return false;
         }
         if has_obs { std::mem::take(&mut *rt.observed.borrow_mut()) } else { Vec::new() }
@@ -407,9 +428,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     _ => None,
                 })
                 .reduce(f64::min);
-            if let Some(due_clock) = earliest {
-                tx.wake_at(due_clock);
-            }
+            sync_wake(&rt.armed_wake, earliest, tx);
             return false;
         }
     }
@@ -438,9 +457,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             rt.version = rt.version.wrapping_add(1);
         }
     }
-    if let Some(due_clock) = earliest_due {
-        tx.wake_at(due_clock);
-    }
+    sync_wake(&app.kernel.slots.untracked(&PILL_ATTENTION).armed_wake, earliest_due, tx);
     changed
 }
 
@@ -518,9 +535,28 @@ impl Cue {
     pub fn ring(self, side: f32, ink: Color) -> Option<El> {
         let burst = self.0?;
         let seq = Sequence::new(RING_3X).fps(AMBIENT_FPS);
+        let mut key_buf = [0u8; 20];
+        let mut key_at = key_buf.len();
+        let mut n = burst;
+        loop {
+            key_at -= 1;
+            key_buf[key_at] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        let burst_digits = std::str::from_utf8(&key_buf[key_at..]).unwrap_or("0");
         Some(
-            el().key(format!("attention-ring-{burst}")).absolute(0.0, 0.0).size(side, side).radius(side / 2.0).border(1.5, ink)
-                .sequence(seq).paint_order(-1).inert().a11y_hidden(),
+            with_prefixed_key("attention-ring-", burst_digits, |k| el().key(k))
+                .absolute(0.0, 0.0)
+                .size(side, side)
+                .radius(side / 2.0)
+                .border(1.5, ink)
+                .sequence(seq)
+                .paint_order(-1)
+                .inert()
+                .a11y_hidden(),
         )
     }
 }
@@ -531,9 +567,8 @@ impl Cue {
 /// (`titlebar-pill-halo-`, never `plugin-titlebar-`), so unmounting a finished burst never remounts
 /// the pill.
 pub fn halo(key: &str, side: f32, vertical: bool, ring: Option<El>, group: El) -> El {
-    let slot = el().key(format!("titlebar-pill-ring-{key}")).size(side, side).children(ring);
-    let track = rune::row()
-        .key(format!("titlebar-pill-ring-track-{key}"))
+    let slot = with_prefixed_key("titlebar-pill-ring-", key, |k| el().key(k)).size(side, side).children(ring);
+    let track = with_prefixed_key("titlebar-pill-ring-track-", key, |k| rune::row().key(k))
         .absolute(0.0, 0.0)
         .w_full()
         .h(side)
@@ -541,5 +576,5 @@ pub fn halo(key: &str, side: f32, vertical: bool, ring: Option<El>, group: El) -
         .inert()
         .a11y_hidden();
     let track = if vertical { track } else { track.justify_end() }.child(slot);
-    el().key(format!("titlebar-pill-halo-{key}")).h(side).min_w(side).child(track).child(group)
+    with_prefixed_key("titlebar-pill-halo-", key, |k| el().key(k)).h(side).min_w(side).child(track).child(group)
 }

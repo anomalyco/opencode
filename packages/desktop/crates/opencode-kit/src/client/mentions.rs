@@ -20,15 +20,18 @@ impl Server {
     /// `prompt` with the files its comments mention that exist, as `file://` references
     /// under the session's folder: `directory`, else the one `session` is in. Each goes once,
     /// and not when the prompt already attaches it.
-    pub(crate) fn with_mentions<'a>(&self, directory: Option<&str>, session: &str, prompt: &'a Prompt) -> Cow<'a, Prompt> {
+    pub(crate) async fn with_mentions<'a>(&self, directory: Option<&str>, session: &str, prompt: &'a Prompt) -> Cow<'a, Prompt> {
         let mentions = crate::quote::mentions(&prompt.comments);
         if mentions.is_empty() || prompt.command.is_some() {
             return Cow::Borrowed(prompt);
         }
-        let Some(directory) = directory.map(str::to_owned).or_else(|| self.session_directory(session)) else {
+        let Some(directory) = (match directory {
+            Some(d) => Some(d.to_owned()),
+            None => self.session_directory(session).await,
+        }) else {
             return Cow::Borrowed(prompt);
         };
-        let existing = self.existing(&directory, &mentions);
+        let existing = self.existing(&directory, &mentions).await;
         let mut used: HashSet<String> = prompt.files.iter().map(|f| f.uri.clone()).collect();
         let found: Vec<FileInput> = mentions
             .iter()
@@ -49,40 +52,74 @@ impl Server {
         Cow::Owned(out)
     }
 
-    /// The mentions found in their folder's listing, each folder listed at once as Desktop's
-    /// `Promise.all` does.
-    fn existing(&self, directory: &str, mentions: &[String]) -> HashSet<String> {
-        let unique: HashSet<&String> = mentions.iter().collect();
-        // A page has no threads: one listing after another.
+    /// The mentions found in their folder's listing, grouped by normalized `rel_dir` so N mentions
+    /// in one folder issue one listing (and at most one native thread) instead of N.
+    async fn existing(&self, directory: &str, mentions: &[String]) -> HashSet<String> {
+        let mut seen: HashSet<&String> = HashSet::new();
+        let mut by_dir: rustc_hash::FxHashMap<String, (String, Vec<(&String, &str)>)> =
+            rustc_hash::FxHashMap::default();
+        for m in mentions {
+            if !seen.insert(m) {
+                continue;
+            }
+            let target = m.trim_end_matches(SEPARATORS);
+            // `getDirectory`: segments before the last, joined by `/`, with a trailing `/`.
+            let raw_dir = target.rsplit_once(SEPARATORS).map_or_else(String::new, |(parent, _)| {
+                let mut dir = parent.replace('\\', "/");
+                dir.push('/');
+                dir
+            });
+            let key = crate::servers::fs::normalize_rel_dir(directory, &raw_dir);
+            let wire_dir = if key.is_empty() { String::new() } else { raw_dir };
+            by_dir.entry(key).or_insert_with(|| (wire_dir, Vec::new())).1.push((m, filename(target)));
+        }
+        let mut found = HashSet::new();
         #[cfg(target_arch = "wasm32")]
-        return unique.into_iter().filter(|m| self.mention_exists(directory, m)).cloned().collect();
+        {
+            for (_, (wire_dir, items)) in by_dir {
+                for m in self.matching_in_dir(directory, &wire_dir, &items).await {
+                    found.insert(m);
+                }
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        std::thread::scope(|scope| {
-            let checks: Vec<_> = unique.into_iter().map(|m| (m, scope.spawn(move || self.mention_exists(directory, m)))).collect();
-            checks.into_iter().filter_map(|(m, check)| check.join().unwrap_or(false).then(|| m.clone())).collect()
-        })
+        if by_dir.len() <= 1 {
+            if let Some((_, (wire_dir, items))) = by_dir.into_iter().next() {
+                found.extend(self.matching_in_dir(directory, &wire_dir, &items).await);
+            }
+        } else {
+            let groups: Vec<_> = by_dir.into_values().collect();
+            std::thread::scope(|scope| {
+                let checks: Vec<_> = groups
+                    .iter()
+                    .map(|(wire_dir, items)| {
+                        scope.spawn(move || {
+                            crate::async_task::block_on_fast(self.matching_in_dir(directory, wire_dir, items))
+                        })
+                    })
+                    .collect();
+                for check in checks {
+                    if let Ok(matches) = check.join() {
+                        found.extend(matches);
+                    }
+                }
+            });
+        }
+        found
     }
 
-    /// Whether `mention`'s folder (the session's for a bare name) lists an entry of its name; a
-    /// failed listing is a no.
-    fn mention_exists(&self, directory: &str, mention: &str) -> bool {
-        let target = mention.trim_end_matches(SEPARATORS);
-        // `getDirectory`: the segments before the last, joined by `/`, with a trailing `/`.
-        let rel_dir = target.rsplit_once(SEPARATORS).map(|(parent, _)| {
-            let mut dir = parent.replace('\\', "/");
-            dir.push('/');
-            dir
-        });
-        let name = filename(target);
-        crate::servers::fs::list_entries(self, directory, rel_dir.as_deref().unwrap_or(""))
-            .ok()
-            .flatten()
-            .is_some_and(|entries| entries.iter().any(|(p, _)| filename(p) == name))
+    async fn matching_in_dir(&self, directory: &str, rel_dir: &str, items: &[(&String, &str)]) -> Vec<String> {
+        let Some(entries) = crate::servers::fs::list_entries(self, directory, rel_dir).await.ok().flatten() else {
+            return Vec::new();
+        };
+        let names: HashSet<&str> = entries.iter().map(|(p, _)| filename(p)).collect();
+        items.iter().filter(|(_, name)| names.contains(name)).map(|(m, _)| (*m).clone()).collect()
     }
 
     /// The folder `session` runs in (`GET /api/session/:id`).
-    fn session_directory(&self, session: &str) -> Option<String> {
+    async fn session_directory(&self, session: &str) -> Option<String> {
         self.get_json_with(&format!("/api/session/{session}"), parse_session_directory_bytes)
+            .await
             .ok()
             .flatten()
     }
@@ -90,8 +127,8 @@ impl Server {
     /// `GET /api/fs/list` (`client.file.list`): `path`'s entries under `location`, each with
     /// its name, kind, and absolute path (`listPickerDirectory`,
     /// `workspaces/selection/domain.ts:422-437`).
-    pub fn list_directory(&self, location: &str, path: &str) -> Option<crate::servers::fs::Listing> {
-        crate::servers::fs::list_from_server(self, location, path).ok()
+    pub async fn list_directory(&self, location: &str, path: &str) -> Option<crate::servers::fs::Listing> {
+        crate::servers::fs::list_from_server(self, location, path).await.ok()
     }
 }
 

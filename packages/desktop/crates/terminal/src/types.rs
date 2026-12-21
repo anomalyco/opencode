@@ -17,6 +17,7 @@ pub enum CursorShape {
 }
 
 impl CursorShape {
+    #[cfg_attr(all(target_arch = "wasm32", not(terminal_wasm_guest)), allow(dead_code))]
     pub(crate) fn from_render_style(v: c_int) -> Self {
         match v {
             GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK => Self::Block,
@@ -74,6 +75,7 @@ pub enum UnderlineKind {
 }
 
 impl UnderlineKind {
+    #[cfg_attr(all(target_arch = "wasm32", not(terminal_wasm_guest)), allow(dead_code))]
     pub(crate) fn from_ffi(v: c_int) -> Self {
         match v {
             GHOSTTY_SGR_UNDERLINE_SINGLE => Self::Single,
@@ -133,6 +135,12 @@ pub struct BgSpan {
     pub selected: bool,
 }
 
+/// Upper bounds for viewport OSC 8 hyperlinks captured into [`TerminalSnapshot::hyperlinks`].
+pub(crate) const MAX_HYPERLINK_URI_BYTES: usize = 16_384;
+pub(crate) const MAX_HYPERLINK_URIS: usize = 4_096;
+pub(crate) const MAX_HYPERLINK_SPANS: usize = 65_536;
+pub(crate) const MAX_HYPERLINK_BYTES: usize = 1024 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalRow {
     pub id: u128,
@@ -141,6 +149,8 @@ pub struct TerminalRow {
     /// True iff `text.is_ascii()` and every cell in `cells` maps 1:1 to a single ASCII byte in
     /// `text` (`text.len() == cells.len()`, width 1, no wide/spacer/multi-codepoint clusters).
     pub ascii_1to1: bool,
+    /// True iff at least one cell in `cells` carries [`CellFlags::HYPERLINK`].
+    pub has_hyperlinks: bool,
     pub cells: Box<[RenderedCell]>,
     pub bg_spans: Box<[BgSpan]>,
     pub text: Box<str>,
@@ -209,9 +219,18 @@ pub struct TerminalSnapshot {
     pub find: Option<FindView>,
     /// Finished commands on the rows in view (OSC 133): each its prompt's row and how it ended.
     pub marks: Vec<(u16, crate::CommandMark)>,
+    /// OSC 8 hyperlinks on the rows in view, `None` when the viewport has none.
+    pub hyperlinks: Option<Arc<HyperlinkView>>,
     /// Bytes written to the terminal so far: a view tells a write from a scroll or a selection
     /// by it.
     pub written: u64,
+}
+
+/// A command that finished: its exit code (when the shell said it) and its run time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandMark {
+    pub exit: Option<i32>,
+    pub ms: u32,
 }
 
 /// What finding shows: the matches in all, which one is selected (0 is the newest), and the
@@ -230,6 +249,50 @@ pub struct FindHit {
     pub start: u16,
     pub end: u16,
     pub selected: bool,
+}
+
+/// One row's run of an OSC 8 hyperlink in view: columns `start..=end`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HyperlinkSpan {
+    pub row: u16,
+    pub start: u16,
+    pub end: u16,
+    pub uri: u32,
+}
+
+/// Deduplicated OSC 8 hyperlinks on the viewport rows of a [`TerminalSnapshot`].
+///
+/// `spans` is strictly sorted and non-overlapping by `(row, start)` with `start <= end` so
+/// lookup via [`Self::at`] is `O(log n)`. `truncated` is `true` when extraction skipped entries
+/// after hitting a size bound.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HyperlinkView {
+    pub uris: Box<[Arc<str>]>,
+    pub spans: Box<[HyperlinkSpan]>,
+    pub truncated: bool,
+}
+
+impl HyperlinkView {
+    /// The OSC 8 target URI at viewport cell (`col`, `row`), if cached.
+    pub fn at(&self, col: u16, row: u16) -> Option<&str> {
+        let idx = self.spans.partition_point(|s| (s.row, s.start) <= (row, col));
+        let span = self.spans.get(idx.checked_sub(1)?)?;
+        (span.row == row && col <= span.end)
+            .then(|| self.uris.get(span.uri as usize).map(|u| &**u))
+            .flatten()
+    }
+
+    /// Approximate heap bytes retained by this viewport hyperlink table.
+    pub fn estimated_bytes(&self) -> usize {
+        let uri_bytes = self
+            .uris
+            .iter()
+            .map(|u| std::mem::size_of::<Arc<str>>().saturating_add(u.len()))
+            .fold(0usize, usize::saturating_add);
+        std::mem::size_of::<Self>()
+            .saturating_add(uri_bytes)
+            .saturating_add(self.spans.len().saturating_mul(std::mem::size_of::<HyperlinkSpan>()))
+    }
 }
 
 impl TerminalSnapshot {
@@ -257,12 +320,18 @@ impl TerminalSnapshot {
             bell_count: 0,
             find: None,
             marks: Vec::new(),
+            hyperlinks: None,
             written: 0,
         }
     }
 
     pub fn line_text(&self, row: usize) -> &str {
         self.screen_rows.get(row).map_or("", |r| r.trimmed_text())
+    }
+
+    /// The OSC 8 hyperlink URI at viewport cell (`col`, `row`) in this snapshot, if cached.
+    pub fn hyperlink_at(&self, col: u16, row: u16) -> Option<&str> {
+        self.hyperlinks.as_deref()?.at(col, row)
     }
 
     /// Approximate heap bytes retained by this published snapshot and its extracted screen rows.
@@ -275,6 +344,7 @@ impl TerminalSnapshot {
         let find_bytes = self.find.as_ref().map_or(0, |f| {
             f.hits.capacity().saturating_mul(std::mem::size_of::<FindHit>())
         });
+        let link_bytes = self.hyperlinks.as_deref().map_or(0, HyperlinkView::estimated_bytes);
         std::mem::size_of::<Self>()
             .saturating_add(self.screen_rows.capacity().saturating_mul(std::mem::size_of::<Arc<TerminalRow>>()))
             .saturating_add(rows_bytes)
@@ -282,6 +352,7 @@ impl TerminalSnapshot {
             .saturating_add(self.pwd.capacity())
             .saturating_add(self.marks.capacity().saturating_mul(std::mem::size_of::<(u16, crate::CommandMark)>()))
             .saturating_add(find_bytes)
+            .saturating_add(link_bytes)
     }
 }
 
@@ -400,6 +471,7 @@ const _: () = {
     assert!(std::mem::size_of::<BgSpan>() <= 10);
     assert!(std::mem::size_of::<TerminalRow>() <= 80);
     assert!(std::mem::size_of::<FindHit>() <= 8);
+    assert!(std::mem::size_of::<HyperlinkSpan>() <= 12);
     assert!(std::mem::size_of::<KeyInput>() <= 48);
     assert!(std::mem::size_of::<MouseInput>() <= 16);
     assert!(std::mem::size_of::<VtEvent>() <= 32);

@@ -15,7 +15,7 @@ use opencode_code_view::{DiffDocState, ExpandMode, PreparedDiffDoc, scroll_bar, 
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
-use opencode_ui::style::{HOVER_FADE, INSTANT, UI, UI_MED, UI_SMALL};
+use opencode_ui::style::{HOVER_FADE, UI, UI_MED, UI_SMALL};
 use rune::{Direction, El, Icon, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_kit::ScrollBar;
 use rune_kit::diff::{FileDiff, FileStatus};
@@ -383,10 +383,11 @@ impl NarrowReview {
 
 fn update_narrow(host: &mut dyn ReviewHost, sid: &str, f: impl FnOnce(&mut SessionReview, ExpandMode)) {
     let wrap = host.wrap_lines();
+    let live_base = host.live_server().map(|s| s.base.clone());
     let changed = {
         let review = host.review_mut();
         let expand_mode = review.expand_mode;
-        review.sessions.get_mut(sid).is_some_and(|sr| {
+        review.session_for_mut(sid, live_base.as_deref()).is_some_and(|sr| {
             f(sr, expand_mode);
             sr.narrow.set_wrap(wrap);
             true
@@ -456,8 +457,9 @@ pub fn view<H: ReviewHost + 'static>(
     title: El,
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
-    let empty = SessionReview::default();
-    let sr = s.review().sessions.get(id).unwrap_or(&empty);
+    let mut empty = None;
+    let live_base = s.live_server().map(|srv| srv.base.as_str());
+    let sr = s.review().session_for(id, live_base).unwrap_or_else(|| empty.insert(SessionReview::default()));
     let (adds, dels) = sr.totals();
     let has = !sr.meta.is_empty();
     let touch = opencode_ui::style::touch_controls();
@@ -500,7 +502,6 @@ fn toggle_all_button_shell(p: &Pal, empty_open: bool, touch: bool) -> El {
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(&GRABBER, 16.0).color(p.icon))
         .child(text(label).font(BUTTON).color(p.text).truncate().shrink().min_w(0.0))
 }
@@ -532,8 +533,8 @@ fn counts(p: &Pal, adds: u32, dels: u32) -> El {
         .gap(8.0)
         .center_y()
         // `--text-diff-add-base` and `-delete-base`, which Desktop's theme points at `state-fg-*`.
-        .child(text(format!("+{adds}")).dir(Direction::Ltr).font(COUNT).color(p.success))
-        .child(text(format!("-{dels}")).dir(Direction::Ltr).font(COUNT).color(p.danger))
+        .child(rune::el::text_fmt(format_args!("+{adds}")).dir(Direction::Ltr).font(COUNT).color(p.success))
+        .child(rune::el::text_fmt(format_args!("-{dels}")).dir(Direction::Ltr).font(COUNT).color(p.danger))
 }
 
 fn empty_state(p: &Pal, sr: &SessionReview) -> El {
@@ -644,11 +645,11 @@ pub(super) fn trigger<H: ReviewHost + 'static>(
     r.on_press(move |s: &mut H, tx: &mut Tx| toggle_file(s, &sid, &path, tx))
 }
 
-fn open_file_button_shell(p: &Pal, touch: bool) -> El {
+fn open_file_button_shell(p: &Pal, path: &str, touch: bool) -> El {
     let button = row()
         .key("open-file")
         .role("button")
-        .label_static(t!("ui.sessionReview.openFile"))
+        .label(format!("{}: {path}", t!("ui.sessionReview.openFile")))
         .h(if touch { TOUCH_TARGET_H } else { 24.0 })
         .px(if touch { 12.0 } else { 9.0 })
         .gap(6.0)
@@ -657,7 +658,6 @@ fn open_file_button_shell(p: &Pal, touch: bool) -> El {
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(&ic::OPEN_FILE, 16.0).color(p.icon))
         .child(text(t!("ui.sessionReview.openFile")).font(BUTTON).color(p.text));
     if touch { button.min_w(TOUCH_TARGET_H) } else { button }
@@ -691,7 +691,8 @@ fn summary_shell(p: &Pal, m: &ReviewFileMeta, open: El, touch: bool) -> El {
 /// file at its end; a 0.5 pt `border-base` rule under it.
 pub(super) fn summary<H: ReviewHost + 'static>(p: &Pal, m: &ReviewFileMeta, touch: bool) -> El {
     let path = m.path.clone();
-    let open = open_file_button_shell(p, touch).on_press(move |s: &mut H, tx: &mut Tx| open_file(s, &path, tx));
+    let open = open_file_button_shell(p, &m.path, touch)
+        .on_press(move |s: &mut H, tx: &mut Tx| open_file(s, &path, tx));
     summary_shell(p, m, open, touch)
 }
 

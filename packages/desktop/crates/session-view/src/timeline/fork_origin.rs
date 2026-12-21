@@ -1,13 +1,14 @@
 //! Persistent clickable `"Forked from <title>"` breadcrumb at a forked session's divergence point.
 
 use opencode_kit::model::{self, Message, NoticeKind};
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{El, Tx, col, icon, row, text};
 
 use crate::TimelineHost;
 use crate::compaction::Run;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{INSTANT, UI};
+use crate::style::UI;
 
 /// Stable virtual-row key for a forked session's divergence breadcrumb.
 pub const ROW_KEY: &str = "fork-origin";
@@ -52,7 +53,7 @@ pub(super) fn divergence(messages: &[Message], forked_created_ms: i64, more_abov
             match model::message_created(m) {
                 Some(ts) if ts < forked_created_ms => { k = i + 1; last_inherited_end = k; }
                 Some(_) => break,
-                None if matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle) && last_inherited_end > 0 && last_inherited_end == i => {
+                None if matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_))) && last_inherited_end > 0 && last_inherited_end == i => {
                     k = i + 1;
                 }
                 None => {}
@@ -92,7 +93,7 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, source: Option<&ForkSource>,
             .label(opencode_i18n::t!("rune.session.header.openParent", title = display.as_ref()))
             .help(display.into_owned())
             .px(4.0).py(2.0).radius(4.0).shrink().min_w(0.0).center_y()
-            .hover(p.hover).focus_default(p).hover_group_focus().hover_motion(INSTANT, INSTANT)
+            .hover(p.hover).focus_default(p).hover_group_focus()
             .on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); s.open_session(&target, tx); })
             .child(title_el)
     } else {
@@ -103,7 +104,7 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, source: Option<&ForkSource>,
     for (idx, part) in opencode_i18n::parts(opencode_i18n::t!("rune.session.forkedFrom")).enumerate() {
         match part {
             opencode_i18n::Part::Text(chunk) if !chunk.trim().is_empty() => {
-                words = words.child(text(chunk.trim().to_owned()).key(format!("part-{idx}")).font(UI).color(p.faint).shrink_by(0.0));
+                words = words.child(with_u64_key("part-", idx as u64, |k| text(chunk.trim().to_owned()).key(k)).font(UI).color(p.faint).shrink_by(0.0));
             }
             opencode_i18n::Part::Text(_) => {}
             opencode_i18n::Part::Arg(_) => {

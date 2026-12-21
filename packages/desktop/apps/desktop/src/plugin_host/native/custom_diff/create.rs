@@ -26,7 +26,14 @@ const MAX_BYTES_PER_FILE: usize = 512 * 1024;
 const MAX_LINES_PER_FILE: usize = 10_000;
 const MAX_BYTES_PER_CALL: usize = 2 * 1024 * 1024;
 
-fn estimate_file_diff_bytes(f: &FileDiff) -> usize { crate::code_view::diff::state::files_bytes(std::slice::from_ref(f)) }
+fn estimate_file_diff_bytes(f: &FileDiff) -> usize {
+    let mut total = f.path().len().saturating_add(128);
+    for h in &f.hunks {
+        total = total.saturating_add(h.lines.len().saturating_mul(32));
+        for l in &h.lines { total = total.saturating_add(l.text.len()); }
+    }
+    total
+}
 
 fn enforce_pending_caps(app: &App, plugin: &str, incoming_bytes: usize) -> Result<(), JsError> {
     if incoming_bytes > MAX_RETAINED_BYTES_PER_PLUGIN {
@@ -188,29 +195,43 @@ fn create_custom_diff(vmx: &Rc<Vmx>, file_diffs: Vec<FileDiff>, input_bytes: usi
     let id = NEXT_CUSTOM_DIFF_ID.fetch_add(1, Ordering::Relaxed);
     let plugin = vmx.half.id.to_string();
     let vm = vmx.vm.get();
-    let parsed_bytes: usize = file_diffs
-        .iter()
-        .fold(0usize, |acc, f| acc.saturating_add(estimate_file_diff_bytes(f)));
-    let approx_bytes = input_bytes.max(parsed_bytes).max(256);
     with_app("Diff.FromFiles", |app| {
-        enforce_pending_caps(app, &plugin, approx_bytes)?;
-        let mode = app.kernel.slots.get(&crate::review::REVIEW).diff_mode;
+        if let Some(m) = crate::files::split::ready_module(app) {
+            (m.custom_diff_create)(app, plugin, vm, id, file_diffs, input_bytes).map_err(JsError::runtime)?;
+            cx::ask(&vmx.half.id, Request::CustomDiffFlush);
+            return Ok(());
+        }
+        let parsed_bytes: usize = file_diffs.iter().fold(0usize, |acc, f| acc.saturating_add(estimate_file_diff_bytes(f)));
+        let approx_bytes = input_bytes.max(parsed_bytes).max(256);
         let active_path = file_diffs.first().map(|f| f.path().to_owned());
-        let mut diffs = DiffDocState::new(file_diffs);
-        diffs.set_mode(mode);
-        let entry = CustomDiffEntry {
-            plugin,
-            vm,
-            id,
-            diffs,
-            active_path,
-            stamp: 1,
-            approx_bytes,
-            applied_props: None,
-        };
-        app.kernel.slots.untracked(&CUSTOM_DIFFS).pending.borrow_mut().push(entry);
-        cx::ask(&vmx.half.id, Request::CustomDiffFlush);
-        Ok(())
+        crate::files::split::insert_pending_custom_diff(
+            app,
+            crate::files::split::PendingCustomDiff {
+                id, plugin, vm, file_diffs, active_path, focused_path: None, input_bytes, approx_bytes, stamp: 1,
+            },
+        )
+        .map_err(JsError::runtime)
     })?;
     Ok(id)
+}
+
+pub(crate) fn create_impl(
+    app: &App,
+    plugin: String,
+    vm: u64,
+    id: u64,
+    file_diffs: Vec<FileDiff>,
+    input_bytes: usize,
+) -> Result<(), String> {
+    let parsed_bytes: usize = file_diffs.iter().fold(0usize, |acc, f| acc.saturating_add(estimate_file_diff_bytes(f)));
+    let approx_bytes = input_bytes.max(parsed_bytes).max(256);
+    enforce_pending_caps(app, &plugin, approx_bytes).map_err(|e| e.to_string())?;
+    let mode = app.kernel.slots.get(&crate::review::REVIEW).diff_mode;
+    let active_path = file_diffs.first().map(|f| f.path().to_owned());
+    let mut diffs = DiffDocState::new(file_diffs);
+    diffs.set_mode(mode);
+    app.kernel.slots.untracked(&CUSTOM_DIFFS).pending.borrow_mut().push(CustomDiffEntry {
+        plugin, vm, id, diffs, active_path, stamp: 1, approx_bytes, applied_props: None,
+    });
+    Ok(())
 }

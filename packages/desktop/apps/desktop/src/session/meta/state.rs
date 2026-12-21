@@ -8,6 +8,8 @@
 //! session whose messages are on screen is never replaced by a panel: offline, signed out or on
 //! an unsupported server it stays readable, and the header says which ([`status`]).
 
+use std::collections::{HashMap, HashSet};
+
 use opencode_kit::servers::ServerKey;
 use rustc_hash::FxHashMap;
 
@@ -22,6 +24,8 @@ use crate::{App, Route};
 /// How long a session nothing knows yet may wait for its server before the tab says it can't
 /// reach it (`SESSION_RESOLUTION_TIMEOUT_MS`).
 pub const TIMEOUT: f64 = 30.0;
+
+const INDEX_THRESHOLD: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Resolution {
@@ -118,6 +122,42 @@ impl States {
         })
     }
 
+    /// Counts how many entries on `server` record each ID in `ids` as their direct parent.
+    /// Returns `None` for small batches so callers avoid allocating a lookup table.
+    pub(crate) fn parent_counts_in<'a>(
+        &self,
+        server: &str,
+        ids: &'a [String],
+        id_set: Option<&HashSet<&'a str>>,
+    ) -> Option<HashMap<&'a str, usize>> {
+        if ids.len() <= 2 {
+            return None;
+        }
+        let entries = self.0.get(server);
+        if entries.is_none_or(|m| m.len() <= INDEX_THRESHOLD) && ids.len() <= INDEX_THRESHOLD {
+            return None;
+        }
+        let local_set: Option<HashSet<&'a str>> = (id_set.is_none()
+            && ids.len() > INDEX_THRESHOLD
+            && entries.is_some_and(|m| m.len() > INDEX_THRESHOLD))
+        .then(|| ids.iter().map(String::as_str).collect());
+        let active_set = id_set.or(local_set.as_ref());
+        let mut counts = HashMap::new();
+        if let Some(entries) = entries {
+            for entry in entries.values() {
+                if let Some(parent) = entry.parent.as_deref()
+                    && let Some(key) = match active_set {
+                        Some(set) => set.get(parent).copied(),
+                        None => ids.iter().find(|d| d.as_str() == parent).map(String::as_str),
+                    }
+                {
+                    *counts.entry(key).or_insert(0) += 1;
+                }
+            }
+        }
+        Some(counts)
+    }
+
     /// Approximate heap bytes retained by per-server session resolution and parent-lineage maps.
     #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
@@ -146,20 +186,65 @@ impl States {
     }
 
     pub(crate) fn extend_descendants(&self, server: &str, ids: &mut Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
         let Some(entries) = self.0.get(server) else { return };
-        loop {
-            let before = ids.len();
-            for (id, entry) in entries {
-                if let Some(parent) = entry.parent.as_deref()
-                    && ids.iter().any(|d| d == parent)
-                    && !ids.iter().any(|d| d == id)
-                {
-                    ids.push(id.clone());
+        if entries.len() <= INDEX_THRESHOLD && ids.len() <= INDEX_THRESHOLD {
+            loop {
+                let before = ids.len();
+                for (id, entry) in entries {
+                    if let Some(parent) = entry.parent.as_deref()
+                        && ids.iter().any(|d| d == parent)
+                        && !ids.contains(id)
+                    {
+                        ids.push(id.clone());
+                    }
+                }
+                if ids.len() == before {
+                    break;
                 }
             }
-            if ids.len() == before {
-                break;
+            return;
+        }
+        if ids.len() <= INDEX_THRESHOLD
+            && !entries
+                .values()
+                .any(|entry| entry.parent.as_deref().is_some_and(|p| ids.iter().any(|d| d == p)))
+        {
+            return;
+        }
+        let added: Vec<&str> = {
+            let mut visited: HashSet<&str> = HashSet::with_capacity(ids.len());
+            let mut queue: Vec<&str> = Vec::with_capacity(ids.len());
+            for id in &*ids {
+                if visited.insert(id.as_str()) {
+                    queue.push(id.as_str());
+                }
             }
+            let mut by_parent: HashMap<&str, Vec<&str>> = HashMap::new();
+            for (id, entry) in entries {
+                if let Some(parent) = entry.parent.as_deref() {
+                    by_parent.entry(parent).or_default().push(id.as_str());
+                }
+            }
+            let mut out: Vec<&str> = Vec::new();
+            let mut at = 0;
+            while at < queue.len() {
+                if let Some(children) = by_parent.get(queue[at]) {
+                    for &child in children {
+                        if visited.insert(child) {
+                            queue.push(child);
+                            out.push(child);
+                        }
+                    }
+                }
+                at += 1;
+            }
+            out
+        };
+        if !added.is_empty() {
+            ids.extend(added.into_iter().map(str::to_owned));
         }
     }
 
@@ -427,8 +512,24 @@ fn run(s: &mut App, effects: Effects<ResolutionEffect>, tx: &mut Tx) -> bool {
 
 /// The tab of `id` opened.
 pub fn opened(s: &mut App, id: &str, tx: &mut Tx) {
+    let (existing, parent) = {
+        let srv = crate::servers::runtime::active(s).as_str();
+        let parent = direct_parent(s, srv, id);
+        let states = rune::Tracked::untracked(&s.services.session_states);
+        let unchanged = states.get(srv, id).filter(|_| {
+            parent
+                .as_deref()
+                .is_none_or(|p| states.parent(srv, id) == Some(p))
+        });
+        (unchanged, parent)
+    };
+    if let Some(current) = existing {
+        if current == Resolution::NotFound {
+            prune_stub(s, id);
+        }
+        return;
+    }
     let srv = server(s);
-    let parent = direct_parent(s, &srv, id);
     let known = s.session(id).is_some() && !is_unconfirmed_stub(s, id);
     let now = *s.clock;
     let effects = s.services.session_states.apply(&srv, id, parent.as_deref(), ResolutionEvent::Opened { known, now });

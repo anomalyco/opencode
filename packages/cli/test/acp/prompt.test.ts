@@ -428,6 +428,35 @@ describe("acp prompt turns over the wire", () => {
 
   test.each<[string, (sessionID: string) => OpenCodeEventEncoded, object]>([
     [
+      "an execution quota failure",
+      (sessionID) =>
+        failed(sessionID, {
+          type: "provider.quota",
+          message: "Weekly limit reached",
+          status: 429,
+          retryAfterMs: 3_600_000,
+        }),
+      {
+        code: -32003,
+        message: "Weekly limit reached",
+        data: { service: "session", errorName: "provider.quota", status: 429, retryAfterMs: 3_600_000 },
+      },
+    ],
+    [
+      "a step quota failure",
+      (sessionID) =>
+        durableEvent("session.step.failed", {
+          sessionID,
+          assistantMessageID: "msg_quota",
+          error: { type: "provider.quota", message: "Monthly limit reached", status: 429 },
+        }),
+      {
+        code: -32003,
+        message: "Monthly limit reached",
+        data: { service: "session", errorName: "provider.quota", status: 429 },
+      },
+    ],
+    [
       "an execution auth failure",
       (sessionID) => failed(sessionID, { type: "provider.auth", message: "missing key" }),
       { code: -32000 },

@@ -13,17 +13,18 @@ use std::ops::Range;
 use std::rc::{Rc, Weak};
 
 use rune::{El, ScrollAnchor, Tracked, Tx};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::index::fences::FenceSyntaxCache;
 use super::index::{HeadingEntry, VirtualDoc};
 use super::tables::TablePlanCache;
+use super::{ReadFrame, ReadWidth};
 use crate::FilesHost;
 use crate::frontmatter::Property;
 
 pub(crate) use store::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
 pub(in crate::markdown) use store::enforce_budget_after_growth;
-pub(super) use store::{evict_slot_id, prepare_doc, tls_estimated_bytes};
+pub(super) use store::{evict_slot_id, peek_math, prepare_doc, tls_estimated_bytes};
 pub use store::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
 
 /// Resolves the cached [`PreparedDoc`] for rendered Find or heading navigation.
@@ -185,7 +186,7 @@ pub(super) struct DocRecall {
     read_w_rev: Tracked<()>,
     /// Laid-out content `(y, h)` recorded on layout.
     content_yh: Cell<(f32, f32)>,
-    rows: RefCell<HashMap<u32, RowMark>>,
+    rows: RefCell<FxHashMap<u32, RowMark>>,
     visible: Cell<(u32, u32)>,
     tick: Cell<u64>,
     anchor: Cell<AnchorState>,
@@ -282,7 +283,7 @@ impl DocRecall {
 
     /// Records non-spring drawn viewport width from `El::on_drawn_layout_tx` and returns `true`
     /// when the resulting reading-column width differs from `built_read_w` past `0.5` pt.
-    fn note_drawn_view_width(&self, skey: &str, rect: [f32; 4], page: bool) -> bool {
+    fn note_drawn_view_width(&self, skey: &str, rect: [f32; 4], frame: ReadFrame) -> bool {
         if !(rect[2] > 0.0
             && rect[3] > 0.0
             && rect[1].is_finite()
@@ -298,23 +299,23 @@ impl DocRecall {
                 cache.record_settled_vw(skey, rect[2]);
             }
         });
-        self.needs_read_width_refresh(page)
+        self.needs_read_width_refresh(frame)
     }
 
-    fn needs_read_width_refresh(&self, page: bool) -> bool {
+    fn needs_read_width_refresh(&self, frame: ReadFrame) -> bool {
         let vw = self.settled_vw.get();
         if !(vw > 0.0 && vw.is_finite()) {
             return false;
         }
         let built_w = self.built_read_w.get();
-        let prev_w = if built_w > 0.0 { built_w } else { compute_read_width(0.0, page) };
-        (compute_read_width(vw, page) - prev_w).abs() > 0.5
+        let prev_w = if built_w > 0.0 { built_w } else { compute_read_width(0.0, frame) };
+        (compute_read_width(vw, frame) - prev_w).abs() > 0.5
     }
 
     /// Bumps `read_w_rev` once drawn width has settled outside live `resizing_w` drags and still
     /// differs from `built_read_w`.
-    fn commit_settled_read_width(&self, page: bool) -> bool {
-        if !self.needs_read_width_refresh(page) {
+    fn commit_settled_read_width(&self, frame: ReadFrame) -> bool {
+        if !self.needs_read_width_refresh(frame) {
             return false;
         }
         Tracked::touch(&self.read_w_rev);
@@ -513,10 +514,14 @@ pub(super) type FoundCache = RefCell<Option<(u64, Rc<FxHashSet<String>>)>>;
 #[derive(Clone)]
 pub(super) struct EagerSlot {
     pub slot_id: NonZeroU64,
+    /// Cached `md-body-{sid}-{path}` memo and math-collection key, built once on cache insert.
+    pub memo_key: Rc<str>,
     pub properties: Option<Rc<[Property]>>,
     pub headings: Rc<[HeadingEntry]>,
     /// Its source writes an image, so its body builds again as pictures land.
     pub images: bool,
+    /// Its source may contain math, so its body invalidates when async math renders finish.
+    pub math: bool,
 }
 
 /// Handle returned to `rendered(...)` for an active virtualized Markdown document.
@@ -554,13 +559,12 @@ impl VirtualSlot {
     }
 }
 
-fn compute_read_width(vw: f32, page: bool) -> f32 {
-    let max_w = if page { 768.0 } else { super::READ_W };
+pub(super) fn compute_read_width(vw: f32, frame: ReadFrame) -> f32 {
     if !(vw > 0.0 && vw.is_finite()) {
-        return max_w;
+        return super::READ_W;
     }
-    let avail = if page {
-        if vw <= 600.0 {
+    let avail = if frame.page {
+        if vw <= 600.0 || frame.width == ReadWidth::Full {
             vw - 48.0
         } else {
             vw * 0.75 - opencode_ui::scroller::GUTTER * 0.25
@@ -568,50 +572,33 @@ fn compute_read_width(vw: f32, page: bool) -> f32 {
     } else {
         vw - 56.0
     };
-    avail.clamp(160.0, max_w).round()
+    avail.clamp(160.0, frame.width.max().unwrap_or(f32::INFINITY)).round()
 }
 
 /// Resolves the actual reading-column width from the scroller's settled laid-out viewport width
 /// (quantized to whole points so subpixel jitter never invalidates `TablePlan` caches),
-/// falling back to `768.0` in artifact-sheet `page` mode and `READ_W` in standard panel mode.
-pub(super) fn effective_read_width(sid: &str, path: &str, slot: &VirtualSlot, page: bool) -> f32 {
+/// falling back to `READ_W` before the first layout.
+pub(super) fn effective_read_width(sid: &str, path: &str, slot: &VirtualSlot, frame: ReadFrame) -> f32 {
     let skey = super::scroll_key(sid, path);
     slot.recall.seed_from_last_layout(&skey);
-    let read_w = compute_read_width(slot.recall.tracked_settled_width(), page);
+    let read_w = compute_read_width(slot.recall.tracked_settled_width(), frame);
     slot.recall.built_read_w.set(read_w);
     read_w
 }
 
-/// Attaches untracked `El::on_layout_any` scroll-anchor tracking and one-shot `El::on_mount`
-/// reading-place restoration around a `scroller(key).build` call for a virtualized Markdown
-/// scroller without registering per-frame `Live<[f32; 4]>` `drawn_rect_into` mutex writes.
-pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
-    sid: &str,
-    path: &str,
-    slot: &VirtualSlot,
-    page: bool,
-    viewport: El,
-    content: El,
-    build_scroller: impl FnOnce(El, El) -> El,
-) -> El {
-    let skey = super::scroll_key(sid, path);
-    slot.recall.seed_from_last_layout(&skey);
-    let skey_content = skey.clone();
-    let skey_view = skey.clone();
-    let skey_drawn = skey.clone();
-    let recall_mount = Rc::clone(&slot.recall);
-    let recall_content = Rc::clone(&slot.recall);
-    let recall_view = Rc::clone(&slot.recall);
-    let recall_drawn = Rc::clone(&slot.recall);
-    let vdoc = Rc::clone(&slot.doc);
-    let content = content.on_layout_any(move |rect, tx| {
-        recall_content.note_content_layout(&skey_content, rect);
-        tx.live_only();
-    });
-    let viewport = viewport.on_mount(move |_: &mut H, tx: &mut Tx| match recall_mount.on_mount() {
+struct RecallFinish {
+    skey_view: String,
+    skey_drawn: String,
+    recall_view: Rc<DocRecall>,
+    recall_drawn: Rc<DocRecall>,
+}
+
+#[inline(never)]
+fn apply_mount_recall(recall: &DocRecall, skey: &str, vdoc: &VirtualDoc, tx: &mut Tx) {
+    match recall.on_mount() {
         AnchorEffect::None => tx.live_only(),
         AnchorEffect::Restore(SavedScroll::OffsetY(y)) => {
-            tx.scroll_to_y(skey.clone(), y);
+            tx.scroll_to_y(skey.to_owned(), y);
             tx.live_only();
         }
         AnchorEffect::Restore(SavedScroll::RowAnchor { row, rel_top }) => {
@@ -624,33 +611,128 @@ pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
             }
             tx.live_only();
         }
+    }
+}
+
+mod recall_ops {
+    use std::marker::PhantomData;
+    use std::rc::Rc;
+
+    use rune::{El, Tx};
+
+    use super::{DocRecall, ReadFrame, VirtualDoc, apply_mount_recall};
+    use crate::FilesHost;
+
+    pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
+
+    pub(super) const fn wire<H: FilesHost + 'static>() -> Wire<H> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait RecallOps: 'static {
+        fn wire_mount(&self, viewport: El, recall: Rc<DocRecall>, skey: String, vdoc: Rc<VirtualDoc>) -> El;
+        fn wire_drawn(&self, scroller: El, recall: Rc<DocRecall>, skey: String, frame: ReadFrame) -> El;
+    }
+
+    const _: Option<&dyn RecallOps> = None;
+
+    impl<H: FilesHost + 'static> RecallOps for Wire<H> {
+        fn wire_mount(&self, viewport: El, recall: Rc<DocRecall>, skey: String, vdoc: Rc<VirtualDoc>) -> El {
+            viewport.on_mount(move |_: &mut H, tx: &mut Tx| apply_mount_recall(&recall, &skey, &vdoc, tx))
+        }
+
+        fn wire_drawn(&self, scroller: El, recall: Rc<DocRecall>, skey: String, frame: ReadFrame) -> El {
+            scroller.on_drawn_layout_tx::<H>(move |_: &mut H, rect, tx: &mut Tx| {
+                tx.live_only();
+                if !recall.note_drawn_view_width(&skey, rect, frame) {
+                    return;
+                }
+                let recall_pick = Rc::clone(&recall);
+                tx.read_layout::<H>("side-panel-resizing", move |_, resizing, tx| {
+                    if resizing.is_some() || !recall_pick.commit_settled_read_width(frame) {
+                        tx.live_only();
+                    }
+                });
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn prepare_scroll_recall(
+    ops: &dyn recall_ops::RecallOps,
+    sid: &str,
+    path: &str,
+    slot: &VirtualSlot,
+    viewport: El,
+    content: El,
+) -> (El, El, RecallFinish) {
+    let skey = super::scroll_key(sid, path);
+    slot.recall.seed_from_last_layout(&skey);
+    let (skey_content, skey_view, skey_drawn) = (skey.clone(), skey.clone(), skey.clone());
+    let (recall_mount, recall_content, recall_view, recall_drawn) = (
+        Rc::clone(&slot.recall),
+        Rc::clone(&slot.recall),
+        Rc::clone(&slot.recall),
+        Rc::clone(&slot.recall),
+    );
+    let content = content.on_layout_any(move |rect, tx| {
+        recall_content.note_content_layout(&skey_content, rect);
+        tx.live_only();
     });
+    let viewport = ops.wire_mount(viewport, recall_mount, skey, Rc::clone(&slot.doc));
+    (viewport, content, RecallFinish { skey_view, skey_drawn, recall_view, recall_drawn })
+}
+
+#[inline(never)]
+fn finish_scroll_recall(
+    ops: &dyn recall_ops::RecallOps,
+    scroller: El,
+    parts: RecallFinish,
+    frame: ReadFrame,
+) -> El {
     // Attach viewport layout tracking on the outer scroll area returned by `scroller::build` so
     // `opencode_ui::scroller`'s own overflow-measurement `on_layout_tx` on `viewport` stays intact.
     // `on_layout_any` updates only untracked `(vy, vh)` with `live_only` (never transient widths),
     // while `on_drawn_layout_tx` (suppressed by Rune while any ancestor `P_LIVE_W` spring animates)
     // owns `settled_vw` and bumps `read_w_rev` only outside live `"side-panel-resizing"` drags.
-    build_scroller(viewport, content)
-        .on_layout_any(move |rect, tx| {
-            recall_view.note_view_yh(&skey_view, rect);
-            tx.live_only();
-        })
-        .on_drawn_layout_tx::<H>(move |_: &mut H, rect, tx: &mut Tx| {
-            tx.live_only();
-            if !recall_drawn.note_drawn_view_width(&skey_drawn, rect, page) {
-                return;
-            }
-            let recall_pick = Rc::clone(&recall_drawn);
-            tx.read_layout::<H>("side-panel-resizing", move |_, resizing, tx| {
-                if resizing.is_some() || !recall_pick.commit_settled_read_width(page) {
-                    tx.live_only();
-                }
-            });
-        })
+    let scroller = scroller.on_layout_any(move |rect, tx| {
+        parts.recall_view.note_view_yh(&parts.skey_view, rect);
+        tx.live_only();
+    });
+    ops.wire_drawn(scroller, parts.recall_drawn, parts.skey_drawn, frame)
+}
+
+/// Attaches untracked `El::on_layout_any` scroll-anchor tracking and one-shot `El::on_mount`
+/// reading-place restoration around a `scroller(key).build` call for a virtualized Markdown
+/// scroller without registering per-frame `Live<[f32; 4]>` `drawn_rect_into` mutex writes.
+#[inline]
+pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
+    sid: &str,
+    path: &str,
+    slot: &VirtualSlot,
+    frame: ReadFrame,
+    viewport: El,
+    content: El,
+    build_scroller: impl FnOnce(El, El) -> El,
+) -> El {
+    let ops = recall_ops::wire::<H>();
+    let (viewport, content, finish) = prepare_scroll_recall(&ops, sid, path, slot, viewport, content);
+    finish_scroll_recall(&ops, build_scroller(viewport, content), finish, frame)
 }
 
 #[derive(Clone)]
 pub(super) enum PreparedDoc {
     Eager(EagerSlot),
     Virtual(VirtualSlot),
+}
+
+impl PreparedDoc {
+    #[inline]
+    pub(super) fn has_math(&self) -> bool {
+        match self {
+            Self::Eager(e) => e.math,
+            Self::Virtual(v) => v.doc.math,
+        }
+    }
 }

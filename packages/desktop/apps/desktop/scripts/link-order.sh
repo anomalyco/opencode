@@ -20,12 +20,17 @@ args=()
 for arg in "$@"; do
   case "$arg" in
     @*)
-      while IFS= read -r line; do
-        line=${line#\"}
-        line=${line%\"}
-        line=${line//\\\"/\"}
-        args+=("${line//\\\\/\\}")
-      done < "${arg#@}"
+      f=${arg#@}
+      if [ -r "$f" ] && [ ! -d "$f" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+          line=${line#\"}
+          line=${line%\"}
+          line=${line//\\\"/\"}
+          args+=("${line//\\\\/\\}")
+        done < "$f"
+      else
+        args+=("$arg")
+      fi
       ;;
     *) args+=("$arg") ;;
   esac
@@ -33,18 +38,44 @@ done
 
 out=
 previous=
+apple_ld=1
+is_dylib=0
+has_export_flag=0
 objects=()
-for arg in "${args[@]}"; do
+for arg in ${args[@]+"${args[@]}"}; do
   [ "$previous" = -o ] && out=$arg
-  previous=$arg
+  if [ "$previous" = --ld-path ]; then
+    case "$arg" in
+      ld | ld64 | ld_prime | */ld | */ld64 | */ld_prime) apple_ld=1 ;;
+      *) apple_ld=0 ;;
+    esac
+  fi
   case "$arg" in
+    -fuse-ld=ld | -fuse-ld=ld64 | -fuse-ld=ld_prime | -fuse-ld=classic) apple_ld=1 ;;
+    -fuse-ld=*) apple_ld=0 ;;
+    --ld-path=ld | --ld-path=ld64 | --ld-path=ld_prime | --ld-path=*/ld | --ld-path=*/ld64 | --ld-path=*/ld_prime) apple_ld=1 ;;
+    --ld-path=*) apple_ld=0 ;;
+    -dynamiclib | -bundle | -r | -Wl,-dylib | -Wl,-dylib,* | -Wl,*,-dylib | -Wl,*,-dylib,* | -Wl,-r | -Wl,-r,* | -Wl,*,-r | -Wl,*,-r,*)
+      is_dylib=1
+      ;;
+    -exported_symbol | -exported_symbols_list | -no_exported_symbols | \
+    -unexported_symbol | -unexported_symbols_list | \
+    -Wl,-exported_symbol | -Wl,-exported_symbol,* | -Wl,*,-exported_symbol | -Wl,*,-exported_symbol,* | \
+    -Wl,-exported_symbols_list | -Wl,-exported_symbols_list,* | -Wl,*,-exported_symbols_list | -Wl,*,-exported_symbols_list,* | \
+    -Wl,-no_exported_symbols | -Wl,-no_exported_symbols,* | -Wl,*,-no_exported_symbols | -Wl,*,-no_exported_symbols,* | \
+    -Wl,-unexported_symbol | -Wl,-unexported_symbol,* | -Wl,*,-unexported_symbol | -Wl,*,-unexported_symbol,* | \
+    -Wl,-unexported_symbols_list | -Wl,-unexported_symbols_list,* | -Wl,*,-unexported_symbols_list | -Wl,*,-unexported_symbols_list,*)
+      has_export_flag=1
+      ;;
     *.o | *.rlib | *.a) [ -f "$arg" ] && objects+=("$arg") ;;
   esac
+  previous=$arg
 done
 link=("$@")
 keep=
+is_exe=0
 case "$(basename "${out:-none}")" in
-  opencode-desktop | opencode_desktop-*) ;;
+  opencode-desktop | opencode_desktop-*) is_exe=1 ;;
   libopencode_layer_*.dylib)
     # One of the app's code libraries (build-app.sh, OPENCODE_RUNE_LAYERS). rustc exports a
     # library's Rust names only, but a higher library also calls the C code linked into this one
@@ -54,7 +85,7 @@ case "$(basename "${out:-none}")" in
     # a copy with its hidden names visible where the C code was compiled that way.
     link=()
     skip=0
-    for arg in "${args[@]}"; do
+    for arg in ${args[@]+"${args[@]}"}; do
       if [ "$skip" = 1 ]; then
         skip=0
         continue
@@ -92,7 +123,30 @@ case "$(basename "${out:-none}")" in
     ;;
   *) exec cc "$@" ;;
 esac
-[ -n "$list" ] && [ -s "$list" ] && [ "${#objects[@]}" -gt 0 ] || exec cc "${link[@]}"
+# Explicitly request Apple ld_prime's code deduplication pass (overriding any earlier
+# `-no_deduplicate`); set OPENCODE_RUNE_DEDUPLICATE=0 to opt out.
+dedup=()
+if [ "${OPENCODE_RUNE_DEDUPLICATE:-1}" = 1 ] && [ "$apple_ld" = 1 ]; then
+  dedup=(-Wl,-deduplicate)
+fi
+# Keep only __mh_execute_header in the main executable's export trie so -Zshare-generics=yes
+# does not leave default-visibility Rust generics in LC_DYLD_EXPORTS_TRIE (Apple's strip leaves
+# unreferenced trie bytes behind). Skipped for layered builds, non-Apple linkers, non-executables,
+# and explicit exported/unexported symbol flags (ld forbids combining them); set
+# OPENCODE_RUNE_EXPORT_ALL=1 to opt out.
+exp=()
+if [ "$is_exe" = 1 ] && [ "$is_dylib" = 0 ] && [ "${OPENCODE_RUNE_LAYERS:-0}" != 1 ] && [ "$apple_ld" = 1 ] && [ "$has_export_flag" = 0 ] && [ "${OPENCODE_RUNE_EXPORT_ALL:-0}" != 1 ]; then
+  exp=(-Wl,-exported_symbol,__mh_execute_header)
+fi
+[ "${#exp[@]}" -eq 0 ] || link+=("${exp[@]}")
+run_cc() {
+  if [ "${#dedup[@]}" -gt 0 ]; then
+    cc "$@" "${dedup[@]}" && exit 0
+    echo "link order: the link failed with -deduplicate; retrying without it" >&2
+  fi
+  exec cc "$@"
+}
+[ -n "$list" ] && [ -s "$list" ] && [ "${#objects[@]}" -gt 0 ] || run_cc "${link[@]}"
 
 order=$(mktemp -t opencode-order)
 trap 'rm -f "$order"' EXIT
@@ -116,12 +170,16 @@ found=$(cut -f1 "$order.ranked" | uniq | wc -l | tr -d ' ')
 listed=$(grep -c -v -e '^#' -e '^$' "$list")
 rm -f "$order.ranked"
 echo "link order: $found of $listed listed functions are in this build ($(wc -l < "$order" | tr -d ' ') symbols)" | tee "$out.link-order.txt" >&2
-[ -s "$order" ] || exec cc "${link[@]}"
+[ -s "$order" ] || run_cc "${link[@]}"
 if [ -n "$keep" ]; then
   cp "$order" "$keep/order"
   printf '%s\n' "-Wl,-order_file,$keep/order" >> "$keep/args"
 fi
 # The order is an optimisation: a link that fails with it is made again without it.
+if [ "${#dedup[@]}" -gt 0 ]; then
+  cc "${link[@]}" "${dedup[@]}" -Wl,-order_file,"$order" && exit 0
+  echo "link order: the link failed with -deduplicate and the order file; retrying order file without -deduplicate" | tee -a "$out.link-order.txt" >&2
+fi
 cc "${link[@]}" -Wl,-order_file,"$order" && exit 0
 echo "link order: the link failed with the order file; linking without it" | tee -a "$out.link-order.txt" >&2
-exec cc "${link[@]}"
+run_cc "${link[@]}"

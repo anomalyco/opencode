@@ -1,30 +1,53 @@
 import { statModel } from "./model-normalization"
 
 const CATALOG_URL = "https://models.opencode.ai/catalog.json"
+const ZEN_MODELS_URL = "https://opencode.ai/zen/v1/models"
 const STATS_PROVIDERS = ["opencode", "opencode-go"] as const
-const cache: { value?: CatalogIdentity; expiresAt?: number } = {}
+const cache: { value?: CatalogLabs; expiresAt?: number } = {}
 
-export type CatalogIdentity = {
+type CatalogLabs = {
   offerings: ReadonlyMap<string, string>
   models: ReadonlyMap<string, string>
 }
+
+export type CatalogIdentity = CatalogLabs & { zen: string[] }
 
 // A JSON-safe copy of a catalog identity, so a sync plan can carry one snapshot
 // to every step of a run.
 export type CatalogSnapshot = {
   offerings: [string, string][]
   models: [string, string][]
+  zen: string[]
 }
 
 export function toCatalogSnapshot(identity: CatalogIdentity): CatalogSnapshot {
-  return { offerings: [...identity.offerings], models: [...identity.models] }
+  return { offerings: [...identity.offerings], models: [...identity.models], zen: identity.zen }
 }
 
 export function fromCatalogSnapshot(snapshot: CatalogSnapshot): CatalogIdentity {
-  return { offerings: new Map(snapshot.offerings), models: new Map(snapshot.models) }
+  return { offerings: new Map(snapshot.offerings), models: new Map(snapshot.models), zen: snapshot.zen }
 }
 
 export async function loadCatalogIdentity() {
+  // Lab attribution can use a cached catalog. Each plan needs a fresh public listing.
+  const [labs, zen] = await Promise.all([
+    loadLabs(),
+    fetch(ZEN_MODELS_URL, { signal: AbortSignal.timeout(10_000) })
+      .then(async (response) => (response.ok ? publicZenModels(await response.json()) : undefined))
+      .catch(() => undefined),
+  ])
+  return { catalog: labs.catalog && zen ? { ...labs.catalog, zen } : undefined, stale: labs.stale }
+}
+
+export function publicZenModels(value: unknown) {
+  if (!record(value) || !Array.isArray(value.data) || !value.data.length) throw new Error("Invalid Zen model list")
+  return value.data.map((entry: unknown) => {
+    if (!record(entry) || typeof entry.id !== "string" || !entry.id.trim()) throw new Error("Invalid Zen model ID")
+    return entry.id
+  })
+}
+
+async function loadLabs() {
   if (cache.value && (cache.expiresAt ?? 0) > Date.now()) return { catalog: cache.value, stale: false }
   return fetch(CATALOG_URL, { signal: AbortSignal.timeout(10_000) })
     .then(async (response) => {
@@ -39,7 +62,7 @@ export async function loadCatalogIdentity() {
     .catch(() => ({ catalog: cache.value, stale: true }))
 }
 
-export function catalogIdentity(value: unknown): CatalogIdentity {
+export function catalogIdentity(value: unknown): CatalogLabs {
   if (!record(value) || !record(value.models) || !record(value.providers)) throw new Error("Invalid model catalog")
   const models = value.models
   const providers = value.providers

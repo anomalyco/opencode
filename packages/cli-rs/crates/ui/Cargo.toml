@@ -12,7 +12,8 @@ workspace = true
 [dependencies]
 opentui.workspace = true
 opencode-api-types.workspace = true
-opencode-util.workspace = true
+# `hash`, for OSC 7501 record IDs.
+opencode-util = { workspace = true, features = ["ring"] }
 base64.workspace = true
 indexmap.workspace = true
 log.workspace = true

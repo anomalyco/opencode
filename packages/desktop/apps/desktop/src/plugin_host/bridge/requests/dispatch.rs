@@ -188,7 +188,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             tx.instant();
         }
         Request::LayoutScroll { key, offset } => services::ui::set_scroll_offset(app, plugin, key, offset),
-        Request::OpenPopover { id, anchor, trigger, side, align, gap, data, toggle } => {
+        Request::OpenPopover { id, anchor, point, offset, trigger, side, align, gap, data, toggle } => {
             if toggle && app.plugins.overlay.popover_open(plugin, &id) {
                 close_popover(app, tx);
                 return;
@@ -198,7 +198,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             // even when a shortcut opened it, else what had focus.
             let back = trigger.or_else(|| tx.focused().map(str::to_owned));
             tx.focus(format!("plugin-popover-{plugin}.{id}"), tx.focus_visible());
-            app.plugins.overlay = Overlay::Popover { plugin: plugin.clone(), id, anchor, side, align, gap, data, flyout: Box::default(), back };
+            app.plugins.overlay = Overlay::Popover { plugin: plugin.clone(), id, anchor, point, offset, side, align, gap, data, flyout: Box::default(), back };
             if let Some(pill_key) = crate::plugin_host::ui::titlebar_pill::overlay_owner(&app.plugins) {
                 app.plugins.titlebar_popovers.insert(pill_key);
             }
@@ -215,13 +215,25 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             // rather than capturing a control inside the dialog that is about to unmount.
             let return_focus = if app.plugins.dialog.is_some() {
                 app.kernel.overlays.entries().iter().rev()
-                    .find(|entry| entry.id == "plugin.dialog")
+                    .find(|entry| entry.id == "plugin.dialog" || entry.id == "plugin.dialog.standard")
                     .and_then(|entry| entry.return_focus.clone())
             } else {
                 tx.focused().map(str::to_owned)
             };
+            let is_standard = app.plugins.listed().any(|(_, p)| {
+                p.half.id == *plugin
+                    && p.half.contribs.borrow().dialogs.iter().any(|c| {
+                        c.spec.id == id && c.spec.layer == Some(opencode_plugin_spec::DialogLayer::Standard)
+                    })
+            });
+            let (target_overlay, other_overlay) = if is_standard {
+                ("plugin.dialog.standard", "plugin.dialog")
+            } else {
+                ("plugin.dialog", "plugin.dialog.standard")
+            };
+            let _ = app.kernel.step_overlay(opencode_kernel::OverlayEvent::Close(other_overlay));
             app.plugins.dialog = Some(OpenDialog { plugin: plugin.clone(), id, data });
-            opencode_kernel::AppOverlays::on_overlay_opened(app, "plugin.dialog", return_focus);
+            opencode_kernel::AppOverlays::on_overlay_opened(app, target_overlay, return_focus);
         }
         // Only the drawer kind view of this plugin that the More drawer shows opens one.
         Request::DrawerView { title, data } => {
@@ -285,17 +297,18 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             tx.instant();
             app.open_settings();
             if let Some((page, target)) = page.as_deref().map(|s| s.split_once('#').unwrap_or((s, ""))).filter(|(p, _)| !p.is_empty()) {
-                let page = if page == "servers" {
-                    crate::settings::pages::Page::Servers
-                } else {
-                    crate::settings::pages::Page::Plugin(format!("{plugin}.{page}"))
+                let page = match crate::settings::pages::Page::parse(page) {
+                    crate::settings::pages::Page::Plugin(other) if !other.contains('.') => {
+                        crate::settings::pages::Page::Plugin(format!("{plugin}.{other}"))
+                    }
+                    parsed => parsed,
                 };
                 if !target.is_empty()
                     && let Some(entry) = crate::settings::search::index(app)
                         .into_iter()
                         .find(|e| e.page == page && e.target.as_deref() == Some(target))
                 {
-                    crate::settings::search::reveal(app, &entry, tx);
+                    crate::settings::reveal_setting(app, entry, tx);
                 } else {
                     app.open_settings_page(page, tx);
                 }
@@ -312,8 +325,22 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             }
         }
         Request::OpenProject { server, title } => project_request::request(app, server, title, tx),
+        Request::ConnectServer(key) => crate::plugin_host::connect_server(app, &key, tx),
         Request::RunCommand { id, input } => match (id.strip_prefix("server:"), input) {
-            (Some(key), _) => crate::plugin_host::connect_server(app, key, tx),
+            (Some(key), _) if app.plugins.is_builtin_or_override_plugin(plugin) => crate::plugin_host::connect_server(app, key, tx),
+            (Some(_), _) => {}
+            // Session details' Automations list opens the page on one automation.
+            (None, Some(input)) if id == "automations.open" && app.plugins.is_builtin_or_override_plugin(plugin) => crate::automations::open_by_id(app, &input, tx),
+            // Context panel's export button exports that session off the UI thread (including subagents).
+            (None, Some(input))
+                if id == "session.export"
+                    && !input.is_empty()
+                    && plugin.as_ref() == "context"
+                    && app.plugins.is_builtin_plugin(plugin) =>
+            {
+                let server = crate::servers::runtime::active(app).clone();
+                app.export_session_on(&server, &input);
+            }
             (None, Some(input)) => { crate::plugin_host::run_slash(app, &id, &input, tx); }
             (None, None) => app.run_command(&id, tx),
         },
@@ -370,6 +397,22 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
                         .flatten()
                     })
                     .unwrap_or(Data::Nil);
+                done.complete(result);
+            });
+        }
+        Request::ReadClipboardText { done } => {
+            let done = RefCell::new(Some(done));
+            let plugin = plugin.clone();
+            tx.read_clipboard(move |app: &mut App, content: &rune::ClipboardContent, _tx: &mut Tx| {
+                let Some(done) = done.borrow_mut().take() else { return };
+                const MAX_CLIPBOARD_TEXT_BYTES: usize = 4 << 20;
+                let still_running = app.plugins.find(&plugin).is_some_and(|i| app.plugins.list[i].running());
+                let text = still_running.then(|| content.text()).filter(|s| !s.is_empty());
+                let result = match text {
+                    Some(s) if s.len() <= MAX_CLIPBOARD_TEXT_BYTES => Data::String(s.to_owned()),
+                    Some(s) => Data::String(s[..s.floor_char_boundary(MAX_CLIPBOARD_TEXT_BYTES)].to_owned()),
+                    None => Data::Nil,
+                };
                 done.complete(result);
             });
         }
@@ -473,18 +516,25 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         #[cfg(not(target_arch = "wasm32"))]
         Request::Embed(action) => crate::plugin_host::native::embeds::apply_action(app, plugin, action, tx),
         Request::Window(action) => crate::plugin_host::aux_windows::apply_action(app, plugin, action, tx),
-        Request::ScrollToMessage { session_id, message_id, highlight } => {
-            services::timeline::scroll_to_message(app, session_id, message_id, highlight, tx);
+        Request::ScrollToMessage { server, session_id, message_id, highlight } => {
+            services::timeline::scroll_to_message(app, server, session_id, message_id, highlight, tx);
         }
         Request::Announce { message, assertive } => {
             let region = if assertive { rune::LiveRegion::Assertive } else { rune::LiveRegion::Polite };
-            app.kernel.slots.get_mut(&crate::speech::SPEECH).say(message, region);
+            let now = *app.clock;
+            app.kernel.slots.get_mut(&crate::speech::SPEECH).say(message, region, now);
         }
-        Request::ComposerGhostText { vm, text, kind } => {
-            let route_key = services::composer_state::current_route_key(app);
+        Request::ComposerGhostText { vm, text, kind, route_key } => {
+            if !services::composer_state::route_key_matches(app, &route_key) {
+                return;
+            }
             let event = match text {
                 Some(text) => services::composer_state::GhostEvent::Set {
-                    plugin: plugin.to_string(), vm, text, kind, route_key,
+                    plugin: plugin.to_string(),
+                    vm,
+                    text,
+                    kind,
+                    route_key: services::composer_state::current_route_key(app),
                 },
                 None => services::composer_state::GhostEvent::Clear { plugin: plugin.to_string() },
             };
@@ -497,10 +547,10 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         Request::ComposerUpdateAttachment { id, patch } => services::composer_state::apply_update_attachment(app, plugin, id, patch, tx),
         Request::ComposerDetachAttachment { id } => services::composer_state::apply_detach_attachment(app, plugin, id, tx),
         Request::ComposerSendAttachment { id } => services::composer_state::apply_send_attachment(app, plugin, id, tx),
-        Request::CommentAdd { sid, id, spec } => services::comments::apply_add(app, sid, id, spec, tx),
-        Request::CommentUpdate { sid, id, comment } => services::comments::apply_update(app, sid, id, comment, tx),
-        Request::CommentRemove { sid, id } => services::comments::apply_remove(app, sid, id, tx),
-        Request::CommentSetFocused { sid, id } => services::comments::apply_set_focused(app, sid, id, tx),
+        Request::CommentAdd { server, sid, id, spec } => services::comments::apply_add(app, server, sid, id, spec, tx),
+        Request::CommentUpdate { server, sid, id, comment } => services::comments::apply_update(app, server, sid, id, comment, tx),
+        Request::CommentRemove { server, sid, id } => services::comments::apply_remove(app, server, sid, id, tx),
+        Request::CommentSetFocused { server, sid, id } => services::comments::apply_set_focused(app, server, sid, id, tx),
         Request::CustomDiffFlush => crate::plugin_host::native::custom_diff::flush_pending(app),
         Request::CustomDiffFocus { id, path } => {
             tx.instant();

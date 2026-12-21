@@ -57,16 +57,18 @@ impl Seed {
 
 /// Pure-`Send` pre-Frame-0 boot-packet decode bundle staged ahead of `App::new_window`.
 ///
-/// Decodes `Settings`, `WindowDoc`, and `SavedList` using only pure `Send` state (with zero
-/// global/shared mutations until `App::load_live` confirms eligibility) so `window_with_boot()`
-/// and `lib.rs` run prewarm through Rune's `App::init_send` without adding any fields to
-/// `struct App`.
+/// Decodes `Settings`, `WindowDoc`, `SavedList`, saved catalog, and saved gutters using only pure
+/// `Send` state (with zero global/shared mutations until `App::load_live` confirms eligibility) so
+/// `window_with_boot()` and `lib.rs` run prewarm through Rune's `App::init_send` without adding
+/// any fields to `struct App`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PrewarmedWindowBoot {
     window_id: String,
     window_doc: Option<opencode_servers::tabs::WindowDoc>,
     settings: crate::settings::Settings,
     saved_list: Option<crate::launch::saved_list::PrewarmedSavedList>,
+    saved_catalog: Option<crate::launch::saved_catalog::PrewarmedCatalog>,
+    saved_gutters: Option<crate::launch::saved_gutters::PrewarmedGutters>,
 }
 
 /// Whether a window's pure-`Send` [`PrewarmedWindowBoot`] bundle has already been evaluated.
@@ -104,52 +106,48 @@ impl PrewarmedWindowBoot {
             let rows = crate::storage::window_rows(window_id);
             opencode_feature_restore::doc::read_window_from_rows(window_id, rows, crate::storage::doc)
         });
-        let local_disabled =
-            settings.disable_local_server || crate::servers::local_server_disabled();
-        let want_saved_list = deferred
-            && !local_disabled
-            && crate::attended()
-            && crate::storage::boot_packet().is_some();
-        let saved_list = want_saved_list.then(|| {
+        let local_disabled = settings.disable_local_server || crate::servers::local_server_disabled();
+        let want_saved = deferred && !local_disabled && crate::attended() && crate::storage::boot_packet().is_some();
+        let (saved_list, saved_catalog, saved_gutters) = if want_saved {
             let server_base = crate::launch::initial_server().base;
-            crate::launch::saved_list::prewarm(&server_base)
-        }).flatten();
-        Some(Self {
-            window_id: window_id.to_owned(),
-            window_doc,
-            settings,
-            saved_list,
-        })
+            (
+                crate::launch::saved_list::prewarm(&server_base),
+                crate::launch::saved_catalog::prewarm(&server_base),
+                crate::launch::saved_gutters::prewarm(),
+            )
+        } else {
+            (None, None, None)
+        };
+        Some(Self { window_id: window_id.to_owned(), window_doc, settings, saved_list, saved_catalog, saved_gutters })
     }
 
     /// Installs the pre-decoded bundle into one-shot staging slots consumed by `App::new_window`.
     fn install(self) {
         // `settings` already populated `SETTINGS_CACHE` during `load`.
         let _ = self.settings;
-        if let Some(doc) = self.window_doc {
-            opencode_feature_restore::doc::stage_prewarmed_window_doc(self.window_id, doc);
-        }
-        if let Some(list) = self.saved_list {
-            crate::launch::saved_list::stage_prewarmed(list);
-        }
+        if let Some(doc) = self.window_doc { opencode_feature_restore::doc::stage_prewarmed_window_doc(self.window_id, doc); }
+        if let Some(list) = self.saved_list { crate::launch::saved_list::stage_prewarmed(list); }
+        if let Some(catalog) = self.saved_catalog { crate::launch::saved_catalog::stage_prewarmed(catalog); }
+        if let Some(gutters) = self.saved_gutters { crate::launch::saved_gutters::stage_prewarmed(gutters); }
     }
 
     /// Drops any unconsumed staging entries once `App::new_window` finishes.
     fn clear_staged() {
         opencode_feature_restore::doc::clear_prewarmed_window_doc();
         crate::launch::saved_list::clear_prewarmed();
+        crate::launch::saved_catalog::clear_prewarmed();
+        crate::launch::saved_gutters::clear_prewarmed();
     }
 }
 impl App {
     /// Builds a window `App` after staging an optional pure-`Send` [`PrewarmedWindowBoot`] bundle.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new_in_prewarmed(w: Window, boot: Option<PrewarmedWindowBoot>) -> App {
-        if let Some(boot) = boot {
-            boot.install();
-        }
-        let app = Self::new_in(w);
-        PrewarmedWindowBoot::clear_staged();
-        app
+        struct ClearOnDrop;
+        impl Drop for ClearOnDrop { fn drop(&mut self) { PrewarmedWindowBoot::clear_staged(); } }
+        let _clear = ClearOnDrop;
+        if let Some(boot) = boot { boot.install(); }
+        Self::new_in(w)
     }
 
     /// Prewarms the default initial window identity and its pure-`Send` [`PrewarmedWindowBoot`]
@@ -469,7 +467,7 @@ pub fn launch() {
             };
             OPENED.store(ids.len(), std::sync::atomic::Ordering::Relaxed);
             // Nothing saved (a new profile): where Desktop's first window opens.
-            let frame = |id: &str| store::load_frame(id).and_then(|f| super::placement::fit(f, displays)).or_else(|| super::placement::first(displays));
+            let frame = |id: &str| store::load_frame_for(id, displays).or_else(|| super::placement::first(displays));
             *REST.lock().unwrap_or_else(|e| e.into_inner()) = ids.iter().skip(1).map(|id| (id.clone(), frame(id))).collect();
             super::note_opening(&ids[0]);
             vec![window_with_boot(Window::new(ids[0].clone(), fresh), frame(&ids[0]), BootHandoff::Loaded(boot)).boxed()]
@@ -505,12 +503,7 @@ pub fn open_settings_window(s: &App, page: crate::settings::pages::Page, server:
     if !s.persists() || s.window.id.is_empty() {
         return false;
     }
-    let existing = super::OPEN.with(|o| {
-        o.borrow()
-            .iter()
-            .find(|w| w.id == super::SETTINGS_WINDOW_ID && w.life.is_settings())
-            .map(|w| (w.handle.clone(), w.app.clone()))
-    });
+    let existing = super::settings_window();
     if let Some((handle, app)) = existing {
         app.update(move |win, tx| {
             win.navigate_settings_window(page, server, tx);
@@ -520,8 +513,7 @@ pub fn open_settings_window(s: &App, page: crate::settings::pages::Page, server:
     }
     let frame = {
         let displays = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
-        store::load_frame(super::SETTINGS_WINDOW_ID)
-            .and_then(|f| if displays.is_empty() { Some(f) } else { super::placement::fit(f, &displays) })
+        store::load_frame_for(super::SETTINGS_WINDOW_ID, &displays)
             .or_else(|| super::placement::settings_default(&displays))
     };
     open(s, Window::settings(page, server), frame, false).is_some()
@@ -559,6 +551,7 @@ fn window(w: Window, frame: Option<Frame>) -> WindowSpec<App> {
 fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> WindowSpec<App> {
     w.placement.set(super::placement::Placement::opening(frame.as_ref()));
     w.scale = display_scale(frame.as_ref()).unwrap_or(0.0);
+    let wayland = super::placement::is_wayland_displays(&DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()));
     let (id, life, is_settings) = (w.id.clone(), w.life, w.is_settings());
     // What this window's view read from layout when it last rested or closed: its first view
     // is given the same rects, and runs once when the layout agrees with them.
@@ -573,6 +566,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     let mut app_spec = AppSpec { families: crate::appearance::launch_families(), ..crate::spec(App::new) };
     if is_settings {
         app_spec.size = (980.0, 720.0);
+    }
+    #[cfg(target_os = "linux")]
+    if wayland && let Some(f) = frame.as_ref() {
+        super::placement::apply_wayland_opening_size(f, &mut w.scale, &mut app_spec.size);
     }
     let boot_id = id.clone();
     let app = crate::rune_app(app_spec).init_send(
@@ -595,7 +592,8 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     #[cfg(target_os = "macos")]
     let app = app.titlebar(if is_settings { crate::view::settings_mac_titlebar() } else { crate::view::saved_mac_titlebar() });
     let handle = app.handle();
-    let ready = handle.clone();
+    // `on_ready` fires on every native window creation (including reopen after `release_gpu_when_closed`).
+    let mut ready_handle = Some(handle.clone());
     let mut motion_log = crate::motion_log::Log::default();
     let display_hz = std::rc::Rc::new(std::cell::Cell::new(None::<f64>));
     let display_hz_enc = display_hz.clone();
@@ -608,6 +606,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     };
     let app = app
         .on_ready(move |_| {
+            let Some(ready) = ready_handle.take() else { return };
             // Stream batches wake the window for a quiet poll, which draws only what they change.
             let wake = crate::launch::inbox_waker(ready.clone());
             // The web has no browser engine: nothing for its messages to wake.
@@ -616,7 +615,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             ready.update_if(move |s, tx| {
                 // Hydrate deferred launch stores and stash background boot previews while the
                 // boot packet is still alive, then join storage stage B off the UI thread.
-                s.hydrate_deferred_launch(tx);
+                s.hydrate_deferred_launch();
                 crate::storage::presented();
                 s.launch.inbox_wake = Some(wake);
                 #[cfg(not(target_arch = "wasm32"))]
@@ -656,6 +655,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             motion_log.frame(rt);
             crate::shell::perf::on_frame_drawn(rt);
             crate::diag_capture::on_frame_drawn(rt);
+            crate::view::pose::on_frame_drawn(&rt.state);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
         // Back on screen via the Dock, system tray, or another activation.
@@ -782,10 +782,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     if is_settings {
         spec.options.min_size = Some((420.0, 360.0));
     }
-    if let Some(f) = frame {
-        spec.options.position = f.x.zip(f.y);
-        spec.options.physical_size = Some((f.width, f.height));
-        spec = spec.maximized(f.maximized).full_screen(f.full_screen);
+    spec = super::placement::apply_frame(spec, frame, wayland);
+    #[cfg(target_os = "linux")]
+    if wayland {
+        spec = spec.on_window_geometry(App::on_window_geometry);
     }
     spec.on_created(move |native| register(&id, native, handle, life))
 }

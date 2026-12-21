@@ -82,6 +82,16 @@ pub(crate) fn draft_handoff(s: &App, panel: El) -> El {
     }
 }
 
+fn draft_heading() -> El {
+    el().key("draft-heading")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h(1.0)
+        .role("heading")
+        .level(1)
+        .label_static(opencode_i18n::t!("command.session.new"))
+}
+
 /// The new-session page, as Desktop's `new-session/view.tsx`: the wordmark about a quarter of
 /// the way down, the composer 32 below it with where the session will start under that, and the
 /// wordmark's Easter egg (`egg`) about them while it's out.
@@ -97,6 +107,8 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     {
         if let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION) {
             slot.last_draft_chrome_stamp.set(None);
+            slot.last_draft_submit_flags.set(None);
+            slot.last_draft_multiline_fade.set(false);
             slot.last_draft_title_hash.set(None);
         }
         return col()
@@ -104,6 +116,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
             .transition(rune::Transition::none())
             .grow(1.0)
             .w_full()
+            .children(crate::speech::listening(s).then(draft_heading))
             .child(super::server_unavailable::panel(p, cover, &tab.server, Some(id)));
     }
     // The wordmark's top is 25.375% down the panel (`view.tsx:105`), under the 48 pt header;
@@ -120,8 +133,13 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     let missing = crate::location_missing::replaces_composer(s);
     let egg = egg_live(s);
     if let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION) {
+        let retained = !missing && !egg;
         slot.last_draft_chrome_stamp
-            .set((!missing && !egg).then(|| super::composer::composer_chrome_stamp_hash(s)));
+            .set(retained.then(|| super::composer::composer_chrome_stamp_hash(s)));
+        if !retained {
+            slot.last_draft_submit_flags.set(None);
+            slot.last_draft_multiline_fade.set(false);
+        }
     }
     let wrap = rune::region_with("draft-composer", (composer_stamp(s, p), show_folder), || {
         let primary = if missing {
@@ -129,7 +147,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         } else if !egg
             && let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION)
         {
-            composer_retained(s, p, &slot.draft_region).max_w(880.0)
+            composer_retained(s, p, &slot.draft_region, &slot.draft_submit_region).max_w(880.0)
         } else {
             composer(s, p).max_w(880.0)
         };
@@ -173,23 +191,42 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
             .child(primary)
             .child(location)
     });
+    let draft_pills = match &*s.route {
+        Route::Draft(id) => crate::plugin_host::draft_pill_views(s, p, id),
+        _ => Vec::new(),
+    };
     let after = crate::plugin_host::draft_composer_after_slots(s, p);
     let content = col()
         .key("draft-content")
         .w_full()
         .max_w(880.0)
         .child(crate::egg::view::wordmark(s, p, width, above_h.map(|a| 48.0 + a), p.dark))
+        .children((!draft_pills.is_empty()).then(|| {
+            row().key("activity-lane").w_full().mt(16.0).mb(-24.0).gap(6.0).center_y().children(draft_pills)
+        }))
+        .children({
+            let before = crate::plugin_host::composer_before_slots(s, p, true);
+            (!before.is_empty()).then(|| col().key("plugin-composer-before").w_full().mt(16.0).mb(-20.0).gap(6.0).children(before))
+        })
         .child(wrap)
         .children((!after.is_empty()).then(|| col().key("plugin-draft-composer-after").w_full().mt(12.0).gap(8.0).children(after)));
     let above = match above_h {
         Some(h) => el().key("above").h(h).shrink(),
         None => el().key("above").grow(0.3),
     };
-    let root = col().key("draft").paint_order(-1).transition(rune::Transition::none()).grow(1.0).w_full();
+    let root = col()
+        .key("draft")
+        .paint_order(-1)
+        .transition(rune::Transition::none())
+        .grow(1.0)
+        .w_full()
+        .children(crate::speech::listening(s).then(draft_heading));
     #[cfg(not(target_arch = "wasm32"))]
     let root = root.children(crate::egg::view::under(s).into_iter().flatten());
+    let header = row().key("header").h(48.0).pl(14.0).center_y().child(collapsed_slot(s));
+    let header = if chrome().sidebar_header() { header.window_drag_thresholded() } else { header };
     let root = root
-        .child(row().key("header").h(48.0).pl(14.0).center_y().window_drag().child(collapsed_slot(s)))
+        .child(header)
         .child(above)
         .child(col().key("draft-column").w_full().px(24.0).center().child(content))
         .child(el().key("below").grow(0.7))

@@ -361,10 +361,11 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
         let srv_key = server.clone();
         let dir = session_dir.clone();
         s.location.changes = Changes::Reading(srv_key.clone(), dir.clone());
-        s.job(move |srv| {
+        s.job_async(move |srv| async move {
             let path = format!("/api/vcs/diff?mode=working&context=0&location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
             let answer = srv
                 .get_json_within_with(&path, VCS_TIMEOUT, parse_diff_summary_bytes)
+                .await
                 .ok()
                 .flatten();
             Box::new(move |s: &mut App, tx: &mut Tx| {
@@ -393,10 +394,11 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
             continue;
         }
         let srv_key = server.clone();
-        s.job(move |srv| {
+        s.job_async(move |srv| async move {
             let path = format!("/api/vcs?location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
             let vcs = srv
                 .get_json_within_with(&path, VCS_TIMEOUT, parse_vcs_bytes)
+                .await
                 .ok();
             Box::new(move |s: &mut App, tx: &mut Tx| {
                 let Some((branch, detached)) = vcs else { return };
@@ -496,10 +498,25 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     }
 
     menu = menu.separator();
-    if let crate::Source::Live { server, .. } = &*s.source
-        && !server.is_local()
-    {
-        menu = menu.item(Item::new("server", server.base.clone()).icon(&ic::SERVER).detail());
+    let servers = crate::servers::registry::list(s);
+    let current = servers
+        .iter()
+        .find(|e| e.key() == *server)
+        .or_else(|| servers.iter().find(|e| crate::servers::runtime::same_peer_key(&e.key(), server)));
+    let local = current.map_or_else(
+        || crate::servers::runtime::is_local_sidecar(server),
+        |e| e.conn.is_local_builtin(),
+    );
+    if servers.len() > 1 || !local {
+        let (label, hint) = match current {
+            Some(e) => (crate::servers::registry::label(&e.conn), crate::servers::registry::hint(&e.conn)),
+            None => (opencode_kit::servers::redact_url_userinfo(&crate::servers::runtime::label(server)).into_owned(), None),
+        };
+        let mut row = Item::new("server", label).icon(&ic::SERVER).detail();
+        if let Some(hint) = hint {
+            row = row.hint(hint);
+        }
+        menu = menu.item(row);
     }
     let mut folder = Menu::new(dir.clone()).item(Item::new("copy-path", t!("session.location.copyPath")).icon(&ic::OUTLINE_COPY));
     if matches!(&*s.source, crate::Source::Live { server, .. } if server.is_local()) {
@@ -516,6 +533,7 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
             .separator().item(Item::new("settings", t!("dialog.project.edit.title")).icon(&ic::SETTINGS_GEAR).enabled(project.is_some()));
     }
 
+    menu = menu.tag(format!("session.location\0{sid}\0{dir}"));
     let project_id = project.as_ref().map(|p| p.id.clone());
     let root = project.as_ref().map(|p| p.directory.clone());
     popup::open_drawn(s, menu, TRIGGER, tx, move |s, picked, tx| match picked {
@@ -566,14 +584,11 @@ fn changes_row(s: &App, server: &ServerKey, dir: &str, sid: &str) -> Item {
             _ => item(t!("plugin.details.loadingChanges")),
         };
     }
-    match s.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid) {
-        Some(r) if r.load.ready() && r.meta.is_empty() => item(t!("plugin.details.noChanges")),
-        Some(r) if r.load.ready() => {
-            let (added, removed) = r.totals();
-            let n = r.meta.len();
-            item(&opencode_i18n::plural!("ui.sessionTurn.diffs.changed", n)).diff(added, removed)
-        }
-        _ => item(t!("plugin.details.loadingChanges")),
+    use crate::files::split::ReviewFixtureSummary as S;
+    match crate::files::split::ready_module(s).map_or(S::Loading, |m| (m.review_fixture_summary)(s, sid)) {
+        S::Empty => item(t!("plugin.details.noChanges")),
+        S::Ready { count, added, removed } => item(&opencode_i18n::plural!("ui.sessionTurn.diffs.changed", count)).diff(added, removed),
+        S::Loading => item(t!("plugin.details.loadingChanges")),
     }
 }
 
@@ -618,13 +633,13 @@ fn move_session(s: &mut App, sid: &str, dir: &str, project: Option<&str>, root: 
     if pick != "move-new" && target.is_none() {
         return;
     }
-    s.job(move |srv| {
+    s.job_async(move |srv| async move {
         let (project_id, moved) = match target {
-            Some(t) => (project.unwrap_or_default(), srv.move_session(&sid, &t).map(|_| None)),
+            Some(t) => (project.unwrap_or_default(), srv.move_session(&sid, &t).await.map(|_| None)),
             None => {
                 let resolved = match (project, root) {
                     (Some(pid), Some(canonical)) => Ok((pid, canonical)),
-                    (pid, canonical) => srv.resolve_location(&dir).map(|loc| {
+                    (pid, canonical) => srv.resolve_location(&dir).await.map(|loc| {
                         let pid = pid.unwrap_or(loc.project_id);
                         let from = canonical.unwrap_or(loc.canonical);
                         (pid, from)
@@ -632,7 +647,7 @@ fn move_session(s: &mut App, sid: &str, dir: &str, project: Option<&str>, root: 
                 };
                 match resolved {
                     Ok((pid, from)) => {
-                        let res = srv.create_worktree(&pid, &from, None).map(Some);
+                        let res = srv.create_worktree(&pid, &from, None).await.map(Some);
                         (pid, res)
                     }
                     Err(e) => (String::new(), Err(e)),
@@ -700,4 +715,16 @@ pub(crate) fn reveal(dir: &str) -> Result<(), String> {
         return Err("Path is not a local folder".into());
     }
     harness_log::reveal(&verified.path).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Reveal for project `proj` (Home's project menu, a project group's header): its folder in the
+/// file manager, or a toast saying why not.
+pub(crate) fn reveal_project(s: &mut App, proj: &opencode_kit::model::Project) {
+    let Err(e) = reveal_target(s, &proj.directory).and_then(|t| reveal(&t)) else { return };
+    if e == MISSING_DIR_ERR {
+        let name = super::project_or_dir(Some(proj), &proj.directory);
+        crate::status_toast::fail(s, t!("home.project.missing.title"), t!("home.project.missing.description", name = name));
+    } else {
+        crate::status_toast::fail(s, t!("common.requestFailed"), e);
+    }
 }

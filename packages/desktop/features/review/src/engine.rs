@@ -29,13 +29,14 @@ use reads::{
 };
 
 /// Executes a [`ReviewJob`] off the UI thread against the live [`Server`].
-pub fn execute_job(server: &Server, job: ReviewJob) -> ReviewReply {
+pub async fn execute_job(server: &Server, job: ReviewJob) -> ReviewReply {
     match job {
         ReviewJob::ReadFolder { session_id, server_base, path, mode, generation, url } => {
             // Matches `REVIEW_DIFF_TIMEOUT_MS = 30_000` (`packages/gui-plugins/src/review/model.ts`).
             let server_base = if server_base.is_empty() { server.base.clone() } else { server_base };
             let result = server
                 .get_json_within_with(&url, std::time::Duration::from_secs(30), ChangeList::read_json_bytes)
+                .await
                 .map_err(|e| e.to_string());
             ReviewReply::FolderLoaded { session_id, server_base, path, mode, generation, result }
         }
@@ -53,7 +54,8 @@ pub fn apply_reply(host: &mut dyn ReviewHost, reply: ReviewReply, tx: &mut Tx) {
 
 /// Lands the reads in flight; reads again after file events while the changes show.
 pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
-    let mut changed = if host.review_surface_visible() && opencode_code_view::any_pending_docs() {
+    // Relaxed atomic check short-circuits the plugin `reads` walk when idle.
+    let mut changed = if opencode_code_view::any_pending_docs() && host.review_surface_visible() {
         crate::mobile::poll_syntax(host, tx)
     } else {
         false
@@ -386,8 +388,9 @@ pub fn set_pane_width(
     width: f32,
     flight_active: bool,
 ) -> bool {
+    let live_base = host.live_server().map(|s| s.base.as_str());
     let review = host.review();
-    let Some(sr) = review.sessions.get(sid) else {
+    let Some(sr) = review.session_for(sid, live_base) else {
         return false;
     };
     if flight_active && width.is_finite() && width > 0.0 {
@@ -404,7 +407,8 @@ pub fn set_pane_width(
     let preferred = review.diff_mode;
     let prev_effective = sr.effective_diff_mode(preferred);
     let next_effective = next_width.effective(preferred);
-    let Some(sr_mut) = host.review_mut().sessions.get_mut(sid) else {
+    let live_base = live_base.map(str::to_owned);
+    let Some(sr_mut) = host.review_mut().session_for_mut(sid, live_base.as_deref()) else {
         return false;
     };
     sr_mut.diff_width = next_width;
@@ -423,7 +427,7 @@ pub fn seed_pane_width(host: &mut dyn ReviewHost, sid: &str, width: f32) -> bool
     if !width.is_finite() || width <= 0.0 {
         return false;
     }
-    let Some(sr) = host.review().sessions.get(sid) else {
+    let Some(sr) = host.review().session_for(sid, host.live_server().map(|s| s.base.as_str())) else {
         return false;
     };
     if sr.deferred_pane_width.get().is_some() {
@@ -441,10 +445,12 @@ pub fn seed_pane_width(host: &mut dyn ReviewHost, sid: &str, width: f32) -> bool
 /// horizontal layout flight or divider drag once settled. Returns `true` when any session's
 /// rendered diff changed mode and needs a redraw.
 pub fn flush_deferred_pane_widths(host: &mut dyn ReviewHost) -> bool {
+    let expected = host.live_server().map_or("", |s| s.base.as_str());
     let pending: Vec<(String, f32)> = host
         .review()
         .sessions
         .iter()
+        .filter(|(_, sr)| sr.server_base == expected)
         .filter_map(|(sid, sr)| sr.deferred_pane_width.take().map(|w| (sid.clone(), w)))
         .collect();
     let mut changed = false;
@@ -491,8 +497,8 @@ fn spawn_file_text_fetch(
     review.file_fetch_session = Some(sid.clone());
     review.file_fetch.request(
         (sid, server_base, dir_key, directory, path),
-        move |(session_id, server_base, dir_key, dir, path)| {
-            let content = fetch_live_file_text(&srv, &dir, &path);
+        move |(session_id, server_base, dir_key, dir, path)| async move {
+            let content = fetch_live_file_text(&srv, &dir, &path).await;
             FetchedFileText { session_id, server_base, dir_key, path, content }
         },
     );

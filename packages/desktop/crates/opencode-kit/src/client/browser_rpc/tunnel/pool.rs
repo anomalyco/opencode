@@ -6,7 +6,7 @@
 //! or idle timeout.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{ErrorKind, Read, Write};
+use std::io::Write;
 use std::net::TcpStream;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -16,6 +16,7 @@ use rune_core::time::Instant;
 use super::super::framing::{ParsedHead, ProxyUrl, build_forwarded_head, client_wants_close};
 use super::super::http::AbortHandle;
 use super::proxy::ProxyCtx;
+use super::pump::ClientReadWait;
 use super::stream::UpstreamStream;
 use super::super::types::{TUNNEL_CHUNK_BYTES, TunnelTarget};
 
@@ -316,7 +317,7 @@ fn pump_client_body(
     client_id: u64,
     stream: &UpstreamStream,
     prebuffered: &[u8],
-    client: &mut TcpStream,
+    client: &TcpStream,
     content_length: u64,
     abort: &AbortHandle,
 ) -> bool {
@@ -328,23 +329,23 @@ fn pump_client_body(
             return false;
         }
     }
+    if remaining == 0 {
+        return true;
+    }
+    let Some(mut reader) = ClientReadWait::enter(client, abort, true) else {
+        return false;
+    };
     let mut buf = vec![0u8; TUNNEL_CHUNK_BYTES];
     while remaining > 0 {
         let want = (buf.len() as u64).min(remaining) as usize;
-        match client.read(&mut buf[..want]) {
-            Ok(0) => return false,
-            Ok(n) => {
+        match reader.read(ctx, client_id, &mut buf[..want], abort) {
+            Some(0) | None => return false,
+            Some(n) => {
                 remaining -= n as u64;
                 if stream.write_all(&buf[..n], abort).is_err() {
                     return false;
                 }
             }
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {
-                if ctx.is_expired(client_id) || abort.is_aborted() {
-                    return false;
-                }
-            }
-            Err(_) => return false,
         }
     }
     true

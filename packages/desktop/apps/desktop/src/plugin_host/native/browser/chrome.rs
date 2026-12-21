@@ -118,6 +118,9 @@ fn open_or_reuse_agent_tab(
         if !scope.is_builtin_browser || scope.tool_sid.is_none() || s.browser_unsupported() {
             return done.complete(Data::Nil);
         }
+        if let Err(err) = scope.check_local_mcp_allowed(s) {
+            return done.reject(err);
+        }
         let Some(sid) = scope.target_session(s, spec.session_id.as_deref()) else {
             return done.complete(Data::Nil);
         };
@@ -144,7 +147,7 @@ fn open_or_reuse_agent_tab(
             if is_preview || before_url != url {
                 s.navigate_browser_tab_with_agent(reused_id, url, true);
             } else {
-                reload_tab(s, reused_id, false);
+                reload_tab(s, reused_id, false, true);
             }
             crate::surfaces::browser::rpc::note_agent_nav(s, reused_id, before_takeovers);
             return done.complete(map([
@@ -293,8 +296,9 @@ pub(super) fn tab_methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<
     method(ctx, obj, "ReloadFromClick", move |ctx, _| {
         if is_builtin_chrome(ctx) {
             let shift = with_app("BrowserTab.ReloadFromClick", |app| Ok(app.workspace_panes.browser.shift_held))?;
+            let agent_driven = !devtools::is_builtin_user(ctx);
             later(ctx, id, "BrowserTab:ReloadFromClick", move |s, id, tx| {
-                reload_tab(s, id, shift || tx.mods().shift);
+                reload_tab(s, id, shift || tx.mods().shift, agent_driven);
             })?;
         }
         Ok(Val::UNDEFINED)
@@ -371,7 +375,10 @@ pub(super) fn tab_methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<
         Ok(Val::UNDEFINED)
     });
     method(ctx, obj, "ReloadIgnoreCache", move |ctx, _| {
-        later(ctx, id, "BrowserTab:ReloadIgnoreCache", |s, id, _| reload_tab(s, id, true))?;
+        let agent_driven = !devtools::is_builtin_user(ctx);
+        later(ctx, id, "BrowserTab:ReloadIgnoreCache", move |s, id, _| {
+            reload_tab(s, id, true, agent_driven);
+        })?;
         Ok(Val::UNDEFINED)
     });
     Ok(())

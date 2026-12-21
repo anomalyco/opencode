@@ -58,6 +58,18 @@ pub(crate) fn set_scroll_offset(app: &mut App, plugin: &Rc<str>, key: String, of
         return;
     }
     let clamped = offset.max(0.0);
+    if app
+        .kernel
+        .slots
+        .try_untracked(&LAYOUT_SCROLL)
+        .and_then(|s| s.offsets.get(plugin.as_ref()))
+        .is_some_and(|map| match map.get(&key) {
+            Some(prev) => prev.to_bits() == clamped.to_bits(),
+            None => map.len() >= MAX_SCROLL_KEYS_PER_PLUGIN,
+        })
+    {
+        return;
+    }
     let slot = app.kernel.slots.get_mut(&LAYOUT_SCROLL);
     let map = slot.offsets.entry(Rc::clone(plugin)).or_default();
     if !map.contains_key(&key) && map.len() >= MAX_SCROLL_KEYS_PER_PLUGIN {
@@ -81,8 +93,7 @@ pub(crate) fn clear_plugin_scroll(app: &mut App, plugin: &str) {
 }
 
 fn decode<T: serde::de::DeserializeOwned>(ctx: &HostCtx<'_>, v: Val, what: &str) -> JsResult<T> {
-    Data::from_val(ctx, v)
-        .decode()
+    opencode_plugin_runtime::js::decode_data(&Data::from_val(ctx, v))
         .map_err(|e| JsError::runtime(format!("{what}: {e}")))
 }
 
@@ -90,18 +101,24 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
     let p = vmx.half.id.clone();
     let half = spec_half(vmx.half.kind);
     match name {
-        "Toast" => toast_binding::register(ctx, obj, half, Rc::new(ToastHost(p))),
+        "Toast" => toast_binding::register(ctx, obj, half, Rc::new(ToastHost(p, vmx.half.server.clone()))),
         "Popover" => super::ui_bindings::register_popover(ctx, obj, half, p),
         "Dialog" => super::ui_bindings::register_dialog(ctx, obj, half, p),
         "Menu" => super::ui_bindings::register_menu(ctx, obj, half, p),
-        "Layout" => super::ui_bindings::register_layout(ctx, obj, half, p),
-        "Links" => super::ui_bindings::register_links(ctx, obj, half, p),
+        "Layout" => super::ui_bindings::register_layout(ctx, obj, half, p, vmx.half.server.clone()),
+        "Links" => super::ui_bindings::register_links(ctx, obj, half, p, vmx.half.server.clone()),
         "Commands" => super::ui_bindings::register_commands(ctx, obj, half, vmx.half.clone()),
         _ => super::notifications::build(ctx, vmx, obj),
     }
 }
 
-struct ToastHost(Rc<str>);
+struct ToastHost(Rc<str>, Option<std::sync::Arc<str>>);
+
+fn allowed_reveal(server: Option<&str>, s: &spec::ToastSpec) -> Option<(String, String)> {
+    super::can_reveal_for_origin(server).then(|| {
+        s.actions.iter().flatten().find_map(|a| Some((a.label.clone(), a.reveal_path.clone()?)))
+    })?
+}
 
 impl ToastHost {
     fn simple(
@@ -121,7 +138,7 @@ impl ToastHost {
             buttons: Vec::new(),
             handle,
         });
-        HostHandle::new(toast_handle(ctx, &self.0, handle))
+        HostHandle::new(toast_handle(ctx, &self.0, self.1.clone(), handle))
     }
 }
 
@@ -133,8 +150,7 @@ impl toast_binding::Service for ToastHost {
     ) -> JsResult<HostHandle<spec::ToastHandle>> {
         let buttons = buttons(ctx, &self.0, req.raw);
         let s = req.data;
-        let reveal =
-            s.actions.iter().flatten().find_map(|a| Some((a.label.clone(), a.reveal_path.clone()?)));
+        let reveal = allowed_reveal(self.1.as_deref(), &s);
         let handle = next_handle();
         cx::ask(&self.0, Request::Toast {
             variant: s.variant.unwrap_or_default().as_str().to_owned(),
@@ -145,7 +161,7 @@ impl toast_binding::Service for ToastHost {
             buttons,
             handle,
         });
-        Ok(HostHandle::new(toast_handle(ctx, &self.0, handle)))
+        Ok(HostHandle::new(toast_handle(ctx, &self.0, self.1.clone(), handle)))
     }
 
     fn info(
@@ -214,7 +230,7 @@ fn buttons(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, spec: Val) -> Vec<crate::sta
 }
 
 /// A `ToastHandle`: `Dismiss` closes its toast while it shows, `Update` replaces what it shows.
-fn toast_handle(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, handle: u64) -> Val {
+fn toast_handle(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, server: Option<std::sync::Arc<str>>, handle: u64) -> Val {
     let h = ctx.new_object(2);
     let q = plugin.clone();
     method(ctx, h, toast_handle_keys::KEY_DISMISS.as_str(), move |_, _| {
@@ -226,8 +242,7 @@ fn toast_handle(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, handle: u64) -> Val {
         let spec_val = arg_val(args, 0);
         let buttons = buttons(ctx, &q, spec_val);
         let s: spec::ToastSpec = decode(ctx, spec_val, "ToastSpec")?;
-        let reveal =
-            s.actions.iter().flatten().find_map(|a| Some((a.label.clone(), a.reveal_path.clone()?)));
+        let reveal = allowed_reveal(server.as_deref(), &s);
         cx::ask(&q, Request::UpdateToast {
             handle,
             variant: s.variant.unwrap_or_default().as_str().to_owned(),
@@ -262,6 +277,7 @@ pub fn narrow(app: &App) -> bool {
 
 fn build_menu_entries(
     app: &App,
+    plugin_id: &str,
     mut menu: crate::popup::Menu,
     items: Vec<spec::MenuEntry>,
     depth: usize,
@@ -284,6 +300,7 @@ fn build_menu_entries(
                         .unwrap_or_else(|| format!("sub-{prefix}{idx}"));
                     let sub = build_menu_entries(
                         app,
+                        plugin_id,
                         crate::popup::Menu::new(title),
                         children,
                         depth + 1,
@@ -300,10 +317,14 @@ fn build_menu_entries(
                     menu.item(crate::popup::Item::new(capped_id, title).enabled(false))
                 } else {
                     let mut item = crate::popup::Item::new(e.id.as_deref().unwrap_or_default(), title);
+                    if let Some(icon_name) = e.icon.as_deref().filter(|s| !s.is_empty()) {
+                        item = item.icon(opencode_plugin_runtime::icons::resolve(plugin_id, icon_name));
+                    }
                     if let Some(detail) = e.detail.filter(|d| !d.is_empty()) {
                         item = item.note(detail);
                     }
-                    let strokes = match (&e.keys, &e.keybind) {
+                    let raw_keys = e.shortcut.as_deref().filter(|s| !s.is_empty()).or_else(|| e.keys.as_deref().filter(|s| !s.is_empty()));
+                    let strokes = match (raw_keys, &e.keybind) {
                         (Some(keys), _) => keys
                             .parse::<rune::Keybind>()
                             .ok()
@@ -313,6 +334,11 @@ fn build_menu_entries(
                         (None, Some(id)) => crate::keymap::command_strokes(app, id),
                         _ => Vec::new(),
                     };
+                    if strokes.is_empty()
+                        && let Some(raw) = raw_keys
+                    {
+                        item = item.shortcut(raw);
+                    }
                     // Desktop's menus show a shortcut as neutral `Keybind` chips, a plus or minus at a
                     // letter key's width (`fullWidth`); a chord shows one chip per stroke.
                     if !strokes.is_empty() {
@@ -361,7 +387,7 @@ pub(super) fn open_menu_spec(p: &Rc<str>, s: spec::MenuOpenSpec, done: Completer
     if let Some(w) = s.width.filter(|w| *w > 0.0) {
         menu = menu.width(w as f32);
     }
-    let menu = with_app("Menu.OpenAsync", |app| Ok(build_menu_entries(app, menu, s.items, 0, "")))?;
+    let menu = with_app("Menu.OpenAsync", |app| Ok(build_menu_entries(app, p, menu, s.items, 0, "")))?;
     cx::ask(p, Request::Menu { anchor, menu, done });
     Ok(())
 }

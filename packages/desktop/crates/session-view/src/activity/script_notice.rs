@@ -102,10 +102,50 @@ fn with_script_call<R>(
         .map(|(id, status, payload)| f(id, status, payload))
 }
 
+mod ops {
+    use opencode_kit::model::{Inbox, Transcript};
+
+    use crate::TimelineHost;
+
+    pub(super) trait ScriptNoticeOps: 'static {
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+        fn inbox_for(&self, session: &str) -> Option<&Inbox>;
+    }
+
+    const _: Option<&dyn ScriptNoticeOps> = None;
+
+    impl<S: TimelineHost> ScriptNoticeOps for S {
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) {
+            let _ = <S as TimelineHost>::with_transcript(self, session, f);
+        }
+
+        fn inbox_for(&self, session: &str) -> Option<&Inbox> {
+            <S as TimelineHost>::inbox_for(self, session)
+        }
+    }
+}
+
+#[inline]
+fn with_transcript<R>(
+    s: &dyn ops::ScriptNoticeOps,
+    session: &str,
+    f: impl FnOnce(&Transcript) -> R,
+) -> Option<R> {
+    let mut out = None;
+    let mut f = Some(f);
+    s.visit_transcript(session, &mut |t| {
+        if let Some(f) = f.take() {
+            out = Some(f(t));
+        }
+    });
+    out
+}
+
 /// First non-blank line and availability flags for the `execute` call that started script job
 /// `id`, without parsing `input` JSON while the notice stays collapsed.
-fn script_summary<S: TimelineHost>(s: &S, session: &str, id: &str) -> ScriptSummary {
-    s.with_transcript(session, |t| {
+#[inline(never)]
+fn script_summary(s: &dyn ops::ScriptNoticeOps, session: &str, id: &str) -> ScriptSummary {
+    with_transcript(s, session, |t| {
         with_script_call(t, id, |cid, status, payload| {
             let sum = payload.summary();
             let first_line = sum.input.code_first_line().map(crate::tools::plain::one_line);
@@ -170,13 +210,15 @@ fn extract_call_result(
     Some((text, is_err))
 }
 
-fn script_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> Option<String> {
-    s.with_transcript(session, |t| with_script_call(t, id, |_, _, payload| extract_code(payload)).flatten())
+#[inline(never)]
+fn script_code(s: &dyn ops::ScriptNoticeOps, session: &str, id: &str) -> Option<String> {
+    with_transcript(s, session, |t| with_script_call(t, id, |_, _, payload| extract_code(payload)).flatten())
         .flatten()
 }
 
-fn script_result<S: TimelineHost>(
-    s: &S,
+#[inline(never)]
+fn script_result(
+    s: &dyn ops::ScriptNoticeOps,
     session: &str,
     job_id: &str,
     outcome: Outcome,
@@ -186,7 +228,7 @@ fn script_result<S: TimelineHost>(
     if let Some(body) = notice_body.and_then(|b| clean_text(b, job_id)) {
         return Some((body.into_owned(), is_err));
     }
-    s.with_transcript(session, |t| {
+    with_transcript(s, session, |t| {
         with_script_call(t, job_id, |cid, status, payload| {
             extract_call_result(cid, status, payload, job_id, is_err)
         })
@@ -195,19 +237,23 @@ fn script_result<S: TimelineHost>(
     .flatten()
 }
 
-fn notice_body_lookup<S: TimelineHost>(s: &S, session: &str, notice_id: &str) -> Option<String> {
-    let from_msg = s
-        .with_transcript(session, |t| {
-            t.messages.iter().rev().find_map(|m| match m {
-                Message::Notice(Notice { id, kind: NoticeKind::Job { body: Some(b), .. } })
-                    if id == notice_id =>
-                {
-                    Some(b.to_string())
-                }
-                _ => None,
-            })
+#[inline(never)]
+fn notice_body_lookup(
+    s: &dyn ops::ScriptNoticeOps,
+    session: &str,
+    notice_id: &str,
+) -> Option<String> {
+    let from_msg = with_transcript(s, session, |t| {
+        t.messages.iter().rev().find_map(|m| match m {
+            Message::Notice(Notice { id, kind: NoticeKind::Job { body: Some(b), .. } })
+                if id == notice_id =>
+            {
+                Some(b.to_string())
+            }
+            _ => None,
         })
-        .flatten();
+    })
+    .flatten();
     if from_msg.is_some() {
         return from_msg;
     }
@@ -305,18 +351,32 @@ fn disclosure_body<S: TimelineHost>(
     crate::disclosure::body_slot(body, shutting)
 }
 
-fn render_notice<S: TimelineHost>(s: &S, p: &Pal, style: NoticeStyle, row_key: &str, ctx: ScriptCtx<'_>) -> El {
-    let full_label = outcome_label(ctx.outcome);
-    let sum = script_summary(s, ctx.session, ctx.job_id);
-    let expandable = sum.has_code || has_clean_text(ctx.notice_body, ctx.job_id) || sum.has_call_result;
-    let key = ["ev-", ctx.notice_id].concat();
-    let open = s.expanded().contains(&key);
-    let shutting = crate::disclosure::is_shutting(s, &key);
-    let words = sum.first_line.as_ref().map_or_else(|| full_label.clone(), |c| [full_label.as_str(), " ", c.as_str()].concat());
+struct NoticeHead {
+    trigger: El,
+    wrap_row: bool,
+    press: Option<(String, String, String)>,
+    open_args: Option<(String, String, String)>,
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn build_notice_head(
+    p: &Pal,
+    style: NoticeStyle,
+    row_key: &str,
+    outcome: Outcome,
+    first_line: Option<String>,
+    expandable: bool,
+    key: String,
+    open: bool,
+    shutting: bool,
+) -> NoticeHead {
+    let full_label = outcome_label(outcome);
+    let words = first_line.as_ref().map_or_else(|| full_label.clone(), |c| [full_label.as_str(), " ", c.as_str()].concat());
     let (base_trigger, wrap_row) = match style {
         NoticeStyle::Tiled(opts) => {
-            let pres = tiles::present_script(p, ctx.outcome, opts.status);
-            let title_el = if let Some(c) = sum.first_line {
+            let pres = tiles::present_script(p, outcome, opts.status);
+            let title_el = if let Some(c) = first_line {
                 command_line(p, c, expandable, UI)
             } else {
                 let fallback = if pres.inline_verb.is_some() || pres.right_word.is_some() {
@@ -340,15 +400,15 @@ fn render_notice<S: TimelineHost>(s: &S, p: &Pal, style: NoticeStyle, row_key: &
             (tiles::hoverable_row_line(p, "trigger", slot_el, left, right), false)
         }
         NoticeStyle::Classic => {
-            let ink = super::notice_glyph::outcome_ink(p, ctx.outcome);
-            let m = match ctx.outcome {
+            let ink = super::notice_glyph::outcome_ink(p, outcome);
+            let m = match outcome {
                 Outcome::Error => Mark::Failed,
                 Outcome::Cancelled => Mark::Stopped,
                 Outcome::Completed => Mark::Completed,
             };
             // The label keeps its width; a long command gives way, cut by its fade.
             let mut kids = vec![text(full_label).key("label").font(UI_MED).color(ink)];
-            if let Some(c) = sum.first_line {
+            if let Some(c) = first_line {
                 kids.push(command_line(p, c, expandable, UI_MED));
             }
             kids.push(disclosure_arrow_slot(p, open && expandable, expandable, 16.0));
@@ -364,7 +424,7 @@ fn render_notice<S: TimelineHost>(s: &S, p: &Pal, style: NoticeStyle, row_key: &
         }
     };
     let body_shown = open || shutting;
-    let (trigger, open_args) = if expandable {
+    let (trigger, press, open_args) = if expandable {
         let fold_row = row_key.to_owned();
         let hold = [row_key, "/trigger"].concat();
         let (press_key, press_row, press_hold, args) = if body_shown {
@@ -372,25 +432,40 @@ fn render_notice<S: TimelineHost>(s: &S, p: &Pal, style: NoticeStyle, row_key: &
         } else {
             (key, fold_row, hold, None)
         };
-        let trigger = base_trigger
-            .role("button")
-            .label(words)
-            .expanded(open)
-            .on_press(crate::disclosure::set_in_row::<S>(press_key, false, press_row, press_hold, 0.0));
-        (trigger, args)
+        let trigger = base_trigger.role("button").label(words).expanded(open);
+        (trigger, Some((press_key, press_row, press_hold)), args)
     } else {
         let args = body_shown.then(|| (key, row_key.to_owned(), [row_key, "/trigger"].concat()));
         let trigger = base_trigger.hover(rune::Color::TRANSPARENT).disabled(true).focusable(false).role("status").label(words);
-        (trigger, args)
+        (trigger, None, args)
     };
+    NoticeHead { trigger, wrap_row, press, open_args }
+}
+
+#[inline(never)]
+fn wrap_notice_head(trigger: El, wrap_row: bool, body: Option<El>) -> El {
     // Classic bounds `trigger` inside a full-width row rather than `self_start()` directly in
     // `col()` so its `truncate_fade()` leaf shrinks cleanly inside the timeline column.
     let head = if wrap_row { row().w_full().min_w(0.0).child(trigger) } else { trigger };
     let c = col().w_full().min_w(0.0).child(head);
-    let Some((key, fold_row, hold)) = open_args else {
-        return c;
-    };
-    c.child(disclosure_body(s, p, ctx, key, fold_row, hold, shutting))
+    match body {
+        Some(body) => c.child(body),
+        None => c,
+    }
+}
+
+fn render_notice<S: TimelineHost>(s: &S, p: &Pal, style: NoticeStyle, row_key: &str, ctx: ScriptCtx<'_>) -> El {
+    let sum = script_summary(s, ctx.session, ctx.job_id);
+    let expandable = sum.has_code || has_clean_text(ctx.notice_body, ctx.job_id) || sum.has_call_result;
+    let key = ["ev-", ctx.notice_id].concat();
+    let open = s.expanded().contains(&key);
+    let shutting = crate::disclosure::is_shutting(s, &key);
+    let mut head = build_notice_head(p, style, row_key, ctx.outcome, sum.first_line, expandable, key, open, shutting);
+    if let Some((press_key, press_row, press_hold)) = head.press {
+        head.trigger = head.trigger.on_press(crate::disclosure::set_in_row::<S>(press_key, false, press_row, press_hold, 0.0));
+    }
+    let body = head.open_args.map(|(key, fold_row, hold)| disclosure_body(s, p, ctx, key, fold_row, hold, shutting));
+    wrap_notice_head(head.trigger, head.wrap_row, body)
 }
 
 /// Tiled finished background Code Mode script notice (`Timeline icon tiles` ON).

@@ -276,7 +276,7 @@ impl ReviewPane {
         let folder_loading = self
             .sessions
             .get(id)
-            .is_some_and(|sr| sr.folders.values().any(|l| matches!(l, Listing::Loading)));
+            .is_some_and(|sr| sr.folders.values().any(Listing::is_loading_live));
         asked_id == Some(id)
             || file_fetch_id == Some(id)
             || self.waiting.contains(id)
@@ -614,7 +614,7 @@ impl ReviewPane {
             let in_flight = asked_id == Some(id)
                 || file_fetch_id == Some(id)
                 || self.waiting.contains(id)
-                || sr.folders.values().any(|l| matches!(l, Listing::Loading))
+                || sr.folders.values().any(Listing::is_loading_live)
                 || sr.file_text_failures.is_deferred();
             if !in_flight {
                 sr.clear_full_texts();

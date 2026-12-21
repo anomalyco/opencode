@@ -38,18 +38,18 @@ pub enum Redeemed {
 /// a second of another, as a local address stops working away from its network. Blocks: run it
 /// off the app's thread. A page has no threads: it tries the addresses one after another, the
 /// chosen one first.
-pub fn redeem(link: &Link) -> Redeemed {
+pub async fn redeem(link: &Link) -> Redeemed {
     #[cfg(target_arch = "wasm32")]
-    return redeem_in_turn(link);
+    return redeem_in_turn(link).await;
     #[cfg(not(target_arch = "wasm32"))]
     redeem_at_once(link)
 }
 
 #[cfg(target_arch = "wasm32")]
-fn redeem_in_turn(link: &Link) -> Redeemed {
+async fn redeem_in_turn(link: &Link) -> Redeemed {
     let mut expired = false;
     for url in &link.urls {
-        match connect(url, &link.code) {
+        match connect(url, &link.code).await {
             Ok(token) => return Redeemed::Paired(Pairing { url: url.clone(), password: token }),
             Err(true) => expired = true,
             Err(false) => {}
@@ -64,7 +64,7 @@ fn redeem_at_once(link: &Link) -> Redeemed {
     for (i, url) in link.urls.iter().enumerate() {
         let (tx, url, code) = (tx.clone(), url.clone(), link.code.clone());
         std::thread::spawn(move || {
-            tx.send((i, connect(&url, &code))).ok();
+            tx.send((i, opencode_kit::async_task::block_on_fast(connect(&url, &code)))).ok();
         });
     }
     drop(tx);
@@ -100,9 +100,9 @@ fn redeem_at_once(link: &Link) -> Redeemed {
     // The token works on every address: keep the first one when it answers.
     if i != 0 && first_answered == Some(true) {
         let first_url = &link.urls[0];
-        let first_ok = token.expose_secret(|pw| {
-            crate::servers::check(first_url, None, Some(pw), Duration::from_secs(5))
-        }) == crate::servers::Health::Healthy;
+        let first_ok = opencode_kit::async_task::block_on_fast(
+            super::check_secret(first_url, None, Some(&token), Duration::from_secs(5))
+        ) == super::Health::Healthy;
         if first_ok {
             return Redeemed::Paired(Pairing { url: first_url.clone(), password: token });
         }
@@ -137,17 +137,19 @@ fn is_json_content_type(content_type: &str) -> bool {
 
 /// `GET /auth/connect/<code>` on `url`: the session token, or whether the server refused it (401).
 /// Never follows redirects so the single-use code cannot leak to another host.
-fn connect(url: &str, code: &str) -> Result<SecretString, bool> {
+async fn connect(url: &str, code: &str) -> Result<SecretString, bool> {
     let config = net_trust::agent_config_for(url)
         .timeout_global(Some(Duration::from_secs(5)))
         .http_status_as_error(false)
         .max_redirects(0);
     let agent = net_trust::build_agent(if is_loopback(url) { config.proxy(None) } else { config }.build());
-    let mut resp = agent
+    let req = agent
         .get([url, "/auth/connect/", code].concat())
-        .header("Accept", "application/json")
-        .call()
-        .map_err(|_| false)?;
+        .header("Accept", "application/json");
+    #[cfg(target_arch = "wasm32")]
+    let mut resp = req.call_async().await.map_err(|_| false)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut resp = req.call().map_err(|_| false)?;
     if resp.status().as_u16() == 401 {
         return Err(true);
     }
@@ -158,7 +160,7 @@ fn connect(url: &str, code: &str) -> Result<SecretString, bool> {
     if !is_json_content_type(content_type) {
         return Err(false);
     }
-    let mut body = resp.body_mut().with_config().limit(MAX_REDEEM_BYTES).read_to_string().map_err(|_| false)?;
+    let mut body = net_trust::read_body_string_limited(resp.body_mut(), MAX_REDEEM_BYTES).map_err(|_| false)?;
     let parsed = serde_json::from_str::<TokenResponse>(&body)
         .ok()
         .and_then(|r| r.token)

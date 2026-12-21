@@ -7,6 +7,7 @@
 
 use rune::{El, ScrollPos, TextStyle, Tx, col, el, row, text};
 use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::virtual_key::with_u64_key;
 
 use super::registry::{self, Snapshot};
 
@@ -123,8 +124,7 @@ fn page_row(p: &Pal, id: u64, i: usize, page: &office_protocol::PageInfo, snap: 
     }
     // `p.raised` already draws the 0.5 pt outer ring around the clipped sheet; omit
     // `document-surface.css`'s inner `::after` border so the two 0.5 pt rings do not double up.
-    let surface = el()
-        .key(format!("office-page-{i}"))
+    let surface = with_u64_key("office-page-", i as u64, |k| el().key(k))
         .role("img")
         .label(label)
         .size(w, h)
@@ -132,7 +132,7 @@ fn page_row(p: &Pal, id: u64, i: usize, page: &office_protocol::PageInfo, snap: 
         .fill(rune::Color::WHITE)
         .elevate(p.raised)
         .child(inner);
-    let mut entry = col().key(format!("office-row-{i}")).gap(12.0).items_center().child(surface);
+    let mut entry = with_u64_key("office-row-", i as u64, |k| col().key(k)).gap(12.0).items_center().child(surface);
     if page.hidden || !page.notes.is_empty() {
         let mut foot = col().w(w).gap(6.0).items_start();
         if page.hidden {
@@ -176,7 +176,7 @@ fn control<H: 'static>(p: &Pal, id: u64, key: &'static str, label: &str, icon: &
     if disabled {
         return b.layer_opacity(0.5).disabled(true).hit().cursor(rune::Cursor::NotAllowed);
     }
-    b.hover(p.hover).press(p.pressed).hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT).on_press(move |_: &mut H, tx: &mut Tx| {
+    b.hover(p.hover).press(p.pressed).on_press(move |_: &mut H, tx: &mut Tx| {
         tx.instant();
         registry::zoom(id, to);
     })

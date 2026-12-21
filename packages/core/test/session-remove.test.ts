@@ -139,4 +139,26 @@ describe("Session.remove", () => {
       })
     }),
   )
+
+  it.effect("returns NotFoundError instead of a foreign-key defect when prompt races remove", () =>
+    Effect.gen(function* () {
+      const temporary = yield* tmpdirScoped()
+      const location = Location.Ref.make({ directory: AbsolutePath.make(temporary.path) })
+      const sessions = yield* Session.Service
+      for (let i = 0; i < 10; i += 1) {
+        const created = yield* sessions.create({ location })
+        const [removeRes, promptRes] = yield* Effect.all(
+          [
+            Effect.result(sessions.remove(created.id)),
+            Effect.result(sessions.prompt({ sessionID: created.id, text: `race-${i}`, resume: false })),
+          ],
+          { concurrency: "unbounded" },
+        )
+        expect(removeRes._tag).toBe("Success")
+        if (promptRes._tag === "Failure") {
+          expect(promptRes.failure._tag).toBe("Session.NotFoundError")
+        }
+      }
+    }),
+  )
 })

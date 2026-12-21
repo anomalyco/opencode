@@ -12,25 +12,6 @@ use crate::tabs::pins;
 use super::model::{HideAction, PinTarget};
 use super::{BULK_DELETE_OVERLAY_ID, SIDEBAR_SELECTION, clear, summary};
 
-pub(crate) fn archive_selected(s: &mut App, tx: &mut Tx) {
-    let targets = summary(s).archivable;
-    if targets.is_empty() {
-        return;
-    }
-    clear(s, tx);
-    for target in targets {
-        if let Some(nav_uid) = target.items.iter().find_map(|i| i.nav_uid.as_deref()) {
-            crate::shell::navigation::archive::select_next_if_current(s, nav_uid, tx);
-        }
-        if let Some(inbox_key) = target.items.iter().find_map(|i| i.inbox_key.as_deref()) {
-            s.on_inbox_row(inbox_key, |s, id| s.archive_session(id, tx));
-            continue;
-        }
-        let id = target.session_id;
-        crate::servers::runtime::with_server(s, &target.server, |s| s.archive_session(&id, tx));
-    }
-}
-
 pub(crate) fn unarchive_selected(s: &mut App, tx: &mut Tx) {
     let targets = summary(s).unarchivable;
     if targets.is_empty() {
@@ -39,7 +20,7 @@ pub(crate) fn unarchive_selected(s: &mut App, tx: &mut Tx) {
     clear(s, tx);
     for target in targets {
         if target.items.iter().any(|i| i.nav_uid.is_some()) {
-            preferences::show_again(s, &target.server, &target.session_id);
+            crate::shell::navigation::hide::unhide(s, &target.server, &target.session_id);
         }
         if let Some(inbox_key) = target.items.iter().find_map(|i| i.inbox_key.as_deref()) {
             s.on_inbox_row(inbox_key, |s, id| s.unarchive_session(id));
@@ -110,21 +91,11 @@ pub(crate) fn toggle_pin_selected(s: &mut App, tx: &mut Tx) {
         let Some(pin) = target.items.into_iter().find_map(|i| i.pin) else {
             continue;
         };
-        match pin.target {
-            PinTarget::Recent(key) => {
-                if info.all_pinned {
-                    s.project_state.recent.unpin(&key);
-                } else if !pin.pinned {
-                    s.project_state.recent.pin(key);
-                }
-            }
-            PinTarget::Nav(r) => {
-                if info.all_pinned {
-                    pins::update(s, |doc| doc.unpin(&r));
-                } else if !pin.pinned {
-                    pins::update(s, |doc| doc.pin(r));
-                }
-            }
+        let PinTarget::Nav(r) = pin.target;
+        if info.all_pinned {
+            pins::update(s, |doc| doc.unpin(&r));
+        } else if !pin.pinned {
+            pins::update(s, |doc| doc.pin(r));
         }
     }
 }
@@ -141,22 +112,22 @@ pub(crate) fn toggle_mute_selected(s: &mut App, tx: &mut Tx) {
     }
 }
 
-pub(crate) fn hide_selected(s: &mut App, tx: &mut Tx) {
-    let actions = summary(s).hide_items;
-    if actions.is_empty() {
+/// Hides every selected session not archived, `picked` a Hide menu choice (`hide:<choice>`).
+pub(crate) fn hide_selected(s: &mut App, picked: &str, tx: &mut Tx) {
+    let info = summary(s);
+    if info.hideable.is_empty() {
         return;
     }
     clear(s, tx);
-    for action in actions {
-        match action {
-            HideAction::Recent { server, session_id } => {
-                preferences::update(s, Kind::Hidden, &server, &session_id, true);
-            }
-            HideAction::UntilReply { server, session_id, uid, activity } => {
-                crate::shell::navigation::archive::select_next_if_current(s, &uid, tx);
-                preferences::hide_until_reply(s, &server, &session_id, activity);
-            }
-        }
+    for target in info.hideable {
+        let activity = info
+            .hide_items
+            .iter()
+            .find_map(|HideAction::UntilReply { server, session_id, activity, .. }| {
+                (*server == target.server && *session_id == target.session_id).then_some(*activity)
+            })
+            .unwrap_or(0);
+        crate::shell::navigation::apply_hide(s, &target.server, &target.session_id, activity, picked, tx);
     }
 }
 

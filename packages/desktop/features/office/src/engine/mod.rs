@@ -17,6 +17,10 @@ mod unpack;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Condvar, PoisonError};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
 use office_protocol::{GpuLaneCapabilities, Request, Response};
 
@@ -63,6 +67,62 @@ struct Manager {
 
 static MANAGER: OnceLock<Manager> = OnceLock::new();
 
+/// Wakes native callers parked in [`wait_for_activity`] when an engine event or CJK pack finishes.
+#[cfg(not(target_arch = "wasm32"))]
+static ACTIVITY: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
+
+#[cfg(not(target_arch = "wasm32"))]
+fn activity() -> &'static (Mutex<u64>, Condvar) {
+    ACTIVITY.get_or_init(|| (Mutex::new(0), Condvar::new()))
+}
+
+/// Advances the activity epoch under its mutex and wakes threads waiting in [`wait_for_activity`].
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn notify_activity() {
+    let (lock, cv) = activity();
+    let mut epoch = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    *epoch = epoch.wrapping_add(1);
+    drop(epoch);
+    cv.notify_all();
+}
+
+/// Returns the current activity epoch to capture before calling `registry::poll()`, ensuring an
+/// event queued between polling and [`wait_for_activity`] cannot be missed.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn activity_epoch() -> u64 {
+    let (lock, _) = activity();
+    *lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Blocks until [`notify_activity`] advances the epoch past `since_epoch` or `timeout` elapses,
+/// returning the latest observed epoch.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn wait_for_activity(since_epoch: u64, timeout: Duration) -> u64 {
+    let (lock, cv) = activity();
+    let mut epoch = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    if *epoch != since_epoch || timeout.is_zero() {
+        return *epoch;
+    }
+    let deadline = rune::time::now().checked_add(timeout);
+    loop {
+        let Some(limit) = deadline else {
+            epoch = cv.wait(epoch).unwrap_or_else(PoisonError::into_inner);
+            if *epoch != since_epoch {
+                return *epoch;
+            }
+            continue;
+        };
+        let remaining = limit.saturating_duration_since(rune::time::now());
+        if remaining.is_zero() {
+            return *epoch;
+        }
+        epoch = cv.wait_timeout(epoch, remaining).unwrap_or_else(PoisonError::into_inner).0;
+        if *epoch != since_epoch {
+            return *epoch;
+        }
+    }
+}
+
 fn manager() -> &'static Manager {
     MANAGER.get_or_init(|| {
         let (tx, rx) = mpsc::channel();
@@ -84,6 +144,8 @@ fn emit(generation: u64, ev: EngineEvent) {
     if let Some(tx) = tx {
         tx.send((generation, ev)).ok();
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    notify_activity();
     crate::registry::redraw();
 }
 

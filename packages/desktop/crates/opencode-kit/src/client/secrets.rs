@@ -35,17 +35,17 @@ fn remove_path(name: &str, scope: EnvSecretScope, project_id: Option<&str>) -> S
 
 impl Server {
     /// `GET /api/experimental/secret` (`experimental.secret.list`): returns write-only metadata.
-    pub fn list_secrets(
+    pub async fn list_secrets(
         &self,
         project_id: Option<&str>,
         scope: Option<EnvSecretScope>,
     ) -> Result<Vec<EnvSecretSummary>, WireError> {
         let path = list_path(project_id, scope);
-        self.get(&path).map(|v| model::parse_secret_summaries(&v))
+        self.get(&path).await.map(|v| model::parse_secret_summaries(&v))
     }
 
     /// `PUT /api/experimental/secret` (`experimental.secret.set`): creates or rotates a secret.
-    pub fn set_secret(
+    pub async fn set_secret(
         &self,
         name: &str,
         value: &str,
@@ -61,19 +61,19 @@ impl Server {
         {
             obj.insert("projectID".to_owned(), Value::String(pid.to_owned()));
         }
-        self.write("PUT", "/api/experimental/secret", Some(Value::Object(obj)))
+        self.write("PUT", "/api/experimental/secret", Some(Value::Object(obj))).await
             .map(|v| model::parse_secret_summary(&v))
     }
 
     /// `DELETE /api/experimental/secret` (`experimental.secret.remove`).
-    pub fn remove_secret(
+    pub async fn remove_secret(
         &self,
         name: &str,
         scope: EnvSecretScope,
         project_id: Option<&str>,
     ) -> Result<(), WireError> {
         let path = remove_path(name, scope, project_id);
-        self.write("DELETE", &path, None).map(|_| ())
+        self.write("DELETE", &path, None).await.map(|_| ())
     }
 }
 

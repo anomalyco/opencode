@@ -6,7 +6,8 @@
 //! comment cards (`user_parts::quotes_on_message`).
 
 use opencode_kit::model::{FileComment, NoteComment, PromptComment, Quote};
-use rune::{El, Span, Tx, col, el, icon, rich, row, text};
+use opencode_ui::virtual_key::with_prefixed_key;
+use rune::{El, Span, col, el, icon, rich, row, text};
 
 use crate::TimelineHost;
 use crate::palette::Pal;
@@ -82,10 +83,41 @@ fn search_crossing(text: &str, icon: bool, font: rune::TextStyle, mut lo: f32, m
     hi
 }
 
+mod ops {
+    use rune::{El, Tx};
+
+    use crate::TimelineHost;
+
+    pub(super) trait QuotesOps: 'static {
+        fn timeline_frame(&self) -> Option<&'static str>;
+        fn is_shutting(&self, key: &str) -> bool;
+        fn is_expanded(&self, key: &str) -> bool;
+        fn bind_fold(&self, button: El, key: String, row_key: String) -> El;
+    }
+
+    const _: Option<&dyn QuotesOps> = None;
+
+    impl<S: TimelineHost> QuotesOps for S {
+        fn timeline_frame(&self) -> Option<&'static str> { <S as TimelineHost>::timeline_frame(self) }
+        fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
+        fn is_expanded(&self, key: &str) -> bool { <S as TimelineHost>::expanded(self).contains(key) }
+        fn bind_fold(&self, button: El, key: String, row_key: String) -> El {
+            button.on_press(move |s: &mut S, tx: &mut Tx| {
+                if crate::disclosure::press_fold(s, tx, &key, &row_key, &row_key, 0.0) {
+                    // Opening at the timeline's end holds the prompt's top, so the quote grows
+                    // below the line the reader pressed.
+                    crate::disclosure::anchor_grow(s, tx, true, &row_key, &row_key);
+                }
+            })
+        }
+    }
+}
+
 /// Resolves a quote's line tier (`0`: `<= 1` line, `1`: `2..=3` lines, `2`: `> 3` lines) via a
 /// cached threshold predicate inside `memo::layout_with` so pane-resize drags trigger at most the
 /// 1-2 exact crossing pixels instead of rebuilding every 1 px.
-fn quote_tier<S: TimelineHost>(s: &S, session: &str, quoted: &str, icon: bool, font: rune::TextStyle) -> u8 {
+#[inline(never)]
+fn quote_tier(s: &dyn ops::QuotesOps, session: &str, quoted: &str, icon: bool, font: rune::TextStyle) -> u8 {
     use std::hash::{Hash, Hasher};
     let def = crate::fold::default_viewport();
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -129,14 +161,13 @@ fn quote_tier<S: TimelineHost>(s: &S, session: &str, quoted: &str, icon: bool, f
     rune::memo::layout_with("timeline-area", pred)
         .or_else(|| match s.timeline_frame() {
             Some(frame) => rune::memo::layout_with(frame, pred),
-            None => rune::memo::layout_with(&format!("scroll-{session}"), pred),
+            None => with_prefixed_key("scroll-", session, |key| rune::memo::layout_with(key, pred)),
         })
         .unwrap_or(t_def)
 }
 
-/// Prompt `id`'s quotes and comments as the bubble holds them, when it has any. `pending`: a
-/// steer the server hasn't delivered, which reads fainter.
-pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, pending: bool) -> Option<El> {
+#[inline(never)]
+fn view_inner(s: &dyn ops::QuotesOps, p: &Pal, session: &str, id: &str, pending: bool) -> Option<El> {
     let comments = opencode_kit::model::user_comments(id);
     if comments.is_empty() {
         return None;
@@ -144,7 +175,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, pending: b
     let mut out = col().key("quotes").gap(8.0).min_w(0.0);
     for (i, c) in comments.iter().enumerate() {
         let (quoted, comment) = match c {
-            PromptComment::Quote(q) => (quote::<S>(s, p, session, id, i, q, pending), q.comment().map(str::to_owned)),
+            PromptComment::Quote(q) => (quote(s, p, session, id, i, q, pending), q.comment().map(str::to_owned)),
             PromptComment::File(f) => (Some(behind_bar(p, pending, file(p, f), true)), Some(f.comment.clone())),
             PromptComment::Note(n) => (Some(behind_bar(p, pending, note(p, n), true)), Some(n.comment.clone())),
         };
@@ -152,6 +183,31 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, pending: b
         out = out.child(col().key(format!("quote-{i}")).gap(4.0).min_w(0.0).children(quoted).children(comment));
     }
     Some(out)
+}
+
+/// Prompt `id`'s quotes and comments as the bubble holds them, when it has any. `pending`: a
+/// steer the server hasn't delivered, which reads fainter.
+#[inline]
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, pending: bool) -> Option<El> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        view_inner(s, p, session, id, pending)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        crate::fold::split_bridge::user_quotes_view(s, p, session, id, pending)
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn view_split_impl<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    session: &str,
+    id: &str,
+    pending: bool,
+) -> Option<El> {
+    view_inner(s, p, session, id, pending)
 }
 
 /// `user-message-quote`: `inner` behind the 2 pt `border-strong` bar (`border-base` while pending).
@@ -168,7 +224,7 @@ fn behind_bar(p: &Pal, pending: bool, inner: El, single: bool) -> El {
 /// `user-message-quote-text`: the quoted words, muted, clamped to three lines until a press
 /// opens them; only a quote that runs past the clamp is a button. Blank lines around a selection
 /// carry nothing, and a quote of only whitespace shows just its comment.
-fn quote<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, i: usize, q: &Quote, pending: bool) -> Option<El> {
+fn quote(s: &dyn ops::QuotesOps, p: &Pal, session: &str, id: &str, i: usize, q: &Quote, pending: bool) -> Option<El> {
     let quoted = q.text.trim();
     if quoted.is_empty() {
         return None;
@@ -176,8 +232,8 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, i: usize, q: 
     let key = open_key(id, i);
     // Shutting, the words clamp at once: the row's height drops on the press frame so its fold
     // spring starts then, and the words stay painted under the row's clip.
-    let shutting = crate::disclosure::is_shutting(s, &key);
-    let open = s.expanded().contains(&key);
+    let shutting = s.is_shutting(&key);
+    let open = s.is_expanded(&key);
     // A source's icon leads the quote, inline, so wrapped lines return to the bar
     // (`user-message-quotes.tsx:76`, `message-part.css:2058` `user-message-quote-icon`: 14 px in
     // icon-muted, 6 before the words). The clamp counts the lines with the icon's room taken.
@@ -186,6 +242,28 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, i: usize, q: 
     let tier = quote_tier(s, session, quoted, glyph.is_some(), font);
     // Shutting, it stays a button under the pointer so a press mid-fold springs it back open.
     let expandable = open || shutting || tier >= 2;
+    let built = quote_inner(p, quoted, q, glyph, font, pending, open, tier, expandable);
+    if !expandable {
+        return Some(built);
+    }
+    let row_key = format!("u-{id}");
+    let button = s.bind_fold(built, key, row_key);
+    Some(behind_bar(p, pending, button, !open && tier == 0))
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn quote_inner(
+    p: &Pal,
+    quoted: &str,
+    q: &Quote,
+    glyph: Option<&'static rune::Icon>,
+    font: rune::TextStyle,
+    pending: bool,
+    open: bool,
+    tier: u8,
+    expandable: bool,
+) -> El {
     let ink = if pending { p.faint } else { p.muted };
     let mut words = text(quoted.to_owned()).key("text").font(font).color(ink).wrap_anywhere();
     if let Some(glyph) = glyph {
@@ -202,11 +280,10 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, i: usize, q: 
         words = words.max_lines(CLAMP);
     }
     if !expandable {
-        return Some(behind_bar(p, pending, words, tier == 0));
+        return behind_bar(p, pending, words, tier == 0);
     }
     // `[data-expandable]:hover, :focus-visible`: the words take the base ink.
-    let row_key = format!("u-{id}");
-    let button = col()
+    col()
         .key("quote-text")
         .role("button")
         .label(quoted.to_owned())
@@ -217,17 +294,8 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, i: usize, q: 
         .radius(4.0)
         .cursor(rune::Cursor::Pointer)
         .hover_group_focus()
-        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .instant_changes()
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            if crate::disclosure::press_fold(s, tx, &key, &row_key, &row_key, 0.0) {
-                // Opening at the timeline's end holds the prompt's top, so the quote grows
-                // below the line the reader pressed.
-                crate::disclosure::anchor_grow(s, tx, true, &row_key, &row_key);
-            }
-        })
-        .child(words.group_color(p.text));
-    Some(behind_bar(p, pending, button, !open && tier == 0))
+        .child(words.group_color(p.text))
 }
 
 /// How many lines the quote `text` lays out to at `width`. Laid out, not `fold::lines`: that

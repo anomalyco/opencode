@@ -120,67 +120,131 @@ impl<T> Source<T> {
     }
 }
 
-pub(crate) fn step<T>(seq: &mut Seq, source: &mut Source<T>, event: Event<T>) -> Effects<Effect> {
-    let busy = source.loading();
+enum SourceHead<'a> {
+    Unasked,
+    Idle(&'a mut String),
+    Debouncing { attempt: Attempt, due: f64, query: &'a mut String },
+    Loading { attempt: Attempt, due: f64, query: &'a mut String },
+}
+
+enum RawEvent {
+    Query { query: String, ask: bool, wait: bool, now: f64 },
+    Tick { now: f64 },
+    Answered { attempt: Attempt },
+    Failed { attempt: Attempt },
+}
+
+enum NextKind {
+    Ready,
+    Debouncing { attempt: Attempt, due: f64 },
+    Loading { attempt: Attempt, due: f64 },
+    Failed,
+}
+
+struct NextSource {
+    kind: NextKind,
+    query: String,
+    settled_query: Option<String>,
+}
+
+#[inline(never)]
+fn step_raw(seq: &mut Seq, head: SourceHead<'_>, event: RawEvent) -> (Option<NextSource>, Effects<Effect>) {
+    let busy = matches!(head, SourceHead::Debouncing { .. } | SourceHead::Loading { .. });
     match event {
-        Event::Query { query, .. } if source.query() == Some(query.as_str()) => Effects::none(),
-        Event::Query { query, ask, wait, now } => {
-            let settled = source.take_settled();
+        RawEvent::Query { query, ask, wait, now } => {
+            let current = match &head {
+                SourceHead::Unasked => None,
+                SourceHead::Idle(q)
+                | SourceHead::Debouncing { query: q, .. }
+                | SourceHead::Loading { query: q, .. } => Some(q.as_str()),
+            };
+            if current == Some(query.as_str()) {
+                return (None, Effects::none());
+            }
             let cancel = busy.then_some(Effect::Cancel);
             if !ask {
-                *source = Source::Ready { query, settled };
-                return cancel.map_or_else(Effects::none, Effects::one);
+                let next = NextSource { kind: NextKind::Ready, query, settled_query: None };
+                return (Some(next), cancel.map_or_else(Effects::none, Effects::one));
             }
             let attempt = seq.next();
-            let (next, effect) = if wait {
+            if wait {
                 let due = now + DEBOUNCE;
-                (Source::Debouncing { attempt, query, due, settled }, Effect::WakeAt(due))
-            } else {
-                let due = now + TIMEOUT;
-                let fetch = Effect::Fetch { attempt, query: query.clone() };
-                *source = Source::Loading { attempt, query, due, settled };
-                return match cancel {
-                    Some(c) => Effects::Many(vec![c, fetch, Effect::WakeAt(due)]),
-                    None => Effects::two(fetch, Effect::WakeAt(due)),
+                let wake = Effect::WakeAt(due);
+                let fx = match cancel {
+                    Some(c) => Effects::two(c, wake),
+                    None => Effects::one(wake),
                 };
+                return (Some(NextSource { kind: NextKind::Debouncing { attempt, due }, query, settled_query: None }), fx);
+            }
+            let due = now + TIMEOUT;
+            let fetch = Effect::Fetch { attempt, query: query.clone() };
+            let fx = match cancel {
+                Some(c) => Effects::Many(vec![c, fetch, Effect::WakeAt(due)]),
+                None => Effects::two(fetch, Effect::WakeAt(due)),
             };
-            *source = next;
-            match cancel {
-                Some(c) => Effects::two(c, effect),
-                None => Effects::one(effect),
-            }
+            (Some(NextSource { kind: NextKind::Loading { attempt, due }, query, settled_query: None }), fx)
         }
-        Event::Tick { now } => match source {
-            Source::Debouncing { attempt, query, due, settled } if now + 1e-9 >= *due => {
-                let (attempt, query, settled) = (*attempt, std::mem::take(query), std::mem::take(settled));
+        RawEvent::Tick { now } => match head {
+            SourceHead::Debouncing { attempt, due, query } if now + 1e-9 >= due => {
+                let query = std::mem::take(query);
                 let due = now + TIMEOUT;
-                *source = Source::Loading { attempt, query: query.clone(), due, settled };
-                Effects::two(Effect::Fetch { attempt, query }, Effect::WakeAt(due))
+                let next_query = query.clone();
+                let next = NextSource { kind: NextKind::Loading { attempt, due }, query: next_query, settled_query: None };
+                (Some(next), Effects::two(Effect::Fetch { attempt, query }, Effect::WakeAt(due)))
             }
-            Source::Loading { query, due, .. } if now + 1e-9 >= *due => {
+            SourceHead::Loading { due, query, .. } if now + 1e-9 >= due => {
                 let query = std::mem::take(query);
-                *source = Source::Failed { settled: Settled { query: query.clone(), items: Vec::new() }, query };
-                Effects::one(Effect::Cancel)
+                let settled_query = Some(query.clone());
+                (Some(NextSource { kind: NextKind::Failed, query, settled_query }), Effects::one(Effect::Cancel))
             }
-            _ => Effects::none(),
+            _ => (None, Effects::none()),
         },
-        Event::Answered { attempt, items } => match source {
-            Source::Loading { attempt: a, query, .. } if *a == attempt => {
+        RawEvent::Answered { attempt } => match head {
+            SourceHead::Loading { attempt: a, query, .. } if a == attempt => {
                 let query = std::mem::take(query);
-                *source = Source::Ready { settled: Settled { query: query.clone(), items }, query };
-                Effects::none()
+                let settled_query = Some(query.clone());
+                (Some(NextSource { kind: NextKind::Ready, query, settled_query }), Effects::none())
             }
-            _ => Effects::none(),
+            _ => (None, Effects::none()),
         },
-        Event::Failed { attempt } => match source {
-            Source::Loading { attempt: a, query, .. } if *a == attempt => {
+        RawEvent::Failed { attempt } => match head {
+            SourceHead::Loading { attempt: a, query, .. } if a == attempt => {
                 let query = std::mem::take(query);
-                *source = Source::Failed { settled: Settled { query: query.clone(), items: Vec::new() }, query };
-                Effects::none()
+                let settled_query = Some(query.clone());
+                (Some(NextSource { kind: NextKind::Failed, query, settled_query }), Effects::none())
             }
-            _ => Effects::none(),
+            _ => (None, Effects::none()),
         },
     }
+}
+
+pub(crate) fn step<T>(seq: &mut Seq, source: &mut Source<T>, event: Event<T>) -> Effects<Effect> {
+    let (raw_event, items) = match event {
+        Event::Query { query, ask, wait, now } => (RawEvent::Query { query, ask, wait, now }, Vec::new()),
+        Event::Tick { now } => (RawEvent::Tick { now }, Vec::new()),
+        Event::Answered { attempt, items } => (RawEvent::Answered { attempt }, items),
+        Event::Failed { attempt } => (RawEvent::Failed { attempt }, Vec::new()),
+    };
+    let head = match source {
+        Source::Unasked => SourceHead::Unasked,
+        Source::Ready { query, .. } | Source::Failed { query, .. } => SourceHead::Idle(query),
+        Source::Debouncing { attempt, query, due, .. } => SourceHead::Debouncing { attempt: *attempt, due: *due, query },
+        Source::Loading { attempt, query, due, .. } => SourceHead::Loading { attempt: *attempt, due: *due, query },
+    };
+    let (next, effects) = step_raw(seq, head, raw_event);
+    if let Some(next) = next {
+        let settled = match next.settled_query {
+            Some(query) => Settled { query, items },
+            None => source.take_settled(),
+        };
+        *source = match next.kind {
+            NextKind::Ready => Source::Ready { query: next.query, settled },
+            NextKind::Debouncing { attempt, due } => Source::Debouncing { attempt, query: next.query, due, settled },
+            NextKind::Loading { attempt, due } => Source::Loading { attempt, query: next.query, due, settled },
+            NextKind::Failed => Source::Failed { query: next.query, settled },
+        };
+    }
+    effects
 }
 
 impl<T> Source<T> {

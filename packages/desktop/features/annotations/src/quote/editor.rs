@@ -22,6 +22,7 @@ use layout::{ViewMeasure, resolve_editor_layout};
 use shell::{action_shell, alert_shell};
 
 pub use opencode_runtime::SendResult;
+pub use opencode_ui::compact_comment::{FollowUp, key_of, mod_only};
 pub use opencode_ui::toast::neutral_lift;
 pub use search::{PathSearch, dispatch_path_search, insert_mention, prepare_path_search, request_path_search};
 pub use shell::{
@@ -32,21 +33,13 @@ pub use shell::{
 /// `line-comment-v2-textarea`: 13 at 440 on the 20 pt base line.
 const FIELD: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
-/// Follow-up delivery preference while a session works (`Settings > Follow-up`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FollowUp {
-    #[default]
-    Queue,
-    Steer,
-}
-
 fn step_comment(host: &mut dyn QuoteHost, event: Event) -> rune::machine::Effects<comment::Effect> {
     let q = host.quotes_mut();
     comment::step(&mut q.comment_seq, &mut q.comment, event)
 }
 
 fn find_quote(host: &dyn QuoteHost, key: u64) -> Option<&opencode_kit::model::Quote> {
-    host.quotes().items.iter().find(|q| q.key == key).and_then(|q| q.quote())
+    host.quotes().item(key).and_then(|q| q.quote())
 }
 
 fn set_quote_comment(host: &mut dyn QuoteHost, key: u64, comment: String) {
@@ -77,11 +70,24 @@ fn saved(host: &dyn QuoteHost, key: u64) -> &str {
     find_quote(host, key).and_then(|q| q.comment.as_deref()).unwrap_or("")
 }
 
+pub(super) fn same_sending_context(host: &dyn QuoteHost, comment: &Comment) -> bool {
+    let Some((session, server, detached)) = comment.sending_owner() else {
+        return false;
+    };
+    if detached {
+        return false;
+    }
+    let cur_session = host.active_session_id().or_else(|| host.quote_session());
+    let cur_server = host.live_server();
+    let cur_scope = cur_server.as_ref().map(|s| s.project_scope());
+    session == cur_session && server == cur_scope
+}
+
 /// `canDismissOutside`: nothing would be lost.
 pub fn can_dismiss(host: &dyn QuoteHost) -> bool {
     let q = host.quotes();
     match (&q.comment, q.comment.key(), q.comment.draft()) {
-        (Comment::Sending { .. }, ..) => false,
+        (Comment::Sending { detached, .. }, ..) => *detached,
         (_, Some(key), Some(draft)) => draft.text.trim() == saved(host, key).trim(),
         _ => true,
     }
@@ -109,18 +115,15 @@ fn delivery(host: &dyn QuoteHost) -> &'static str {
     }
 }
 
-/// True when only Ctrl or Cmd is held (no Alt or Shift).
-pub fn mod_only(m: Mods) -> bool {
-    (m.ctrl || m.cmd) && !m.alt && !m.shift
-}
-
 /// The alternate action (`quoteComment.send`): this quote goes with this comment, on its own, as
 /// Ctrl+Return sends it (`QuoteHost::send_quote`). The editor stays, read-only, until the send's
 /// result comes back (`send_result`), as Desktop's waits for the request: it closes once the
 /// server has the prompt or the outbox keeps it, and says so, the draft and quote kept, when
 /// it failed.
 fn send(host: &mut dyn QuoteHost, tx: &mut Tx) {
-    for comment::Effect::Send { attempt, key, comment } in step_comment(host, Event::SendRequested) {
+    let session = host.active_session_id().or_else(|| host.quote_session()).map(str::to_owned);
+    let server = host.live_server().map(|s| s.project_scope().to_owned());
+    for comment::Effect::Send { attempt, key, comment } in step_comment(host, Event::SendRequested { session, server }) {
         let from = if comment.trim().is_empty() { "quote-comment" } else { "quote-comment-field" };
         set_quote_comment(host, key, comment);
         let result = match host.send_quote(key, Some(from), tx) {
@@ -128,11 +131,12 @@ fn send(host: &mut dyn QuoteHost, tx: &mut Tx) {
             Some(None) => Some(SendResult::Accepted),
             Some(Some(id)) => {
                 step_comment(host, Event::SendOut { attempt, prompt: id.clone() });
+                host.quotes_mut().stash_sending(key);
                 host.quote_send_result(&id)
             }
         };
         if let Some(result) = result {
-            settle(host, attempt, result);
+            settle(host, attempt, result, false);
         }
     }
 }
@@ -142,25 +146,47 @@ pub fn send_result(host: &mut dyn QuoteHost, id: &str, result: SendResult) {
     if let Some((attempt, Some(prompt))) = host.quotes().comment.send()
         && prompt == id
     {
-        settle(host, attempt, result);
+        settle(host, attempt, result, true);
     }
 }
 
 /// The send settles (`send.settled`): it went, so its quote leaves the composer; or it failed,
-/// and the failed prompt goes too, so only the editor's send can try it again.
-fn settle(host: &mut dyn QuoteHost, attempt: rune::machine::Attempt, result: SendResult) {
-    let (Some(key), prompt) = (
-        host.quotes().comment.key(),
-        host.quotes().comment.send().and_then(|(_, p)| p.map(str::to_owned)),
-    ) else {
-        return;
+/// and the failed prompt goes too when the quote can stay in place (or the caller verified it can
+/// re-attach or park the quote for its owner).
+fn settle(host: &mut dyn QuoteHost, attempt: rune::machine::Attempt, result: SendResult, delete_detached_failed: bool) {
+    let (key, prompt, stay) = {
+        let q = host.quotes();
+        let Some((cur_attempt, prompt)) = q.comment.send() else {
+            return;
+        };
+        if cur_attempt != attempt {
+            return;
+        }
+        let Some(key) = q.comment.key() else {
+            return;
+        };
+        (key, prompt.map(str::to_owned), same_sending_context(host, &q.comment))
     };
     let sent = result != SendResult::Failed;
+    let stashed = host.quotes_mut().comment.take_sending_item();
     step_comment(host, Event::SendSettled { attempt, sent });
     if sent {
         host.quotes_mut().remove(key);
-    } else if let Some(id) = prompt {
-        host.delete_failed_quote_prompt(&id);
+    } else {
+        let delete_prompt = if stay {
+            if let Some(item) = stashed {
+                host.quotes_mut().restore_item(item);
+            }
+            true
+        } else {
+            host.quotes_mut().remove(key);
+            delete_detached_failed
+        };
+        if delete_prompt
+            && let Some(id) = prompt
+        {
+            host.delete_failed_quote_prompt(&id);
+        }
     }
 }
 
@@ -215,9 +241,17 @@ pub fn modifiers(host: &mut dyn QuoteHost, mods: Mods, tx: &mut Tx) -> bool {
 /// Each frame: an editor whose quote went closes, and the file search's answer or time-out lands.
 pub fn poll(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let should_detach = {
+        let q = host.quotes();
+        q.comment.sending() && !q.comment.is_detached() && !same_sending_context(host, &q.comment)
+    };
+    if should_detach {
+        host.quotes_mut().comment.detach();
+        changed = true;
+    }
     let missing = {
         let q = host.quotes();
-        q.comment.key().is_some_and(|k| !q.items.iter().any(|item| item.key == k))
+        q.comment.key().is_some_and(|k| q.item(k).is_none())
     };
     if missing {
         let q = host.quotes_mut();
@@ -240,19 +274,6 @@ pub fn poll(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed
-}
-
-pub fn key_of(ev: &KeyEvent, tx: &Tx) -> FieldKey {
-    if let Some(step) = session_view::popover::nav_step_tx(ev, true, tx) {
-        return FieldKey::Step(step as i32);
-    }
-    let m = ev.mods;
-    match ev.key {
-        rune::Key::Escape => FieldKey::Escape,
-        rune::Key::Enter if !m.shift => FieldKey::Enter { modified: (m.ctrl || m.cmd) && !m.alt, repeat: tx.key_repeat() },
-        rune::Key::Tab if !(m.alt || m.ctrl || m.cmd) => FieldKey::Tab,
-        _ => FieldKey::Other,
-    }
 }
 
 fn on_edit_draft(host: &mut dyn QuoteHost) -> &mut TextEdit {
@@ -303,34 +324,116 @@ fn on_rested(host: &mut dyn QuoteHost, tx: &mut Tx) {
     tx.live_only();
 }
 
+trait QuoteEditorOps {
+    fn layout_size(&self, key: &str) -> Option<[f32; 2]>;
+    fn zoomed_origin(&self) -> Option<[f32; 2]>;
+    fn window_layout(&self, key: &str) -> Option<[f32; 4]>;
+    fn is_reduced_motion(&self) -> bool;
+    fn hover_none(&self) -> bool;
+    fn wire_field(&self, el: El) -> El;
+    fn field_scroller(&self, p: &Pal, field: El) -> El;
+    fn mention_rows(&self, p: &Pal, mention: &Mention) -> Option<El>;
+    fn wire_action(&self, el: El) -> El;
+    fn body_scroller(&self, p: &Pal, viewport: El, content: El) -> El;
+    fn wire_drawn_layout(&self, el: El) -> El;
+    fn wire_editor_press(&self, el: El, size: [f32; 2], chip: Option<[f32; 4]>) -> El;
+}
+
+const _: Option<&dyn QuoteEditorOps> = None;
+
+struct HostQuoteEditor<'a, H>(&'a Cx<H>);
+
+impl<H: QuoteHost + 'static> QuoteEditorOps for HostQuoteEditor<'_, H> {
+    fn layout_size(&self, key: &str) -> Option<[f32; 2]> {
+        self.0.layout_size(key)
+    }
+
+    fn zoomed_origin(&self) -> Option<[f32; 2]> {
+        self.0.layout_with("zoomed", |r| [r[0], r[1]])
+    }
+
+    fn window_layout(&self, key: &str) -> Option<[f32; 4]> {
+        self.0.window_layout(key)
+    }
+
+    fn is_reduced_motion(&self) -> bool {
+        self.0.is_reduced_motion()
+    }
+
+    fn hover_none(&self) -> bool {
+        self.0.hover_none()
+    }
+
+    fn wire_field(&self, el: El) -> El {
+        el.on_edit(|s: &mut H| on_edit_draft(s))
+            .on_input_change(|s: &mut H, tx: &mut Tx| on_input_change(s, tx))
+            .on_input_key(|s: &mut H, ev, tx| on_input_key(s, ev, tx))
+    }
+
+    fn field_scroller(&self, p: &Pal, field: El) -> El {
+        compact_field_scroller::<H>(p, "quote-comment-field-scroll", 20.0, true, field)
+    }
+
+    fn mention_rows(&self, p: &Pal, mention: &Mention) -> Option<El> {
+        mention_rows::<H>(p, mention, Rc::new(|s: &mut H, e: FieldEvent, tx: &mut Tx| { field(s, e, tx); }))
+    }
+
+    fn wire_action(&self, el: El) -> El {
+        el.on_press(|s: &mut H, tx: &mut Tx| on_action_press(s, tx))
+    }
+
+    fn body_scroller(&self, p: &Pal, viewport: El, content: El) -> El {
+        session_view::scroller::scroller("quote-comment-scroll")
+            .bar(session_view::scroller::Bar::MenuScroll)
+            .build::<H>(p, viewport, content)
+    }
+
+    fn wire_drawn_layout(&self, el: El) -> El {
+        el.on_drawn_layout_tx(|s: &mut H, _, tx: &mut Tx| on_rested(s, tx))
+    }
+
+    fn wire_editor_press(&self, el: El, size: [f32; 2], chip: Option<[f32; 4]>) -> El {
+        el.on_press(|_: &mut H| {})
+            .on_any_press(move |s: &mut H, _, at, _: &mut Tx| on_press_anywhere(s, size, chip, at))
+    }
+}
+
 /// The editor (`QuoteCommentEditor`).
 pub fn view<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El> {
+    view_inner(s, p, &HostQuoteEditor(cx))
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn QuoteHost, p: &Pal, ops: &dyn QuoteEditorOps) -> Option<El> {
     let q = s.quotes();
+    if q.comment.sending() && !same_sending_context(s, &q.comment) {
+        return None;
+    }
     let key = q.comment.key()?;
-    let quote = q.items.iter().find(|item| item.key == key)?.quote()?;
+    let quote = q.item(key)?.quote()?;
     let draft = q.comment.draft()?;
     let f = q.comment.field()?;
     let sending = q.comment.sending();
-    let [vw, vh] = cx.layout_size("zoom").unwrap_or([f32::INFINITY, f32::INFINITY]);
-    let origin = cx.layout_with("zoomed", |r| [r[0], r[1]]).unwrap_or([0.0, 0.0]);
-    let measured = cx.layout_size("quote-comment").map(|[_, h]| h).filter(|h| *h > 0.0);
-    let chip = cx.window_layout(&chip_key(key));
+    let [vw, vh] = ops.layout_size("zoom").unwrap_or([f32::INFINITY, f32::INFINITY]);
+    let origin = ops.zoomed_origin().unwrap_or([0.0, 0.0]);
+    let measured = ops.layout_size("quote-comment").map(|[_, h]| h).filter(|h| *h > 0.0);
+    let chip = ops.window_layout(&chip_key(key));
     let opening = if q.opening.get() == 0.0 { measured.unwrap_or(0.0) } else { q.opening.get() };
     let (scroll, dock, anchor_origin) = match q.comment.anchor().filter(|_| opening > 0.0) {
         // The timeline runs on under the composer; a terminal's pane is its own.
         Some(a) => match &a.bounds {
             Bounds::Timeline(session) => (
-                cx.window_layout(&format!("scroll-{session}")),
-                cx.window_layout("composer-dock").or_else(|| cx.window_layout("dock")),
-                cx.window_layout(&a.path),
+                ops.window_layout(&format!("scroll-{session}")),
+                ops.window_layout("composer-dock").or_else(|| ops.window_layout("dock")),
+                ops.window_layout(&a.path),
             ),
-            Bounds::Element(key) => (cx.window_layout(key), None, cx.window_layout(&a.path)),
+            Bounds::Element(key) => (ops.window_layout(key), None, ops.window_layout(&a.path)),
         },
         None => (None, None, None),
     };
     let m = ViewMeasure {
         vw, vh, origin, measured, chip, scroll, dock, anchor_origin,
-        reduced_motion: cx.is_reduced_motion(), hover_none: cx.hover_none(),
+        reduced_motion: ops.is_reduced_motion(), hover_none: ops.hover_none(),
     };
     let layout = resolve_editor_layout(s, &m);
 
@@ -340,42 +443,33 @@ pub fn view<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El
         "line-comment-preview",
         text(quote.text.clone()).key("quote").font(FIELD).color(p.muted).wrap().max_lines(layout.preview_lines).dir(rune::Direction::Auto).pl(12.0).shrink().min_w(0.0).grow(1.0),
     );
-    let field_el = compact_input_field(
+    let field_el = ops.wire_field(compact_input_field(
         draft, FIELD, "quote-comment-field", opencode_i18n::t!("ui.lineComment.submit"),
         opencode_i18n::t!("session.quote.optionalCommentPlaceholder"), 20.0, s.spellcheck(), p,
-    )
-    .on_edit(|s: &mut H| on_edit_draft(s))
-    .on_input_change(|s: &mut H, tx: &mut Tx| on_input_change(s, tx))
-    .on_input_key(|s: &mut H, ev, tx| on_input_key(s, ev, tx));
-    let input = compact_field_scroller::<H>(p, "quote-comment-field-scroll", 20.0, true, field_el);
-    let mentions = mention_rows::<H>(p, &f.mention, Rc::new(|s: &mut H, e: FieldEvent, tx: &mut Tx| { field(s, e, tx); }));
+    ));
+    let input = ops.field_scroller(p, field_el);
+    let mentions = ops.mention_rows(p, &f.mention);
     let field_col = col().key("quote-editor-field").grow(1.0).shrink().min_w(0.0).child(input).children(mentions);
     let (action_el, enabled) = action_shell(s, p, draft.text.trim().is_empty(), f.alternate, sending, key);
-    let action = if enabled {
-        action_el.on_press(|s: &mut H, tx: &mut Tx| on_action_press(s, tx))
-    } else {
-        action_el
-    };
+    let action = if enabled { ops.wire_action(action_el) } else { action_el };
     let input_row = row().key("line-comment-input").w_full().gap(12.0).items_end().min_h(20.0).child(field_col).child(action);
     let shell_col = col().key("line-comment-shell").w_full().padding(12.0).gap(10.0).child(preview).child(input_row);
     let alert = alert_shell(p, q.comment.failed());
     // `MenuScroll` (`quote-comment.tsx:147`).
-    let body = session_view::scroller::scroller("quote-comment-scroll")
-        .bar(session_view::scroller::Bar::MenuScroll)
-        .build::<H>(p, col().w_full().max_h(layout.available), col().w_full().child(shell_col).children(alert));
-    let editor = col()
-        .key("quote-comment")
-        .absolute(0.0, 0.0).unmirrored().paint_contained_self()
-        .live_offset(place::AT.with(|at| at.smooth(place::spring(s.knobs()))))
-        .on_drawn_layout_tx(|s: &mut H, _, tx: &mut Tx| on_rested(s, tx))
+    let body = ops.body_scroller(p, col().w_full().max_h(layout.available), col().w_full().child(shell_col).children(alert));
+    let editor = ops
+        .wire_drawn_layout(
+            col()
+                .key("quote-comment")
+                .absolute(0.0, 0.0).unmirrored().paint_contained_self()
+                .live_offset(place::AT.with(|at| at.smooth(place::spring(s.knobs())))),
+        )
         .w(layout.width).radius(8.0).fill(p.layer1).elevate(p.floating).clip_soft(0.0)
         // Unmeasured, it lays out unseen, so the field can take focus as it mounts.
         .opacity(if layout.measured { 1.0 } else { 0.0 })
         .opacity_motion(rune::Anim::INSTANT).transition(Transition::none()).motion(Spring::NONE)
-        .preserve_focus_on_press(true).keeps_text_selection()
-        .on_press(|_: &mut H| {})
-        .on_any_press(move |s: &mut H, _, at, _: &mut Tx| on_press_anywhere(s, size, chip, at))
-        .child(body);
+        .preserve_focus_on_press(true).keeps_text_selection();
+    let editor = ops.wire_editor_press(editor, size, chip).child(body);
 
     let layer = el().key("quote-comment-band").absolute(layout.band[0], layout.band[1]).unmirrored();
     let layer = if layout.place == Place::Card { layer.w_full().h_full() } else { layer.w(layout.band[2]).h(layout.band[3]).clip_rounded(0.0) };

@@ -1,18 +1,20 @@
 //! ⌘O, Quick Open (`DialogSessionSearch projects`, `shell/commands/session-search.tsx`): the
-//! session search with projects ahead of its sessions. Without a query it lists the projects
-//! this client used last; with one, every project the servers know whose name or folder holds
-//! it. Choosing a project starts a new session there.
+//! search dialog's Projects tab. It lists every project the servers know, the ones this client
+//! used first, most recent first; with a query, each one whose name or folder holds it. Choosing
+//! a project shows its sessions, a new session there first (`scope::drill`).
 
 use opencode_i18n::t;
 use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::LowerQuery;
 use opencode_ui::keymap::Bind;
 use rune::{KeyEvent, Tx};
 
-use crate::entries::{Action, Entry, matches};
-use crate::{SwitcherHost, SwitcherMode, close, folder_name, open_with_tx, servers};
+use crate::entries::{Action, Entry};
+use crate::{SwitcherHost, SwitcherMode, close_with_tx, open_with_tx, servers};
 
-/// `RECENT_PROJECT_LIMIT`: the projects an empty query lists.
+
+/// `RECENT_PROJECT_LIMIT`: the projects an empty query lists without the unified dialog.
 pub const RECENT_PROJECTS: usize = 5;
 
 /// Opens the palette as Quick Open.
@@ -30,42 +32,102 @@ pub(crate) fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
     }
     if host.switcher().mode == SwitcherMode::QuickOpen {
         tx.instant();
-        close(host, true);
+        close_with_tx(host, true, tx);
     } else {
         open_quick_open(host, tx);
     }
     true
 }
 
-/// The project rows for `q`, every server's: the first few used ones, or each one that matches.
+enum Filter<'a> {
+    Recent,
+    All,
+    Query { query: LowerQuery<'a>, crosses_sep: bool },
+}
+
+/// The project rows for `q`, every server's: this client's used ones first, most recent first,
+/// then the others; each one that matches once something is typed. Without the unified dialog
+/// (`unified_search`) an empty query lists only the first few used ones, as Quick Open did.
 pub(crate) fn projects(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
-    let typed = !q.is_empty();
+    let trimmed = q.trim();
+    let every = host.unified_search() || !q.is_empty();
+    let filter = if !every {
+        Filter::Recent
+    } else if trimmed.is_empty() {
+        Filter::All
+    } else {
+        // `palette.session.location` joins `<directory>` and `<server>` with `" · "` (plus bidi
+        // isolates `U+2068`/`U+2069` in RTL locales); a trimmed query can span the join only if it
+        // contains one of those characters.
+        Filter::Query {
+            query: LowerQuery::new(trimmed),
+            crosses_sep: trimmed.contains(['·', '\u{2068}', '\u{2069}']),
+        }
+    };
     let own = host.active_server();
     let own_tag = servers::own_tag(host);
     let (used, other) = host.listed_projects();
-    let mut out: Vec<Entry> = used.into_iter().chain(other.into_iter().filter(|_| typed)).map(|p| entry(&own, own_tag.as_deref(), p)).collect();
+    let mut out = Vec::new();
+    push_projects(&mut out, &own, own_tag.as_deref(), used.into_iter().chain(other.into_iter().filter(|_| every)), &filter);
     for r in &host.switcher().remotes {
-        let listed = r.used.iter().chain(r.other.iter().filter(|_| typed));
-        out.extend(listed.map(|p| entry(&r.server, r.tag.as_deref(), p)));
-    }
-    if typed {
-        out.retain(|e| matches(e, q));
-    } else {
-        out.truncate(RECENT_PROJECTS);
+        if !every && out.len() >= RECENT_PROJECTS {
+            break;
+        }
+        push_projects(&mut out, &r.server, r.tag.as_deref(), r.used.iter().chain(r.other.iter().filter(|_| every)), &filter);
     }
     out
 }
 
+fn push_projects<'a>(
+    out: &mut Vec<Entry>,
+    server: &ServerKey,
+    tag: Option<&str>,
+    projects: impl Iterator<Item = &'a Project>,
+    filter: &Filter<'_>,
+) {
+    match filter {
+        Filter::Recent => {
+            let remain = RECENT_PROJECTS.saturating_sub(out.len());
+            out.extend(projects.take(remain).map(|p| entry(server, tag, p, None)));
+        }
+        Filter::All => out.extend(projects.map(|p| entry(server, tag, p, None))),
+        Filter::Query { query, crosses_sep } => {
+            let tag_matches = tag.is_some_and(|t| query.matches(t));
+            for p in projects {
+                let description = if tag_matches || query.matches(title_str(p)) || query.matches(&p.directory) {
+                    None
+                } else if *crosses_sep && tag.is_some() {
+                    let located = servers::located(&p.directory, tag);
+                    if !query.matches(&located) {
+                        continue;
+                    }
+                    Some(located)
+                } else {
+                    continue;
+                };
+                out.push(entry(server, tag, p, description));
+            }
+        }
+    }
+}
+
+pub(crate) fn title_str(p: &Project) -> &str {
+    if !p.name.is_empty() {
+        return &p.name;
+    }
+    let base = opencode_kit::path::basename(&p.directory);
+    if base.is_empty() { &p.directory } else { base }
+}
+
 /// A project's row: its name and avatar, and its folder, with its server's name once two or more
 /// are searched.
-fn entry(server: &ServerKey, tag: Option<&str>, p: &Project) -> Entry {
-    let title = if p.name.is_empty() { folder_name(&p.directory) } else { p.name.clone() };
+fn entry(server: &ServerKey, tag: Option<&str>, p: &Project, description: Option<String>) -> Entry {
     Entry {
         key: format!("project:{server}:{}", p.directory),
-        action: Action::Project { server: server.clone(), directory: p.directory.clone() },
-        title,
+        action: Action::Project { server: server.clone(), id: p.id.clone(), directory: p.directory.clone() },
+        title: title_str(p).to_owned(),
         project: p.id.clone(),
-        description: servers::located(&p.directory, tag),
+        description: description.unwrap_or_else(|| servers::located(&p.directory, tag)),
         hint: None,
         chord: None,
         group: t!("palette.group.projects"),

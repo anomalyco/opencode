@@ -1,17 +1,28 @@
 // The system DLLs loaded on first use: DELAY_LOADED, shared with the app as a library (apps/desktop-library).
 include!("delay_loaded.rs");
+// Build-time embedding and `.psbc` precompilation of built-in plugins (`plugins/`).
+#[cfg(feature = "embed-plugins")]
+include!("embed_plugins.rs");
 // Build-time `.psbc` precompilation of wasm32-reachable static host JS chunks.
+#[cfg(feature = "embed-plugins")]
 include!("host_chunks.rs");
+// Build-time `.psbcpack` externalization of built-in plugin modules (wasm32 and packaged macOS).
+#[cfg(feature = "embed-plugins")]
+include!("web_plugins.rs");
 
 fn main() {
-    println!("cargo:rerun-if-changed=host_chunks.rs");
+    #[cfg(feature = "embed-plugins")]
+    {
+        println!("cargo:rerun-if-changed=embed_plugins.rs");
+        println!("cargo:rerun-if-changed=host_chunks.rs");
+        println!("cargo:rerun-if-changed=web_plugins.rs");
+    }
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUILD_CHANNEL");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_PACKAGED");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_WINDOW_TITLE");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_VERSION");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ID");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_URL_SCHEME");
-    println!("cargo:rerun-if-env-changed=CI");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_TRACK_GIT_HEAD");
     #[allow(clippy::disallowed_methods)]
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
@@ -19,14 +30,19 @@ fn main() {
     // before the fast exit (`launch::write_profile`).
     println!("cargo:rustc-check-cfg=cfg(pgo_generate)");
     println!("cargo:rustc-check-cfg=cfg(disk_builtins)");
-    // A packaged macOS app carries its fonts and sounds as files in its bundle (`system::bundle`):
-    // `build-app.sh` sets the variable and copies the files. On Windows, `OPENCODE_RUNE_BUNDLE_ASSETS=1`
-    // only externalizes non-English locales in `crates/opencode-i18n` (`i18n/` beside the exe); fonts
-    // stay demand-paged inside `opencode-desktop.dll` so Windows neither grows private heap RAM nor
+    println!("cargo:rustc-check-cfg=cfg(rune_wasm_split)");
+    // A packaged macOS app carries its fonts, sounds, fixture, plugin types, built-in plugin
+    // catalogs (English stays embedded), and built-in plugin `.psbcpack` bytecode bundles in its
+    // bundle (`system::bundle`): `build-app.sh` sets the
+    // variable and copies the files. On Windows, `OPENCODE_RUNE_BUNDLE_ASSETS=1` only externalizes
+    // non-English locales in `crates/opencode-i18n` (`i18n/` beside the exe); fonts stay
+    // demand-paged inside `opencode-desktop.dll` so Windows neither grows private heap RAM nor
     // holds open file-mapping locks during updates.
     println!("cargo:rustc-check-cfg=cfg(bundle_assets)");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
-    if env("OPENCODE_RUNE_BUNDLE_ASSETS").as_deref() == Some("1") && env("CARGO_CFG_TARGET_OS").as_deref() == Some("macos") {
+    let bundle_assets =
+        env("OPENCODE_RUNE_BUNDLE_ASSETS").as_deref() == Some("1") && env("CARGO_CFG_TARGET_OS").as_deref() == Some("macos");
+    if bundle_assets {
         println!("cargo:rustc-cfg=bundle_assets");
     }
     // A macOS build with its code as several libraries beside a small exe (`build-app.sh`,
@@ -38,6 +54,7 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_EMBED_PLUGINS");
+    println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_DISK_BUILTINS");
     if env("CARGO_ENCODED_RUSTFLAGS").is_some_and(|flags| flags.split('\x1f').any(|f| f.contains("profile-generate"))) {
         println!("cargo:rustc-cfg=pgo_generate");
     }
@@ -47,20 +64,30 @@ fn main() {
     let out_path = std::path::Path::new(&out_dir);
     let packaged = env("OPENCODE_RUNE_BUILD_CHANNEL").is_some_and(|c| c != "local")
         || env("OPENCODE_RUNE_PACKAGED").as_deref() == Some("1");
-    let ci_or_explicit_opt_in = env("CI").is_some_and(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
-        || env("OPENCODE_RUNE_TRACK_GIT_HEAD").as_deref() == Some("1");
+    let track_git_head = packaged || env("OPENCODE_RUNE_TRACK_GIT_HEAD").as_deref() == Some("1");
     let release_profile = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none();
     let wasm = env("CARGO_CFG_TARGET_ARCH").as_deref() == Some("wasm32");
+    #[cfg(feature = "embed-plugins")]
     let office = std::env::var_os("CARGO_FEATURE_OFFICE").is_some();
     let force_embed = env("OPENCODE_RUNE_EMBED_PLUGINS").as_deref() == Some("1");
+    let disk_builtins = env("OPENCODE_RUNE_DISK_BUILTINS").as_deref() == Some("1");
+    #[cfg_attr(not(feature = "embed-plugins"), allow(unused_variables))]
     let rune_pin = embed_rune_pin_commit(manifest_path);
-    if packaged || release_profile || wasm || force_embed {
-        embed_js_plugins(manifest_path, out_path, wasm, office, rune_pin.as_deref());
+    if packaged || wasm || force_embed || (release_profile && !disk_builtins) {
+        #[cfg(feature = "embed-plugins")]
+        embed_js_plugins(manifest_path, out_path, wasm, office, bundle_assets, rune_pin.as_deref());
+        #[cfg(not(feature = "embed-plugins"))]
+        panic!(
+            "opencode-desktop requires the `embed-plugins` Cargo feature for packaged, release, \
+             wasm32, or OPENCODE_RUNE_EMBED_PLUGINS=1 builds (pass `--features embed-plugins`, keep \
+             default features enabled, or set OPENCODE_RUNE_DISK_BUILTINS=1 for local non-packaged \
+             release/perf builds)."
+        );
     } else {
         println!("cargo:rustc-cfg=disk_builtins");
         write_disk_builtins_stub(out_path);
     }
-    embed_build_commit(manifest_path, packaged || ci_or_explicit_opt_in);
+    embed_build_commit(manifest_path, track_git_head);
     if env("CARGO_CFG_TARGET_OS").as_deref() != Some("windows") {
         return;
     }
@@ -101,9 +128,9 @@ fn main() {
     }
 }
 
-/// Empty `js_builtins.rs` for native local debug builds (`disk_builtins`), which load
-/// built-in plugins directly from `plugins/` on disk without watching or embedding them at
-/// build time.
+/// Empty `js_builtins.rs` for native local debug builds (and local non-packaged release/perf
+/// builds with `OPENCODE_RUNE_DISK_BUILTINS=1`, `disk_builtins`), which load built-in plugins
+/// directly from `plugins/` on disk without watching or embedding them at build time.
 fn write_disk_builtins_stub(out: &std::path::Path) {
     const STUB: &str = "\
 #[allow(dead_code)]
@@ -124,9 +151,10 @@ pub static CODE_LANGUAGES: &[(&str, &[&str])] = &[];
 pub static HASHES: &[(&str, &str)] = &[];
 #[allow(dead_code)]
 pub static HOST_CHUNKS: &[(&str, &[u8])] = &[];
-#[cfg(not(target_arch = \"wasm32\"))]
 #[allow(dead_code)]
-pub static TSCONFIG: &str = \"\";
+pub static CATALOG_SIZES: &[(&str, usize)] = &[];
+#[allow(dead_code)]
+pub static PSBC_PACKS: &[(&str, &str)] = &[];
 ";
     let path = out.join("js_builtins.rs");
     if std::fs::read_to_string(&path).ok().as_deref() != Some(STUB) {
@@ -134,553 +162,12 @@ pub static TSCONFIG: &str = \"\";
     }
 }
 
-/// Desktop-only built-in plugins omitted from `wasm32` builds because their host engines
-/// (CEF sidecar, local process tunnels, OS self-updater, QR pairing service, WSL) do not exist
-/// in a browser.
-const WASM_EXCLUDED_PLUGINS: &[&str] = &["browser", "pairing", "ssh", "updater", "wsl"];
-
-const FNV1A_64_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV1A_64_PRIME: u64 = 0x0100_0000_01b3;
-const FNV1A_128_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
-const FNV1A_128_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
-
-fn fnv1a_64_update(mut h: u64, bytes: &[u8]) -> u64 {
-    for &b in bytes {
-        h = (h ^ u64::from(b)).wrapping_mul(FNV1A_64_PRIME);
-    }
-    h
-}
-
-fn fnv1a_128_field(h: &mut u128, bytes: &[u8]) {
-    let len = (bytes.len() as u64).to_le_bytes();
-    for &b in len.iter().chain(bytes) {
-        *h = (*h ^ u128::from(b)).wrapping_mul(FNV1A_128_PRIME);
-    }
-}
-
-/// Computes a compiler identity combining the pinned `anomalyco/rune` revision with a probe `.psbc`
-/// module (whose header encodes `PSBC` magic, format version, and `bytecode_format_id()`, and whose
-/// body reflects `rune-psychoscript`'s transform/codegen). Returns `None` when the Rune pin is
-/// unavailable (for example under a local `path` override) so `.psbc` cache reuse is disabled.
-fn psbc_compiler_fingerprint(rune_pin: Option<&str>, strip_source: bool) -> Option<Vec<u8>> {
-    let pin = rune_pin?;
-    let probe = std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("psbc-probe".to_owned())
-            .stack_size(8 * 1024 * 1024)
-            .spawn_scoped(scope, || {
-                if strip_source {
-                    rune_psychoscript::precompile_module_stripped("__cache_probe__.js", "module.exports = 0;")
-                } else {
-                    rune_psychoscript::precompile_module("__cache_probe__.js", "module.exports = 0;")
-                }
-            })
-            .ok()?
-            .join()
-            .ok()?
-            .ok()
-    })?;
-    let mut fp = Vec::with_capacity(pin.len() + 1 + probe.len());
-    fp.extend_from_slice(pin.as_bytes());
-    fp.push(0);
-    fp.extend_from_slice(&probe);
-    Some(fp)
-}
-
-fn psbc_cache_key(compiler_fp: &[u8], strip_source: bool, id: &str, rel: &str, src: &str) -> u128 {
-    let mut h = FNV1A_128_OFFSET;
-    let mode = if strip_source { "stripped" } else { "full" };
-    for part in [b"psbc-v1".as_slice(), compiler_fp, mode.as_bytes(), id.as_bytes(), rel.as_bytes(), src.as_bytes()] {
-        fnv1a_128_field(&mut h, part);
-    }
-    h
-}
-
-fn uncached_psbc_path(psbc_root: &std::path::Path, id: &str, rel: &str) -> std::path::PathBuf {
-    let mut path = psbc_root.join(id);
-    let mut parts = rel.split('/').peekable();
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            path.push(format!("{part}.psbc"));
-        } else {
-            path.push(part);
-        }
-    }
-    path
-}
-
-fn catalog_cache_key(id: &str, locales: &[(String, Vec<u8>)]) -> u128 {
-    let mut h = FNV1A_128_OFFSET;
-    fnv1a_128_field(&mut h, b"catalog-v1");
-    fnv1a_128_field(&mut h, id.as_bytes());
-    for (name, bytes) in locales {
-        fnv1a_128_field(&mut h, name.as_bytes());
-        fnv1a_128_field(&mut h, bytes);
-    }
-    h
-}
-
-fn cache_hit(path: &std::path::Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
-}
-
-/// Writes `bytes` to `dest` via a sibling temporary file + rename so an interrupted build never
-/// leaves a truncated content-addressed cache entry on disk.
-fn write_cache_atomic(dest: &std::path::Path, bytes: &[u8], tag: usize) {
-    let Some(name) = dest.file_name().and_then(std::ffi::OsStr::to_str) else {
-        panic!("invalid cache path {}", dest.display());
-    };
-    let tmp = dest.with_file_name(format!(".{name}.{}.{tag}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes).unwrap_or_else(|e| panic!("write {}: {e}", tmp.display()));
-    if let Err(rename_err) = std::fs::rename(&tmp, dest) {
-        std::fs::remove_file(&tmp).ok();
-        if !cache_hit(dest) {
-            panic!("rename {} -> {}: {rename_err}", tmp.display(), dest.display());
-        }
-    }
-}
-
-struct CompileJob<'a> {
-    id: &'a str,
-    rel: &'a str,
-    src: &'a str,
-    out_path: std::path::PathBuf,
-    atomic_cache: bool,
-}
-
-/// The built-in Psychoscript JS plugins (every `plugins/<id>/` with a `plugin.toml`), embedded
-/// as `js_builtins.rs`. Every script module is precompiled to portable `.psbc` bytecode and
-/// cached under `OUT_DIR/psbc-cache/` by content hash so reruns only recompile changed scripts
-/// and changed locale catalogs. Raw JS/TS source text is omitted from `.rdata` once compiled
-/// (while `HASHES`, `CONTRIBUTIONS`, `SIGNALS`, `CODE_LANGUAGES`, `plugin.manifest.json`,
-/// `icons/*.svg`, and `catalog-*.bin` are preserved). On `wasm32`, desktop-only plugins and non-English plugin
-/// catalogs are omitted to keep the Wasm module lean and avoid booting unused plugin VMs.
-fn embed_js_plugins(
-    manifest_dir: &std::path::Path,
-    out: &std::path::Path,
-    wasm: bool,
-    office: bool,
-    rune_pin: Option<&str>,
-) {
-    use std::fmt::Write as _;
-    let root = manifest_dir.join("../../plugins");
-    // Watch `plugins/` itself only so newly added or removed plugin directories trigger a rerun;
-    // unchanged scripts and catalogs hit `OUT_DIR/psbc-cache/` without recompiling.
-    println!("cargo:rerun-if-changed={}", root.display());
-    let cache_dir = out.join("psbc-cache");
-    let psbc_root = out.join("plugins_psbc");
-    std::fs::create_dir_all(&cache_dir)
-        .unwrap_or_else(|e| panic!("create {}: {e}", cache_dir.display()));
-    let compiler_fp = psbc_compiler_fingerprint(rune_pin, wasm);
-    let mut consts = String::new();
-    let mut code = String::from(
-        "pub type BuiltinFile = (&'static str, &'static str);\npub type BuiltinPsbc = (&'static str, &'static [u8]);\npub type BuiltinRecord = (&'static str, &'static [BuiltinFile], &'static [BuiltinPsbc], &'static [u8]);\npub static BUILTINS: &[BuiltinRecord] = &[\n",
-    );
-    // What each plugin contributes (`ctx.AddSlot`, `ctx.AddPanel`, ...), read from its source, so the host
-    // knows which plugins a first screen shows before starting any (`plugin_host::first_screen`).
-    let mut contributions = String::from("pub static CONTRIBUTIONS: &[(&str, &[&str])] = &[\n");
-    // Which watched host signals each built-in connects to (`Composer.PickerChanged`, ...), so
-    // deferred built-ins listening for a host trigger can be adopted synchronously on first launch.
-    let mut signals = String::from("pub static SIGNALS: &[(&str, &[&str])] = &[\n");
-    // The languages of each built-in's code blocks (`ctx.AddCodeBlock({ languages: [...] })`), so
-    // a launch starts such a plugin before its first frame only when the saved turns on screen hold
-    // a block of one of them (`plugin_host::first_screen`). A plugin whose languages don't read as
-    // plain strings has no row, and starts as if every transcript held its blocks.
-    let mut languages = String::from("pub static CODE_LANGUAGES: &[(&str, &[&str])] = &[\n");
-    // Each plugin's files hashed, so a record of what it contributed (`plugin_host::dormant`) is
-    // known to be this build's.
-    let mut hashes = String::from("pub static HASHES: &[(&str, &str)] = &[\n");
-    let mut dirs: Vec<_> = std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).collect();
-    dirs.sort_unstable();
-
-    struct PluginBundle {
-        id: String,
-        files: Vec<(String, std::path::PathBuf)>,
-        manifest_json: std::path::PathBuf,
-        scripts: Vec<(String, String)>,
-        catalog: std::path::PathBuf,
-    }
-    let mut bundles: Vec<PluginBundle> = Vec::new();
-    for dir in dirs {
-        let toml = dir.join("plugin.toml");
-        if !toml.is_file() {
-            continue;
-        }
-        let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if wasm
-            && (WASM_EXCLUDED_PLUGINS.contains(&id.as_str())
-                || (id == "microsoft-office" && !office))
-        {
-            continue;
-        }
-        println!("cargo:rerun-if-changed={}", toml.display());
-        let manifest_src = std::fs::read_to_string(&toml)
-            .unwrap_or_else(|e| panic!("read built-in plugin manifest {id}/plugin.toml: {e}"));
-        let manifest: opencode_plugin_spec::Manifest = toml_edit::de::from_str(&manifest_src)
-            .unwrap_or_else(|e| panic!("parse built-in plugin manifest {id}/plugin.toml: {e}"));
-        if wasm
-            && !manifest.os.is_empty()
-            && !manifest.os.contains(&opencode_plugin_spec::Platform::Web)
-        {
-            continue;
-        }
-        let json = serde_json::to_string(&manifest)
-            .unwrap_or_else(|e| panic!("serialize built-in plugin manifest {id}: {e}"));
-        let manifest_json = out.join(format!("manifest-{id}.json"));
-        write_if_changed(&manifest_json, json.as_bytes());
-        println!("cargo:rerun-if-changed={}", dir.display());
-        let mut files = Vec::new();
-        walk(&dir, &dir, &mut files);
-        files.sort_unstable();
-        if wasm {
-            // Browser (`wasm32`) builds pack English (`"en"`) plugin catalogs alone, matching
-            // `crates/opencode-i18n` stripping non-English app locales from the Wasm module.
-            files.retain(|(rel, _)| {
-                let Some(name) = rel.strip_prefix("locales/").and_then(|s| s.strip_suffix(".json")) else {
-                    return true;
-                };
-                name == "en" || name == "fill/en"
-            });
-        }
-        // Single read per file: computes the stable 64-bit FNV-1a plugin hash (matching
-        // `plugin_host::dormant`), gathers locale bytes for catalog caching, and loads scripts once.
-        let mut hash = FNV1A_64_OFFSET;
-        let mut locales: Vec<(String, Vec<u8>)> = Vec::new();
-        let mut scripts: Vec<(String, String)> = Vec::new();
-        let mut non_locale_files: Vec<(String, std::path::PathBuf)> = Vec::with_capacity(files.len());
-        for (rel, path) in files {
-            let read_res = std::fs::read(&path);
-            let bytes = read_res.as_deref().unwrap_or(&[]);
-            hash = fnv1a_64_update(hash, rel.as_bytes());
-            hash = fnv1a_64_update(hash, &[0]);
-            hash = fnv1a_64_update(hash, bytes);
-            hash = fnv1a_64_update(hash, &[0]);
-            if let Some(name) = rel.strip_prefix("locales/").and_then(|s| s.strip_suffix(".json")) {
-                println!("cargo:rerun-if-changed={}", path.display());
-                if let Ok(raw) = read_res {
-                    locales.push((name.to_owned(), raw));
-                }
-                continue;
-            }
-            if is_script(&rel) {
-                let raw = read_res
-                    .unwrap_or_else(|e| panic!("read built-in plugin script {id}/{rel}: {e}"));
-                let src = String::from_utf8(raw)
-                    .unwrap_or_else(|e| panic!("read built-in plugin script {id}/{rel}: {e}"));
-                scripts.push((rel.clone(), src));
-            }
-            non_locale_files.push((rel, path));
-        }
-        writeln!(hashes, "    ({id:?}, {:?}),", format!("{hash:016x}")).ok();
-        // Its `locales/*.json` become one table (`plugin_host::catalogs`), read in place: a start parses
-        // no JSON, and only the interface language's and English's strings are ever touched.
-        let catalog_key = catalog_cache_key(&id, &locales);
-        let catalog = cache_dir.join(format!("catalog-{id}-{catalog_key:032x}.bin"));
-        if !cache_hit(&catalog) {
-            write_cache_atomic(&catalog, &catalog_table(&locales), bundles.len());
-        }
-        let js_sources: Vec<&str> = scripts.iter().map(|(_, src)| src.as_str()).collect();
-        let mut kinds: Vec<String> = js_sources
-            .iter()
-            .flat_map(|src| src.split("ctx.Add").skip(1).filter_map(|rest| rest.split_once('(').map(|(name, _)| name.to_owned())).collect::<Vec<_>>())
-            .filter(|name| !name.is_empty() && name.chars().all(char::is_alphanumeric))
-            .collect();
-        kinds.sort_unstable();
-        kinds.dedup();
-        writeln!(contributions, "    ({id:?}, &{kinds:?}),").ok();
-        let mut sigs: Vec<String> = js_sources.iter().flat_map(|src| extract_signals(src)).collect();
-        sigs.sort_unstable();
-        sigs.dedup();
-        writeln!(signals, "    ({id:?}, &{sigs:?}),").ok();
-        if let Some(langs) = code_languages(&js_sources) {
-            writeln!(languages, "    ({id:?}, &{langs:?}),").ok();
-        }
-        bundles.push(PluginBundle { id, files: non_locale_files, manifest_json, scripts, catalog });
-    }
-
-    // Precompile only uncached built-in script modules in parallel across host cores into `.psbc`
-    // (or all scripts when the Rune pin is unavailable and `.psbc` cache reuse is disabled).
-    // On wasm32, strip embedded JS source text from `.psbc` bytecode to save ~504 KB raw.
-    let mut psbc_by_plugin: Vec<Vec<(&str, std::path::PathBuf)>> = vec![Vec::new(); bundles.len()];
-    let mut misses: Vec<CompileJob<'_>> = Vec::new();
-    for (idx, bundle) in bundles.iter().enumerate() {
-        for (rel, src) in &bundle.scripts {
-            let (out_path, cached) = if let Some(fp) = compiler_fp.as_deref() {
-                let key = psbc_cache_key(fp, wasm, &bundle.id, rel, src);
-                let path = cache_dir.join(format!("mod-{key:032x}.psbc"));
-                let hit = cache_hit(&path);
-                (path, hit)
-            } else {
-                (uncached_psbc_path(&psbc_root, &bundle.id, rel), false)
-            };
-            if !cached {
-                misses.push(CompileJob {
-                    id: &bundle.id,
-                    rel,
-                    src,
-                    out_path: out_path.clone(),
-                    atomic_cache: compiler_fp.is_some(),
-                });
-            }
-            psbc_by_plugin[idx].push((rel.as_str(), out_path));
-        }
-    }
-    if !misses.is_empty() {
-        let compiled = precompile_jobs(&misses, wasm);
-        for (job_idx, (job, result)) in misses.iter().zip(compiled).enumerate() {
-            let bytes = result.unwrap_or_else(|msg| {
-                panic!("failed to precompile built-in plugin {}/{}: {msg}", job.id, job.rel)
-            });
-            if job.atomic_cache {
-                write_cache_atomic(&job.out_path, &bytes, job_idx);
-            } else {
-                if let Some(parent) = job.out_path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .unwrap_or_else(|e| panic!("create {}: {e}", parent.display()));
-                }
-                write_if_changed(&job.out_path, &bytes);
-            }
-        }
-    }
-
-    for (bundle, psbc_files) in bundles.iter().zip(psbc_by_plugin) {
-        let compiled_paths: std::collections::HashSet<&str> =
-            psbc_files.iter().map(|(rel, _)| *rel).collect();
-        writeln!(code, "    ({:?}, &[", bundle.id).ok();
-        for (rel, path) in &bundle.files {
-            // `plugin.toml` was already watched above and is replaced with its build-time
-            // serialized `plugin.manifest.json` on all targets so startup avoids `toml_edit`
-            // parsing (and `wasm32` omits `toml_edit` / `winnow` entirely).
-            if rel == "plugin.toml" {
-                continue;
-            }
-            println!("cargo:rerun-if-changed={}", path.display());
-            // Omit raw JS/TS source text once precompiled to `.psbc` so embedded builds do not
-            // carry duplicate source strings alongside bytecode in `.rdata`.
-            if compiled_paths.contains(rel.as_str()) {
-                continue;
-            }
-            let name = format!("FILE_{}", consts.lines().count());
-            writeln!(consts, "const {name}: &str = include_str!({:?});", path.display().to_string()).ok();
-            writeln!(code, "        ({rel:?}, {name}),").ok();
-        }
-        let name = format!("FILE_{}", consts.lines().count());
-        writeln!(
-            consts,
-            "const {name}: &str = include_str!({:?});",
-            bundle.manifest_json.display().to_string()
-        )
-        .ok();
-        writeln!(code, "        (\"plugin.manifest.json\", {name}),").ok();
-        code.push_str("    ], &[\n");
-        for (rel, psbc_path) in psbc_files {
-            writeln!(code, "        ({rel:?}, include_bytes!({:?})),", psbc_path.display().to_string()).ok();
-        }
-        writeln!(code, "    ], include_bytes!({:?})),", bundle.catalog.display().to_string()).ok();
-    }
-    code.push_str("];\n");
-    contributions.push_str("];\n");
-    signals.push_str("];\n");
-    languages.push_str("];\n");
-    hashes.push_str("];\n");
-    code = consts + &code + &contributions + &signals + &languages + &hashes;
-    if wasm {
-        emit_wasm_host_chunks(manifest_dir, out, &cache_dir, compiler_fp.as_deref(), &mut code);
-    } else {
-        code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, &[u8])] = &[];\n");
-        let tsconfig = root.join("tsconfig.json");
-        println!("cargo:rerun-if-changed={}", tsconfig.display());
-        writeln!(
-            code,
-            "#[cfg(not(target_arch = \"wasm32\"))]\n#[allow(dead_code)]\npub static TSCONFIG: &str = include_str!({:?});",
-            tsconfig.display().to_string()
-        )
-        .ok();
-    }
-    write_if_changed(&out.join("js_builtins.rs"), code.as_bytes());
-
-    fn precompile_jobs(jobs: &[CompileJob<'_>], strip_source: bool) -> Vec<Result<Vec<u8>, String>> {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        if jobs.is_empty() {
-            return Vec::new();
-        }
-        // Always run on 8 MiB worker threads (never the build script's 1 MiB Windows main stack).
-        let workers = std::thread::available_parallelism()
-            .map_or(1, std::num::NonZeroUsize::get)
-            .clamp(1, jobs.len());
-        let next = AtomicUsize::new(0);
-        let run = || -> Vec<(usize, Result<Vec<u8>, String>)> {
-            let mut local = Vec::new();
-            loop {
-                let idx = next.fetch_add(1, Ordering::Relaxed);
-                if idx >= jobs.len() {
-                    break;
-                }
-                let job = &jobs[idx];
-                let res = if strip_source {
-                    rune_psychoscript::precompile_module_stripped(job.rel, job.src)
-                } else {
-                    rune_psychoscript::precompile_module(job.rel, job.src)
-                }
-                .map_err(|e| e.message);
-                local.push((idx, res));
-            }
-            local
-        };
-        let mut results: Vec<Option<Result<Vec<u8>, String>>> = (0..jobs.len()).map(|_| None).collect();
-        std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                let h = std::thread::Builder::new()
-                    .name("psbc-precompile".to_owned())
-                    .stack_size(8 * 1024 * 1024)
-                    .spawn_scoped(scope, run)
-                    .unwrap_or_else(|e| panic!("spawn psbc-precompile worker: {e}"));
-                handles.push(h);
-            }
-            for h in handles {
-                let part = h.join().unwrap_or_else(|_| panic!("psbc-precompile worker panicked"));
-                for (idx, res) in part {
-                    results[idx] = Some(res);
-                }
-            }
-        });
-        results
-            .into_iter()
-            .map(|slot| slot.unwrap_or_else(|| panic!("every precompile job must complete")))
-            .collect()
-    }
-
-    /// Every language of the plugin's `ctx.AddCodeBlock` calls; None when one of them doesn't give
-    /// its `languages` as a JS array of plain strings.
-    fn code_languages(sources: &[&str]) -> Option<Vec<String>> {
-        let mut out = Vec::new();
-        for src in sources {
-            for call in src.split("ctx.AddCodeBlock(").skip(1) {
-                let (_, rest) = call.split_once("languages")?;
-                let (list, _) = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('[')?.split_once(']')?;
-                for item in list.split(',').map(str::trim).filter(|i| !i.is_empty()) {
-                    let name = item
-                        .strip_prefix('"')
-                        .and_then(|s| s.strip_suffix('"'))
-                        .or_else(|| item.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))?;
-                    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_+#.".contains(c)) {
-                        return None;
-                    }
-                    out.push(name.to_ascii_lowercase());
-                }
-            }
-        }
-        out.sort_unstable();
-        out.dedup();
-        Some(out)
-    }
-
-    fn extract_signals(src: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        for marker in [".Connect(", ".Once("] {
-            let mut rest = src;
-            while let Some(pos) = rest.find(marker) {
-                let ident = rest[..pos]
-                    .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_'))
-                    .next()
-                    .unwrap_or("");
-                if let Some((left, sig)) = ident.rsplit_once('.') {
-                    let svc = left.rsplit('.').next().unwrap_or(left);
-                    if svc.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
-                        && sig.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
-                    {
-                        out.push(format!("{svc}.{sig}"));
-                    }
-                }
-                rest = &rest[pos + marker.len()..];
-            }
-        }
-        out
-    }
-
-    fn is_script(path: &str) -> bool {
-        path.ends_with(".js")
-            || path.ends_with(".jsx")
-            || path.ends_with(".tsx")
-            || (path.ends_with(".ts") && !path.ends_with(".d.ts"))
-    }
-
-    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, std::path::PathBuf)>) {
-        for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if path.is_dir() {
-                if !name.starts_with('.') {
-                    walk(root, &path, out);
-                }
-                continue;
-            }
-            let under = |dir: &str, ext: &str| name.ends_with(ext) && path.parent().is_some_and(|p| p.ends_with(dir));
-            let keep = is_script(&name) || name == "plugin.toml" || under("locales", ".json") || under("locales/fill", ".json") || under("icons", ".svg");
-            if let (true, Ok(rel)) = (keep, path.strip_prefix(root)) {
-                let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-                out.push((rel.join("/"), path));
-            }
-        }
-    }
-}
-
-/// A plugin's catalogs (`locales/<lang>.json` over `locales/fill/<lang>.json`, flat objects of strings) as one table of
-/// little-endian `u32`s and UTF-8, the layout `plugin_host::catalogs::Table` reads: `[langs, keys]`,
-/// then per language its name (offset, length) and the offset of its entries, then every key
-/// (offset, length) sorted, then per language one (offset, length) per key (`u32::MAX` length when
-/// it lacks the key), then the strings.
-fn catalog_table(locales: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let parse = |bytes: &[u8]| -> Option<std::collections::BTreeMap<String, String>> {
-        let text = std::str::from_utf8(bytes).ok()?;
-        let json: serde_json::Value = serde_json::from_str(text).ok()?;
-        Some(json.as_object()?.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
-    };
-    // `fill/<lang>` holds machine translations of the keys the plugin's own `<lang>` lacks; the
-    // plugin's own file is laid over it, so a translation the catalog gains wins.
-    let mut merged: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> = Default::default();
-    for (name, raw) in locales.iter().filter(|(n, _)| n.starts_with("fill/")).chain(locales.iter().filter(|(n, _)| !n.starts_with("fill/"))) {
-        if let Some(strings) = parse(raw) {
-            merged.entry(name.strip_prefix("fill/").unwrap_or(name).to_owned()).or_default().extend(strings);
-        }
-    }
-    let catalogs: Vec<(String, std::collections::BTreeMap<String, String>)> = merged.into_iter().collect();
-    let keys: std::collections::BTreeSet<&String> = catalogs.iter().flat_map(|(_, c)| c.keys()).collect();
-    let (nl, nk) = (catalogs.len(), keys.len());
-    let head = 2 + nl * 3 + nk * 2 + nl * nk * 2;
-    let mut words: Vec<u32> = vec![nl as u32, nk as u32];
-    let mut strings: Vec<u8> = Vec::new();
-    let put = |s: &str, strings: &mut Vec<u8>| {
-        let at = (head * 4 + strings.len()) as u32;
-        strings.extend_from_slice(s.as_bytes());
-        [at, s.len() as u32]
-    };
-    let mut lang_words = Vec::new();
-    for (i, (lang, _)) in catalogs.iter().enumerate() {
-        lang_words.extend(put(lang, &mut strings));
-        lang_words.push(((2 + nl * 3 + nk * 2 + i * nk * 2) * 4) as u32);
-    }
-    words.extend(lang_words);
-    for key in &keys {
-        words.extend(put(key, &mut strings));
-    }
-    for (_, catalog) in &catalogs {
-        for key in &keys {
-            match catalog.get(*key) {
-                Some(text) => words.extend(put(text, &mut strings)),
-                None => words.extend([0, u32::MAX]),
-            }
-        }
-    }
-    words.iter().flat_map(|w| w.to_le_bytes()).chain(strings).collect()
-}
-
 /// The build's commit (`OPENCODE_RUNE_COMMIT`) and `.rdata` provenance stamp
 /// (`OPENCODE_RUNE_BUILD_STAMP`). Always honors an explicit `OPENCODE_RUNE_COMMIT` override.
 /// Resolves `git rev-parse HEAD` and watches `.git/HEAD` + `.git/logs/HEAD` only when
-/// `track_git_head` is set (packaged builds, CI, or `OPENCODE_RUNE_TRACK_GIT_HEAD=1`); untracked
-/// local builds emit no commit SHA so they neither recompile `opencode-desktop` on every commit,
-/// rebase, or checkout nor embed a stale SHA across commits.
+/// `track_git_head` is set (packaged builds or `OPENCODE_RUNE_TRACK_GIT_HEAD=1`); untracked local
+/// builds omit the commit SHA so they neither recompile `opencode-desktop` on every commit,
+/// rebase, checkout, or `CI` env toggle, nor embed a stale SHA across commits.
 fn embed_build_commit(manifest_dir: &std::path::Path, track_git_head: bool) {
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_COMMIT");
     #[allow(clippy::disallowed_methods)]
@@ -712,23 +199,15 @@ fn embed_build_commit(manifest_dir: &std::path::Path, track_git_head: bool) {
     }
 }
 
-/// The pinned `anomalyco/rune` short revision (`OPENCODE_RUNE_PIN_COMMIT`), parsed from the
-/// workspace `Cargo.toml` via `toml_edit::Document::parse` (zero `serde_json` conversion) so
-/// exported `rune.perf.v1` traces stay in sync with the pinned Rune commit and `.psbc` cache keys
-/// invalidate on pin bumps.
+/// The pinned `anomalyco/rune` short revision (`OPENCODE_RUNE_PIN_COMMIT`), parsed from
+/// `[workspace.dependencies]` in the workspace `Cargo.toml` without `rune-toml` so exported
+/// `rune.perf.v1` traces stay in sync with the pinned Rune commit and `.psbc` cache keys
+/// invalidate on pin bumps even when `embed-plugins` is disabled.
 fn embed_rune_pin_commit(manifest_dir: &std::path::Path) -> Option<String> {
     let manifest = manifest_dir.join("../../Cargo.toml");
     println!("cargo:rerun-if-changed={}", manifest.display());
     let src = std::fs::read_to_string(&manifest).ok()?;
-    let doc = toml_edit::Document::parse(&src).ok()?;
-    let rev = doc
-        .as_item()
-        .get("workspace")
-        .and_then(|w| w.get("dependencies"))
-        .and_then(|d| d.get("rune"))
-        .and_then(|r| r.get("rev"))
-        .and_then(toml_edit::Item::as_str)?
-        .trim();
+    let rev = parse_workspace_rune_rev(&src)?;
     if rev.len() >= 7 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
         let short = &rev[..rev.len().min(10)];
         println!("cargo:rustc-env=OPENCODE_RUNE_PIN_COMMIT={short}");
@@ -736,4 +215,291 @@ fn embed_rune_pin_commit(manifest_dir: &std::path::Path) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Returns the byte index of the closing quote matching `bytes[start]` (`"` or `'`).
+fn scan_toml_quote(bytes: &[u8], start: usize) -> Option<usize> {
+    let quote = bytes[start];
+    let mut i = start + 1;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if quote == b'"' && b == b'\\' {
+            escaped = true;
+        } else if b == quote {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Strips a trailing `# ...` TOML comment while ignoring `#` inside quoted strings.
+fn strip_toml_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => match scan_toml_quote(bytes, i) {
+                Some(end) => i = end + 1,
+                None => return line,
+            },
+            b'#' => return &line[..i],
+            _ => i += 1,
+        }
+    }
+    line
+}
+
+/// Parser state while scanning `Cargo.toml` for `[workspace.dependencies]`'s `rune` revision.
+enum ScanState {
+    OtherSection,
+    WorkspaceDeps,
+    WorkspaceDepsRune,
+    /// Inside `rune = { ... }`, tracking nested `{}` / `[]` depth inside the outer inline table
+    /// (`braces == 0 && brackets == 0` is directly at `rune`'s top-level keys).
+    RuneInlineTable { braces: usize, brackets: usize, at_key: bool },
+    /// Inside a multiline `{}` or `[]` value of another entry, skipping until all delimiters close.
+    SkippingValue { braces: usize, brackets: usize, return_to_rune: bool },
+}
+
+enum InlineStep<'a> {
+    Found(&'a str),
+    Closed,
+    Open { braces: usize, brackets: usize, at_key: bool },
+    Invalid,
+}
+
+enum RevField<'a> {
+    NotRev,
+    Found(&'a str),
+    Invalid,
+}
+
+/// Matches a bare, double-quoted, or single-quoted TOML key equal to `key`, returning the slice
+/// immediately following it (ensuring bare keys stop at a non-key byte).
+fn strip_toml_key<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+    if let Some(rest) = s.strip_prefix('"').and_then(|r| r.strip_prefix(key)).and_then(|r| r.strip_prefix('"')) {
+        Some(rest)
+    } else if let Some(rest) = s.strip_prefix('\'').and_then(|r| r.strip_prefix(key)).and_then(|r| r.strip_prefix('\'')) {
+        Some(rest)
+    } else {
+        let rest = s.strip_prefix(key)?;
+        let is_key_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+        (!rest.as_bytes().first().copied().is_some_and(is_key_byte)).then_some(rest)
+    }
+}
+
+/// Classifies a `[...]` table header (supporting bare and single/double-quoted key segments).
+fn classify_toml_section(hdr: &str) -> ScanState {
+    let Some(rest) = strip_toml_key(hdr.trim(), "workspace")
+        .and_then(|r| r.trim_start().strip_prefix('.'))
+        .and_then(|r| strip_toml_key(r.trim_start(), "dependencies"))
+        .map(str::trim_start)
+    else {
+        return ScanState::OtherSection;
+    };
+    if rest.is_empty() {
+        ScanState::WorkspaceDeps
+    } else if rest
+        .strip_prefix('.')
+        .and_then(|r| strip_toml_key(r.trim_start(), "rune"))
+        .is_some_and(|r| r.trim().is_empty())
+    {
+        ScanState::WorkspaceDepsRune
+    } else {
+        ScanState::OtherSection
+    }
+}
+
+/// Reads a single- or double-quoted TOML string value immediately after `=`.
+fn read_toml_str_rhs(after_eq: &str) -> Option<&str> {
+    let rhs = after_eq.trim_start();
+    let first = rhs.as_bytes().first().copied()?;
+    if !matches!(first, b'"' | b'\'') {
+        return None;
+    }
+    let end = scan_toml_quote(rhs.as_bytes(), 0)?;
+    Some(rhs[1..end].trim())
+}
+
+/// Parses a `rev = "..."` / `"rev" = "..."` / `'rev' = '...'` assignment at the start of `s`.
+fn parse_rev_assignment(s: &str) -> RevField<'_> {
+    let Some(after_eq) = strip_toml_key(s, "rev").and_then(|r| r.trim_start().strip_prefix('=')) else {
+        return RevField::NotRev;
+    };
+    read_toml_str_rhs(after_eq).map_or(RevField::Invalid, RevField::Found)
+}
+
+/// Updates `{}` and `[]` nesting depth across a comment-stripped line, skipping quoted strings.
+fn advance_delimiters(s: &str, mut braces: usize, mut brackets: usize) -> (usize, usize) {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let Some(end) = scan_toml_quote(bytes, i) else {
+                    return (braces, brackets);
+                };
+                i = end + 1;
+            }
+            b'{' => {
+                braces += 1;
+                i += 1;
+            }
+            b'}' => {
+                braces = braces.saturating_sub(1);
+                i += 1;
+            }
+            b'[' => {
+                brackets += 1;
+                i += 1;
+            }
+            b']' => {
+                brackets = brackets.saturating_sub(1);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    (braces, brackets)
+}
+
+/// Scans one comment-stripped line inside `rune = { ... }`, returning the extracted `rev` if found
+/// at top level or the updated delimiter state for subsequent lines of a multiline inline table.
+fn scan_rune_inline(body: &str, mut braces: usize, mut brackets: usize, mut at_key: bool) -> InlineStep<'_> {
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if braces == 0 && brackets == 0 && at_key && matches!(b, b'r' | b'"' | b'\'') {
+            match parse_rev_assignment(&body[i..]) {
+                RevField::Found(rev) => return InlineStep::Found(rev),
+                RevField::Invalid => return InlineStep::Invalid,
+                RevField::NotRev => {}
+            }
+        }
+        match b {
+            b'"' | b'\'' => {
+                let Some(end) = scan_toml_quote(bytes, i) else {
+                    return InlineStep::Invalid;
+                };
+                i = end + 1;
+                if braces == 0 && brackets == 0 {
+                    at_key = false;
+                }
+                continue;
+            }
+            b'{' => {
+                braces += 1;
+                at_key = false;
+            }
+            b'}' => {
+                if braces == 0 {
+                    return if brackets == 0 { InlineStep::Closed } else { InlineStep::Invalid };
+                }
+                braces -= 1;
+            }
+            b'[' => {
+                brackets += 1;
+                at_key = false;
+            }
+            b']' => {
+                if brackets == 0 {
+                    return InlineStep::Invalid;
+                }
+                brackets -= 1;
+            }
+            b',' if braces == 0 && brackets == 0 => at_key = true,
+            b' ' | b'\t' if braces == 0 && brackets == 0 => {}
+            _ if braces == 0 && brackets == 0 => at_key = false,
+            _ => {}
+        }
+        i += 1;
+    }
+    InlineStep::Open { braces, brackets, at_key }
+}
+
+/// Extracts `rev = "..."` or `rev = '...'` from `[workspace.dependencies]`'s `rune` entry
+/// (single- or multiline `rune = { ... }`, `rune.rev = "..."`, or `[workspace.dependencies.rune]`,
+/// with bare or single/double-quoted keys).
+fn parse_workspace_rune_rev(src: &str) -> Option<&str> {
+    let mut state = ScanState::OtherSection;
+    for raw in src.lines() {
+        let line = strip_toml_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        match state {
+            ScanState::RuneInlineTable { braces, brackets, at_key } => {
+                match scan_rune_inline(line, braces, brackets, at_key) {
+                    InlineStep::Found(rev) => return Some(rev),
+                    InlineStep::Invalid => return None,
+                    InlineStep::Closed => state = ScanState::WorkspaceDeps,
+                    InlineStep::Open { braces, brackets, at_key } => {
+                        state = ScanState::RuneInlineTable { braces, brackets, at_key };
+                    }
+                }
+            }
+            ScanState::SkippingValue { braces, brackets, return_to_rune } => {
+                let (braces, brackets) = advance_delimiters(line, braces, brackets);
+                state = if braces == 0 && brackets == 0 {
+                    if return_to_rune { ScanState::WorkspaceDepsRune } else { ScanState::WorkspaceDeps }
+                } else {
+                    ScanState::SkippingValue { braces, brackets, return_to_rune }
+                };
+            }
+            ScanState::OtherSection | ScanState::WorkspaceDeps | ScanState::WorkspaceDepsRune => {
+                if let Some(hdr) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    state = classify_toml_section(hdr);
+                    continue;
+                }
+                match state {
+                    ScanState::WorkspaceDepsRune => {
+                        match parse_rev_assignment(line) {
+                            RevField::Found(rev) => return Some(rev),
+                            RevField::Invalid => return None,
+                            RevField::NotRev => {}
+                        }
+                        let (braces, brackets) = advance_delimiters(line, 0, 0);
+                        if braces > 0 || brackets > 0 {
+                            state = ScanState::SkippingValue { braces, brackets, return_to_rune: true };
+                        }
+                    }
+                    ScanState::WorkspaceDeps => {
+                        if let Some(rest) = strip_toml_key(line, "rune") {
+                            let trimmed = rest.trim_start();
+                            if let Some(dotted) = trimmed.strip_prefix('.') {
+                                match parse_rev_assignment(dotted.trim_start()) {
+                                    RevField::Found(rev) => return Some(rev),
+                                    RevField::Invalid => return None,
+                                    RevField::NotRev => {}
+                                }
+                            } else if let Some(inner) =
+                                trimmed.strip_prefix('=').and_then(|s| s.trim_start().strip_prefix('{'))
+                            {
+                                match scan_rune_inline(inner, 0, 0, true) {
+                                    InlineStep::Found(rev) => return Some(rev),
+                                    InlineStep::Invalid => return None,
+                                    InlineStep::Closed => continue,
+                                    InlineStep::Open { braces, brackets, at_key } => {
+                                        state = ScanState::RuneInlineTable { braces, brackets, at_key };
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        let (braces, brackets) = advance_delimiters(line, 0, 0);
+                        if braces > 0 || brackets > 0 {
+                            state = ScanState::SkippingValue { braces, brackets, return_to_rune: false };
+                        }
+                    }
+                    ScanState::OtherSection | ScanState::RuneInlineTable { .. } | ScanState::SkippingValue { .. } => {}
+                }
+            }
+        }
+    }
+    None
 }

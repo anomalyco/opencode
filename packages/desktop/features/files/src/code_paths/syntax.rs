@@ -184,8 +184,9 @@ pub(super) fn file_link(code: &str) -> (String, Option<(u32, u32)>) {
 }
 
 pub(super) fn is_absolute_link(path: &str) -> bool {
+    let b = path.as_bytes();
     path.starts_with('/')
-        || (path.len() >= 3 && path.as_bytes()[0].is_ascii_alphabetic() && &path[1..3] == ":/")
+        || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/')
 }
 
 pub(super) fn strip_parent_prefix(mut path: &str) -> &str {

@@ -4,24 +4,17 @@ use std::rc::Rc;
 
 use opencode_plugin_runtime::bindings::{Encoded, TypedCompleter, services::embeds as binding};
 use opencode_plugin_runtime::js::{
-    Completer, Data, HostCtx, JsResult, Key, Val, async_method, val_to_data,
+    Completer, Data, DirectArgs, HostCtx, JsResult, Key, Val, arg_i64, arg_opt_decode,
+    async_method, val_to_data,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use rune::{Tx, time::Instant};
+use rune::time::Instant;
 
-use super::create::create_async;
-use super::{EMBEDS, EmbedAction, EmbedPhase, bridge, caller_identity};
-#[cfg(not(target_arch = "wasm32"))]
-use super::{
-    EVAL_TIMEOUT, defer_to_owner,
-    machine::{PendingEmbedCdp, PendingEmbedCdpKind},
-};
-#[cfg(target_arch = "wasm32")]
-use super::UNAVAILABLE_MSG;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::App;
+use super::adapter::{caller_identity, defer_on_owner, with_host, with_host_opt};
+use super::host::EmbedsHost;
+use super::machine::{PendingEmbedCdp, PendingEmbedCdpKind};
+use super::{EVAL_TIMEOUT, EmbedAction, EmbedPhase, bridge, create};
 use crate::plugin_host::cx::{self, Dep, Request};
-use crate::plugin_host::services::{lazy_signals, spec_half, with_app};
+use crate::plugin_host::services::{lazy_signals, signal, spec_half};
 use crate::plugin_host::vm::Vmx;
 
 struct EmbedsServiceHost(Rc<str>);
@@ -36,14 +29,7 @@ impl EmbedsServiceHost {
 impl binding::Service for EmbedsServiceHost {
     fn available(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::EmbedEngine);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            with_app("Embeds.Available", |app| Ok(!app.browser_unsupported()))
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            Ok(false)
-        }
+        with_host("Embeds.Available", |host| Ok(!host.browser_unsupported()))
     }
 
     fn navigate(&self, _ctx: &mut HostCtx<'_>, id: String, url: String) -> JsResult<()> {
@@ -72,8 +58,8 @@ impl binding::Service for EmbedsServiceHost {
         id: String,
     ) -> JsResult<Encoded<opencode_plugin_spec::EmbedState>> {
         cx::read(Dep::Embed(self.0.clone(), id.clone()));
-        with_app("Embeds.State", |app| {
-            let embeds = app.kernel.slots.get(&EMBEDS);
+        with_host("Embeds.State", |host| {
+            let embeds = host.embeds();
             Ok(embeds
                 .get_owned(&self.0, &id)
                 .map_or_else(|| EmbedPhase::Closed.to_spec(), |e| e.phase.to_spec())
@@ -95,8 +81,8 @@ impl binding::Service for EmbedsServiceHost {
         if css.len() > bridge::MAX_EMBED_CSS_BYTES {
             return Ok(None);
         }
-        let key = with_app("Embeds.InsertCss", |app| {
-            let embeds = app.kernel.slots.get(&EMBEDS);
+        let key = with_host("Embeds.InsertCss", |host| {
+            let embeds = host.embeds();
             let Some(entry) = embeds.get_owned(&self.0, &id) else { return Ok(None) };
             let used: usize = entry.injected_css.values().map(String::len).sum();
             if entry.phase.tab_id().is_none()
@@ -125,14 +111,8 @@ impl binding::Service for EmbedsServiceHost {
         if payload_json.len() > bridge::MAX_EMBED_MSG_BYTES {
             return Ok(false);
         }
-        let ok = with_app("Embeds.PostMessage", |app| {
-            Ok(app
-                .kernel
-                .slots
-                .get(&EMBEDS)
-                .get_owned(&self.0, &id)
-                .and_then(|e| e.phase.tab_id())
-                .is_some())
+        let ok = with_host("Embeds.PostMessage", |host| {
+            Ok(host.embeds().get_owned(&self.0, &id).and_then(|e| e.phase.tab_id()).is_some())
         })?;
         if ok {
             cx::ask(&self.0, Request::Embed(EmbedAction::PostMessage { id, payload_json }));
@@ -146,7 +126,11 @@ impl binding::Service for EmbedsServiceHost {
         id: String,
         done: TypedCompleter<Option<opencode_plugin_spec::ImageId>>,
     ) -> JsResult<()> {
-        bridge::capture_async(ctx, id, done.into_raw())
+        let (plugin_id, vm_id) = caller_identity(ctx)?;
+        let done = done.into_raw();
+        defer_on_owner("Embeds.CaptureAsync", move |host, _| {
+            bridge::start_capture(host, plugin_id, vm_id, id, done);
+        })
     }
 }
 
@@ -156,56 +140,96 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let plugin = vmx.half.id.clone();
     binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(EmbedsServiceHost(plugin)))?;
     async_method(ctx, obj, binding::KEY_CREATE_ASYNC.as_str(), create_async)?;
-    let msg_sig = bridge::build_message_signal(ctx, vmx)?;
+    let msg_sig = build_message_signal(ctx, vmx)?;
     ctx.obj_set(obj, KEY_MESSAGE, msg_sig);
     lazy_signals(ctx, vmx, obj, binding::SERVICE, &["Changed"])
 }
 
+fn build_message_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>) -> JsResult<Val> {
+    let p_track = vmx.half.id.clone();
+    let vm_track = vmx.vm.clone();
+    let on_msg_delta = ctx.new_local_fn("Embeds.Message.delta", move |ctx, args| {
+        let delta = arg_i64(args, 0).map_err(|e| e.to_val(ctx))?;
+        let vm = vm_track.get();
+        if vm != 0 {
+            with_host_opt(|host| {
+                bridge::update_message_listeners(host, p_track.clone(), vm, delta);
+            });
+        }
+        Ok(Val::UNDEFINED)
+    });
+    let raw_msg_sig = signal(ctx, vmx, "Embeds.Message")?;
+    bridge::wrap_message_signal(ctx, raw_msg_sig, on_msg_delta)
+}
+
+fn create_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
+    let opts: opencode_plugin_spec::EmbedCreateOptions =
+        arg_opt_decode(ctx, args, 0, "Embeds.CreateAsync")?;
+    let (plugin_id, vm_id) = caller_identity(ctx)?;
+    let req = match create::validate_request(opts) {
+        Ok(req) => req,
+        Err(err) => {
+            done.reject(err);
+            return Ok(());
+        }
+    };
+    defer_on_owner("Embeds.CreateAsync", move |host, tx| {
+        tx.instant();
+        match create::create_in_host(host, Rc::from(plugin_id), vm_id, req) {
+            Ok(embed_id) => {
+                host.bump_panels_scope();
+                done.complete(Data::String(embed_id));
+            }
+            Err(err) => done.reject(err),
+        }
+    })
+}
+
 fn eval_async(ctx: &mut HostCtx<'_>, embed_id: String, js: String, done: Completer) -> JsResult<()> {
     let (plugin_id, _) = caller_identity(ctx)?;
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (embed_id, js, plugin_id);
-        done.reject(UNAVAILABLE_MSG);
-        Ok(())
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    with_app("Embeds.EvalAsync", |app| {
-        defer_to_owner(app, move |s: &mut App, _: &mut Tx| {
-            let tab_id = match s.kernel.slots.get(&EMBEDS).get_owned(&plugin_id, &embed_id) {
-                Some(entry) => match entry.phase.tab_id() {
-                    Some(tid) => tid,
-                    None => {
-                        return done.reject(format!(
-                            "Embed {embed_id} is not backed by an active web surface ({}).",
-                            entry.phase.status()
-                        ));
-                    }
-                },
-                None => {
-                    return done.reject(format!("Embed {embed_id} was not found or belongs to another plugin."));
-                }
-            };
-            if !s.workspace_panes.browser.host.has_live_sidecar() {
-                return done.reject("Embedded web engine is not running yet.");
-            }
-            s.workspace_panes.browser.host.freeze_tab(tab_id, false);
-            let params = serde_json::json!({ "expression": js, "returnByValue": true, "awaitPromise": true });
-            match s.workspace_panes.browser.host.send_cdp(tab_id, "Runtime.evaluate".to_owned(), params, None) {
-                Ok(req_id) => {
-                    s.kernel.slots.get_mut(&EMBEDS).pending_cdp.insert(
-                        req_id,
-                        PendingEmbedCdp {
-                            embed_id,
-                            tab_id,
-                            deadline: Instant::now() + EVAL_TIMEOUT,
-                            kind: PendingEmbedCdpKind::Eval(done),
-                        },
-                    );
-                }
-                Err(err) => done.reject(err),
-            }
-        });
-        Ok(())
+    defer_on_owner("Embeds.EvalAsync", move |host, _| {
+        start_eval(host, plugin_id, embed_id, js, done);
     })
+}
+
+fn start_eval(
+    host: &mut dyn EmbedsHost,
+    plugin_id: String,
+    embed_id: String,
+    js: String,
+    done: Completer,
+) {
+    let tab_id = match host.embeds().get_owned(&plugin_id, &embed_id) {
+        Some(entry) => match entry.phase.tab_id() {
+            Some(tid) => tid,
+            None => {
+                return done.reject(format!(
+                    "Embed {embed_id} is not backed by an active web surface ({}).",
+                    entry.phase.status()
+                ));
+            }
+        },
+        None => {
+            return done.reject(format!("Embed {embed_id} was not found or belongs to another plugin."));
+        }
+    };
+    if !host.has_live_sidecar() {
+        return done.reject("Embedded web engine is not running yet.");
+    }
+    host.freeze_tab(tab_id, false);
+    let params = serde_json::json!({ "expression": js, "returnByValue": true, "awaitPromise": true });
+    match host.send_cdp(tab_id, "Runtime.evaluate", params) {
+        Ok(req_id) => {
+            host.embeds_mut().pending_cdp.insert(
+                req_id,
+                PendingEmbedCdp {
+                    embed_id,
+                    tab_id,
+                    deadline: Instant::now() + EVAL_TIMEOUT,
+                    kind: PendingEmbedCdpKind::Eval(done),
+                },
+            );
+        }
+        Err(err) => done.reject(err),
+    }
 }

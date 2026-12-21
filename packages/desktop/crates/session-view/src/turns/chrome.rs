@@ -3,7 +3,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use opencode_kit::model::Message;
+use opencode_kit::model::{Message, Transcript};
 use rune::{El, col, el, row};
 
 use super::super::blocks::with_key;
@@ -33,8 +33,10 @@ pub(super) fn group_trigger_face(p: &Pal, words_text: String, open: bool, animat
         .h(28.0)
         .gap(4.0)
         .center_y()
-        .radius(4.0)
+        // Keep the sticky `bg_base` backing square so scrolled diff borders and the 2 pt rail
+        // cannot peek through rounded corners above `"pad"`, while keeping the concentric focus ring.
         .focus_default(p)
+        .focus_ring_radius(4.0 + crate::focus::OFFSET + crate::focus::WIDTH)
         .hover_group_focus()
         // The arrow fades in under the pointer (`collapsible.css:26-29`).
         .hover_motion(HOVER_FADE, HOVER_FADE);
@@ -197,6 +199,27 @@ pub(super) fn group_rows_list_base(knobs: &rune_knobs::Knobs, settling_tail: boo
         list.instant_changes()
     } else {
         list
+    }
+}
+
+/// Resolves `span` against `t`, relocating `span.start` via `start_id` when older messages were
+/// prepended after the group was planned.
+#[inline(never)]
+pub(super) fn resolve_group_span(
+    t: &Transcript,
+    span: &std::ops::Range<usize>,
+    start_id: Option<&str>,
+) -> Option<std::ops::Range<usize>> {
+    match start_id {
+        Some(id) if t.messages.get(span.start).map(Message::id) != Some(id) => {
+            let start = t
+                .hot_index_of(id)
+                .filter(|&i| i >= span.start)
+                .or_else(|| (span.start..t.messages.len()).find(|&i| t.messages[i].id() == id))
+                .or_else(|| t.hot_index_of(id))?;
+            Some(start..start.checked_add(span.len())?)
+        }
+        _ => Some(span.clone()),
     }
 }
 
@@ -383,11 +406,15 @@ pub(super) fn closing_step(
             };
             with_key(format_args!("{group}:events:work-{nid}"), |k| {
                 is_shutting_in(expanded, k)
+                    || expanded.any_shutting_parts(k, ":item-", "")
+                    || expanded.any_shutting_parts(k, ":solo:", "")
             })
         }
-        Some(Step::Notice(n)) => {
-            with_key(format_args!("ev-{}", n.id), |k| is_shutting_in(expanded, k))
-        }
+        Some(Step::Notice(n)) => with_key(format_args!("ev-{}", n.id), |k| {
+            is_shutting_in(expanded, k)
+                || expanded.any_shutting_parts(k, ":item-", "")
+                || expanded.any_shutting_parts(k, ":solo:", "")
+        }),
         Some(st) if file_like(st) || matches!(st, Step::Change { .. }) => {
             steps.iter().any(|st| match st {
                 Step::Change {
@@ -406,4 +433,182 @@ pub(super) fn closing_step(
         Some(st) => st.tool_ref().is_some_and(|t| tool(t.id)),
         None => false,
     }
+}
+
+type VisitTranscriptFn<'a> = dyn Fn(&mut dyn FnMut(&Transcript)) -> bool + 'a;
+type BuildStepFn<'a> = dyn Fn(crate::tools::Ctx<'_>, &str, &[Step<'_>], f32, &GroupPlan) -> El + 'a;
+
+pub(super) struct VirtualListArgs<'a> {
+    pub(super) prep: super::OpenGroupPrep,
+    pub(super) plan: &'a std::rc::Rc<GroupPlan>,
+    pub(super) turn: std::ops::Range<usize>,
+    pub(super) start_id: Option<&'a str>,
+    pub(super) skip: usize,
+    pub(super) end: usize,
+    pub(super) count: usize,
+    pub(super) top: f32,
+    pub(super) script_diffs: bool,
+}
+
+pub(super) struct VirtualGroupRowArgs<'a> {
+    pub(super) expanded: &'a dyn Fn() -> &'a Disclosures,
+    pub(super) knobs: &'a dyn Fn() -> &'a rune_knobs::Knobs,
+    pub(super) reduced_motion: &'a dyn Fn() -> bool,
+    pub(super) group_marks: &'a std::rc::Rc<crate::recall::Marks>,
+    pub(super) items: &'a GroupPlan,
+    pub(super) span: &'a std::ops::Range<usize>,
+    pub(super) start_id: Option<&'a str>,
+    pub(super) session: &'a str,
+    pub(super) group_key: &'a str,
+    pub(super) skip: usize,
+    pub(super) count: usize,
+    pub(super) j: usize,
+    pub(super) top: f32,
+    pub(super) live: bool,
+    pub(super) fade: f32,
+    pub(super) script_diffs: bool,
+}
+
+pub(super) struct DrawGroupArgs<'a> {
+    pub(super) session: &'a str,
+    pub(super) key: &'a str,
+    pub(super) heading: &'a super::Heading,
+    pub(super) plan: Option<&'a std::rc::Rc<GroupPlan>>,
+    pub(super) turn: std::ops::Range<usize>,
+    pub(super) start_id: Option<&'a str>,
+    pub(super) live: bool,
+    pub(super) fade: f32,
+}
+
+pub(super) struct DrawGroupHooks<'a> {
+    pub(super) expanded: &'a dyn Fn() -> &'a Disclosures,
+    pub(super) knobs: &'a dyn Fn() -> &'a rune_knobs::Knobs,
+    pub(super) ends: &'a dyn Fn() -> &'a crate::jump::Ends,
+    pub(super) is_settling: &'a dyn Fn() -> bool,
+    pub(super) smooth_timeline: &'a dyn Fn() -> bool,
+    pub(super) reduced_motion: &'a dyn Fn() -> bool,
+    pub(super) springing: &'a dyn Fn() -> bool,
+    pub(super) full_codemode: &'a dyn Fn() -> bool,
+    pub(super) flatten_code_mode: &'a dyn Fn() -> bool,
+    pub(super) diagram_open_id: &'a dyn Fn() -> Option<u64>,
+    pub(super) diagram_width: &'a dyn Fn() -> f32,
+    pub(super) media_stamp: &'a dyn Fn(&GroupPlan) -> Option<u64>,
+    pub(super) script_file_version: &'a dyn Fn() -> u64,
+    pub(super) text_stamp: &'a dyn Fn(&GroupPlan) -> Option<u64>,
+    pub(super) attach_trigger_press: &'a dyn Fn(El) -> El,
+    pub(super) build_words: &'a dyn Fn() -> El,
+    pub(super) build_virtual_list: &'a dyn Fn(VirtualListArgs<'_>) -> El,
+    pub(super) visit_transcript: &'a VisitTranscriptFn<'a>,
+    pub(super) build_step: &'a BuildStepFn<'a>,
+    pub(super) build_rail: &'a dyn Fn(bool, f32, f32) -> El,
+}
+
+#[inline(never)]
+pub(super) fn build_virtual_group_row(
+    a: VirtualGroupRowArgs<'_>,
+    visit_transcript: &VisitTranscriptFn<'_>,
+    build_step: &dyn Fn(crate::tools::Ctx<'_>, &[Step<'_>], f32) -> El,
+) -> El {
+    crate::style::set_sticky_top(a.top);
+    let _marks = crate::recall::enter(std::rc::Rc::clone(a.group_marks));
+    let gap = planned_step_gap(a.items, a.skip, a.j);
+    let mut found = None;
+    let has_t = visit_transcript(&mut |t| {
+        if let Some(span) = resolve_group_span(t, a.span, a.start_id) {
+            found = build_planned_step_in_transcript(
+                (a.expanded)(),
+                &t.messages,
+                a.items,
+                span,
+                a.session,
+                a.group_key,
+                (a.skip, a.count, a.j),
+                (a.top, a.live, a.fade, a.script_diffs),
+                build_step,
+            );
+        }
+    });
+    let (built, closing, placeholder) = found.filter(|_| has_t).unwrap_or_else(|| (col(), false, false));
+    group_step_row_wrap((a.knobs)(), gap, built, closing, placeholder, (a.reduced_motion)())
+}
+
+#[inline(never)]
+pub(super) fn draw_group_inner(p: &Pal, a: DrawGroupArgs<'_>, h: &DrawGroupHooks<'_>) -> El {
+    let DrawGroupArgs { session, key, heading, plan, turn, start_id, live, fade } = a;
+    let open = (h.expanded)().contains(key);
+    let shutting = !open && is_shutting_in((h.expanded)(), key);
+    let animate = (live || (h.is_settling)()) && (h.smooth_timeline)() && !(h.reduced_motion)();
+    let trigger = (h.attach_trigger_press)(group_trigger_face(p, heading.text(), open, animate));
+    let (trigger_anchor, trigger) = super::build_group_header(p, key, trigger, open, shutting, plan, &|hk, sticky, el| {
+        let spring = (h.springing)().then(|| crate::disclosure::fold((h.knobs)()));
+        (h.ends)().recall.marks(session).group_header(hk, sticky, el, p.bg_base, spring)
+    });
+    let trigger = finish_group_trigger(p, trigger, (h.build_words)(), open);
+    let mut c = super::wrap_group_root(trigger_anchor, trigger);
+    if let Some(plan) = plan.filter(|_| open || shutting) {
+        let top = crate::style::sticky_top();
+        let script_diffs = (h.full_codemode)();
+        let win = compute_group_tail_window((h.expanded)(), key, plan, open);
+        let (skip, end) = (win.skip, win.end);
+        let count = end - skip;
+        let use_virtual = win.rising_tail || count > super::VIRTUAL_STEPS;
+        let start_id = start_id.filter(|id| !id.is_empty());
+        let list = if use_virtual {
+            let flatten = (h.flatten_code_mode)();
+            let stamps = super::OpenGroupStamps {
+                diagram: plan.deps.diagram.then(|| (
+                    (h.diagram_open_id)(),
+                    crate::diagram::shown_id(),
+                    rune_kit::mermaid::web_ready_generation(),
+                    (h.diagram_width)().to_bits(),
+                )),
+                media: (h.media_stamp)(plan),
+                script_file: plan.deps.fallback.then(h.script_file_version),
+                text: (h.text_stamp)(plan),
+            };
+            let prep = super::prepare_open_group((h.expanded)(), (h.knobs)(), (h.ends)(), session, key, plan, &win, open, script_diffs, flatten, stamps);
+            (h.build_virtual_list)(VirtualListArgs { prep, plan, turn, start_id, skip, end, count, top, script_diffs })
+        } else {
+            let list_base = group_rows_list_base((h.knobs)(), win.settling_tail);
+            if count == 0 {
+                list_base
+            } else {
+                crate::style::set_sticky_top(top);
+                let _marks = crate::recall::enter((h.ends)().recall.marks(session));
+                let knobs = (h.knobs)();
+                let expanded = (h.expanded)();
+                let reduced_motion = (h.reduced_motion)();
+                let mut built_rows = None;
+                let has_t = (h.visit_transcript)(&mut |t| {
+                    let Some(span) = resolve_group_span(t, &turn, start_id) else { return };
+                    let mut rows = Vec::with_capacity(count);
+                    for j in 0..count {
+                        let gap = planned_step_gap(plan, skip, j);
+                        let row_key = plan.keys[skip + j].as_str();
+                        let (built, closing, placeholder) = build_planned_step_in_transcript(
+                            expanded, &t.messages, plan, span.clone(), session, key,
+                            (skip, count, j), (top, live, fade, script_diffs),
+                            &|cx, steps, step_fade| (h.build_step)(cx, row_key, steps, step_fade, plan),
+                        )
+                        .unwrap_or_else(|| (col(), false, false));
+                        rows.push(group_step_row_wrap(knobs, gap, built, closing, placeholder, reduced_motion).key(row_key));
+                    }
+                    built_rows = Some(rows);
+                });
+                let rows = built_rows.filter(|_| has_t).unwrap_or_else(|| {
+                    (0..count)
+                        .map(|j| {
+                            let gap = planned_step_gap(plan, skip, j);
+                            group_step_row_wrap(knobs, gap, col(), false, false, reduced_motion)
+                                .key(plan.keys[skip + j].as_str())
+                        })
+                        .collect()
+                });
+                list_base.children(rows)
+            }
+        };
+        let rail = (h.build_rail)(open && !win.rising_tail && !win.settling_tail, win.rail_top, win.rail_bottom);
+        c = c.child(group_steps_shell((h.knobs)(), list, rail, &win, open));
+    }
+    c
 }

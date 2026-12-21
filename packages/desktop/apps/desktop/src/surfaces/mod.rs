@@ -4,9 +4,11 @@ pub mod code_view;
 pub mod egg;
 pub mod files;
 pub mod glitch;
+pub mod mcp_apps;
 #[cfg(feature = "office")]
 pub mod office;
 pub mod review;
+pub(crate) mod split;
 pub mod terminal;
 pub mod updater;
 
@@ -36,5 +38,7 @@ mod automation_scenes {
         ("automations-long-prompt", story::setup_long),
         ("automations-long-prompt-open", story::setup_long_open),
         ("automations-failed", story::setup_failed),
+        ("automations-edit", story::setup_edit),
+        ("session-automations", story::setup_session),
     ]);
 }

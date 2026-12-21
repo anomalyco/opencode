@@ -1,5 +1,6 @@
 //! A session's undelivered prompts: queued or steering, as the server delivers them.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
@@ -593,40 +594,91 @@ impl Inbox {
         }
         self.trim_notice_revs();
 
+        const INDEX_THRESHOLD: usize = 16;
         let previous = std::mem::take(&mut self.items);
+        let use_index = rows.len().saturating_add(previous.len()) > INDEX_THRESHOLD;
+        let mut prev_by_id: Option<HashMap<&str, usize>> = None;
+        let mut next_ids: HashSet<&str> = HashSet::new();
         let mut next_items = Vec::with_capacity(previous.len());
         for row in rows {
             let Some(id) = raw_inbox_item_id(row) else { continue };
-            if self.tombstone_revision(id).is_some_and(|rev| rev > since)
-                || next_items.iter().any(|i: &InboxItem| i.id == id)
-            {
+            if self.tombstone_revision(id).is_some_and(|rev| rev > since) {
+                continue;
+            }
+            let seen = if use_index {
+                next_ids.contains(id)
+            } else {
+                next_items.iter().any(|i: &InboxItem| i.id == id)
+            };
+            if seen {
                 continue;
             }
             // Parsing populates the edit payload and attachment caches. Keep a newer
             // item's place in the listing without letting stale data reach those caches.
             if self.item_revision(id).is_some_and(|rev| rev > since) {
-                if let Some(cur) = previous.iter().find(|i| i.id == id) {
+                let cur = if use_index {
+                    let index = prev_by_id.get_or_insert_with(|| {
+                        let mut map = HashMap::with_capacity(previous.len());
+                        for (idx, item) in previous.iter().enumerate() {
+                            map.entry(item.id.as_str()).or_insert(idx);
+                        }
+                        map
+                    });
+                    index.get(id).map(|&idx| &previous[idx])
+                } else {
+                    previous.iter().find(|i| i.id == id)
+                };
+                if let Some(cur) = cur {
                     next_items.push(cur.clone());
+                    if use_index {
+                        next_ids.insert(id);
+                    }
                 }
             } else if let Some(item) = parse_inbox_item(row) {
                 self.item_revs.insert(item.id.clone(), since);
                 next_items.push(item);
+                if use_index {
+                    next_ids.insert(id);
+                }
             }
         }
         for cur in &previous {
-            if self.item_revision(&cur.id).is_some_and(|rev| rev > since)
-                && !next_items.iter().any(|n| n.id == cur.id)
-            {
-                next_items.push(cur.clone());
+            if self.item_revision(&cur.id).is_some_and(|rev| rev > since) {
+                let seen = if use_index {
+                    next_ids.contains(cur.id.as_str())
+                } else {
+                    next_items.iter().any(|n| n.id == cur.id)
+                };
+                if !seen {
+                    next_items.push(cur.clone());
+                    if use_index {
+                        next_ids.insert(cur.id.as_str());
+                    }
+                }
             }
         }
-        self.item_revs.retain(|id, _| next_items.iter().any(|i| &i.id == id));
+        self.item_revs.retain(|id, _| {
+            if use_index {
+                next_ids.contains(id.as_str())
+            } else {
+                next_items.iter().any(|i| &i.id == id)
+            }
+        });
         self.trim_item_revs();
+        let drop_prev: Option<Vec<bool>> = (use_index && !next_items.is_empty() && !previous.is_empty())
+            .then(|| previous.iter().map(|o| !next_ids.contains(o.id.as_str())).collect());
+        drop(next_ids);
+        drop(prev_by_id);
         if next_items.is_empty() {
             next_items = Vec::new();
         }
         self.items = next_items;
-        previous.into_iter().filter(|o| !self.items.iter().any(|i| i.id == o.id)).collect()
+        match drop_prev {
+            Some(mask) => previous.into_iter().zip(mask).filter_map(|(o, drop_it)| drop_it.then_some(o)).collect(),
+            None if previous.is_empty() => Vec::new(),
+            None if self.items.is_empty() => previous,
+            None => previous.into_iter().filter(|o| !self.items.iter().any(|i| i.id == o.id)).collect(),
+        }
     }
 
     /// Applies one streamed `session.inbox.*` event.
@@ -642,36 +694,44 @@ impl Inbox {
             self.compaction = compaction;
             self.compaction_rev = self.bump_revision();
         }
-        let notices = self.notices.clone();
-        match ty {
-            "session.inbox.enqueued" => {
-                if let Some(n) = parse_inbox_notice(d) {
+        let notices_changed = match ty {
+            "session.inbox.enqueued" => match parse_inbox_notice(d) {
+                Some(n) => {
                     let nid = n.id.clone();
                     let rev = self.bump_revision();
                     self.notice_revs.insert(nid.clone(), rev);
+                    let changed = self.waiting_notices().find(|w| w.id == nid).is_none_or(|w| *w != n);
                     self.step_notice(&nid, NoticeEvent::Admitted(n));
+                    changed
                 }
-            }
+                None => false,
+            },
             "session.inbox.cancelled" if !id.is_empty() => {
                 if self.notices.iter().any(|n| matches!(n, NoticeState::Waiting(w) if w.id == id)) {
                     let rev = self.bump_revision();
                     self.notice_revs.insert(id.to_owned(), rev);
+                    self.step_notice(id, NoticeEvent::Cancelled);
+                    true
+                } else {
+                    false
                 }
-                self.step_notice(id, NoticeEvent::Cancelled);
             }
             "session.inbox.delivered" if !id.is_empty() => {
                 if self.notices.iter().any(|n| matches!(n, NoticeState::Waiting(w) if w.id == id)) {
                     let rev = self.bump_revision();
                     self.notice_revs.insert(id.to_owned(), rev);
+                    self.step_notice(id, NoticeEvent::Delivered);
+                    true
+                } else {
+                    false
                 }
-                self.step_notice(id, NoticeEvent::Delivered);
             }
-            _ => {}
-        }
-        if notices != self.notices {
+            _ => false,
+        };
+        if notices_changed {
             self.trim_notice_revs();
         }
-        let moved = moved || notices != self.notices;
+        let moved = moved || notices_changed;
         let changed = match ty {
             "session.inbox.enqueued" => match parse_inbox_item(d) {
                 Some(item) => {

@@ -19,6 +19,7 @@
   "unavailable": "File unavailable",
   "openFile": "Open file",
   "byTurn": "By turn",
+  "session": "All turns",
   "grid": "Grid",
   "turn": "Turn {{number}}",
   "earlier": "Earlier messages",
@@ -26,7 +27,5 @@
   "empty": "No matching files in this session.",
   "failed": "Couldn’t load session media. Check the connection and the server’s session_asset setting.",
   "retry": "Retry",
-  "newer": "Newer",
-  "older": "Older",
   "refresh": "Refresh"
 }

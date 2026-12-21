@@ -652,7 +652,12 @@ export function make(options: ClientOptions) {
           {
             method: "GET",
             path: `/api/plugin/gui`,
-            query: { location: input["location"], id: input["id"] },
+            query: {
+              location: input["location"],
+              id: input["id"],
+              include: input["include"],
+              revision: input["revision"],
+            },
             successStatus: 200,
             declaredStatuses: [400, 401, 404],
             empty: false,
@@ -1366,6 +1371,7 @@ export function make(options: ClientOptions) {
               body: {
                 model: input["model"],
                 audio: input["audio"],
+                images: input["images"],
                 language: input["language"],
                 prompt: input["prompt"],
                 timestamps: input["timestamps"],
@@ -2122,6 +2128,7 @@ export function make(options: ClientOptions) {
             {
               method: "POST",
               path: `/api/experimental/job/${encodeURIComponent(input.id)}/cancel`,
+              query: { quiet: input["quiet"] },
               successStatus: 204,
               declaredStatuses: [400, 401],
               empty: true,

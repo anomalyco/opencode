@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
+use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{Color, Cursor, Drag, El, KeyEvent, Live, Phase, Tx, col, el, row};
 use rune_kit::headless::split_drag::{
     self, DragDirection, SplitDragConfig, SplitDragEffect, SplitDragEffects, SplitDragEvent,
@@ -232,6 +233,10 @@ impl SplitPaneRuntime {
 /// every enclosing `region_with` hashes its scoped plugin surfaces' deps in its input tuple, so
 /// committing one divider only invalidates the surface that owns `full_key`.
 pub(crate) fn dep_version(app: &App, full_key: &str) -> u64 {
+    crate::plugin_host::runtime::engine::ready(app).map_or(0, |e| (e.split_pane_dep_version)(app, full_key))
+}
+
+pub(in crate::plugin_host) fn dep_version_impl(app: &App, full_key: &str) -> u64 {
     let rt = app.kernel.slots.untracked(&SPLIT_PANE);
     let mut h = DefaultHasher::new();
     rt.is_dragging_key(full_key).hash(&mut h);
@@ -343,18 +348,20 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
     }
 
     let mut divider = match dir {
-        SplitDir::Horizontal => row()
-            .key(format!("{user_key}-divider"))
-            .w(HANDLE_THICKNESS)
-            .h_full()
-            .center()
-            .child(rule),
-        SplitDir::Vertical => col()
-            .key(format!("{user_key}-divider"))
-            .h(HANDLE_THICKNESS)
-            .w_full()
-            .center()
-            .child(rule),
+        SplitDir::Horizontal => {
+            with_stack_key_parts(&[user_key.as_str(), "-divider"], |k| row().key(k))
+                .w(HANDLE_THICKNESS)
+                .h_full()
+                .center()
+                .child(rule)
+        }
+        SplitDir::Vertical => {
+            with_stack_key_parts(&[user_key.as_str(), "-divider"], |k| col().key(k))
+                .h(HANDLE_THICKNESS)
+                .w_full()
+                .center()
+                .child(rule)
+        }
     };
     divider = divider
         .paint_order(1)

@@ -61,7 +61,8 @@ use opencode_kit::model::{
 };
 use rune::Tracked;
 use rune::time::Instant;
-use rune_psychoscript::{Data, Script};
+use rune_psychoscript::Data;
+use rustc_hash::FxHashSet;
 
 pub(super) use self::tool_outputs::{AllocatorDiagnostics, ExportDiagnostics};
 use self::tool_outputs::TranscriptAccumulator;
@@ -78,14 +79,13 @@ pub(super) struct BreakdownReport {
 pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> BreakdownReport {
     let mut out = Vec::with_capacity(64);
     let mut push = |key: &'static str, bytes: usize| {
-        if bytes > 0 {
-            out.push((key, bytes as u64));
-        }
+        if bytes > 0 { out.push((key, bytes as u64)); }
     };
 
     // StreamMotion leases the encoded source to rune.image.caches, even when
     // a transcript, user attachment or promoted media ref shares that Arc.
     let mut seen_bytes = session_view::images::stream_sources();
+    seen_bytes.reserve(4096);
     let slots = &app.kernel.slots;
     let srv = collect_servers(app, now, &mut seen_bytes);
     push("app.transcripts", srv.transcripts);
@@ -122,18 +122,18 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
         push(key, bytes);
     }
 
-    if let Some(files) = slots.try_untracked(&crate::files::FILES) {
-        let (docs, images, paths) = files.estimated_bytes();
+    let ws_bytes = crate::files::split::ready_module(app).map(|m| (m.perf_bytes)(app));
+    if let Some([docs, images, paths, md, rev, syn, _, _]) = ws_bytes {
         push("app.files.docs", docs);
         push("app.files.images", images);
         push("app.files.paths", paths);
-        push("app.files.markdown", crate::files::markdown::estimated_bytes(files));
+        push("app.files.markdown", md);
+        push("app.review", rev);
+        push("app.code_view.syntax_pool_meta", syn);
+    } else {
+        push("app.review", 0);
+        push("app.code_view.syntax_pool_meta", 0);
     }
-
-    push("app.review", slots.try_untracked(&crate::review::REVIEW).map_or(0, |r| r.estimated_bytes()));
-    // Strictly disjoint wrapper metadata + exclusively owned queued diff-side buffers;
-    // `SyntaxSession` lexer arenas and raw-token scratch are reported under `rune.kit.syntax`.
-    push("app.code_view.syntax_pool_meta", opencode_code_view::syntax_pool_overhead_bytes());
 
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -163,7 +163,7 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     let (storage_cache, storage_sqlite) = crate::storage::memory_bytes();
     push("app.storage.cache", storage_cache);
     push("native.storage.sqlite", storage_sqlite);
-    push("app.terminal", slots.try_untracked(&crate::terminal::TERMINAL).map_or(0, |t| t.estimated_bytes()));
+    push("app.terminal", crate::terminal::split::estimated_bytes(app));
     push("app.ui.terminal_fonts", opencode_ui::terminal_font::interned_bytes());
     push("app.ui.themes", opencode_ui::themes::estimated_bytes());
     push("app.i18n", opencode_i18n::estimated_bytes());
@@ -181,9 +181,10 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
         .saturating_add(crate::connect::catalogs_estimated_bytes(app));
     push("app.connect.catalogs", connect_catalogs);
 
+    #[cfg(not(target_arch = "wasm32"))]
     push("app.diag.capture_viewer", slots.try_untracked(&crate::diag_viewer::CAPTURE_VIEWER).map_or(0, |v| v.estimated_bytes()));
     push("app.tab_preview.popup_host", crate::view::tab_preview::estimated_bytes(app));
-    caches::collect(app, &mut push);
+    caches::collect(app, ws_bytes.map_or((0, 0), |b| (b[6], b[7])), &mut push);
     stores::collect(app, has_rune_rewind, &mut seen_bytes, &mut push);
 
     BreakdownReport { rows: out, diagnostics: srv.diagnostics }
@@ -210,7 +211,7 @@ struct ServerBreakdown {
 
 fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> ServerBreakdown {
     let active_link = Tracked::untracked(&app.store);
-    let mut seen_peers: HashSet<usize> = active_link.peer_id().into_iter().collect();
+    let mut seen_peers: FxHashSet<usize> = active_link.peer_id().into_iter().collect();
     let mut seen_pickers: HashSet<usize> = HashSet::new();
 
     let cold_flags_bytes = string_map_bytes(&Tracked::untracked(&app.launch).cold_transcripts);
@@ -333,8 +334,8 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
     use opencode_plugin_spec::PanelTab;
 
     let plugins = Tracked::untracked(&app.plugins);
-    let mut seen_halves: HashSet<usize> = HashSet::new();
-    let mut seen_tabs: HashSet<usize> = HashSet::new();
+    let mut seen_halves: FxHashSet<usize> = FxHashSet::with_capacity_and_hasher(plugins.list.len(), Default::default());
+    let mut seen_tabs: FxHashSet<usize> = FxHashSet::with_capacity_and_hasher(64, Default::default());
     let mut vm_window = 0usize;
     let mut completions = 0usize;
     let mut resources = 0usize;
@@ -377,18 +378,19 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
 
     // One shared dedup set across all window and app VMs so shared `BootImage`, `Arc<ProtoMeta>`,
     // compiled modules, runtime host globals, and script host tables are counted once.
-    let mut seen_vm_shared: HashSet<usize> = HashSet::new();
+    let mut seen_vm_shared: HashSet<usize> = HashSet::with_capacity(128);
     let window_id = Tracked::untracked(&app.window).id.as_str();
     let mut live_win_vms: Vec<u64> = Vec::with_capacity(plugins.list.len());
     let mut live_app_vms: Vec<u64> = Vec::new();
     let mut host_tables = 0usize;
 
-    let mut script_bytes = |script: &Script, is_window: bool| {
+    let eng = crate::plugin_host::runtime::engine::ready(app);
+    let mut script_bytes = |script: &dyn crate::plugin_host::LiveVm, is_window: bool| {
         let vm_id = script.vm_id();
         if let Some(id) = vm_id {
             if is_window { live_win_vms.push(id); } else { live_app_vms.push(id); }
         }
-        let alloc = script.allocated_bytes_dedup(&mut seen_vm_shared);
+        let (alloc, host_ret, comp) = eng.map_or_else(Default::default, |e| (e.breakdown_vm_bytes)(script, &mut seen_vm_shared));
         let live = alloc.total();
         let vm = if live > 0 {
             if let Some(id) = vm_id {
@@ -417,9 +419,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         } else {
             0
         };
-        let comp = script.completion_usage().bytes;
-        host_tables = host_tables
-            .saturating_add(script.host_retained_bytes_dedup(&mut seen_vm_shared).saturating_sub(comp));
+        host_tables = host_tables.saturating_add(host_ret.saturating_sub(comp));
         completions = completions.saturating_add(comp);
         vm
     };
@@ -432,7 +432,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
 
     let mut vm_app = 0usize;
     let _ = crate::plugin_host::runtime::app_half::each(|half| {
-        vm_app = vm_app.saturating_add(script_bytes(&half.script, false));
+        vm_app = vm_app.saturating_add(script_bytes(&*half.script, false));
         add_half(&half.half);
         None::<()>
     });
@@ -460,8 +460,8 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         shrink_vm_cache(&mut map);
     });
 
-    let boot_image = rune_psychoscript::boot_image_retained_bytes_dedup(&mut seen_vm_shared);
-    let compiled_chunks = opencode_plugin_runtime::chunk::estimated_bytes_dedup(&mut seen_vm_shared);
+    let boot_image = eng.map_or(0, |e| (e.boot_image_bytes)(&mut seen_vm_shared));
+    let compiled_chunks = eng.map_or(0, |e| (e.compiled_chunks_bytes)(&mut seen_vm_shared));
 
     if let Ok(listed) = plugins.panel_listed.try_borrow() {
         host_caches = host_caches.saturating_add(table_bytes::<ListedKey, Listed>(listed.capacity()));
@@ -521,7 +521,15 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
     if let Ok(sweep) = plugins.session_sweep.try_borrow() {
         host_caches = host_caches.saturating_add(sweep.estimated_bytes(seen_bytes));
     }
-    host_caches = host_caches.saturating_add(crate::plugin_host::ui::code_node::estimated_bytes());
+    host_caches = host_caches
+        .saturating_add(crate::plugin_host::ui::code_node::estimated_bytes())
+        .saturating_add(crate::plugin_host::services::shaders::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::services::session::owners::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::services::mentions::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::native::tree::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::native::sidebar::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::runtime::boot::watch::estimated_bytes(app))
+        .saturating_add(opencode_plugin_runtime::contracts::registries_estimated_bytes(seen_bytes, data_bytes));
     let mut plugin_images = 0usize;
     if let Ok(images) = plugins.shared.images.try_borrow() {
         host_caches = host_caches.saturating_add(images.estimated_bytes(seen_bytes));
@@ -535,7 +543,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         ("app.plugins.vm_app", vm_app),
         ("app.plugins.host_tables", host_tables),
         ("app.plugins.boot_image", boot_image),
-        ("app.plugins.key_pool", rune_psychoscript::key_pool_retained_bytes()),
+        ("app.plugins.key_pool", eng.map_or(0, |e| (e.key_pool_bytes)())),
         ("app.plugins.resources", resources),
         ("app.plugins.host_caches", host_caches),
         ("app.plugins.images", plugin_images),
@@ -594,19 +602,14 @@ fn notice_heap_bytes(n: &Notice, seen_bytes: &mut HashSet<usize>) -> usize {
             directory.capacity().saturating_add(previous.as_ref().map_or(0, String::capacity))
         }
         NoticeKind::Instructions { sources } => vec_bytes(sources).saturating_add(sat_sum(sources.iter().map(String::capacity))),
-        NoticeKind::Finished(f) => f
-            .agent
-            .as_ref()
-            .map_or(0, String::capacity)
-            .saturating_add(f.data.as_ref().map_or(0, String::capacity))
-            .saturating_add(f.shell.as_ref().map_or(0, String::capacity))
-            .saturating_add(f.child.as_ref().map_or(0, String::capacity)),
+        NoticeKind::Finished(f) => f.heap_bytes(),
         NoticeKind::Job { id, description, body, .. } => id
             .capacity()
             .saturating_add(description.capacity())
             .saturating_add(body.as_deref().map_or(0, str::len)),
         NoticeKind::Text(s) => s.capacity(),
-        NoticeKind::Restart | NoticeKind::Idle => 0,
+        NoticeKind::Restart => 0,
+        NoticeKind::Idle(pair) => pair.as_deref().map_or(0, |pair| std::mem::size_of_val(pair).saturating_add(pair.0.kind.capacity()).saturating_add(pair.0.message.capacity()).saturating_add(pair.0.body.as_ref().map_or(0, String::capacity))),
     };
     n.id.capacity().saturating_add(body)
 }
@@ -698,7 +701,7 @@ fn deps_bytes(deps: &Vec<crate::plugin_host::cx::Dep>) -> usize {
             | Dep::DiffMeta(s)
             | Dep::NarrowReview(s)
             | Dep::Files(s)
-            | Dep::FilesTree(s)
+            | Dep::FilesTree(s) | Dep::FilesTreeView(s)
             | Dep::Terminals(s)
             | Dep::TerminalScreen(s)
             | Dep::TimelineTurns(s)
@@ -749,7 +752,8 @@ fn deps_bytes(deps: &Vec<crate::plugin_host::cx::Dep>) -> usize {
             | Dep::AllSessions
             | Dep::TimelineActive
             | Dep::ComposerFocus
-            | Dep::CustomDiff(_) => 0,
+            | Dep::CustomDiff(_) | Dep::Route | Dep::Shaders | Dep::ComposerAgent | Dep::ComposerSelection | Dep::ComposerEmpty => 0,
+            Dep::Registry(id) => id.capacity(),
         };
         acc.saturating_add(extra)
     })

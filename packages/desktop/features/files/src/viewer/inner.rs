@@ -9,7 +9,7 @@ use opencode_ui::palette::Pal;
 use opencode_ui::panel_chrome::{BAR_H, TOGGLE_INSET};
 use opencode_ui::style::{UI, UI_MED, UI_SMALL};
 use rune::present::RetainedLayerId;
-use rune::{Anim, El, Icon, TextEdit, TextStyle, col, el, icon, row, text};
+use rune::{El, Icon, TextEdit, TextStyle, col, el, icon, row, text};
 
 use super::toolbar::{META_MIN_W, picture_meta};
 use crate::markdown;
@@ -17,7 +17,6 @@ use crate::{
     FilesHost, SessionFiles, delimited, html, image, label_find, links, mermaid, pdf, video,
 };
 
-const INSTANT: Anim = Anim::INSTANT;
 const MONO_TINY: TextStyle = TextStyle::new(11.0, 450.0)
     .mono()
     .lh(15.0)
@@ -200,7 +199,6 @@ pub(super) fn files_main_frame(
         .center_y()
         .fill(p.bg_base)
         .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .child(crumb)
         .children(meta.map(|items| picture_meta(p, items)))
         .children(actions);
@@ -273,8 +271,10 @@ pub(super) fn code_area_inner(
     // `artifact-view-machine.ts` at 9ca3daec38: ordinary text has fixed source mode.
     // It shares the artifact toolbar's content actions with switchable previews.
     let loaded = doc.is_some_and(|d| d.content().has_content());
+    let too_large = ws.too_large.contains(path) && doc.is_some_and(|d| d.content().is_failed());
     let toolbar = artifact
         && (loaded
+            || too_large
             || picture.is_some()
             || evicted_picture.is_some()
             || clip.is_some()
@@ -296,6 +296,7 @@ pub(super) fn code_area_inner(
             (session_id, root, path),
             [rendered, previewable, source, menu_open],
             &meta,
+            s.files().read_width,
         );
         out = out.child(rune::memo("files-artifact-toolbar", tb_hash, || {
             (hooks.artifact_toolbar)(root, rendered, previewable, source, menu_open, meta)
@@ -406,6 +407,7 @@ fn artifact_toolbar_hash(
     ids: (&str, &str, &str),
     flags: [bool; 4],
     meta: &Option<Vec<String>>,
+    width: crate::markdown::ReadWidth,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
@@ -415,6 +417,7 @@ fn artifact_toolbar_hash(
         ids,
         flags,
         meta,
+        width,
     )
         .hash(&mut h);
     h.finish()

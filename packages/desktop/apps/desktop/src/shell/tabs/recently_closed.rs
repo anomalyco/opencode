@@ -5,9 +5,8 @@
 //! tabs on, the snoozed tabs lead it. Each row leads with its
 //! project's avatar, and the field narrows both lists by title.
 
-use std::borrow::Cow;
-
 use opencode_kit::model::SessionInfo;
+use opencode_search::case_fold::{contains_fold, lower_query};
 use rune::{PopupAnchor, Tx};
 use rustc_hash::FxHashSet;
 
@@ -21,6 +20,36 @@ const LIMIT: usize = 10;
 /// The menu's width (`w-56`). Its two titles and ten rows fit without scrolling, as in
 /// Desktop's two-thirds-of-the-window cap.
 const WIDTH: f32 = 224.0;
+
+/// Anchor key for opening the menu from a shortcut or the command palette: `"new"` (`+` in top
+/// tabs, `New session` in an open tabs sidebar) when visible, falling back to
+/// `"narrow-tabs-trigger"` in narrow layout or `"sidebar-toggle"` when the sidebar is collapsed
+/// or showing the Sessions list without `"new"`.
+fn command_anchor_key(s: &App) -> &'static str {
+    if s.narrow() {
+        "narrow-tabs-trigger"
+    } else if !s.shows_sidebar()
+        || (*s.sidebar_open && s.nav_surface() != super::actions::NavSurface::Sessions)
+    {
+        "new"
+    } else {
+        "sidebar-toggle"
+    }
+}
+
+/// Opens or dismisses the menu from a keyboard shortcut or the command palette, anchored to the
+/// visible tab-bar control (`"new"` when mounted and visible).
+pub fn toggle(s: &mut App, tx: &mut Tx) {
+    if tx.key_repeat() {
+        return;
+    }
+    let key = command_anchor_key(s);
+    if s.popup.open_at(key) {
+        popup::dismiss(s, tx);
+        return;
+    }
+    open(s, PopupAnchor::Key(key.to_owned()), tx);
+}
 
 /// Opens the menu at `at`, drawn on every platform for its search field, as Desktop draws it.
 #[inline]
@@ -50,30 +79,10 @@ fn open_inner(s: &mut App, at: PopupAnchor, tx: &mut Tx) {
     );
 }
 
-fn contains_fold(hay: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        let needle = needle_lower.as_bytes();
-        return hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle));
-    }
-    hay.to_lowercase().contains(needle_lower)
-}
-
 /// The rows whose titles hold `query`, ignoring case.
 fn menu(s: &App, query: &str) -> Menu {
-    let trimmed = query.trim();
-    let query: Cow<'_, str> = if trimmed.is_ascii() {
-        if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
-            Cow::Owned(trimmed.to_ascii_lowercase())
-        } else {
-            Cow::Borrowed(trimmed)
-        }
-    } else {
-        Cow::Owned(trimmed.to_lowercase())
-    };
-    let matches = |title: &str| query.is_empty() || contains_fold(&tab_title(title), &query);
+    let query = lower_query(query.trim());
+    let matches = |title: &str| query.is_empty() || contains_fold(&super::tab_title_cow(title), &query);
     let active = crate::servers::runtime::active(s);
     let sidecar_off = crate::servers::local_server_disabled();
     let server_hidden = |key: &opencode_kit::servers::ServerKey| {

@@ -78,7 +78,6 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
                 .focus_inset(p)
                 .hover(p.hover)
                 .press(p.pressed)
-                .hover_motion(INSTANT, INSTANT)
                 .on_press(|s: &mut App, tx: &mut Tx| s.clear_home_search(true, tx))
                 .child(icon(&ic::CLOSE, glyph).color(p.icon_muted)),
         );
@@ -160,7 +159,12 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, results: &[&Sessio
                     .a11y_hidden()
                     .on_press(move |s: &mut App, tx: &mut Tx| s.open_home_result(&id, tx))
                     .child(crate::switcher::snippet_line_parts(p, hit.kind, &hit.snippet, hit.more));
-                col().key(format!("srf-{}", ses.id)).w_full().child(r).child(line)
+                opencode_ui::virtual_key::with_prefixed_key("srf-", ses.id.as_str(), |k| {
+                    col().key(k)
+                })
+                .w_full()
+                .child(r)
+                .child(line)
             }));
         col()
             .key("home-search-results")

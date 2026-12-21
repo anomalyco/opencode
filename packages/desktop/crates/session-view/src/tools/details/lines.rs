@@ -3,8 +3,10 @@
 //! virtualized long bodies, and the oversized-output preview with its save banner.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::rc::Rc;
 
+use opencode_ui::virtual_key::format_index_key;
 use rune::{Color, Direction, El, GrowthSpec, Span, Tx, col, el, row, text};
 
 use super::super::diff::{Side, expand_tabs, syntax};
@@ -15,6 +17,9 @@ use crate::palette::Pal;
 use crate::style::{UI, UI_MED, align_baseline, readable};
 
 pub(super) const VIRTUAL_LINES: usize = 120;
+/// Cap retained `VisualRow` storage per zone in `PreparedDetails` (`1 MiB`) so an extreme
+/// newline-dense output stays bounded; larger zones re-wrap on demand.
+const MAX_CACHED_VROWS_BYTES: usize = 1 << 20;
 
 /// Monospace display columns for `s` (`\t` = 2 spaces, East Asian Wide / Emoji = 2 cols,
 /// combining / variation selectors = 0 cols, other chars = 1 col) so UTF-8 text never inflates
@@ -210,47 +215,182 @@ pub(super) fn wrapped_counts(raw: &str, wrap: Option<usize>) -> (usize, usize) {
     (phys, expand_visual_rows(raw, wrap).0.len())
 }
 
-pub(super) fn build_lines<S: TimelineHost>(
-    p: &Pal,
-    raw: &str,
+/// Wrapped visual-row geometry and lazy, theme-independent syntax highlights for one zone of
+/// `PreparedDetails`, reused across frames while the owning cache entry stays valid.
+pub(super) struct PreparedLines {
+    raw: Rc<str>,
+    wrap: Option<usize>,
+    vrows: Option<Rc<[VisualRow]>>,
+    row_count: usize,
+    max_cols: usize,
+    ascii: bool,
+    /// Populated on the first rendered frame that requests syntax highlighting, so folded `Code` is
+    /// never lexed while closed. `Side` holds theme-independent `Rc<[Highlight]>` shared with
+    /// Rune's built-in highlight cache; `SyntaxTheme` is resolved fresh from `Pal` each frame.
+    paint: OnceCell<Side>,
+}
+
+impl PreparedLines {
+    pub(super) fn new(raw: Rc<str>, wrap: Option<usize>) -> Self {
+        let (vrows, max_cols) = expand_visual_rows(&raw, wrap);
+        let row_count = vrows.len();
+        let vrows = (row_count.saturating_mul(std::mem::size_of::<VisualRow>()) <= MAX_CACHED_VROWS_BYTES)
+            .then(|| Rc::<[VisualRow]>::from(vrows));
+        let ascii = raw.len() <= 65_536 && raw.is_ascii();
+        Self { raw, wrap, vrows, row_count, max_cols, ascii, paint: OnceCell::new() }
+    }
+
+    pub(super) fn raw(&self) -> &str {
+        &self.raw
+    }
+
+    pub(super) fn raw_rc(&self) -> Rc<str> {
+        Rc::clone(&self.raw)
+    }
+
+    pub(super) fn row_count(&self) -> usize {
+        self.row_count
+    }
+
+    /// Approximate heap bytes retained by this zone, skipping `self.raw` when it aliases
+    /// `shared_raw` and reading `self.paint` via `OnceCell::get` without triggering lexing.
+    /// `Side`'s `Rc<[Highlight]>` may be shared with `Highlighter::builtin()`, whose internal
+    /// cache has no separate `rune.*` breakdown row, so it is counted here once populated.
+    pub(super) fn heap_bytes(&self, shared_raw: Option<&Rc<str>>) -> usize {
+        let raw = if shared_raw.is_some_and(|other| Rc::ptr_eq(&self.raw, other)) { 0 } else { self.raw.len() };
+        let vrows = self.vrows.as_ref().map_or(0, |vr| vr.len().saturating_mul(std::mem::size_of::<VisualRow>()));
+        let paint = self
+            .paint
+            .get()
+            .map_or(0, |side| side.0.len().saturating_mul(std::mem::size_of::<rune_kit::syntax::Highlight>()));
+        raw.saturating_add(vrows).saturating_add(paint)
+    }
+
+    fn paint_for(&self, lang: &'static str, limit: usize) -> (Side, usize) {
+        let side = self.paint.get_or_init(|| highlight_prefix(&self.raw, lang, limit));
+        (side.clone(), limit)
+    }
+}
+
+fn highlight_prefix(raw: &str, lang: &'static str, limit: usize) -> Side {
+    let prefix = &raw[..raw.floor_char_boundary(limit.min(raw.len()))];
+    Side(rune_kit::syntax::Highlighter::builtin().highlight(Some(lang), prefix))
+}
+
+struct BuildLinesArgs<'a> {
+    raw: &'a str,
     lang: Option<(&'static str, usize)>,
     ink: Option<Color>,
     layout: LineLayout,
-) -> (El, f32) {
-    let theme = syntax(p);
-    let paint = lang.map(|(l, limit)| {
-        let prefix = &raw[..raw.floor_char_boundary(limit.min(raw.len()))];
-        (Side(rune_kit::syntax::Highlighter::builtin().highlight(Some(l), prefix)), limit)
+    cached: Option<&'a PreparedLines>,
+    assistive: bool,
+}
+
+struct VirtualLinesSpec {
+    count: usize,
+    pal: Pal,
+    raw: Rc<str>,
+    vrows: Rc<[VisualRow]>,
+    paint: Option<(Side, usize)>,
+    theme: Option<rune_kit::syntax::SyntaxTheme>,
+    ink: Option<Color>,
+    layout: LineLayout,
+}
+
+#[inline(never)]
+fn render_virtual_row(v: &VirtualLinesSpec, idx: usize) -> El {
+    let paint_ref = v.paint.as_ref().zip(v.theme.as_ref()).map(|((side, limit), t)| (side, t, *limit));
+    shape_visual_row(&v.pal, &v.raw, v.vrows[idx], paint_ref, v.ink, v.layout)
+}
+
+mod ops {
+    use std::marker::PhantomData;
+
+    use rune::El;
+
+    use super::{LINE_H, VirtualLinesSpec, render_virtual_row};
+    use crate::TimelineHost;
+
+    pub(super) struct Wire<S>(PhantomData<fn(&S)>);
+
+    pub(super) const fn wire<S: TimelineHost>() -> Wire<S> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait LinesOps: 'static {
+        fn attach_virtual_rows(&self, list: El, spec: VirtualLinesSpec) -> El;
+    }
+
+    const _: Option<&dyn LinesOps> = None;
+
+    impl<S: TimelineHost> LinesOps for Wire<S> {
+        fn attach_virtual_rows(&self, list: El, spec: VirtualLinesSpec) -> El {
+            list.virtual_rows_key_with(
+                spec.count,
+                LINE_H,
+                |_: &S, idx, emit| opencode_ui::virtual_key::emit_index_key("l-", idx, emit),
+                move |_: &S, idx| render_virtual_row(&spec, idx),
+            )
+        }
+    }
+}
+
+#[inline(never)]
+fn build_lines_inner(wire: &dyn ops::LinesOps, p: &Pal, a: BuildLinesArgs<'_>) -> (El, f32) {
+    let BuildLinesArgs { raw, lang, ink, layout, cached, assistive } = a;
+    let cached = cached.filter(|c| c.wrap == layout.wrap_cols);
+    let theme = lang.is_some().then(|| syntax(p));
+    let paint = lang.map(|(l, limit)| match cached {
+        Some(c) => c.paint_for(l, limit),
+        None => (highlight_prefix(raw, l, limit), limit),
     });
 
-    let (vrows, max_cols) = expand_visual_rows(raw, layout.wrap_cols);
-    let code_ch = rune::text::measure("0", &[], CODE_FONT, None).0;
-    let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + code_ch * max_cols as f32 + CODE_PR);
-    let ascii = raw.len() <= 65_536 && raw.is_ascii();
+    let (rows, max_cols, ascii) = match cached {
+        Some(c) => {
+            let rows = match &c.vrows {
+                Some(vr) => Cow::Borrowed(vr.as_ref()),
+                None => Cow::Owned(expand_visual_rows(raw, layout.wrap_cols).0),
+            };
+            (rows, c.max_cols, c.ascii)
+        }
+        None => {
+            let (vr, mc) = expand_visual_rows(raw, layout.wrap_cols);
+            (Cow::Owned(vr), mc, raw.len() <= 65_536 && raw.is_ascii())
+        }
+    };
+    let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + layout.ch * max_cols as f32 + CODE_PR);
     let layout = LineLayout { sticky_gutter: !ascii || min_w - layout.dialog_w > 0.5, ..layout };
-    let list = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
+    let mut list = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
+    if assistive { list = list.caret_browsing(true).tab_index(-1).no_focus_ring(); }
 
-    if vrows.len() <= VIRTUAL_LINES {
-        let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
-        return (static_rows(p, raw, &vrows, paint_ref, ink, layout, list), min_w);
-
+    if rows.len() <= VIRTUAL_LINES {
+        let paint_ref = paint.as_ref().zip(theme.as_ref()).map(|((side, limit), t)| (side, t, *limit));
+        return (static_rows(p, raw, &rows, paint_ref, ink, layout, list), min_w);
     }
-    let (count, raw_rc, vrows, pal) = (vrows.len(), Rc::<str>::from(raw), Rc::new(vrows), *p);
-    let el = list
-        .growth(GrowthSpec::default())
-        .virtual_rows_key_with(
-            count,
-            LINE_H,
-            |_: &S, idx, emit| opencode_ui::virtual_key::emit_index_key("l-", idx, emit),
-            move |_: &S, idx| {
-                let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
-                shape_visual_row(&pal, &raw_rc, vrows[idx], paint_ref, ink, layout)
-            },
+    let count = rows.len();
+    let raw_rc = cached.map_or_else(|| Rc::<str>::from(raw), PreparedLines::raw_rc);
+    let vrows: Rc<[VisualRow]> = match (cached.and_then(|c| c.vrows.as_ref()), rows) {
+        (Some(vr), _) => Rc::clone(vr),
+        (None, Cow::Owned(v)) => Rc::from(v),
+        (None, Cow::Borrowed(s)) => Rc::from(s),
+    };
+    let el = wire
+        .attach_virtual_rows(
+            list.growth(GrowthSpec::default()),
+            VirtualLinesSpec { count, pal: *p, raw: raw_rc, vrows, paint, theme, ink, layout },
         )
         .virtual_rows_version(())
         .virtual_rows_append_only()
         .virtual_overscan(0.5, 0.25);
     (el, min_w)
+}
+
+#[inline]
+pub(super) fn build_lines<S: TimelineHost>(
+    p: &Pal, raw: &str, lang: Option<(&'static str, usize)>, ink: Option<Color>,
+    layout: LineLayout, cached: Option<&PreparedLines>, assistive: bool,
+) -> (El, f32) {
+    build_lines_inner(&ops::wire::<S>(), p, BuildLinesArgs { raw, lang, ink, layout, cached, assistive })
 }
 
 #[inline(never)]
@@ -263,7 +403,11 @@ fn static_rows(
     layout: LineLayout,
     list: El,
 ) -> El {
-    vrows.iter().enumerate().fold(list, |list, (idx, &vrow)| list.child(shape_visual_row(p, raw, vrow, paint, ink, layout).key(format!("l-{idx}"))))
+    let mut key_buf = [0u8; 32];
+    vrows.iter().enumerate().fold(list, |list, (idx, &vrow)| {
+        let key = format_index_key(b"l-", idx, &mut key_buf);
+        list.child(shape_visual_row(p, raw, vrow, paint, ink, layout).key(&*key))
+    })
 }
 
 pub(super) fn oversized_banner<S: TimelineHost>(p: &Pal, session: &str, call_id: &str, bytes: usize, layout: LineLayout) -> El {
@@ -290,22 +434,25 @@ fn oversized_banner_frame(p: &Pal, bytes: usize, layout: LineLayout, save: El) -
         .child(text(notice).font(UI).color(p.muted))
         .child(save)
 }
-pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: LineLayout) -> (El, f32) {
+pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: LineLayout, assistive: bool) -> (El, f32) {
     let (first_rows, c1) = expand_visual_rows(first, layout.wrap_cols);
     let (mut last_rows, c2) = expand_visual_rows(last, layout.wrap_cols);
     for (i, r) in last_rows.iter_mut().enumerate() {
         r.mark = if i == 0 { GutterMark::Blank } else { GutterMark::Glyph("↪") };
     }
-    let code_ch = rune::text::measure("0", &[], CODE_FONT, None).0;
-    let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + code_ch * c1.max(c2).max(1) as f32 + CODE_PR);
+    let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + layout.ch * c1.max(c2).max(1) as f32 + CODE_PR);
     let ascii = first.len() + last.len() <= 65_536 && first.is_ascii() && last.is_ascii();
     let layout = LineLayout { sticky_gutter: !ascii || min_w - layout.dialog_w > 0.5, ..layout };
     let mut rows = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
+    if assistive { rows = rows.caret_browsing(true).tab_index(-1).no_focus_ring(); }
     let mut idx = 0usize;
+    let mut key_buf = [0u8; 32];
     for r in first_rows {
-        rows = rows.child(shape_visual_row(p, first, r, None, None, layout).key(format!("l-{idx}")));
+        let key = format_index_key(b"l-", idx, &mut key_buf);
+        rows = rows.child(shape_visual_row(p, first, r, None, None, layout).key(&*key));
         idx += 1;
     }
+    let key = format_index_key(b"l-", idx, &mut key_buf);
     rows = rows.child(
         shape_visual_row(
             p,
@@ -315,11 +462,12 @@ pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: 
             Some(p.faint),
             layout,
         )
-        .key(format!("l-{idx}")),
+        .key(&*key),
     );
     idx += 1;
     for r in last_rows {
-        rows = rows.child(shape_visual_row(p, last, r, None, None, layout).key(format!("l-{idx}")));
+        let key = format_index_key(b"l-", idx, &mut key_buf);
+        rows = rows.child(shape_visual_row(p, last, r, None, None, layout).key(&*key));
         idx += 1;
     }
     (rows, min_w)

@@ -61,16 +61,24 @@ pub struct Band {
 
 /// The sweep over a label `w` wide. The band leaves the label entirely before it comes round;
 /// a pause is more travel past the end, out of sight.
+#[inline]
 pub fn band<S: TimelineHost>(s: &S, w: f32) -> Band {
-    band_for(s, w, s.knobs().get(&WORKING_SPEED))
+    let k = s.knobs();
+    band_for(k, w, k.get(&WORKING_SPEED))
+}
+
+#[inline(never)]
+fn band_of_in(k: &rune_knobs::Knobs, words: &str) -> Band {
+    let waiting = words == opencode_i18n::t!("session.timeline.status.waitingShell");
+    band_for(k, width(words), if waiting { WAITING_SPEED } else { k.get(&WORKING_SPEED) })
 }
 
 /// The status line's sweep over `words`: "Waiting for shell" runs faster than the knob's speed.
 /// Every reading of a label's rhythm (the sweep drawn, the pass a new label finishes, when that
 /// pass ends) goes through here, so they agree.
+#[inline]
 pub(super) fn band_of<S: TimelineHost>(s: &S, words: &str) -> Band {
-    let waiting = words == opencode_i18n::t!("session.timeline.status.waitingShell");
-    band_for(s, width(words), if waiting { WAITING_SPEED } else { s.knobs().get(&WORKING_SPEED) })
+    band_of_in(s.knobs(), words)
 }
 
 /// "Waiting for shell"'s sweep speed, in points a second.
@@ -78,8 +86,8 @@ const WAITING_SPEED: f32 = 190.0;
 /// Nominal sample rate for the text shimmer sweep (matches Soft Radar and `AnimRate::DEFAULT_ICON_FPS`).
 const SHEEN_FPS: f32 = rune::AnimRate::DEFAULT_ICON_FPS;
 
-fn band_for<S: TimelineHost>(s: &S, w: f32, speed: f32) -> Band {
-    let k = s.knobs();
+#[inline(never)]
+fn band_for(k: &rune_knobs::Knobs, w: f32, speed: f32) -> Band {
     let width = (if k.get(&WORKING_UNIT) > 0.5 { w * k.get(&WORKING_BAND) / 100.0 } else { k.get(&WORKING_BAND) }).max(4.0);
     let span = w + width;
     let pass = if k.get(&WORKING_PACE) > 0.5 { f64::from(span / speed.max(20.0)) } else { secs(k, &WORKING_PERIOD) };

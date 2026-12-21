@@ -174,6 +174,7 @@ thread_local! {
     static POINTER: std::cell::Cell<Pointer> = const { std::cell::Cell::new(Pointer::Hover) };
     static SAFE_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
     static KEYBOARD_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    static DIALOG_TOP_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     static KEYBOARD_RESIZES_VIEWPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PERMANENT_CPU_CANVAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RENDER_TIER: std::cell::Cell<Option<rune::RenderTier>> = const { std::cell::Cell::new(None) };
@@ -232,6 +233,16 @@ pub fn set_keyboard_inset(v: f32) {
 /// The on-screen virtual keyboard's bottom occlusion in zoomed points (`0.0` when hidden or on
 /// desktop).
 pub fn keyboard_inset() -> f32 { KEYBOARD_INSET.get() }
+/// Sets the top titlebar/caption-control inset in zoomed points that modal dialogs must stay clear
+/// of (so custom-frame window controls such as Windows' `HTCLOSE` cannot intercept clicks on a
+/// dialog's close button). Non-finite and negative values clamp to `0.0`.
+pub fn set_dialog_top_inset(v: f32) {
+    DIALOG_TOP_INSET.set(if v.is_finite() { v.max(0.0) } else { 0.0 });
+}
+/// Top titlebar/caption-control inset in zoomed points for modal dialogs (`0.0` when absent).
+pub fn dialog_top_inset() -> f32 {
+    DIALOG_TOP_INSET.get()
+}
 /// Sets whether the host currently shrank the layout viewport for an on-screen software keyboard
 /// (`Cx::keyboard_resizes_viewport`, e.g. `interactive-widget=resizes-content`).
 pub fn set_keyboard_resizes_viewport(resizes: bool) { KEYBOARD_RESIZES_VIEWPORT.set(resizes); }
@@ -396,7 +407,7 @@ pub fn growing_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl F
 
 fn rail_parts<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> (El, El) {
     let line = el().key("rail-line").pin(Some(2.0), Some(0.0), None, Some(0.0)).w(1.0).fill(p.border).group_opacity(0.5, 1.0);
-    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().hover_motion(INSTANT, INSTANT).focusable(false).on_press(collapse);
+    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().focusable(false).on_press(collapse);
     (strip, line)
 }
 
@@ -500,10 +511,12 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .heading_font(3, h3)
         .heading_font(4, h4);
     let md = apply_task_checkbox(md.list(32.0, 8.0).list_markers_outside(true).list_nested_indent(16.0, 28.0), p, 12.0)
-        // Wide tables and code scroll sideways (`overflow: auto`): code at a hard edge with
-        // its bar hidden, a table with `scrollbar.css`'s 4 pt transparent-track overlay thumb.
+        // Wide tables and code scroll sideways (`overflow: auto`) under `scrollbar.css`'s 4 pt
+        // transparent-track overlay thumb. Unwrapped code that runs past the card also fades over
+        // its last 12 pt (the card's right padding) instead of cutting a glyph at the border, so
+        // a clipped line reads as clipped; code that fits shows neither.
         .text_width(width)
-        .wide_fade(0.0)
+        .code_scroll_bar(rune_kit::ScrollBarStyle::table_overlay(p.border_muted, p.q.border_strong))
         .table_scroll_bar(p.border_muted, p.q.border_strong);
     let md = apply_table_look(md, p, k)
         .link_icons(14.0, 4.0)
@@ -662,28 +675,27 @@ pub fn activity_ring_sized(p: &Pal, size: f32) -> El {
     busy_glyph(&crate::palette::kit(p), size)
 }
 
-/// Static Soft Radar busy glyph at `size` with zero animation wakes, for settled software tiers.
-pub fn activity_ring_static(p: &Pal, size: f32) -> El {
-    let k = crate::palette::kit(p);
-    el().role("progressbar")
-        .label(rune::labels::label(rune::Label::Loading))
-        .size(size, size)
-        .pixel_snap(false)
-        .dot_cycle(rune::DotCycle { view: 16.0, color: busy_ink(&k), fps: 1.0, dots: STATIC_RADAR_DOTS, essential: false })
-        .key("ring")
+fn static_ring(size: f32, color: Color) -> El {
+    el().role("progressbar").label(rune::labels::label(rune::Label::Loading)).size(size, size).pixel_snap(false)
+        .dot_cycle(rune::DotCycle { view: 16.0, color, fps: 1.0, dots: STATIC_RADAR_DOTS, essential: false }).key("ring")
 }
+/// Static Soft Radar busy glyph at `size` with zero animation wakes, for settled software tiers.
+pub fn activity_ring_static(p: &Pal, size: f32) -> El { static_ring(size, busy_ink(&crate::palette::kit(p))) }
 
 /// The one busy glyph, rune-kit's `Spinner` at `size` in [`busy_ink`]: every row, capsule and
-/// card that works draws this, so they all read alike at any size.
+/// card that works draws this, so they all read alike at any size (throttled to 8 Hz on settled
+/// software tiers).
 pub fn busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
-    rune_kit::Spinner::new().size(size).color(busy_ink(k)).build(k).key("ring")
+    let s = rune_kit::Spinner::new().size(size).color(busy_ink(k));
+    (if settled_software() { s.fps(8.0) } else { s }).build(k).key("ring")
 }
 
 /// A busy tab's glyph (`TabNavItem`'s `ActivityRing data-mark="busy"`): [`busy_glyph`], but in
 /// `icon_base` in dark, where Desktop's muted dim dots vanish against the tab
-/// (`tab-nav.css:64-67`). The top and side tabs and the narrow drawer's tab list show it.
+/// (`tab-nav.css:64-67`). Holds a static frame (0 Hz) on settled software tiers.
 pub fn tab_busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
-    rune_kit::Spinner::new().size(size).color(if k.dark { k.c.icon_base } else { busy_ink(k) }).build(k).key("ring")
+    let color = if k.dark { k.c.icon_base } else { busy_ink(k) };
+    if settled_software() { static_ring(size, color) } else { rune_kit::Spinner::new().size(size).color(color).build(k).key("ring") }
 }
 
 /// The busy glyph's ink in light and dark: `icon_muted` (`activity-ring.css`,

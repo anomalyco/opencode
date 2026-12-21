@@ -221,6 +221,8 @@ declare module "opencode:plugin" {
     cost: number
     shells?: number
     scripts?: number
+    images?: number
+    videos?: number
   }
 
   /** A Markdown code fence. */
@@ -2980,6 +2982,13 @@ declare module "opencode:plugin" {
     manifest: string
     revision: string
     options: Record<string, unknown>
+    files?: PluginGuiFile[]
+    filesError?: string
+  }
+
+  export type PluginGuiFile = {
+    path: string
+    content: string
   }
 
   export type PluginID = string
@@ -5192,6 +5201,7 @@ declare module "opencode:plugin" {
         transcription: (input: {
           model: ModelRef
           audio: GenerateFile
+          images?: GenerateImageFile[]
           language?: string
           prompt?: string
           timestamps?: "segment" | "word"
@@ -5224,6 +5234,7 @@ declare module "opencode:plugin" {
       job: {
         cancel: (input: {
           id: string
+          quiet?: boolean
         }) => Promise<void>
         list: (input?: {
           sessionID?: string
@@ -5798,6 +5809,8 @@ declare module "opencode:plugin" {
       gui: (input: {
         location?: { directory?: string }
         id: string
+        include?: "files"
+        revision?: string
       }) => Promise<{
         location: LocationPublicRef
         data: PluginGuiBundle

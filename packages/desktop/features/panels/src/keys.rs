@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_ui::keymap::Bind;
+use opencode_ui::keymap::{Bind, is_bare_escape};
 use rune::{Ime, Key, KeyEvent, Tx};
 
 use crate::{PanelRegistration, SessionPane};
@@ -14,7 +14,7 @@ use crate::state::{
     CloseTabGuardEffect, CloseTabGuardEvent, EmptySpan, ResolvedEntry,
     ResolvedRegion, SideMenu, SideState, adopt_child_strip, all_panels, bottom_open, close_side_tab, dismiss_side_new_tab,
     release_pane_width_hold, reopen_closed_side_tab, resolve_side_region, routed_unlisted, select_side_tab, shown_new_tab,
-    side_open, sync_empty_side,
+    shut_side_region_left_empty, side_open, sync_empty_side,
     toggle_bottom_region, toggle_side_region,
 };
 use crate::tabs::{SessionTabState, SessionTabs, panel_key, session_tab_pane};
@@ -26,12 +26,11 @@ pub fn select_adjacent_side_tab(host: &mut dyn PanelsHost, offset: i32, tx: &mut
     if keys.len() <= 1 {
         return false;
     }
-    let empty = SessionTabs::default();
-    let stored = host
-        .side()
-        .sessions
-        .get(&reg.session_id)
-        .map_or(&empty, |s| &s.tab_state.tabs);
+    let stored = if let Some(s) = host.side().sessions.get(&reg.session_id) {
+        &s.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let cur = reg.pane_active(pane, stored);
     if let Some(next) = adjacent(&keys, cur.as_deref(), offset) {
         select_side_tab(host, &next, tx);
@@ -192,10 +191,21 @@ pub fn poll_panels_deferred(
                     let reg = resolve_side_region(host);
                     resolved_recomputed =
                         !matches!((&prev_reg, &reg), (Some(a), Some(b)) if Rc::ptr_eq(a, b));
-                    drop(prev_reg);
                     if let Some(reg) = reg {
                         let listed: HashSet<&str> =
                             reg.entries.iter().map(|e| e.key.as_str()).collect();
+                        // The side tab that left this session's strip since its last resolve, shown
+                        // (a restored tab stays listed hidden until its plugin knows it). Only a tab
+                        // seen leaving shuts the region: a restore or session switch finding a stale
+                        // one doesn't. It's drawn while the region slides shut.
+                        let left = prev_reg.as_ref().filter(|prev| prev.session_id == sid).and_then(|prev| {
+                            let side = prev.strip.iter().filter(|e| e.pane != SessionPane::Bottom && !e.tab.hidden && !listed.contains(e.key.as_str()));
+                            side.clone()
+                                .find(|e| prev.active.as_deref() == Some(e.key.as_str()))
+                                .or_else(|| side.clone().next_back())
+                                .cloned()
+                        });
+                        drop(prev_reg);
                         let needs_prune = host.side().sessions.get(&sid).is_some_and(|st| {
                             any_tab_key(&st.tab_state, |k| {
                                 !listed.contains(k)
@@ -228,6 +238,9 @@ pub fn poll_panels_deferred(
                                     &panels,
                                 );
                             }
+                            if let Some(left) = left {
+                                changed |= shut_side_region_left_empty(host, &sid, left, tx);
+                            }
                         }
                     }
                 }
@@ -245,7 +258,7 @@ pub fn poll_panels_deferred(
             }
         }
     }
-    // A strip its last tab left (a terminal that exited) shows a New tab, as Desktop's does.
+    // A strip left empty while its region stays open shows a New tab, as Desktop's does.
     // Fast-skip when `tabs.all` is non-empty and `empty_span` is already `Outside`
     // (`sync_empty_side` would compute `open_empty = false` and return `false` without mutating),
     // or when `defer_route_settle` is active and `empty_span` is already `Outside`.
@@ -372,8 +385,11 @@ fn close_pane_active_tab(
     tx: &mut Tx,
 ) -> bool {
     let pane_act = reg.and_then(|r| {
-        let empty = SessionTabs::default();
-        let stored = host.side().sessions.get(sid).map_or(&empty, |s| &s.tab_state.tabs);
+        let stored = if let Some(s) = host.side().sessions.get(sid) {
+            &s.tab_state.tabs
+        } else {
+            SessionTabs::empty()
+        };
         r.pane_active(pane, stored)
     });
     if let Some(nt) = shown_new_tab(host, sid, pane, pane_act.as_deref()).cloned() {
@@ -414,7 +430,28 @@ fn close_pane_active_tab(
     true
 }
 
+/// Dismisses an open side-panel menu or dispatches panel-scoped `Escape` handling (such as a
+/// file filter or diff/file find bar) on bare `Escape`, without running user-rebindable panel
+/// shortcuts.
+pub fn panels_escape_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !is_bare_escape(ev, tx) || host.active_session_id().is_none() || host.settings_open() {
+        return false;
+    }
+    if crate::menus::add_menu_key(host, ev, tx) {
+        return true;
+    }
+    if host.side().menu.is_open() {
+        tx.instant();
+        host.side_mut().menu = SideMenu::Closed;
+        return true;
+    }
+    (side_open(host) || bottom_open(host)) && host.handle_panel_key(ev, tx)
+}
+
 pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if is_bare_escape(ev, tx) {
+        return panels_escape_key(host, ev, tx);
+    }
     let on_session = host.active_session_id().is_some() && !host.settings_open();
     let region_visible = side_open(host) || bottom_open(host);
     if !on_session {

@@ -27,19 +27,29 @@ use crate::outbox;
 use crate::{Cmd, FlushReason, FlushReport, Loaded, StorageError, WindowFrame};
 
 mod durability;
+mod reopen;
 mod reserve;
 mod rows;
 mod run_loop;
 pub(in crate::native) mod stats;
-use durability::{SYNCED, UNSYNCED, Wal, WalEvent, WalFile};
+use durability::{PragmaMode, SYNCED, UNSYNCED, Wal, WalEvent, WalFile};
+use reopen::Reopen;
 pub(crate) use reserve::OpenJournal;
 use reserve::{Reservation, ReserveStep};
 use rows::{apply, note, settled};
 
+/// Whether an `UpdateRestart` flush writes `<db>-handoff` immediately or defers the atomic disk
+/// write until `finish_stop` has closed SQLite and verified final `(db_len, wal_len)`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandoffWrite {
+    Immediate,
+    DeferToClose,
+}
+
 pub(crate) enum Msg {
     /// Commands are in the queue (`super::Queue`).
     Wake,
-    Flush { reason: FlushReason, started: Instant, reply: SyncSender<FlushReport> },
+    Flush { reason: FlushReason, started: Instant, handoff: HandoffWrite, reply: SyncSender<FlushReport> },
     FirstFrame { done: Option<Loaded> },
     Stop { reason: FlushReason },
 }
@@ -103,6 +113,7 @@ pub(crate) struct Writer {
     wal_file: WalFile,
     cache: Arc<Mutex<Cache>>,
     search: super::search::State,
+    search_backoff: Option<Instant>,
     search_cache: super::search::index::IndexCache,
     clock: fn() -> i64,
     seq: Seq,
@@ -126,6 +137,7 @@ pub(crate) struct Writer {
     tracer: stats::Tracer,
     sqlite_bytes: Arc<AtomicUsize>,
     pending_handoff: Option<(std::path::PathBuf, Vec<u8>, u64, u64)>,
+    reopen: Reopen,
 }
 
 /// Whether the stored boot record may still carry the header's generation, which is what a raw
@@ -167,6 +179,7 @@ impl Writer {
     pub(crate) fn new(conn: Connection, cache: Arc<Mutex<Cache>>, clock: fn() -> i64, deferred: Deferred, wal_dirty: bool, journal: OpenJournal, created: bool) -> Writer {
         let boot_stale = journal == OpenJournal::Reserved;
         let sqlite_bytes = Arc::new(AtomicUsize::new(rows::query_sqlite_memory_estimate(&conn)));
+        let reopen = Reopen::of(&conn);
         let mut writer = Writer {
             conn, cache, clock, deferred, sqlite_bytes,
             reservation: match journal {
@@ -176,6 +189,7 @@ impl Writer {
             },
             origin: if created { super::search::Origin::Made } else { super::search::Origin::Found },
             search: super::search::State::BeforeFrame,
+            search_backoff: None,
             search_cache: Default::default(),
             seq: Seq::default(),
             state: WriteBehindState::Idle, docs: WriteBehindState::Idle, windows: WriteBehindState::Idle,
@@ -184,6 +198,7 @@ impl Writer {
             timers: HashMap::new(), touched: HashMap::new(), written: 0,
             wal_file: WalFile::Unopened, stamp: Stamp::Carried, tracer: stats::Tracer::new(),
             pending_handoff: None,
+            reopen,
         };
         if wal_dirty || boot_stale {
             writer.wal_event(WalEvent::OpenedDirty { boot_stale, now: Instant::now() });
@@ -248,25 +263,45 @@ impl Writer {
         // commit after a checkpoint syncs the WAL's new header, and on a busy disk that one sync
         // held the writer (and every commit behind it) for seconds. Syncing `-wal` every 30 s,
         // checkpointing past 16 MB or after quiet, and checkpointing at quit bounds power-cut loss.
-        let changes_before = self.conn.total_changes();
-        let unstamp = boot && self.stamp == Stamp::Carried;
         let mut search_dirty = false;
-        let result = with_unsynced(&mut self.conn, |conn| -> rusqlite::Result<()> {
-            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        // Route through `WalFile::ensure_pragma` while keeping `Synced` as the resting mode: skips
+        // a redundant `UNSYNCED` after `unsynced_write`, avoids invalidating `PragmaMode` to
+        // `Unknown` (saving a follow-up `SYNCED` in `flush`/`commit_buffered`/GC/checkpoint), and
+        // updates cached `PragmaMode` even when a batch writes zero rows or fails.
+        let result = self.with_io_recovery(|w| {
+            fresh.clear();
+            search_dirty = false;
+            let changes_before = w.conn.total_changes();
+            let unstamp = boot && w.stamp == Stamp::Carried;
+            w.wal_file.ensure_pragma(&w.conn, PragmaMode::Unsynced)?;
+            let tx = Transaction::new_unchecked(&w.conn, TransactionBehavior::Immediate)?;
             for b in &batches {
-                search_dirty |= apply(&tx, b, now, &self.touched, &mut fresh)?;
+                search_dirty |= apply(&tx, b, now, &w.touched, &mut fresh)?;
             }
-            if unstamp && conn.total_changes() != changes_before {
+            if unstamp && w.conn.total_changes() != changes_before {
                 super::boot_record::unstamp(&tx)?;
             }
-            tx.commit()
+            tx.commit()?;
+            Ok((w.conn.total_changes() != changes_before, unstamp))
         });
-        let wrote = self.conn.total_changes() != changes_before;
-        if result.is_ok() {
-            stats::record_tx(wrote);
-            if wrote { self.note_boot_write(unstamp, boot); }
+        // Like `with_unsynced`, always attempt to restore `Synced` without converting an
+        // already-committed transaction into `WriteFailed`; unlike `.ok()`, log any restore failure
+        // and surface it via `note` when the commit itself succeeded (`ensure_pragma` resets cached
+        // `PragmaMode` to `Unknown` so later durable, flush, `repage`, and checkpoint calls retry it).
+        let restore = self.wal_file.ensure_pragma(&self.conn, PragmaMode::Synced);
+        if let Err(e) = &restore {
+            writeln!(std::io::stderr(), "opencode-storage: failed to restore synced pragmas after commit: {e}").ok();
         }
-        note(&result);
+        if let Ok(&(wrote, unstamp)) = result.as_ref() {
+            stats::record_tx(wrote);
+            if wrote {
+                if unstamp {
+                    self.stamp = Stamp::Moved;
+                }
+                self.wal_unsynced_inner(boot);
+            }
+        }
+        if result.is_err() { note(&result); } else { note(&restore); }
         let ok = result.is_ok();
         if ok { rows::clear_committed_dirty(&self.cache, &batches); self.sqlite_bytes.store(rows::query_sqlite_memory_estimate(&self.conn), Ordering::Relaxed); }
         let error = result.err().map(|e| e.to_string());
@@ -311,18 +346,18 @@ impl Writer {
                 let n = name.clone();
                 self.state_event(WriteBehindEvent::Drop(Box::new(move |k: &StateKey, _: &StateValue| k.0 == n)));
                 let boot = crate::in_boot_record(&name, "");
-                let unstamp = boot && self.stamp == Stamp::Carried;
-                let done = (|| -> rusqlite::Result<usize> {
-                    let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+                let done = self.with_io_recovery(|w| {
+                    let unstamp = boot && w.stamp == Stamp::Carried;
+                    let tx = Transaction::new_unchecked(&w.conn, TransactionBehavior::Immediate)?;
                     let deleted = tx.execute("DELETE FROM state WHERE name = ?1", [&name])?;
                     if unstamp && deleted > 0 {
                         super::boot_record::unstamp(&tx)?;
                     }
                     tx.commit()?;
-                    Ok(deleted)
-                })();
+                    Ok((deleted, unstamp))
+                });
                 note(&done);
-                if let Ok(n) = done {
+                if let Ok((n, unstamp)) = done {
                     stats::record_tx(n > 0);
                     if n > 0 {
                         stats::record_state(name.len());
@@ -336,7 +371,7 @@ impl Writer {
             Cmd::Cache { key, value } => self.caches_event(WriteBehindEvent::Set { key, value }),
             Cmd::Blob { id, data } => {
                 let now = (self.clock)();
-                let inserted = sql::insert_blob(&self.conn, &id, &data, now);
+                let inserted = self.with_io_recovery(|w| sql::insert_blob(&w.conn, &id, &data, now));
                 note(&inserted);
                 if let Ok(added) = inserted {
                     self.touched.insert(id, now);
@@ -385,7 +420,7 @@ impl Writer {
                     answer(done, r.map(drop));
                 }
                 outbox::native::Prepared::Read { server, adopt, done } => {
-                    let adopted = match outbox::native::has_adoptees(&self.conn, &adopt) {
+                    let adopted = match self.with_io_recovery(|w| outbox::native::has_adoptees(&w.conn, &adopt)) {
                         Ok(true) => self.durable(false, |c, now| outbox::native::adopt(c, &server, &adopt, now)).map(|()| true),
                         Ok(false) => Ok(false),
                         Err(e) => Err(StorageError(e.to_string())),
@@ -394,12 +429,20 @@ impl Writer {
                         // Re-read when next asked: the adopted rows moved.
                         self.cache().outbox = OutboxCache::Unloaded;
                     }
-                    done(adopted.and_then(|_| outbox::native::read(&self.conn, &server).map_err(|e| StorageError(e.to_string()))));
+                    done(adopted.and_then(|_| {
+                        self.with_io_recovery(|w| outbox::native::read(&w.conn, &server))
+                            .map_err(|e| StorageError(e.to_string()))
+                    }));
                 }
             },
-            Cmd::LoadState { names, done } => rows::load_state(&self.conn, &self.cache, names, done),
+            Cmd::LoadState { names, done } => {
+                let cache = Arc::clone(&self.cache);
+                rows::load_state(&cache, names, done, |name| {
+                    self.with_io_recovery(|w| sql::read_namespace(&w.conn, name))
+                });
+            }
             Cmd::GetState { name, key, done } => {
-                let res = match sql::read_state_row(&self.conn, &name, &key) {
+                let res = match self.with_io_recovery(|w| sql::read_state_row(&w.conn, &name, &key)) {
                     Ok(Some(v)) => crate::ColdRead::Present(v),
                     Ok(None) => crate::ColdRead::Absent,
                     Err(_) => crate::ColdRead::Unavailable,
@@ -412,9 +455,14 @@ impl Writer {
             Cmd::ReleaseStateClaim { name, key, expected, done } => {
                 done(self.release_state_claim(name, key, expected));
             }
-            Cmd::LoadDocs { keys, done } => rows::load_docs(&self.conn, &self.cache, keys, done),
+            Cmd::LoadDocs { keys, done } => {
+                let cache = Arc::clone(&self.cache);
+                rows::load_docs(&cache, keys, done, |key| {
+                    self.with_io_recovery(|w| sql::read_document(&w.conn, key))
+                });
+            }
             Cmd::LoadOutbox { done } => {
-                if let Ok(all) = sql::read_outbox(&self.conn) {
+                if let Ok(all) = self.with_io_recovery(|w| sql::read_outbox(&w.conn)) {
                     let mut cache = self.cache();
                     if matches!(cache.outbox, OutboxCache::Unloaded) {
                         cache.outbox = OutboxCache::Loaded(all);
@@ -422,16 +470,20 @@ impl Writer {
                 }
                 ran(done);
             }
-            Cmd::GetBlob { id, done } => done(sql::read_blob(&self.conn, &id).ok().flatten()),
+            Cmd::GetBlob { id, done } => done(self.with_io_recovery(|w| sql::read_blob(&w.conn, &id)).ok().flatten()),
             Cmd::GetPreview { server, session, done } => {
-                let row = query_i64_blob(&self.conn, "SELECT updated_at, data FROM session_preview WHERE server = ?1 AND session = ?2", [&server, &session]);
+                let row = self.with_io_recovery(|w| {
+                    query_i64_blob(&w.conn, "SELECT updated_at, data FROM session_preview WHERE server = ?1 AND session = ?2", rusqlite::params![&server, &session])
+                }).ok().flatten();
                 if let Some((at, ref bytes)) = row {
                     self.cache().preview_sums.insert((server, session), (at, twox_hash::XxHash3_64::oneshot(bytes)));
                 }
                 done(row);
             }
             Cmd::GetCache { key, min_version, max_version, done } => {
-                let row = query_i64_blob(&self.conn, "SELECT version, data FROM cache WHERE key = ?1 AND version BETWEEN ?2 AND ?3", rusqlite::params![&key, min_version, max_version]);
+                let row = self.with_io_recovery(|w| {
+                    query_i64_blob(&w.conn, "SELECT version, data FROM cache WHERE key = ?1 AND version BETWEEN ?2 AND ?3", rusqlite::params![&key, min_version, max_version])
+                }).ok().flatten();
                 if let Some((stored_version, ref bytes)) = row {
                     self.cache().cache_sums.insert(key, (stored_version, twox_hash::XxHash3_64::oneshot(bytes)));
                 }
@@ -458,6 +510,11 @@ impl Writer {
             if wb::has_pending(&self.state) {
                 return crate::StateClaim::Unavailable;
             }
+        }
+        if let Err(e) = self.ensure_connected() {
+            let err: rusqlite::Result<()> = Err(e);
+            note(&err);
+            return crate::StateClaim::Unavailable;
         }
         if gate
             .compare_exchange(
@@ -502,7 +559,13 @@ impl Writer {
                 }
                 crate::StateClaim::Rejected(existing)
             }
-            Ok(crate::StateClaim::Unavailable) | Err(_) => crate::StateClaim::Unavailable,
+            Ok(crate::StateClaim::Unavailable) => crate::StateClaim::Unavailable,
+            Err(e) => {
+                if reopen::is_recoverable_io(&e) {
+                    let _ = self.recover_io_error();
+                }
+                crate::StateClaim::Unavailable
+            }
         }
     }
 
@@ -514,9 +577,9 @@ impl Writer {
             }
         }
         let boot = crate::in_boot_record(&name, &key);
-        let unstamp = boot && self.stamp == Stamp::Carried;
-        let result = (|| -> rusqlite::Result<bool> {
-            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let result = self.with_io_recovery(|w| {
+            let unstamp = boot && w.stamp == Stamp::Carried;
+            let tx = Transaction::new_unchecked(&w.conn, TransactionBehavior::Immediate)?;
             let released = sql::release_state_claim_cas(&tx, &name, &key, &expected)?;
             if released {
                 if unstamp {
@@ -524,11 +587,11 @@ impl Writer {
                 }
                 tx.commit()?;
             }
-            Ok(released)
-        })();
+            Ok((released, unstamp))
+        });
         note(&result);
         match result {
-            Ok(true) => {
+            Ok((true, unstamp)) => {
                 stats::record_tx(true);
                 stats::record_state(name.len() + key.len());
                 self.written += 1;
@@ -537,7 +600,7 @@ impl Writer {
                 self.cache().set(&name, key, None);
                 true
             }
-            Ok(false) => {
+            Ok((false, _)) => {
                 if let Ok(live) = sql::read_state_row(&self.conn, &name, &key) {
                     let mut cache = self.cache();
                     if matches!(cache.get(&name, &key), crate::Lookup::Ready(ref cur) if *cur != live) {
@@ -562,8 +625,8 @@ fn with_unsynced<R>(conn: &mut Connection, f: impl FnOnce(&mut Connection) -> R)
     res
 }
 
-fn query_i64_blob(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> Option<(i64, Vec<u8>)> {
-    conn.prepare_cached(sql).and_then(|mut s| s.query_row(params, |r| Ok((r.get(0)?, r.get(1)?))).optional()).ok().flatten()
+fn query_i64_blob(conn: &Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> rusqlite::Result<Option<(i64, Vec<u8>)>> {
+    conn.prepare_cached(sql).and_then(|mut s| s.query_row(params, |r| Ok((r.get(0)?, r.get(1)?))).optional())
 }
 
 fn ran(done: Option<Loaded>) { if let Some(done) = done { done(); } }
