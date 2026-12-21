@@ -7,7 +7,7 @@ mod shell;
 use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::client::Server;
 use rune::machine::{Attempt, Effects, Seq};
-use rune::{KeyEvent, Mods, TextEdit, Tx, WakeKey};
+use rune::{KeyEvent, Mods, TextEdit, Tx};
 
 pub use shell::{
     CHECK, CompactAction, FieldAct, compact_action_shell, compact_field_scroller,
@@ -18,8 +18,6 @@ pub use shell::{
 pub const MENTION_LIMIT: usize = 10;
 /// `MENTION_TIMEOUT_MS`.
 pub const MENTION_TIMEOUT: f64 = 5.0;
-/// Keyed wake for `@` file-mention path search timeouts (`0x0700_0400_...`, even, disjoint).
-const MENTION_SEARCH_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0400_0000_0000);
 
 /// Follow-up delivery preference while a session works (`Settings > Follow-up`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -442,14 +440,10 @@ pub fn dispatch_path_search(
     due: f64,
     tx: &mut Tx,
 ) -> Option<Vec<String>> {
+    tx.wake_at(due);
     match search {
         PathSearch::Immediate(items) => Some(items),
         PathSearch::Live { server, directory } => {
-            if due.is_finite() {
-                tx.wake_at_key(MENTION_SEARCH_WAKE_KEY, due);
-            } else {
-                tx.cancel_wake(MENTION_SEARCH_WAKE_KEY);
-            }
             request_path_search(latest, server, directory, attempt, query);
             None
         }
