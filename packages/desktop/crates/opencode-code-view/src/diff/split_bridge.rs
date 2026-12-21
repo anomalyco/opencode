@@ -469,10 +469,9 @@ fn attach_shared_text_deferred(doc: &mut DiffDocState, f: usize, shared: Arc<str
     let (budget, new_bytes, reloadable) = (doc.active_full_text_budget(), indexed_text_bytes(&shared), doc.can_reload_working_tree);
     let (evicted_ids, mut dropped) = {
         let d = &mut doc.syntax.0.borrow_mut().1;
-        let active_bytes = active.filter(|&a| a != f)
-            .and_then(|a| d.pending_texts.iter().find(|(i, _)| *i == a).map(|(_, t)| indexed_text_bytes(t)))
-            .unwrap_or(0);
-        if active_bytes.saturating_add(new_bytes) > budget { return false; }
+        if let Some(act) = active.filter(|&a| a != f)
+            && d.pending_texts.iter().find(|(i, _)| *i == act).map_or(0, |(_, t)| indexed_text_bytes(t)).saturating_add(new_bytes) > budget
+        { return false; }
         let (mut dropped, mut total) = (Vec::new(), pending_bytes(d));
         if let Some(old) = take_pending(&mut d.pending_deferred, f) { total = total.saturating_sub(old.len()); dropped.push(old); }
         if let Some(old) = take_pending(&mut d.pending_texts, f) { total = total.saturating_sub(indexed_text_bytes(&old)); dropped.push(old); }
