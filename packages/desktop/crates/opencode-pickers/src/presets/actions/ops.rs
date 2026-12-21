@@ -7,8 +7,8 @@ use rune::Tx;
 
 use super::super::list::CATALOG;
 use super::super::state::{
-    Entry, Row, RowKind, SpeedEvent, ValidPreset, active_row_in, current_model_inner,
-    current_preset_inner, entries_inner, is_favorite_model, listed_models, model_account_name,
+    Entry, Heading, Row, RowKind, SpeedEvent, ValidPreset, active_row_in, current_model_inner,
+    current_preset_inner, entries_inner, is_favorite_model, listed_models, model_account,
     own_id, presets_list_inner, rows_from_entries, valid_presets_inner,
 };
 use super::super::{Preset, ordered_speeds, same_models, same_preset, toggle_speed};
@@ -390,7 +390,7 @@ pub(in super::super) fn toggle_favorite_row(s: &mut dyn PresetOps, row_id: &str,
         let ro: &dyn PresetOps = s;
         rows(ro).into_iter().find(|r| r.id == row_id).map(|r| {
             let tid = r.tweak_id().to_owned();
-            let group = model_account_name(ro.pickers(), r.model);
+            let group = model_account(ro.pickers(), r.model);
             (r.kind, r.model.key.to_string(), r.preset, tid, group)
         })
     };
@@ -461,7 +461,7 @@ fn toggle_favorite_in_list(
     // Starring a model among its account's models adds a row to Favorites, above it: the list
     // holds its account's heading where it is, so the row stays under the pointer.
     if in_catalog {
-        tx.keep_on_screen(super::super::view::heading_key(group));
+        tx.keep_on_screen(super::super::view::heading_key(Heading::Account(group)));
     }
     let place = rows(s).iter().position(|r| r.id == row_id).unwrap_or(0);
     match kind {
