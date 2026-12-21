@@ -99,7 +99,7 @@ pub fn all(app: &App) -> Vec<Cmd> {
             description: intern(s.description.as_deref().unwrap_or_default()),
             slash: s.slash.as_ref().map(|sl| intern(sl.name.trim_start_matches('/'))),
             slash_args: s.slash.as_ref().is_some_and(|sl| sl.arguments == Some(true)),
-            keybind: s.bind.as_deref().and_then(|b| b.parse::<Keybind>().ok()).filter(|k| !k.chords().is_empty()),
+            keybind: s.bind.as_deref().and_then(key::parse_cached_bind),
             order: s.order,
             section: s.section.map(section),
             hidden: flag(app, i, key, "hidden", hidden.as_ref(), s.hidden, false),
@@ -669,9 +669,56 @@ pub struct SlashCommand {
     pub args: bool,
 }
 
-pub fn slash_commands(app: &App) -> Vec<SlashCommand> {
-    all(app).into_iter().filter(|c| offered(app, c)).filter_map(|c| Some(SlashCommand { id: c.id, name: c.slash?, title: c.title, description: c.description, args: c.slash_args })).collect()
+fn collect_slash_commands(app: &App, include_chords: bool) -> Vec<(SlashCommand, Option<rune::Chord>)> {
+    let has_session = app.active_session_id().is_some();
+    let mut candidates: Vec<(usize, u64, SlashCommand, Option<bool>, Option<JsFn>)> = Vec::new();
+    for (i, p) in app.plugins.listed() {
+        let (instance_id, dormant_bundled) = (p.half.instance_id, p.tier == Tier::Bundled && matches!(p.life, Life::Dormant));
+        let contribs = p.half.contribs.borrow();
+        for c in &contribs.commands {
+            let Some(sl) = &c.spec.slash else { continue };
+            if c.spec.requires_session == Some(true) && !has_session { continue; }
+            let enabled_fn = c.f("enabled");
+            if enabled_fn.is_none() && c.spec.enabled == Some(false) && !dormant_bundled { continue; }
+            candidates.push((i, instance_id, SlashCommand {
+                id: c.key, name: intern(sl.name.trim_start_matches('/')), title: intern(&c.spec.title),
+                description: intern(c.spec.description.as_deref().unwrap_or_default()), args: sl.arguments == Some(true),
+            }, c.spec.enabled, enabled_fn.cloned()));
+        }
+    }
+    // All `contribs` borrows are dropped before evaluating `enabled` flags.
+    let mut out: Vec<(SlashCommand, Option<rune::Chord>)> = Vec::with_capacity(candidates.len());
+    for (i, instance_id, cmd, enabled, enabled_fn) in candidates {
+        if app.plugins.list.get(i).is_none_or(|p| p.half.instance_id != instance_id) { continue; }
+        if flag(app, i, cmd.id, "enabled", enabled_fn.as_ref(), enabled, true) { out.push((cmd, None)); }
+    }
+    if include_chords && !out.is_empty() { key::resolve_listed_chords(app, &mut out); }
+    #[cfg(target_arch = "wasm32")]
+    if app.plugins.list.iter().any(|p| matches!(p.life, Life::Loading)) {
+        let mut loading: Vec<Cmd> = Vec::new();
+        crate::plugin_host::runtime::psbc_web::extend_loading_commands(app, &mut loading);
+        let mut listed_ids: Option<std::collections::HashSet<&'static str>> = None;
+        for c in loading {
+            let Some(name) = c.slash else { continue };
+            if !offered(app, &c) { continue; }
+            if listed_ids.get_or_insert_with(|| {
+                let mut set = std::collections::HashSet::new();
+                for (_, p) in app.plugins.listed() { set.extend(p.half.contribs.borrow().commands.iter().map(|l| l.key)); }
+                set
+            }).contains(c.id) { continue; }
+            let chord = if include_chords { c.keybind.as_ref().and_then(|k| k.chords().first().copied()) } else { None };
+            out.push((SlashCommand { id: c.id, name, title: c.title, description: c.description, args: c.slash_args }, chord));
+        }
+    }
+    out
 }
+
+pub fn slash_commands(app: &App) -> Vec<SlashCommand> {
+    collect_slash_commands(app, false).into_iter().map(|(c, _)| c).collect()
+}
+
+/// Enabled plugin slash commands paired with their default first chord resolved via `PARSED_BINDS`.
+pub(crate) fn slash_commands_with_chords(app: &App) -> Vec<(SlashCommand, Option<rune::Chord>)> { collect_slash_commands(app, true) }
 
 /// The plugins' commands with their optional palette order: the ones offered now (`only_offered`),
 /// or every one, as Settings › Shortcuts lists them. Hidden ones come too, marked: the palette
