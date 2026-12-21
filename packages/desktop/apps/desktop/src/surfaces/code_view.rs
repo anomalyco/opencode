@@ -46,7 +46,7 @@ mod workspace_code_unicode {
         use opencode_search::UnicodeOps;
 
         #[rune::split("workspace_code", symbol = "search_unicode_ops")]
-        pub(super) async fn load_workspace_code_unicode_ops() -> UnicodeOps {
+        pub(in super::super) async fn load_workspace_code_unicode_ops() -> UnicodeOps {
             opencode_search::default_unicode_ops()
         }
     }
