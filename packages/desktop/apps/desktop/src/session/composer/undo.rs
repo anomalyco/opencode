@@ -102,7 +102,7 @@ pub(crate) fn offer_tracked(s: &mut App, title: &str, what: Undoable) -> Option<
         return None;
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if !split::can_accept() { restore_deferred(s, what, &mut Tx::default()); return None; }
+    if !split::can_accept() { split::schedule_restore(s, what); return None; }
     let toast = crate::status_toast::undoable(s, title);
     if toast == 0 {
         commit_now(s, what);
@@ -233,6 +233,8 @@ fn key_impl(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn archive_step_impl(s: &mut App, redo: bool, now: f64, tx: &mut Tx) {
     if redo {
         if let Some(archive_trail::Effect::Archive(sessions)) = s.composer_ext.undos.trail.step(archive_trail::Event::Redo) {
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            let _redo_at = split::enter_redo_at(now);
             for (server, id) in sessions {
                 crate::servers::runtime::with_server(s, &server, |s| s.archive_session_as(&id, By::Redo, tx));
             }

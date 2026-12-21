@@ -18,7 +18,7 @@ use opencode_kernel::Slot;
 use opencode_kit::servers::ServerKey;
 use opencode_runtime::machines::archive_trail::{DEPTH, KEEP_SECS};
 use opencode_runtime::machines::composer_undo::Deferrable;
-use rune::{KeyEvent, Tracked, Tx, WakeKey, Waker};
+use rune::{KeyEvent, Tracked, Tx, WakeKey, Waker, tracked::Paused};
 
 use super::{By, Undoable};
 use crate::{App, archive_trail::{Archived, TabWas}, session_menu::DeletedTab, surfaces::split::MAX_PENDING_ACTIONS};
@@ -39,17 +39,23 @@ thread_local! {
     static STATE: Cell<BridgeState> = const { Cell::new(BridgeState::Idle) };
     static CLOSED: Cell<bool> = const { Cell::new(false) };
     static DISCARDING: Cell<bool> = const { Cell::new(false) };
+    static REDO_ARCHIVE_AT: Cell<Option<f64>> = const { Cell::new(None) };
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum BridgeState { #[default] Idle, Requested { retry: bool }, Loading, Failed { stale: bool }, Ready }
 
 #[derive(Default)]
-struct UndoSplit { pending: VecDeque<PendingUndo> }
+struct UndoSplit { pending: VecDeque<PendingUndo>, restores: VecDeque<Undoable>, restore_scheduled: bool }
 
 struct DiscardGuard(bool);
 impl Drop for DiscardGuard {
     fn drop(&mut self) { DISCARDING.set(self.0); }
+}
+
+pub(super) struct RedoAtGuard(Option<f64>);
+impl Drop for RedoAtGuard {
+    fn drop(&mut self) { REDO_ARCHIVE_AT.set(self.0); }
 }
 
 type PendingBatch<'a> = (Vec<&'a Archived>, f64);
@@ -203,8 +209,36 @@ fn enqueue(s: &mut App, item: PendingUndo) {
     request_load();
 }
 
+pub(super) fn enter_redo_at(at: f64) -> RedoAtGuard { RedoAtGuard(REDO_ARCHIVE_AT.replace(Some(at))) }
+
+pub(super) fn schedule_restore(s: &mut App, what: Undoable) {
+    if !what.deferred() || CLOSED.get() { return; }
+    let needs_wake = {
+        let st = slot_init(s);
+        st.restores.push_back(what);
+        !std::mem::replace(&mut st.restore_scheduled, true)
+    };
+    if needs_wake {
+        let _paused = Paused::new();
+        s.later(Box::new(drain_restores));
+    }
+}
+
+fn drain_restores(s: &mut App, tx: &mut Tx) {
+    if let Some(st) = slot_mut(s) { st.restore_scheduled = false; }
+    if CLOSED.get() {
+        if let Some(st) = slot_mut(s) { st.restores = VecDeque::new(); }
+        return;
+    }
+    let _guard = DiscardGuard(DISCARDING.replace(true));
+    while let Some(what) = slot_mut(s).and_then(|st| st.restores.pop_back()) {
+        super::restore_deferred(s, what, tx);
+    }
+    if let Some(st) = slot_mut(s) { st.restores = VecDeque::new(); }
+}
+
 fn reject_unaccepted(s: &mut App, toast: Option<u64>, what: Undoable) {
-    if what.deferred() { super::restore_deferred(s, what, &mut Tx::default()); }
+    schedule_restore(s, what);
     if let Some(id) = toast && !DISCARDING.get() && !has_pending_toast(s, id) {
         crate::status_toast::dismiss_id(s, id);
     }
@@ -228,7 +262,19 @@ fn discard_pending(s: &mut App, mut restore_tx: Option<&mut Tx>) {
             _ => {}
         }
     }
-    if let Some(st) = slot_mut(s) { st.pending = VecDeque::new(); }
+    if let Some(st) = slot_mut(s) {
+        st.pending = VecDeque::new();
+        if restore_tx.is_none() {
+            st.restores = VecDeque::new();
+            st.restore_scheduled = false;
+        }
+    }
+}
+
+fn retain_restores(s: &mut App, keep_offer: impl FnMut(&mut Undoable) -> bool) {
+    if let Some(st) = slot_mut(s) && !st.restores.is_empty() {
+        st.restores.retain_mut(keep_offer);
+    }
 }
 
 fn retain_pending_offers(s: &mut App, mut keep_offer: impl FnMut(&mut Undoable) -> bool) {
@@ -331,6 +377,7 @@ pub(super) fn dismiss_offer(s: &mut App, toast: u64) {
 }
 pub(super) fn archived_at(s: &mut App, session: Archived, was: TabWas, by: By, now: f64) {
     if !can_accept() { return; }
+    let now = if by == By::Redo { REDO_ARCHIVE_AT.get().unwrap_or(now) } else { now };
     if let Some(m) = MODULE.get() { (m.archived_at)(s, session, was, by, now); return; }
     enqueue(s, PendingUndo::Archived { session, was, by, now });
 }
@@ -383,13 +430,17 @@ pub(super) fn visit_pending_offers<'a>(s: &'a App, mut f: impl FnMut(&'a Undoabl
     for item in &st.pending {
         if let PendingUndo::Offer { what, .. } | PendingUndo::Commit(what) = item { f(what); }
     }
+    for what in &st.restores { f(what); }
 }
 pub(super) fn prune_pending_deleted(
     s: &mut App, server: &ServerKey, gone: &[String], tab_matches: &dyn Fn(&DeletedTab) -> bool,
 ) -> bool {
-    if let Some(m) = MODULE.get() { return (m.prune_pending_deleted)(s, server, gone, tab_matches); }
     let mut removed = false;
     let is_gone = |id: &str| gone.iter().any(|g| g == id);
+    retain_restores(s, |what| super::prune_deleted_entry(what, server, tab_matches, &is_gone, &mut removed));
+    if let Some(m) = MODULE.get() {
+        return removed | (m.prune_pending_deleted)(s, server, gone, tab_matches);
+    }
     retain_pending_offers(s, |what| super::prune_deleted_entry(what, server, tab_matches, &is_gone, &mut removed));
     removed
 }
