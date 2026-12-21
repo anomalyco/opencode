@@ -571,26 +571,36 @@ struct CodeCardFns {
     copy: fn(&Pal, bool, usize, CopyPayload) -> El,
     wrap: fn(&Pal, String, bool, bool) -> El,
     actions: fn(&Pal, Option<&str>, &str) -> Vec<El>,
+    has_code_blocks: bool,
+    code_block: fn(&Pal, &str, &str, &str, bool) -> Option<El>,
 }
 
 struct CodeCardMeta<'a> {
     copied: &'a [String], wrap_default: bool, scope: &'a str,
-    overflow_frame: Option<&'a str>, code_index_offset: usize, code_source: Option<&'a CodeSourceRef>,
+    overflow_frame: Option<&'a str>, code_index_offset: usize, code_source: Option<&'a CodeSourceRef>, streaming: bool,
 }
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn code_card<S: TimelineHost>(
     p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, copied: &[String], wrap_default: bool,
-    scope: &str, overflow_frame: Option<&str>, code_index_offset: usize, code_source: Option<&CodeSourceRef>,
+    scope: &str, overflow_frame: Option<&str>, code_index_offset: usize, code_source: Option<&CodeSourceRef>, streaming: bool,
 ) -> El {
-    code_card_inner(p, card, c, &CodeCardMeta { copied, wrap_default, scope, overflow_frame, code_index_offset, code_source },
-        CodeCardFns { copy: copy_button::<S>, wrap: wrap_button::<S>, actions: S::code_block_actions })
+    code_card_inner(p, card, c, &CodeCardMeta { copied, wrap_default, scope, overflow_frame, code_index_offset, code_source, streaming },
+        CodeCardFns { copy: copy_button::<S>, wrap: wrap_button::<S>, actions: S::code_block_actions, has_code_blocks: S::has_markdown_code_blocks(), code_block: S::markdown_code_block })
 }
 
 #[inline(never)]
 fn code_card_inner(p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, m: &CodeCardMeta<'_>, fns: CodeCardFns) -> El {
     let abs_index = c.index + m.code_index_offset;
+    if fns.has_code_blocks
+        && let Some(lang) = c.language.filter(|l| !l.is_empty())
+    {
+        let key = format!("{}:{abs_index}", m.scope);
+        if let Some(custom) = (fns.code_block)(p, lang, &key, c.source, m.streaming) {
+            return custom;
+        }
+    }
     let done = is_code_copied(m.copied, abs_index, c.source);
     let payload = match m.code_source.filter(|_| c.open && !c.source.is_empty()) {
         Some(src) => CopyPayload::Lazy { src: src.clone(), local_index: c.index, expected_len: c.source.len() },

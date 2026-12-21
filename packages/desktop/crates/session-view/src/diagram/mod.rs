@@ -363,6 +363,21 @@ fn key_inner(s: &mut dyn ops::DiagramOps, ev: &KeyEvent, tx: &mut Tx) -> KeyActi
     KeyAction::Handled
 }
 
+/// Like [`frame`], yielding to a matching plugin `AddCodeBlock` renderer for `mermaid` first.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn frame_scoped<S: TimelineHost>(
+    p: &Pal, card: El, d: &DiagramFrame<'_>, style: &Rc<MarkdownStyle>,
+    scope: &str, code_index_offset: usize, streaming: bool,
+) -> El {
+    if S::has_markdown_code_blocks() {
+        let key = format!("mermaid:{scope}:{}", d.index + code_index_offset);
+        if let Some(custom) = S::markdown_code_block(p, "mermaid", &key, d.source, streaming) {
+            return custom;
+        }
+    }
+    frame::<S>(p, card, d, style)
+}
+
 /// The reply's diagram card `card`, opening full size on click; `style` draws it again full size.
 pub fn frame<S: TimelineHost>(p: &Pal, card: El, d: &DiagramFrame<'_>, style: &Rc<MarkdownStyle>) -> El {
     // Like packages/session-ui/src/components/markdown-code-machine.ts, a live

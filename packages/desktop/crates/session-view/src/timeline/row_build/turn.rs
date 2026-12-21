@@ -116,6 +116,7 @@ mod ops {
             <S as TimelineHost>::session_directory(self, session)
         }
         fn copied_stamp(&self) -> u64 { crate::copied::stamp(self) }
+        fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }
         fn store_plain(&self, c: &TurnCall<'_>, a: StorePlain, action_id: Option<&str>) {
             let ids: Box<[Box<str>]> = match action_id {
                 Some(id) => Box::from([Box::<str>::from(id)]),
