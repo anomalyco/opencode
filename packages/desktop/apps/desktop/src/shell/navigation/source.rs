@@ -275,7 +275,6 @@ fn collect_server<'a>(
     let mut busy_ids: FxHashSet<&str> =
         FxHashSet::with_capacity_and_hasher(snap.running.len().saturating_mul(2).saturating_add(4), Default::default());
     let starts = crate::session::meta::status::working_starts(working_jobs, |id| index.root_of(id));
-    busy_ids.extend(starts.keys().copied());
     for rid in snap.running {
         busy_ids.insert(rid.as_str());
         busy_ids.insert(index.root_of(rid));
@@ -359,6 +358,9 @@ fn collect_server<'a>(
             continue;
         }
         let (has_perm, has_form) = requests_by_id.get(info.id.as_str()).copied().unwrap_or((false, false));
+        // Keep detached jobs in Running, but animate only while the family has an active turn.
+        let executing = busy_ids.contains(info.id.as_str()) || (snap.is_active && s.run_expected(&info.id));
+        let has_job = starts.contains_key(info.id.as_str());
         let st = if has_perm {
             Status::Approval
         } else if has_form {
@@ -378,7 +380,7 @@ fn collect_server<'a>(
                 }
             } else {
                 let attention = family_attention_ids.contains(info.id.as_str());
-                let busy = !attention && busy_ids.contains(info.id.as_str());
+                let busy = !attention && (executing || has_job);
                 let manual_unread = crate::session_menu::unread::manual(s, snap.server, &info.id);
                 if busy {
                     Status::Working
@@ -390,7 +392,7 @@ fn collect_server<'a>(
                     Status::Idle
                 }
             }
-        } else if busy_ids.contains(info.id.as_str()) || (snap.is_active && s.run_expected(&info.id)) {
+        } else if executing || has_job {
             Status::Working
         } else if in_sessions
             && !info.is_archived()
@@ -408,6 +410,16 @@ fn collect_server<'a>(
             Status::Idle
         };
 
+        // A detached job must not hide a reply until the user has read it.
+        let st = if st == Status::Working && has_job && !executing && in_sessions
+            && !crate::session_menu::preferences::muted(snap.server, &info.id)
+            && (info.unread() || crate::session_menu::unread::manual(s, snap.server, &info.id))
+        {
+            if info.outcome_str() == Some("failed") { Status::Failed } else { Status::Unread }
+        } else {
+            st
+        };
+        let background_only = st == Status::Working && has_job && !executing;
         let request_since = matches!(st, Status::Approval | Status::Question).then_some(info.updated);
         // Running sorts by when the run started (`time.busy`), so a row keeps its place until it
         // stops and starts again. Never `updated`: that moves with every change and would reorder.
@@ -442,6 +454,7 @@ fn collect_server<'a>(
                 && c.nav.branch.as_deref() == branch_str
                 && c.nav.detached == detached
                 && c.nav.running_children == running_children
+                && c.nav.background_only == background_only
                 && c.nav.status == st
                 && c.nav.request_since == request_since
                 && c.nav.run_since == run_since
@@ -459,7 +472,7 @@ fn collect_server<'a>(
                 id: c.nav.id.clone(), parent_id: info.parent.clone(), title: info.title.clone(),
                 directory: c.nav.directory.share(), project_id: c.nav.project_id.clone(),
                 project_name: Rc::clone(&c.nav.project_name), branch, detached, worktree: c.nav.worktree.clone(),
-                running_children, status: st, request_since, run_since, activity, archived, hidden, hidden_at,
+                running_children, background_only, status: st, request_since, run_since, activity, archived, hidden, hidden_at,
             });
             c.nav = Rc::clone(&updated);
             sessions.push(updated);
@@ -510,7 +523,7 @@ fn collect_server<'a>(
             title: info.title.clone(),
             directory: info.directory.share(),
             project_id, project_name, branch: branch_str.map(Rc::from), detached, worktree,
-            running_children, status: st, request_since, run_since, activity, archived, hidden, hidden_at,
+            running_children, background_only, status: st, request_since, run_since, activity, archived, hidden, hidden_at,
         });
         sc.by_id.insert(
             info.id.clone(),
