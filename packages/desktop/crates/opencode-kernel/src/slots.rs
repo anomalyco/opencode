@@ -42,7 +42,7 @@ fn resolve_index(index: &AtomicUsize) -> usize {
 
 struct SlotMeta {
     index: AtomicUsize,
-    name: &'static str,
+    name: fn() -> &'static str,
     /// When true, [`StateSlots`] stores `(Box<T>, Tracked<()>)` so callers can mutate `T` without
     /// bumping the reactive version via [`StateSlots::try_get_mut_untracked`] /
     /// [`StateSlots::get_or_default_mut_untracked`], while tracked writes still bump the cell.
@@ -51,7 +51,7 @@ struct SlotMeta {
 
 impl SlotMeta {
     const fn new<T: 'static>(untracked_mut: bool) -> Self {
-        Self { index: AtomicUsize::new(UNASSIGNED), name: type_name::<T>(), untracked_mut }
+        Self { index: AtomicUsize::new(UNASSIGNED), name: type_name::<T>, untracked_mut }
     }
 }
 
@@ -106,7 +106,7 @@ impl<T: 'static> Default for Slot<T> {
 fn fmt_slot(meta: &SlotMeta, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let idx = meta.index.load(Ordering::Relaxed);
     f.debug_struct("Slot")
-        .field("type", &meta.name)
+        .field("type", &(meta.name)())
         .field("index", &(idx != UNASSIGNED).then_some(idx))
         .finish()
 }
@@ -498,7 +498,7 @@ impl StateSlots {
         let idx = resolve_index(&meta.index);
         match self.entries.get(idx).and_then(Option::as_ref) {
             Some(entry) => entry,
-            None => missing_slot(meta.name, idx),
+            None => missing_slot((meta.name)(), idx),
         }
     }
 
@@ -533,7 +533,7 @@ impl StateSlots {
         let idx = resolve_index(&meta.index);
         match self.entries.get_mut(idx).and_then(Option::as_mut) {
             Some(entry) => entry.value_mut_touch(),
-            None => missing_slot(meta.name, idx),
+            None => missing_slot((meta.name)(), idx),
         }
     }
 
@@ -545,11 +545,11 @@ impl StateSlots {
     #[inline(never)]
     fn entry_mut_untracked(&mut self, meta: &SlotMeta) -> Option<&mut dyn Any> {
         if !meta.untracked_mut {
-            split_slot_required(meta.name);
+            split_slot_required((meta.name)());
         }
         match self.entries.get_mut(resolve_index(&meta.index))?.as_mut()? {
             SlotEntry::Split { value, .. } => Some(value.as_mut()),
-            SlotEntry::Tracked(_) => split_slot_required(meta.name),
+            SlotEntry::Tracked(_) => split_slot_required((meta.name)()),
         }
     }
 
@@ -565,7 +565,7 @@ impl StateSlots {
     fn require_tracked(&self, meta: &SlotMeta) -> &dyn Any {
         match self.require_entry(meta) {
             SlotEntry::Tracked(cell) => cell_as_any(cell.as_ref()),
-            SlotEntry::Split { .. } => tracked_cell_unavailable(meta.name),
+            SlotEntry::Split { .. } => tracked_cell_unavailable((meta.name)()),
         }
     }
 
@@ -573,7 +573,7 @@ impl StateSlots {
     fn entry_tracked_mut(&mut self, meta: &SlotMeta) -> Option<&mut dyn Any> {
         match self.entries.get_mut(resolve_index(&meta.index))?.as_mut()? {
             SlotEntry::Tracked(cell) => Some(cell_as_any_mut(cell.as_mut())),
-            SlotEntry::Split { .. } => tracked_cell_unavailable(meta.name),
+            SlotEntry::Split { .. } => tracked_cell_unavailable((meta.name)()),
         }
     }
 
@@ -620,11 +620,11 @@ impl StateSlots {
         make: fn() -> SlotEntry,
     ) -> &mut dyn Any {
         if !meta.untracked_mut {
-            split_slot_required(meta.name);
+            split_slot_required((meta.name)());
         }
         match self.entry_or_insert_mut(meta, make) {
             SlotEntry::Split { value, .. } => value.as_mut(),
-            SlotEntry::Tracked(_) => split_slot_required(meta.name),
+            SlotEntry::Tracked(_) => split_slot_required((meta.name)()),
         }
     }
 
@@ -670,21 +670,21 @@ impl StateSlots {
         }
         let (ilo, ihi, lo_meta, hi_meta) = if ia < ib { (ia, ib, a, b) } else { (ib, ia, b, a) };
         if ihi >= self.entries.len() {
-            missing_slot(hi_meta.name, ihi);
+            missing_slot((hi_meta.name)(), ihi);
         }
         let (left, right) = self.entries.split_at_mut(ihi);
         let lo_slot = match left.get_mut(ilo) {
             Some(slot) => slot,
-            None => missing_slot(lo_meta.name, ilo),
+            None => missing_slot((lo_meta.name)(), ilo),
         };
         let hi_slot = &mut right[0];
         let lo = match lo_slot.as_mut() {
             Some(entry) => entry.value_mut_touch(),
-            None => missing_slot(lo_meta.name, ilo),
+            None => missing_slot((lo_meta.name)(), ilo),
         };
         let hi = match hi_slot.as_mut() {
             Some(entry) => entry.value_mut_touch(),
-            None => missing_slot(hi_meta.name, ihi),
+            None => missing_slot((hi_meta.name)(), ihi),
         };
         if ia < ib { (lo, hi) } else { (hi, lo) }
     }
