@@ -8,13 +8,17 @@
 use opencode_kit::client::Write;
 use opencode_kit::servers::ServerKey;
 use rune::machine::{Attempt, Effects, Seq};
-use rune::{TextEdit, Tx};
+use rune::{TextEdit, Tx, WakeKey};
 
+use crate::generate_title::sync_wake;
 use crate::host::{Offered, SessionMenuHost, on_server};
 use crate::{Spot, Target};
 
 /// `TAB_RENAME_SAVE_TIMEOUT_MS`.
 pub const SAVE_TIMEOUT: f64 = 15.0;
+
+/// Unique even ASCII `WakeKey` (`b"smnu_rnl"`, LSB `0`) for inline session-rename save timeouts.
+const SMENU_RENAME_WAKE_KEY: WakeKey = WakeKey::new(0x736d_6e75_5f72_6e6c);
 
 /// What a failed save has to say, which decides who shows its one toast.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -339,10 +343,13 @@ pub fn poll_rename(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> boo
             let title = on_server(host, &server, |h| h.session(&session).map(|i| i.title.clone())).flatten();
             dispatch(host, Event::Tick { now, current: title.as_deref() }, Why::Unsaid);
         }
-        if matches!(host.menus().save, Save::Saving(_)) {
-            tx.wake_at(due);
-        }
     }
+    let menus = host.menus();
+    let save_due = match &menus.save {
+        Save::Saving(st) if now.is_finite() => Some(st.due),
+        Save::Saving(_) | Save::Idle => None,
+    };
+    sync_wake(&menus.generating.rename_armed_wake, SMENU_RENAME_WAKE_KEY, save_due, tx);
     let dialog = crate::rename_dialog::poll(host, now, tx);
     gen_changed || before != host.menus().renaming() || dialog
 }

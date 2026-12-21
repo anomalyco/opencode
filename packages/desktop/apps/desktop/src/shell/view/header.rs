@@ -22,10 +22,7 @@ const TITLE_GAP: f32 = 2.0;
 /// header's end, 10 down, 28 tall): `session-header-anchor`.
 pub(crate) const ANCHOR: &str = "session-header-anchor";
 
-#[cfg(not(target_arch = "wasm32"))]
 const FIT_KEPT: usize = 16;
-#[cfg(target_arch = "wasm32")]
-const FIT_KEPT: usize = 4;
 
 #[derive(Clone, Copy)]
 struct FitEntry {
@@ -71,8 +68,8 @@ impl FitLru {
     }
 
     fn key_of(server: &str, id: &str) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = rustc_hash::FxHasher::default();
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
         (server, id).hash(&mut h);
         h.finish().max(1)
     }

@@ -9,6 +9,8 @@ use rune::Tracked;
 
 use crate::{App, Route};
 
+const INDEX_THRESHOLD: usize = 8;
+
 pub(super) fn deleted_ids(s: &App, server: &ServerKey, id: &str, deleted: &[String]) -> (Vec<String>, bool) {
     let mut ids = Vec::with_capacity(deleted.len().max(1));
     ids.push(id.to_owned());
@@ -16,7 +18,7 @@ pub(super) fn deleted_ids(s: &App, server: &ServerKey, id: &str, deleted: &[Stri
     for (idx, del) in deleted.iter().enumerate() {
         let is_new = match &mut seen {
             Some(set) => set.insert(del.as_str()),
-            None if ids.len() > 16 => {
+            None if ids.len() > INDEX_THRESHOLD => {
                 let mut set = HashSet::with_capacity(deleted.len().saturating_add(1));
                 set.insert(id);
                 set.extend(deleted[..idx].iter().map(String::as_str));
@@ -36,7 +38,7 @@ pub(super) fn deleted_ids(s: &App, server: &ServerKey, id: &str, deleted: &[Stri
         let chain: Vec<&str> = s.ancestors(open).collect();
         let open_root = crate::launch::saved::page_tab::root_of(s, open);
         let extra: Vec<&str> = {
-            let existing: Option<HashSet<&str>> = (ids.len() > 16)
+            let existing: Option<HashSet<&str>> = (ids.len() > INDEX_THRESHOLD)
                 .then(|| ids.iter().map(String::as_str).collect());
             let has = |cand: &str| match &existing {
                 Some(set) => set.contains(cand),
@@ -115,11 +117,11 @@ impl App {
         let mut any_in_sessions = false;
         let sessions_len = {
             let sessions = Tracked::untracked(&self.sessions);
-            if sessions.len() <= 16 {
+            if sessions.len() <= INDEX_THRESHOLD {
                 let mut at = 0;
                 while at < gone.len() {
                     let cur = gone[at].as_str();
-                    let mut found = [0usize; 16];
+                    let mut found = [0usize; INDEX_THRESHOLD];
                     let mut found_len = 0;
                     for (idx, s) in sessions.iter().enumerate() {
                         let row_id = s.id.as_str();
@@ -179,7 +181,7 @@ impl App {
             sessions.len()
         };
         let (surviving_parent, mut removed) = {
-            let gone_set: Option<HashSet<&str>> = (gone.len() > 2 && sessions_len > 16)
+            let gone_set: Option<HashSet<&str>> = (gone.len() > INDEX_THRESHOLD && sessions_len > INDEX_THRESHOLD)
                 .then(|| gone.iter().map(String::as_str).collect());
             let is_gone = |cand: &str| match &gone_set {
                 Some(set) => set.contains(cand),

@@ -10,8 +10,6 @@ use crate::prefs::Write;
 pub struct ModelPresetsStore {
     /// Absent until the first edit: until then presets follow starred favorites.
     saved: Option<Vec<Preset>>,
-    /// Set once the note that speeds moved onto their models has been dismissed.
-    speeds_noted: bool,
     write: Option<Write>,
 }
 
@@ -28,24 +26,11 @@ impl ModelPresetsStore {
                 })
                 .collect()
         });
-        let speeds_noted = v["speedsNoted"].as_bool().unwrap_or(false);
-        Self { saved, speeds_noted, write }
+        Self { saved, write }
     }
 
     pub fn saved(&self) -> Option<&[Preset]> {
         self.saved.as_deref()
-    }
-
-    pub fn speeds_noted(&self) -> bool {
-        self.speeds_noted
-    }
-
-    pub fn note_speeds(&mut self) {
-        if self.speeds_noted {
-            return;
-        }
-        self.speeds_noted = true;
-        self.persist();
     }
 
     pub fn save(&mut self, presets: Vec<Preset>) {
@@ -73,9 +58,6 @@ impl ModelPresetsStore {
                 })
                 .collect();
             obj.insert("items".into(), Value::Array(list));
-        }
-        if self.speeds_noted {
-            obj.insert("speedsNoted".into(), Value::Bool(true));
         }
         write(Value::Object(obj).to_string());
     }

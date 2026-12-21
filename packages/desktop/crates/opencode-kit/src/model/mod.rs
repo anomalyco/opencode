@@ -58,7 +58,7 @@ pub use parse::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_jso
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use parse::{WIRE_PAGE_PARALLEL_MIN_BYTES, parse_wire_page_shared};
 pub use parts::Parts;
-pub use pending::{Field, FieldKind, FieldOption, Pending, PermissionAutomation, parse_form, parse_permission};
+pub use pending::{Field, FieldKind, FieldOption, Pending, PermissionAutomation, PermissionInput, parse_form, parse_permission};
 pub use plugin::{PluginFeatures, PluginGuiDescriptor, PluginInfo, PluginSource, PluginState, SkillInfo, parse_plugin, parse_plugin_gui, parse_plugins, parse_skill, parse_skills, plugin_labels};
 pub use prose::{ProseText, ProseTopKind, content_hash_bytes, md_scan};
 pub use reasoning::{ReasoningText, reasoning_heading};

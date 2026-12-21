@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use opencode_kit::json::__serde::de::Deserialize;
 use opencode_kit::servers::ServerKey;
 
+use crate::Menus;
 use crate::host::SessionMenuHost;
 
 pub const NAMESPACE: &str = "opencode.global.dat";
@@ -141,6 +142,11 @@ fn apply_hydrate(event: Event<'_>) -> Option<u64> {
     })
 }
 
+/// Writes `generation` as the observed manual-unread hydration generation on `menus`.
+pub fn set_generation(menus: &mut Menus, generation: u64) {
+    menus.unread_generation = generation;
+}
+
 /// Host-free manual-unread hydration that loads from the boot packet immediately and reconciles
 /// once full storage is ready; advances `*generation` and returns `true` when it changes.
 pub fn poll_with(
@@ -185,7 +191,7 @@ pub fn poll(host: &mut dyn SessionMenuHost) -> bool {
         if host.menus().unread_generation == generation {
             return false;
         }
-        host.menus_mut().unread_generation = generation;
+        set_generation(host.menus_mut(), generation);
         return true;
     }
     let storage_ready = host.storage_ready();
@@ -200,7 +206,7 @@ pub fn poll(host: &mut dyn SessionMenuHost) -> bool {
     if !changed {
         return false;
     }
-    host.menus_mut().unread_generation = generation;
+    set_generation(host.menus_mut(), generation);
     true
 }
 
@@ -251,14 +257,51 @@ pub fn manual(host: &dyn SessionMenuHost, server: &ServerKey, id: &str) -> bool 
     host.menus().unread_generation != 0 && has_manual(server, id)
 }
 
+/// Host side effects requested by [`set_with`] outside the `MANUAL` `RefCell` borrow.
+pub enum StoreOp<'a> {
+    Poll,
+    Write { namespace: &'static str, key: &'static str, value: &'a serde_json::Value },
+    TouchPeers,
+}
+
+/// Host side effects requested by [`read_with`] outside the `MANUAL` `RefCell` borrow.
+pub enum ReadOp<'a> {
+    Store(StoreOp<'a>),
+    MarkViewed(&'a str),
+}
+
+fn dispatch_host(host: &mut dyn SessionMenuHost, op: StoreOp<'_>) {
+    match op {
+        StoreOp::Poll => {
+            poll(host);
+        }
+        StoreOp::Write { namespace, key, value } => host.storage_write_json(namespace, key, value),
+        StoreOp::TouchPeers => host.touch_peers(),
+    }
+}
+
+/// Sets or clears the local manual-unread mark for `(server, root)` without a [`SessionMenuHost`],
+/// invoking `on_op` only after releasing the `MANUAL` `RefCell` borrow.
+pub fn set_with(server: &ServerKey, root: &str, on: bool, on_op: &mut dyn FnMut(StoreOp<'_>)) {
+    on_op(StoreOp::Poll);
+    let Some(value) = MANUAL.with_borrow_mut(|state| state.step(Event::Set(server.as_str(), root, on))) else {
+        return;
+    };
+    on_op(StoreOp::Write { namespace: NAMESPACE, key: KEY, value: &value });
+    on_op(StoreOp::Poll);
+    on_op(StoreOp::TouchPeers);
+}
+
 /// Sets or clears the local manual-unread mark for `(server, root)`.
 pub fn set(host: &mut dyn SessionMenuHost, server: &ServerKey, root: &str, on: bool) {
-    poll(host);
-    if let Some(value) = MANUAL.with_borrow_mut(|state| state.step(Event::Set(server.as_str(), root, on))) {
-        host.storage_write_json(NAMESPACE, KEY, &value);
-        poll(host);
-        host.touch_peers();
-    }
+    set_with(server, root, on, &mut |op| dispatch_host(host, op));
+}
+
+/// Marks `root` as read on `server` without a [`SessionMenuHost`], clearing any manual unread mark
+/// and emitting [`ReadOp::MarkViewed`] outside the `MANUAL` `RefCell` borrow.
+pub fn read_with(server: &ServerKey, root: &str, on_op: &mut dyn FnMut(ReadOp<'_>)) {
+    set_with(server, root, false, &mut |op| on_op(ReadOp::Store(op)));
+    on_op(ReadOp::MarkViewed(root));
 }
 
 /// Marks `id`'s root session as read on the currently checked-out server (clearing any manual
@@ -266,6 +309,8 @@ pub fn set(host: &mut dyn SessionMenuHost, server: &ServerKey, root: &str, on: b
 pub fn read(host: &mut dyn SessionMenuHost, id: &str) {
     let root = host.root_of(id).to_owned();
     let server = host.active_server();
-    set(host, &server, &root, false);
-    host.mark_viewed(&root);
+    read_with(&server, &root, &mut |op| match op {
+        ReadOp::Store(store) => dispatch_host(host, store),
+        ReadOp::MarkViewed(root_id) => host.mark_viewed(root_id),
+    });
 }

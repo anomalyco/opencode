@@ -16,13 +16,96 @@ use crate::json::lenient::{
 use crate::path::{SEPARATORS, absolute, encode_path};
 use crate::prompt::{FileInput, Prompt};
 
+struct MentionGroup<'a> {
+    wire_dir: String,
+    items: Vec<(&'a String, &'a str)>,
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn collect_mentions(prompt: &Prompt) -> Vec<String> {
+    if prompt.command.is_some() {
+        return Vec::new();
+    }
+    crate::quote::mentions(&prompt.comments)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn attach_mentions<'a>(
+    prompt: &'a Prompt,
+    directory: &str,
+    mentions: &[String],
+    existing: &HashSet<String>,
+) -> Cow<'a, Prompt> {
+    let mut used: HashSet<String> = prompt.files.iter().map(|f| f.uri.clone()).collect();
+    let found: Vec<FileInput> = mentions
+        .iter()
+        .filter(|m| existing.contains(*m))
+        .filter_map(|m| {
+            let uri = format!("file://{}", encode_path(&absolute(directory, m)));
+            used.insert(uri.clone()).then(|| FileInput { uri, name: filename(m).to_owned(), mime: Some("text/plain".into()), ..Default::default() })
+        })
+        .collect();
+    if found.is_empty() {
+        return Cow::Borrowed(prompt);
+    }
+    // Desktop sends `[...files, ...context, ...inline]`: these come after the typed mentions
+    // and the file context, before the inline images.
+    let mut out = prompt.clone();
+    let at = out.files.iter().position(|f| f.inline.is_some() || f.uri.starts_with("data:") || f.uri.starts_with("media:")).unwrap_or(out.files.len());
+    out.files.splice(at..at, found);
+    Cow::Owned(out)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn group_mentions_by_dir<'a>(directory: &str, mentions: &'a [String]) -> Vec<MentionGroup<'a>> {
+    let mut seen: HashSet<&String> = HashSet::new();
+    let mut by_dir: rustc_hash::FxHashMap<String, MentionGroup<'a>> = rustc_hash::FxHashMap::default();
+    for m in mentions {
+        if !seen.insert(m) {
+            continue;
+        }
+        let target = m.trim_end_matches(SEPARATORS);
+        // `getDirectory`: segments before the last, joined by `/`, with a trailing `/`.
+        let raw_dir = target.rsplit_once(SEPARATORS).map_or_else(String::new, |(parent, _)| {
+            let mut dir = parent.replace('\\', "/");
+            dir.push('/');
+            dir
+        });
+        let key = crate::servers::fs::normalize_rel_dir(directory, &raw_dir);
+        let wire_dir = if key.is_empty() { String::new() } else { raw_dir };
+        by_dir
+            .entry(key)
+            .or_insert_with(|| MentionGroup { wire_dir, items: Vec::new() })
+            .items
+            .push((m, filename(target)));
+    }
+    by_dir.into_values().collect()
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn filter_matching_mentions(
+    res: Result<Option<Vec<(String, bool)>>, crate::wire_error::WireError>,
+    items: &[(&String, &str)],
+) -> Vec<String> {
+    let Some(entries) = res.ok().flatten() else {
+        return Vec::new();
+    };
+    let names: HashSet<&str> = entries.iter().map(|(p, _)| filename(p)).collect();
+    items.iter().filter(|(_, name)| names.contains(name)).map(|(m, _)| (*m).clone()).collect()
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn session_path(session: &str) -> String {
+    format!("/api/session/{session}")
+}
+
 impl Server {
     /// `prompt` with the files its comments mention that exist, as `file://` references
     /// under the session's folder: `directory`, else the one `session` is in. Each goes once,
     /// and not when the prompt already attaches it.
     pub(crate) async fn with_mentions<'a>(&self, directory: Option<&str>, session: &str, prompt: &'a Prompt) -> Cow<'a, Prompt> {
-        let mentions = crate::quote::mentions(&prompt.comments);
-        if mentions.is_empty() || prompt.command.is_some() {
+        let mentions = collect_mentions(prompt);
+        if mentions.is_empty() {
             return Cow::Borrowed(prompt);
         }
         let Some(directory) = (match directory {
@@ -32,69 +115,32 @@ impl Server {
             return Cow::Borrowed(prompt);
         };
         let existing = self.existing(&directory, &mentions).await;
-        let mut used: HashSet<String> = prompt.files.iter().map(|f| f.uri.clone()).collect();
-        let found: Vec<FileInput> = mentions
-            .iter()
-            .filter(|m| existing.contains(*m))
-            .filter_map(|m| {
-                let uri = format!("file://{}", encode_path(&absolute(&directory, m)));
-                used.insert(uri.clone()).then(|| FileInput { uri, name: filename(m).to_owned(), mime: Some("text/plain".into()), ..Default::default() })
-            })
-            .collect();
-        if found.is_empty() {
-            return Cow::Borrowed(prompt);
-        }
-        // Desktop sends `[...files, ...context, ...inline]`: these come after the typed mentions
-        // and the file context, before the inline images.
-        let mut out = prompt.clone();
-        let at = out.files.iter().position(|f| f.inline.is_some() || f.uri.starts_with("data:") || f.uri.starts_with("media:")).unwrap_or(out.files.len());
-        out.files.splice(at..at, found);
-        Cow::Owned(out)
+        attach_mentions(prompt, &directory, &mentions, &existing)
     }
 
     /// The mentions found in their folder's listing, grouped by normalized `rel_dir` so N mentions
     /// in one folder issue one listing (and at most one native thread) instead of N.
     async fn existing(&self, directory: &str, mentions: &[String]) -> HashSet<String> {
-        let mut seen: HashSet<&String> = HashSet::new();
-        let mut by_dir: rustc_hash::FxHashMap<String, (String, Vec<(&String, &str)>)> =
-            rustc_hash::FxHashMap::default();
-        for m in mentions {
-            if !seen.insert(m) {
-                continue;
-            }
-            let target = m.trim_end_matches(SEPARATORS);
-            // `getDirectory`: segments before the last, joined by `/`, with a trailing `/`.
-            let raw_dir = target.rsplit_once(SEPARATORS).map_or_else(String::new, |(parent, _)| {
-                let mut dir = parent.replace('\\', "/");
-                dir.push('/');
-                dir
-            });
-            let key = crate::servers::fs::normalize_rel_dir(directory, &raw_dir);
-            let wire_dir = if key.is_empty() { String::new() } else { raw_dir };
-            by_dir.entry(key).or_insert_with(|| (wire_dir, Vec::new())).1.push((m, filename(target)));
-        }
+        let groups = group_mentions_by_dir(directory, mentions);
         let mut found = HashSet::new();
         #[cfg(target_arch = "wasm32")]
         {
-            for (_, (wire_dir, items)) in by_dir {
-                for m in self.matching_in_dir(directory, &wire_dir, &items).await {
-                    found.insert(m);
-                }
+            for group in groups {
+                found.extend(self.matching_in_dir(directory, &group.wire_dir, &group.items).await);
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if by_dir.len() <= 1 {
-            if let Some((_, (wire_dir, items))) = by_dir.into_iter().next() {
-                found.extend(self.matching_in_dir(directory, &wire_dir, &items).await);
+        if groups.len() <= 1 {
+            if let Some(group) = groups.into_iter().next() {
+                found.extend(self.matching_in_dir(directory, &group.wire_dir, &group.items).await);
             }
         } else {
-            let groups: Vec<_> = by_dir.into_values().collect();
             std::thread::scope(|scope| {
                 let checks: Vec<_> = groups
                     .iter()
-                    .map(|(wire_dir, items)| {
+                    .map(|group| {
                         scope.spawn(move || {
-                            crate::async_task::block_on_fast(self.matching_in_dir(directory, wire_dir, items))
+                            crate::async_task::block_on_fast(self.matching_in_dir(directory, &group.wire_dir, &group.items))
                         })
                     })
                     .collect();
@@ -109,19 +155,16 @@ impl Server {
     }
 
     async fn matching_in_dir(&self, directory: &str, rel_dir: &str, items: &[(&String, &str)]) -> Vec<String> {
-        let Some(entries) = crate::servers::fs::list_entries(self, directory, rel_dir).await.ok().flatten() else {
-            return Vec::new();
-        };
-        let names: HashSet<&str> = entries.iter().map(|(p, _)| filename(p)).collect();
-        items.iter().filter(|(_, name)| names.contains(name)).map(|(m, _)| (*m).clone()).collect()
+        let res = crate::servers::fs::list_entries(self, directory, rel_dir).await;
+        filter_matching_mentions(res, items)
     }
 
     /// The folder `session` runs in (`GET /api/session/:id`).
     async fn session_directory(&self, session: &str) -> Option<String> {
-        self.get_json_with(&format!("/api/session/{session}"), parse_session_directory_bytes)
-            .await
-            .ok()
-            .flatten()
+        let path = session_path(session);
+        let res = self.get_json_with(&path, parse_session_directory_bytes).await;
+        drop(path);
+        res.ok().flatten()
     }
 
     /// `GET /api/fs/list` (`client.file.list`): `path`'s entries under `location`, each with
@@ -132,6 +175,7 @@ impl Server {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn parse_session_directory_bytes(bytes: &[u8]) -> Result<Option<String>, String> {
     struct LocationDir(Option<String>);
     impl<'de> Deserialize<'de> for LocationDir {

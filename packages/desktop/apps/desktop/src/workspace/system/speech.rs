@@ -20,6 +20,7 @@
 #![deny(unsafe_code)]
 
 pub(crate) mod split;
+mod wake;
 
 use std::{cell::Cell, collections::VecDeque};
 
@@ -30,8 +31,6 @@ use crate::App;
 
 /// The least time between two tools said for one run, in seconds.
 const TOOL_GAP: f64 = 4.0;
-/// How long late text deltas must pause after `session.execution.succeeded` before announcing once.
-const REPLY_QUIET: f64 = 0.25;
 /// Early announcements buffered while `Mode::Silent` waits for lazy assistive-tech activation.
 const EARLY_CAP: usize = 4;
 const EARLY_TTL: f64 = 3.0;
@@ -91,6 +90,8 @@ pub struct Speech {
     focus_dock: Option<String>,
     /// Whether an assistive client reads the window, and the speech state kept while it does.
     mode: Mode,
+    /// Earliest quiet-window deadline currently armed under `SPEECH_POLL_WAKE_KEY`.
+    armed_wake: Cell<Option<f64>>,
     /// Pre-activation silent-mode events (`EARLY_CAP` / `EARLY_TTL`) on split `wasm32`.
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))] early_events: VecDeque<EarlyEvent>,
     /// Events captured while assistive tech is active and `shell_assist` loads (no TTL).
@@ -142,13 +143,7 @@ struct Listening {
     /// Last `TerminalSession::generation()` observed for the focused terminal.
     terminal_gen: Cell<Option<u64>>,
     /// A finished open run whose reply text had not landed yet; announces once after text settles.
-    awaiting_reply: Option<PendingReply>,
-}
-
-#[derive(Debug)]
-struct PendingReply {
-    session: String,
-    saw_delta_at: Option<f64>,
+    awaiting_reply: Option<wake::PendingReply>,
 }
 
 /// A focused terminal's new output: detached while unfocused; attached once focused (output before
@@ -436,21 +431,7 @@ fn event_body(app: &mut App, ty: &str, data: &Value, sid: &str) {
     if matches!(ty, "session.text.started" | "session.text.delta" | "session.text.ended" | "session.step.streamed")
         && matches!(&app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(l) if l.awaiting_reply.as_ref().is_some_and(|p| p.session == sid))
     {
-        if ty == "session.text.ended" {
-            let reply = split::reply_summary(app, sid);
-            if let Some(reply) = reply && let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
-                let done = opencode_i18n::t!("rune.a11y.done");
-                l.queued.retain(|s| s.words != done);
-                l.queued.push(Say { words: opencode_i18n::t!("rune.a11y.replied", reply = reply), how: LiveRegion::Polite });
-                l.awaiting_reply = None;
-            }
-        } else {
-            let now = *app.clock;
-            if !matches!(&app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(l) if l.awaiting_reply.as_ref().is_some_and(|p| p.session == sid && p.saw_delta_at != Some(now))) { return; }
-            if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode && let Some(p) = &mut l.awaiting_reply && p.session == sid {
-                p.saw_delta_at = Some(now);
-            }
-        }
+        wake::on_text_event(app, ty, sid);
         return;
     }
     let Some(heard) = hear(app, ty, data, sid) else { return };
@@ -465,7 +446,7 @@ fn event_body(app: &mut App, ty: &str, data: &Value, sid: &str) {
         }
         let (turn, say) = step(std::mem::take(&mut l.turn), heard);
         if say.is_some() && let Some(session) = awaiting {
-            l.awaiting_reply = Some(PendingReply { session, saw_delta_at: None });
+            l.awaiting_reply = Some(wake::PendingReply { session, saw_delta_at: None });
         }
         l.turn = turn;
         l.queued.extend(say);
@@ -512,7 +493,10 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
     let (is_listening, now) = (tx.assistive_technology(), *app.clock);
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     {
-        if !is_listening { if listening_untracked(app) { app.kernel.slots.get_mut(&SPEECH).mode.step(ModeEvent::Assistive(false), now); } return; }
+        if !is_listening {
+            if listening_untracked(app) { let speech = app.kernel.slots.get_mut(&SPEECH); speech.mode.step(ModeEvent::Assistive(false), now); wake::disarm(&speech.armed_wake, tx); }
+            return;
+        }
         poll_active(app, tx, now);
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -522,6 +506,7 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
                 let speech = app.kernel.slots.get_mut(&SPEECH);
                 speech.mode = Mode::default();
                 speech.early_events.clear();
+                wake::disarm(&speech.armed_wake, tx);
             }
             clear_loading_events(app);
             split::lazy::on_speech_inactive(app, tx);
@@ -606,8 +591,9 @@ fn poll_active(app: &mut App, tx: &mut Tx, now: f64) {
             } else { l.dock = None; }
         }
     }
-    terminal_output(app, tx);
-    pending_reply(app, tx);
+    let term_due = terminal_output(app, tx, now);
+    let reply_due = wake::pending_reply(app, now);
+    wake::sync(&app.kernel.slots.untracked(&SPEECH).armed_wake, now, wake::earliest(term_due, reply_due), tx);
     let has_queued = matches!(
         &app.kernel.slots.untracked(&SPEECH).mode,
         Mode::Listening(l) if !l.queued.is_empty()
@@ -641,7 +627,7 @@ fn poll_active(app: &mut App, tx: &mut Tx, now: f64) {
 /// the user types on) are said once output pauses for [`OUTPUT_QUIET`]: up to
 /// [`OUTPUT_LINES`] lines, else how many and the last. Nothing while a full-screen program draws
 /// (the alternate screen), or while the user reads back up the scrollback.
-fn terminal_output(app: &mut App, tx: &mut Tx) {
+fn terminal_output(app: &mut App, tx: &Tx, now: f64) -> Option<f64> {
     let focused = tx.focused() == Some(crate::terminal::grid::SCREEN_KEY);
     let target = if focused { app.terminal_focus() } else { None };
     let Some((wk, id)) = target else {
@@ -651,41 +637,34 @@ fn terminal_output(app: &mut App, tx: &mut Tx) {
             l.terminal.step(OutputEvent::Blurred);
             l.terminal_gen.set(None);
         }
-        return;
+        return None;
     };
-    let now = *app.clock;
     let (term_gen, snap) = {
-        let Some(term_gen) = crate::terminal::split::speech_generation(app, &wk, &id) else {
-            return;
-        };
+        let term_gen = crate::terminal::split::speech_generation(app, &wk, &id)?;
         if let Mode::Listening(l) = &app.kernel.slots.untracked(&SPEECH).mode {
             let same_term = match &l.terminal {
-                Output::Attached { terminal, .. }
-                | Output::Watching { terminal, .. }
-                | Output::Pending { terminal, .. } => terminal.0 == wk && terminal.1 == id,
+                Output::Attached { terminal, .. } | Output::Watching { terminal, .. } | Output::Pending { terminal, .. } => terminal.0 == wk && terminal.1 == id,
                 Output::Detached => false,
             };
-            let quiet_pending = match &l.terminal {
-                Output::Pending { at, .. } => now - *at < OUTPUT_QUIET,
-                _ => true,
+            let (quiet_pending, pending_due) = match &l.terminal {
+                Output::Pending { at, .. } => (now - *at < OUTPUT_QUIET, Some(*at + OUTPUT_QUIET)),
+                _ => (true, None),
             };
             if same_term && quiet_pending && l.terminal_gen.get() == Some(term_gen) {
-                return;
+                return pending_due;
             }
         }
-        let Some(snap) = crate::terminal::split::speech_snapshot(app, &wk, &id) else {
-            return;
-        };
-        (term_gen, snap)
+        (term_gen, crate::terminal::split::speech_snapshot(app, &wk, &id)?)
     };
     if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
         l.terminal_gen.set(Some(term_gen));
         match l.terminal.step(OutputEvent::Poll { terminal: (wk, id), snap: &snap, now }) {
-            Some(OutputEffect::WakeAt(at)) => tx.wake_at(at),
+            Some(OutputEffect::WakeAt(at)) => return Some(at),
             Some(OutputEffect::Say(words)) => l.queued.push(Say { words, how: LiveRegion::Polite }),
             None => {}
         }
     }
+    None
 }
 
 /// A key went to the focused terminal (from `terminal::key_terminal`): the row the cursor is on
@@ -759,32 +738,4 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
         }
         _ => return None,
     })
-}
-
-fn pending_reply(app: &mut App, tx: &mut Tx) {
-    let state = match &app.kernel.slots.untracked(&SPEECH).mode {
-        Mode::Listening(l) => l.awaiting_reply.as_ref().map(|p| (p.session.clone(), p.saw_delta_at)),
-        Mode::Silent(_) => None,
-    };
-    let Some((session, saw_delta_at)) = state else { return };
-    if open_session(app) != Some(session.as_str()) {
-        if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode { l.awaiting_reply = None; }
-        return;
-    }
-    let Some(at) = saw_delta_at else { return };
-    if *app.clock - at < REPLY_QUIET {
-        tx.wake_at(at + REPLY_QUIET);
-        return;
-    }
-    let reply = split::reply_summary(app, &session);
-    if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
-        if let Some(reply) = reply {
-            let done = opencode_i18n::t!("rune.a11y.done");
-            l.queued.retain(|s| s.words != done);
-            l.queued.push(Say { words: opencode_i18n::t!("rune.a11y.replied", reply = reply), how: LiveRegion::Polite });
-            l.awaiting_reply = None;
-        } else if let Some(p) = &mut l.awaiting_reply && p.session == session {
-            p.saw_delta_at = None;
-        }
-    }
 }

@@ -150,6 +150,20 @@ pub(super) fn render_quote_editor_overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> 
     else { pending::render_pending_overlay(s, cx) }
 }
 
+pub(super) fn is_quote_toolbar_open(s: &App) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { s.kernel.slots.get(&crate::quote::QUOTE).offered() }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { s.kernel.slots.get(&ANNOTATIONS_SPLIT).phase == LoadPhase::Initialized && s.kernel.slots.get(&crate::quote::QUOTE).offered() }
+}
+
+pub(super) fn is_line_comment_toolbar_open(s: &App) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { matches!(s.kernel.slots.get(&LINE_COMMENTS).selection, selection::State::Shown(_)) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { s.kernel.slots.get(&ANNOTATIONS_SPLIT).phase == LoadPhase::Initialized && matches!(s.kernel.slots.get(&LINE_COMMENTS).selection, selection::State::Shown(_)) }
+}
+
 pub(super) fn render_quote_toolbar_overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (eager_module().quote_toolbar)(s, &crate::palette::pal(s.dark(cx)), cx).into_iter().collect() }

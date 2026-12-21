@@ -222,6 +222,8 @@ async fn apply_goal_resume_choice(
     Ok(())
 }
 
+#[cold]
+#[inline(never)]
 fn server_err(error: String) -> Data {
     spec::ServerResponse {
         ok: false,
@@ -261,54 +263,43 @@ fn goal_response_is_empty(json: Option<&serde_json::Value>) -> Option<bool> {
     has_goal.then_some(false)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn finish_server_request(
-    srv: &Server,
-    method: &str,
-    path: &str,
-    body: Option<serde_json::Value>,
-    params: &ServerReqParams,
+type PluginResponse = (u16, Option<serde_json::Value>, String);
+
+#[cold]
+#[inline(never)]
+fn fail_resume_choice(on_switch_fail: Option<SwitchFailHook>, error: String, done: Completer) {
+    if let Some(on_fail) = on_switch_fail {
+        on_fail();
+    }
+    done.complete(server_err(error));
+}
+
+#[inline(never)]
+fn complete_get_response(
+    answer: Result<String, opencode_kit::wire_error::WireError>,
     done: Completer,
-    goal_probe: Option<GoalProbe>,
-    resume_choice: Option<GoalResumeChoice>,
 ) {
-    let m = normalize_method(method);
-    let custom =
-        params.directory.is_some() || !params.headers.is_empty() || params.timeout.is_some();
-    if m == "GET" && !custom {
-        let answer = srv
-            .get_text_ready(path)
-            .await
-            .map(|text| (opencode_kit::json::from_str::<serde_json::Value>(&text).ok(), text))
-            .map_err(|e| e.to_string());
-        done.complete(match answer {
-            Ok((json, text)) => map([
+    done.complete(match answer {
+        Ok(text) => {
+            let json = opencode_kit::json::from_str::<serde_json::Value>(&text).ok();
+            map([
                 ("ok", Data::Bool(true)),
                 ("status", Data::Integer(200)),
                 ("json", json.as_ref().map_or(Data::Nil, json_to_data)),
                 ("text", Data::String(text)),
-            ]),
-            Err(e) => server_err(e),
-        });
-        return;
-    }
-    if let Some(choice) = resume_choice
-        && let Err(e) = apply_goal_resume_choice(srv, &choice.session, choice.agent.as_deref(), choice.model.as_ref()).await
-    {
-        if let Some(on_fail) = choice.on_switch_fail {
-            on_fail();
+            ])
         }
-        done.complete(server_err(e));
-        return;
-    }
-    match srv.plugin_request(
-        m,
-        path,
-        body,
-        params.directory.as_deref(),
-        &params.headers,
-        params.timeout,
-    ).await {
+        Err(e) => server_err(e.to_string()),
+    });
+}
+
+#[inline(never)]
+fn complete_plugin_response(
+    result: Result<PluginResponse, String>,
+    goal_probe: Option<GoalProbe>,
+    done: Completer,
+) {
+    match result {
         Ok((status, json, text)) => {
             let ok = (200..300).contains(&status);
             if ok
@@ -330,8 +321,49 @@ async fn finish_server_request(
                 ("error", err.map_or(Data::Nil, Data::String)),
             ]));
         }
-        Err(e) => {
-            done.complete(server_err(e));
-        }
+        Err(e) => done.complete(server_err(e)),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_server_request(
+    srv: &Server,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+    params: &ServerReqParams,
+    done: Completer,
+    goal_probe: Option<GoalProbe>,
+    resume_choice: Option<GoalResumeChoice>,
+) {
+    let m = normalize_method(method);
+    let custom =
+        params.directory.is_some() || !params.headers.is_empty() || params.timeout.is_some();
+    if m == "GET" && !custom {
+        complete_get_response(srv.get_text_ready(path).await, done);
+        return;
+    }
+    if let Some(choice) = resume_choice
+        && let Err(e) = apply_goal_resume_choice(
+            srv,
+            &choice.session,
+            choice.agent.as_deref(),
+            choice.model.as_ref(),
+        )
+        .await
+    {
+        fail_resume_choice(choice.on_switch_fail, e, done);
+        return;
+    }
+    let result = srv
+        .plugin_request(
+            m,
+            path,
+            body,
+            params.directory.as_deref(),
+            &params.headers,
+            params.timeout,
+        )
+        .await;
+    complete_plugin_response(result, goal_probe, done);
 }

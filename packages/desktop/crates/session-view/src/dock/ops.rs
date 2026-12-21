@@ -215,6 +215,7 @@ fn perm_sync_next(s: &dyn DockOps) -> Option<QueueState> {
         Some(request_id) => QueueState::Showing {
             session: session.to_owned(),
             request_id,
+            details: permission::Details::Summary,
         },
         None => {
             if matches!(s.dock().permission, QueueState::Empty) {
@@ -252,6 +253,7 @@ fn perm_pinned_request_id<'a>(s: &'a dyn DockOps, id: &str) -> Option<&'a str> {
         QueueState::Showing {
             session,
             request_id,
+            ..
         } if session == id => Some(request_id.as_str()),
         _ => None,
     }

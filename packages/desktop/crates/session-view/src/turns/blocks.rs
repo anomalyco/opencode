@@ -10,6 +10,7 @@ pub(super) use inner::{
     full_col, is_open_in, prepare_work_group, step_foot_in, step_item_in, with_apps_in,
 };
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use rune::{El, col};
@@ -71,18 +72,24 @@ impl std::fmt::Write for StackKey {
     }
 }
 
+#[inline(never)]
+fn format_key<'a>(args: std::fmt::Arguments<'_>, buf: &'a mut StackKey) -> Cow<'a, str> {
+    let wrote = std::fmt::write(buf, args).is_ok();
+    if wrote
+        && let Some(s) = buf.as_str()
+    {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(std::fmt::format(args))
+}
+
 /// Formats `args` into a 128-byte stack buffer for probe-only `&str` lookups, falling back to
 /// a heap `String` only when the formatted key exceeds 128 bytes.
 #[inline]
 pub(super) fn with_key<R>(args: std::fmt::Arguments<'_>, f: impl FnOnce(&str) -> R) -> R {
     let mut buf = StackKey::new();
-    if std::fmt::write(&mut buf, args).is_ok()
-        && let Some(s) = buf.as_str()
-    {
-        return f(s);
-    }
-    let owned = std::fmt::format(args);
-    f(&owned)
+    let key = format_key(args, &mut buf);
+    f(&key)
 }
 
 /// Whether a `file_like` step draws a bordered file card (0 pt overhang) rather than a 28 pt

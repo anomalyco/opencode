@@ -30,6 +30,7 @@ pub(super) trait Host {
     fn transcript_source_id(&self) -> u64;
     fn timeline_detail(&self) -> Detail;
     fn wrap_code_blocks(&self) -> bool;
+    fn code_blocks_version(&self) -> u64;
     fn timeline_tiles(&self) -> bool;
     fn content_width(&self) -> f32;
     fn media_store(&self) -> &MediaStore;
@@ -68,6 +69,9 @@ impl<S: TimelineHost> Host for S {
     }
     fn wrap_code_blocks(&self) -> bool {
         <S as TimelineHost>::wrap_code_blocks(self)
+    }
+    fn code_blocks_version(&self) -> u64 {
+        <S as TimelineHost>::code_blocks_version(self)
     }
     fn timeline_tiles(&self) -> bool {
         <S as TimelineHost>::timeline_tiles(self)
@@ -371,6 +375,7 @@ pub(super) fn shape(
                     .flatten();
                 (
                     s.code_wrap_row_info(&r.key).0,
+                    scan.has_code_block().then(|| s.code_blocks_version()),
                     hidden,
                     scan.has_mermaid()
                         .then(rune_kit::mermaid::web_ready_generation),
@@ -547,8 +552,7 @@ pub(super) fn shape(
         body.content_hash(),
         body.len(),
         pt.to_bits(),
-        hidden_diagram,
-        mermaid_gen,
+        (hidden_diagram, mermaid_gen, body.may_have_fence().then(|| s.code_blocks_version())),
         s.expanded().stamp(&r.key),
     )
         .hash(&mut h);

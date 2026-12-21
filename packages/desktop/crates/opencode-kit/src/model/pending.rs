@@ -16,11 +16,17 @@ pub struct PermissionAutomation {
     pub prompt: String,
 }
 
+/// An empty argument map still identifies a tool call with no arguments.
+#[derive(Clone, Debug, Hash, PartialEq)]
+pub enum PermissionInput {
+    Arguments(Vec<(String, String)>),
+    Publish { title: String, provider: String, destination: String, visibility: String },
+}
+
 /// Something a session is waiting on a person for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pending {
-    /// A tool wants to run: `action` on `resources`. `input` is the tool's arguments as
-    /// `key: value` lines, when the request carries them (`metadata.input`, an MCP tool's).
+    /// A tool wants to run: `action` on `resources`, with optional input from the request metadata.
     /// `can_save` reflects a non-empty `save` list (`session-permission-dock.tsx:55`), and
     /// `required` reflects `metadata.required === true` (`opencode#67687`).
     Permission {
@@ -29,7 +35,7 @@ pub enum Pending {
         action: String,
         resources: Vec<String>,
         message: String,
-        input: Vec<String>,
+        input: Option<Arc<PermissionInput>>,
         can_save: bool,
         automation: Option<Arc<PermissionAutomation>>,
         required: bool,

@@ -10,7 +10,6 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Weak};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use opencode_code_view::notes::Handoff;
 use opencode_feature_annotations::line_comments::{LineComments, Range, Spot, machine, saved, selection};
@@ -36,52 +35,14 @@ use super::vtable::{AddCommentArgs, AnnotationsModule, Notes};
 use super::{ANNOTATIONS_SPLIT, is_pending_modal_open};
 use crate::palette::kit;
 use crate::surfaces::split::{
-    ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, reload_browser_page, skeleton_bar, toast_load_failure,
+    ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, arm_deadline, reload_browser_page, skeleton_bar,
+    toast_load_failure,
 };
 use crate::widgets::{self, DialogKind, Fit};
+pub(super) use crate::surfaces::split::WakeGate;
 use crate::{App, Route, Source};
 
 const MAX_PENDING_SERVERS: usize = 16;
-
-#[derive(Default)]
-pub(super) struct WakeGate {
-    next_gen: AtomicU64,
-    armed_gen: AtomicU64,
-    bits: AtomicU64,
-    failed: AtomicBool,
-}
-
-impl WakeGate {
-    fn arm(&self, bits: u64, now_past_due: bool) -> Option<u64> {
-        let same = self.bits.load(Ordering::Acquire) == bits;
-        if (self.armed_gen.load(Ordering::Acquire) != 0 || (self.failed.load(Ordering::Acquire) && !now_past_due)) && same {
-            return None;
-        }
-        let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        if id == 0 {
-            id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        }
-        self.bits.store(bits, Ordering::Release);
-        self.failed.store(false, Ordering::Release);
-        self.armed_gen.store(id, Ordering::Release);
-        Some(id)
-    }
-
-    fn mark_failed(&self, id: u64) {
-        if self.take_fired(id) {
-            self.failed.store(true, Ordering::Release);
-        }
-    }
-
-    pub(super) fn disarm(&self) {
-        self.armed_gen.store(0, Ordering::Release);
-        self.failed.store(false, Ordering::Release);
-    }
-
-    fn take_fired(&self, id: u64) -> bool {
-        self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
-    }
-}
 
 pub(super) struct PendingLcSelection {
     pub(super) origin: ActionOrigin,
@@ -759,26 +720,7 @@ pub(super) fn render_pending_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
 }
 
 pub(super) fn arm_wake_timer(gate: &Arc<WakeGate>, schedule: Waker, due: f64, now: f64) {
-    let Some(window) = web_sys::window() else { return };
-    let Some(id) = gate.arm(due.to_bits(), now >= due) else { return };
-    let gate = Arc::clone(gate);
-    let delay_ms = ((due - now).max(0.0) * 1000.0).ceil().clamp(1.0, 300_000.0);
-    let mut scheduled = false;
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let Ok(val) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
-            && let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val)
-            && func.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
-        {
-            scheduled = true;
-            return;
-        }
-        drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
-    });
-    if !scheduled { gate.mark_failed(id); return; }
-    wasm_bindgen_futures::spawn_local(async move {
-        drop(wasm_bindgen_futures::JsFuture::from(promise).await);
-        if gate.take_fired(id) { schedule(); }
-    });
+    arm_deadline(gate, &schedule, Some(due), now);
 }
 
 pub(super) fn swallow_pending_key(s: &App, ev: &KeyEvent, tx: &Tx) -> bool {

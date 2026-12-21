@@ -20,12 +20,14 @@ use super::pending::{
     surface_is_clear,
 };
 use super::stash::PROJECT_SCOPE_RETRY_COOLDOWN;
-use super::wake::{WakeGate, arm_deadline, build_poll_waker};
 use super::vtable::WorkspaceToolsModule;
 use super::{WORKSPACE_TOOLS_SPLIT, WorkspaceToolsSplit, ready_module};
 use crate::home_search::{HOME_SEARCH, HomeHold};
 use crate::new_worktree::NEW_WORKTREE;
-use crate::surfaces::split::{LoadPhase, slot_failed_stale, toast_load_failure, wake_app};
+use crate::surfaces::split::{
+    LoadPhase, WakeGate, arm_deadline, build_poll_waker, slot_failed_stale, toast_load_failure,
+    wake_app,
+};
 use crate::view::home::browse;
 use crate::{App, Route};
 

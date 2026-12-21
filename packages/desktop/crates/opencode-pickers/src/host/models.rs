@@ -3,56 +3,6 @@
 use crate::order::{collapse_aliases, dedup_aliases, newest_first, same_name};
 use crate::{FAVORITES, FREE, Item, Model, Pickers, RECENT, search, workspace};
 
-fn score_model<'a>(query: &str, m: &'a Model) -> Option<(i64, &'a Model)> {
-    let fields = [m.name.as_ref(), m.group.as_ref(), m.provider(), m.id()];
-    search::score(query, &fields).map(|score| (score, m))
-}
-
-fn eq_no_spaces(text: &str, tight: &str) -> bool {
-    text.bytes().filter(|&b| b != b' ').eq(tight.bytes())
-}
-
-fn contains_no_spaces(text: &str, tight: &str) -> bool {
-    if !text.as_bytes().contains(&b' ') {
-        return text.contains(tight);
-    }
-    let mut bytes = tight.bytes();
-    let Some(first) = bytes.next() else {
-        return true;
-    };
-    let tb = text.as_bytes();
-    tb.iter().enumerate().any(|(i, &b)| {
-        b == first
-            && tb[i + 1..]
-                .iter()
-                .copied()
-                .filter(|&c| c != b' ')
-                .take(bytes.len())
-                .eq(bytes.clone())
-    })
-}
-
-/// Mirrors `opencode_search::model_search::score`'s `named` threshold (exact/prefix/contains on
-/// normalized or space-stripped fields) using pre-normalized `needle` / `tight`, so hidden models
-/// that cannot pass `search::named` avoid re-normalizing the query or running `scattered`.
-fn has_named_field(needle: &str, tight: &str, fields: &[&str]) -> bool {
-    !needle.is_empty()
-        && fields.iter().any(|field| {
-            let text = search::normalize(field);
-            text.contains(needle) || contains_no_spaces(&text, tight)
-        })
-}
-
-fn is_exact_name_or_id(needle: &str, tight: &str, m: &Model) -> bool {
-    if needle.is_empty() {
-        return false;
-    }
-    [m.name.as_ref(), m.id()].into_iter().any(|field| {
-        let text = search::normalize(field);
-        text == needle || eq_no_spaces(&text, tight)
-    })
-}
-
 /// Groups `models` by provider id in the order each provider first appears.
 fn group_by_provider<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<(String, Vec<&'a Model>)> {
     let mut out: Vec<(String, Vec<&'a Model>)> = Vec::new();
@@ -72,9 +22,9 @@ fn group_by_provider<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<(St
 /// first managed provider's position (even when a search hides the workspace root). Free models
 /// leave their provider for a group of their own, always last (both when browsing and searching).
 ///
-/// A search lists what it finds best first (an exact field match, then prefix, substring, or
+/// A search lists what it finds best first (an exact field match, then prefix, substring, reordered terms or
 /// letters in order, with the newest model breaking ties), each provider's models together:
-/// [`search::score`] finds a typo as well as a word (t1389), and one model under two ids is
+/// [`search::Query::score`] finds a typo as well as a word (t1389), and one model under two ids is
 /// listed once.
 ///
 /// With no search, each provider's shown models go newest first and the providers in Desktop's
@@ -91,26 +41,21 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
     let matches_provider = |m: &Model| provider_filter.is_none_or(|p| m.provider() == p);
     let searching = !pk.search.text.trim().is_empty();
     let (favorites, recent, raw_groups) = if searching {
+        let query = search::Query::new(&pk.search.text);
+        let score_model = |m: &Model| query.score(&[m.name.as_ref(), m.group.as_ref(), m.provider(), m.id()]);
         let visible_hits: Vec<(i64, &Model)> = pk.catalog.models.iter()
             .filter(|m| !m.is_speed() && pk.visible(m) && matches_provider(m))
-            .filter_map(|m| score_model(&pk.search.text, m))
+            .filter_map(|m| score_model(m).map(|score| (score, m)))
             .collect();
         let has_named_visible = visible_hits.iter().any(|(score, _)| search::named(*score));
-        let needle = search::normalize(&pk.search.text);
-        let tight = needle.replace(' ', "");
-        let hidden_hits: Vec<(i64, &Model)> = if needle.is_empty() {
-            Vec::new()
-        } else {
-            pk.catalog.models.iter()
-                .filter(|m| pk.discoverable_in_search(m) && matches_provider(m))
-                .filter(|m| {
-                    has_named_field(&needle, &tight, &[m.name.as_ref(), m.id()])
-                        || (!has_named_visible && has_named_field(&needle, &tight, &[m.group.as_ref(), m.provider()]))
-                })
-                .filter_map(|m| score_model(&pk.search.text, m))
-                .filter(|(score, _)| search::named(*score))
-                .collect()
-        };
+        let hidden_hits: Vec<(i64, &Model)> = pk.catalog.models.iter()
+            .filter(|m| pk.discoverable_in_search(m) && matches_provider(m))
+            .filter(|m| {
+                query.matches_named(&[m.name.as_ref(), m.id()])
+                    || (!has_named_visible && query.matches_named(&[m.group.as_ref(), m.provider()]))
+            })
+            .filter_map(|m| score_model(m).map(|score| (score, m)))
+            .collect();
         let hits: Vec<(i64, &Model)> = if has_named_visible {
             visible_hits.into_iter().chain(hidden_hits).collect()
         } else if !hidden_hits.is_empty() {
@@ -124,7 +69,7 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
             .map(|(seq, (score, m))| {
                 let tier = if pk.visible(m) {
                     if search::named(score) { 2 } else { 0 }
-                } else if is_exact_name_or_id(&needle, &tight, m) {
+                } else if query.exact(&m.name) || query.exact(m.id()) {
                     2
                 } else {
                     1

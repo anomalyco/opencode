@@ -16,8 +16,10 @@ use crate::plugin_host::services::{self, map};
 use crate::plugin_host::{Life, LiveVm, console, cx, dormant, epoch, icons, reload_plugin, runtime::engine, surface_epoch_for_key};
 use crate::view::UI_MED;
 
+mod code_blocks;
 mod memo;
 
+pub use self::code_blocks::*;
 pub(crate) use self::memo::hash_data;
 pub(crate) use super::slots::{PillAnswerCache, TitlebarAnswerCache};
 
@@ -50,7 +52,7 @@ pub(super) fn render_lazy(app: &App, p: &Pal, i: usize, surface: &str, f: &JsFn,
 
 /// Zero-clone memo-hit render path: borrows `half.reads`, hashes `props_hash`, and defers
 /// `build_props()`, DnD/tooltip/embed guards, and VM entry strictly into the memo-miss closure.
-/// Returns `None` when a `slot:*` surface failed or returned `null`/`undefined`.
+/// Returns `None` when a `slot:*` surface failed or a `slot:*`/`code:*` surface returned `null`/`undefined`.
 pub(super) fn render_opt_lazy(app: &App, p: &Pal, i: usize, surface: &str, f: &JsFn, props_hash: u64, build_props: impl FnOnce() -> Data) -> Option<El> {
     let eng = engine::ready(app)?;
     let mut once = Some(build_props);
@@ -64,7 +66,12 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     let script = engine::as_script(vm)?;
     let half = &plugin.half;
     let chrome = surface.starts_with("slot:");
+    let is_code = surface.starts_with("code:");
+    let optional = chrome || is_code;
     let settings_page = surface.starts_with("page:");
+    if is_code && (script.is_entered() || vm.vm_id().is_some_and(cx::is_vm_active)) {
+        return None;
+    }
     let is_window = surface.starts_with("window:");
     if half.failed.borrow().contains(surface) {
         return settings_page.then(|| page_error_card(p, &plugin.manifest.id, &plugin.manifest.name, None));
@@ -129,7 +136,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         let (res, rec) = crate::shell::perf::spans::record_opt(
             perf_spans.as_ref(), crate::shell::perf::spans::VIEW_PLUGIN_SURFACE, perf_label,
             || cx::recording(|| cx::rendering_surface(&id, surface, &props, || super::tooltip::with_surface(surface, || {
-                cx::enter(app, || script.render_fn::<App>(surface, version, p.dark, f, std::slice::from_ref(&props)))
+                cx::enter(app, || cx::enter_vm(vm.vm_id(), || script.render_fn::<App>(surface, version, p.dark, f, std::slice::from_ref(&props))))
             }))),
         );
         let ran = script.metrics().renders > before;
@@ -168,15 +175,15 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     };
     super::dep_stamps::lookup(matches!(outcome, Miss::Hit));
     if matches!(outcome, Miss::LoggedError | Miss::Errored) {
+        if optional { half.empty.borrow_mut().remove(surface); }
         if chrome || settings_page {
             if in_live_pass { lease.remove(surface); }
             half.failed.borrow_mut().insert(surface.to_owned());
-            if chrome { half.empty.borrow_mut().remove(surface); }
             return settings_page.then_some(built);
         }
         if in_live_pass { lease.store_if_missed(surface, dep_stamp); }
     }
-    if chrome && matches!(outcome, Miss::Absent | Miss::Present) {
+    if optional && matches!(outcome, Miss::Absent | Miss::Present) {
         let mut empty = half.empty.borrow_mut();
         if matches!(outcome, Miss::Absent) { empty.insert(surface.to_owned()); } else { empty.remove(surface); }
     }
@@ -209,7 +216,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         half.reads.borrow().get(surface).into_iter().flatten().for_each(|dep| cx::read(dep.clone()));
         cx::read(cx::Dep::Plugin(half.id.clone()));
     }
-    if chrome && half.empty.borrow().contains(surface) { None } else { Some(built) }
+    if optional && half.empty.borrow().contains(surface) { None } else { Some(built) }
 }
 
 /// Hashes `dep` without registering `Tracked` reads on `app.plugins`, `app.composer`, or `UPDATER`.
@@ -308,7 +315,7 @@ fn bench(app: &App, p: &Pal, script: &Script, surface: &str, f: &JsFn, props: &O
         let mut times = Vec::with_capacity(1000);
         for n in 0..1000u64 {
             let start = rune::time::Instant::now();
-            let run = || cx::enter(app, || script.render_fn::<App>(&id, n ^ seed, p.dark, f, std::slice::from_ref(props)));
+            let run = || cx::enter(app, || cx::enter_vm(script.vm_id(), || script.render_fn::<App>(&id, n ^ seed, p.dark, f, std::slice::from_ref(props))));
             let built = if warm { rune::memo::as_next_build(run) } else { run() };
             let us = start.elapsed().as_secs_f64() * 1e6;
             match built {
@@ -648,70 +655,7 @@ pub fn settings_page(app: &App, p: &Pal, key: &str) -> Option<(String, String, E
     Some((spec.title.clone(), spec.description.clone().unwrap_or_default(), body))
 }
 
-// ---- Files and code blocks ---------------------------------------------------------------------
-
-thread_local! {
-    /// The host's own view of the code block a plugin renders now, for `ui.genUi` to place.
-    static NATIVE: std::cell::RefCell<Option<El>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Takes the host's view of the block being rendered (`ui.genUi`); None outside a code block.
-pub fn take_native() -> Option<El> {
-    NATIVE.take()
-}
-
-/// The running plugin and code block that render ```` ```language ```` blocks.
-fn code_block_of(app: &App, language: &str) -> Option<(usize, opencode_plugin_spec::CodeBlockSpec, Option<JsFn>)> {
-    let found: Vec<_> = each::<(), _>(app, |c| c.code_blocks.iter().map(|c| (c.spec.clone(), c.f("render").cloned())).collect())
-        .into_iter()
-        .filter(|(_, (spec, _))| spec.languages.iter().any(|l| l.eq_ignore_ascii_case(language)))
-        .collect();
-    want_asleep(app, &found, true);
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    if found.is_empty() && !plugins.boot.later().is_empty() {
-        for f in plugins.boot.later() {
-            let id = f.manifest.id.as_str();
-            let matches = f.tier != crate::plugin_host::Tier::Bundled
-                || (crate::plugin_host::sources::contributions(id).contains(&"CodeBlock")
-                    && crate::plugin_host::sources::code_languages(id)
-                        .is_none_or(|langs| langs.iter().any(|l| l.eq_ignore_ascii_case(language))));
-            if matches {
-                dormant::want_now(app, id);
-            }
-        }
-    }
-    found.into_iter().find(|(i, _)| plugins.list[*i].running()).map(|(i, (spec, f))| (i, spec, f))
-}
-
-pub fn code_block_lang(app: &App, language: &str) -> bool {
-    code_block_of(app, language).is_some()
-}
-
-/// A plugin's view of one ```` ```language ```` block (`CodeBlock.render`), `native` the host's
-/// own view of it, which `ui.genUi` places; `version` moves whenever `native` does.
-#[allow(clippy::too_many_arguments)]
-pub fn code_block(app: &App, p: &Pal, language: &str, key: &str, code: &str, streaming: bool, version: u64, native: El) -> Option<El> {
-    let Some((i, spec, Some(f))) = code_block_of(app, language) else { return Some(native) };
-    let sid = app.active_session_id();
-    let mut ph = std::hash::DefaultHasher::new();
-    (code, language, sid, streaming, version).hash(&mut ph);
-    struct RestoreNative(Option<El>);
-    impl Drop for RestoreNative { fn drop(&mut self) { NATIVE.set(self.0.take()); } }
-    let _restore_native = RestoreNative(NATIVE.replace(Some(native)));
-    let sid_str = sid.unwrap_or_default();
-    let built = with_stack_key_parts(&["code:", &spec.id, ":", sid_str, ":", key], |surf| {
-        render_lazy(app, p, i, surf, &f, ph.finish(), || {
-            map([
-                ("code", Data::String(code.to_owned())),
-                ("language", Data::String(language.to_ascii_lowercase())),
-                ("sessionId", sid.map_or(Data::Nil, |s| Data::String(s.to_owned()))),
-                ("streaming", Data::Bool(streaming)),
-                ("revision", Data::Integer(version as i64)),
-            ])
-        })
-    });
-    Some(built)
-}
+// ---- Files -------------------------------------------------------------------------------------
 
 fn record_matches_ext(rec: &dormant::Record, ext: &str) -> bool {
     let Some(viewers) = rec.window.get("file_viewers").filter(|es| !es.is_empty()) else {

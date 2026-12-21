@@ -652,7 +652,8 @@ mod ops {
     }
 }
 
-#[inline]
+#[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), inline)]
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
 pub(super) fn poll_watched<S: TimelineHost>(
     s: &S,
     sid: &str,
@@ -687,8 +688,8 @@ fn poll_watched_inner(s: &dyn ops::WatchOps, sid: &str, now: f64, tx: &mut Tx) -
         }
         PollSkip::None => {}
     }
-    let retired = if check.prior_len.is_none() {
-        hold.retire_drips()
+    let retired = if check.prior_len.is_none() && !hold.is_empty() {
+        hold.retire_drips_impl()
     } else {
         false
     };

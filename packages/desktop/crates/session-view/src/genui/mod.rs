@@ -231,6 +231,7 @@ struct MdSegArgs<'a> {
     body: &'a str,
     fade: f32,
     live: bool,
+    reply_streaming: bool,
     animate: bool,
     width: f32,
     marks: &'a [MdHighlight<'a>],
@@ -269,7 +270,7 @@ mod reply_ops {
     };
     use crate::TimelineHost;
     use crate::palette::Pal;
-    use crate::style::{CodeWrap, markdown_style, markdown_styled, markdown_styled_wrap_scanned};
+    use crate::style::{CodeWrap, SplitMarkdownOpts, markdown_style, markdown_styled, markdown_styled_wrap_split};
 
     pub(super) trait GenuiReplyOps: 'static {
         fn width_for(&self, session: &str) -> f32;
@@ -286,10 +287,16 @@ mod reply_ops {
         fn width_for(&self, session: &str) -> f32 { width_for(self, Some(session)) }
         fn streaming_motion(&self) -> bool { crate::style::streaming_motion(self) }
         fn md_segment(&self, p: &Pal, a: &MdSegArgs<'_>, links: Option<CodeLinks>) -> El {
-            markdown_styled_wrap_scanned::<S>(
+            markdown_styled_wrap_split::<S>(
                 p, a.body, a.fade, a.live, a.animate, markdown_style(p, p.text, a.width), a.marks,
                 crate::copied::shared(self), || None, || Some(crate::images::md_media(self, a.session)),
-                a.chips, None, links, CodeWrap::of(self, a.seg_scope), None, None, a.heading_offset,
+                a.chips, None, links, CodeWrap::of(self, a.seg_scope), None, None,
+                SplitMarkdownOpts {
+                    table_key: None,
+                    code_index_offset: 0, diff_index_offset: 0,
+                    heading_level_offset: a.heading_offset,
+                    windowed: false, reply_streaming: a.reply_streaming,
+                },
             )
         }
         fn outline(&self, p: &Pal, a: &OutlineArgs<'_>, marks: Vec<inline::Mark>) -> El {
@@ -336,6 +343,7 @@ fn reply_in_inner(s: &dyn reply_ops::GenuiReplyOps, p: &Pal, a: ReplyInArgs<'_>,
                         body: &src[r.clone()],
                         fade: seg_fade,
                         live: seg_live,
+                        reply_streaming: streaming,
                         animate,
                         width,
                         marks: &marks,

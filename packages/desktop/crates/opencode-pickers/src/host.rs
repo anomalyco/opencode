@@ -46,6 +46,7 @@ mod ops {
         fn picker_changed(&mut self, scope: &str);
         fn commit_selection(&mut self, selected: Selection, kind: Kind);
         fn picker_uses_drawer(&self, kind: Kind) -> bool;
+        fn picker_menu_scroll_key(&self) -> &'static str;
         fn picker_uses_presets(&self) -> bool;
         fn picker_agent_enabled(&self) -> bool;
         fn has_effort(&self) -> bool;
@@ -83,6 +84,7 @@ mod ops {
         fn picker_changed(&mut self, scope: &str) { <S as PickerHost>::picker_changed(self, scope); }
         fn commit_selection(&mut self, selected: Selection, kind: Kind) { <S as PickerHost>::commit_selection(self, selected, kind); }
         fn picker_uses_drawer(&self, kind: Kind) -> bool { <S as PickerHost>::picker_uses_drawer(self, kind) }
+        fn picker_menu_scroll_key(&self) -> &'static str { <S as PickerHost>::picker_menu_scroll_key(self) }
         fn picker_uses_presets(&self) -> bool { <S as PickerHost>::picker_uses_presets(self) }
         fn picker_agent_enabled(&self) -> bool { <S as PickerHost>::picker_agent_enabled(self) }
         fn has_effort(&self) -> bool { <S as PickerHost>::has_effort(self) }
@@ -150,7 +152,7 @@ fn apply_menu_effect_ops(s: &mut dyn ops::HostOps, effect: menu::Effect, tx: &mu
         }
         menu::Effect::Focus { key, ring, scroll_option } => {
             s.composer_edit_mut().focused = false;
-            if let Some(opt) = scroll_option { tx.scroll_into_view_in("picker-scroll", format!("option-{opt}")); }
+            if let Some(opt) = scroll_option { tx.scroll_into_view_in(s.picker_menu_scroll_key(), format!("option-{opt}")); }
             tx.focus(key, ring);
         }
         menu::Effect::ReturnTrigger { key, ring } => {
@@ -225,6 +227,14 @@ pub trait PickerHost: Sized + 'static {
     fn picker_uses_drawer(&self, kind: Kind) -> bool {
         kind != Kind::Project
             && (opencode_ui::style::narrow() || (kind == Kind::Agent && self.picker_docked_actions()))
+    }
+    /// Scroll viewport key for the open picker (`drawer::menu_scroll_key` when shown in a drawer).
+    #[inline]
+    fn picker_menu_scroll_key(&self) -> &'static str {
+        match self.pickers().open() {
+            Some(k) if self.picker_uses_drawer(k) => crate::drawer::menu_scroll_key(k),
+            _ => "picker-scroll",
+        }
     }
     /// A key the model search field doesn't use, for the host's own shortcuts.
     fn picker_search_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }

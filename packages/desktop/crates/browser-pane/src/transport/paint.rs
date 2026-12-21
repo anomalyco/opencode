@@ -47,7 +47,7 @@ impl WirePaintBytes<'_> {
                 self.width,
                 self.height,
                 self.bgra_b64,
-                surface.allows_gpu_frame().then_some(cpu_slots),
+                (!surface.is_cpu_pixels_mode()).then_some(cpu_slots),
             )
             && frame::push_bgra(&surface, self.width, self.height, bytes, self.frame_id, self.downscaled, recycler)
         {

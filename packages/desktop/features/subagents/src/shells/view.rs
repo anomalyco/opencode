@@ -7,6 +7,7 @@ use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt;
 use session_view::palette::{Elevate as _, Pal, kit};
 use session_view::style::UI;
+use session_view::virtual_key::with_prefixed_key;
 
 use super::tail;
 use super::{Shell, dispatch};
@@ -45,7 +46,7 @@ pub fn row_of<H: SubagentsHost + 'static>(host: &H, p: &Pal, sh: &Shell, time_co
     let open = sh.clone();
     let stop_key = sh.id.clone();
     let end_el = end(host, p, &sh.id, Kind::Shell, (sh.started > 0).then(|| panel_clock(host) - sh.started), time_col_w);
-    build_row_shell(p, &format!("shell-{}", sh.id), marks::lead(p, Kind::Shell, None), &sh.command, None, end_el)
+    with_prefixed_key("shell-", &sh.id, |k| build_row_shell(p, k, marks::lead(p, Kind::Shell, None), &sh.command, None, end_el))
         .on_press(move |s: &mut H, tx: &mut Tx| select_shell(s, open.clone(), tx))
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, Kind::Shell, ev, tx))
 }
@@ -57,7 +58,7 @@ pub fn script_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, sc: &Script, ti
     let open = sc.clone();
     let stop_key = sc.id.clone();
     let end_el = end(host, p, &sc.id, Kind::Script, (sc.started > 0).then(|| panel_clock(host) - sc.started), time_col_w);
-    build_row_shell(p, &format!("script-{}", sc.id), marks::lead(p, Kind::Script, None), &sc.label, None, end_el)
+    with_prefixed_key("script-", &sc.id, |k| build_row_shell(p, k, marks::lead(p, Kind::Script, None), &sc.label, None, end_el))
         .on_press(move |s: &mut H, tx: &mut Tx| open_script(s, open.clone(), tx))
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, Kind::Script, ev, tx))
 }
@@ -72,7 +73,7 @@ pub fn media_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, m: &Media, time_
     let stop_key = m.id.clone();
     let end_el = end(host, p, &m.id, kind, (m.started > 0).then(|| panel_clock(host) - m.started), time_col_w);
     let detail = media_detail(m).map(|words| text(words).key("detail").font(UI).color(p.muted).single_line());
-    build_row_shell(p, &format!("media-{}", m.id), marks::lead(p, kind, None), &m.file, detail, end_el)
+    with_prefixed_key("media-", &m.id, |k| build_row_shell(p, k, marks::lead(p, kind, None), &m.file, detail, end_el))
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, kind, ev, tx))
 }
 
@@ -120,10 +121,27 @@ fn disarm(host: &mut dyn SubagentsHost, key: &str) {
     }
 }
 
+/// Zero-masked elapsed templates matching `session_view::subagent_card::elapsed` up to `999h 59m`.
+const TIME_MASKS: [&str; 7] = ["0s", "00s", "0m 00s", "00m 00s", "0h 00m", "00h 00m", "000h 00m"];
+
+fn time_mask_index(secs: i64) -> Option<usize> {
+    match secs {
+        0..10 => Some(0),
+        10..60 => Some(1),
+        60..600 => Some(2),
+        600..3600 => Some(3),
+        3600..36_000 => Some(4),
+        36_000..360_000 => Some(5),
+        360_000..3_600_000 => Some(6),
+        _ => None,
+    }
+}
+
 /// The Stop pill's width: its widest word, "Stop?", 6 in each side (at least the 20 pt loader).
 fn stop_w() -> f32 {
-    let words = format!("{}?", opencode_i18n::t!("session.activity.shell.stop"));
-    (rune::text::measure(&words, &[], STOP, None).0 + 12.0).ceil().max(20.0)
+    with_prefixed_key(opencode_i18n::t!("session.activity.shell.stop"), "?", |words| {
+        (rune::text::measure(words, &[], STOP, None).0 + 12.0).ceil().max(20.0)
+    })
 }
 
 /// A named agent's badge width ([`session_view::popover::badge`]).
@@ -132,11 +150,38 @@ pub(crate) fn badge_w(name: &str) -> f32 {
 }
 
 /// A row's run-time width, figures tabular so ticking moves nothing until a time gains a unit.
+/// Mirrors `session_view::subagent_card::elapsed` buckets so unit boundaries (e.g. `59m 59s` vs
+/// `1h 00m`) stay exact without allocating or reshaping per row.
 pub(crate) fn time_w(ms: Option<i64>) -> f32 {
-    ms.map_or(0.0, |ms| {
-        let t: String = elapsed(ms).chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
-        rune::text::measure(&t, &[], ELAPSED, None).0.ceil()
-    })
+    let Some(ms) = ms else { return 0.0 };
+    if let Some(idx) = time_mask_index((ms / 1000).max(0)) {
+        return rune::text::measure(TIME_MASKS[idx], &[], ELAPSED, None).0.ceil();
+    }
+    let mask: String = elapsed(ms).chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+    rune::text::measure(&mask, &[], ELAPSED, None).0.ceil()
+}
+
+/// Widest [`time_w`] across `starts` at `clock`, deduplicating the 7 common [`TIME_MASKS`]
+/// buckets with a bitmask while keeping every unit boundary exact.
+pub(crate) fn max_time_w(clock: i64, starts: impl Iterator<Item = i64>) -> f32 {
+    let mut seen = 0u8;
+    let mut max_w = 0.0f32;
+    for started in starts {
+        if started <= 0 {
+            continue;
+        }
+        let ms = clock - started;
+        if let Some(idx) = time_mask_index((ms / 1000).max(0)) {
+            let bit = 1u8 << idx;
+            if seen & bit == 0 {
+                seen |= bit;
+                max_w = max_w.max(rune::text::measure(TIME_MASKS[idx], &[], ELAPSED, None).0.ceil());
+            }
+        } else {
+            max_w = max_w.max(time_w(Some(ms)));
+        }
+    }
+    max_w
 }
 
 /// The panel's shared trailing column width for `time_col_w` (the widest [`time_w`] across rows).
@@ -360,7 +405,9 @@ fn build_stop_button_shell(p: &Pal, kind: Kind, stopping: bool, armed: bool) -> 
 }
 
 fn build_end_layout(p: &Pal, key: &str, ms: Option<i64>, time_col_w: f32, held: bool, stop: El) -> El {
-    let time = row().key("time").h_full().justify_end().center_y().children(ms.map(|ms| run_time(format!("time-{key}"), ms, ELAPSED, p.muted)));
+    let time = row().key("time").h_full().justify_end().center_y().children(ms.map(|ms| {
+        with_prefixed_key("time-", key, |k| text(elapsed(ms)).key(k).font(ELAPSED).color(p.muted))
+    }));
     if session_view::style::hover_none() {
         let stop_touch_w = stop_w().max(TOUCH_STOP_MIN_W);
         return row()
@@ -524,8 +571,7 @@ fn build_detail_sections(host: &dyn SubagentsHost, p: &Pal, content: DetailConte
 }
 
 fn build_panel_frame(knobs: &Knobs, p: &Pal, id: &str, label: &'static str, header: El, output: El) -> El {
-    col()
-        .key(format!("activity-panel-{id}"))
+    with_prefixed_key("activity-panel-", id, |k| col().key(k))
         .role("menu")
         .label_static(label)
         .above(format!("activity-chip-{id}"), 8.0)

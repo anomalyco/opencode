@@ -28,13 +28,11 @@ use rune_kit::ButtonVariant;
 use crate::App;
 use crate::palette::{Pal, kit};
 use crate::surfaces::split::{
-    LoadPhase, reload_browser_page, skeleton_bar, slot_failed_stale, toast_load_failure, wake_app,
+    LoadPhase, WakeGate, arm_deadline, build_poll_waker, reload_browser_page, skeleton_bar,
+    slot_failed_stale, toast_load_failure, wake_app,
 };
 use crate::widgets;
-use wake::{
-    NARROW_WAKE_KEY, StampedOrigin, WakeGate, arm_deadline, backoff_secs, build_poll_waker,
-    schedule_later,
-};
+use wake::{NARROW_WAKE_KEY, StampedOrigin, backoff_secs, schedule_later};
 
 const SURFACE_NAME: &str = "mobile navigation";
 

@@ -14,6 +14,10 @@
 
 #![forbid(unsafe_code)]
 
+use std::fmt;
+
+use serde::de::{Deserializer, Error, Unexpected, Visitor};
+
 mod color;
 mod generated;
 pub mod lenient;
@@ -28,6 +32,50 @@ pub use macros::Record;
 pub use props::{PropSpec, PropType, PropsSpec};
 pub use service::{FieldSpec, MethodSpec, ParamSpec, ServiceSpec, SignalSpec, method_half_error, service_half_error};
 pub use version::{Compat, ContractVersion};
+
+struct StringEnumVisitor {
+    name: &'static str,
+    expected: &'static [&'static str],
+    parse: fn(&str) -> Option<usize>,
+}
+
+impl Visitor<'_> for StringEnumVisitor {
+    type Value = Result<usize, String>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a string")
+    }
+
+    fn visit_str<E: Error>(self, v: &str) -> Result<Self::Value, E> {
+        Ok((self.parse)(v).ok_or_else(|| unknown_enum_variant(self.name, v, self.expected)))
+    }
+
+    fn visit_bytes<E: Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+        match std::str::from_utf8(v) {
+            Ok(s) => self.visit_str(s),
+            Err(_) => Err(E::invalid_value(Unexpected::Bytes(v), &self)),
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn unknown_enum_variant(name: &'static str, got: &str, expected: &'static [&'static str]) -> String {
+    format!("unknown {name} `{got}`, expected one of: {}", expected.join(", "))
+}
+
+/// Shared `Deserialize` entry point called by `string_enum!` expansions so every enum shares one
+/// non-generic serde visitor per deserializer type.
+#[doc(hidden)]
+#[inline(never)]
+pub fn deserialize_string_enum<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    name: &'static str,
+    expected: &'static [&'static str],
+    parse: fn(&str) -> Option<usize>,
+) -> Result<usize, D::Error> {
+    deserializer.deserialize_str(StringEnumVisitor { name, expected, parse })?.map_err(D::Error::custom)
+}
 
 /// The files an author's editor needs, by path relative to a plugins folder, for
 /// `opencode-desktop --write-plugin-types <dir>`.

@@ -6,14 +6,13 @@
 //! (`Transition::hold_layout`). Undo / ⇧⌘T reopen: the tab's page opens with the tab held out of
 //! the strip, then its slot opens and it fades in. Under Reduce Motion the tab changes instantly.
 
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod diff_split;
-
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::servers::ServerKey;
-use rune::{AnimExt as _, Spring, Tx};
+use rune::{AnimExt as _, Spring, Tx, WakeKey};
 
 use crate::App;
 use crate::archive_trail::TabWas;
@@ -26,8 +25,10 @@ struct PendingClose {
     archived_only: bool,
 }
 
+/// Per-instance even `WakeKey` allocator (`0x0700_0100_...`, step `+2`) for strip-motion settles.
+static NEXT_STRIP_MOTION_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0100_0000_0000);
+
 /// The strip's half of a change whose page went first.
-#[derive(Default)]
 pub struct Pending {
     /// Tabs to close, their pages already left.
     close: Vec<PendingClose>,
@@ -35,6 +36,20 @@ pub struct Pending {
     coming: Vec<String>,
     /// When the page changed (updated untracked while waiting on a held page).
     at: Cell<f64>,
+    wake_key: WakeKey,
+    wake_armed: Cell<bool>,
+}
+
+impl Default for Pending {
+    fn default() -> Self {
+        Self {
+            close: Vec::new(),
+            coming: Vec::new(),
+            at: Cell::new(0.0),
+            wake_key: WakeKey::new(NEXT_STRIP_MOTION_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+            wake_armed: Cell::new(false),
+        }
+    }
 }
 
 pub static STRIP_MOTION: Slot<Pending> = Slot::new();
@@ -55,11 +70,6 @@ impl Feature<App> for StripMotionFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&STRIP_MOTION);
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            builder.add_setup("diff_render.waker", diff_split::setup_waker);
-            builder.add_close("diff_render.close", diff_split::on_close);
-        }
         builder.schedule(crate::tick::stage::REACT_SHELL, "strip-motion.poll", |s, _, tx| poll(s, tx));
     }
 }
@@ -69,7 +79,9 @@ fn queue_close(s: &mut App, uid: &str, archived_only: bool, tx: &mut Tx) {
         return;
     }
     if s.kernel.slots.untracked(&STRIP_MOTION).coming.iter().any(|u| u == uid) {
-        s.kernel.slots.get_mut(&STRIP_MOTION).coming.retain(|u| u != uid);
+        let pending = s.kernel.slots.get_mut(&STRIP_MOTION);
+        pending.coming.retain(|u| u != uid);
+        cancel_if_empty(pending, tx);
         s.close_tab(uid, tx);
         return;
     }
@@ -117,7 +129,9 @@ pub(crate) fn cancel_closing_tab(s: &mut App, tx: &mut Tx) -> bool {
         let Some(pos) = pending.close.iter().rposition(|c| !c.archived_only) else {
             return false;
         };
-        pending.close.remove(pos).uid
+        let uid = pending.close.remove(pos).uid;
+        cancel_if_empty(pending, tx);
+        uid
     };
     s.select_tab(&uid, tx);
     true
@@ -151,7 +165,9 @@ pub(crate) fn restore(s: &mut App, server: &ServerKey, id: &str, was: TabWas, tx
     }
     let uid = crate::tabs::session_uid(server, id);
     if closing_uid(s, &uid) {
-        s.kernel.slots.get_mut(&STRIP_MOTION).close.retain(|c| c.uid != uid);
+        let pending = s.kernel.slots.get_mut(&STRIP_MOTION);
+        pending.close.retain(|c| c.uid != uid);
+        cancel_if_empty(pending, tx);
         if was == TabWas::Shown {
             s.select_tab(&uid, tx);
         }
@@ -190,31 +206,58 @@ pub(crate) fn closing_uid(s: &App, uid: &str) -> bool {
     s.kernel.slots.get(&STRIP_MOTION).close.iter().any(|c| c.uid == uid)
 }
 
+fn arm_wake(pending: &Pending, due: f64, tx: &mut Tx) {
+    if due.is_finite() {
+        pending.wake_armed.set(true);
+        tx.wake_at_key(pending.wake_key, due);
+    } else if pending.wake_armed.get() {
+        pending.wake_armed.set(false);
+        tx.cancel_wake(pending.wake_key);
+    }
+}
+
+fn cancel_if_empty(pending: &Pending, tx: &mut Tx) {
+    if pending.close.is_empty() && pending.coming.is_empty() && pending.wake_armed.get() {
+        pending.wake_armed.set(false);
+        tx.cancel_wake(pending.wake_key);
+    }
+}
+
 fn later<'a>(s: &'a mut App, tx: &mut Tx) -> &'a mut Pending {
     let now = *s.clock;
-    tx.wake_after(std::time::Duration::from_secs_f64(AFTER_PAGE));
     let pending = s.kernel.slots.get_mut(&STRIP_MOTION);
     pending.at.set(now);
+    arm_wake(pending, now + AFTER_PAGE, tx);
     pending
 }
 
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let pending = s.kernel.slots.untracked(&STRIP_MOTION);
     if pending.close.is_empty() && pending.coming.is_empty() {
+        cancel_if_empty(pending, tx);
         return false;
     }
     // A page held while its messages load lands with a settle: the strip waits past it.
     if s.opening.as_ref().is_some_and(|o| !o.loading()) {
-        pending.at.set(*s.clock);
-        tx.wake_after(std::time::Duration::from_secs_f64(AFTER_PAGE));
+        let now = *s.clock;
+        pending.at.set(now);
+        arm_wake(pending, now + AFTER_PAGE, tx);
         return false;
     }
-    let wait = pending.at.get() + AFTER_PAGE - *s.clock;
-    if wait > 0.0 {
-        tx.wake_after(std::time::Duration::from_secs_f64(wait));
+    let due = pending.at.get() + AFTER_PAGE;
+    if due > *s.clock {
+        arm_wake(pending, due, tx);
         return false;
     }
-    let Pending { close, coming, .. } = std::mem::take(s.kernel.slots.get_mut(&STRIP_MOTION));
+    let (close, coming) = {
+        let pending = s.kernel.slots.get_mut(&STRIP_MOTION);
+        pending.at.set(0.0);
+        if pending.wake_armed.get() {
+            pending.wake_armed.set(false);
+            tx.cancel_wake(pending.wake_key);
+        }
+        (std::mem::take(&mut pending.close), std::mem::take(&mut pending.coming))
+    };
     let drain = apply_pending_closes(s, close, &coming, tx);
     if drain.moved && !drain.settled {
         if *s.appearance_state.reduced_motion {
@@ -247,10 +290,28 @@ fn apply_pending_closes(s: &mut App, close: Vec<PendingClose>, coming: &[String]
     };
     // Tabs behind the page first, so a shown one's successor is none of them.
     let current = s.current_tab();
+    let mut tab_index: Option<HashMap<String, (ServerKey, String)>> = (close.len() > 2 && s.tabs.len() > 8).then(|| {
+        let mut wanted: HashSet<&str> = close.iter().map(|c| c.uid.as_str()).collect();
+        let mut map = HashMap::with_capacity(wanted.len());
+        for t in s.tabs.iter() {
+            let uid = t.uid_str();
+            if wanted.remove(uid) {
+                map.insert(uid.to_owned(), (t.server.clone(), t.id.clone()));
+                if wanted.is_empty() {
+                    break;
+                }
+            }
+        }
+        map
+    });
     let (shown, behind): (Vec<PendingClose>, Vec<PendingClose>) =
         close.into_iter().partition(|c| Some(&c.uid) == current.as_ref());
     for entry in behind.into_iter().chain(shown) {
-        let Some((server, id)) = s.tabs.iter().find(|t| t.uid_eq(&entry.uid)).map(|t| (t.server.clone(), t.id.clone())) else {
+        let target = match tab_index.as_ref() {
+            Some(index) => index.get(&entry.uid).cloned(),
+            None => s.tabs.iter().find(|t| t.uid_eq(&entry.uid)).map(|t| (t.server.clone(), t.id.clone())),
+        };
+        let Some((server, id)) = target else {
             continue;
         };
         let was_shown = s.current_tab().as_deref() == Some(entry.uid.as_str());
@@ -271,6 +332,9 @@ fn apply_pending_closes(s: &mut App, close: Vec<PendingClose>, coming: &[String]
         // Shown again meanwhile, it closes as a tab does: its page changes and lands at once.
         drain.settled |= was_shown;
         drain.moved |= !was_shown && !coming.contains(&entry.uid);
+        if let Some(index) = tab_index.as_mut() {
+            index.remove(&entry.uid);
+        }
         s.close_tab(&entry.uid, tx);
     }
     drain

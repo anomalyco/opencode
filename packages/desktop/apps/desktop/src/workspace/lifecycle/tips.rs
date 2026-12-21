@@ -1,9 +1,11 @@
 //! Desktop host adapter for `opencode-feature-tips` (`features/tips`).
 
-// `deny` instead of `forbid`: `table_split` expands `#[rune::split]` with `#[allow(unsafe_code)]`
-// under `all(target_arch = "wasm32", rune_wasm_split)`.
+// `deny` instead of `forbid`: `table_split` and `media_split` expand `#[rune::split]` with
+// `#[allow(unsafe_code)]` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod media_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod table_split;
 
@@ -92,7 +94,11 @@ impl Feature<App> for TipsFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&TIPS);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        table_split::register(builder);
+        {
+            table_split::register(builder);
+            builder.add_setup("attachment_media.waker", media_split::setup_waker);
+            builder.add_setup("popup_menus.waker", crate::popup::split::setup_waker);
+        }
         // Known: reads `reconnect::down` via `is_connected()`.
         builder
             .schedule(crate::tick::stage::REACT_STATUS, "tips.poll", |s, _, tx| poll_system(s, tx))

@@ -1,7 +1,7 @@
 //! Lazy `wasm32` loader for `themes.json` (~332 KiB).
 //!
-//! Frame 1 paints the default `oc-2` theme immediately from `palette.rs`'s embedded `theme.json`
-//! plus `oc-2`'s compact overlay tokens below, while bundled non-default theme `(id, name)`
+//! Frame 1 paints the default `oc-2` theme immediately from `palette::default_oc2`'s pre-parsed
+//! RGBA tables without fetching `themes.json`, while bundled non-default theme `(id, name)`
 //! headers keep saved theme preferences and Settings › Appearance swatches intact. The full
 //! `themes.json` catalog is fetched asynchronously on demand via an explicit state machine and
 //! wakes the window once parsed.
@@ -15,10 +15,6 @@ use super::{AssetJson, DEFAULT, GENERATION, Head, Info, LIST, ThemeSource, Token
 const THEMES_URL: &str = "themes.json";
 /// Upper bound on fetched `themes.json` bytes (~332 KiB in practice).
 const MAX_THEMES_JSON_BYTES: u64 = 4 * 1024 * 1024;
-
-/// Inline default (`oc-2`) overlay tokens so Frame 1 renders exact syntax/v1 colours without
-/// fetching the 332 KiB bundled theme catalog.
-static DEFAULT_OC2_JSON: &str = r##"{"id":"oc-2","name":"OpenCode","light":{"text-stronger":"#171717ff","text-strong":"#171717ff","text-base":"#6f6f6fff","text-weak":"#8f8f8fff","background-stronger":"#fcfcfcff","surface-raised-stronger-non-alpha":"#ffffffff","surface-raised-base-hover":"#edededff","icon-base":"#8f8f8fff","icon-weak-base":"#c7c7c7ff","icon-warning-base":"#f9b13fff","icon-interactive-base":"#054dfdff","syntax-comment":"#5c5c5cff","syntax-string":"#198b43ff","syntax-keyword":"#c83d8bff","syntax-primitive":"#c83d8bff","syntax-property":"#d16427ff","syntax-type":"#5230c2ff","syntax-constant":"#007b80ff","syntax-punctuation":"#6f6f6fff","syntax-operator":"#6f6f6fff","syntax-regexp":"#6f6f6fff","syntax-info":"#8c1896ff","syntax-variable":"#171717ff","syntax-diff-add":"#198b43ff","syntax-diff-delete":"#b82d35ff"},"dark":{"text-stronger":"#edededff","text-strong":"#edededff","text-base":"#a0a0a0ff","text-weak":"#707070ff","background-stronger":"#151515ff","surface-raised-stronger-non-alpha":"#191919ff","surface-raised-base-hover":"#282828ff","icon-base":"#7e7e7eff","icon-weak-base":"#343434ff","icon-warning-base":"#c78b05ff","icon-interactive-base":"#1456f7ff","syntax-comment":"#aeaeaeff","syntax-string":"#96e3a6ff","syntax-keyword":"#f799c6ff","syntax-primitive":"#f799c6ff","syntax-property":"#ffc1a4ff","syntax-type":"#9e99f7ff","syntax-constant":"#93e9f6ff","syntax-punctuation":"#707070ff","syntax-operator":"#707070ff","syntax-regexp":"#a0a0a0ff","syntax-info":"#facffeff","syntax-variable":"#edededff","syntax-diff-add":"#6bd586ff","syntax-diff-delete":"#f17471ff"}}"##;
 
 /// Bundled non-default theme `(id, name)` headers in `themes.json` picker order so saved theme
 /// preferences and the Appearance picker render immediately while tokens stay unloaded.
@@ -155,7 +151,7 @@ static WAKE: Mutex<WakeState> = Mutex::new(WakeState::Unregistered);
 
 fn default_oc2_tokens() -> Tokens {
     Tokens::Asset {
-        json: AssetJson::Static(DEFAULT_OC2_JSON),
+        json: AssetJson::Static(crate::palette::default_oc2::oc2_json()),
         read: RwLock::new(None),
     }
 }

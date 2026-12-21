@@ -4,7 +4,7 @@
 use opencode_ui::keymap::{logo_held, modifier_label};
 use rune::{
     Anim, Cursor, Drag, El, KeyEvent, Phase, PointerButton, PointerEvent, RegionToken, Spring,
-    TextStyle, Transition, Tx, WheelEvent, el, icon, row, text,
+    TextStyle, Transition, Tx, WakeKey, WheelEvent, el, icon, row, text,
 };
 use opencode_ui::style::composer_fill;
 use opencode_ui::palette::{Elevate as _, Pal};
@@ -15,11 +15,29 @@ use terminal::{
 };
 
 use super::{SCROLLBAR_W, edge, hover_cache};
+use crate::memory::WindowWakes;
 use crate::mount::{EdgeScroll, TextDrag};
-use crate::{HoverLink, TerminalSurfaceHost, links, menu, ops, side_ops};
+use crate::{HoverLink, TerminalPane, TerminalSurfaceHost, links, menu, ops, side_ops};
 
 const INSTANT: Anim = Anim::INSTANT;
 const QUOTE_BUTTON: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
+
+/// Unique even ASCII `WakeKey` (`b"trm_edgd"`, LSB `0`) for terminal drag edge-scroll ticks.
+const TERM_EDGE_SCROLL_WAKE_KEY: WakeKey = WakeKey::new(0x7472_6d5f_6564_6764);
+
+thread_local! {
+    static EDGE_SCROLL_WAKES: WindowWakes = const { WindowWakes::new() };
+}
+
+fn sync_edge_scroll_wake(pane: &TerminalPane, tx: &mut Tx) {
+    let earliest = pane
+        .workspaces
+        .values()
+        .flat_map(|ws| ws.tabs.iter())
+        .filter_map(|t| t.edge_scroll.get().and_then(|e| e.due.is_finite().then_some(e.due)))
+        .reduce(f64::min);
+    EDGE_SCROLL_WAKES.with(|w| w.sync(&pane.dirty_flag, TERM_EDGE_SCROLL_WAKE_KEY, earliest, tx));
+}
 
 #[derive(Clone)]
 pub(super) struct ViewportInput {
@@ -223,6 +241,9 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 }),
                 Phase::Up => t.drag.set(TextDrag::Idle),
             }
+            if t.edge_scroll.take().is_some() {
+                sync_edge_scroll_wake(pane, tx);
+            }
             let cmd = logo_held(mods);
             let key = (col, row, pack_mouse_state(button, mods.shift, mods.ctrl, mods.alt, cmd));
             let skip = matches!(d.phase, Phase::Move)
@@ -303,7 +324,6 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                     let prev_drag = t.drag.get();
                     let extending = prev_drag == TextDrag::Extending;
                     t.drag.set(TextDrag::Idle);
-                    t.edge_scroll.set(None);
                     // Ctrl+click (⌘-click on macOS) or Shift+click follows a link: the cell's OSC 8
                     // target, else an address (or a file reference with Ctrl/⌘) under the pointer.
                     // Shift routes web links to the system browser (`terminal-key-event.ts:44,51`).
@@ -322,16 +342,18 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
             // ([`poll_edge_scroll`]) until it moves back inside or lets go.
             if held {
                 let dir = edge::edge_dir(d.y - input.origin.1, input.avail_h);
-                let next_edge = match t.edge_scroll.get() {
+                let prev_edge = t.edge_scroll.get();
+                let next_edge = match prev_edge {
                     _ if dir == 0 => None,
                     Some(e) if e.dir == dir => Some(e),
-                    _ => {
-                        let due = tx.clock() + edge::STEP_SECS;
-                        tx.wake_at(due);
-                        Some(EdgeScroll { dir, due, block: mods.alt })
-                    }
+                    _ => Some(EdgeScroll { dir, due: tx.clock() + edge::STEP_SECS, block: mods.alt }),
                 };
                 t.edge_scroll.set(next_edge);
+                if prev_edge != next_edge {
+                    sync_edge_scroll_wake(pane, tx);
+                }
+            } else if t.edge_scroll.take().is_some() {
+                sync_edge_scroll_wake(pane, tx);
             }
             if follow_link {
                 DragOutcome::FollowLink
@@ -355,16 +377,10 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
 /// auto-scroll interval does (`selection-manager.ts:797-829`). The session runs the scroll before
 /// the selection, so the edge row is the one the scroll brought into view.
 pub(crate) fn poll_edge_scroll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
-    let any_active = host
-        .terminal_untracked()
-        .workspaces
-        .values()
-        .any(|ws| ws.tabs.iter().any(|t| t.edge_scroll.get().is_some()));
-    if !any_active {
-        return false;
-    }
+    let pane = host.terminal_untracked();
     let now = tx.clock();
-    for ws in host.terminal_untracked().workspaces.values() {
+    let mut earliest: Option<f64> = None;
+    for ws in pane.workspaces.values() {
         for t in &ws.tabs {
             let Some(mut e) = t.edge_scroll.get() else { continue };
             let drag = t.drag.get();
@@ -396,9 +412,12 @@ pub(crate) fn poll_edge_scroll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
                 e.due = now + edge::STEP_SECS;
                 t.edge_scroll.set(Some(e));
             }
-            tx.wake_at(e.due);
+            if e.due.is_finite() {
+                earliest = Some(earliest.map_or(e.due, |prev| prev.min(e.due)));
+            }
         }
     }
+    EDGE_SCROLL_WAKES.with(|w| w.sync(&pane.dirty_flag, TERM_EDGE_SCROLL_WAKE_KEY, earliest, tx));
     false
 }
 
@@ -577,6 +596,9 @@ fn handle_hover_change(
             return;
         };
         t.retained.last_mouse_cell.set(None);
+        if !t.drag.get().is_selecting() && t.edge_scroll.take().is_some() {
+            sync_edge_scroll_wake(pane, tx);
+        }
         let (pc, pr) = match t.hover.get() {
             HoverLink::None => {
                 tx.live_only();
