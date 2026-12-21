@@ -20,7 +20,7 @@ import { SharedCache } from "../../shared-cache.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredAPIKey, foldProvider } from "./configured.js"
-import { fetchModels, type Listed, Rejected } from "./discovery.js"
+import { catalogModel, fetchModels, type Listed, Rejected } from "./discovery.js"
 import { fingerprint, gatewayURL } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
@@ -365,26 +365,60 @@ export const LiteLLMPlugin = define({
         provider.settings = { ...provider.settings, baseURL: state.baseURL, provider: providerID }
       })
       for (const item of state.models) {
-        const vision = item.modalities?.includes("image") ?? false
-        const pdf = item.modalities?.includes("pdf") ?? false
+        // An exposed model name is often an alias, so the underlying target decides the catalog entry first.
+        const known = [item.upstream, ...(item.targets ?? []), item.id]
+          .filter((id): id is string => id !== undefined && id.length > 0)
+          .map((id) => catalogModel(providers, id, providerID))
+          .find((model) => model !== undefined)
+        if (known?.type !== undefined && known.type !== "chat" && !configured.models.has(item.id)) continue
         providers.models.update(providerID, item.id, (model) => {
           model.modelID = Model.ID.make(item.id)
-          model.name = item.id
-          // Tools and media stay off unless LiteLLM reports them, so a text-only model never receives an image. A model
-          // written in config keeps its own when LiteLLM can't report any, as it did before LiteLLM was built in.
-          if (!item.plain || !configured.models.has(item.id))
+          model.name = known?.name ?? item.id
+          // LiteLLM's tools and media win, and what it doesn't report comes from models.dev. Without anyone's word on
+          // the model, tools stay off so a text-only model never receives an image. A model written in config keeps its
+          // own when LiteLLM can't report any, as it did before LiteLLM was built in.
+          if (!item.plain || !configured.models.has(item.id)) {
+            const reported = item.modalities?.filter((input) => input !== "text") ?? []
+            const inputs = item.modalities
+              ? ["text", ...reported]
+              : known
+                ? known.capabilities.input.filter(
+                    (input) =>
+                      !(model.package ?? modelPackage).endsWith("openai-compatible") ||
+                      input === "text" ||
+                      input === "image" ||
+                      (input === "pdf" && reported.includes("pdf")),
+                  )
+                : ["text" as const]
             model.capabilities = {
-              tools: item.tools ?? false,
-              input: ["text", ...(vision ? ["image"] : []), ...(pdf ? ["pdf"] : [])],
+              tools: item.tools ?? known?.capabilities.tools ?? false,
+              input: inputs,
               output: ["text"],
+              ...(known?.capabilities.temperature === undefined ? {} : { temperature: known.capabilities.temperature }),
             }
+          }
+          if (known) {
+            if (known.family) model.family = known.family
+            model.limit = { ...known.limit }
+            model.time = { ...known.time }
+            model.status = known.status
+          }
           if (item.context) model.limit.context = item.context
           if (item.output) model.limit.output = item.output
           if (item.cost) model.cost = [item.cost]
           // LiteLLM forwards Claude's `cache_control` breakpoints to Anthropic, Bedrock and Vertex.
           if ((item.upstream ?? item.id).toLowerCase().includes("claude"))
             model.compatibility = { cacheFormat: "anthropic", ...model.compatibility }
-          if (item.reasoning === true) model.variants = [...Variant.resolve({ ...model, package: modelPackage })]
+          const effort = known?.variants.length ? known.variants.map((variant) => variant.id) : undefined
+          const reasoning = item.reasoning ?? effort !== undefined
+          model.variants = reasoning
+            ? [
+                ...Variant.resolve(
+                  { ...model, package: modelPackage },
+                  effort ? Variant.supports({ supported: true, effort }) : undefined,
+                ),
+              ]
+            : []
         })
       }
     })

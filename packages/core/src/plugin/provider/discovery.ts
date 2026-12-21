@@ -20,6 +20,8 @@ import type { PluginInternal } from "../internal.js"
 import { configuredAPIKey, foldProvider } from "./configured.js"
 import { catalogModel, chatAuth, fingerprint } from "./gateway.js"
 
+export { catalogModel }
+
 // These discover their models in their own plugins.
 const owned = new Set(["bifrost", "kong", "litellm", "portkey"])
 const openaiCompatible = "@opencode/ai/providers/openai-compatible"
@@ -32,6 +34,8 @@ export interface Listed {
   readonly id: string
   /** The model the gateway sends it to, when the gateway says. */
   readonly upstream?: string
+  /** Other model names the gateway says its target goes by, for finding it on models.dev. */
+  readonly targets?: readonly string[]
   /** From a plain list that reports no capabilities, such as LiteLLM's `/v1/models` fallback. */
   readonly plain?: boolean
   readonly chat?: boolean
@@ -116,12 +120,20 @@ const decodeOpenRouter = Schema.decodeUnknownOption(OpenRouterModel)
 const LiteLLMList = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
 const Deployment = Schema.Struct({
   model_name: Schema.NonEmptyString,
+  model: Schema.optional(Schema.NullOr(Schema.String)),
+  base_model: Schema.optional(Schema.NullOr(Schema.String)),
   litellm_params: Schema.optional(
-    Schema.NullOr(Schema.Struct({ model: Schema.optional(Schema.NullOr(Schema.String)) })),
+    Schema.NullOr(
+      Schema.Struct({
+        model: Schema.optional(Schema.NullOr(Schema.String)),
+        base_model: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
   ),
   model_info: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
+        base_model: Schema.optional(Schema.NullOr(Schema.String)),
         mode: Schema.optional(Schema.NullOr(Schema.String)),
         max_input_tokens: Count,
         max_output_tokens: Count,
@@ -141,6 +153,8 @@ const decodeDeployment = Schema.decodeUnknownOption(Deployment)
 const decodeLiteLLMListed = Schema.decodeUnknownOption(
   Schema.Struct({
     id: Schema.NonEmptyString,
+    model: Schema.optional(Schema.NullOr(Schema.String)),
+    base_model: Schema.optional(Schema.NullOr(Schema.String)),
     mode: Schema.optional(Schema.NullOr(Schema.String)),
     max_input_tokens: Count,
     max_output_tokens: Count,
@@ -460,15 +474,19 @@ export function fetchModels(
     Effect.map((response) =>
       response.data
         .flatMap((raw) => Option.toArray(decodeLiteLLMListed(raw)))
-        .map(
-          (item): Listed => ({
+        .map((item): Listed => {
+          const targets = [item.model, item.base_model].filter(
+            (target): target is string => typeof target === "string" && target.length > 0,
+          )
+          return {
             id: item.id,
             plain: true,
+            ...(targets.length > 0 ? { targets } : {}),
             ...(item.mode ? { chat: chatModes.has(item.mode) } : {}),
             ...positive("context", item.max_input_tokens),
             ...positive("output", item.max_output_tokens),
-          }),
-        ),
+          }
+        }),
     ),
   )
   return get(url, LiteLLMList).pipe(
@@ -554,9 +572,23 @@ function litellm(deployments: readonly (typeof Deployment.Type)[]) {
     const input = typeof first?.input_cost_per_token === "number" ? perToken(first.input_cost_per_token) : undefined
     const output = typeof first?.output_cost_per_token === "number" ? perToken(first.output_cost_per_token) : undefined
     const upstream = items[0]?.litellm_params?.model
+    const targets = Array.from(
+      new Set(
+        items.flatMap((item) =>
+          [
+            item.model,
+            item.base_model,
+            item.litellm_params?.model,
+            item.litellm_params?.base_model,
+            item.model_info?.base_model,
+          ].filter((target): target is string => typeof target === "string" && target.length > 0),
+        ),
+      ),
+    )
     return {
       id,
       ...(typeof upstream === "string" ? { upstream } : {}),
+      ...(targets.length > 0 ? { targets } : {}),
       chat: infos.every((info) => !info.mode || chatModes.has(info.mode)),
       ...positive("context", least(infos.map((info) => info.max_input_tokens))),
       ...positive("output", least(infos.map((info) => info.max_output_tokens))),
