@@ -102,7 +102,7 @@ pub(crate) fn offer_tracked(s: &mut App, title: &str, what: Undoable) -> Option<
         return None;
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if !split::can_accept() { return None; }
+    if !split::can_accept() { restore_deferred(s, what, &mut Tx::default()); return None; }
     let toast = crate::status_toast::undoable(s, title);
     if toast == 0 {
         commit_now(s, what);
@@ -224,16 +224,20 @@ fn key_impl(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.key_repeat() {
         return true;
     }
-    if winner == Source::Sections {
-        return crate::tabs::sections::run_undo(s, redo, tx);
-    }
+    if winner == Source::Sections { return crate::tabs::sections::run_undo(s, redo, tx); }
+    archive_step_impl(s, redo, now, tx);
+    true
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+fn archive_step_impl(s: &mut App, redo: bool, now: f64, tx: &mut Tx) {
     if redo {
         if let Some(archive_trail::Effect::Archive(sessions)) = s.composer_ext.undos.trail.step(archive_trail::Event::Redo) {
             for (server, id) in sessions {
                 crate::servers::runtime::with_server(s, &server, |s| s.archive_session_as(&id, By::Redo, tx));
             }
         }
-        return true;
+        return;
     }
     if let Some(archive_trail::Effect::Unarchive(batch)) = s.composer_ext.undos.trail.step(archive_trail::Event::Undo { now }) {
         dismiss_offer_impl(s, batch.toast);
@@ -245,7 +249,6 @@ fn key_impl(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         };
         crate::status_toast::say(s, title, "");
     }
-    true
 }
 
 /// Whether `ev` is Undo (`Some(false)`) or Redo: ⌘Z and ⇧⌘Z, and Ctrl+Y off macOS.
@@ -450,6 +453,16 @@ fn commit(s: &mut App, what: Undoable, tx: &mut Tx) {
     }
 }
 
+fn restore_deferred(s: &mut App, what: Undoable, tx: &mut Tx) {
+    match what {
+        Undoable::Deleted { server, session, hidden, tabs } => s.undelete(&server, &session, hidden, tabs, tx),
+        Undoable::DeletedMany(all) => {
+            for entry in all.into_iter().rev() { s.undelete(&entry.server, &entry.session, entry.hidden, entry.tabs, tx); }
+        }
+        _ => {}
+    }
+}
+
 fn run(s: &mut App, what: Undoable, toast: u64, tx: &mut Tx) {
     match what {
         Undoable::DraftTab { draft } => s.reopen_closed(Some(&draft), false, tx),
@@ -458,17 +471,12 @@ fn run(s: &mut App, what: Undoable, toast: u64, tx: &mut Tx) {
         // Its batch is the trail's (`pressed`).
         Undoable::Archived => {}
         Undoable::Server { server, index } => crate::servers::put_back(server, index),
-        Undoable::Deleted { server, session, hidden, tabs } => s.undelete(&server, &session, hidden, tabs, tx),
+        other @ (Undoable::Deleted { .. } | Undoable::DeletedMany(_)) => restore_deferred(s, other, tx),
         Undoable::Unqueued { server, session, removed } => {
             let _ = crate::servers::runtime::with_server(s, &server, |s| s.unwithdraw(&session, removed));
         }
         Undoable::Comment(discarded) => s.restore_discarded_comment(discarded, tx),
         Undoable::Sections(doc) => crate::tabs::sections::put_back(s, *doc, toast),
-        Undoable::DeletedMany(all) => {
-            for entry in all.into_iter().rev() {
-                s.undelete(&entry.server, &entry.session, entry.hidden, entry.tabs, tx);
-            }
-        }
         Undoable::Snoozed { uid, shown } => crate::tabs::snooze::wake(s, &uid, crate::tabs::snooze::How::Undone { shown }, tx),
     }
 }
