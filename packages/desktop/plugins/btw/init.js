@@ -32,10 +32,125 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     // Ids handed out by this window, so two asks in one millisecond differ.
     let counter = 0;
+    const hasOwn = Object.prototype.hasOwnProperty;
+    const MAX_OWNERS = 256;
+    const MAX_PARENT_HOPS = 32;
+    const owners = Object.create(null);
+    const ownerOrder = [];
+
+    function rememberOwner(id, sid) {
+        if (!id || !sid) {
+            return;
+        }
+        if (!hasOwn.call(owners, id)) {
+            ownerOrder.push(id);
+            if (ownerOrder.length > MAX_OWNERS) {
+                delete owners[ownerOrder.shift()];
+            }
+        }
+        owners[id] = sid;
+    }
+
+    function forgetOwner(id) {
+        if (!id || !hasOwn.call(owners, id)) {
+            return;
+        }
+        delete owners[id];
+        const idx = ownerOrder.indexOf(id);
+        if (idx !== -1) {
+            ownerOrder.splice(idx, 1);
+        }
+    }
 
     function saved(session) {
         const v = chats.Get(session);
-        return v && typeof v === "object" && Array.isArray(v.chats) ? v.chats : [];
+        const list = v && typeof v === "object" && Array.isArray(v.chats) ? v.chats : [];
+        if (session) {
+            for (const c of list) {
+                if (c && c.id) {
+                    rememberOwner(c.id, session);
+                }
+            }
+        }
+        return list;
+    }
+
+    // Anchors a side question to the open tab's root session when asked inside a subagent so the
+    // shared side strip keeps listing it across parent/subagent navigation.
+    function stripSession(sid) {
+        if (!sid) {
+            return sid;
+        }
+        const open = Object.create(null);
+        const list = Sessions.Open();
+        if (Array.isArray(list)) {
+            for (const s of list) {
+                if (s && s.id) {
+                    open[s.id] = true;
+                }
+            }
+        }
+        if (hasOwn.call(open, sid)) {
+            return sid;
+        }
+        const visited = Object.create(null);
+        let cur = sid;
+        for (let i = 0; i < MAX_PARENT_HOPS && cur && !hasOwn.call(visited, cur); i++) {
+            visited[cur] = true;
+            const info = Sessions.Get(cur);
+            const parent = info && info.parentId ? info.parentId : "";
+            if (!parent) {
+                break;
+            }
+            cur = parent;
+        }
+        return hasOwn.call(open, cur) ? cur : sid;
+    }
+
+    // Resolves the session owning chat `id`. Steady-state calls hit `owners` or `saved(session)`
+    // (`Dep::Store` only) so the host's `PANEL_TABS_STAMP` / `PANELS_POLL_CLEAN` fast keys stay on.
+    function owner(session, id) {
+        if (!session || !id) {
+            return session;
+        }
+        if (hasOwn.call(owners, id)) {
+            return owners[id];
+        }
+        if (machine.tab(state, saved(session), session, id) != null) {
+            rememberOwner(id, session);
+            return session;
+        }
+        const checked = Object.create(null);
+        checked[session] = true;
+        let cur = session;
+        for (let i = 0; i < MAX_PARENT_HOPS && cur; i++) {
+            const info = Sessions.Get(cur);
+            const parent = info && info.parentId ? info.parentId : "";
+            if (!parent || hasOwn.call(checked, parent)) {
+                break;
+            }
+            checked[parent] = true;
+            cur = parent;
+            if (machine.tab(state, saved(cur), cur, id) != null) {
+                rememberOwner(id, cur);
+                return cur;
+            }
+        }
+        const open = Sessions.Open();
+        if (Array.isArray(open)) {
+            for (const s of open) {
+                const openId = s && s.id ? s.id : "";
+                if (!openId || hasOwn.call(checked, openId)) {
+                    continue;
+                }
+                checked[openId] = true;
+                if (machine.tab(state, saved(openId), openId, id) != null) {
+                    rememberOwner(id, openId);
+                    return openId;
+                }
+            }
+        }
+        return session;
     }
 
     function update(session, f) {
@@ -60,11 +175,11 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    function generate(session, id, attempt, question) {
+    function generate(session, target, id, attempt, question) {
         // No client deadline: the server ends a stalled request with the provider's timeouts and
         // answers it as a failure (`packages/gui-plugins/src/btw/model.ts`, `opencode#67674`).
         task.spawn(async () => {
-            const res = await Server.RequestAsync("POST", `/api/session/${session}/generate`, {
+            const res = await Server.RequestAsync("POST", `/api/session/${target}/generate`, {
                 prompt: `${INSTRUCTIONS}\n\n${question}`,
             });
             if (!res.ok) {
@@ -103,17 +218,21 @@ module.exports = plugin.defineWindow((ctx) => {
         for (const effect of effects) {
             if (effect.type === "persist-question") {
                 const info = effect.info;
+                const entry = {
+                    id: effect.id,
+                    question: info.question,
+                    agent: info.agent,
+                    model: info.model,
+                    created: info.created,
+                };
+                if (info.target && info.target !== session) {
+                    entry.target = info.target;
+                }
                 update(session, (list) => {
-                    list.push({
-                        id: effect.id,
-                        question: info.question,
-                        agent: info.agent,
-                        model: info.model,
-                        created: info.created,
-                    });
+                    list.push(entry);
                 });
             } else if (effect.type === "open-tab") {
-                Layout.OpenPanel("main", { instance: effect.id });
+                Layout.OpenPanel("main", { sessionId: session, instance: effect.id });
             } else if (effect.type === "persist-answer") {
                 update(session, (list) => {
                     for (const c of list) {
@@ -137,15 +256,14 @@ module.exports = plugin.defineWindow((ctx) => {
                         }
                     }
                 });
+                forgetOwner(effect.id);
             } else if (effect.type === "generate") {
-                generate(session, effect.id, effect.attempt, effect.question);
+                generate(session, effect.target || session, effect.id, effect.attempt, effect.question);
             }
         }
     }
 
-    // The routed session's agent and model, as the app has them.
-    function routed() {
-        const s = Sessions.Routed();
+    function sessionMeta(s) {
         if (s == null || s.id === "") {
             return [null, null, null];
         }
@@ -156,6 +274,11 @@ module.exports = plugin.defineWindow((ctx) => {
         return [s, s.agent, model];
     }
 
+    // The routed session's agent and model, as the app has them.
+    function routed() {
+        return sessionMeta(Sessions.Routed());
+    }
+
     const env = {
         I18n,
         Models: ctx.GetService("Models"),
@@ -163,17 +286,37 @@ module.exports = plugin.defineWindow((ctx) => {
         System,
         state,
         saved,
+        owner,
         copied: {},
         refresh,
         unread: (session, id) => unread[`${session}\n${id}`] === true,
         retry: (session, id) => {
-            const [, agent, model] = routed();
-            dispatch(session, {
+            const sid = owner(session, id);
+            const current = state.sessions[sid] && state.sessions[sid][id];
+            const entry = machine.find(saved(sid), id);
+            const target = (current && current.info && current.info.target) || (entry && entry.target) || sid;
+            const [cur, routedAgent, routedModel] = routed();
+            let agent = routedAgent;
+            let model = routedModel;
+            if (target && (!cur || cur.id !== target)) {
+                const [, targetAgent, targetModel] = sessionMeta(Sessions.Get(target));
+                agent =
+                    (targetAgent && targetAgent !== "" ? targetAgent : null) ??
+                    (current && current.info && current.info.agent) ??
+                    (entry && entry.agent) ??
+                    routedAgent;
+                model =
+                    targetModel ??
+                    (current && current.info && current.info.model) ??
+                    (entry && entry.model) ??
+                    routedModel;
+            }
+            dispatch(sid, {
                 type: "retried",
-                session,
+                session: sid,
                 id,
                 now: System.Now(),
-                saved: machine.find(saved(session), id),
+                saved: entry,
                 agent,
                 model,
             });
@@ -201,14 +344,16 @@ module.exports = plugin.defineWindow((ctx) => {
             if (session == null) {
                 return null;
             }
+            const strip = stripSession(session.id);
             const now = System.Now();
             counter += 1;
             const id = `${now.toString(16)}${counter.toString(16).padStart(4, "0")}`;
-            dispatch(session.id, {
+            rememberOwner(id, strip);
+            dispatch(strip, {
                 type: "asked",
-                session: session.id,
+                session: strip,
                 id,
-                info: { question, created: now, agent, model },
+                info: { question, created: now, agent, model, target: session.id !== strip ? session.id : null },
             });
             return null;
         },
@@ -221,10 +366,15 @@ module.exports = plugin.defineWindow((ctx) => {
         icon: "comment",
         transient: true,
         list: (session, open) => {
-            const stored = saved(session);
+            const bySession = Object.create(null);
             const tabs = [];
             for (const id of open) {
-                const question = machine.tab(state, stored, session, id);
+                const sid = owner(session, id);
+                if (!sid) {
+                    continue;
+                }
+                const stored = hasOwn.call(bySession, sid) ? bySession[sid] : (bySession[sid] = saved(sid));
+                const question = machine.tab(state, stored, sid, id);
                 if (question) {
                     tabs.push({ instance: id, title: question });
                 }
@@ -235,8 +385,9 @@ module.exports = plugin.defineWindow((ctx) => {
             // Shown on screen, the tab's answer is read (`renderer.tsx`: `btw.seen` while the panel
             // is visible).
             const id = props.instance ?? "";
-            const key = `${props.sessionId}\n${id}`;
-            if (unread[key] && Layout.PanelState(id, props.sessionId) === "visible") {
+            const sid = owner(props.sessionId, id);
+            const key = `${sid}\n${id}`;
+            if (unread[key] && Layout.PanelState(id, sid) === "visible") {
                 delete unread[key];
                 task.defer(refresh);
             }
@@ -245,13 +396,16 @@ module.exports = plugin.defineWindow((ctx) => {
         label: (view, props) => getPanel().label(env, view, props),
         onClose: (props) => {
             if (props.instance) {
-                delete env.copied[props.instance];
-                delete unread[`${props.sessionId}\n${props.instance}`];
-                dispatch(props.sessionId, {
+                const id = props.instance;
+                const sid = owner(props.sessionId, id);
+                delete env.copied[id];
+                delete unread[`${sid}\n${id}`];
+                dispatch(sid, {
                     type: "removed",
-                    session: props.sessionId,
-                    id: props.instance,
+                    session: sid,
+                    id,
                 });
+                forgetOwner(id);
             }
         },
     });
