@@ -39,6 +39,7 @@ it.live("reports full_codemode on by default in dev builds", () =>
       data: {
         full_codemode: true,
         mcp_apps: true,
+        orchestrator: true,
         env_secrets: false,
         sidebar_multi_select: true,
         no_project: true,
@@ -53,6 +54,7 @@ it.live("reports full_codemode off by default in releases", () =>
     expect(result.body.data).toEqual({
       full_codemode: false,
       mcp_apps: false,
+      orchestrator: false,
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
@@ -67,6 +69,7 @@ it.live("follows the project's opencode.json", () =>
     expect(on.body.data).toEqual({
       full_codemode: true,
       mcp_apps: false,
+      orchestrator: false,
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
@@ -74,6 +77,7 @@ it.live("follows the project's opencode.json", () =>
     expect(off.body.data).toEqual({
       full_codemode: false,
       mcp_apps: true,
+      orchestrator: true,
       env_secrets: false,
       sidebar_multi_select: true,
       no_project: true,
@@ -92,6 +96,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
     expect(on.body.data).toEqual({
       full_codemode: true,
       mcp_apps: false,
+      orchestrator: false,
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
@@ -99,10 +104,20 @@ it.live("lets OPENCODE_FLAGS override config", () =>
     expect(off.body.data).toEqual({
       full_codemode: false,
       mcp_apps: true,
+      orchestrator: true,
       env_secrets: false,
       sidebar_multi_select: true,
       no_project: true,
     })
+  }),
+)
+
+it.live("reports orchestrator overrides in stable and dev builds", () =>
+  Effect.gen(function* () {
+    const on = yield* request({ channel: "latest", project: { experimental: { orchestrator: true } } })
+    const off = yield* request({ channel: "dev", project: { experimental: { orchestrator: false } } })
+    expect(on.body.data.orchestrator).toBe(true)
+    expect(off.body.data.orchestrator).toBe(false)
   }),
 )
 
@@ -112,6 +127,7 @@ it.live("only reports allowlisted flags", () =>
     expect(Object.keys(result.body.data)).toEqual([
       "full_codemode",
       "mcp_apps",
+      "orchestrator",
       "env_secrets",
       "sidebar_multi_select",
       "no_project",

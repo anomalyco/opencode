@@ -3378,9 +3378,20 @@ export interface ConfigApi<E = never> {
 
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
-  readonly agents?: { readonly [x: string]: { readonly model?: string | null | undefined } } | undefined
+  readonly agents?:
+    | {
+        readonly [x: string]: {
+          readonly model?: string | null | undefined
+          readonly experimental?: { readonly subagent_model?: "inherit" | string | null | undefined } | undefined
+        }
+      }
+    | undefined
   readonly experimental?:
-    | { readonly mcp_apps?: boolean | null | undefined; readonly env_secrets?: boolean | null | undefined }
+    | {
+        readonly mcp_apps?: boolean | null | undefined
+        readonly env_secrets?: boolean | null | undefined
+        readonly orchestrator?: boolean | null | undefined
+      }
     | undefined
 }
 export type ExperimentalConfigUpdateOutput = void

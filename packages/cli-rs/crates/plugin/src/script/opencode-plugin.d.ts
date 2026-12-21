@@ -1050,6 +1050,9 @@ declare module "opencode:plugin" {
     hidden: boolean
     color?: AgentColor
     steps?: number
+    experimental?: {
+      subagent_model?: ModelRef
+    }
     permissions: PermissionRuleset
   }
 
@@ -1342,6 +1345,9 @@ declare module "opencode:plugin" {
     color?: string
     steps?: number
     disabled?: boolean
+    experimental?: {
+      subagent_model?: "inherit" | ConfigModelSelectionEncoded
+    }
     permissions?: PermissionRuleset
   }
 
@@ -1502,6 +1508,7 @@ declare module "opencode:plugin" {
       browser_stream_tunnel?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
+      orchestrator?: boolean
       no_project?: boolean
       sidebar_multi_select?: boolean
       env_secrets?: boolean
@@ -1600,6 +1607,12 @@ declare module "opencode:plugin" {
       min?: number
       max?: number
     }
+  }
+
+  export type ConfigModelSelectionEncoded = ConfigModelShort | {
+    providerID: string
+    model: string
+    variant?: string
   }
 
   export type ConfigModelSettings = Record<string, unknown>
@@ -5136,10 +5149,14 @@ declare module "opencode:plugin" {
           shell?: string | null
           agents?: Record<string, {
             model?: ConfigModelShort | null
+            experimental?: {
+              subagent_model?: "inherit" | ConfigModelShort | null
+            }
           }>
           experimental?: {
             mcp_apps?: boolean | null
             env_secrets?: boolean | null
+            orchestrator?: boolean | null
           }
         }) => Promise<void>
       }

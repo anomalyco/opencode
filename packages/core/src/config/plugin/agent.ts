@@ -71,7 +71,7 @@ export const Plugin = define({
         editor.update(current.id, (agent) => agent.permissions.push(...permissions))
       }
 
-      for (const document of loaded.documents) {
+      for (const [index, document] of loaded.documents.entries()) {
         for (const [id, item] of Object.entries(document.info.agents ?? {})) {
           const agentID = Agent.ID.make(id)
           if (item.disabled) {
@@ -80,6 +80,8 @@ export const Plugin = define({
           }
 
           const exists = editor.get(agentID) !== undefined
+          // Experimental settings only adjust an existing agent; they do not define one on their own.
+          if (!exists && onlyExperimental(item) && !definedLater(loaded.documents, index, id)) continue
           editor.update(agentID, (agent) => {
             if (!exists) agent.permissions.push(...permissions)
             if (item.model !== undefined)
@@ -98,6 +100,23 @@ export const Plugin = define({
             if (item.hidden !== undefined) agent.hidden = item.hidden
             if (item.color !== undefined) agent.color = item.color
             if (item.steps !== undefined) agent.steps = item.steps
+            const subagentModel = item.experimental?.subagent_model
+            if (subagentModel === "inherit") {
+              if (agent.experimental !== undefined) {
+                delete agent.experimental.subagent_model
+                if (Object.keys(agent.experimental).length === 0) agent.experimental = undefined
+              }
+            }
+            if (subagentModel !== undefined && subagentModel !== "inherit") {
+              agent.experimental = {
+                ...agent.experimental,
+                subagent_model: {
+                  id: subagentModel.model,
+                  providerID: subagentModel.providerID,
+                  ...(subagentModel.variant === undefined ? {} : { variant: subagentModel.variant }),
+                },
+              }
+            }
             if (item.permissions !== undefined) {
               agent.permissions.push(...expandPermissions(item.permissions, global.home))
             }
@@ -107,6 +126,23 @@ export const Plugin = define({
     })
   }),
 })
+
+function onlyExperimental(item: ConfigAgent.Info) {
+  return (
+    item.experimental !== undefined &&
+    Object.entries(item).every(([key, value]) => key === "experimental" || value === undefined)
+  )
+}
+
+function definedLater(documents: readonly Document[], index: number, id: string) {
+  for (const document of documents.slice(index + 1)) {
+    const item = document.info.agents?.[id]
+    if (item === undefined) continue
+    if (item.disabled === true) return false
+    if (!onlyExperimental(item)) return true
+  }
+  return false
+}
 
 function expandPermissions(rules: Permission.Ruleset, home: string): Permission.Ruleset {
   // Expand only resources tools resolve as filesystem paths. Bash resources are raw shell text:

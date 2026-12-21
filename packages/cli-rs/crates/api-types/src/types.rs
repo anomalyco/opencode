@@ -327,6 +327,12 @@ AgentInfoMode {
 
 string_type!(AgentColor, "`Agent.Color`");
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AgentInfoExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<ModelRef>,
+}
+
 literal_enum! {
 /// `Permission.Effect`
 PermissionEffect {
@@ -365,6 +371,8 @@ pub struct AgentInfo {
     pub color: Option<AgentColor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<AgentInfoExperimental>,
     pub permissions: PermissionRuleset,
 }
 
@@ -14089,6 +14097,43 @@ pub struct ConfigEntryDocumentInfoAgentsValueRequest {
     pub body: Option<IndexMap<String, serde_json::Value>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigEntryDocumentInfoAgentsValueExperimentalSubagentModel {
+    String(String),
+    String2(ConfigModelShort),
+    Object(ConfigEntryDocumentInfoModelObject),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoAgentsValueExperimentalSubagentModel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigEntryDocumentInfoAgentsValueExperimentalSubagentModel {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::String(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::String2(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Object(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoAgentsValueExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<ConfigEntryDocumentInfoAgentsValueExperimentalSubagentModel>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoAgentsValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14109,6 +14154,8 @@ pub struct ConfigEntryDocumentInfoAgentsValue {
     pub steps: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ConfigEntryDocumentInfoAgentsValueExperimental>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionRuleset>,
 }
@@ -15006,6 +15053,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_apps: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_project: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_multi_select: Option<bool>,
@@ -15160,9 +15209,17 @@ pub struct ConfigShellOption {
 pub type ConfigShellsOutput = Vec<ConfigShellOption>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalConfigUpdateInputAgentsValueExperimental {
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExperimentalConfigUpdateInputAgentsValue {
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub model: Option<Option<ConfigModelShort>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ExperimentalConfigUpdateInputAgentsValueExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -15171,6 +15228,8 @@ pub struct ExperimentalConfigUpdateInputExperimental {
     pub mcp_apps: Option<Option<bool>>,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub env_secrets: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<Option<bool>>,
 }
 
 /// Input of `Client::experimental_config_update`.

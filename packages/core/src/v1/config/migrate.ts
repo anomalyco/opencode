@@ -58,6 +58,7 @@ export function migrateAgent(info: ConfigAgentV1.Info) {
       steps: info.steps,
       disabled: info.disable,
       permissions: permissions(info.permission),
+      experimental: info.experimental,
     }),
   )
 }
