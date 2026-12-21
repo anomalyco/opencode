@@ -19,7 +19,8 @@ pub struct Link {
 #[cfg(opencode_client_core)]
 pub fn parse(value: &str) -> Option<Link> {
     let parsed = opencode_client_core::server::pairing::parse_direct_connect_url(value).ok()?;
-    Some(Link { server: parsed.urls.into_iter().next()?, code: parsed.code })
+    let [server] = <[String; 1]>::try_from(parsed.urls).ok()?;
+    Some(Link { server, code: parsed.code })
 }
 
 /// Reads a direct connect link, or None when `value` isn't one. The server is the link's origin.
@@ -27,11 +28,6 @@ pub fn parse(value: &str) -> Option<Link> {
 /// pair pages, deep links, queries, fragments and trailing slashes are rejected.
 #[cfg(not(opencode_client_core))]
 pub fn parse(value: &str) -> Option<Link> {
-    parse_direct(value)
-}
-
-#[cfg(not(opencode_client_core))]
-fn parse_direct(value: &str) -> Option<Link> {
     let value = value.trim();
     if value.chars().any(|c| c.is_whitespace() || c.is_control())
         || value.contains('?')
@@ -84,8 +80,8 @@ fn canonical_origin(scheme: &str, authority: &str) -> Option<String> {
             }
             None => (authority, None),
         };
-        let host = if let Some(octets) = parse_ipv4_strict(raw_host) {
-            format!("{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3])
+        let host = if let Ok(ip) = raw_host.parse::<std::net::Ipv4Addr>() {
+            ip.to_string()
         } else {
             if looks_like_numeric_ipv4(raw_host) {
                 return None;
@@ -114,27 +110,6 @@ fn parse_port(raw: &str) -> Option<u16> {
     }
     let port: u16 = raw.parse().ok()?;
     (port != 0).then_some(port)
-}
-
-#[cfg(not(opencode_client_core))]
-fn parse_ipv4_strict(input: &str) -> Option<[u8; 4]> {
-    let mut octets = [0u8; 4];
-    let mut count = 0usize;
-    for part in input.split('.') {
-        if count >= 4 || part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        if part.len() > 1 && part.starts_with('0') {
-            return None;
-        }
-        let value: u16 = part.parse().ok()?;
-        if value > 255 {
-            return None;
-        }
-        octets[count] = value as u8;
-        count += 1;
-    }
-    (count == 4).then_some(octets)
 }
 
 #[cfg(not(opencode_client_core))]

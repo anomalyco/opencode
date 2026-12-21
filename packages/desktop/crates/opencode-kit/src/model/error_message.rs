@@ -30,8 +30,8 @@ pub fn unwrap_error_message(message: &str) -> String {
         (None, Some(m)) => m.to_owned(),
         (Some(t), None) => t.to_owned(),
         _ => field("code")
-            .or_else(|| env["message"].as_str())
-            .or_else(|| e.as_str())
+            .or_else(|| env["message"].as_str().filter(|s| !s.is_empty()))
+            .or_else(|| e.as_str().filter(|s| !s.is_empty()))
             .map_or_else(|| message.to_owned(), str::to_owned),
     }
 }
