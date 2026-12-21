@@ -308,7 +308,20 @@ fn matches_any_blocking_execute(reply: &Assistant, pred: impl Fn(&str, &str) -> 
     reply.parts.iter().filter_map(is_blocking_execute).any(|part_id| pred(msg_id, part_id))
 }
 
-fn key_matches_execute(key: &str, msg_id: &str, part_id: &str) -> bool {
+fn strip_file_actions_row<'a>(key: &'a str, session: &str) -> Option<&'a str> {
+    key.strip_prefix("file-actions-")
+        .and_then(|s| s.strip_prefix(session))
+        .and_then(|s| s.strip_prefix('-'))
+        .filter(|row| !row.is_empty())
+}
+
+fn key_matches_execute(key: &str, session: &str, msg_id: &str, part_id: &str) -> bool {
+    let key = if key.starts_with("file-actions-") {
+        let Some(row) = strip_file_actions_row(key, session) else { return false };
+        row
+    } else {
+        key
+    };
     if is_static_tool_key(key) {
         return false;
     }
@@ -342,7 +355,14 @@ enum SegOwner<'a> {
     Other,
 }
 
-fn step_owner(seg: &str) -> Option<SegOwner<'_>> {
+fn step_owner<'a>(seg: &'a str, session: &str) -> Option<SegOwner<'a>> {
+    if seg.starts_with("file-actions-") {
+        return strip_file_actions_row(seg, session).and_then(step_owner_key);
+    }
+    step_owner_key(seg)
+}
+
+fn step_owner_key(seg: &str) -> Option<SegOwner<'_>> {
     if is_static_tool_key(seg) {
         return None;
     }
@@ -350,6 +370,7 @@ fn step_owner(seg: &str) -> Option<SegOwner<'_>> {
         .strip_prefix("tool-")
         .or_else(|| seg.strip_prefix("open-"))
         .or_else(|| seg.strip_prefix("p-"))
+        .or_else(|| seg.strip_prefix("step-images-"))
         .or_else(|| seg.strip_prefix("step-"))
         .or_else(|| seg.strip_prefix("tm-"))
         .or_else(|| seg.strip_prefix("reads-"))
@@ -389,13 +410,13 @@ fn step_owner(seg: &str) -> Option<SegOwner<'_>> {
 /// Walks `path` innermost-to-outermost so sibling steps inside a shared `c-{part}:call:0` group
 /// are judged by their own step key rather than the outer group wrapper, and direct `view-code`
 /// buttons stay excluded.
-fn path_targets_blocking_execute(path: &str, leaf: &str, reply: &Assistant) -> bool {
+fn path_targets_blocking_execute(path: &str, leaf: &str, session: &str, reply: &Assistant) -> bool {
     let is_view_code = leaf == "view-code";
     for seg in path.split('/').rev() {
         if seg == "timeline" || seg == "steps-box" {
             return false;
         }
-        if let Some(owner) = step_owner(seg) {
+        if let Some(owner) = step_owner(seg, session) {
             return matches_any_blocking_execute(reply, |msg_id, part_id| match owner {
                 SegOwner::Part(rest) if is_view_code => is_flattened_part_stem(rest, part_id),
                 SegOwner::Part(rest) => {
@@ -436,7 +457,7 @@ fn focus_origin(host: &dyn AppearanceHost, session: &str, tx: &Tx) -> Option<Bac
     let (_, reply) = blocking_step(host, session)?;
     if let Some(key) = restore.as_deref() {
         if matches_any_blocking_execute(reply, |msg_id, part_id| {
-            key_matches_execute(key, msg_id, part_id)
+            key_matches_execute(key, session, msg_id, part_id)
         }) {
             return Some(BackgroundFocusOrigin::BlockingExecuteRow);
         }
@@ -451,10 +472,10 @@ fn focus_origin(host: &dyn AppearanceHost, session: &str, tx: &Tx) -> Option<Bac
     let matched = match (path, leaf) {
         (Some(p), l) => {
             let target = l.or_else(|| p.rsplit('/').next()).unwrap_or("");
-            path_targets_blocking_execute(p, target, reply)
+            path_targets_blocking_execute(p, target, session, reply)
         }
         (None, Some(l)) => matches_any_blocking_execute(reply, |msg_id, part_id| {
-            key_matches_execute(l, msg_id, part_id)
+            key_matches_execute(l, session, msg_id, part_id)
         }),
         (None, None) => false,
     };
