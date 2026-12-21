@@ -8,6 +8,7 @@ import { ACPReplay } from "../../src/acp/replay"
 import { ACPTranslate } from "../../src/acp/translate"
 import {
   assistantMessage,
+  backgroundImage,
   backgroundShell,
   childCreated,
   delivered,
@@ -15,6 +16,7 @@ import {
   ephemeralEvent,
   failed,
   reasoningDelta,
+  imageNotice,
   shellNotice,
   stepEnded,
   succeeded,
@@ -615,6 +617,21 @@ const rows: Row[] = [
       shellNotice(root, "msg_notice", "sh_fast"),
       ...backgroundShell(root, "sh_fast"),
       delivered(root, "msg_notice"),
+    ),
+    expected: { pending: false },
+  },
+  {
+    name: "keeps an image generation started from a script pending after its turn ends",
+    events: live(...backgroundImage(root, "image_bg"), succeeded(root)),
+    expected: { terminal: "succeeded", pending: true },
+  },
+  {
+    name: "settles an image generation once its notice is delivered",
+    events: live(
+      ...backgroundImage(root, "image_bg"),
+      succeeded(root),
+      imageNotice(root, "msg_image", "image_bg"),
+      delivered(root, "msg_image"),
     ),
     expected: { pending: false },
   },
