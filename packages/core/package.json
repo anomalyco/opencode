@@ -155,7 +155,7 @@
     "drizzle-orm": "catalog:",
     "effect": "catalog:",
     "fuzzysort": "3.1.0",
-    "gitlab-ai-provider": "6.25.1",
+    "gitlab-ai-provider": "6.26.0",
     "gray-matter": "4.0.3",
     "http-proxy-agent": "7.0.2",
     "https-proxy-agent": "7.0.6",
