@@ -1,15 +1,12 @@
 //! Attach local paths and run remote file transfers for the composer.
 
-use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
-use std::time::Duration;
 
 use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::{PathAttachment, Server, UploadError};
-use rune::time::Instant;
-use rune::{Tx, WakeKey, Waker};
+use rune::{Tx, WakeKey};
 use rune::machine::{Attempt, Effects};
 use session_view::composer::attachments::audio;
 
@@ -22,105 +19,15 @@ use super::{
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 /// Unique even ASCII `WakeKey` (`b"attc_xfr"`, LSB `0`) for active upload stall-timeout wakes.
 const ATTACH_TRANSFER_WAKE_KEY: WakeKey = WakeKey::new(0x6174_7463_5f78_6672);
-/// Cap on tracked runtimes and per-runtime runners so closed windows never grow unboundedly.
-const MAX_ARMED: usize = 64;
-const MAX_WAKE_SECS: f64 = 31_536_000.0;
 
-type WakerWeak = Weak<dyn Fn() + Send + Sync>;
-
-struct WindowWake { waker: WakerWeak, last_clock: f64, armed: Option<f64>, overflow: Option<(f64, f64)>, inst: (Instant, Instant), runners: Vec<(usize, f64)> }
-struct ArmedWakes { windows: Vec<WindowWake>, overflow: Option<(Instant, Instant)>, anon_until: Option<Instant> }
-enum WakeAction { Keep, Arm(f64), Cancel }
-
-thread_local! {
-    static HAS_ARMED: Cell<bool> = const { Cell::new(false) };
-    static ARMED_WAKES: RefCell<ArmedWakes> = const { RefCell::new(ArmedWakes { windows: Vec::new(), overflow: None, anon_until: None }) };
-}
-
-fn weak_addr(w: &WakerWeak) -> usize { w.as_ptr().cast::<()>().addr() }
-fn sync_has_armed(s: &ArmedWakes) { HAS_ARMED.set(!s.windows.is_empty() || s.overflow.is_some() || s.anon_until.is_some()); }
-fn deadline_inst(now: Instant, delta: f64) -> Instant {
-    let secs = if delta.is_finite() { delta.clamp(0.0, MAX_WAKE_SECS) } else { 0.0 };
-    now.checked_add(Duration::try_from_secs_f64(secs).unwrap_or(Duration::ZERO)).unwrap_or(now)
-}
-fn expire<T: PartialOrd + Copy>(r: &mut Option<(T, T)>, now: T) {
-    if let Some((lo, hi)) = *r { *r = if now >= hi { None } else if now >= lo { Some((hi, hi)) } else { Some((lo, hi)) }; }
-}
-fn fold_f64(r: &mut Option<(f64, f64)>, d: f64, now: f64) {
-    if d.is_finite() && d > now { *r = Some(r.map_or((d, d), |(lo, hi)| (lo.min(d), hi.max(d)))); }
-}
-fn insert_runner(win: &mut WindowWake, runner: usize, at: f64, clock: f64) {
-    if win.runners.len() < MAX_ARMED { win.runners.push((runner, at)); return; }
-    let Some((i, due)) = win.runners.iter().enumerate().map(|(i, (_, d))| (i, *d)).max_by(|a, b| a.1.total_cmp(&b.1)) else { return };
-    if at >= due { fold_f64(&mut win.overflow, at, clock); } else { fold_f64(&mut win.overflow, due, clock); win.runners[i] = (runner, at); }
-}
-fn update_wake(s: &mut ArmedWakes, waker: &Waker, runner: usize, due: Option<f64>, clock: f64, now: Instant) -> WakeAction {
-    let addr = Arc::as_ptr(waker).cast::<()>().addr();
-    expire(&mut s.overflow, now);
-    if s.anon_until.is_some_and(|m| now >= m) { s.anon_until = None; }
-    s.windows.retain(|w| w.waker.strong_count() > 0 && (weak_addr(&w.waker) == addr || w.inst.1 > now));
-    if let Some(wi) = s.windows.iter().position(|w| weak_addr(&w.waker) == addr) {
-        let win = &mut s.windows[wi];
-        let reset = clock < win.last_clock;
-        win.last_clock = clock;
-        if reset { win.runners.clear(); win.overflow = None; } else { expire(&mut win.overflow, clock); }
-        let mut updated = false;
-        win.runners.retain_mut(|(id, d)| {
-            if *id != runner { return *d > clock; }
-            updated = true;
-            if let Some(at) = due { *d = at; true } else { false }
-        });
-        if !updated && let Some(at) = due { insert_runner(win, runner, at, clock); }
-        if let Some(at) = win.runners.iter().map(|(_, d)| *d).chain(win.overflow.map(|(lo, _)| lo)).reduce(f64::min) {
-            let latest = win.runners.iter().map(|(_, d)| *d).chain(win.overflow.map(|(_, hi)| hi)).reduce(f64::max).unwrap_or(at);
-            win.inst = (deadline_inst(now, at - clock), deadline_inst(now, latest - clock));
-            if !reset && win.armed.is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits()) { return WakeAction::Keep; }
-            win.armed = Some(at);
-            return WakeAction::Arm(at);
-        }
-        let cancel = win.armed.take().is_some();
-        s.windows.swap_remove(wi);
-        sync_has_armed(s);
-        return if cancel { WakeAction::Cancel } else { WakeAction::Keep };
+fn sync_wake(has_waker: bool, had_stall: bool, next_stall: Option<f64>, tx: &mut Tx) {
+    if tx.clock().is_finite()
+        && let Some(at) = next_stall.filter(|d| d.is_finite())
+    {
+        if has_waker { tx.wake_at_key(ATTACH_TRANSFER_WAKE_KEY, at); } else { tx.wake_at(at); }
+    } else if had_stall && has_waker {
+        tx.cancel_wake(ATTACH_TRANSFER_WAKE_KEY);
     }
-    let Some(at) = due else { sync_has_armed(s); return WakeAction::Keep; };
-    let ov = s.overflow.and_then(|(lo, hi)| {
-        let (a, b) = (clock + lo.saturating_duration_since(now).as_secs_f64(), clock + hi.saturating_duration_since(now).as_secs_f64());
-        (a.is_finite() && b.is_finite()).then_some((a, b))
-    });
-    let (target, latest) = ov.map_or((at, at), |(lo, hi)| (lo.min(at), hi.max(at)));
-    let ev_i = (s.windows.len() >= MAX_ARMED).then(|| s.windows.iter().enumerate().min_by_key(|(_, w)| w.inst.1).map(|(i, _)| i)).flatten();
-    if let Some(i) = ev_i {
-        let (lo, hi) = s.windows.swap_remove(i).inst;
-        if hi > now { let lo = if lo > now { lo } else { hi }; s.overflow = Some(s.overflow.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi)))); }
-    }
-    let inst = (deadline_inst(now, target - clock), deadline_inst(now, latest - clock));
-    let mut win = WindowWake { waker: Arc::downgrade(waker), last_clock: clock, armed: Some(target), overflow: ov, inst, runners: Vec::with_capacity(1) };
-    insert_runner(&mut win, runner, at, clock);
-    s.windows.push(win);
-    sync_has_armed(s);
-    WakeAction::Arm(target)
-}
-fn sync_wake(waker: Option<&Waker>, runner: usize, due: Option<f64>, tx: &mut Tx) {
-    let clock = tx.clock();
-    let due = if clock.is_finite() { due.filter(|d| d.is_finite()) } else { None };
-    if due.is_none() && !HAS_ARMED.get() { return; }
-    let now_inst = Instant::now();
-    let action = match waker {
-        Some(w) => ARMED_WAKES.with_borrow_mut(|s| update_wake(s, w, runner, due, clock, now_inst)),
-        None => ARMED_WAKES.with_borrow_mut(|s| {
-            expire(&mut s.overflow, now_inst);
-            if s.anon_until.is_some_and(|m| now_inst >= m) { s.anon_until = None; }
-            s.windows.retain(|w| w.waker.strong_count() > 0 && w.inst.1 > now_inst);
-            let act = if let Some(at) = due {
-                if at > clock { let u = deadline_inst(now_inst, at - clock); s.anon_until = Some(s.anon_until.map_or(u, |m| m.max(u))); }
-                WakeAction::Arm(at)
-            } else if s.anon_until.is_some() { WakeAction::Cancel } else { WakeAction::Keep };
-            sync_has_armed(s);
-            act
-        }),
-    };
-    match action { WakeAction::Keep => {} WakeAction::Arm(at) => tx.wake_at_key(ATTACH_TRANSFER_WAKE_KEY, at), WakeAction::Cancel => tx.cancel_wake(ATTACH_TRANSFER_WAKE_KEY) }
 }
 
 fn push_path_attachment(host: &mut dyn AttachmentsHost, attachment: PathAttachment) {
@@ -493,18 +400,19 @@ fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: St
 /// or stalled since lands nowhere.
 pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
     let now = tx.clock();
-    let (runner_id, events, next_stall) = {
+    let (events, next_stall, has_waker) = {
         let a = host.attach_ref();
         let mut events = Vec::new();
         while let Ok(copied) = a.runner.uploads_rx.try_recv() {
             events.push(copied);
         }
-        (std::ptr::from_ref(a.runner).addr(), events, a.uploads.next_stall())
+        (events, a.uploads.next_stall(), a.store.waker.is_some())
     };
+    let had_stall = next_stall.is_some();
     let stall_due = next_stall.is_some_and(|due| now + 1e-9 >= due);
     if events.is_empty() && !stall_due {
-        if next_stall.is_some() || HAS_ARMED.get() {
-            sync_wake(host.attach_ref().store.waker.as_ref(), runner_id, next_stall, tx);
+        if has_waker && had_stall {
+            sync_wake(true, true, next_stall, tx);
         }
         return false;
     }
@@ -630,10 +538,7 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
         upload_effects(host, effects, None, tx);
     }
     let a = host.attach_ref();
-    let next_stall = a.uploads.next_stall();
-    if next_stall.is_some() || HAS_ARMED.get() {
-        sync_wake(a.store.waker.as_ref(), runner_id, next_stall, tx);
-    }
+    sync_wake(a.store.waker.is_some(), had_stall, a.uploads.next_stall(), tx);
     changed
 }
 

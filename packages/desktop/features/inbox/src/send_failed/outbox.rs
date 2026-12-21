@@ -558,19 +558,21 @@ pub(super) fn defer_outbox(host: &mut dyn SendFailedHost) {
 /// and arms the next wakeup timer.
 pub fn tick_outbox(host: &mut dyn SendFailedHost, tx: &mut rune::Tx) -> bool {
     let now = host.clock();
-    let (mut changed, mut slow_at) = if host.unsent_untracked().slow_writes(now) {
+    let slow_writes = host.unsent_untracked().slow_writes(now);
+    let (mut changed, mut slow_at) = if slow_writes {
         host.unsent_mut().tell_slow(now)
     } else {
         host.unsent_untracked().slow_next()
     };
     let waiting = host.unsent().waiting_for_link();
+    let was_active = slow_writes || slow_at.is_some() || waiting;
     if !waiting {
         release_lease_if_idle(host);
     } else if now >= match host.unsent().retry { Retry::Ready => now, Retry::Backoff { until, .. } => until } {
         if pump_outbox(host) { changed = true; slow_at = host.unsent_untracked().slow_next().1; }
         defer_outbox(host);
     }
-    wake::sync(host, now, slow_at, waiting, tx);
+    wake::sync(host, now, slow_at, waiting, was_active, tx);
     changed
 }
 
