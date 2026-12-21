@@ -401,13 +401,13 @@ fn active_chords<'a>(s: &App, chords: &'a Keymap) -> Cow<'a, Keymap> {
         .bindings()
         .iter()
         .filter_map(KeyBinding::action)
-        .any(|id| s.is_hidden_no_default_command(id));
+        .any(|id| s.is_slash_only_command(id));
     if !has_stale {
         return Cow::Borrowed(chords);
     }
     let mut active = Keymap::new();
     for binding in chords.bindings() {
-        if binding.action().is_none_or(|id| !s.is_hidden_no_default_command(id)) {
+        if binding.action().is_none_or(|id| !s.is_slash_only_command(id)) {
             active.push(binding.clone());
         }
     }
@@ -642,7 +642,7 @@ fn exact_matched_chord(id: &str, strokes: &[StrokeRef<'_>], platform: KeyPlatfor
 /// nobody's shortcut. Any other command runs by its id, as the palette runs it.
 fn run(s: &mut App, id: &str, chord: Option<Chord>, tx: &mut Tx) {
     let Some(bind) = Bind::by_id(id) else {
-        if !s.is_hidden_no_default_command(id) {
+        if !s.is_slash_only_command(id) {
             s.run_command(id, tx);
         }
         return;

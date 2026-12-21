@@ -15,7 +15,6 @@ pub(crate) use split::{
     split_needs_poll, sync_appearance_fields,
 };
 
-use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use opencode_kit::integration::{Integration, McpServer};
@@ -26,7 +25,6 @@ use opencode_servers::plugin_server::{PluginStage, PluginStatus};
 use opencode_kit::wire_error::WireError;
 use opencode_pickers::Model;
 use rune::{El, Tx};
-use rustc_hash::FxHasher;
 use session_view::palette::Pal;
 
 use crate::App;
@@ -394,19 +392,13 @@ impl SettingsHost for App {
                 keybind: c.keybind,
                 has_keys: c.keys.is_some(),
                 follows: c.follows,
-                hidden: c.hidden,
+                slash_only: c.slash_only,
             })
             .collect()
     }
 
     fn commands_catalog_version(&self) -> u64 {
-        let mut h = FxHasher::default();
-        crate::plugin_host::contrib::epoch().hash(&mut h);
-        crate::plugin_host::commands::hidden_fingerprint(self).hash(&mut h);
-        for c in self.kernel.commands.iter() {
-            (c.id, c.hidden).hash(&mut h);
-        }
-        h.finish().max(1)
+        crate::plugin_host::contrib::epoch()
     }
 
     fn has_command(&self, id: &str) -> bool {

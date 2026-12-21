@@ -4,7 +4,7 @@ use opencode_i18n::t;
 use opencode_ui::keymap::{Bind, KeyScope, all, command_scope, overrides, scopes_overlap};
 use rune::{Chord, ChordMod, KeyBindings, KeyPlatform, KeySequence};
 
-use super::cache::{Entry, HiddenEntry, keybind_bindings};
+use super::cache::{Entry, keybind_bindings};
 
 /// A listed command whose existing shortcut clashes with a newly recorded sequence and can be
 /// narrowed (or cleared to `"none"`) when the user confirms `Replace`.
@@ -115,15 +115,9 @@ fn hidden_overlaps_scope(bind: Bind, target: KeyScope) -> bool {
             && matches!(target, KeyScope::Picker | KeyScope::Pane | KeyScope::Browser))
 }
 
-/// Checks `candidate` for command `id` against overlapping non-listed built-in rows, hidden
-/// default-bound catalog commands, the 4 fixed macOS menu bar items (on `KeyPlatform::Mac` when
-/// overlapping `Global`), and listed `entries`.
-pub(super) fn check(
-    entries: &[Entry],
-    hidden: &[HiddenEntry],
-    id: &str,
-    candidate: &KeySequence,
-) -> ConflictCheck {
+/// Checks `candidate` for command `id` against overlapping non-listed built-in rows, the 4 fixed
+/// macOS menu bar items (on `KeyPlatform::Mac` when overlapping `Global`), and listed `entries`.
+pub(super) fn check(entries: &[Entry], id: &str, candidate: &KeySequence) -> ConflictCheck {
     let platform = KeyPlatform::current();
     let target_scope = command_scope(id);
     let candidate_is_prompt = is_prompt_bind(id);
@@ -139,17 +133,6 @@ pub(super) fn check(
         }) {
             has_blocked = true;
             push_unique(&mut all_titles, b.title());
-        }
-    }
-
-    for h in hidden.iter().filter(|h| h.id != id) {
-        let same_scope = scopes_overlap(target_scope, command_scope(h.id));
-        let existing_is_prompt = is_prompt_bind(h.id);
-        if h.bindings.sequences().iter().any(|seq| {
-            sequences_conflict(candidate, candidate_is_prompt, seq, existing_is_prompt, same_scope, platform)
-        }) {
-            has_blocked = true;
-            push_unique(&mut all_titles, h.title.clone());
         }
     }
 

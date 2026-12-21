@@ -351,7 +351,7 @@ impl TerminalSurfaceHost for App {
         }
         if let Some((id, _)) = crate::keymap::overrides::commands()
             .into_iter()
-            .find(|(id, kb)| kb.matches_tx(ev, tx) && !self.is_hidden_no_default_command(id))
+            .find(|(id, kb)| kb.matches_tx(ev, tx) && !self.is_slash_only_command(id))
         {
             return self.kernel.commands.get(&id).is_some_and(|e| e.is_enabled(self));
         }

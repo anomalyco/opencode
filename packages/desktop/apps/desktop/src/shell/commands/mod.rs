@@ -43,9 +43,11 @@ pub struct Command {
     pub keybind: Option<rune::Keybind>,
     /// Its Settings › Shortcuts group, when it names one.
     pub section: Option<Section>,
-    /// Kept out of the palette and Settings › Shortcuts (unless it carries a default binding
-    /// that the user customized, or is listed via a static [`Bind`]); its keys still work.
+    /// Kept out of the palette; its keys and Settings › Shortcuts still have it, except
+    /// argument-taking slash-only commands with no default binding.
     pub hidden: bool,
+    /// Statically hidden from the palette, requires `/slash` arguments, and has no default binding.
+    pub slash_only: bool,
     /// The command whose keybind it shares (a plugin's `follows`): Settings > Shortcuts lists that
     /// one, not this one, unless the user bound this one itself.
     pub follows: Option<&'static str>,
@@ -106,22 +108,23 @@ impl App {
         self.listing(false)
     }
 
-    /// Whether `id` names a hidden catalog command with no default keybind (so stale stored
-    /// overrides from older builds are ignored).
-    pub(crate) fn is_hidden_no_default_command(&self, id: &str) -> bool {
+    /// Whether `id` names a statically hidden, argument-taking slash-only command with no default
+    /// keybind (so stale stored overrides from older builds are ignored).
+    pub(crate) fn is_slash_only_command(&self, id: &str) -> bool {
         if Bind::by_id(id).is_some() {
             return false;
         }
         if let Some(entry) = self.kernel.commands.get(id) {
             return entry.hidden
-                && entry.bind_id.and_then(Bind::by_id).is_none()
+                && entry.words.is_some()
+                && entry.bind_id.is_none()
                 && entry
                     .keybind
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
                     .is_none_or(|_| entry.parsed_keybind().is_none_or(|kb| kb.chords().is_empty()));
         }
-        crate::plugin_host::commands::is_hidden_no_default(self, id)
+        crate::plugin_host::commands::is_slash_only(self, id)
     }
 
     fn listing(&self, offered: bool) -> Vec<Command> {
@@ -134,6 +137,7 @@ impl App {
                 let keys = c.bind_id.and_then(Bind::by_id);
                 let keybind = if keys.is_some() { None } else { kb.cloned() };
                 let chord = keybind.as_ref().and_then(|k| k.chords().first().copied());
+                let slash_only = c.hidden && c.words.is_some() && c.bind_id.is_none() && keybind.is_none();
                 (
                     i64::from(c.order),
                     Command {
@@ -147,6 +151,7 @@ impl App {
                         keybind,
                         section: c.section.and_then(parse_section),
                         hidden: c.hidden,
+                        slash_only,
                         follows: None,
                         featured: false,
                         run: Run::Fn(c.run),
@@ -242,7 +247,7 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if crate::keymap::overrides::commands()
         .iter()
-        .any(|(id, kb)| kb.matches_tx(ev, tx) && !s.is_hidden_no_default_command(id))
+        .any(|(id, kb)| kb.matches_tx(ev, tx) && !s.is_slash_only_command(id))
     {
         return false;
     }

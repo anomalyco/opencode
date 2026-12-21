@@ -3,19 +3,17 @@
 //!
 //! Filters `editable`/`unfocused`, `requires_session`, and the effective keybind (Settings ›
 //! Shortcuts override, else cached parsed `CommandSpec::bind`) before cloning any spec, interning
-//! strings, or evaluating `enabled`. `hidden` is only checked when a matched command has no
-//! default bind so stale overrides on hidden commands are ignored while default-bound hidden
-//! commands remain active.
+//! strings, or evaluating `enabled`. `hidden` is skipped except for statically hidden,
+//! argument-taking slash-only commands with no default bind (ignoring their stale overrides).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 
 use opencode_plugin_runtime::js::JsFn;
+use opencode_plugin_spec::CommandSpec;
 use rune::{KeyEvent, Keybind, Tx};
-use rustc_hash::FxHasher;
 
-use super::{Life, SlashCommand, Tier, flag, panels, run};
+use super::{SlashCommand, flag, panels, run};
 use crate::App;
 
 const MAX_PARSED_BINDS: usize = 512;
@@ -56,62 +54,34 @@ fn has_default_bind(bind: Option<&str>) -> bool {
     with_cached_bind(spec, |kb| kb.is_some())
 }
 
-/// Whether plugin command `id` is currently hidden and has no default keybind.
-pub fn is_hidden_no_default(app: &App, id: &str) -> bool {
-    let mut found: Option<(usize, &'static str, Option<bool>, Option<JsFn>)> = None;
-    for (i, p) in app.plugins.listed() {
+/// Whether a plugin command spec is statically hidden, requires `/slash` arguments, does not
+/// follow another command, and has no default keybind.
+pub(crate) fn is_slash_only_spec(spec: &CommandSpec, has_hidden_fn: bool) -> bool {
+    spec.hidden == Some(true)
+        && !has_hidden_fn
+        && spec.slash.as_ref().is_some_and(|sl| sl.arguments == Some(true))
+        && spec.follows.is_none()
+        && !has_default_bind(spec.bind.as_deref())
+}
+
+/// Whether plugin command `id` is statically hidden, requires `/slash` arguments, and has no
+/// default keybind.
+pub fn is_slash_only(app: &App, id: &str) -> bool {
+    for (_, p) in app.plugins.listed() {
         let contribs = p.half.contribs.borrow();
         if let Some(c) = contribs.commands.iter().find(|c| c.key == id) {
-            if has_default_bind(c.spec.bind.as_deref()) {
-                return false;
-            }
-            found = Some((i, c.key, c.spec.hidden, c.f("hidden").cloned()));
-            break;
+            return is_slash_only_spec(&c.spec, c.f("hidden").is_some());
         }
     }
-    if let Some((i, key, value, f)) = found {
-        return flag(app, i, key, "hidden", f.as_ref(), value, false);
-    }
     #[cfg(target_arch = "wasm32")]
-    if app.plugins.list.iter().any(|p| matches!(p.life, Life::Loading)) {
+    if app.plugins.list.iter().any(|p| matches!(p.life, super::Life::Loading)) {
         let mut loading = Vec::new();
         crate::plugin_host::runtime::psbc_web::extend_loading_commands(app, &mut loading);
         if let Some(c) = loading.into_iter().find(|c| c.id == id) {
-            return c.hidden && c.keybind.as_ref().is_none_or(|kb| kb.chords().is_empty());
+            return c.slash_only;
         }
     }
     false
-}
-
-/// Lightweight fingerprint of plugin commands' current `hidden` flags, dropping all `contribs`
-/// borrows before evaluating dynamic predicates (such as `goal.clear`).
-pub fn hidden_fingerprint(app: &App) -> u64 {
-    let mut h = FxHasher::default();
-    let mut dynamic: Vec<(usize, &'static str, Option<bool>, Option<JsFn>)> = Vec::new();
-    for (i, p) in app.plugins.listed() {
-        let dormant = p.tier == Tier::Bundled && matches!(p.life, Life::Dormant);
-        let contribs = p.half.contribs.borrow();
-        for c in &contribs.commands {
-            let f = c.f("hidden");
-            if f.is_some() || dormant {
-                dynamic.push((i, c.key, c.spec.hidden, f.cloned()));
-            } else {
-                (c.key, c.spec.hidden.unwrap_or(false)).hash(&mut h);
-            }
-        }
-    }
-    for (i, key, value, f) in dynamic {
-        (key, flag(app, i, key, "hidden", f.as_ref(), value, false)).hash(&mut h);
-    }
-    #[cfg(target_arch = "wasm32")]
-    if app.plugins.list.iter().any(|p| matches!(p.life, Life::Loading)) {
-        let mut loading = Vec::new();
-        crate::plugin_host::runtime::psbc_web::extend_loading_commands(app, &mut loading);
-        for c in loading {
-            (c.id, c.hidden).hash(&mut h);
-        }
-    }
-    h.finish()
 }
 
 /// Resolves each listed plugin slash command's lowest-`(order, index)` default first chord in one
@@ -151,9 +121,6 @@ struct Candidate {
     key: &'static str,
     enabled: Option<bool>,
     enabled_fn: Option<JsFn>,
-    hidden: Option<bool>,
-    hidden_fn: Option<JsFn>,
-    has_default: bool,
 }
 
 #[inline]
@@ -192,21 +159,17 @@ fn visit_matching_inner(
             if c.spec.requires_session == Some(true) && !has_session {
                 continue;
             }
-            let bind = c.spec.bind.as_deref();
-            if !bind_matches(c.key, bind, ev, tx) {
+            if !bind_matches(c.key, c.spec.bind.as_deref(), ev, tx)
+                || is_slash_only_spec(&c.spec, c.f("hidden").is_some())
+            {
                 continue;
             }
-            let has_default = has_default_bind(bind);
-            let hidden_fn = c.f("hidden");
             candidates.push(Candidate {
                 plugin_idx,
                 instance_id,
                 key: c.key,
                 enabled: c.spec.enabled,
                 enabled_fn: c.f("enabled").cloned(),
-                hidden: c.spec.hidden,
-                hidden_fn: hidden_fn.cloned(),
-                has_default,
             });
         }
     }
@@ -221,11 +184,6 @@ fn visit_matching_inner(
             .list
             .get(c.plugin_idx)
             .is_none_or(|p| p.half.instance_id != c.instance_id)
-        {
-            continue;
-        }
-        if !c.has_default
-            && flag(app, c.plugin_idx, c.key, "hidden", c.hidden_fn.as_ref(), c.hidden, false)
         {
             continue;
         }
@@ -256,9 +214,7 @@ fn visit_matching_inner(
             if require_editable && !c.editable {
                 continue;
             }
-            if !super::offered(app, &c)
-                || (c.hidden && c.keybind.as_ref().is_none_or(|kb| kb.chords().is_empty()))
-            {
+            if !super::offered(app, &c) || c.slash_only {
                 continue;
             }
             let matched = crate::keymap::overrides::command(c.id)

@@ -77,13 +77,6 @@ fn all_labels_tooltip(labels: &[Box<str>]) -> Option<Box<str>> {
     (unique.len() > 1).then(|| unique.join(", ").into_boxed_str())
 }
 
-/// Hidden catalog command with an un-overridden default binding, retained for conflict checks.
-pub(super) struct HiddenEntry {
-    pub(super) id: &'static str,
-    pub(super) title: String,
-    pub(super) bindings: KeyBindings,
-}
-
 #[derive(Clone)]
 pub(crate) struct CachedEntries {
     instance_id: u64,
@@ -93,8 +86,6 @@ pub(crate) struct CachedEntries {
     pub(super) locale: &'static str,
     /// All shortcut entries sorted by `(section_index, compare_names(title), id)`.
     pub(crate) entries: Rc<[Entry]>,
-    /// Hidden catalog commands with un-overridden default bindings, kept for conflict checks.
-    pub(super) hidden: Rc<[HiddenEntry]>,
     /// Contiguous `(start, end)` slice in `entries` for each `Section::ALL` index.
     pub(super) sections: [(usize, usize); 6],
     /// Whether at least one listed entry differs from its default binding.
@@ -164,8 +155,7 @@ pub(super) fn default_bindings_for(s: &dyn SettingsHost, id: &str) -> Option<Key
     if let Some(bind) = Bind::by_id(id) {
         return Some(keybind_bindings(bind.default_keybind()));
     }
-    let cached = cached_entries(s);
-    if let Some(entry) = cached.entries.iter().find(|e| e.id == id) {
+    if let Some(entry) = entries(s).iter().find(|e| e.id == id) {
         return Some(entry.default_bindings.clone());
     }
     s.commands_catalog().into_iter().find(|c| c.id == id).map(|c| catalog_default_bindings(&c))
@@ -201,7 +191,7 @@ fn hash_catalog(catalog: &[CommandItem]) -> u64 {
             c.keybind.as_ref().map(Keybind::chords),
             c.has_keys,
             c.follows,
-            c.hidden,
+            c.slash_only,
         )
             .hash(&mut h);
     }
@@ -277,28 +267,17 @@ pub(crate) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
             make_entry(b.id.to_owned(), b.title(), b.section, default_bindings, overrides::bindings(b.id), platform)
         })
         .collect();
-    let mut hidden: Vec<HiddenEntry> = Vec::new();
     for c in catalog {
         if c.has_keys || seen.contains(c.id) {
+            continue;
+        }
+        if c.slash_only && !has_default_binding(&c) {
             continue;
         }
         let stored = overrides::bindings(c.id);
         // Keep upstream catalog parity: `follows` commands stay hidden unless overridden by the user.
         if c.follows.is_some() && stored.is_none() {
             continue;
-        }
-        if c.hidden {
-            if !has_default_binding(&c) {
-                continue;
-            }
-            if stored.is_none() {
-                seen.insert(c.id);
-                if Bind::by_id(c.id).is_none() {
-                    let bindings = catalog_default_bindings(&c);
-                    hidden.push(HiddenEntry { id: c.id, title: c.title, bindings });
-                }
-                continue;
-            }
         }
         seen.insert(c.id);
         let default_bindings = catalog_default_bindings(&c);
@@ -329,10 +308,13 @@ pub(crate) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
         catalog_digest,
         locale,
         entries: Rc::from(out),
-        hidden: Rc::from(hidden),
         sections,
         any_modified,
     };
     ENTRIES_CACHE.with_borrow_mut(|slot| *slot = Some(built.clone()));
     built
+}
+
+pub(super) fn entries(s: &dyn SettingsHost) -> Rc<[Entry]> {
+    cached_entries(s).entries
 }

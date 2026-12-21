@@ -281,7 +281,7 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn commands_catalog(&self) -> Vec<CommandItem> {
         Vec::new()
     }
-    /// Non-zero version or fingerprint updated when plugin commands or their visibility change.
+    /// Monotonic counter bumped whenever plugin-contributed commands change.
     fn commands_catalog_version(&self) -> u64 {
         0
     }
