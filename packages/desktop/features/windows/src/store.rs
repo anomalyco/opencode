@@ -84,10 +84,10 @@ impl serde::Serialize for LiveTabClaim {
 
 #[cfg(target_arch = "wasm32")]
 fn read_live_tabs(live_key: &str, now: i64) -> std::collections::BTreeMap<String, LiveTabClaim> {
-    use opencode_kit::json::lenient::{KeyStr, StrictLenientI64, StrictLenientString, map_visitor};
+    use opencode_kit::json::lenient::{KeyStr, StrictLenientI64, StrictLenientString, strict_map};
     use std::collections::BTreeMap;
     struct ClaimEntry(Option<LiveTabClaim>);
-    map_visitor!('de, ClaimEntry, ClaimEntry(None), |map| {
+    strict_map!('de, ClaimEntry, ClaimEntry(None), |map| {
         let (mut owner, mut seen) = (None, None);
         while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
             match &*key {

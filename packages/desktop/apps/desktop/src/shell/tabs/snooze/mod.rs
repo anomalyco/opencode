@@ -568,7 +568,7 @@ pub fn count_row(text: &str) -> usize {
                 }
                 fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                     let mut n = 0usize;
-                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    while seq.next_element::<opencode_kit::json::lenient::StrictIgnored>()?.is_some() {
                         n += 1;
                     }
                     Ok(ArrayLen(n))
