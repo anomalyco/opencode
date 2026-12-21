@@ -25,6 +25,7 @@ const VARIANTS: &[(&str, usize)] = &[
     ("Search, a speed", 7),
     ("Speeds", 8),
     ("Details", 9),
+    ("Search, name before version", 10),
 ];
 
 fn efforts(names: &[&str]) -> Value {
@@ -78,6 +79,9 @@ fn catalog() -> (Value, Value) {
         reads(model("claude-opus-4-1", "opencode", "Claude Opus 4.1", "claude-opus", 5.0, FIVE), &["image", "pdf"], 200_000),
         offered(reads(model("gemini-2.5-pro", "opencode", "Gemini 2.5 Pro", "gemini", 2.5, &["low", "medium", "high"]), &["image", "pdf", "audio", "video"], 1_048_576), 0.5, "2027-01-01"),
         flagship,
+        model("gpt-6.3-sol", "opencode", "GPT-6.3 Sol", "gpt-sol", 2.0, FIVE),
+        model("gpt-5.6-sol", "opencode", "GPT-5.6 Sol", "gpt-sol", 2.0, FIVE),
+        model("gpt-6.3-astra", "opencode", "GPT-6.3 Astra", "gpt-astra", 8.0, FIVE),
         at_speed(&flagship, "flex", false, 0.5),
         at_speed(&flagship, "fast", true, 2.0),
         offered(at_speed(&flagship, "ultrafast", true, 6.0), 0.5, "2027-03-01"),
@@ -186,6 +190,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
         }
         // Gemini 2.5 Pro, the favorite that reads everything.
         9 => *s.composer_ext.pickers.preset_details = Card::Shown { row: "preset:3".into() },
+        10 => search(s, "sol6"),
         _ => {}
     }
 }
@@ -199,7 +204,6 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("model-presets", |s| {
         crate::scenes::open_scene(s);
         seed(s);
-        s.composer_ext.pickers.presets_store.note_speeds();
         apply_preset(s, &preset("opencode", "gpt-5", "high"));
     }),
 ]);

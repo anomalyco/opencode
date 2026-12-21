@@ -456,7 +456,3 @@ pub(super) fn speed_submenu<S: PickerHost>(
     }
     finish_speed_submenu(p, &row_item.model.name, surface, options, &layout)
 }
-
-pub(super) fn kbd_chip(p: &Pal, keys: &str) -> El {
-    opencode_ui::keycap::from_label(p, keys, opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Row)
-}

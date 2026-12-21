@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use super::actions::ops;
 use super::state::{
-    Entry, Row, RowKind, ValidPreset, by_provider, catalog_offers_speeds, catalog_row_with_prefix,
+    Entry, Row, RowKind, ValidPreset, by_provider, catalog_row_with_prefix,
     group_rows, integration_of, listed_models, model_account_name, model_account_str, model_row,
     number_rows,
 };
@@ -115,9 +115,6 @@ pub(super) fn entries<'a>(
     section(opencode_i18n::t!("model.presets.view.presets"), favorites, favorite_hosts);
     section(opencode_i18n::t!("dialog.model.recent"), recent, recent_hosts);
 
-    if catalog_offers_speeds(pk) && !pk.presets_store.speeds_noted() {
-        out.push(Entry::Moved);
-    }
     // Keep account groups stable when starring a model. Offers appear on their own rows.
     let mut listed = by_provider(pk, &[], listed_models(pk));
     // OpenCode's free models last, as the model dialog lists them (`opencode#66847`): their
