@@ -7,7 +7,7 @@ import { ProjectID } from "./project-id.js"
 import { DateTimeUtcFromMillis, NonNegativeInt, optional, statics } from "./schema.js"
 import { SessionID } from "./session-id.js"
 
-export const ID = Schema.String.check(Schema.isStartingWith("aut_")).pipe(
+export const ID = Schema.String.check(Schema.isPattern(/^aut_[A-Za-z0-9_-]+$/u)).pipe(
   Schema.brand("Automation.ID"),
   Schema.annotate({ identifier: "Automation.ID" }),
   statics((schema) => ({

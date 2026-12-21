@@ -6,7 +6,7 @@ import { ephemeral, inventory } from "./event.js"
 import { ascending } from "./identifier.js"
 import { NonNegativeInt, statics } from "./schema.js"
 
-const IDSchema = Schema.String.check(Schema.isStartingWith("sh_")).pipe(
+const IDSchema = Schema.String.check(Schema.isPattern(/^sh_[A-Za-z0-9_-]+$/u)).pipe(
   Schema.brand("Shell.ID"),
   Schema.annotate({ identifier: "Shell.ID" }),
 )

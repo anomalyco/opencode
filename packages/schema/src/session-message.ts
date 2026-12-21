@@ -19,7 +19,7 @@ import { Money } from "./money.js"
 import { Snapshot } from "./snapshot.js"
 import { TokenUsage } from "./token-usage.js"
 
-export const ID = Schema.String.check(Schema.isStartingWith("msg_")).pipe(
+export const ID = Schema.String.check(Schema.isPattern(/^msg_[A-Za-z0-9_-]+$/u)).pipe(
   Schema.brand("Session.Message.ID"),
   Schema.annotate({ identifier: "Session.Message.ID" }),
   statics((schema) => ({

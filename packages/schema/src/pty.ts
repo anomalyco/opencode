@@ -6,7 +6,7 @@ import { ephemeral, inventory } from "./event.js"
 import { ascending } from "./identifier.js"
 import { NonNegativeInt, PositiveInt, statics } from "./schema.js"
 
-const IDSchema = Schema.String.check(Schema.isStartingWith("pty")).pipe(
+const IDSchema = Schema.String.check(Schema.isPattern(/^pty_[A-Za-z0-9_-]+$/u)).pipe(
   Schema.brand("PtyID"),
   Schema.annotate({ identifier: "Pty.ID" }),
 )
