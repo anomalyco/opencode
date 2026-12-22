@@ -200,11 +200,14 @@ function overlayProvider(
   const source = providers.get(item.canonical ?? current?.provider.canonical ?? providerID)
   const changed = item.canonical !== undefined && item.canonical !== current?.provider.canonical
   providers.update(providerID, (provider) => {
-    if (changed && source && source.provider !== provider)
+    if (changed && source && source.provider !== provider) {
       Object.assign(provider, structuredClone(source.provider), {
         id: provider.id,
         integrationID: provider.integrationID,
       })
+      if (provider.settings && item.package !== undefined && item.package !== source.provider.package)
+        provider.settings = Provider.repackagedSettings(provider.settings)
+    }
     if (integrationID) provider.integrationID = integrationID
     provider.activation = "enabled"
     if (item.canonical !== undefined) provider.canonical = item.canonical

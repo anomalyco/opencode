@@ -1173,6 +1173,46 @@ describe("ConfigProviderPlugin.Plugin", () => {
     }),
   )
 
+  it.effect("drops the source's provider options when a canonical alias switches package", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const source = Provider.ID.make("cloudflare-ai-gateway")
+      yield* providers.transform((editor) => {
+        editor.update(source, (provider) => {
+          provider.package = "aisdk:ai-gateway-provider"
+          provider.settings = { accountId: "account", gatewayId: "gateway", timeout: 1000 }
+        })
+      })
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              proxy: {
+                canonical: "cloudflare-ai-gateway",
+                package: "@opencode/ai/providers/openai-compatible",
+                settings: { baseURL: "https://proxy.test/v1", region: "eu" },
+                models: { chat: {} },
+              },
+              same: { canonical: "cloudflare-ai-gateway", models: { chat: {} } },
+            },
+          }),
+        }),
+      ])
+
+      expect(required(yield* providers.get(Provider.ID.make("proxy"))).settings).toEqual({
+        timeout: 1000,
+        baseURL: "https://proxy.test/v1",
+        region: "eu",
+      })
+      expect(required(yield* providers.get(Provider.ID.make("same"))).settings).toEqual({
+        accountId: "account",
+        gatewayId: "gateway",
+        timeout: 1000,
+      })
+    }),
+  )
+
   it.effect("keeps external model transform edits on a configured canonical alias", () =>
     withEnv({ CUSTOM_API_KEY: "secret" }, () =>
       Effect.gen(function* () {

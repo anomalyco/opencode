@@ -75,6 +75,14 @@ export function nativeSettings(settings: Settings) {
   return Struct.omit(settings, settingsKeys)
 }
 
+/**
+ * Settings an alias keeps from its canonical provider when it switches package: OpenCode's own controls and the
+ * endpoint. The source's other provider options are spelled for its package and connection (such as an account ID).
+ */
+export function repackagedSettings(settings: Settings) {
+  return Struct.pick(settings, [...settingsKeys, "baseURL"])
+}
+
 /** Settings a model inherits from its provider. */
 export function modelSettings(settings: Settings | undefined) {
   return settings && Struct.omit(settings, providerOnlyKeys)
