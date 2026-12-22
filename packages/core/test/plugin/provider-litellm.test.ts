@@ -128,14 +128,9 @@ const proxy = Effect.acquireRelease(
   ({ server }) => Effect.promise(() => server.stop(true)),
 )
 
-const configure = Effect.fn(function* (providers: unknown = {}, gateways = false) {
+const configure = Effect.fn(function* (providers: unknown = {}) {
   const config = yield* Config.Test
-  yield* config.setEntries([
-    new Document({
-      type: "document",
-      info: decode({ providers, experimental: { litellm_gateways: gateways } }),
-    }),
-  ])
+  yield* config.setEntries([new Document({ type: "document", info: decode({ providers }) })])
 })
 
 const install = Effect.fn(function* () {
@@ -881,15 +876,11 @@ describe("LiteLLMPlugin", () => {
         const other = yield* proxy
         process.env.LITELLM_BASE_URL = primary.origin
         const integrations = yield* Integration.Service
-        const bus = yield* Bus.Service
         const settings = { staging: { canonical: "litellm", settings: { baseURL: other.origin } } }
         yield* configure(settings)
         yield* install()
         yield* installConfig()
         const id = Integration.ID.make("staging")
-        expect((yield* integrations.get(id))?.methods.map((m) => m.type)).toEqual(["key"])
-        yield* configure(settings, true)
-        yield* bus.publish(Event.Updated, {})
         yield* eventually(integrations.get(id), (v) => !!v?.methods.some((m) => m.type === "oauth"))
         yield* eventually(
           Effect.sync(() => other.state.requests.length),
@@ -917,13 +908,10 @@ describe("LiteLLMPlugin", () => {
         staging.state.generation = 10
         staging.state.info = { data: [{ model_name: shared }, { model_name: "stage-only" }] }
         production.state.info = { data: [{ model_name: shared }] }
-        yield* configure(
-          {
-            staging: { canonical: "litellm", settings: { baseURL: staging.origin } },
-            production: { canonical: "litellm", settings: { baseURL: production.origin } },
-          },
-          true,
-        )
+        yield* configure({
+          staging: { canonical: "litellm", settings: { baseURL: staging.origin } },
+          production: { canonical: "litellm", settings: { baseURL: production.origin } },
+        })
         yield* install()
         yield* installConfig()
         expect(yield* signIn(Integration.ID.make(stage))).toMatchObject({ status: "complete" })
@@ -977,7 +965,7 @@ describe("LiteLLMPlugin", () => {
         yield* configure()
         yield* install()
         yield* installConfig()
-        yield* configure(config(first.origin), true)
+        yield* configure(config(first.origin))
         yield* bus.publish(Event.Updated, {})
         yield* eventually(
           integrations.get(id),
@@ -985,7 +973,7 @@ describe("LiteLLMPlugin", () => {
         )
         expect(yield* signIn(id)).toMatchObject({ status: "complete" })
         yield* eventually(models.get(stage, model), (value) => !!value)
-        yield* configure(config(next.origin), true)
+        yield* configure(config(next.origin))
         yield* bus.publish(Event.Updated, {})
         yield* eventually(providers.get(stage), (p) => p?.settings?.baseURL === next.origin)
         yield* eventually(models.get(stage, model), (value) => !value)
@@ -1012,12 +1000,12 @@ describe("LiteLLMPlugin", () => {
         const config = (baseURL: string) => ({
           staging: { canonical: "litellm", settings: { baseURL }, models: { pinned: {} } },
         })
-        yield* configure(config(staging.origin), true)
+        yield* configure(config(staging.origin))
         yield* install()
         yield* installConfig()
         expect(yield* signIn(id)).toMatchObject({ status: "complete" })
         process.env.STAGING_URL = staging.origin
-        yield* configure(config("${STAGING_URL}"), true)
+        yield* configure(config("${STAGING_URL}"))
         yield* bus.publish(Event.Updated, {})
         yield* eventually(providers.get(stage), (provider) => provider?.settings?.baseURL === "${STAGING_URL}")
         yield* eventually(models.get(stage, pinned), (model) => !!model)

@@ -9,7 +9,6 @@ import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
-import { Flag } from "../../flag.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
@@ -109,7 +108,6 @@ export const LiteLLMPlugin = define({
   id: "opencode.provider.litellm",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Effect.serviceOption(Config.Service)
-    const flags = yield* Flag.Service
     const parent = yield* Effect.scope
     const gateways = new Map<string, Gateway>()
     // Keep the built-in transforms ahead of config's overlays when a gateway is added on reload.
@@ -130,8 +128,7 @@ export const LiteLLMPlugin = define({
     const lock = yield* Semaphore.make(1)
     const sync = lock.withPermit(
       Effect.gen(function* () {
-        const entries =
-          Option.isSome(config) && (yield* flags.enabled("litellm_gateways")) ? yield* config.value.entries() : []
+        const entries = Option.isSome(config) ? yield* config.value.entries() : []
         const ids = new Set([builtin])
         for (const entry of entries) {
           if (entry.type !== "document") continue
