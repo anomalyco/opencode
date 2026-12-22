@@ -54,11 +54,12 @@ const DENIED: &[&str] = &[
 /// Explicitly refuses `"`, spaces/whitespace, `\`, `< > ` ^ { | }`, controls, bidi marks,
 /// non-ASCII bytes, and truncated/malformed `%` sequences so no URI handed to `ShellExecuteExW`
 /// (`"%1"` substitution), `/usr/bin/open`, or `xdg-open` can ever break out of quotes or inject
-/// command-line flags. Applies uniformly to EVERY scheme — including `mailto:`.
+/// command-line flags. App schemes (including `mailto:`) always use this stricter policy.
 pub fn is_strict_rfc3986_uri(value: &str) -> bool {
-    if value.is_empty() || value.len() > 2048 {
-        return false;
-    }
+    !value.is_empty() && value.len() <= 2048 && valid_uri_chars(value, 0..0)
+}
+
+fn valid_uri_chars(value: &str, web_query: std::ops::Range<usize>) -> bool {
     let bytes = value.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -74,7 +75,8 @@ pub fn is_strict_rfc3986_uri(value: &str) -> bool {
                 return false;
             };
             let decoded = ((hi << 4) | lo) as u8;
-            if decoded <= 0x1f || decoded == 0x7f {
+            let line_break = matches!(decoded, b'\r' | b'\n') && web_query.contains(&i);
+            if (decoded <= 0x1f || decoded == 0x7f) && !line_break {
                 return false;
             }
             i += 3;
@@ -170,18 +172,28 @@ pub fn is_page_only_app_scheme(value: &str) -> bool {
     PAGE_ONLY.contains(&scheme.as_str())
 }
 
+const MAX_WEB_URL_BYTES: usize = 8192; // Rune open_url::MAX_LEN
+
+/// Only the literal query delimiters in the original URL
+/// bound multiline form data; encoded delimiters must not change how we interpret the path.
+pub(crate) fn is_safe_web_url(value: &str, decoded: &str) -> bool {
+    if value.len() > MAX_WEB_URL_BYTES || crate::destination_origin(value).is_none() {
+        return false;
+    }
+    let before_fragment = value.split_once('#').map_or(value, |(head, _)| head);
+    let start = before_fragment.find('?').map_or(before_fragment.len(), |i| i + 1);
+    valid_uri_chars(value, start..before_fragment.len())
+        && !decoded.split(['\r', '\n']).any(crate::local_path::has_control_or_bidi)
+}
+
 /// Explicit allow-list of URLs permitted to reach the OS shell automatically or without the
 /// guarded app-link review bar (`open_external`, toasts, sheets, Settings, Linux updater,
 /// `System:OpenExternal`): strictly RFC 3986 credential-free `http:`/`https:` or RFC 6068
 /// allow-listed `mailto:`. Nothing outside this allow-list may reach the OS unconfirmed.
 pub fn is_safe_os_external_url(value: &str) -> bool {
-    if !is_strict_rfc3986_uri(value) || has_unsafe_chars(value) {
-        return false;
-    }
-    let is_http = value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
-        || value.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"));
-    if is_http {
-        return crate::destination_origin(value).is_some();
+    if crate::split_http_scheme(value).is_some() {
+        return value.len() <= MAX_WEB_URL_BYTES
+            && is_safe_web_url(value, &crate::local_path::percent_decode_ascii(value));
     }
     if value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) {
         return classify_app_link(value, AppSchemeSource::Conversation) == Some(AppSchemeAction::Mail);

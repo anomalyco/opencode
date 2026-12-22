@@ -189,7 +189,7 @@ pub fn open_reply_link(host: &mut dyn FilesHost, href: &str, tx: &mut Tx) {
 pub fn click_reply_link(host: &mut dyn FilesHost, href: &str, click: ReplyFileClick, tx: &mut Tx) {
     // Refuse raw UNC/SMB/device paths BEFORE anything touches the filesystem or invokes plugins.
     if browser_policy::is_raw_unc_href(href) {
-        host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), href.trim().to_owned());
+        refused_link(host, href);
         return;
     }
     if tx.button() == rune::PointerButton::Middle {
@@ -261,12 +261,20 @@ fn open_web(host: &mut dyn FilesHost, sid: Option<&str>, url: &str, from_file: b
     host.route_web_link(sid, url, from_file, tx);
 }
 
+fn refused_link(host: &mut dyn FilesHost, href: &str) {
+    if let Some(origin) = browser_policy::destination_origin(href) {
+        host.toast_say(opencode_i18n::t!("plugin.browser.failed.unavailable.title").to_owned(), origin);
+    } else {
+        host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), href.trim().to_owned());
+    }
+}
+
 /// Follows `href` clicked in session `sid`'s timeline, or in its file `from` (`Some`) rendered
 /// in the viewer, whose folder relative links resolve against.
 pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: &str, tx: &mut Tx) {
     // Refuse raw UNC/SMB/device paths BEFORE anything touches the filesystem or invokes plugins.
     if browser_policy::is_raw_unc_href(href) {
-        host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), href.trim().to_owned());
+        refused_link(host, href);
         return;
     }
     if tx.button() == rune::PointerButton::Middle {

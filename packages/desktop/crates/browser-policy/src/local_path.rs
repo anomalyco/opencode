@@ -71,6 +71,18 @@ pub fn is_unc_or_device_path_for(raw: &str, windows: bool) -> bool {
 /// `file:` hrefs (including `opencode-code-path:` links) BEFORE link classification collapses
 /// slashes, invokes plugins, or touches the filesystem.
 pub fn is_raw_unc_href(href: &str) -> bool {
+    // Only top-level web links carry form data. A code-path payload stays a path.
+    let trimmed = href.trim();
+    if crate::split_http_scheme(trimmed).is_some() {
+        if has_control_or_bidi(href) {
+            return true;
+        }
+        if !trimmed.contains('%') {
+            return false;
+        }
+        let decoded = percent_decode_ascii(trimmed);
+        return has_control_or_bidi(&decoded) && !crate::app_links::is_safe_web_url(trimmed, &decoded);
+    }
     if is_raw_unc_href_inner(href) {
         return true;
     }
@@ -208,7 +220,7 @@ pub fn is_macos_bundle_path(path: &str) -> bool {
     BUNDLES.iter().any(|ext| lower.ends_with(ext))
 }
 
-fn has_control_or_bidi(s: &str) -> bool {
+pub(crate) fn has_control_or_bidi(s: &str) -> bool {
     s.chars().any(|c| {
         let n = c as u32;
         n <= 0x1f
@@ -273,7 +285,7 @@ fn is_dot_or_q_device(s: &str) -> bool {
         || (b.len() >= 3 && b[0] == b'?' && b[1] == b'?' && matches!(b[2], b'/' | b'\\'))
 }
 
-fn percent_decode_ascii(s: &str) -> String {
+pub(crate) fn percent_decode_ascii(s: &str) -> String {
     if !s.contains('%') {
         return s.to_owned();
     }
