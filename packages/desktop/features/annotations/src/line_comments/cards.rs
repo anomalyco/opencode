@@ -124,8 +124,8 @@ pub(super) fn add_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, sel
     let from = spot.field_key();
     if send && let Some(key) = key && host.send_comment(key, Some(&from), tx).is_some() {
         remove_line_comment(host, &spot.server, &spot.session, &id);
-        if host.line_comments_untracked().focus_wake.is_some() {
-            host.line_comments_mut().sync_focus_wake(tx);
+        if host.line_comments_untracked().focus_wake.get().is_some() {
+            host.line_comments_untracked().sync_focus_wake(tx);
         }
     }
 }
@@ -148,8 +148,8 @@ pub(super) fn update_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, 
     let from = spot.field_key();
     if send && let Some(key) = key && host.send_comment(key, Some(&from), tx).is_some() {
         remove_line_comment(host, &spot.server, &spot.session, id);
-        if host.line_comments_untracked().focus_wake.is_some() {
-            host.line_comments_mut().sync_focus_wake(tx);
+        if host.line_comments_untracked().focus_wake.get().is_some() {
+            host.line_comments_untracked().sync_focus_wake(tx);
         }
     }
 }

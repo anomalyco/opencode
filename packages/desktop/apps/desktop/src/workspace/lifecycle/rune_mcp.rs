@@ -91,6 +91,8 @@ enum McpWake {
     #[default]
     Idle,
     Armed(rune::time::Instant),
+    /// Cleared without `&mut Tx`; the next `Tx`-capable poll cancels `MCP_CALL_WAKE_KEY`.
+    NeedsCancel,
 }
 
 impl SyncInputs {
@@ -328,6 +330,7 @@ pub(crate) fn on_rest(s: &App, tx: &mut Tx) {
     {
         split::on_rest(s, tx);
     }
+    flush_mcp_wake_cancel(s, tx);
 }
 
 fn on_active_impl(s: &App) {
@@ -453,12 +456,30 @@ fn run_sync_window(s: &App) {
 /// `RUNE_MCP_WAKE_KEY` `rune_mcp`).
 const MCP_CALL_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7275_6e65_6d63_7034);
 
-/// Resets this window's per-window plugin MCP timeout wake state to `Idle`.
+/// Marks this window's armed plugin MCP timeout wake as needing cancellation so the next
+/// `Tx`-capable poll cancels `MCP_CALL_WAKE_KEY` without losing the cancel when called
+/// without `&mut Tx`.
 pub(crate) fn reset_mcp_wake(app: &App) {
     if let Some(slot) = app.kernel.slots.try_untracked(&RUNE_MCP_STAMP)
-        && !matches!(slot.mcp_wake.get(), McpWake::Idle)
+        && matches!(slot.mcp_wake.get(), McpWake::Armed(_))
+    {
+        slot.mcp_wake.set(McpWake::NeedsCancel);
+    }
+}
+
+fn has_pending_mcp_cancel(app: &App) -> bool {
+    app.kernel
+        .slots
+        .try_untracked(&RUNE_MCP_STAMP)
+        .is_some_and(|slot| matches!(slot.mcp_wake.get(), McpWake::NeedsCancel))
+}
+
+fn flush_mcp_wake_cancel(app: &App, tx: &mut Tx) {
+    if let Some(slot) = app.kernel.slots.try_untracked(&RUNE_MCP_STAMP)
+        && matches!(slot.mcp_wake.get(), McpWake::NeedsCancel)
     {
         slot.mcp_wake.set(McpWake::Idle);
+        tx.cancel_wake(MCP_CALL_WAKE_KEY);
     }
 }
 
@@ -479,7 +500,7 @@ pub(crate) fn sync_mcp_wake(
     };
     match (slot.mcp_wake.get(), next) {
         (McpWake::Idle, None) => {}
-        (McpWake::Armed(_), None) => {
+        (McpWake::Armed(_) | McpWake::NeedsCancel, None) => {
             slot.mcp_wake.set(McpWake::Idle);
             tx.cancel_wake(MCP_CALL_WAKE_KEY);
         }
@@ -566,6 +587,9 @@ fn is_quiet_settled_impl(s: &App, now: f64, full_mode: bool, input_waiting: bool
     }
     if rune::Tracked::untracked(&s.plugins).mcp_calls.borrow().is_empty() {
         reset_mcp_wake(s);
+        if has_pending_mcp_cancel(s) {
+            return false;
+        }
     } else {
         return false;
     }
@@ -613,14 +637,17 @@ fn is_quiet_settled_impl(s: &App, now: f64, full_mode: bool, input_waiting: bool
 /// route sync is deferred or `sync_inputs` needs no immediate `sync_window` pass for this tick
 /// mode.
 pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting: bool) -> bool {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    {
-        is_quiet_settled_impl(s, now, full_mode, input_waiting)
-    }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    {
-        split::is_quiet_settled(s, now, full_mode, input_waiting)
-    }
+    let settled = {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        {
+            is_quiet_settled_impl(s, now, full_mode, input_waiting)
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            split::is_quiet_settled(s, now, full_mode, input_waiting)
+        }
+    };
+    settled && !has_pending_mcp_cancel(s)
 }
 
 fn poll_impl(s: &mut App, tx: &mut Tx) -> bool {
@@ -692,14 +719,18 @@ fn poll_impl(s: &mut App, tx: &mut Tx) -> bool {
 /// syncs (`prev.is_none()`), unthrottled/headless ticks, and routed MCP calls (`0 ms` latency)
 /// always run immediately, flushing any deferred window sync before executing a call.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    {
-        poll_impl(s, tx)
-    }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    {
-        split::poll(s, tx)
-    }
+    let changed = {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        {
+            poll_impl(s, tx)
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            split::poll(s, tx)
+        }
+    };
+    flush_mcp_wake_cancel(s, tx);
+    changed
 }
 
 fn setup_rune_mcp_impl(s: &mut App, waker: Waker) {

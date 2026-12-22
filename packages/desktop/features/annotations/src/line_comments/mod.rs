@@ -21,6 +21,7 @@ pub mod saved;
 pub mod selection;
 pub mod view;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -305,7 +306,7 @@ pub struct LineComments {
     pub by_server: HashMap<ServerKey, HashMap<String, SessionComments>>,
     next: u64,
     focus_seq: Seq,
-    focus_wake: Option<f64>,
+    focus_wake: Cell<Option<f64>>,
     field_seq: Seq,
     mode_rev: u64,
     poll: host::PollCache,
@@ -438,30 +439,34 @@ impl LineComments {
         self.mention_fetch.set_waker(waker);
     }
 
-    /// Latest finite pending focus-timeout deadline across all sessions, if any.
-    ///
-    /// Uses the maximum deadline because `host::reveal` retires `LINE_CMT_FOCUS_WAKE_KEY` on wake
-    /// without re-arming a later sibling session's deadline; a single wake at the latest deadline
-    /// ensures every pending hand-off lapses (and matches the exact deadline when one is pending).
-    fn latest_focus_due(&self) -> Option<f64> {
+    /// Earliest finite pending focus-timeout deadline across all sessions, if any.
+    fn earliest_focus_due(&self) -> Option<f64> {
         self.by_server
             .values()
             .flat_map(HashMap::values)
             .filter_map(|s| s.focus.deadline().map(|(_, due)| due).filter(|due| due.is_finite()))
-            .max_by(f64::total_cmp)
+            .min_by(f64::total_cmp)
     }
 
-    /// Arms, updates, or cancels `LINE_CMT_FOCUS_WAKE_KEY` for this window's pending focus timers.
-    pub(super) fn sync_focus_wake(&mut self, tx: &mut Tx) {
-        if let Some(due) = self.latest_focus_due() {
+    /// Cancels `LINE_CMT_FOCUS_WAKE_KEY` when previously armed, without bumping tracking (`Cell`).
+    pub(super) fn cancel_focus_wake(&self, tx: &mut Tx) {
+        if self.focus_wake.take().is_some() {
+            tx.cancel_wake(LINE_CMT_FOCUS_WAKE_KEY);
+        }
+    }
+
+    /// Arms, updates, or cancels `LINE_CMT_FOCUS_WAKE_KEY` for this window's earliest pending
+    /// focus timer without bumping reactive tracking (`Cell`).
+    pub(super) fn sync_focus_wake(&self, tx: &mut Tx) {
+        if let Some(due) = self.earliest_focus_due() {
             let now = tx.clock();
-            if self.focus_wake.is_some_and(|prev| prev > now && prev.to_bits() == due.to_bits()) {
+            if self.focus_wake.get().is_some_and(|prev| prev > now && prev.to_bits() == due.to_bits()) {
                 return;
             }
-            self.focus_wake = Some(due);
+            self.focus_wake.set(Some(due));
             tx.wake_at_key(LINE_CMT_FOCUS_WAKE_KEY, due);
-        } else if self.focus_wake.take().is_some() {
-            tx.cancel_wake(LINE_CMT_FOCUS_WAKE_KEY);
+        } else {
+            self.cancel_focus_wake(tx);
         }
     }
 

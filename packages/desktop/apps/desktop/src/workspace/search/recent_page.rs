@@ -43,6 +43,26 @@ struct RecentReloadWake {
 static RECENT_RELOAD_WAKE: opencode_kernel::Slot<RecentReloadWake> =
     opencode_kernel::Slot::new_untracked_mut();
 
+fn reconcile_recent_reload_wake(
+    state: &mut RecentReloadWake,
+    now: Instant,
+    force_arm: bool,
+    tx: &mut rune::Tx,
+) {
+    match state.pending.iter().map(|(_, at)| *at).min() {
+        Some(at) if force_arm || state.armed != Some(at) => {
+            state.armed = Some(at);
+            tx.wake_after_key(RECENT_RELOAD_WAKE_KEY, at.saturating_duration_since(now));
+        }
+        Some(_) => {}
+        None => {
+            if state.armed.take().is_some() {
+                tx.cancel_wake(RECENT_RELOAD_WAKE_KEY);
+            }
+        }
+    }
+}
+
 impl App {
     /// Replace the page, dropping active roots that vanished from it (archived or deleted while
     /// disconnected) unless open in a tab or active route, which are re-verified via `Lookup`,
@@ -465,23 +485,39 @@ impl App {
         {
             return;
         }
-        let server = crate::servers::runtime::active(self).clone();
+        let server = self.checkout.active_untracked().clone();
+        let checkout = &self.checkout;
         let state = self.kernel.slots.get_or_default_mut_untracked(&RECENT_RELOAD_WAKE);
-        state.pending.retain(|(k, at)| *k != server && *at > now);
+        state.pending.retain(|(k, at)| {
+            *k != server && *at > now && checkout.keys_untracked_ref().any(|known| known == k)
+        });
         if let Some(at) = due {
             state.pending.push((server, at));
         }
-        match state.pending.iter().map(|(_, at)| *at).min() {
-            Some(at) if force_arm || state.armed != Some(at) => {
-                state.armed = Some(at);
-                tx.wake_after_key(RECENT_RELOAD_WAKE_KEY, at.saturating_duration_since(now));
-            }
-            Some(_) => {}
-            None => {
-                if state.armed.take().is_some() {
-                    tx.cancel_wake(RECENT_RELOAD_WAKE_KEY);
-                }
-            }
+        reconcile_recent_reload_wake(state, now, force_arm, tx);
+    }
+
+    /// Drops removed, elapsed, or settled active-server entries when an idle stream poll skips
+    /// [`Self::poll_recent_reload`], cancelling `RECENT_RELOAD_WAKE_KEY` once none remain.
+    pub(crate) fn prune_recent_reload_wake(&mut self, tx: &mut rune::Tx) {
+        if self
+            .kernel
+            .slots
+            .try_untracked(&RECENT_RELOAD_WAKE)
+            .is_none_or(|s| s.pending.is_empty() && s.armed.is_none())
+        {
+            return;
         }
+        let now = Instant::now();
+        let active_idle = !matches!(self.recent_reload, Reload::Scheduled(_));
+        let checkout = &self.checkout;
+        let active = checkout.active_untracked();
+        let state = self.kernel.slots.get_or_default_mut_untracked(&RECENT_RELOAD_WAKE);
+        state.pending.retain(|(k, at)| {
+            !(active_idle && k == active)
+                && *at > now
+                && checkout.keys_untracked_ref().any(|known| known == k)
+        });
+        reconcile_recent_reload_wake(state, now, false, tx);
     }
 }
