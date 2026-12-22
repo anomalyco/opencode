@@ -62,6 +62,10 @@ pub(super) fn launch_env() -> LaunchEnv {
         storage_flush_close_confirmed: || {
             crate::storage::flush_confirmed(opencode_storage::FlushReason::Close)
         },
+        #[cfg(not(target_arch = "wasm32"))]
+        eager_fonts: crate::fonts,
+        #[cfg(not(target_arch = "wasm32"))]
+        lazy_pua_fonts: crate::lazy_pua_fonts,
         #[cfg(target_os = "linux")]
         saved_appearance_dark: || crate::windows::store::load_appearance().and_then(|a| a.dark),
     }

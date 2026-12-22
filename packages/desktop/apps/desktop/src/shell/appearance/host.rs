@@ -55,6 +55,10 @@ pub(super) struct LaunchEnv {
     pub(super) storage_boot_writes_drained: fn() -> bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) storage_flush_close_confirmed: fn() -> bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) eager_fonts: fn() -> &'static [&'static [u8]],
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) lazy_pua_fonts: fn() -> &'static [&'static [u8]],
     #[cfg(target_os = "linux")]
     pub(super) saved_appearance_dark: fn() -> Option<bool>,
 }
