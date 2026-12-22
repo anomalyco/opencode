@@ -14,11 +14,15 @@
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
 pub(super) fn install_eager() {
+    opencode_feature_automations::edit::split_bridge::install_core_for::<crate::App>();
     opencode_feature_automations::edit::split_bridge::install_for::<crate::App>();
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub(super) use imp::{cancel_for_server, on_close, poll_if_requested, setup_waker};
+pub(super) use imp::{
+    automations_visible, cancel_for_server, finish_cancel_wake, on_close, poll_if_requested,
+    reset_unsettled_driver, setup_waker, touch_automations,
+};
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
@@ -77,21 +81,53 @@ mod imp {
         },
     };
 
-    fn touch_automations(s: &App, tx: &mut Tx) {
+    pub(in super::super) fn touch_automations(s: &App, tx: &mut Tx) {
         if s.kernel.slots.try_untracked(&AUTOMATIONS).is_some() {
             s.kernel.slots.touch(&AUTOMATIONS);
         }
         tx.instant();
     }
 
-    fn reset_unsettled_driver(s: &mut App) {
-        if matches!(split_bridge::load_state(), LoadState::Ready | LoadState::Failed { stale: true }) {
+    pub(in super::super) fn reset_unsettled_driver(
+        s: &mut App,
+        slot: &'static Slot<HookSplitDriver>,
+        state: LoadState,
+    ) {
+        if matches!(state, LoadState::Ready | LoadState::Failed { stale: true }) {
             return;
         }
-        if let Some(driver) = s.kernel.slots.try_get_mut_untracked(&DRIVER) {
+        if let Some(driver) = s.kernel.slots.try_get_mut_untracked(slot) {
             driver.disarm();
             *driver = HookSplitDriver::default();
         }
+    }
+
+    pub(in super::super) fn finish_cancel_wake(
+        s: &mut App,
+        tx: Option<&mut Tx>,
+        wake_key: WakeKey,
+        state: fn() -> LoadState,
+        touch: bool,
+        animate: bool,
+    ) {
+        if touch && s.kernel.slots.try_untracked(&AUTOMATIONS).is_some() {
+            s.kernel.slots.touch(&AUTOMATIONS);
+        }
+        if let Some(tx) = tx {
+            tx.cancel_wake(wake_key);
+            if animate {
+                tx.animated();
+            }
+            return;
+        }
+        s.later(Box::new(move |_, tx| {
+            if state() != LoadState::Loading {
+                tx.cancel_wake(wake_key);
+            }
+            if animate {
+                tx.animated();
+            }
+        }));
     }
 
     fn cancel_from_host(host: &mut dyn Any, tx: &mut Tx) {
@@ -100,15 +136,15 @@ mod imp {
         }
     }
 
-    fn automations_visible(s: &App) -> bool {
+    pub(in super::super) fn automations_visible(s: &App) -> bool {
         *Tracked::untracked(&s.route) == Route::Automations && !s.settings_open()
     }
 
     #[inline(never)]
     fn install_hooks(s: &mut App, tx: &mut Tx) {
         split_bridge::install_for::<App>();
-        if automations_visible(s) && s.kernel.slots.try_get_mut(&AUTOMATIONS).is_some() {
-            split_bridge::replay_pending(s);
+        if automations_visible(s) && s.kernel.slots.try_untracked(&AUTOMATIONS).is_some() {
+            split_bridge::replay_pending_host(s);
         } else {
             split_bridge::clear_pending();
         }
@@ -134,11 +170,11 @@ mod imp {
             return false;
         }
         if split_bridge::take_driver_reset() {
-            reset_unsettled_driver(s);
+            reset_unsettled_driver(s, &DRIVER, split_bridge::load_state());
         }
         if !split_bridge::is_pending_open() {
             on_close(s, Some(tx));
-            reset_unsettled_driver(s);
+            reset_unsettled_driver(s, &DRIVER, split_bridge::load_state());
             tx.cancel_wake(AUTOMATIONS_EDIT_WAKE_KEY);
             return false;
         }
@@ -196,25 +232,17 @@ mod imp {
     fn reset_after_cancel(s: &mut App, tx: Option<&mut Tx>, had_pending: bool) {
         let needs_reset = split_bridge::take_driver_reset();
         if needs_reset {
-            reset_unsettled_driver(s);
-        }
-        if had_pending && s.kernel.slots.try_untracked(&AUTOMATIONS).is_some() {
-            s.kernel.slots.touch(&AUTOMATIONS);
+            reset_unsettled_driver(s, &DRIVER, split_bridge::load_state());
         }
         if had_pending || needs_reset {
-            if let Some(tx) = tx {
-                tx.cancel_wake(AUTOMATIONS_EDIT_WAKE_KEY);
-                if had_pending {
-                    tx.animated();
-                }
-            } else {
-                s.later(Box::new(move |_, tx| {
-                    tx.cancel_wake(AUTOMATIONS_EDIT_WAKE_KEY);
-                    if had_pending {
-                        tx.animated();
-                    }
-                }));
-            }
+            finish_cancel_wake(
+                s,
+                tx,
+                AUTOMATIONS_EDIT_WAKE_KEY,
+                split_bridge::load_state,
+                had_pending,
+                had_pending,
+            );
         }
     }
 }
