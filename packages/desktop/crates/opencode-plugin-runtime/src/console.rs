@@ -292,7 +292,7 @@ pub fn compile(ctx: &mut HostCtx<'_>, source: &str) -> Result<JsFn, String> {
 
 /// Borrows a [`Data`] tree and implements [`serde::Serialize`] directly with the exact same JSON
 /// projection as [`Data::to_json`], avoiding an intermediate `serde_json::Value` DOM allocation.
-struct DataJson<'a>(&'a Data);
+pub struct DataJson<'a>(pub &'a Data);
 
 impl serde::Serialize for DataJson<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
