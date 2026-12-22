@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::tabs::sections::drag::{DragState, Settling};
-use crate::tabs::sections::model::{Drop, Item};
+use crate::tabs::sections::model::Item;
 use crate::tabs::sections::{self as sec, model};
 use opencode_ui::virtual_key::with_prefixed_key;
 
@@ -62,7 +62,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
     let show_hints = crate::tab_hints::shown(s);
     let mut cards = Vec::new();
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    // A tab's card across the list: as wide as its row where it lands, indented in a project's group.
+    // A tab's card across the list: as wide as its row, indented in a project's group.
     let tab_card = |uid: &str, bare: bool| {
         let indent = if bare { super::super::section_head::GROUP_INDENT } else { 0.0 };
         with_prefixed_key("sec-preview-tab-", uid, |k| el().key(k))
@@ -73,16 +73,16 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
     };
 
     match &st.drag {
-        DragState::Dragging { lead, uids, items, end, dy, drop, .. } => {
+        DragState::Dragging { lead, uids, items, end, dy, .. } => {
             let before = model::measure(items, *end);
             let Some(lead_pos) = before.tab(lead) else { return Vec::new() };
             let lead_y = origin_y + lead_pos.pill[0] + *dy;
             let count = (uids.len() > 1).then_some(uids.len());
-            let bare = |u: &str| bare(items, u, drop.as_ref());
+            // The cards keep the look of the row picked up, wherever they pass; letting go changes it.
+            let bare = bare(items, lead);
             for u in uids.iter().filter(|u| *u != lead) {
                 if let Some(tab) = s.tab(u) {
                     let pos = before.tab(u);
-                    let bare = bare(u);
                     let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, false, None, bare);
                     cards.push(
                         tab_card(u, bare)
@@ -97,7 +97,6 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                 }
             }
             if let Some(tab) = s.tab(lead) {
-                let bare = bare(lead);
                 let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, true, count, bare);
                 cards.push(
                     tab_card(lead, bare)
@@ -140,7 +139,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                             continue;
                         }
                         let Some(tab) = s.tabs.get(tab_idx) else { continue };
-                        let bare = bare(&shown, u, None);
+                        let bare = bare(&shown, u);
                         let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, false, None, bare);
                         let wrap = tab_card(u, bare)
                             .h(pos.pill[1] - pos.pill[0])
@@ -235,21 +234,15 @@ fn section_card(
     Some(block)
 }
 
-/// Whether tab `uid` sits under a project's group, whose header already shows its avatar: where
-/// `drop` lands it, or where it is in `items`.
-fn bare(items: &[Item], uid: &str, drop: Option<&Drop>) -> bool {
-    let holder = |u: &str| {
-        items.iter().find_map(|it| match it {
-            Item::Section(s) if s.members.iter().any(|m| m == u) => Some(s.id.as_str()),
-            _ => None,
-        })
-    };
-    let grouped = items.iter().any(|it| matches!(it, Item::Section(s) if model::is_group(&s.id)));
-    let target = match drop {
-        Some(Drop::Into { id, .. }) => Some(id.as_str()),
-        Some(Drop::Before(u) | Drop::After(u)) => holder(u),
-        Some(Drop::BeforeSection(_) | Drop::End) => None,
-        None => holder(uid),
-    };
-    grouped && target.is_none_or(model::is_group)
+/// Whether tab `uid` sits under a project's group in `items`, whose header already shows its avatar.
+fn bare(items: &[Item], uid: &str) -> bool {
+    let mut grouped = false;
+    for it in items {
+        let Item::Section(s) = it else { continue };
+        if s.members.iter().any(|m| m == uid) {
+            return model::is_group(&s.id);
+        }
+        grouped |= model::is_group(&s.id);
+    }
+    grouped
 }
