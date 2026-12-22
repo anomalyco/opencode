@@ -12,7 +12,7 @@ use rune_kit::diff::{
     FileStatus, LineKind, LineRange, LineRef, Side,
 };
 
-use super::super::state::DiffDocState;
+use super::super::state::{DiffDocState, state_ops};
 use super::{
     Get, GetMut, diff_label, flat_offset, format_row_key_into, prefixed_row_key,
     state_row_key_into, style_narrow_code_text,
@@ -77,8 +77,8 @@ impl<S: 'static> NarrowRowOps for NarrowRowHooks<'_, S> {
     fn wire_gap(&self, f: usize, gap: usize, btn: El, words: El) -> (El, El) {
         let (gm1, gm2, dir) = (self.r.get_mut.clone(), self.r.get_mut.clone(), if gap == 0 { Expand::Up } else { Expand::Down });
         (
-            btn.on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); (gm1)(s).state.request_expand(f, gap, if tx.mods().shift { Expand::All } else { dir }); }),
-            words.on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); (gm2)(s).state.request_expand_around(f, gap); }),
+            btn.on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); state_ops::request_expand(&mut (gm1)(s).state, f, gap, if tx.mods().shift { Expand::All } else { dir }); }),
+            words.on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); state_ops::request_expand_around(&mut (gm2)(s).state, f, gap); }),
         )
     }
     fn commented(&self, path: &str, side: Side, line: u32) -> bool { self.r.notes.as_ref().is_some_and(|n| n.commented(self.s, path, side, line)) }
@@ -152,19 +152,19 @@ impl<S: 'static> DiffRowRenderer<S> {
 #[inline(never)]
 fn narrow_row_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, i: usize, ops: &dyn NarrowRowOps) -> El {
     let idx = i + flat_offset(doc);
-    let (Some(meta), mut buf) = (doc.row_meta(idx), [0u8; 32]) else { return el() };
-    let Some(file) = doc.files().get(meta.file) else { return el() };
+    let (Some(meta), mut buf) = (state_ops::row_meta(&doc.state, idx), [0u8; 32]) else { return el() };
+    let Some(file) = state_ops::files(&doc.state).get(meta.file) else { return el() };
     let raw = format_row_key_into(meta, &mut buf).unwrap_or("df-stale");
     let mut key_buf = [0u8; 96];
     let key = prefixed_row_key(cfg.key_prefix, raw, &mut key_buf);
     let (gutter, locale) = (cfg.look.number_w(file.last_line().max(1).ilog10().saturating_add(1).max(3)), opencode_i18n::locale().id());
     match meta.kind {
         DiffRowKind::FileHeader => el(),
-        DiffRowKind::FileNote => memo(&key, (cfg.viewer_key, cfg.look.version, locale, doc.rev()), || narrow_note(cfg.look, file, gutter)),
+        DiffRowKind::FileNote => memo(&key, (cfg.viewer_key, cfg.look.version, locale, state_ops::rev(&doc.state)), || narrow_note(cfg.look, file, gutter)),
         DiffRowKind::Gap(gap) => {
-            let hidden = doc.hidden(meta.file, gap).unwrap_or(0);
-            memo(&key, (cfg.viewer_key, cfg.look.version, locale, doc.rev(), hidden), || {
-                build_narrow_gap(cfg.pal, cfg.look, hidden, doc.can_expand(meta.file), gutter, &|b, w| ops.wire_gap(meta.file, gap, b, w))
+            let hidden = state_ops::hidden(&doc.state, meta.file, gap).unwrap_or(0);
+            memo(&key, (cfg.viewer_key, cfg.look.version, locale, state_ops::rev(&doc.state), hidden), || {
+                build_narrow_gap(cfg.pal, cfg.look, hidden, state_ops::can_expand(&doc.state, meta.file), gutter, &|b, w| ops.wire_gap(meta.file, gap, b, w))
             })
         }
         DiffRowKind::Line => {
@@ -173,7 +173,7 @@ fn narrow_row_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, i: usize, ops: &
             let commented = line_no.is_some_and(|ln| ops.commented(path, side, ln));
             let nver = ops.notes_version(path);
             let hl_ver = line_no.map_or(0, |n| doc.syntax.line_version(meta.file, LineRef::new(side, n)));
-            memo(&key, (cfg.viewer_key, cfg.look.version, locale, doc.rev(), doc.wrap(), sel, commented, nver, hl_ver), || {
+            memo(&key, (cfg.viewer_key, cfg.look.version, locale, state_ops::rev(&doc.state), state_ops::wrap(&doc.state), sel, commented, nver, hl_ver), || {
                 build_narrow_line_inner(cfg, doc, path, NarrowLineCtx { meta, idx, gutter, side, line_no, selected: sel || commented }, ops)
             })
         }
@@ -227,7 +227,7 @@ fn build_narrow_line_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, path: &st
     let raw_ct = if let Some(cspans) = fast_spans {
         if cspans.is_empty() { text(line_text) } else { text(line_text).color_spans_shared(cspans) }
     } else {
-        let hl = line_no.map_or_else(Default::default, |n| doc.line_highlights(meta.file, LineRef::new(side, n), line_text));
+        let hl = line_no.map_or_else(Default::default, |n| state_ops::line_highlights(&doc.state, meta.file, LineRef::new(side, n), line_text));
         if !has_word_bgs && let Some(cspans) = l.color_spans(line_text.len(), &hl.runs, &[], None) {
             let (shown, cspans) = crate::expand_tabs_color_cow(line_text, cspans);
             if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) }
@@ -238,7 +238,7 @@ fn build_narrow_line_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, path: &st
         }
     };
     let mut ct = style_narrow_code_text(raw_ct, l);
-    let wrap = doc.wrap();
+    let wrap = state_ops::wrap(&doc.state);
     ct = if wrap { ct.w_full().wrap_anywhere() } else { ct.single_line() };
     if let Some(n) = line_no { ct = ct.key(crate::notes::text_key(meta.file, Some(side), n)); }
     let mut code = col().key("code").grow(1.0).px(l.adv).child(ct).children(no_nl.then(|| text(opencode_i18n::t!("rune.diff.noNewline")).font(l.mono).color(l.plain).opacity(0.6).key("eof")));
@@ -266,14 +266,14 @@ fn build_narrow_line_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, path: &st
 
 fn resolve_narrow_line_key(doc: &DiffDocState, foc: &str, buf: &mut [u8; 32]) -> Option<usize> {
     let is_match = |r: usize, buf: &mut [u8; 32]| {
-        doc.row_meta(r).is_some_and(|m| m.kind == DiffRowKind::Line)
+        state_ops::row_meta(&doc.state, r).is_some_and(|m| m.kind == DiffRowKind::Line)
             && state_row_key_into(doc, r, buf) == Some(foc)
     };
     if foc.len() < buf.len() {
         let rest = foc.strip_prefix("df")?;
         let (fs, suf) = rest.split_once('.')?;
         let (file, (&tag, num)) = (fs.parse::<usize>().ok()?, suf.as_bytes().split_first()?);
-        if file >= doc.files().len() {
+        if file >= state_ops::files(&doc.state).len() {
             return None;
         }
         let num = std::str::from_utf8(num).ok()?;
@@ -284,22 +284,22 @@ fn resolve_narrow_line_key(doc: &DiffDocState, foc: &str, buf: &mut [u8; 32]) ->
             }
             b'c' | b'o' | b'n' => {
                 let line = num.parse::<u32>().ok()?;
-                if doc.is_file_monotonic(file) {
+                if state_ops::is_file_monotonic(&doc.state, file) {
                     let side = if tag == b'n' { Side::New } else { Side::Old };
-                    return doc.row_of_line(file, side, line).filter(|&r| is_match(r, buf));
+                    return state_ops::row_of_line(&doc.state, file, side, line).filter(|&r| is_match(r, buf));
                 }
             }
             _ => return None,
         }
     }
-    (0..doc.row_count()).find(|&r| is_match(r, buf))
+    (0..state_ops::row_count(&doc.state)).find(|&r| is_match(r, buf))
 }
 
 fn narrow_line_key(doc: &DiffDocState, prefix: Option<&str>, key: &Key, tx: &mut Tx) -> bool {
     let Some(foc) = tx.focused().and_then(|k| match prefix { Some(p) => k.strip_prefix(p), None => Some(k) }) else { return false };
-    let (mut buf, n) = ([0u8; 32], doc.row_count());
+    let (mut buf, n) = ([0u8; 32], state_ops::row_count(&doc.state));
     let Some(at) = resolve_narrow_line_key(doc, foc, &mut buf) else { return false };
-    let is_line = |r: usize| doc.row_meta(r).is_some_and(|m| m.kind == DiffRowKind::Line);
+    let is_line = |r: usize| state_ops::row_meta(&doc.state, r).is_some_and(|m| m.kind == DiffRowKind::Line);
     let to = match key {
         Key::Down => (at + 1..n).find(|&r| is_line(r)),
         Key::Up => (0..at).rev().find(|&r| is_line(r)),
@@ -317,11 +317,11 @@ fn narrow_line_key(doc: &DiffDocState, prefix: Option<&str>, key: &Key, tx: &mut
 }
 
 fn narrow_row_from(doc: &DiffDocState, from: usize, mut y: f32) -> usize {
-    let (max_r, mut buf) = (doc.row_count().saturating_sub(1), [0u8; 32]);
+    let (max_r, mut buf) = (state_ops::row_count(&doc.state).saturating_sub(1), [0u8; 32]);
     let mut r = from.min(max_r);
     let est = |i: usize, buf: &mut [u8; 32]| {
         if !doc.heights.is_empty() && let Some(k) = state_row_key_into(doc, i, buf) && let Some(h) = doc.heights.get(k) { return h; }
-        match doc.row_meta(i).map(|m| m.kind) { Some(DiffRowKind::FileHeader) => HEADER_H, Some(DiffRowKind::FileNote) => NOTE_H, Some(DiffRowKind::Gap(_)) => GAP_H, _ => LINE_H }
+        match state_ops::row_meta(&doc.state, i).map(|m| m.kind) { Some(DiffRowKind::FileHeader) => HEADER_H, Some(DiffRowKind::FileNote) => NOTE_H, Some(DiffRowKind::Gap(_)) => GAP_H, _ => LINE_H }
     };
     while y < 0.0 && r > 0 { r -= 1; y += est(r, &mut buf); }
     while r < max_r { let h = est(r, &mut buf); if y < h { break; } y -= h; r += 1; }
@@ -332,14 +332,14 @@ fn narrow_row_from(doc: &DiffDocState, from: usize, mut y: f32) -> usize {
 fn on_narrow_drag(doc: &mut DiffDocState, f: usize, idx: usize, at: LineRef, d: &Drag, tx: &mut Tx) -> Option<Handoff> {
     tx.instant();
     let next = match d.phase {
-        Phase::Down => Some(if tx.mods().shift && let Some(p) = doc.selection().filter(|r| r.file == f) { LineRange { file: f, start: p.start, end: at } } else { LineRange::line(f, at) }),
-        Phase::Move => doc.row_meta(narrow_row_from(doc, idx, d.y)).filter(|m| m.file == f)
-            .and_then(|m| Some((m, m.new_line.or(m.old_line)?, doc.selection()?)))
+        Phase::Down => Some(if tx.mods().shift && let Some(p) = state_ops::selection(&doc.state).filter(|r| r.file == f) { LineRange { file: f, start: p.start, end: at } } else { LineRange::line(f, at) }),
+        Phase::Move => state_ops::row_meta(&doc.state, narrow_row_from(doc, idx, d.y)).filter(|m| m.file == f)
+            .and_then(|m| Some((m, m.new_line.or(m.old_line)?, state_ops::selection(&doc.state)?)))
             .map(|(m, ln, cur)| LineRange { file: f, start: cur.start, end: LineRef::new(if m.new_line.is_some() { Side::New } else { Side::Old }, ln) }),
         Phase::Up => None,
     };
-    if let Some(sel) = next { doc.state.set_selection(Some(sel)); Some(Handoff::Selected(Some(diff_range(sel)))) }
-    else if matches!(d.phase, Phase::Up) && !d.cancelled() { Some(Handoff::Ended(doc.selection().map(diff_range))) }
+    if let Some(sel) = next { state_ops::set_selection(&mut doc.state, Some(sel)); Some(Handoff::Selected(Some(diff_range(sel)))) }
+    else if matches!(d.phase, Phase::Up) && !d.cancelled() { Some(Handoff::Ended(state_ops::selection(&doc.state).map(diff_range))) }
     else { None }
 }
 
@@ -351,21 +351,21 @@ fn bind_narrow_drag<S: 'static>(el: El, gm: GetMut<S>, notes: NotesWithPath<S>, 
 }
 
 fn row_in_selection(doc: &DiffDocState, file: usize, idx: usize) -> bool {
-    doc.selection().filter(|r| r.file == file).and_then(|r| {
-        let (a, b) = (doc.row_of_line(r.file, r.start.side, r.start.line)?, doc.row_of_line(r.file, r.end.side, r.end.line)?);
+    state_ops::selection(&doc.state).filter(|r| r.file == file).and_then(|r| {
+        let (a, b) = (state_ops::row_of_line(&doc.state, r.file, r.start.side, r.start.line)?, state_ops::row_of_line(&doc.state, r.file, r.end.side, r.end.line)?);
         Some((a.min(b)..=a.max(b)).contains(&idx))
     }).unwrap_or(false)
 }
 
 fn resolve_unified_line<'a>(doc: &'a DiffDocState, m: DiffRowMeta, side: Side, line_no: Option<u32>) -> (LineKind, &'a str, &'a [Range<usize>], bool) {
     let Some(n) = line_no else { return (LineKind::Context, "", &[], false) };
-    let (file, n64) = (&doc.files()[m.file], u64::from(n));
+    let (file, n64) = (&state_ops::files(&doc.state)[m.file], u64::from(n));
     let h = file.hunks.partition_point(|hk| hk.end_u64(side) <= n64);
     let in_hk = |hk: &'a rune_kit::diff::Hunk| hk.lines.iter().find(|l| l.number(side) == Some(n));
     let found = file.hunks.get(h).filter(|hk| hk.first_u64(side) <= n64).and_then(in_hk)
-        .or_else(|| (!doc.is_file_monotonic(m.file)).then(|| file.hunks.iter().find_map(in_hk)).flatten());
+        .or_else(|| (!state_ops::is_file_monotonic(&doc.state, m.file)).then(|| file.hunks.iter().find_map(in_hk)).flatten());
     match found {
         Some(l) => (l.kind, &l.text, &l.changes, l.no_newline),
-        None => (LineKind::Context, doc.line_text(m.file, LineRef::new(side, n)).unwrap_or(""), &[], false),
+        None => (LineKind::Context, state_ops::line_text(&doc.state, m.file, LineRef::new(side, n)).unwrap_or(""), &[], false),
     }
 }

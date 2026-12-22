@@ -67,7 +67,17 @@ fn tint(base: Color, hue: Color, t: f32) -> Color {
 }
 
 impl CodeLook {
+    #[inline]
     pub fn new(p: &Pal) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return crate::core_ops::code_look_new(p);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Self::new_impl(p)
+    }
+
+    pub(crate) fn new_impl(p: &Pal) -> Self {
         let k = &kit(p);
         // Desktop draws code on `background-stronger` (session-ui's `--diffs-bg`, `index.ts:33`).
         let bg = p.code_bg;
@@ -123,6 +133,7 @@ impl CodeLook {
     /// A line-number cell: Pierre's `[data-column-number]`, 2ch in (`padding-left: 2ch`, room for
     /// the bar), the number right-aligned in at least 3ch (session-ui's
     /// `--diffs-min-number-column-width: 3ch`, `index.ts:331`), then 1ch (`padding-inline: 1ch`).
+    #[inline]
     pub fn number_w(&self, digits: u32) -> f32 {
         (NUMBER_INSET + digits.max(3) as f32 + 1.0) * self.adv
     }
@@ -130,7 +141,23 @@ impl CodeLook {
     /// Compact 24-byte paint-only [`ColorSpan`]s when a line carries only syntax foreground
     /// colours (`bgs.is_empty()`, `word.is_none()`, and no `Syntax::Heading` bold token); returns
     /// `None` when full 92-byte [`Span`]s are needed.
+    #[inline]
     pub fn color_spans(
+        &self,
+        len: usize,
+        highlights: &[(Range<usize>, Paint)],
+        bgs: &[(Range<usize>, Color)],
+        word: Option<(Color, Color)>,
+    ) -> Option<Vec<ColorSpan>> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return crate::core_ops::code_look_color_spans(self, len, highlights, bgs, word);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.color_spans_impl(len, highlights, bgs, word)
+    }
+
+    pub(crate) fn color_spans_impl(
         &self,
         len: usize,
         highlights: &[(Range<usize>, Paint)],
@@ -158,7 +185,22 @@ impl CodeLook {
     /// Single-allocation `PackedSpan -> Rc<[ColorSpan]>` fast path for untabbed, untruncated
     /// lines without background highlights or word-diff overrides (`None` falls back to full
     /// [`Self::spans`] layering).
+    #[inline]
     pub fn chunk_color_spans(
+        &self,
+        chunk: Option<&crate::HighlightChunk>,
+        offset: usize,
+        len: usize,
+    ) -> Option<Rc<[ColorSpan]>> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return crate::core_ops::code_look_chunk_color_spans(self, chunk, offset, len);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.chunk_color_spans_impl(chunk, offset, len)
+    }
+
+    pub(crate) fn chunk_color_spans_impl(
         &self,
         chunk: Option<&crate::HighlightChunk>,
         offset: usize,
@@ -174,7 +216,23 @@ impl CodeLook {
     /// heading in Desktop's bold mono (its highlight theme's `title`, weight 700). A changed
     /// word (`word`, its fill and text colour) takes that colour over its syntax colour, as
     /// session-ui's `[data-diff-span] { color: … !important }` does (`index.ts:148-157`).
+    #[inline]
     pub fn spans(
+        &self,
+        len: usize,
+        highlights: &[(Range<usize>, Paint)],
+        bgs: &[(Range<usize>, Color)],
+        word: Option<(Color, Color)>,
+    ) -> Vec<Span> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return crate::core_ops::code_look_spans(self, len, highlights, bgs, word);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.spans_impl(len, highlights, bgs, word)
+    }
+
+    pub(crate) fn spans_impl(
         &self,
         len: usize,
         highlights: &[(Range<usize>, Paint)],

@@ -19,7 +19,7 @@ use rune_kit::syntax::SyntaxTheme;
 
 pub use narrow::DiffRowRenderer;
 
-use super::state::DiffDocState;
+use super::state::{DiffDocState, state_ops};
 use crate::notes::{Handoff, LineNotes, diff_range};
 use crate::{CodeLook, GAP_H, HEADER_H, LINE_H, NOTE_H};
 
@@ -174,7 +174,7 @@ impl<S: 'static> DiffBuildOps for DiffBuildHooks<'_, S> {
 
 #[inline(never)]
 fn on_diff_visible_rows(doc: &DiffDocState, rows: Range<usize>) -> bool {
-    let total = doc.row_count();
+    let total = state_ops::row_count(&doc.state);
     doc.overview.on_visible_rows_changed(rows, total)
 }
 
@@ -186,7 +186,7 @@ fn build_diff_inner(st: &DiffDocState, p: &Pal, key: String, opts: DiffBuildOpts
     let cfg = DiffViewConfig {
         key, look: diff_look(p, &k), syntax: p.syntax.syntax(SyntaxTheme::from_kit(&k), p.diff_add, p.diff_del),
         bar: crate::scroll_bar(p), hide_hdr, sticky_cap,
-        whole: opts.whole && st.wrap() && st.row_count() <= MAX_WHOLE_ROWS,
+        whole: opts.whole && state_ops::wrap(&st.state) && state_ops::row_count(&st.state) <= MAX_WHOLE_ROWS,
         header_h: if hide_hdr { 0.0 } else { HEADER_H },
         viewport: show_overview.then(|| st.overview.viewport_handle()),
         gutters: has_notes.then(|| NoteGutters::for_doc(st)),
@@ -215,10 +215,11 @@ fn file_header_label(path: &str, status: FileStatus, adds: usize, dels: usize, c
 #[inline(never)]
 fn toggle_file_collapsed(doc: &mut DiffDocState, f: usize, tx: &mut Tx) {
     tx.instant();
-    let sticky = doc.sticky_file() == Some(f);
-    doc.state.set_collapsed(f, !doc.state.collapsed(f));
+    let sticky = state_ops::sticky_file(&doc.state) == Some(f);
+    let next = !state_ops::collapsed(&doc.state, f);
+    state_ops::set_collapsed(&mut doc.state, f, next);
     if doc.find_open() { doc.refind(); }
-    if sticky { doc.state.scroll_to_file(f, tx); }
+    if sticky { state_ops::scroll_to_file(&mut doc.state, f, tx); }
 }
 
 #[inline(never)]
@@ -226,7 +227,7 @@ fn build_file_header_el(
     pal: &Pal, doc: &DiffDocState, f: usize, collapsed: bool,
     counts: &dyn Fn(&FileDiff) -> (usize, usize), wire: &dyn Fn(El) -> El,
 ) -> El {
-    let Some(file) = doc.files().get(f) else { return el() };
+    let Some(file) = state_ops::files(&doc.state).get(f) else { return el() };
     let (adds, dels) = counts(file);
     let lbl = file_header_label(file.path(), file.status, adds, dels, collapsed);
     wire(default_file_header(pal, file.path(), file.status, adds, dels).role("button").label(lbl).expanded(!collapsed))
@@ -240,7 +241,7 @@ fn bind_file_header<S: 'static>(dv: DiffView<S>, pal: Pal, get: Get<S>, get_mut:
             &|header| {
                 let (pm, pg) = (get_mut.clone(), get.clone());
                 header.on_press(move |s: &mut S, tx: &mut Tx| toggle_file_collapsed((pm)(s), f, tx))
-                    .drag_out(move |s: &S| (pg)(s).files().get(f).and_then(patch_drag))
+                    .drag_out(move |s: &S| state_ops::files(&(pg)(s).state).get(f).and_then(patch_drag))
             },
         )
     })
@@ -261,8 +262,8 @@ impl NoteGutters {
     }
 
     fn for_doc(st: &DiffDocState) -> Self {
-        match st.only() {
-            Some(file) => Self::Single { file, width: if file < st.files().len() { Self::probe_width(&st.state, file) } else { 0.0 } },
+        match state_ops::only(&st.state) {
+            Some(file) => Self::Single { file, width: if file < state_ops::files(&st.state).len() { Self::probe_width(&st.state, file) } else { 0.0 } },
             None => Self::Lazy,
         }
     }
@@ -280,14 +281,14 @@ fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, n
     let (sg, sn, cg, cn, mg, mn) = (get.clone(), notes.clone(), get.clone(), notes.clone(), get.clone(), notes.clone());
     dv.touch_select_code(true)
         .on_select_event(move |s: &mut S, ev: DiffSelectEvent, tx: &mut Tx| {
-            let Some(path) = (sg)(s).files().get(ev.file).map(|f| f.path().to_owned()) else { return };
+            let Some(path) = state_ops::files(&(sg)(s).state).get(ev.file).map(|f| f.path().to_owned()) else { return };
             sn.handoff(s, &path, select_event_handoff(ev), tx);
         })
         .comment_filter(move |_, _| !quiet)
         .on_comment(move |s: &mut S, range: LineRange, tx: &mut Tx| {
-            if let Some(path) = (cg)(s).files().get(range.file).map(|f| f.path().to_owned()) { tx.instant(); cn.plus(s, &path, Some(range.start.side), range.start.line, tx); }
+            if let Some(path) = state_ops::files(&(cg)(s).state).get(range.file).map(|f| f.path().to_owned()) { tx.instant(); cn.plus(s, &path, Some(range.start.side), range.start.line, tx); }
         })
-        .marked_line(move |s: &S, f, side, line| (mg)(s).files().get(f).is_some_and(|file| mn.commented(s, file.path(), side, line)))
+        .marked_line(move |s: &S, f, side, line| state_ops::files(&(mg)(s).state).get(f).is_some_and(|file| mn.commented(s, file.path(), side, line)))
         .decorate_row(move |s: &S, meta: DiffRowMeta, row_el: El| {
             decorate_notes_row::<S>(s, &pal, (get)(s), notes.as_ref(), meta, &gutters, row_el)
         })
@@ -305,7 +306,7 @@ fn select_event_handoff(ev: DiffSelectEvent) -> Handoff {
 #[inline(never)]
 fn wrap_notes_row(pal: &Pal, doc: &DiffDocState, file: usize, gutters: &NoteGutters, items: (Vec<El>, Vec<El>), row_el: El) -> El {
     let ((old, new), gutter) = (items, gutters.width(&doc.state, file));
-    let ann = match (doc.mode(), doc.state.single_column(file)) {
+    let ann = match (state_ops::mode(&doc.state), state_ops::single_column(&doc.state, file)) {
         (DiffMode::Split, None) => {
             let half = |k: &str, list: Vec<El>| row().key(k).w_frac(0.5).min_w(0.0).items_stretch().child(el().key("buffer").w(gutter)).child(crate::notes::annotation_slots(list));
             row().key("annotation").w_full().items_stretch().fill(crate::notes::comment_bg(pal)).child(half("old", old)).child(half("new", new))
@@ -317,7 +318,7 @@ fn wrap_notes_row(pal: &Pal, doc: &DiffDocState, file: usize, gutters: &NoteGutt
 
 fn decorate_notes_row<S: 'static>(s: &S, pal: &Pal, doc: &DiffDocState, notes: &dyn LineNotes<S>, meta: DiffRowMeta, gutters: &NoteGutters, row_el: El) -> El {
     if meta.kind != DiffRowKind::Line { return row_el; }
-    let Some(file) = doc.files().get(meta.file) else { return row_el };
+    let Some(file) = state_ops::files(&doc.state).get(meta.file) else { return row_el };
     let (old, new) = (meta.old_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, file.path(), Side::Old, n)), meta.new_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, file.path(), Side::New, n)));
     if old.is_empty() && new.is_empty() { return row_el; }
     wrap_notes_row(pal, doc, meta.file, gutters, (old, new), row_el)
@@ -329,7 +330,7 @@ fn extract_selection(doc: &DiffDocState, change: &rune::SelectionChange) -> Opti
     let first = texts.next()?;
     let ((f, side, start), (ef, es, end)) = (decode_diff_selected(doc, first)?, decode_diff_selected(doc, texts.next_back().unwrap_or(first))?);
     if f != ef { return None; }
-    let path = doc.files().get(f)?.path().to_owned();
+    let path = state_ops::files(&doc.state).get(f)?.path().to_owned();
     Some((path, crate::notes::LineRange { start, end, side: Some(side), end_side: (es != side).then_some(es) }, sel.backward()))
 }
 
@@ -371,7 +372,7 @@ fn decode_diff_selected(doc: &DiffDocState, t: &SelectedText) -> Option<(usize, 
         let (fs, suf) = rest.split_once('#').map_or(rest, |(b, _)| b).split_once('.')?;
         let (f, (&tag, num)) = (fs.parse::<usize>().ok()?, suf.as_bytes().split_first()?);
         let n: u32 = std::str::from_utf8(num).ok()?.parse().ok()?;
-        let new_ln = || doc.row_of_line(f, Side::Old, n).and_then(|r| doc.row_meta(r)?.new_line);
+        let new_ln = || state_ops::row_of_line(&doc.state, f, Side::Old, n).and_then(|r| state_ops::row_meta(&doc.state, r)?.new_line);
         return match (tag, split_side) {
             (b'o', Some(Side::New)) => Some((f, Side::New, new_ln()?)),
             (b'o', _) => Some((f, Side::Old, n)),
@@ -413,7 +414,7 @@ pub(super) fn prefixed_row_key<'a>(prefix: Option<&str>, raw: &'a str, buf: &'a 
     std::borrow::Cow::Owned([p, raw].concat())
 }
 
-fn flat_offset(doc: &DiffDocState) -> usize { usize::from(doc.hide_file_headers && doc.row_meta(0).is_some_and(|m| m.kind == DiffRowKind::FileHeader)) }
+fn flat_offset(doc: &DiffDocState) -> usize { usize::from(doc.hide_file_headers && state_ops::row_meta(&doc.state, 0).is_some_and(|m| m.kind == DiffRowKind::FileHeader)) }
 #[inline]
 pub fn row_count(doc: &DiffDocState) -> usize {
     #[cfg(target_arch = "wasm32")]
@@ -423,7 +424,7 @@ pub fn row_count(doc: &DiffDocState) -> usize {
     #[cfg(not(target_arch = "wasm32"))]
     row_count_impl(doc)
 }
-pub(super) fn row_count_impl(doc: &DiffDocState) -> usize { doc.row_count().saturating_sub(flat_offset(doc)) }
+pub(super) fn row_count_impl(doc: &DiffDocState) -> usize { state_ops::row_count(&doc.state).saturating_sub(flat_offset(doc)) }
 #[inline]
 pub fn row_key_into<'a>(doc: &DiffDocState, i: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> {
     #[cfg(target_arch = "wasm32")]
@@ -455,7 +456,7 @@ fn format_row_key_into(m: DiffRowMeta, buf: &mut [u8; 32]) -> Option<&str> {
 }
 
 fn state_row_key_into<'a>(doc: &DiffDocState, state_idx: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> {
-    format_row_key_into(doc.row_meta(state_idx)?, buf)
+    format_row_key_into(state_ops::row_meta(&doc.state, state_idx)?, buf)
 }
 
 #[inline]
@@ -468,7 +469,7 @@ pub fn row_base_height(doc: &DiffDocState, i: usize) -> f32 {
     row_base_height_impl(doc, i)
 }
 pub(super) fn row_base_height_impl(doc: &DiffDocState, i: usize) -> f32 {
-    match doc.row_meta(i + flat_offset(doc)).map(|m| m.kind) { Some(DiffRowKind::FileHeader) => HEADER_H, Some(DiffRowKind::FileNote) => NOTE_H, Some(DiffRowKind::Gap(_)) => GAP_H, _ => LINE_H }
+    match state_ops::row_meta(&doc.state, i + flat_offset(doc)).map(|m| m.kind) { Some(DiffRowKind::FileHeader) => HEADER_H, Some(DiffRowKind::FileNote) => NOTE_H, Some(DiffRowKind::Gap(_)) => GAP_H, _ => LINE_H }
 }
 
 fn style_narrow_code_text(ct: El, l: &CodeLook) -> El {

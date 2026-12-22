@@ -1,29 +1,35 @@
 //! Safe `Copy` function-pointer table installed by the `workspace_code` WebAssembly chunk so
-//! `workspace_diff` and `workspace_file` call shared tab-expansion and syntax-highlighting helpers
-//! indirectly without hoisting them (or `tabs::COMBINING_MARKS` / `highlight::{pool,queue,worker}`)
-//! into `shared.wasm`.
+//! `workspace_diff` and `workspace_file` call shared helpers (`tabs`, `highlight`, `notes`,
+//! `find_bar`, `look`, `scroll`, `spans`, `file::state`, `lang_for_path`, and `DiffState`)
+//! indirectly without hoisting them into `shared.wasm`.
 //!
 //! Compiled strictly under `target_arch = "wasm32"` (`opencode-code-view` has no build-script
 //! check-cfg for split web builds). Native builds call the underlying `*_impl` and submodule
-//! functions directly. Only [`install_core_ops`] references [`build`]; every reader loads the
-//! zero-initialized thread-local `Cell` and returns a safe, non-panicking fallback if invoked
-//! before installation.
+//! functions directly. Only [`install_core_ops`] references [`build`]; every reader reads the
+//! zero-initialized `OnceLock` (`Option<&'static CodeViewCoreOps>`) and returns a safe,
+//! non-panicking fallback if invoked before installation.
 
 #![forbid(unsafe_code)]
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use rune::{ColorSpan, Span};
-use rune_kit::syntax::{Highlight, SyntaxTheme};
+use opencode_ui::palette::Pal;
+use rune::{Color, ColorSpan, El, KeyEvent, SelectionChange, Span, TextEdit, TextStyle, Tx, el};
+use rune_kit::ScrollBarStyle;
+use rune_kit::diff::Side;
+use rune_kit::line_selection::LineEvent;
+use rune_kit::syntax::{Highlight, Paint, SyntaxTheme};
 
-use crate::TAB;
+use crate::file::state::{CodeDocState, FileLineSelection};
+use crate::find_bar::{self, FindBarOps, FindBarProps, FindKeyAction};
 use crate::highlight::{
     self, ChunkQuery, FilePrewarm, HighlightChunk, RefreshOutcome, SessionKey, SessionLease,
 };
-use crate::tabs;
+use crate::notes::{self, LineRange};
+use crate::{CHUNK_LINES, CodeLook, DiffTints, LINE_H, ScrollMetrics, TAB, look, scroll, spans, tabs};
 
 type ExpandTabsFn = fn(&str, Vec<Span>) -> (String, Vec<Span>);
 type ExpandTabsColorCowFn = for<'a> fn(&'a str, Vec<ColorSpan>) -> (Cow<'a, str>, Vec<ColorSpan>);
@@ -56,6 +62,26 @@ type PrewarmDiffChunkFn = for<'a> fn(
     u32,
     &'a mut dyn FnMut() -> Arc<str>,
 ) -> Arc<HighlightChunk>;
+type NotesDecodeSelectionFn = fn(&SelectionChange) -> Option<(usize, LineRange, bool)>;
+type FindBarInnerFn = fn(&Pal, &FindBarProps<'_>, &dyn FindBarOps) -> El;
+type CodeLookColorSpansFn = fn(
+    &CodeLook,
+    usize,
+    &[(Range<usize>, Paint)],
+    &[(Range<usize>, Color)],
+    Option<(Color, Color)>,
+) -> Option<Vec<ColorSpan>>;
+type CodeLookChunkColorSpansFn =
+    fn(&CodeLook, Option<&HighlightChunk>, usize, usize) -> Option<Rc<[ColorSpan]>>;
+type CodeLookSpansFn = fn(
+    &CodeLook,
+    usize,
+    &[(Range<usize>, Paint)],
+    &[(Range<usize>, Color)],
+    Option<(Color, Color)>,
+) -> Vec<Span>;
+type LayerSpansFn = fn(usize, &[(Range<usize>, Color)], &[(Range<usize>, Color)]) -> Vec<Span>;
+type FileScrollToLineFn = fn(&mut CodeDocState, &str, u32, bool, &mut Tx);
 
 #[derive(Clone, Copy)]
 pub(crate) struct CodeViewCoreOps {
@@ -83,11 +109,40 @@ pub(crate) struct CodeViewCoreOps {
     request_recovery: RequestStepFn,
     prewarm_file_chunks: PrewarmFileChunksFn,
     prewarm_diff_chunk: PrewarmDiffChunkFn,
+    notes_decode_selection: NotesDecodeSelectionFn,
+    notes_text_key: fn(usize, Option<Side>, u32) -> String,
+    notes_comment_bg: fn(&Pal) -> Color,
+    notes_annotation_row: fn(&Pal, f32, Vec<El>) -> El,
+    notes_annotation_slots: fn(Vec<El>) -> El,
+    notes_plus_button_shell: fn(&Pal, f32, &str) -> El,
+    find_bar_classify_key: fn(&KeyEvent, &Tx) -> FindKeyAction,
+    find_bar_focus_input: fn(&mut TextEdit, &mut Tx),
+    find_bar_inner: FindBarInnerFn,
+    find_bar_over: fn(El, Option<El>) -> El,
+    code_look_new: fn(&Pal) -> CodeLook,
+    code_look_color_spans: CodeLookColorSpansFn,
+    code_look_chunk_color_spans: CodeLookChunkColorSpansFn,
+    code_look_spans: CodeLookSpansFn,
+    scroll_gutter: fn(&ScrollBarStyle, &str, &str) -> f32,
+    scroll_bar: fn(&Pal) -> ScrollBarStyle,
+    scroll_metrics_seed: fn(&ScrollMetrics, &str, &str),
+    scroll_metrics_on_view: fn(&ScrollMetrics, f32, f32, bool) -> bool,
+    scroll_metrics_on_rows: fn(&ScrollMetrics, f32, f32, bool) -> bool,
+    layer_spans: LayerSpansFn,
+    file_step_loaded_text: fn(&mut CodeDocState, usize),
+    file_retain_heights_prefix: fn(&CodeDocState, u32),
+    file_mounted_range: fn(&CodeDocState) -> (u32, u32),
+    file_bump_keys: fn(&mut CodeDocState),
+    file_line: fn(&CodeDocState, u32) -> Option<&str>,
+    file_selection: fn(&CodeDocState) -> Option<FileLineSelection>,
+    file_step_lines: fn(&mut CodeDocState, LineEvent<u32>),
+    file_line_gesture_active: fn(&CodeDocState) -> bool,
+    file_scroll_to_line: FileScrollToLineFn,
+    lang_for_path: fn(&str) -> Option<&'static str>,
+    diff: diff::DiffCoreOps,
 }
 
-thread_local! {
-    static CORE_OPS: Cell<Option<CodeViewCoreOps>> = const { Cell::new(None) };
-}
+static CORE_OPS: OnceLock<CodeViewCoreOps> = OnceLock::new();
 
 fn build() -> CodeViewCoreOps {
     CodeViewCoreOps {
@@ -115,21 +170,50 @@ fn build() -> CodeViewCoreOps {
         request_recovery: highlight::raw::request_recovery,
         prewarm_file_chunks: highlight::raw::prewarm_file_chunks,
         prewarm_diff_chunk: highlight::raw::prewarm_diff_chunk,
+        notes_decode_selection: notes::decode_selection_impl,
+        notes_text_key: notes::text_key_impl,
+        notes_comment_bg: notes::comment_bg_impl,
+        notes_annotation_row: notes::annotation_row_impl,
+        notes_annotation_slots: notes::annotation_slots_impl,
+        notes_plus_button_shell: notes::plus_button_shell_impl,
+        find_bar_classify_key: find_bar::classify_find_key_impl,
+        find_bar_focus_input: find_bar::focus_find_input_impl,
+        find_bar_inner: find_bar::find_bar_inner_impl,
+        find_bar_over: find_bar::over_impl,
+        code_look_new: look::CodeLook::new_impl,
+        code_look_color_spans: look::CodeLook::color_spans_impl,
+        code_look_chunk_color_spans: look::CodeLook::chunk_color_spans_impl,
+        code_look_spans: look::CodeLook::spans_impl,
+        scroll_gutter: scroll::scroll_gutter_impl,
+        scroll_bar: scroll::scroll_bar_impl,
+        scroll_metrics_seed: ScrollMetrics::seed_from_layout_impl,
+        scroll_metrics_on_view: ScrollMetrics::on_view_layout_impl,
+        scroll_metrics_on_rows: ScrollMetrics::on_rows_layout_impl,
+        layer_spans: spans::layer_spans_impl,
+        file_step_loaded_text: CodeDocState::step_loaded_text_impl,
+        file_retain_heights_prefix: CodeDocState::retain_heights_prefix_impl,
+        file_mounted_range: CodeDocState::mounted_range_impl,
+        file_bump_keys: CodeDocState::bump_keys_impl,
+        file_line: CodeDocState::line_impl,
+        file_selection: CodeDocState::selection_impl,
+        file_step_lines: CodeDocState::step_lines_impl,
+        file_line_gesture_active: CodeDocState::line_gesture_active_impl,
+        file_scroll_to_line: CodeDocState::scroll_to_line_impl,
+        lang_for_path: crate::lang_for_path,
+        diff: diff::build(),
     }
 }
 
-/// Installs the `workspace_code`-owned tab-expansion and syntax-highlighting table (idempotent).
+/// Installs the `workspace_code`-owned core helper table (idempotent).
 ///
 /// Must run before Frame 0 (and before diff/file hook installation) on unsplit `wasm32` builds,
 /// and exclusively from inside the `workspace_code` chunk on split `wasm32` builds.
 #[inline(never)]
 pub fn install_core_ops() {
-    if CORE_OPS.get().is_none() {
-        CORE_OPS.set(Some(build()));
-    }
+    CORE_OPS.get_or_init(build);
 }
 
-/// Returns `true` once [`install_core_ops`] has populated the thread-local core hook table.
+/// Returns `true` once [`install_core_ops`] has populated the core hook table.
 #[inline]
 pub fn has_core_ops() -> bool {
     CORE_OPS.get().is_some()
@@ -337,4 +421,272 @@ pub(crate) fn prewarm_diff_chunk(
         return (ops.prewarm_diff_chunk)(key, lang, content_id, base_line, first, last, build_source);
     }
     HighlightChunk::empty_unloaded()
+}
+
+#[cold]
+#[inline(never)]
+fn fallback_code_look(p: &Pal) -> CodeLook {
+    let mono = TextStyle::new(13.0, 440.0).mono().lh(LINE_H);
+    let label = TextStyle::new(12.5, 450.0).lh(18.0);
+    let empty = DiffTints { line: p.code_bg, word: p.code_bg, word_text: p.text, number: p.faint, bar: p.faint };
+    CodeLook {
+        dark: p.dark,
+        mono,
+        mono_small: TextStyle::new(11.5, 400.0).mono().lh(16.0),
+        label,
+        label_med: label,
+        adv: 0.6 * mono.size,
+        bg: p.code_bg,
+        header_bg: p.layer1,
+        text: p.text,
+        plain: p.text,
+        muted: p.muted,
+        faint: p.faint,
+        border: p.border,
+        border_muted: p.border_muted,
+        hover: p.hover,
+        add: empty,
+        del: empty,
+        empty_bg: p.code_bg,
+        selected: p.hover,
+        selected_number: p.accent,
+        selection: p.selection,
+        match_bg: p.warning,
+        active_match_bg: p.warning,
+        accent: p.info,
+        syntax: SyntaxTheme::from_kit(&opencode_ui::palette::kit(p)),
+        version: 0,
+    }
+}
+
+pub(crate) fn notes_decode_selection(change: &SelectionChange) -> Option<(usize, LineRange, bool)> {
+    CORE_OPS.get().and_then(|ops| (ops.notes_decode_selection)(change))
+}
+pub(crate) fn notes_text_key(file: usize, side: Option<Side>, line: u32) -> String {
+    CORE_OPS.get().map_or_else(String::new, |ops| (ops.notes_text_key)(file, side, line))
+}
+pub(crate) fn notes_comment_bg(p: &Pal) -> Color {
+    CORE_OPS.get().map_or(p.code_bg, |ops| (ops.notes_comment_bg)(p))
+}
+pub(crate) fn notes_annotation_row(p: &Pal, gutter_w: f32, items: Vec<El>) -> El {
+    CORE_OPS.get().map_or_else(el, |ops| (ops.notes_annotation_row)(p, gutter_w, items))
+}
+pub(crate) fn notes_annotation_slots(items: Vec<El>) -> El {
+    CORE_OPS.get().map_or_else(el, |ops| (ops.notes_annotation_slots)(items))
+}
+pub(crate) fn notes_plus_button_shell(p: &Pal, cell_w: f32, label: &str) -> El {
+    CORE_OPS.get().map_or_else(el, |ops| (ops.notes_plus_button_shell)(p, cell_w, label))
+}
+
+pub(crate) fn find_bar_classify_key(ev: &KeyEvent, tx: &Tx) -> FindKeyAction {
+    CORE_OPS.get().map_or(FindKeyAction::Ignore, |ops| (ops.find_bar_classify_key)(ev, tx))
+}
+pub(crate) fn find_bar_focus_input(edit: &mut TextEdit, tx: &mut Tx) {
+    if let Some(ops) = CORE_OPS.get() { (ops.find_bar_focus_input)(edit, tx); }
+}
+pub(crate) fn find_bar_inner(p: &Pal, props: &FindBarProps<'_>, ops: &dyn FindBarOps) -> El {
+    if let Some(table) = CORE_OPS.get() {
+        return (table.find_bar_inner)(p, props, ops);
+    }
+    el()
+}
+pub(crate) fn find_bar_over(content: El, bar: Option<El>) -> El {
+    match CORE_OPS.get() { Some(ops) => (ops.find_bar_over)(content, bar), None => content }
+}
+
+pub(crate) fn code_look_new(p: &Pal) -> CodeLook {
+    CORE_OPS.get().map_or_else(|| fallback_code_look(p), |ops| (ops.code_look_new)(p))
+}
+pub(crate) fn code_look_color_spans(
+    l: &CodeLook, len: usize, highlights: &[(Range<usize>, Paint)], bgs: &[(Range<usize>, Color)], word: Option<(Color, Color)>,
+) -> Option<Vec<ColorSpan>> {
+    CORE_OPS.get().and_then(|ops| (ops.code_look_color_spans)(l, len, highlights, bgs, word))
+}
+pub(crate) fn code_look_chunk_color_spans(
+    l: &CodeLook, chunk: Option<&HighlightChunk>, offset: usize, len: usize,
+) -> Option<Rc<[ColorSpan]>> {
+    CORE_OPS.get().and_then(|ops| (ops.code_look_chunk_color_spans)(l, chunk, offset, len))
+}
+pub(crate) fn code_look_spans(
+    l: &CodeLook, len: usize, highlights: &[(Range<usize>, Paint)], bgs: &[(Range<usize>, Color)], word: Option<(Color, Color)>,
+) -> Vec<Span> {
+    CORE_OPS.get().map_or_else(Vec::new, |ops| (ops.code_look_spans)(l, len, highlights, bgs, word))
+}
+
+pub(crate) fn scroll_gutter(bar: &ScrollBarStyle, viewport: &str, rows: &str) -> f32 {
+    CORE_OPS.get().map_or(0.0, |ops| (ops.scroll_gutter)(bar, viewport, rows))
+}
+pub(crate) fn scroll_bar(p: &Pal) -> ScrollBarStyle {
+    CORE_OPS.get().map_or_else(|| opencode_ui::palette::scroll_bar(p), |ops| (ops.scroll_bar)(p))
+}
+pub(crate) fn scroll_metrics_seed(m: &ScrollMetrics, viewport: &str, rows: &str) {
+    if let Some(ops) = CORE_OPS.get() { (ops.scroll_metrics_seed)(m, viewport, rows); }
+}
+pub(crate) fn scroll_metrics_on_view(m: &ScrollMetrics, w: f32, h: f32, track_h: bool) -> bool {
+    CORE_OPS.get().is_some_and(|ops| (ops.scroll_metrics_on_view)(m, w, h, track_h))
+}
+pub(crate) fn scroll_metrics_on_rows(m: &ScrollMetrics, w: f32, h: f32, track_h: bool) -> bool {
+    CORE_OPS.get().is_some_and(|ops| (ops.scroll_metrics_on_rows)(m, w, h, track_h))
+}
+
+pub(crate) fn layer_spans(len: usize, syntax: &[(Range<usize>, Color)], bgs: &[(Range<usize>, Color)]) -> Vec<Span> {
+    CORE_OPS.get().map_or_else(Vec::new, |ops| (ops.layer_spans)(len, syntax, bgs))
+}
+
+pub(crate) fn file_step_loaded_text(doc: &mut CodeDocState, size: usize) {
+    if let Some(ops) = CORE_OPS.get() { (ops.file_step_loaded_text)(doc, size); }
+}
+pub(crate) fn file_retain_heights_prefix(doc: &CodeDocState, prefix: u32) {
+    if let Some(ops) = CORE_OPS.get() { (ops.file_retain_heights_prefix)(doc, prefix); }
+}
+pub(crate) fn file_mounted_range(doc: &CodeDocState) -> (u32, u32) {
+    CORE_OPS.get().map_or((1, CHUNK_LINES * 2), |ops| (ops.file_mounted_range)(doc))
+}
+pub(crate) fn file_bump_keys(doc: &mut CodeDocState) {
+    if let Some(ops) = CORE_OPS.get() { (ops.file_bump_keys)(doc); }
+}
+pub(crate) fn file_line(doc: &CodeDocState, n: u32) -> Option<&str> {
+    if let Some(ops) = CORE_OPS.get() { return (ops.file_line)(doc, n); }
+    None
+}
+pub(crate) fn file_selection(doc: &CodeDocState) -> Option<FileLineSelection> {
+    CORE_OPS.get().and_then(|ops| (ops.file_selection)(doc))
+}
+pub(crate) fn file_step_lines(doc: &mut CodeDocState, event: LineEvent<u32>) {
+    if let Some(ops) = CORE_OPS.get() { (ops.file_step_lines)(doc, event); }
+}
+pub(crate) fn file_line_gesture_active(doc: &CodeDocState) -> bool {
+    CORE_OPS.get().is_some_and(|ops| (ops.file_line_gesture_active)(doc))
+}
+pub(crate) fn file_scroll_to_line(doc: &mut CodeDocState, scroll_key: &str, line: u32, select: bool, tx: &mut Tx) {
+    if let Some(ops) = CORE_OPS.get() { (ops.file_scroll_to_line)(doc, scroll_key, line, select, tx); }
+}
+
+pub(crate) fn lang_for_path(path: &str) -> Option<&'static str> {
+    CORE_OPS.get().and_then(|ops| (ops.lang_for_path)(path))
+}
+
+/// Indirect `DiffState` queries and mutations populated strictly inside [`super::install_core_ops`].
+pub(crate) mod diff {
+    use std::ops::Range;
+    use std::sync::Arc;
+
+    use rune::Tx;
+    use rune_kit::diff::{
+        DiffMode, DiffRowMeta, DiffState, Expand, FileDiff, LineRange, LineRef, ProvidedHighlights, Side,
+    };
+
+    use super::CORE_OPS;
+
+    #[derive(Clone, Copy)]
+    pub(super) struct DiffCoreOps {
+        files: fn(&DiffState) -> &[FileDiff],
+        rev: fn(&DiffState) -> u64,
+        keys_rev: fn(&DiffState) -> u64,
+        row_count: fn(&DiffState) -> usize,
+        visible_rows: fn(&DiffState) -> Range<usize>,
+        sticky_file: fn(&DiffState) -> Option<usize>,
+        only: fn(&DiffState) -> Option<usize>,
+        mode: fn(&DiffState) -> DiffMode,
+        wrap: fn(&DiffState) -> bool,
+        collapsed: fn(&DiffState, usize) -> bool,
+        can_expand: fn(&DiffState, usize) -> bool,
+        hidden: fn(&DiffState, usize, usize) -> Option<u32>,
+        single_column: fn(&DiffState, usize) -> Option<Side>,
+        row_meta: fn(&DiffState, usize) -> Option<DiffRowMeta>,
+        row_of_line: fn(&DiffState, usize, Side, u32) -> Option<usize>,
+        is_file_monotonic: fn(&DiffState, usize) -> bool,
+        line_text: fn(&DiffState, usize, LineRef) -> Option<&str>,
+        line_highlights: fn(&DiffState, usize, LineRef, &str) -> ProvidedHighlights,
+        selection: fn(&DiffState) -> Option<LineRange>,
+        show_only: fn(&mut DiffState, Option<usize>),
+        set_collapsed: fn(&mut DiffState, usize, bool),
+        set_gaps_expanded: fn(&mut DiffState, bool),
+        set_selection: fn(&mut DiffState, Option<LineRange>),
+        invalidate_highlights: fn(&mut DiffState),
+        scroll_to_file: fn(&mut DiffState, usize, &mut Tx),
+        scroll_to_line: fn(&mut DiffState, usize, LineRef, &mut Tx),
+        request_expand: fn(&mut DiffState, usize, usize, Expand) -> bool,
+        request_expand_around: fn(&mut DiffState, usize, usize) -> bool,
+        attach_file_text: fn(&mut DiffState, usize, Arc<str>) -> bool,
+        detach_file_text: fn(&mut DiffState, usize) -> Option<Arc<str>>,
+    }
+
+    fn attach_file_text_impl(s: &mut DiffState, f: usize, text: Arc<str>) -> bool {
+        s.attach_file_text(f, text)
+    }
+
+    pub(super) fn build() -> DiffCoreOps {
+        DiffCoreOps {
+            files: DiffState::files,
+            rev: DiffState::rev,
+            keys_rev: DiffState::keys_rev,
+            row_count: DiffState::row_count,
+            visible_rows: DiffState::visible_rows,
+            sticky_file: DiffState::sticky_file,
+            only: DiffState::only,
+            mode: DiffState::mode,
+            wrap: DiffState::wrap,
+            collapsed: DiffState::collapsed,
+            can_expand: DiffState::can_expand,
+            hidden: DiffState::hidden,
+            single_column: DiffState::single_column,
+            row_meta: DiffState::row_meta,
+            row_of_line: DiffState::row_of_line,
+            is_file_monotonic: DiffState::is_file_monotonic,
+            line_text: DiffState::line_text,
+            line_highlights: DiffState::line_highlights,
+            selection: DiffState::selection,
+            show_only: DiffState::show_only,
+            set_collapsed: DiffState::set_collapsed,
+            set_gaps_expanded: DiffState::set_gaps_expanded,
+            set_selection: DiffState::set_selection,
+            invalidate_highlights: DiffState::invalidate_highlights,
+            scroll_to_file: DiffState::scroll_to_file,
+            scroll_to_line: DiffState::scroll_to_line,
+            request_expand: DiffState::request_expand,
+            request_expand_around: DiffState::request_expand_around,
+            attach_file_text: attach_file_text_impl,
+            detach_file_text: DiffState::detach_file_text,
+        }
+    }
+
+    pub(crate) fn files(s: &DiffState) -> &[FileDiff] {
+        if let Some(ops) = CORE_OPS.get() { return (ops.diff.files)(s); }
+        &[]
+    }
+    pub(crate) fn rev(s: &DiffState) -> u64 { CORE_OPS.get().map_or(0, |ops| (ops.diff.rev)(s)) }
+    pub(crate) fn keys_rev(s: &DiffState) -> u64 { CORE_OPS.get().map_or(0, |ops| (ops.diff.keys_rev)(s)) }
+    pub(crate) fn row_count(s: &DiffState) -> usize { CORE_OPS.get().map_or(0, |ops| (ops.diff.row_count)(s)) }
+    pub(crate) fn visible_rows(s: &DiffState) -> Range<usize> { CORE_OPS.get().map_or(0..0, |ops| (ops.diff.visible_rows)(s)) }
+    pub(crate) fn sticky_file(s: &DiffState) -> Option<usize> { CORE_OPS.get().and_then(|ops| (ops.diff.sticky_file)(s)) }
+    pub(crate) fn only(s: &DiffState) -> Option<usize> { CORE_OPS.get().and_then(|ops| (ops.diff.only)(s)) }
+    pub(crate) fn mode(s: &DiffState) -> DiffMode { CORE_OPS.get().map_or(DiffMode::Unified, |ops| (ops.diff.mode)(s)) }
+    pub(crate) fn wrap(s: &DiffState) -> bool { CORE_OPS.get().is_some_and(|ops| (ops.diff.wrap)(s)) }
+    pub(crate) fn collapsed(s: &DiffState, f: usize) -> bool { CORE_OPS.get().is_some_and(|ops| (ops.diff.collapsed)(s, f)) }
+    pub(crate) fn can_expand(s: &DiffState, f: usize) -> bool { CORE_OPS.get().is_some_and(|ops| (ops.diff.can_expand)(s, f)) }
+    pub(crate) fn hidden(s: &DiffState, f: usize, g: usize) -> Option<u32> { CORE_OPS.get().and_then(|ops| (ops.diff.hidden)(s, f, g)) }
+    pub(crate) fn single_column(s: &DiffState, f: usize) -> Option<Side> { CORE_OPS.get().and_then(|ops| (ops.diff.single_column)(s, f)) }
+    pub(crate) fn row_meta(s: &DiffState, i: usize) -> Option<DiffRowMeta> { CORE_OPS.get().and_then(|ops| (ops.diff.row_meta)(s, i)) }
+    pub(crate) fn row_of_line(s: &DiffState, f: usize, side: Side, line: u32) -> Option<usize> { CORE_OPS.get().and_then(|ops| (ops.diff.row_of_line)(s, f, side, line)) }
+    pub(crate) fn is_file_monotonic(s: &DiffState, f: usize) -> bool { CORE_OPS.get().is_some_and(|ops| (ops.diff.is_file_monotonic)(s, f)) }
+    pub(crate) fn line_text(s: &DiffState, f: usize, at: LineRef) -> Option<&str> {
+        if let Some(ops) = CORE_OPS.get() { return (ops.diff.line_text)(s, f, at); }
+        None
+    }
+    pub(crate) fn line_highlights(s: &DiffState, f: usize, at: LineRef, text: &str) -> ProvidedHighlights {
+        CORE_OPS.get().map_or_else(ProvidedHighlights::default, |ops| (ops.diff.line_highlights)(s, f, at, text))
+    }
+    pub(crate) fn selection(s: &DiffState) -> Option<LineRange> { CORE_OPS.get().and_then(|ops| (ops.diff.selection)(s)) }
+    pub(crate) fn show_only(s: &mut DiffState, f: Option<usize>) { if let Some(ops) = CORE_OPS.get() { (ops.diff.show_only)(s, f); } }
+    pub(crate) fn set_collapsed(s: &mut DiffState, f: usize, c: bool) { if let Some(ops) = CORE_OPS.get() { (ops.diff.set_collapsed)(s, f, c); } }
+    pub(crate) fn set_gaps_expanded(s: &mut DiffState, e: bool) { if let Some(ops) = CORE_OPS.get() { (ops.diff.set_gaps_expanded)(s, e); } }
+    pub(crate) fn set_selection(s: &mut DiffState, sel: Option<LineRange>) { if let Some(ops) = CORE_OPS.get() { (ops.diff.set_selection)(s, sel); } }
+    pub(crate) fn invalidate_highlights(s: &mut DiffState) { if let Some(ops) = CORE_OPS.get() { (ops.diff.invalidate_highlights)(s); } }
+    pub(crate) fn scroll_to_file(s: &mut DiffState, f: usize, tx: &mut Tx) { if let Some(ops) = CORE_OPS.get() { (ops.diff.scroll_to_file)(s, f, tx); } }
+    pub(crate) fn scroll_to_line(s: &mut DiffState, f: usize, at: LineRef, tx: &mut Tx) { if let Some(ops) = CORE_OPS.get() { (ops.diff.scroll_to_line)(s, f, at, tx); } }
+    pub(crate) fn request_expand(s: &mut DiffState, f: usize, g: usize, how: Expand) -> bool { CORE_OPS.get().is_some_and(|ops| (ops.diff.request_expand)(s, f, g, how)) }
+    pub(crate) fn request_expand_around(s: &mut DiffState, f: usize, g: usize) -> bool { CORE_OPS.get().is_some_and(|ops| (ops.diff.request_expand_around)(s, f, g)) }
+    pub(crate) fn attach_file_text(s: &mut DiffState, f: usize, text: Arc<str>) -> bool { CORE_OPS.get().is_some_and(|ops| (ops.diff.attach_file_text)(s, f, text)) }
+    pub(crate) fn detach_file_text(s: &mut DiffState, f: usize) -> Option<Arc<str>> { CORE_OPS.get().and_then(|ops| (ops.diff.detach_file_text)(s, f)) }
 }
