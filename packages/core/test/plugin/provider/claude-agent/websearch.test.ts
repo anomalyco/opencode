@@ -11,6 +11,7 @@ import { ClaudeIntegration } from "@opencode/core/plugin/provider/claude-agent/i
 import { ClaudeProvider } from "@opencode/core/plugin/provider/claude-agent/provider"
 import { Provider } from "@opencode/core/provider"
 import { WebSearch } from "@opencode/core/websearch"
+import { Global } from "@opencode/util/global"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import path from "node:path"
@@ -77,6 +78,8 @@ describe("Claude Agent web search", () => {
       expect(found.results.length).toBeGreaterThan(1)
       const search = claude.runs.find((run) => run.args.includes("--tools=WebSearch"))
       expect(search?.args).toContain("--no-session-persistence")
+      // Claude Code lists every file in its folder on startup, so a shared one like the temp folder makes searches slow
+      expect(search?.cwd).toBe(path.join(Global.Path.cache, "claude-websearch"))
       // Searches go through the same connection as chats
       expect(search?.env.ANTHROPIC_BASE_URL).toBe("https://gateway.example")
 

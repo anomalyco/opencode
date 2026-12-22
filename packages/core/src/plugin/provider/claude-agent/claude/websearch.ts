@@ -2,8 +2,10 @@ export * as ClaudeWebSearch from "./websearch.js"
 
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { WebSearch } from "@opencode/plugin/effect"
+import { Global } from "@opencode/util/global"
 import { Effect, Option, Schema } from "effect"
-import os from "node:os"
+import { mkdir } from "node:fs/promises"
+import path from "node:path"
 import { ClaudeAgentError } from "../language-model/claude-agent-error.js"
 import type { ClaudeIO } from "./io.js"
 import { ClaudeQueryOptions } from "./query-options.js"
@@ -34,12 +36,14 @@ export const search = Effect.fn("ClaudeWebSearch.search")(function* (input: {
   return yield* Effect.acquireUseRelease(
     Effect.tryPromise(async () => {
       const { query } = await ClaudeSDK.load()
+      // Claude Code lists every file under its working directory on startup, so searches get one that stays empty
+      const cwd = path.join(Global.Path.cache, "claude-websearch")
+      await mkdir(cwd, { recursive: true })
       return query({
         prompt: input.query,
         options: {
           ...ClaudeQueryOptions.base(input),
-          // The search reads no files, so it runs outside the project
-          cwd: os.tmpdir(),
+          cwd,
           // WebSearch returns page contents encrypted, so a model has to run it. The cheapest one is enough.
           model: "haiku",
           systemPrompt: SYSTEM,
@@ -47,7 +51,8 @@ export const search = Effect.fn("ClaudeWebSearch.search")(function* (input: {
           tools: ["WebSearch"],
           allowedTools: ["WebSearch"],
           persistSession: false,
-          maxTurns: 2,
+          // The results arrive within the first turn. Claude Code holds them back while a second turn writes an answer.
+          maxTurns: 1,
         },
       })
     }),
