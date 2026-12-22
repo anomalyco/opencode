@@ -155,7 +155,7 @@ pub(super) fn context_button(
     let snap = precomputed.unwrap_or_else(|| context_snapshot(s, sid, t));
     let (usage, popover_open) = (snap.usage?, snap.open);
     let lang = opencode_i18n::locale().id();
-    let open = compact && popover_open;
+    let open = if compact { popover_open } else { s.side_tab_visible("context:main") };
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced),
         lang,
@@ -212,9 +212,25 @@ pub(super) fn context_button(
             // Light-mode `faint` drops to ~3.1:1 on white; lift metric digits to `muted` (`ui_nodes.rs:311`).
             let faint_digit = if !p.dark { p.muted } else { p.faint };
 
+            let tokens_text = usage.reading.total().map(|total| {
+                format_number(total as f64, &NumberFormat { notation: Some(NumberNotation::Compact), ..Default::default() })
+            });
+            let mut spoken = label.as_ref().to_owned();
+            if let Some(tok) = tokens_text.as_deref() {
+                spoken.push_str(", ");
+                spoken.push_str(tok);
+                if let MeterReading::Measured { percent: Some(pct), .. } = usage.reading {
+                    spoken.push_str(&format!(", {pct}%"));
+                }
+            }
+            if usage.show_cost {
+                spoken.push_str(", ");
+                spoken.push_str(&cost_text);
+            }
             let mut btn = row()
                 .key(btn_key)
                 .role("button")
+                .expanded(open)
                 .h(28.0)
                 .px(6.0)
                 .gap(8.0)
@@ -222,26 +238,20 @@ pub(super) fn context_button(
                 .radius(6.0)
                 .hover(p.hover)
                 .press(p.pressed)
-                .label(label.as_ref())
+                .label(spoken)
                 .help(label.as_ref())
                 .on_press(toggle_context_panel)
                 .child(circle);
 
-            let tokens_el = match usage.reading.total() {
-                Some(total) => {
-                    let tokens_text = format_number(
-                        total as f64,
-                        &NumberFormat { notation: Some(NumberNotation::Compact), ..Default::default() },
-                    );
-                    odometer_end(
-                        scoped(scope, &format!("header-ctx-{sid}")),
-                        tokens_text,
-                        total as f64,
-                        metric_font,
-                        faint_digit,
-                    )
-                }
-                None => text("\u{2014}")
+            let tokens_el = match (usage.reading.total(), tokens_text) {
+                (Some(total), Some(tokens_text)) => odometer_end(
+                    scoped(scope, &format!("header-ctx-{sid}")),
+                    tokens_text,
+                    total as f64,
+                    metric_font,
+                    faint_digit,
+                ),
+                _ => text("\u{2014}")
                     .key(scoped(scope, &format!("header-ctx-unmeasured-{sid}")))
                     .font(metric_font)
                     .color(faint_digit),

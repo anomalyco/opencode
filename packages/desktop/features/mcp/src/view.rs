@@ -126,17 +126,21 @@ pub fn dialog<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, win: [f32; 2], h
 
 fn list<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, open: &Dialog, tall: bool) -> El {
     let placeholder = opencode_i18n::t!("dialog.mcp.search.placeholder");
-    let search_input = dlg::compact_search_field_colored(&open.search, p, "mcp-search", placeholder, p.faint)
-        .label_static(placeholder)
-        .on_edit_opt(|s: &mut H| s.mcp_mut().search_mut())
-        .on_input_change(|s: &mut H, tx: &mut Tx| crate::clear_active(s, tx))
-        .on_input_key(|s: &mut H, ev, tx| crate::key(s, ev, tx));
     let servers = rows(s);
     let total = s.mcp().servers_on(&open.server, &open.dir).map_or(0, <[McpServer]>::len);
     let active = open.active.clone().or_else(|| servers.first().map(|m| m.name.clone()));
+    let search_input = dlg::combobox_field(
+        dlg::compact_search_field_colored(&open.search, p, "mcp-search", placeholder, p.faint).label_static(placeholder),
+        active.as_deref().map(|n| format!("mcp-row-{n}")),
+    )
+        .on_edit_opt(|s: &mut H| s.mcp_mut().search_mut())
+        .on_input_change(|s: &mut H, tx: &mut Tx| crate::clear_active(s, tx))
+        .on_input_key(|s: &mut H, ev, tx| crate::key(s, ev, tx));
+    let count = servers.len();
     let row_els: Vec<El> = servers
         .iter()
-        .map(|m| server_row(s, p, &open.server, &open.dir, m, active.as_deref() == Some(m.name.as_str()), tall))
+        .enumerate()
+        .map(|(i, m)| server_row(s, p, &open.server, &open.dir, m, active.as_deref() == Some(m.name.as_str()), tall).position_in_set(i + 1, count))
         .collect();
     let results = build_list_results(p, total, row_els);
     // `SearchList`'s `MenuScroll` (`mcp-dialog.tsx:231`, `search-list.tsx:319`).
@@ -313,11 +317,11 @@ fn build_list_results(p: &Pal, total_servers: usize, rows: Vec<El>) -> El {
         let words = if total_servers > 0 { opencode_i18n::t!("dialog.mcp.search.empty") } else { opencode_i18n::t!("dialog.mcp.empty") };
         return row().key("mcp-empty").w_full().min_h(dlg::COMPACT_EMPTY_H).center().child(text(words).font(UI).color(p.muted));
     }
-    dlg::compact_results_col("mcp-results").children(rows)
+    dlg::compact_results_col("mcp-results").role("listbox").label_static(opencode_i18n::t!("dialog.mcp.search.placeholder")).children(rows)
 }
 
 fn server_row_shell(p: &Pal, m: &McpServer, active: bool, tall: bool, trailing: El) -> El {
-    let r = row().key(format!("mcp-row-{}", m.name)).role("option").label(m.name.clone()).w_full();
+    let r = row().key(format!("mcp-row-{}", m.name)).role("option").label(format!("{}, {}", m.name, m.status.name())).focus_selected(active).w_full();
     let r = if tall { r.min_h(44.0).py(8.0) } else { r.h(28.0) };
     r.px(6.0)
         .gap(16.0)
