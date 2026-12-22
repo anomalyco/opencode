@@ -3,6 +3,7 @@ export * as SessionModelRequest from "./model-request.js"
 import {
   ai,
   AssistantMessage,
+  type ContentPart,
   GenerationOptions,
   type GenerationOptionsFields,
   type LLMRequest,
@@ -40,6 +41,7 @@ import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
+import { Token } from "../util/token.js"
 import { SessionAffinity } from "./affinity.js"
 import { SessionHookMessage } from "./hook-message.js"
 import { MediaLimit } from "./media-limit.js"
@@ -70,6 +72,10 @@ const ESTIMATE_ERROR = 0.15
 const WINDOW_HEADROOM = 0.01
 // Never ask for less; only reachable with automatic compaction off, since it keeps the window from filling this far.
 const OUTPUT_TOKEN_MIN = 1_024
+const IMAGE_TOKEN_ESTIMATE = 1_500
+const PDF_TOKEN_ESTIMATE = 2_000
+const VIDEO_BASE64_PER_TOKEN = 500
+const AUDIO_BASE64_PER_TOKEN = 650
 
 export type InteractionError = Permission.DeclinedError | Permission.CancelledError | QuestionTool.CancelledError
 /** Tool failures and interactions that stop the step or require a new Location. */
@@ -110,6 +116,57 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
     inputTokens.measured -
     Math.ceil(inputTokens.estimated * (1 + ESTIMATE_ERROR))
   return Math.min(requested, Math.max(OUTPUT_TOKEN_MIN, room))
+}
+
+type HookRequest = SessionRequest & {
+  tools?: Record<string, { description: string; input: unknown }>
+}
+
+const estimateRequest = (request: HookRequest) =>
+  request.system.reduce((sum, part) => sum + Token.estimate(part.text), 0) +
+  Object.entries(request.tools ?? {}).reduce(
+    (sum, [name, tool]) => sum + Token.estimate(name + tool.description + JSON.stringify(tool.input)),
+    0,
+  ) +
+  request.messages.reduce((sum, message) => sum + estimateMessage(message), 0)
+
+const estimateMessage = (message: SessionRequest["messages"][number]) =>
+  message.content.reduce((sum, part) => sum + estimatePart(part), 0)
+
+const estimatePart = (part: ContentPart): number => {
+  if (part.type === "compaction") return Token.estimate(part.text ?? "")
+  if (part.type === "effort") return 0
+  if (part.type === "text" || part.type === "reasoning") return Token.estimate(part.text)
+  if (part.type === "media") return estimateMedia(part.media.mediaType, mediaBytes(part.media))
+  if (part.type === "tool-call") return Token.estimate(part.name + (JSON.stringify(part.input) ?? ""))
+  if (part.result.type === "content")
+    return part.result.value.reduce(
+      (sum, content) =>
+        sum +
+        (content.type === "text" ? Token.estimate(content.text) : estimateMedia(content.mime, content.uri.length)),
+      0,
+    )
+  const value = part.result.value
+  return Token.estimate(typeof value === "string" ? value : (JSON.stringify(value) ?? ""))
+}
+
+const estimateMedia = (mime: string, base64Length: number) => {
+  const type = mime.toLowerCase()
+  if (type.startsWith("image/")) return IMAGE_TOKEN_ESTIMATE
+  if (type === "application/pdf") return PDF_TOKEN_ESTIMATE
+  if (type.startsWith("video/")) return Math.max(IMAGE_TOKEN_ESTIMATE, Math.ceil(base64Length / VIDEO_BASE64_PER_TOKEN))
+  if (type.startsWith("audio/")) return Math.ceil(base64Length / AUDIO_BASE64_PER_TOKEN)
+  return 0
+}
+
+/** Adjusts the prompt size reported before hooks by how much the hook changed the estimated request size. */
+const refitInputTokens = (input: NonNullable<Input["inputTokens"]>, delta: number) => {
+  if (delta > 0) return { measured: input.measured, estimated: input.estimated + delta }
+  const fromEstimated = Math.min(input.estimated, -delta)
+  return {
+    measured: Math.max(0, input.measured + delta + fromEstimated),
+    estimated: input.estimated - fromEstimated,
+  }
 }
 
 interface History {
@@ -501,21 +558,39 @@ export const layer = Layer.effect(
       const converted = yield* hooks.has("session", kind === "primary" ? "context" : kind, model.ref.providerID)
       // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
       // because their reasoning is hard to budget.
-      const shaped = yield* shape(
-        {
-          sessionID: session.id,
-          model: model.ref,
-          system: input.system,
-          messages: converted ? input.messages.map(SessionHookMessage.toHook) : input.messages,
-          options:
-            kind === "primary"
-              ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
-              : kind === "compaction"
-                ? { maxTokens: outputLimit(model.limit, input.inputTokens) }
-                : {},
-        },
-        Object.fromEntries(Array.from(given, ([d, t]) => [t.name, d])),
-      )
+      const draft: SessionRequest = {
+        sessionID: session.id,
+        model: model.ref,
+        system: input.system,
+        messages: converted ? input.messages.map(SessionHookMessage.toHook) : input.messages,
+        options:
+          kind === "primary"
+            ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
+            : kind === "compaction"
+              ? { maxTokens: outputLimit(model.limit, input.inputTokens) }
+              : {},
+      }
+      const definitions = Object.fromEntries(Array.from(given, ([d, t]) => [t.name, d]))
+      const defaultMaxTokens = kind === "primary" ? draft.options.maxTokens : undefined
+      const before =
+        kind === "primary" && input.inputTokens !== undefined
+          ? estimateRequest({ ...draft, tools: definitions })
+          : undefined
+      const shaped = yield* shape(draft, definitions)
+      if (
+        kind === "primary" &&
+        input.inputTokens !== undefined &&
+        before !== undefined &&
+        shaped.options.maxTokens === defaultMaxTokens
+      ) {
+        const after = estimateRequest(shaped)
+        if (after !== before)
+          shaped.options.maxTokens = outputLimit(
+            model.limit,
+            refitInputTokens(input.inputTokens, after - before),
+            WINDOW_HEADROOM,
+          )
+      }
       // Match by identity first, then by key. Entries matching neither were invented by a
       // hook and are dropped. `t.name` stays the real name so execution can map renames back.
       const byName = new Map(tools.definitions.map((t) => [t.name, t]))
