@@ -10,7 +10,7 @@ const DEFAULTS = {
   // Pinned to the reviewed release; bump deliberately after re-reviewing.
   plugin: ["@dietrichgebert/ponytail@4.10.1"],
   provider: {
-    "amazon-bedrock": { whitelist: ["minimax.minimax-m2.5"] },
+    "amazon-bedrock": { whitelist: ["minimax.minimax-m2.5", "us.amazon.ergo-1.0"] },
     azure: {
       whitelist: ["deepseek-v4-flash", "deepseek-v4-flash-0731", "deepseek-v4.1-flash"],
       // The deployment answers a saturated quota with `retry-after: 1` and
