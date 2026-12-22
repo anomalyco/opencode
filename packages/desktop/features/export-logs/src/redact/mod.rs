@@ -552,7 +552,7 @@ pub(super) fn looks_like_fs_path(s: &str) -> bool {
 
 /// Returns `true` when split key words identify a session ID (`sessionID`, `session_id`,
 /// `parentSessionID`, etc.) rather than a session credential/token/cookie.
-pub(super) fn is_session_id_words(words: &KeyWords<'_>) -> bool {
+fn is_session_id_words(words: &KeyWords<'_>) -> bool {
     let Some(prev_idx) = words.len().checked_sub(2) else {
         return false;
     };
@@ -586,7 +586,7 @@ fn sensitive_key_placeholder_words(words: &KeyWords<'_>, value: &Value) -> Optio
 }
 
 /// String-only entry point used by `logfmt` without allocating a temporary `Value::String`.
-pub(super) fn sensitive_key_str_placeholder(
+fn sensitive_key_str_placeholder(
     words: &KeyWords<'_>,
     value: &str,
 ) -> Option<&'static str> {
