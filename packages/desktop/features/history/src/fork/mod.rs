@@ -8,10 +8,9 @@
 
 pub mod machine;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
 
 use opencode_kit::client::{Ticket, TicketKind, Write};
 use opencode_kit::mention;
@@ -26,7 +25,7 @@ use opencode_search::query::cycle;
 use opencode_ui::dialog as dlg;
 use opencode_ui::widgets::{DialogSize, dialog_window};
 use rune::machine::Attempt;
-use rune::{Cx, El, Key, KeyEvent, LocalTime, TextEdit, Tx, row, text};
+use rune::{Cx, El, Key, KeyEvent, LocalTime, TextEdit, Tx, WakeKey, row, text};
 use rune_theme_opencode::icons as ic;
 use session_view::palette::Pal;
 use session_view::style::UI;
@@ -86,6 +85,7 @@ pub struct ForkState {
     fixture_cut: HashMap<String, usize>,
     /// Memoized options and filtered rows (interior-mutable so `&self` reads never bump the tracked slot).
     cache: RefCell<Option<ForkCache>>,
+    wake_due: Cell<Option<u64>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,11 +98,12 @@ struct ForkCache {
 
 /// How long a fork runs before its row says the server is still working on it.
 const SLOW: f64 = 5.0;
-
+/// Unique even ASCII `WakeKey` (`b"frk_wat0"`, LSB `0`) for fork slow/timeout waits.
+const FORK_WAIT_WAKE_KEY: WakeKey = WakeKey::new(0x6672_6b5f_7761_7430);
+fn cancel_wake(host: &dyn ForkHost, tx: &mut Tx) { if host.fork().wake_due.take().is_some() { tx.cancel_wake(FORK_WAIT_WAKE_KEY); } }
+fn close_tx(host: &mut dyn ForkHost, restore: bool, tx: &mut Tx) { close(host, restore); if !host.fork().is_pending() { cancel_wake(host, tx); } }
 /// Clock time at which a fork timing out at `due` crosses the [`SLOW`] wait threshold.
-fn slow_at(due: f64) -> f64 {
-    due - machine::TIMEOUT_SECS + SLOW
-}
+fn slow_at(due: f64) -> f64 { due - machine::TIMEOUT_SECS + SLOW }
 
 impl ForkState {
     /// The target a fork is on its way from: the picker holds still and shows it pending.
@@ -343,6 +344,7 @@ fn step_fork(host: &mut dyn ForkHost, event: Event, tx: &mut Tx) -> bool {
             }
         }
     }
+    if !host.fork().is_pending() { cancel_wake(host, tx); }
     changed
 }
 
@@ -433,6 +435,7 @@ pub fn open(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
     if !was_open {
         host.on_overlay_opened(FORK_OVERLAY_ID, return_focus);
     }
+    if !host.fork().is_pending() { cancel_wake(host, tx); }
     true
 }
 
@@ -547,7 +550,7 @@ pub fn key(host: &mut dyn ForkHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape {
         tx.instant();
-        close(host, true);
+        close_tx(host, true, tx);
         return true;
     }
     if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
@@ -613,6 +616,7 @@ pub fn poll(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
     let (session, due) = match &host.fork().machine.state {
         machine::State::Forking { session, due, .. } => (session.clone(), *due),
         machine::State::Idle => {
+            cancel_wake(host, tx);
             return match host.fork().modal {
                 ForkModal::Open { slow: true, .. } => {
                     match &mut host.fork_mut().modal {
@@ -644,8 +648,13 @@ pub fn poll(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
         }
         ForkModal::Open { .. } | ForkModal::Closed => false,
     };
-    let wait = if next_slow { due - now } else { at - now };
-    tx.wake_after(Duration::from_secs_f64(wait.max(0.0)));
+    let target = if next_slow { due } else { at };
+    if !target.is_finite() { cancel_wake(host, tx); return changed; }
+    let (bits, clock, f) = (target.to_bits(), tx.clock(), host.fork());
+    if f.wake_due.get() != Some(bits) || !clock.is_finite() || clock >= target {
+        f.wake_due.set(Some(bits));
+        tx.wake_at_key(FORK_WAIT_WAKE_KEY, target);
+    }
     changed
 }
 
@@ -779,7 +788,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
     let section = dlg::compact_section_bar(p, "fork-desc", opencode_i18n::t!("dialog.fork.description"), None);
     let card = dlg::CompactCard { dialog: "fork-dialog", label: opencode_i18n::t!("command.session.fork"), search: "fork-search", divider: "fork-divider" };
     let dialog = dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + dlg::COMPACT_SECTION_H + scroll_h], search, Some(section), scroll)
-        .modal(true, |s: &mut H| close(s, true));
+        .modal_tx(true, |s: &mut H, tx: &mut Tx| close_tx(s, true, tx));
     let [scrim, card] = dlg::compact_modal_layer("fork-scrim", p, size, win, dialog);
     [scrim, card.raise()]
 }
