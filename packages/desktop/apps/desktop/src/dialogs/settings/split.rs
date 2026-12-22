@@ -30,6 +30,7 @@ use super::{
 };
 use crate::jobs::Apply;
 use crate::palette::kit;
+use crate::surfaces::split::reload_browser_page;
 use crate::{App, widgets};
 
 /// Per-window split slot and queued actions for the `settings` Wasm chunk (`0` new `App` fields).
@@ -133,10 +134,34 @@ impl SettingsSplit {
     }
 }
 
+/// Installs all seven Settings page `split_bridge` core-ops and hook tables (idempotent).
+///
+/// Called only from [`load_settings_module`] on split `wasm32` builds so those page modules stay
+/// inside the `settings` chunk, and once during setup on unsplit `wasm32` builds before Frame 0.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(super) fn install_page_bridges() {
+    use pages::{about, extensions, models, project, providers, shortcuts, worktrees};
+    if !about::split_bridge::has_core_ops() { about::split_bridge::install_core_ops(about::split_bridge::build_core_ops::<App>()); }
+    about::split_bridge::install_for::<App>();
+    if !extensions::split_bridge::has_core_ops() { extensions::split_bridge::install_core_ops(extensions::split_bridge::build_core_ops::<App>()); }
+    extensions::split_bridge::install_for::<App>();
+    if !models::split_bridge::has_core_ops() { models::split_bridge::install_core_ops(models::split_bridge::build_core_ops::<App>()); }
+    models::split_bridge::install_for::<App>();
+    if !project::split_bridge::has_core_ops() { project::split_bridge::install_core_ops(project::split_bridge::build_core_ops::<App>()); }
+    project::split_bridge::install_for::<App>();
+    if !providers::split_bridge::has_core_ops() { providers::split_bridge::install_core_ops(providers::split_bridge::build_core_for::<App>()); }
+    providers::split_bridge::install_for::<App>();
+    if !shortcuts::split_bridge::has_core_ops() { shortcuts::split_bridge::install_core_ops(shortcuts::split_bridge::build_core_ops::<App>()); }
+    shortcuts::split_bridge::install_for::<App>();
+    if !worktrees::split_bridge::has_core_ops() { worktrees::split_bridge::install_core_ops(worktrees::split_bridge::build_core_ops::<App>()); }
+    worktrees::split_bridge::install_for::<App>();
+}
+
 #[rune::split("settings")]
 pub(crate) async fn load_settings_module() -> SettingsModule {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if !pages::models::split_bridge::has_core_ops() { pages::models::split_bridge::install_core_ops(pages::models::split_bridge::build_core_ops::<App>()); }
+    install_page_bridges();
     SettingsModule {
         render_page: |s, p, sz| page(s, p, sz),
         poll_search_and_models: |s, tx| search::poll(s, tx) | pages::models::poll(s, tx),
@@ -272,30 +297,9 @@ fn about_info_impl(s: &App) -> AboutInfo {
 
 fn spawn_job_impl(s: &mut App, job: SettingsJob) {
     let run = |s: &mut App, request| {
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        let guard = matches!(request, opencode_feature_settings::SettingsRequest::LoadAgentModels { .. })
-            .then(pages::project::split_bridge::begin_agent_models_load);
         s.job_async(move |srv| async move {
-            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-            let reply = match request {
-                opencode_feature_settings::SettingsRequest::LoadAgentModels { key } if !pages::project::split_bridge::is_ready() => {
-                    let start_gen = guard.as_ref().map_or(0, pages::project::split_bridge::AgentModelsLoadGuard::start_gen);
-                    let snapshot = srv.get_json_with("/api/config", |b| pages::project::split_bridge::parse_or_stash_agent_models(&key, start_gen, b)).await.ok().flatten();
-                    opencode_feature_settings::SettingsReply::AgentModelsLoaded { key, snapshot }
-                }
-                other => execute_request(&srv, other).await,
-            };
-            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             let reply = execute_request(&srv, request).await;
-            Box::new(move |s: &mut App, tx: &mut Tx| {
-                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-                match reply {
-                    opencode_feature_settings::SettingsReply::AgentModelsLoaded { key, snapshot } => pages::project::split_bridge::apply_agent_models_reply(s, key, snapshot, guard, tx),
-                    other => apply_reply(s, other, tx),
-                }
-                #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-                apply_reply(s, reply, tx);
-            }) as Apply
+            Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
         });
     };
     match job {
@@ -716,81 +720,3 @@ fn retry_load(s: &mut App, tx: &mut Tx) {
     if changed { s.kernel.slots.touch(&SETTINGS_SPLIT); }
     if ready_module(s).is_some() { poll(s, tx); }
 }
-
-#[cfg(target_arch = "wasm32")]
-fn try_apply_web_update(window: &web_sys::Window) -> bool {
-    use wasm_bindgen::{JsCast, JsValue};
-    js_sys::Reflect::get(window, &JsValue::from_str("opencodeApplyWebUpdate"))
-        .ok()
-        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
-        .and_then(|f| f.call0(window).ok())
-        .and_then(|v| v.as_bool())
-        == Some(true)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn call_location_reload(window: &web_sys::Window) -> bool {
-    use wasm_bindgen::{JsCast, JsValue};
-    let Ok(loc) = js_sys::Reflect::get(window, &JsValue::from_str("location")) else { return false };
-    let Ok(reload) = js_sys::Reflect::get(&loc, &JsValue::from_str("reload")) else { return false };
-    reload.dyn_into::<js_sys::Function>().is_ok_and(|func| func.call0(&loc).is_ok())
-}
-
-#[cfg(target_arch = "wasm32")]
-fn reload_browser_page() -> bool {
-    use wasm_bindgen::{JsCast, JsValue};
-    let Some(window) = web_sys::window() else { return false };
-    if try_apply_web_update(&window) {
-        return true;
-    }
-    // No waiting service worker was ready yet: nudge `registration.update()` (bounded by 1.5 s so
-    // a stalled network cannot block reloading), apply if a worker became ready, else force reload.
-    let reg_prom = js_sys::Reflect::get(&window, &JsValue::from_str("navigator"))
-        .ok()
-        .and_then(|nav| js_sys::Reflect::get(&nav, &JsValue::from_str("serviceWorker")).ok())
-        .and_then(|sw| {
-            let f = js_sys::Reflect::get(&sw, &JsValue::from_str("getRegistration"))
-                .ok()?
-                .dyn_into::<js_sys::Function>()
-                .ok()?;
-            f.call0(&sw).ok()?.dyn_into::<js_sys::Promise>().ok()
-        });
-    if let Some(reg_prom) = reg_prom {
-        let win = window.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let update_task = wasm_bindgen_futures::future_to_promise({
-                async move {
-                    if let Ok(reg) = wasm_bindgen_futures::JsFuture::from(reg_prom).await
-                        && let Ok(up) = js_sys::Reflect::get(&reg, &JsValue::from_str("update"))
-                        && let Ok(up_fn) = up.dyn_into::<js_sys::Function>()
-                        && let Ok(up_val) = up_fn.call0(&reg)
-                        && let Ok(up_prom) = up_val.dyn_into::<js_sys::Promise>()
-                    {
-                        let _ = wasm_bindgen_futures::JsFuture::from(up_prom).await;
-                    }
-                    Ok(JsValue::UNDEFINED)
-                }
-            });
-            let timer_win = win.clone();
-            let timeout = js_sys::Promise::new(&mut |resolve, _| {
-                if let Ok(st) = js_sys::Reflect::get(&timer_win, &JsValue::from_str("setTimeout"))
-                    && let Ok(st_fn) = st.dyn_into::<js_sys::Function>()
-                {
-                    let _ = st_fn.call2(&timer_win, &resolve, &JsValue::from_f64(1500.0));
-                } else {
-                    let _ = resolve.call0(&JsValue::UNDEFINED);
-                }
-            });
-            let pair = js_sys::Array::of2(&update_task, &timeout);
-            let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::race(&pair)).await;
-            if !try_apply_web_update(&win) {
-                let _ = call_location_reload(&win);
-            }
-        });
-        return true;
-    }
-    call_location_reload(&window)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn reload_browser_page() -> bool { false }
