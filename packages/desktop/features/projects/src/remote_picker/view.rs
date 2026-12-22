@@ -3,14 +3,17 @@
 //! the server's name, a hairline, then the path row, the recent projects, breadcrumbs and the
 //! folder tree, and the selection beside Cancel and Select folder.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popover::MENU;
-use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
+use opencode_ui::virtual_key::{emit_prefixed_key, format_index_key, with_prefixed_key};
 use opencode_ui::widgets::{DialogSize, Fit, button, dialog_window, sized_modal};
-use rune::{Align, Color, Cx, Direction, El, EscapeBand, Side, TextStyle, Tx, col, icon, row, text};
+use rune::{Align, Color, Cx, Direction, El, EscapeBand, GrowthSpec, Side, TextStyle, Tx, col, icon, row, text};
 use rune_kit::{Button, ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
@@ -327,34 +330,93 @@ fn browser<H: ProjectsHost + 'static>(o: &Open, p: &Pal) -> El {
     let Tree::Browsing(b) = &o.tree else {
         return if o.tree == Tree::Failed { state(t!("dialog.directory.readError")) } else { state(t!("common.loading")) };
     };
-    let BrowsingTree { root, nodes, expanded, selected } = &**b;
-    match nodes.get(root) {
+    match b.nodes.get(&b.root) {
         Some(Node::Loading { .. }) | None => return state(t!("common.loading")),
         Some(Node::Failed) => return state(t!("dialog.directory.readError")),
         Some(Node::Loaded(_)) => {}
     }
     let mut out: Vec<(Dir, usize)> = Vec::new();
-    flatten(root, 0, nodes, expanded, &mut out);
-    let rows: Vec<El> = out
-        .into_iter()
-        .map(|(d, depth)| {
-            let open = expanded.contains(&d.absolute);
-            let lit = selected.as_deref() == Some(d.absolute.as_str());
-            let failed = matches!(nodes.get(&d.absolute), Some(Node::Failed));
-            let is_git = o.git(&d.absolute);
-            let to = d.absolute.clone();
-            tree_row_shell(p, &d, depth, open, lit, failed, is_git)
-                .on_press(move |s: &mut H, tx: &mut Tx| super::toggle(s, &to, tx))
-        })
-        .collect();
+    flatten(&b.root, 0, &b.nodes, &b.expanded, &mut out);
+    let rows: Rc<[(Dir, usize)]> = Rc::from(out);
+    let count = rows.len();
+    let version = tree_rows_version(o, b, &rows, p);
+    let keys = Rc::clone(&rows);
+    let pal = *p;
+    let list = col()
+        .key("directory-picker-tree-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_key_with(
+            count,
+            ROW_H,
+            move |_: &H, i, emit| {
+                if let Some((d, _)) = keys.get(i) {
+                    emit_prefixed_key("dir-", &d.absolute, emit);
+                }
+            },
+            move |s: &H, i| {
+                let Some((d, depth)) = rows.get(i) else { return rune::el() };
+                let Some(open_state) = s.remote_picker().open() else { return rune::el() };
+                let Tree::Browsing(b) = &open_state.tree else { return rune::el() };
+                let open = b.expanded.contains(&d.absolute);
+                let lit = b.selected.as_deref() == Some(d.absolute.as_str());
+                let failed = matches!(b.nodes.get(&d.absolute), Some(Node::Failed));
+                let is_git = open_state.git(&d.absolute);
+                let to = d.absolute.clone();
+                tree_row_shell(&pal, d, *depth, open, lit, failed, is_git)
+                    .on_press(move |s: &mut H, tx: &mut Tx| super::toggle(s, &to, tx))
+            },
+        )
+        .virtual_rows_version(version);
     // Desktop's Pierre tree scrolls itself with its own bar (`workspaces/selection/dialog.tsx:533`),
     // its `--trees-fg` left at the tree's default, text-base on bg-base.
     let bar = opencode_ui::scroller::Bar::Tree { fg: p.text, bg: p.bg_base };
     frame.child(opencode_ui::scroller::scroller("directory-picker-tree").bar(bar).build::<H>(
         p,
         col().role("tree").label_static(t!("rune.composer.directories")).w_full().grow(1.0).min_h(0.0),
-        col().w_full().children(rows),
+        list,
     ))
+}
+
+fn f32_bits(v: f32) -> u32 {
+    if v.is_nan() { f32::NAN.to_bits() } else if v == 0.0 { 0.0f32.to_bits() } else { v.to_bits() }
+}
+
+fn color_bits(c: Color) -> [u32; 4] {
+    [f32_bits(c.r), f32_bits(c.g), f32_bits(c.b), f32_bits(c.a)]
+}
+
+fn tree_rows_version(o: &Open, b: &BrowsingTree, rows: &[(Dir, usize)], p: &Pal) -> u64 {
+    let mut h = DefaultHasher::new();
+    rows.len().hash(&mut h);
+    for (d, depth) in rows {
+        let open = b.expanded.contains(&d.absolute);
+        let lit = b.selected.as_deref() == Some(d.absolute.as_str());
+        let failed = matches!(b.nodes.get(&d.absolute), Some(Node::Failed));
+        (&d.absolute, &d.name, depth, open, lit, failed).hash(&mut h);
+    }
+    o.git.hash(&mut h);
+    (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()).hash(&mut h);
+    (
+        color_bits(p.text),
+        color_bits(p.muted),
+        color_bits(p.faint),
+        color_bits(p.icon_muted),
+        color_bits(p.layer3),
+        color_bits(p.hover),
+        color_bits(p.pressed),
+        color_bits(p.border),
+        color_bits(opencode_ui::focus::color(p)),
+    )
+        .hash(&mut h);
+    (
+        rune::text::font_epoch(),
+        opencode_i18n::locale().id(),
+        opencode_i18n::I18N.locale_revision(),
+        opencode_i18n::direction() as u8,
+    )
+        .hash(&mut h);
+    h.finish()
 }
 
 fn tree_row_shell(p: &Pal, d: &Dir, depth: usize, open: bool, lit: bool, failed: bool, is_git: bool) -> El {
