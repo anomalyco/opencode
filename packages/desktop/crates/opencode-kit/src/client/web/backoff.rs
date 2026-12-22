@@ -133,7 +133,7 @@ enum WatchdogState {
     /// Active read waiting on `promise` while `timer` is armed in `window`.
     Waiting { timer: ArmedTimer, read: ActiveRead },
     /// Transient synchronous state between deciding to arm a timer and storing its handle.
-    Arming { read: ActiveRead, deadline_mono_ms: u64 },
+    Arming { read: ActiveRead, deadline_mono_ms: u64, arm_id: u32 },
     /// Prior read settled; `timer` remains armed so the next read can reuse it.
     Idle { timer: ArmedTimer },
     /// Timer fired (or could not be armed) for `seq`; `with_idle` will run timeout confirmation.
@@ -146,19 +146,33 @@ enum WatchdogEvent {
     BeginRead(ActiveRead),
     FinishRead { seq: u32 },
     CancelRead { seq: u32 },
-    TimerTick { now: ClockSample },
-    TimerArmed { handle: i32 },
-    TimerArmFailed,
+    TimerTick { now: ClockSample, arm_id: u32 },
+    TimerArmed { handle: i32, arm_id: u32 },
+    TimerArmFailed { arm_id: u32 },
     Abort,
 }
 
 enum WatchdogEffect {
     None,
+    Busy,
     Clear(i32),
-    Arm(u64),
-    ReplaceTimer { clear: i32, arm_ms: u64 },
+    Arm { ms: u64, arm_id: u32 },
+    ReplaceTimer { clear: i32, arm_ms: u64, arm_id: u32 },
     Wake(Waker),
     ClearAndWake { clear: i32, wake: Waker },
+}
+
+enum ArmResult {
+    Armed,
+    Failed,
+    Discarded,
+}
+
+enum BeginOutcome {
+    Armed,
+    Busy,
+    Expired,
+    Aborted,
 }
 
 enum ReadPoll {
@@ -169,6 +183,7 @@ enum ReadPoll {
 
 enum RaceOutcome {
     Read(Result<JsValue, JsValue>),
+    Busy,
     TimerFired,
     Aborted,
 }
@@ -182,9 +197,9 @@ struct Watchdog {
 thread_local! {
     static NEXT_IDLE_SEQ: Cell<u32> = const { Cell::new(0) };
     static WATCHDOGS: RefCell<Vec<Watchdog>> = const { RefCell::new(Vec::new()) };
-    // Single process-wide callbacks (never dropped while executing, zero per-stream closures).
-    static TICK_CB: Closure<dyn FnMut(u32)> = Closure::<dyn FnMut(u32)>::new(on_timer_tick);
-    static ABORT_CB: Closure<dyn FnMut(u32)> = Closure::<dyn FnMut(u32)>::new(on_abort);
+    // Single process-wide re-entrant callbacks (never dropped while executing, zero per-stream closures).
+    static TICK_CB: Closure<dyn Fn(u32)> = Closure::wrap(Box::new(on_timer_tick) as Box<dyn Fn(u32)>);
+    static ABORT_CB: Closure<dyn Fn(u32)> = Closure::wrap(Box::new(on_abort) as Box<dyn Fn(u32)>);
 }
 
 /// Recovers monotonic elapsed ms from [`ClockSample`] without exposing its private fields:
@@ -197,22 +212,31 @@ fn mono_ms_since(later: ClockSample, earlier: ClockSample) -> u64 {
 fn step_watchdog(state: &mut WatchdogState, epoch: ClockSample, event: WatchdogEvent) -> WatchdogEffect {
     let prev = std::mem::replace(state, WatchdogState::Closed);
     let (next, effect) = match (prev, event) {
-        (WatchdogState::Idle { timer } | WatchdogState::Waiting { timer, .. }, WatchdogEvent::BeginRead(read)) => {
+        (WatchdogState::Idle { timer }, WatchdogEvent::BeginRead(read)) => {
             let want = mono_ms_since(read.started, epoch).saturating_add(read.idle_ms);
             if want < timer.deadline_mono_ms {
                 let arm_ms = read.idle_ms;
+                let arm_id = read.seq;
                 (
-                    WatchdogState::Arming { read, deadline_mono_ms: want },
-                    WatchdogEffect::ReplaceTimer { clear: timer.handle, arm_ms },
+                    WatchdogState::Arming { read, deadline_mono_ms: want, arm_id },
+                    WatchdogEffect::ReplaceTimer { clear: timer.handle, arm_ms, arm_id },
                 )
             } else {
                 (WatchdogState::Waiting { timer, read }, WatchdogEffect::None)
             }
         }
-        (WatchdogState::Expired { .. } | WatchdogState::Closed, WatchdogEvent::BeginRead(read)) => {
+        (
+            active @ (WatchdogState::Waiting { .. } | WatchdogState::Arming { .. } | WatchdogState::Expired { .. }),
+            WatchdogEvent::BeginRead(_),
+        ) => (active, WatchdogEffect::Busy),
+        (WatchdogState::Closed, WatchdogEvent::BeginRead(read)) => {
             let want = mono_ms_since(read.started, epoch).saturating_add(read.idle_ms);
             let arm_ms = read.idle_ms;
-            (WatchdogState::Arming { read, deadline_mono_ms: want }, WatchdogEffect::Arm(arm_ms))
+            let arm_id = read.seq;
+            (
+                WatchdogState::Arming { read, deadline_mono_ms: want, arm_id },
+                WatchdogEffect::Arm { ms: arm_ms, arm_id },
+            )
         }
         (WatchdogState::Waiting { timer, read }, WatchdogEvent::FinishRead { seq }) if read.seq == seq => {
             (WatchdogState::Idle { timer }, WatchdogEffect::None)
@@ -232,7 +256,7 @@ fn step_watchdog(state: &mut WatchdogState, epoch: ClockSample, event: WatchdogE
         (WatchdogState::Idle { .. }, WatchdogEvent::TimerTick { .. }) => {
             (WatchdogState::Closed, WatchdogEffect::None)
         }
-        (WatchdogState::Waiting { timer, read }, WatchdogEvent::TimerTick { now }) => {
+        (WatchdogState::Waiting { timer, read }, WatchdogEvent::TimerTick { now, arm_id }) => {
             // When the timer armed for this exact read fires, expire directly even if
             // `performance.now()` paused during sleep. Reused timers from an earlier read re-arm
             // for the remaining monotonic window unless wall-clock time shows a sleep past `idle_ms`.
@@ -244,17 +268,23 @@ fn step_watchdog(state: &mut WatchdogState, epoch: ClockSample, event: WatchdogE
                 if mono_ms < read.idle_ms && !slept_past_idle {
                     let rem = read.idle_ms - mono_ms;
                     let deadline = mono_ms_since(now, epoch).saturating_add(rem);
-                    *state = WatchdogState::Arming { read, deadline_mono_ms: deadline };
-                    return WatchdogEffect::Arm(rem);
+                    *state = WatchdogState::Arming { read, deadline_mono_ms: deadline, arm_id };
+                    return WatchdogEffect::Arm { ms: rem, arm_id };
                 }
             }
             (WatchdogState::Expired { seq: read.seq }, WatchdogEffect::Wake(read.waker))
         }
-        (WatchdogState::Arming { read, deadline_mono_ms }, WatchdogEvent::TimerArmed { handle }) => {
+        (
+            WatchdogState::Arming { read, deadline_mono_ms, arm_id: expected },
+            WatchdogEvent::TimerArmed { handle, arm_id },
+        ) if expected == arm_id => {
             let timer = ArmedTimer { handle, deadline_mono_ms, armed_seq: read.seq };
             (WatchdogState::Waiting { timer, read }, WatchdogEffect::None)
         }
-        (WatchdogState::Arming { read, .. }, WatchdogEvent::TimerArmFailed) => {
+        (other, WatchdogEvent::TimerArmed { handle, .. }) => (other, WatchdogEffect::Clear(handle)),
+        (WatchdogState::Arming { read, arm_id: expected, .. }, WatchdogEvent::TimerArmFailed { arm_id })
+            if expected == arm_id =>
+        {
             (WatchdogState::Expired { seq: read.seq }, WatchdogEffect::Wake(read.waker))
         }
         (WatchdogState::Waiting { timer, read }, WatchdogEvent::Abort) => {
@@ -303,11 +333,11 @@ fn arm_browser_timer(id: u32, delay_ms: u64) -> Option<i32> {
     })
 }
 
-fn apply_event(id: u32, event: WatchdogEvent) -> WatchdogEffect {
+fn apply_event_or(id: u32, event: WatchdogEvent, on_missing: WatchdogEffect) -> WatchdogEffect {
     WATCHDOGS.with(|slot| {
         let mut list = slot.borrow_mut();
         let Some(idx) = list.iter().position(|entry| entry.id == id) else {
-            return WatchdogEffect::None;
+            return on_missing;
         };
         let epoch = list[idx].epoch;
         let effect = step_watchdog(&mut list[idx].state, epoch, event);
@@ -321,28 +351,36 @@ fn apply_event(id: u32, event: WatchdogEvent) -> WatchdogEffect {
     })
 }
 
-fn arm_and_record(id: u32, delay_ms: u64, wake_on_fail: bool) -> bool {
+fn arm_and_record(id: u32, arm_id: u32, delay_ms: u64, wake_on_fail: bool) -> ArmResult {
     if let Some(handle) = arm_browser_timer(id, delay_ms) {
-        apply_event(id, WatchdogEvent::TimerArmed { handle });
-        return true;
+        let effect = apply_event_or(
+            id,
+            WatchdogEvent::TimerArmed { handle, arm_id },
+            WatchdogEffect::Clear(handle),
+        );
+        if let WatchdogEffect::Clear(stale) = effect {
+            clear_browser_timer(stale);
+            return ArmResult::Discarded;
+        }
+        return ArmResult::Armed;
     }
-    let failed = apply_event(id, WatchdogEvent::TimerArmFailed);
+    let failed = apply_event_or(id, WatchdogEvent::TimerArmFailed { arm_id }, WatchdogEffect::None);
     if wake_on_fail && let WatchdogEffect::Wake(waker) = failed {
         waker.wake();
     }
-    false
+    ArmResult::Failed
 }
 
 fn run_effect(id: u32, effect: WatchdogEffect) {
     match effect {
-        WatchdogEffect::None => {}
+        WatchdogEffect::None | WatchdogEffect::Busy => {}
         WatchdogEffect::Clear(handle) => clear_browser_timer(handle),
-        WatchdogEffect::Arm(ms) => {
-            arm_and_record(id, ms, true);
+        WatchdogEffect::Arm { ms, arm_id } => {
+            arm_and_record(id, arm_id, ms, true);
         }
-        WatchdogEffect::ReplaceTimer { clear, arm_ms } => {
+        WatchdogEffect::ReplaceTimer { clear, arm_ms, arm_id } => {
             clear_browser_timer(clear);
-            arm_and_record(id, arm_ms, true);
+            arm_and_record(id, arm_id, arm_ms, true);
         }
         WatchdogEffect::Wake(waker) => waker.wake(),
         WatchdogEffect::ClearAndWake { clear, wake } => {
@@ -353,18 +391,26 @@ fn run_effect(id: u32, effect: WatchdogEffect) {
 }
 
 fn dispatch_event(id: u32, event: WatchdogEvent) {
-    run_effect(id, apply_event(id, event));
+    run_effect(id, apply_event_or(id, event, WatchdogEffect::None));
 }
 
 fn on_timer_tick(id: u32) {
-    dispatch_event(id, WatchdogEvent::TimerTick { now: ClockSample::now() });
+    dispatch_event(id, WatchdogEvent::TimerTick { now: ClockSample::now(), arm_id: next_seq() });
 }
 
 fn on_abort(id: u32) {
     dispatch_event(id, WatchdogEvent::Abort);
 }
 
-fn begin_read(id: u32, seq: u32, started: ClockSample, idle_ms: u64, waker: Waker) -> bool {
+fn arm_result_to_begin(result: ArmResult) -> BeginOutcome {
+    match result {
+        ArmResult::Armed => BeginOutcome::Armed,
+        ArmResult::Failed => BeginOutcome::Expired,
+        ArmResult::Discarded => BeginOutcome::Aborted,
+    }
+}
+
+fn begin_read(id: u32, seq: u32, started: ClockSample, idle_ms: u64, waker: Waker) -> BeginOutcome {
     let read = ActiveRead { seq, started, idle_ms, waker };
     let effect = WATCHDOGS.with(|slot| {
         let mut list = slot.borrow_mut();
@@ -374,19 +420,20 @@ fn begin_read(id: u32, seq: u32, started: ClockSample, idle_ms: u64, waker: Wake
         list.push(Watchdog {
             id,
             epoch: started,
-            state: WatchdogState::Arming { read, deadline_mono_ms: idle_ms },
+            state: WatchdogState::Arming { read, deadline_mono_ms: idle_ms, arm_id: seq },
         });
-        WatchdogEffect::Arm(idle_ms)
+        WatchdogEffect::Arm { ms: idle_ms, arm_id: seq }
     });
     match effect {
-        WatchdogEffect::Arm(ms) => arm_and_record(id, ms, false),
-        WatchdogEffect::ReplaceTimer { clear, arm_ms } => {
+        WatchdogEffect::Busy => BeginOutcome::Busy,
+        WatchdogEffect::Arm { ms, arm_id } => arm_result_to_begin(arm_and_record(id, arm_id, ms, false)),
+        WatchdogEffect::ReplaceTimer { clear, arm_ms, arm_id } => {
             clear_browser_timer(clear);
-            arm_and_record(id, arm_ms, false)
+            arm_result_to_begin(arm_and_record(id, arm_id, arm_ms, false))
         }
         other => {
             run_effect(id, other);
-            true
+            BeginOutcome::Armed
         }
     }
 }
@@ -454,6 +501,52 @@ fn finish_read_answer(
             Err(Err(format_js_error(&e)))
         }
     }
+}
+
+fn finish_confirmed(
+    confirmed: Option<Result<JsValue, JsValue>>,
+    abort: &web_sys::AbortController,
+) -> Result<JsValue, Result<WireKind, String>> {
+    match confirmed {
+        None => {
+            abort.abort();
+            Err(Ok(WireKind::TimedOut))
+        }
+        Some(answer) => finish_read_answer(answer, abort),
+    }
+}
+
+/// Cold standalone single-read timer fallback used when another read is already active on the same
+/// `AbortController`, so both concurrent reads keep independent timeouts without displacing each
+/// other's waker.
+#[cold]
+#[inline(never)]
+fn with_idle_standalone(
+    promise: js_sys::Promise,
+    idle: Duration,
+    started: ClockSample,
+    abort: &web_sys::AbortController,
+) -> BoxFuture<'_, Result<JsValue, Result<WireKind, String>>> {
+    Box::pin(async move {
+        let sentinel: JsValue = js_sys::Object::new().into();
+        let mut handle = None;
+        let ms = idle.as_millis().min(i32::MAX as u128) as i32;
+        let timer = js_sys::Promise::new(&mut |resolve, _| {
+            handle = web_sys::window().and_then(|w| {
+                w.set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, ms, &sentinel).ok()
+            });
+            if handle.is_none() {
+                resolve.call1(&JsValue::NULL, &sentinel).ok();
+            }
+        });
+        let clear = ClearTimeout(handle);
+        let answer = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&promise, &timer))).await;
+        drop(clear);
+        if matches!(&answer, Ok(v) if js_sys::Object::is(v, &sentinel)) {
+            return finish_confirmed(confirm_idle_timeout(promise, idle, started, abort).await, abort);
+        }
+        finish_read_answer(answer, abort)
+    })
 }
 
 #[cold]
@@ -537,28 +630,36 @@ pub(super) fn with_idle(
         let started = ClockSample::now();
         let seq = next_seq();
         let idle_ms = idle.as_millis().min(u64::MAX as u128) as u64;
-        let mut read_fut = pin!(JsFuture::from(promise.clone()));
-        let mut cancel = CancelWatchdog { id, seq: None };
-        let outcome = poll_fn(|cx| {
-            if let Poll::Ready(res) = read_fut.as_mut().poll(cx) {
-                return Poll::Ready(RaceOutcome::Read(res));
-            }
-            if cancel.seq.is_none() {
-                cancel.seq = Some(seq);
-                return if begin_read(id, seq, started, idle_ms, cx.waker().clone()) {
-                    Poll::Pending
-                } else {
-                    Poll::Ready(RaceOutcome::TimerFired)
-                };
-            }
-            match poll_read_state(id, seq, cx.waker()) {
-                ReadPoll::Pending => Poll::Pending,
-                ReadPoll::Expired => Poll::Ready(RaceOutcome::TimerFired),
-                ReadPoll::Aborted => Poll::Ready(RaceOutcome::Aborted),
-            }
-        })
-        .await;
-        let was_registered = cancel.seq.take().is_some();
+        let (outcome, was_registered) = {
+            let mut read_fut = pin!(JsFuture::from(promise.clone()));
+            let mut cancel = CancelWatchdog { id, seq: None };
+            let outcome = poll_fn(|cx| {
+                if let Poll::Ready(res) = read_fut.as_mut().poll(cx) {
+                    return Poll::Ready(RaceOutcome::Read(res));
+                }
+                if cancel.seq.is_none() {
+                    return match begin_read(id, seq, started, idle_ms, cx.waker().clone()) {
+                        BeginOutcome::Armed => {
+                            cancel.seq = Some(seq);
+                            Poll::Pending
+                        }
+                        BeginOutcome::Expired => {
+                            cancel.seq = Some(seq);
+                            Poll::Ready(RaceOutcome::TimerFired)
+                        }
+                        BeginOutcome::Busy => Poll::Ready(RaceOutcome::Busy),
+                        BeginOutcome::Aborted => Poll::Ready(RaceOutcome::Aborted),
+                    };
+                }
+                match poll_read_state(id, seq, cx.waker()) {
+                    ReadPoll::Pending => Poll::Pending,
+                    ReadPoll::Expired => Poll::Ready(RaceOutcome::TimerFired),
+                    ReadPoll::Aborted => Poll::Ready(RaceOutcome::Aborted),
+                }
+            })
+            .await;
+            (outcome, cancel.seq.take().is_some())
+        };
         match outcome {
             RaceOutcome::Read(answer) => {
                 if was_registered {
@@ -567,17 +668,12 @@ pub(super) fn with_idle(
                 drop(promise);
                 finish_read_answer(answer, abort)
             }
+            RaceOutcome::Busy => with_idle_standalone(promise, idle, started, abort).await,
             RaceOutcome::TimerFired => {
                 if was_registered {
                     dispatch_event(id, WatchdogEvent::FinishRead { seq });
                 }
-                match confirm_idle_timeout(promise, idle, started, abort).await {
-                    None => {
-                        abort.abort();
-                        Err(Ok(WireKind::TimedOut))
-                    }
-                    Some(answer) => finish_read_answer(answer, abort),
-                }
+                finish_confirmed(confirm_idle_timeout(promise, idle, started, abort).await, abort)
             }
             RaceOutcome::Aborted => {
                 drop(promise);
