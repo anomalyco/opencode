@@ -130,6 +130,7 @@ impl DiffDocState {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
     pub(super) fn active_full_text_budget(&self) -> usize {
         Self::full_text_budget(self.can_reload_working_tree, self.state.only().is_some())
     }
