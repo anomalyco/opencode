@@ -354,12 +354,14 @@ function applyInitialAppearance() {
   if (typeof document !== 'undefined' && typeof navigator !== 'undefined'
     && (navigator.userAgentData?.platform === 'Android' || /\bAndroid\b/i.test(navigator.userAgent ?? ''))) {
     const viewport = document.querySelector('meta[name="viewport"]');
-    const content = viewport?.getAttribute('content');
-    if (typeof content === 'string') {
+    if (viewport) {
+      const raw = viewport.getAttribute('content');
+      const content = raw ?? '';
+      const trimmed = content.trim().replace(/[,\s]+$/, '');
       const next = /\binteractive-widget\s*=/i.test(content)
         ? content.replace(/\binteractive-widget\s*=\s*resizes-visual\b/i, 'interactive-widget=resizes-content')
-        : (content ? `${content},interactive-widget=resizes-content` : 'interactive-widget=resizes-content');
-      if (next !== content) viewport.setAttribute('content', next);
+        : (trimmed ? `${trimmed},interactive-widget=resizes-content` : 'interactive-widget=resizes-content');
+      if (next !== raw) viewport.setAttribute('content', next);
     }
   }
 }
