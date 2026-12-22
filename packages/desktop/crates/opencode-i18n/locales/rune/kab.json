@@ -17,7 +17,7 @@
   "rune.a11y.terminal.leave": "F6 yettawi-k ɣer ugalis uḍfir. Ctrl+F6 yettazen F6 ɣer tdiwent.",
   "rune.a11y.terminal.output": "{{count}} n yizirigen. Aneggaru: {{last}}",
   "rune.a11y.turn": "Aneftaɣ {{turn}} seg {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Aneftaɣ {{back}} seg taggara: {{text}}",
+  "rune.a11y.turnFromEnd": "Aneftaɣ {{turn}} seg {{turns}} i d-yulin: {{text}}",
   "rune.a11y.working": "Ixeddem",
   "rune.attach.failed": "Ur nezmir ara ad ncudd afaylu",
   "rune.attach.folder": "{{name}} d akaram. D ifuyla kan i izemren ad ttwačudden.",
@@ -838,5 +838,7 @@
   "rune.settings.shortcuts.recordKeys": "Sekles tisura",
   "rune.settings.shortcuts.stopRecording": "Seḥbes asekles",
   "rune.navigation.row.count": "Amḍan n tiɣimiyin",
-  "rune.navigation.section.hidden": "Yeffer"
+  "rune.navigation.section.hidden": "Yeffer",
+  "rune.settings.appearance.row.screenReader.title": "Imeɣri n ugdil",
+  "rune.settings.appearance.row.screenReader.description": "Berreḥ addad n udiwenni tsermdeḍ tallelt n yimeɣri n ugdil, neɣ af-it s wudem awurman"
 }

@@ -16,7 +16,7 @@ use rune::shape::{FillRule, Gradient, LineCap, LineJoin, Path, Shape, StrokeStyl
 use rune::{Color, Drag, El, Phase, PointerButton, PointerEvent, Tx, WheelEvent, el};
 use rune_psychoscript::{Data, NodeArgs};
 
-use super::surface::{FitMode, button_info, pointer_fields, scroll_fields};
+use super::surface::{FitMode, button_info, pointer_fields, press_if_present, scroll_fields};
 use crate::App;
 
 mod split;
@@ -542,10 +542,10 @@ fn node_impl(a: &mut NodeArgs) -> Result<El, String> {
     let shape = build_shape(a);
     let children = std::mem::take(&mut a.children);
     let mut out = el().role("img").shape(shape).children(children);
-    let on_down = a.press_later("onPointerDown");
-    let on_move = a.press_later("onPointerMove");
-    let on_up = a.press_later("onPointerUp");
-    let on_scroll = a.press_later("onScroll");
+    let on_down = press_if_present(a, "onPointerDown");
+    let on_move = press_if_present(a, "onPointerMove");
+    let on_up = press_if_present(a, "onPointerUp");
+    let on_scroll = press_if_present(a, "onScroll");
     let has_drag = on_down.is_some() || on_up.is_some() || on_move.is_some();
     if has_drag {
         let down_cb = on_down.clone();

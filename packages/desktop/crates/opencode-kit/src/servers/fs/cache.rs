@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hash};
 use std::mem::size_of;
@@ -16,7 +17,6 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use rune_core::time::Instant;
-use rustc_hash::FxHashMap;
 
 use super::{has_drive_prefix, normalize};
 use crate::wire_error::{WireError, WireKind};
@@ -135,10 +135,10 @@ struct InFlight {
 
 #[derive(Default)]
 struct State {
-    paths: FxHashMap<PathKey, Entry>,
-    locs: FxHashMap<LocKey, Entry>,
+    paths: HashMap<PathKey, Entry>,
+    locs: HashMap<LocKey, Entry>,
     #[cfg(not(target_arch = "wasm32"))]
-    inflight: FxHashMap<PathKey, Arc<InFlight>>,
+    inflight: HashMap<PathKey, Arc<InFlight>>,
     tick: u64,
     epoch: u64,
 }
@@ -152,7 +152,7 @@ fn lock() -> MutexGuard<'static, State> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(super) fn shrink<K: Eq + Hash, V>(map: &mut FxHashMap<K, V>) {
+pub(super) fn shrink<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
     if map.is_empty() {
         if map.capacity() > 0 {
             map.shrink_to_fit();
@@ -163,7 +163,7 @@ pub(super) fn shrink<K: Eq + Hash, V>(map: &mut FxHashMap<K, V>) {
 }
 
 fn touch<K: Eq + Hash>(
-    map: &mut FxHashMap<K, Entry>,
+    map: &mut HashMap<K, Entry>,
     key: &K,
     now: Instant,
     ttl: Duration,
@@ -183,7 +183,7 @@ fn touch<K: Eq + Hash>(
 }
 
 fn insert_lru<K: Clone + Eq + Hash>(
-    map: &mut FxHashMap<K, Entry>,
+    map: &mut HashMap<K, Entry>,
     key: K,
     entry: Entry,
     now: Instant,

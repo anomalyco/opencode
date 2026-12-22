@@ -336,7 +336,7 @@ pub(super) fn refresh(doc: &mut CodeDocState, prepared: Prepared) {
     }
     doc.restart_find();
     find_recompute(doc);
-    doc.bump_keys();
+    doc.bump_keys_impl();
 }
 
 pub(super) fn find_recompute(doc: &mut CodeDocState) {
@@ -386,7 +386,7 @@ pub(super) fn build_viewer<S: 'static>(viewer: CodeViewer<S>, s: &S, p: &Pal) ->
 }
 
 fn unloaded_non_text_view(st: &CodeDocState, p: &Pal, root_key: &str) -> Option<El> {
-    let base = || col().key(root_key.to_owned()).w_full().grow(1.0).min_h(0.0).fill(p.bg_base).center();
+    let base = || col().key(root_key).w_full().grow(1.0).min_h(0.0).fill(p.bg_base).center();
     match st.content() {
         Content::Loading => Some(
             base().child(text(opencode_i18n::t!("rune.file.loading")).font(LABEL).color(p.muted)),
@@ -395,8 +395,8 @@ fn unloaded_non_text_view(st: &CodeDocState, p: &Pal, root_key: &str) -> Option<
             base()
                 .gap(4.0)
                 .px(24.0)
-                .child(text(what.clone()).key("file-read-failed").font(LABEL).color(p.text))
-                .child(text(why.clone()).font(LABEL).color(p.muted).wrap().max_w(448.0).align(Align::Center)),
+                .child(text(what.as_str()).key("file-read-failed").font(LABEL).color(p.text))
+                .child(text(why.as_str()).font(LABEL).color(p.muted).wrap().max_w(448.0).align(Align::Center)),
         ),
         Content::Missing => {
             let name = opencode_kit::path::basename(st.path());

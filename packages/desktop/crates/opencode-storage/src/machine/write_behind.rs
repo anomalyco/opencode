@@ -328,15 +328,25 @@ pub fn has_pending<K, V>(state: &WriteBehindState<K, V>) -> bool {
     }
 }
 
-/// The latest queued or in-flight value for `key`, preserving read-your-own-writes while
-/// coalesced writes wait for their timer or settle.
+/// The latest queued or in-flight value matching an [`indexmap::Equivalent`] key without
+/// allocating an owned `K`, preserving read-your-own-writes while writes wait or settle.
 #[cfg(target_arch = "wasm32")]
-pub fn peek<'a, K: Hash + Eq, V>(state: &'a WriteBehindState<K, V>, key: &K) -> Option<&'a V> {
+pub fn peek_eq<'a, K: Hash + Eq, V, Q: ?Sized + Hash + indexmap::Equivalent<K>>(
+    state: &'a WriteBehindState<K, V>,
+    key: &Q,
+) -> Option<&'a V> {
     match state {
         WriteBehindState::Scheduled(s) => s.pending.get(key),
         WriteBehindState::Flushing(f) => f.queued.get(key).or_else(|| f.in_flight.get(key)),
         WriteBehindState::Idle | WriteBehindState::Closed => None,
     }
+}
+
+/// The latest queued or in-flight value for `key`, preserving read-your-own-writes while
+/// coalesced writes wait for their timer or settle.
+#[cfg(target_arch = "wasm32")]
+pub fn peek<'a, K: Hash + Eq, V>(state: &'a WriteBehindState<K, V>, key: &K) -> Option<&'a V> {
+    peek_eq(state, key)
 }
 
 /// Visits every queued or in-flight `(key, value)` entry in `state` (latest value last).

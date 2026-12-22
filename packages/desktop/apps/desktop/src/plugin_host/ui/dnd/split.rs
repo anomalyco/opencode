@@ -1,8 +1,9 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("plugin_dnd")]`) for active plugin
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("psychoscript", symbol = "plugin_dnd")]`) for active plugin
 //! drag-and-drop pointer/key handling and the `PLUGIN_TOP` ghost overlay.
 //!
 //! Under `all(target_arch = "wasm32", rune_wasm_split)`, `ghost::overlay`, drop-zone picking,
-//! pointer/key dispatch, and effect execution live in the on-demand `plugin_dnd` chunk driven by
+//! pointer/key dispatch, and effect execution live in the `psychoscript` chunk (requesting the
+//! `plugin_dnd` entrypoint only when a drag starts), driven by
 //! `HookSplitDriver` (`HookMode::Retryable`, `StaleToast::Once`). Because `on_drag` receives
 //! `&mut App` and `&mut Tx` after `tick::setup` populates `App::waker`, the first `Phase::Down`
 //! drives `HookSplitSpec::poll` directly, lazily attaching its coalesced `App::deliverer()` waker
@@ -73,7 +74,7 @@ mod imp {
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
     enum BridgeState { #[default] Idle, Requested { retry: bool }, Loading, Failed { stale: bool }, Ready }
 
-    /// `Copy` vtable of plain function pointers installed when `plugin_dnd` loads.
+    /// `Copy` vtable of plain function pointers installed when the `plugin_dnd` entrypoint loads.
     #[derive(Clone, Copy)]
     struct DndModule {
         overlay: fn(&App, &Pal) -> Vec<El>,
@@ -126,7 +127,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("plugin_dnd")]
+        #[rune::split("psychoscript", symbol = "plugin_dnd")]
         pub(super) async fn load_plugin_dnd_module() -> HookModule { HookModule(install_hooks) }
     }
 

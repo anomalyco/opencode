@@ -667,7 +667,8 @@ pub(super) fn poll_watched<S: TimelineHost>(
 fn poll_watched_inner(s: &dyn ops::WatchOps, sid: &str, now: f64, tx: &mut Tx) -> PollOutcome {
     let stopped = s.is_session_stopped(sid);
     let live = !stopped && s.is_session_live(sid);
-    let instant = s.reduced_motion() || !crate::experiments::drip(s.knobs());
+    let visible = tx.window_visible();
+    let instant = !visible || s.reduced_motion() || !crate::experiments::drip(s.knobs());
     let coalesce = !instant && s.software_decorative_reduced();
     let detail = s.timeline_detail();
     let thinking = (
@@ -681,12 +682,12 @@ fn poll_watched_inner(s: &dyn ops::WatchOps, sid: &str, now: f64, tx: &mut Tx) -
     let hold = s.line_hold();
     let check = check_poll_state(hold, sid, version, [live, instant, coalesce], expanded_stamp, thinking, now);
     match check.skip {
-        PollSkip::Armed => return PollOutcome::default(),
+        PollSkip::Armed if visible => return PollOutcome::default(),
         PollSkip::Steady => {
             apply_wake(&hold.wake, WakeEvent::Disarm, tx);
             return PollOutcome::default();
         }
-        PollSkip::None => {}
+        PollSkip::None | PollSkip::Armed => {}
     }
     let retired = if check.prior_len.is_none() && !hold.is_empty() {
         hold.retire_drips_impl()
@@ -701,7 +702,7 @@ fn poll_watched_inner(s: &dyn ops::WatchOps, sid: &str, now: f64, tx: &mut Tx) -
         }
     });
     let step_dt = drip_step(s.display_hz());
-    let fade = if s.reduced_motion() {
+    let fade = if !visible || s.reduced_motion() {
         0.0
     } else {
         f64::from(crate::experiments::stream_edge_for(s.knobs(), coalesce).word_fade)

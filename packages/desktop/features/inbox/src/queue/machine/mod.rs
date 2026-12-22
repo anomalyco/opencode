@@ -209,8 +209,17 @@ impl Queue {
                     || label(item),
                     |e| {
                         let base = label(item);
-                        let quotes = if e.text.is_empty() { 0 } else { base.quotes + usize::from(base.preview.is_some()) };
-                        RowLabel { text: e.text.clone(), preview: None, quotes, files: e.files, comments: base.comments }
+                        let quotes = if e.text.is_empty() {
+                            0
+                        } else {
+                            base.quotes + usize::from(matches!(base.preview, Some(super::view::Preview::Quote { .. } | super::view::Preview::Note { .. })))
+                        };
+                        let file_comments = if e.text.is_empty() {
+                            0
+                        } else {
+                            base.file_comments + usize::from(matches!(base.preview, Some(super::view::Preview::File { .. })))
+                        };
+                        RowLabel { text: e.text.clone(), preview: None, quotes, file_comments, files: e.files, comments: base.comments }
                     },
                 );
                 let pending = moves.iter().any(|(old, next)| old == id || next == id)

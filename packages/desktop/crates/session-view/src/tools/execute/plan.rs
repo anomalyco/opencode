@@ -201,7 +201,7 @@ const FLAT_CALLS_MAX_BYTES: usize = 2 << 20;
 type PlanKey = (Box<str>, u64, usize);
 
 thread_local! {
-    static FLAT_CALLS_CACHE: RefCell<VecDeque<(PlanKey, usize, Rc<FlatCallsPlan>)>> = const { RefCell::new(VecDeque::new()) };
+    static FLAT_CALLS_CACHE: RefCell<Vec<(PlanKey, usize, Rc<FlatCallsPlan>)>> = const { RefCell::new(Vec::new()) };
     static FLAT_CALLS_REST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

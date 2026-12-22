@@ -489,6 +489,19 @@ pub(in crate::shell::view) fn composer_draft_body_hash(s: &App, p: &Pal) -> u64 
     composer_body_hash(s, p, pending_requests_stamp(s), None, composer_chrome_stamp_hash(s), false)
 }
 
+/// Counts visible queued rows without building `Vec<Row>` when `!busy()` and `due().is_none()`.
+fn queue_row_count(s: &App, id: &str) -> usize {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if crate::queue::split::ready_module(s).is_none() {
+        return crate::send_failed::split::rows(s, id).len();
+    }
+    let inbox = s.inboxes.get(id);
+    match s.kernel.slots.get(&crate::queue::QUEUE_OPS).for_server(s.checkout.active_untracked()).get(id) {
+        Some(q) if q.busy() || q.due().is_some() => crate::queue::rows(s, id).len(),
+        _ => inbox.map_or(0, |i| i.queued().count()),
+    }
+}
+
 /// Precomputed untracked inputs for `composer-dock`, shared with the enclosing `session` page
 /// region so global edge-slot updates (4 Hz `window.bottom` / `window.right`) reuse the whole
 /// session subtree without double-hashing `composer_surfaces_version`.
@@ -521,8 +534,8 @@ pub(in crate::shell::view) fn composer_dock_hash(
     let queue_key = (!is_child && !missing)
         .then(|| {
             session_id.and_then(|id| {
-                let rows = crate::queue::rows(s, id);
-                (!rows.is_empty()).then(|| (route_server, checkout_server, id, rows.len(), s.busy(id)))
+                let count = queue_row_count(s, id);
+                (count > 0).then(|| (route_server, checkout_server, id, count, s.busy(id)))
             })
         })
         .flatten();

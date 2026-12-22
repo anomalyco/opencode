@@ -55,15 +55,19 @@ pub(super) struct LaunchEnv {
     pub(super) storage_boot_writes_drained: fn() -> bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) storage_flush_close_confirmed: fn() -> bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) eager_fonts: fn() -> &'static [&'static [u8]],
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) lazy_pua_fonts: fn() -> &'static [&'static [u8]],
     #[cfg(target_os = "linux")]
     pub(super) saved_appearance_dark: fn() -> Option<bool>,
 }
 
 /// Focused control that fades out or unmounts when blocking work moves to the background.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BackgroundFocusOrigin {
-    Hint,
-    Timeline { was_screen_reader: bool, ring: bool },
+    Hint { prior: Option<String> },
+    Timeline { prior: Option<String>, ring: bool },
 }
 
 /// Non-generic, object-safe per-window host boundary for appearance, language, text rendering,

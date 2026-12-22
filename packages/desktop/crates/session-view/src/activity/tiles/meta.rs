@@ -209,7 +209,7 @@ pub fn time_slot(p: &Pal, spec: TimeSpec<'_>) -> El {
         && let Some(live) = spec.live
     {
         text(&*live.get())
-            .key(spec.key.unwrap_or("time").to_owned())
+            .key(spec.key.unwrap_or("time"))
             .w(min_w)
             .align(Align::End)
             .font(TIME_FONT)
@@ -229,7 +229,7 @@ pub fn time_slot(p: &Pal, spec: TimeSpec<'_>) -> El {
             let secs = (spec.ms.max(0) / 1000) as f64;
             crate::odometer::odometer_end(key, label, secs, TIME_FONT, p.faint)
         } else {
-            text(label).key(spec.key.unwrap_or("time").to_owned()).font(TIME_FONT).color(p.faint)
+            text(label).key(spec.key.unwrap_or("time")).font(TIME_FONT).color(p.faint)
         }
     };
     row().key("time-slot").justify_end().center_y().min_w(min_w).child(body)
@@ -270,14 +270,14 @@ pub fn right_meta(
     if let Some(word) = word {
         match word {
             RightWord::Alert(w, ink) => {
-                let mut t = text(w.to_owned()).key("word").font(UI).color(ink);
+                let mut t = text(w).key("word").font(UI).color(ink);
                 if agent.is_some() || (time.is_some() && !leading_time) {
                     t = t.mr(4.0);
                 }
                 r = r.child(t);
             }
             RightWord::Status(w, ink) => {
-                r = r.child(text(w.to_owned()).key("word").font(UI).color(ink));
+                r = r.child(text(w).key("word").font(UI).color(ink));
                 if agent.is_some() {
                     r = r.child(text("\u{00b7}").key("word-sep").font(UI).color(p.faint));
                 } else if time.is_some() && !leading_time {
@@ -287,7 +287,7 @@ pub fn right_meta(
         }
     }
     if let Some(a) = agent {
-        r = r.child(text(a.to_owned()).key("subagent-agent").font(UI).color(p.faint));
+        r = r.child(text(a).key("subagent-agent").font(UI).color(p.faint));
         if time.is_some() && !leading_time {
             need_dot_before_time = true;
         }

@@ -1,8 +1,10 @@
 //! Read, List, Glob, Grep, Webfetch, Web Search, Skill, and any other tool: their triggers and,
 //! where they have one, their results.
 
+use std::rc::Rc;
+
 use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
-use rune::{El, Span, Tx, col, el, icon, row, text};
+use rune::{ColorSpan, El, Tx, col, el, icon, row, text};
 
 use super::{Call, Ctx, Display, Press, Trigger, body, busy, directory, disclosure, file_name, output, still, sub_key, trigger, trigger_inner};
 use crate::TimelineHost;
@@ -86,7 +88,7 @@ pub fn read_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> E
 }
 
 #[inline(never)]
-fn format_read_group_list(p: &Pal, calls: &[Call]) -> (String, Vec<Span>, f32) {
+fn format_read_group_list(p: &Pal, calls: &[Call]) -> (String, Vec<ColorSpan>, f32) {
     let (mut list, mut args) = (String::new(), Vec::new());
     for c in calls {
         let sum = c.summary();
@@ -98,7 +100,9 @@ fn format_read_group_list(p: &Pal, calls: &[Call]) -> (String, Vec<Span>, f32) {
             let at = list.len();
             list.push_str("  ");
             list.push_str(&a);
-            args.push(Span::new(at, list.len()).color(p.muted));
+            if let (Ok(start), Ok(end)) = (u32::try_from(at), u32::try_from(list.len())) {
+                args.push(ColorSpan::new(start, end, p.muted));
+            }
         }
     }
     let title_w = rune::text::measure(opencode_i18n::t!("ui.tool.read"), &[], UI, None).0;
@@ -107,13 +111,14 @@ fn format_read_group_list(p: &Pal, calls: &[Call]) -> (String, Vec<Span>, f32) {
 }
 
 #[inline(never)]
-fn read_group_row_face(p: &Pal, first_id: &str, title: El, list: String, args: Vec<Span>, flags: [bool; 2]) -> El {
+fn read_group_row_face(p: &Pal, first_id: &str, title: El, list: String, args: Vec<ColorSpan>, flags: [bool; 2]) -> El {
     let [open, long] = flags;
     let label = long.then(|| {
         let read = opencode_i18n::t!("ui.tool.read");
         if list.trim().is_empty() { read.to_owned() } else { format!("{read} {list}") }
     });
-    let words = text(list).key("subtitle").font(if open { UI.lh(20.0) } else { UI }).color(p.text).spans(args);
+    let words = text(list).key("subtitle").font(if open { UI.lh(20.0) } else { UI }).color(p.text);
+    let words = if args.is_empty() { words } else { words.color_spans_shared(Rc::from(args)) };
     let words = if open { words.wrap() } else { words.truncate_fade() };
     let r = with_prefixed_key("tool-", first_id, |k| row().key(k)).min_h(28.0).gap(8.0).hover_group_focus().hover_motion(HOVER_FADE, HOVER_FADE)
         .child(row().h(if open { 20.0 } else { 28.0 }).center_y().child(title))
@@ -209,25 +214,27 @@ pub fn webfetch<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
 
 #[inline(never)]
 fn webfetch_link_face(p: &Pal, url: &str) -> El {
-    el().key("words").shrink().min_w(0.0).radius(4.0).role("link").label(url.to_owned()).help(url.to_owned())
+    el().key("words").shrink().min_w(0.0).radius(4.0).role("link").label(url).help(url)
         .focus_default(p).hover_group_focus()
-        .child(text(super::plain::one_line(url)).font(UI).color(p.text).truncate_fade())
+        .child(text(rune::text::collapse_whitespace(url)).font(UI).color(p.text).truncate_fade())
         .child(el().key("underline").pin(Some(0.0), None, Some(0.0), Some(1.0)).h(1.0).fill(p.text).group_opacity(0.4, 1.0))
 }
 
 /// `.webfetch-link` in New timeline (`timeline-next.css:195-210`): `text-base` ink with a faint
 /// 40% underline that brightens to full ink on hover, and no external arrow icon.
 fn webfetch_link<S: TimelineHost>(p: &Pal, url: &str) -> El {
-    let to = url.to_owned();
-    link_menu::<S>(webfetch_link_face(p, url).on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); s.open_link(&to, tx); }), url)
+    let to: Rc<str> = Rc::from(url);
+    let menu = Rc::clone(&to);
+    link_menu::<S>(webfetch_link_face(p, url).on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); s.open_link(&to, tx); }), menu)
 }
 
 #[inline(never)]
-fn search_link_face(p: &Pal, url: &str) -> El {
+fn search_link_face(p: &Pal, url: &Rc<str>) -> El {
+    let raw: &str = url;
     let words = el().key("words").shrink().min_w(0.0)
-        .child(text(url.to_owned()).font(UI).color(p.accent).truncate_fade())
+        .child(text(url).font(UI).color(p.accent).truncate_fade())
         .child(el().key("underline").pin(Some(0.0), None, Some(0.0), Some(1.0)).h(1.0).fill(p.accent).group_opacity(0.0, 1.0));
-    row().gap(8.0).center_y().shrink().min_w(0.0).radius(4.0).role("link").label(url.to_owned()).help(url.to_owned())
+    row().gap(8.0).center_y().shrink().min_w(0.0).radius(4.0).role("link").label(raw).help(raw)
         .focus_default(p).hover_group_focus()
         .child(words)
         .child(icon(&rune_theme_opencode::icons::OUTLINE_SQUARE_ARROW, 16.0).key("out").color(p.accent).group_opacity(0.0, 1.0))
@@ -236,13 +243,14 @@ fn search_link_face(p: &Pal, url: &str) -> El {
 /// A search result URL that opens in the browser (`ExaOutput`): accent text, underlined under
 /// the pointer, with the way-out icon then too.
 fn link<S: TimelineHost>(p: &Pal, url: &str) -> El {
-    let to = url.to_owned();
-    link_menu::<S>(search_link_face(p, url).on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); s.open_link(&to, tx); }), url)
+    let to: Rc<str> = Rc::from(url);
+    let face = search_link_face(p, &to);
+    let menu = Rc::clone(&to);
+    link_menu::<S>(face.on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); s.open_link(&to, tx); }), menu)
 }
 
-/// `e`, a link to `url`, opens the host's link menu on a right-click.
-fn link_menu<S: TimelineHost>(e: El, url: &str) -> El {
-    let to = url.to_owned();
+/// `e`, a link to `to`, opens the host's link menu on a right-click.
+fn link_menu<S: TimelineHost>(e: El, to: Rc<str>) -> El {
     e.on_secondary_press(move |s: &mut S, press: rune::PointerPress, tx: &mut Tx| {
         let _ = s.reply_link_menu(&to, press, tx);
     })
@@ -377,9 +385,9 @@ pub fn skill_name<'a>(c: &Call<'a>) -> Option<&'a str> {
 #[inline(never)]
 fn loaded_item_frame(p: &Pal, label: &str, value: El, kind: Option<&str>) -> El {
     row().key("loaded").shrink().min_w(0.0).min_h(28.0).gap(6.0).center_y()
-        .child(text(label.to_owned()).font(UI).color(p.muted))
+        .child(text(label).font(UI).color(p.muted))
         .child(value)
-        .children(kind.map(|k| text(k.to_owned()).font(UI).color(p.muted).ml(-2.0)))
+        .children(kind.map(|k| text(k).font(UI).color(p.muted).ml(-2.0)))
 }
 
 #[inline(never)]
@@ -394,7 +402,7 @@ pub(super) fn loaded_item<S: TimelineHost>(s: &S, p: &Pal, label: &str, values: 
     let value = if values.iter().any(|v| v.1) {
         let mut r = row().key("value").shrink().min_w(0.0).center_y();
         for (i, (v, loading)) in values.iter().enumerate() {
-            r = r.child(if *loading { crate::working::shimmer(s, p, v, UI) } else { text(v.clone()).font(UI).color(p.text) });
+            r = r.child(if *loading { crate::working::shimmer(s, p, v, UI) } else { text(v.as_str()).font(UI).color(p.text) });
             if i + 1 < values.len() { r = r.child(text(", ").font(UI).color(p.text)); }
         }
         r

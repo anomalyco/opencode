@@ -5,7 +5,11 @@
 //! this machine keeps only whether a mouse press opened the menu, to pick the row under a release
 //! away from the trigger.
 
-use rune::{Drag, El, Phase, PointerButton, Tx};
+use rune::{Color, Drag, El, Phase, PointerButton, Tx, el, icon};
+use rune_theme_opencode::icons as ic;
+
+use crate::focus::FocusExt;
+use crate::palette::Pal;
 
 use super::PopupHost;
 
@@ -54,6 +58,33 @@ pub fn step(state: &mut Press, event: Event<'_>) -> Effect {
             Press::Idle => Effect::Nothing,
         },
     }
+}
+
+/// Square `⋯` ("More options") face: `label` names its menu for assistive technology, `open`
+/// lights it while its menu is open, and `size` is its box (20, 24 or 32).
+#[inline(never)]
+pub fn dots_menu_button_face(p: &Pal, anchor: &str, label: impl Into<String>, size: f32, open: bool) -> El {
+    el()
+        .key(anchor.to_owned())
+        .role("button")
+        .label(label)
+        .expanded(open)
+        .size(size, size)
+        .center()
+        .radius(if size > 24.0 { 6.0 } else { 4.0 })
+        .focus_default(p)
+        .fill(if open { p.pressed } else { Color::TRANSPARENT })
+        .hover(if open { p.pressed } else { p.hover })
+        .press(p.pressed)
+        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted))
+}
+
+/// Square `⋯` ("More options") popup menu trigger (`size × size`), anchored at its own key.
+pub fn dots_menu_button<S: PopupHost + 'static>(
+    p: &Pal, anchor: impl Into<String>, label: impl Into<String>, size: f32, open: bool, on_open: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let anchor = anchor.into();
+    dots_menu_button_face(p, &anchor, label, size, open).menu_button(anchor, on_open)
 }
 
 /// `el` as the menu button anchoring menus at `anchor` (its key): `open` builds and opens the

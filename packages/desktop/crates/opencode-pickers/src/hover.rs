@@ -31,7 +31,7 @@ use machine::{Effect, Event, Onto, Point, Rect, State, Timer};
 
 /// Settle delay after the last scroll tick before committing hover-driven row/flyout updates.
 const SCROLL_HOVER_SETTLE_SECS: f64 = 0.14;
-const SCROLL_HOVER_WAKE_KEY: WakeKey = WakeKey::new(0x7069_636b_6572_7363);
+const SCROLL_HOVER_WAKE_KEY: WakeKey = WakeKey::new(0x7069_636b_6572_7330);
 /// Unique even ASCII `WakeKey` (`b"pkr_hov0"`, LSB `0`) for flyout open/aim/warm hover timers.
 const HOVER_WAIT_WAKE_KEY: WakeKey = WakeKey::new(0x706b_725f_686f_7630);
 

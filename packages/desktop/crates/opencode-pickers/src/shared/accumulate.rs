@@ -1,6 +1,6 @@
 //! Speed-variant lookup index construction for [`ParsedModels`].
 
-use rustc_hash::FxHashMap;
+use std::collections::HashMap;
 
 use super::{ParsedModels, cmp_key_parts};
 
@@ -25,7 +25,7 @@ impl ParsedModels {
                 hits.push((idx, format!("{provider}:{}", sp.base).into_boxed_str()));
             }
         }
-        let mut grouped: FxHashMap<Box<str>, Vec<u32>> = FxHashMap::default();
+        let mut grouped: HashMap<Box<str>, Vec<u32>> = HashMap::new();
         for (idx, base_key) in hits {
             self.models[idx].set_is_speed(true);
             if let Ok(u) = u32::try_from(idx) {

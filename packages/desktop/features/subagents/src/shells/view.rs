@@ -1,10 +1,13 @@
 //! The background shells in the running-work list (`activity-chips.tsx`): each shell's row, and
 //! the panel a row opens in place (`session-activity-shell-*`, `activity-chips.css:135-236`).
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
 use std::any::TypeId;
 use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
 
 use rune::{Color, El, Key, KeyEvent, Tx, col, icon, row, text};
 use rune_knobs::Knobs;
@@ -15,10 +18,9 @@ use session_view::style::UI;
 use session_view::virtual_key::{with_prefixed_key, with_stack_key_parts};
 
 use super::tail;
-use super::{Shell, dispatch};
+use super::{Shell, core_ops, dispatch_impl};
 use crate::activity::{End, EndStatus, Event, Kind, Phase, ScriptEnd, ScriptEndStatus, ScriptPhase};
 use crate::jobs::{Media, MediaKind, Script};
-use crate::marks;
 use crate::{ELAPSED, PANEL_PAD, PANEL_RADIUS, ROW_RADIUS, SubagentsHost, elapsed, panel_clock, panel_row, panel_width, run_time};
 
 /// The command in a row and the shell detail panel: the code face at 13/20 (`session-activity-shell-command`).
@@ -45,41 +47,88 @@ const TOUCH_STOP_MIN_W: f32 = 44.0;
 /// The tail shows its last 14 lines (`TAIL_LINES`).
 const TAIL_LINES: usize = 14;
 
+trait ViewHost: 'static {
+    fn run(&mut self, f: impl FnOnce(&mut dyn SubagentsHost));
+    fn run_key(&mut self, f: impl FnOnce(&mut dyn SubagentsHost) -> bool) -> bool;
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> ViewHost for H {
+    fn run(&mut self, f: impl FnOnce(&mut dyn SubagentsHost)) { core_ops::with_host_mut(self, f); }
+    fn run_key(&mut self, f: impl FnOnce(&mut dyn SubagentsHost) -> bool) -> bool { core_ops::with_host_mut_or(self, false, f) }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<H: SubagentsHost + 'static> ViewHost for H {
+    fn run(&mut self, f: impl FnOnce(&mut dyn SubagentsHost)) { f(self); }
+    fn run_key(&mut self, f: impl FnOnce(&mut dyn SubagentsHost) -> bool) -> bool { f(self) }
+}
+
 /// A shell's row in the list: the shell tile, its command, and its run time in the panel's
 /// shared trailing column, which hover swaps for the Stop pill.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn row_of<H: SubagentsHost + 'static>(host: &H, p: &Pal, sh: &Shell, time_col_w: f32) -> El {
+    row_of_inner::<H>(host, p, sh, time_col_w)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn row_of_any<H: 'static>(host: &dyn Any, p: &Pal, sh: &Shell, time_col_w: f32) -> El {
+    core_ops::as_host(host).map_or_else(rune::el, |h| row_of_inner::<H>(h, p, sh, time_col_w))
+}
+
+fn row_of_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, sh: &Shell, time_col_w: f32) -> El {
     let open = sh.clone();
     let stop_key = sh.id.clone();
-    let end_el = end(host, p, &sh.id, Kind::Shell, (sh.started > 0).then(|| panel_clock(host) - sh.started), time_col_w);
-    with_prefixed_key("shell-", &sh.id, |k| build_row_shell(p, k, marks::lead(p, Kind::Shell, None), &sh.command, None, end_el))
-        .on_press(move |s: &mut H, tx: &mut Tx| select_shell(s, open.clone(), tx))
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, Kind::Shell, ev, tx))
+    let end_el = end_inner::<H>(host, p, &sh.id, Kind::Shell, (sh.started > 0).then(|| panel_clock(host) - sh.started), time_col_w);
+    with_prefixed_key("shell-", &sh.id, |k| build_row_shell(p, k, core_ops::mark_lead(p, Kind::Shell), &sh.command, None, end_el))
+        .on_press(move |s: &mut H, tx: &mut Tx| s.run(|h| select_shell(h, open.clone(), tx)))
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| stop_on_delete(h, &stop_key, Kind::Shell, ev, tx)))
 }
 
 /// A background Code Mode script's row: the script tile, its first line, and its run time in the
 /// panel's shared trailing column, which hover swaps for the Stop pill. Selecting it drills into
 /// the script's code and Stop detail view inside the activity popover.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn script_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, sc: &Script, time_col_w: f32) -> El {
+    script_row_inner::<H>(host, p, sc, time_col_w)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn script_row_any<H: 'static>(host: &dyn Any, p: &Pal, sc: &Script, time_col_w: f32) -> El {
+    core_ops::as_host(host).map_or_else(rune::el, |h| script_row_inner::<H>(h, p, sc, time_col_w))
+}
+
+fn script_row_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, sc: &Script, time_col_w: f32) -> El {
     let open = sc.clone();
     let stop_key = sc.id.clone();
-    let end_el = end(host, p, &sc.id, Kind::Script, (sc.started > 0).then(|| panel_clock(host) - sc.started), time_col_w);
-    with_prefixed_key("script-", &sc.id, |k| build_row_shell(p, k, marks::lead(p, Kind::Script, None), &sc.label, None, end_el))
-        .on_press(move |s: &mut H, tx: &mut Tx| open_script(s, open.clone(), tx))
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, Kind::Script, ev, tx))
+    let end_el = end_inner::<H>(host, p, &sc.id, Kind::Script, (sc.started > 0).then(|| panel_clock(host) - sc.started), time_col_w);
+    with_prefixed_key("script-", &sc.id, |k| build_row_shell(p, k, core_ops::mark_lead(p, Kind::Script), &sc.label, None, end_el))
+        .on_press(move |s: &mut H, tx: &mut Tx| s.run(|h| open_script(h, open.clone(), tx)))
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| stop_on_delete(h, &stop_key, Kind::Script, ev, tx)))
 }
 
 /// A running image or video generation's row: its tile, the file it makes, its model and progress,
 /// and its run time in the panel's shared trailing column, which hover swaps for the Stop pill.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn media_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, m: &Media, time_col_w: f32) -> El {
+    media_row_inner::<H>(host, p, m, time_col_w)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn media_row_any<H: 'static>(host: &dyn Any, p: &Pal, m: &Media, time_col_w: f32) -> El {
+    core_ops::as_host(host).map_or_else(rune::el, |h| media_row_inner::<H>(h, p, m, time_col_w))
+}
+
+fn media_row_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, m: &Media, time_col_w: f32) -> El {
     let kind = match m.kind {
         MediaKind::Image => Kind::Image,
         MediaKind::Video => Kind::Video,
     };
     let stop_key = m.id.clone();
-    let end_el = end(host, p, &m.id, kind, (m.started > 0).then(|| panel_clock(host) - m.started), time_col_w);
+    let end_el = end_inner::<H>(host, p, &m.id, kind, (m.started > 0).then(|| panel_clock(host) - m.started), time_col_w);
     let detail = media_detail(m).map(|words| text(words).key("detail").font(UI).color(p.muted).single_line());
-    with_prefixed_key("media-", &m.id, |k| build_row_shell(p, k, marks::lead(p, kind, None), &m.file, detail, end_el))
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, kind, ev, tx))
+    with_prefixed_key("media-", &m.id, |k| build_row_shell(p, k, core_ops::mark_lead(p, kind), &m.file, detail, end_el))
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| stop_on_delete(h, &stop_key, kind, ev, tx)))
 }
 
 /// A media row's words after its file name: its model, then its progress.
@@ -233,7 +282,17 @@ pub(crate) fn panel_end_w(time_col_w: f32) -> f32 {
 /// A row's end (`session-activity-end`): its run time right-aligned in the panel's shared trailing
 /// column, with the Stop pill pinned to the same trailing edge under the pointer, while it asks,
 /// or while its Stop is out.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn end<H: SubagentsHost + 'static>(host: &H, p: &Pal, key: &str, kind: Kind, ms: Option<i64>, time_col_w: f32) -> El {
+    end_inner::<H>(host, p, key, kind, ms, time_col_w)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn end_any<H: 'static>(host: &dyn Any, p: &Pal, key: &str, kind: Kind, ms: Option<i64>, time_col_w: f32) -> El {
+    core_ops::as_host(host).map_or_else(rune::el, |h| end_inner::<H>(h, p, key, kind, ms, time_col_w))
+}
+
+fn end_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, key: &str, kind: Kind, ms: Option<i64>, time_col_w: f32) -> El {
     let stopping = is_stopping(host, key);
     let armed = !stopping && is_armed(host, key);
     let stop = build_stop_button_shell(p, kind, stopping, armed);
@@ -241,18 +300,20 @@ pub fn end<H: SubagentsHost + 'static>(host: &H, p: &Pal, key: &str, kind: Kind,
         stop
     } else {
         let (target, left, esc) = (key.to_owned(), key.to_owned(), key.to_owned());
-        stop.on_press(move |s: &mut H, tx: &mut Tx| press_stop(s, &target, kind, tx))
+        stop.on_press(move |s: &mut H, tx: &mut Tx| s.run(|h| press_stop(h, &target, kind, tx)))
             .on_hover_change(move |s: &mut H, inside, _: &mut Tx| {
                 if !inside {
-                    disarm(s, &left);
+                    s.run(|h| disarm(h, &left));
                 }
             })
             .on_key(move |s: &mut H, ev: &KeyEvent, _: &mut Tx| {
-                let hit = ev.key == Key::Escape && is_armed(s, &esc);
-                if hit {
-                    disarm(s, &esc);
-                }
-                hit
+                ev.key == Key::Escape && s.run_key(|h| {
+                    let hit = is_armed(h, &esc);
+                    if hit {
+                        disarm(h, &esc);
+                    }
+                    hit
+                })
             })
     };
     build_end_layout(p, key, ms, time_col_w, stopping || armed, stop)
@@ -268,14 +329,14 @@ trait ShellPanelOps {
 
 const _: Option<&dyn ShellPanelOps> = None;
 
-impl<H: SubagentsHost + 'static> ShellPanelOps for H {
+impl<H: ViewHost> ShellPanelOps for PhantomData<H> {
     fn wire_back(&self, el: El) -> El {
-        el.on_hover_change(|s: &mut H, inside, _: &mut Tx| back_hover_changed(s, inside))
-            .on_press(|s: &mut H, tx: &mut Tx| back_pressed(s, tx))
+        el.on_hover_change(|s: &mut H, inside, _: &mut Tx| s.run(|h| back_hover_changed(h, inside)))
+            .on_press(|s: &mut H, tx: &mut Tx| s.run(|h| back_pressed(h, tx)))
     }
 
     fn wire_stop(&self, el: El, id: String, kind: Kind) -> El {
-        el.on_press(move |s: &mut H, tx: &mut Tx| request_stop(s, id.clone(), kind, tx))
+        el.on_press(move |s: &mut H, tx: &mut Tx| s.run(|h| request_stop(h, id.clone(), kind, tx)))
     }
 
     fn scroll_output(&self, key: String, p: &Pal, viewport: El, content: El, stick_bottom: bool) -> El {
@@ -288,14 +349,20 @@ impl<H: SubagentsHost + 'static> ShellPanelOps for H {
     }
 
     fn swallow_press(&self, el: El) -> El {
-        el.on_press(|_: &mut H| {})
+        el.on_background_press(|_: &mut H| {})
     }
 }
 
 /// Shell and script detail share a fixed control row. Only shells have a separate command
 /// above their live output; scripts already show their source in the body.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<El> {
-    panel_inner(host, p, id, host)
+    panel_inner(host, p, id, &PhantomData::<H>)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn panel_any<H: 'static>(host: &dyn Any, p: &Pal, id: &str) -> Option<El> {
+    panel_inner(core_ops::as_host(host)?, p, id, &PhantomData::<H>)
 }
 
 #[inline(never)]
@@ -352,30 +419,30 @@ fn panel_inner(host: &dyn SubagentsHost, p: &Pal, id: &str, ops: &dyn ShellPanel
 /// Opens background script `script`'s detail view inside the activity popover.
 pub fn open_script(host: &mut dyn SubagentsHost, script: Script, tx: &mut Tx) {
     tx.instant();
-    let code = crate::jobs::script_code(host, &script.session, &script.id).unwrap_or_default();
+    let code = core_ops::script_code(host, &script.session, &script.id).unwrap_or_default();
     let now = host.now_ms();
-    dispatch(host, Event::ScriptSelected { script, code, now });
+    dispatch_impl(host, Event::ScriptSelected { script, code, now });
 }
 
 fn select_shell(host: &mut dyn SubagentsHost, shell: Shell, tx: &mut Tx) {
     tx.instant();
-    dispatch(host, Event::Selected(shell));
+    dispatch_impl(host, Event::Selected(shell));
 }
 
 fn request_stop(host: &mut dyn SubagentsHost, key: String, kind: Kind, tx: &mut Tx) {
     tx.instant();
-    dispatch(host, Event::StopRequested { key, kind });
+    dispatch_impl(host, Event::StopRequested { key, kind });
 }
 
 fn back_hover_changed(host: &mut dyn SubagentsHost, inside: bool) {
     if !inside {
-        dispatch(host, Event::BackLeft);
+        dispatch_impl(host, Event::BackLeft);
     }
 }
 
 fn back_pressed(host: &mut dyn SubagentsHost, tx: &mut Tx) {
     tx.instant();
-    dispatch(host, Event::Back);
+    dispatch_impl(host, Event::Back);
 }
 
 fn build_row_shell(p: &Pal, key: &str, mark: El, command: &str, detail: Option<El>, end_el: El) -> El {

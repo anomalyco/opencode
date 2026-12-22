@@ -206,6 +206,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::automations::source::invalidate_commands(s, &active_server, None, true);
             s.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&active_server, None, crate::servers::runtime::same_peer_key);
             reconnect::back(s);
+            reconnect::sync_current_retry_wakes(s, tx);
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
             // Terminals that failed under the old connection attach again (`server.connected`).
             crate::terminal::split::note_server_connected(s);
@@ -229,6 +230,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         // The first open: the link was never down, but the health poll can stand down now.
         Incoming::Opened => {
             reconnect::back(s);
+            reconnect::sync_current_retry_wakes(s, tx);
             crate::inbox_model::retry_failed_archived(s);
             let active_server = crate::servers::runtime::active(s).clone();
             reconnect::note_server_version(s, &active_server);
@@ -294,6 +296,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     match m {
         Incoming::Sessions { sessions: list, epoch } => {
             s.stops.active_sync.sessions_landed();
+            reconnect::sync_current_retry_wakes(s, tx);
             let pre_list = resync::snapshot_resident_meta(s);
             let promoted: Vec<SessionInfo> = if s.queue.starts.is_empty() {
                 Vec::new()
@@ -611,11 +614,20 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if s.handle_cancelled_failed(&session) { return false; }
             if s.unsent.journaled(&id) {
                 s.send_failed(&id, &error);
-                if Tracked::untracked(&s.queue.starts).has_rollback(&session) && s.unsent.state(&id) == Some(crate::send_failed::State::Failed) {
-                    s.start_failed(&session, &id, &error, tx);
+                if s.unsent.state(&id) == Some(crate::send_failed::State::Failed) {
+                    stop::send_failed(s, &session, &id);
+                    if Tracked::untracked(&s.queue.starts).has_rollback(&session) {
+                        s.start_failed(&session, &id, &error, tx);
+                    }
                 }
-            } else if !s.start_failed(&session, &id, &error, tx) && !s.send_failed_in(&session, &id, &error) {
-                status_toast::from_wire(s, error);
+            } else {
+                let handled = s.start_failed(&session, &id, &error, tx) || s.send_failed_in(&session, &id, &error);
+                if s.unsent.state(&id) == Some(crate::send_failed::State::Failed) {
+                    stop::send_failed(s, &session, &id);
+                }
+                if !handled {
+                    status_toast::from_wire(s, error);
+                }
             }
         }
         Incoming::Pending { session, directory, epoch, permissions, forms } => {
@@ -658,6 +670,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             // Overlay execution SSE events received while `Request::Active` was in flight so live
             // transitions supersede the snapshot (`packages/client/src/solid/data.ts:783-807`).
             let deltas = s.stops.active_sync.landed();
+            reconnect::sync_current_retry_wakes(s, tx);
             let mut merged: std::collections::HashSet<String> = ids.into_iter().collect();
             for (sid, started) in deltas {
                 if started {
@@ -685,6 +698,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Projects(mut projects) => {
             s.stops.active_sync.projects_landed();
+            reconnect::sync_current_retry_wakes(s, tx);
             crate::projects::preserve_project_activity(Tracked::untracked(&s.projects), &mut projects);
             let latest: HashMap<&str, i64> = Tracked::untracked(&s.sessions).iter().fold(HashMap::new(), |mut m, info| {
                 let e = m.entry(info.project.as_str()).or_insert(0);

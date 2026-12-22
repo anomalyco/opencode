@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 chuyển sang ngăn tiếp theo. Ctrl+F6 gửi F6 đến terminal.",
   "rune.a11y.terminal.output": "{{count}} dòng. Dòng cuối: {{last}}",
   "rune.a11y.turn": "Lời nhắc {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Lời nhắc thứ {{back}} từ cuối: {{text}}",
+  "rune.a11y.turnFromEnd": "Lời nhắc {{turn}} / {{turns}} đã tải: {{text}}",
   "rune.a11y.working": "Đang làm việc",
   "rune.attach.failed": "Không thể đính kèm tệp",
   "rune.attach.folder": "{{name}} là một thư mục. Chỉ có thể đính kèm tệp.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Hiển thị",
   "rune.rename.auto": "Tự động",
   "rune.sections.addTo": "Thêm vào phần",
-  "rune.sidebar.unsentDraft": "Bản nháp chưa gửi"
+  "rune.sidebar.unsentDraft": "Bản nháp chưa gửi",
+  "rune.settings.appearance.row.screenReader.title": "Trình đọc màn hình",
+  "rune.settings.appearance.row.screenReader.description": "Thông báo trạng thái trò chuyện và bật hỗ trợ trình đọc màn hình, hoặc tự động phát hiện"
 }

@@ -14,7 +14,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -202,8 +202,6 @@ fn ensure_build_zig(source_dir: &Path) -> Result<(), String> {
 }
 
 fn fetch_and_extract_ghostty(work_dir: &Path) -> Result<PathBuf, String> {
-    fs::create_dir_all(work_dir)
-        .map_err(|e| format!("terminal build: failed to create scratch dir `{}` ({e})", work_dir.display()))?;
     let tarball = work_dir.join("libghostty-vt-source.tar.gz");
     let policy = FetchPolicy::for_archive(GHOSTTY_TARBALL_MAX_BYTES);
     fetch_verified_archive("libghostty-vt-source.tar.gz", &[GHOSTTY_TARBALL_URL.to_owned()], GHOSTTY_TARBALL_SHA256, &tarball, &policy)?;
@@ -214,26 +212,36 @@ fn fetch_and_extract_ghostty(work_dir: &Path) -> Result<PathBuf, String> {
     Ok(src_dir)
 }
 
-/// Resolves Zig and prefetches pinned `arocc` when online; returns any warning to print on the
-/// main thread so `cargo:` lines are never emitted concurrently across threads.
-fn prepare_zig(cache_root: &Path, host: &str, skip_prefetch: Option<&AtomicBool>) -> Result<(PathBuf, Option<String>), String> {
-    let zig = resolve_or_bootstrap_zig(cache_root, host)?;
-    let skip = skip_prefetch.is_some_and(|flag| flag.load(Ordering::Relaxed));
-    let warning = if !skip && zig_system_dir().is_none() { prefetch_arocc(&zig, &ensure_global_cache(cache_root)?) } else { None };
-    Ok((zig, warning))
-}
-
 fn build_cold(cache_root: &Path, host: &str, target: &str, dest: &Path) -> Result<(), String> {
     let work_dir = cache_root.join(format!(".work-{}", unique_suffix()));
+    let arocc_dir = work_dir.join("arocc");
     let ghostty_failed = AtomicBool::new(false);
+    let need_arocc = zig_system_dir().is_none() && !arocc_cached(&cache_root.join("zig-pkg-cache"));
     let result = (|| {
-        // Overlap independent bootstrap under `.build.lock`: Ghostty writes only `.work-*`, while
-        // Zig uses `.zig-stage-*`, `dist.folder`, and `zig-pkg-cache` (`prefetch_arocc` uses pinned constants).
+        fs::create_dir_all(&work_dir)
+            .map_err(|e| format!("terminal build: failed to create scratch dir `{}` ({e})", work_dir.display()))?;
+        // Overlap independent bootstrap under `.build.lock`: Ghostty writes `.work-*/{libghostty-*,src}`,
+        // best-effort `arocc` tarball prefetch writes `.work-*/arocc`, and Zig uses `.zig-stage-*`,
+        // `dist.folder`, and `zig-pkg-cache`. Warnings return to print on the main thread.
         let (src_res, zig_res) = std::thread::scope(|scope| {
             let ghostty = scope.spawn(|| {
                 fetch_and_extract_ghostty(&work_dir).inspect_err(|_| ghostty_failed.store(true, Ordering::Relaxed))
             });
-            let zig = prepare_zig(cache_root, host, Some(&ghostty_failed));
+            let arocc = if need_arocc {
+                Some(scope.spawn(|| fetch_and_extract_arocc(&arocc_dir)))
+            } else {
+                None
+            };
+            let zig = resolve_or_bootstrap_zig(cache_root, host);
+            let arocc_pkg = arocc.and_then(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)));
+            let zig = zig.and_then(|zig| {
+                let warning = if need_arocc && !ghostty_failed.load(Ordering::Relaxed) {
+                    prefetch_arocc(&zig, &ensure_global_cache(cache_root)?, arocc_pkg.as_deref())
+                } else {
+                    None
+                };
+                Ok((zig, warning))
+            });
             (ghostty.join().unwrap_or_else(|p| std::panic::resume_unwind(p)), zig)
         });
         let src_dir = src_res?;
@@ -247,8 +255,12 @@ fn build_cold(cache_root: &Path, host: &str, target: &str, dest: &Path) -> Resul
 
 fn build_from_source(source_dir: &Path, cache_root: &Path, host: &str, target: &str, dest: &Path) -> Result<(), String> {
     ensure_build_zig(source_dir)?;
-    let (zig, arocc_warning) = prepare_zig(cache_root, host, None)?;
-    if let Some(warning) = arocc_warning { println!("cargo:warning={warning}"); }
+    let zig = resolve_or_bootstrap_zig(cache_root, host)?;
+    if zig_system_dir().is_none()
+        && let Some(warning) = prefetch_arocc(&zig, &ensure_global_cache(cache_root)?, None)
+    {
+        println!("cargo:warning={warning}");
+    }
     build_from_source_with_zig(source_dir, false, &zig, cache_root, target, dest)
 }
 
@@ -442,32 +454,14 @@ fn seed_failed_zig_packages(
         }
         fs::remove_file(&archive).ok();
         let pkg_dir = single_subdir(&unpacked).unwrap_or_else(|| unpacked.clone());
-        let mut cmd = Command::new(zig);
-        cmd.arg("fetch")
-            .arg(&pkg_dir)
-            .env("ZIG_GLOBAL_CACHE_DIR", global_cache)
-            .current_dir(global_cache);
-        let res = run_command_with_timeout(&mut cmd, AROCC_FETCH_TIMEOUT, "`zig fetch <local>`");
+        let res = zig_fetch_hash(zig, global_cache, pkg_dir.as_os_str());
         fs::remove_dir_all(&unpacked).ok();
         match res {
-            Ok(out) if out.status.success() => {
-                let hash = String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .last()
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
+            Ok(hash) => {
                 println!("cargo:warning=terminal build: seeded zig package via HTTPS fallback: {name} -> {hash}");
                 count += 1;
             }
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr);
-                let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-                println!("cargo:warning=terminal build: offline `zig fetch` failed for {name} ({}): {last}", out.status);
-            }
-            Err(e) => {
-                println!("cargo:warning=terminal build: offline `zig fetch` failed for {name}: {e}");
-            }
+            Err(e) => println!("cargo:warning=terminal build: offline `zig fetch` failed for {name}: {e}"),
         }
     }
     count
@@ -494,32 +488,61 @@ fn single_subdir(dir: &Path) -> Option<PathBuf> {
 // takes it only if that is the pinned hash, so a changed copy is never used and zig tries Codeberg as before.
 // Remove once Ghostty's build no longer names Codeberg, or once every package comes through GHOSTTY_ZIG_SYSTEM_DIR.
 const AROCC_GITHUB: &str = "git+https://github.com/Vexu/arocc#d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b";
+const AROCC_TARBALL: &str = "https://codeload.github.com/Vexu/arocc/tar.gz/d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b";
 const AROCC_HASH: &str = "aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa";
 
-fn prefetch_arocc(zig: &Path, global_cache: &Path) -> Option<String> {
+fn arocc_cached(global_cache: &Path) -> bool {
     let packages = global_cache.join("p");
-    if packages.join(AROCC_HASH).exists() || packages.join(format!("{AROCC_HASH}.tar.gz")).exists() {
-        return None;
-    }
+    packages.join(AROCC_HASH).exists() || packages.join(format!("{AROCC_HASH}.tar.gz")).exists()
+}
+
+fn fetch_and_extract_arocc(dir: &Path) -> Option<PathBuf> {
+    fs::create_dir_all(dir).ok()?;
+    let archive = dir.join("arocc.tar.gz");
+    let policy = FetchPolicy {
+        max_attempts: 1,
+        total_budget: Duration::from_secs(30),
+        per_attempt_timeout: Duration::from_secs(30),
+        ..FetchPolicy::for_archive(ZIG_PKG_FALLBACK_MAX_BYTES)
+    };
+    fetch_https_archive("arocc.tar.gz", AROCC_TARBALL, &archive, &policy).ok()?;
+    let unpacked = dir.join("unpacked");
+    fs::create_dir_all(&unpacked).ok()?;
+    extract_tar(&archive, &unpacked, false).ok()?;
+    fs::remove_file(&archive).ok();
+    Some(single_subdir(&unpacked).unwrap_or(unpacked))
+}
+
+fn zig_fetch_hash(zig: &Path, global_cache: &Path, target: &OsStr) -> Result<String, String> {
     let mut cmd = Command::new(zig);
     cmd.arg("fetch")
-        .arg(AROCC_GITHUB)
+        .arg(target)
         .env("ZIG_GLOBAL_CACHE_DIR", global_cache)
         .current_dir(global_cache);
-    let note = match run_command_with_timeout(&mut cmd, AROCC_FETCH_TIMEOUT, "`zig fetch`") {
-        Err(e) => e,
-        Ok(out) if !out.status.success() => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let last = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-            format!("`zig fetch` failed ({}): {last}", out.status)
-        }
-        Ok(out) => {
-            let hash = String::from_utf8_lossy(&out.stdout).lines().last().unwrap_or("").trim().to_string();
-            if hash == AROCC_HASH {
-                return None;
-            }
-            format!("its hash is `{hash}`, not the pinned `{AROCC_HASH}`")
-        }
+    let out = run_command_with_timeout(&mut cmd, AROCC_FETCH_TIMEOUT, "`zig fetch`")?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let last = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+        return Err(format!("`zig fetch` failed ({}): {last}", out.status));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).lines().last().unwrap_or("").trim().to_owned())
+}
+
+fn prefetch_arocc(zig: &Path, global_cache: &Path, local_pkg: Option<&Path>) -> Option<String> {
+    if arocc_cached(global_cache) {
+        return None;
+    }
+    // Import the extracted directory (not the tarball; see Zig 0.17.0 `recompress` note above)
+    // only when Zig computes the exact pinned `AROCC_HASH`; otherwise fall back to `AROCC_GITHUB`.
+    if let Some(pkg_dir) = local_pkg
+        && zig_fetch_hash(zig, global_cache, pkg_dir.as_os_str()).is_ok_and(|h| h == AROCC_HASH)
+    {
+        return None;
+    }
+    let note = match zig_fetch_hash(zig, global_cache, OsStr::new(AROCC_GITHUB)) {
+        Ok(hash) if hash == AROCC_HASH => return None,
+        Ok(hash) => format!("its hash is `{hash}`, not the pinned `{AROCC_HASH}`"),
+        Err(err) => err,
     };
     Some(format!("terminal build: arocc from GitHub ({AROCC_GITHUB}): {note}; zig build fetches it from codeberg.org as before"))
 }

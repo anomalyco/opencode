@@ -12,6 +12,7 @@ mod gutter;
 
 use build::{CodeBuildOps, CodeRowOps, CodeTrace, CodeViewMeta};
 use gutter::StackKey;
+pub(crate) use gutter::line_may_break_vertically;
 use super::pose::PoseRoute;
 use super::state::{CodeDocState, Content, FileMatch};
 use crate::notes::LineNotes;
@@ -21,7 +22,7 @@ use crate::{CodeLook, LINE_H, TraceHooks, expand_tabs};
 /// single-line files never allocate ~80 MB in the text shaper. Oversized lines window around the
 /// active Find match when present; full raw lines stay untouched in `SourceLines` for gutter line
 /// selection copy, whole-line text `selection_copy`, and Find.
-const MAX_SHAPED_LINE_BYTES: usize = 4096;
+pub(crate) const MAX_SHAPED_LINE_BYTES: usize = 4096;
 /// Line-count ceiling for exact bounded-window `content_width` measurement when a file contains
 /// lines exceeding `MAX_SHAPED_LINE_BYTES`.
 const EXACT_WIDTH_SCAN_MAX_LINES: usize = 512;
@@ -70,13 +71,10 @@ impl<S: 'static> CodeViewer<S> {
         self
     }
 
-    /// Marks this viewer as the narrow Files source route of the `PoseOnly` scroll pilot, with
-    /// the host's layer for it while the host certifies this file as the window's one owner.
-    /// The layer attaches only while the document is eligible
-    /// (`CodeDocState::pose_scroll_eligible`) and its line comments are quiet
-    /// (`LineNotes::pose_quiet`); otherwise the view draws as before.
-    pub fn pose_scroll(mut self, layer: Option<rune::present::RetainedLayerId>) -> Self {
-        self.pose = PoseRoute::Pilot(layer);
+    /// Marks this viewer as the narrow Files source route of the `PoseOnly` scroll pilot so it
+    /// keeps the stationary root and stage wrapper.
+    pub fn pose_scroll(mut self) -> Self {
+        self.pose = PoseRoute::Pilot;
         self
     }
 
@@ -196,7 +194,7 @@ fn non_text_view(st: &CodeDocState, look: &CodeLook, p: &Pal, root_key: &str) ->
     match st.content() {
         Content::Loading => Some(
             col()
-                .key(root_key.to_owned())
+                .key(root_key)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -207,7 +205,7 @@ fn non_text_view(st: &CodeDocState, look: &CodeLook, p: &Pal, root_key: &str) ->
         // A read that failed says so, and why, rather than "not found" (`files::FilePayload::Failed`).
         Content::Failed { what, why } => Some(
             col()
-                .key(root_key.to_owned())
+                .key(root_key)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -215,14 +213,14 @@ fn non_text_view(st: &CodeDocState, look: &CodeLook, p: &Pal, root_key: &str) ->
                 .center()
                 .gap(4.0)
                 .px(24.0)
-                .child(text(what.clone()).key("file-read-failed").font(look.label).color(p.text))
-                .child(text(why.clone()).font(look.label).color(look.muted).wrap().max_w(448.0).align(rune::Align::Center)),
+                .child(text(what.as_str()).key("file-read-failed").font(look.label).color(p.text))
+                .child(text(why.as_str()).font(look.label).color(look.muted).wrap().max_w(448.0).align(rune::Align::Center)),
         ),
         Content::Missing => {
             let name = opencode_kit::path::basename(st.path());
             Some(
                 col()
-                    .key(root_key.to_owned())
+                    .key(root_key)
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
@@ -233,7 +231,7 @@ fn non_text_view(st: &CodeDocState, look: &CodeLook, p: &Pal, root_key: &str) ->
         }
         Content::Binary { size } => Some(
             col()
-                .key(root_key.to_owned())
+                .key(root_key)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)

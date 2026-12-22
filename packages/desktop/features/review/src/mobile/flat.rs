@@ -290,6 +290,10 @@ fn list_virtual_inner(
     let touch = opencode_ui::style::touch_controls();
     let plan = sr.narrow.plan(sr, touch);
     let look = Rc::new(CodeLook::new(p));
+    #[cfg(target_arch = "wasm32")]
+    let keys_version = plan.keys_version
+        ^ opencode_code_view::diff::split_bridge::ready_rev().wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    #[cfg(not(target_arch = "wasm32"))]
     let keys_version = plan.keys_version;
     let density = if touch { "t" } else { "m" };
     let ctx = FlatBuildCtx { plan, sid: id.to_owned(), pal: *p, look, touch };

@@ -1,5 +1,9 @@
 //! Selected automation: controls above independently scrolling definition and run details.
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
+#[cfg(target_arch = "wasm32")]
+use std::marker::PhantomData;
 use std::rc::Rc;
 
 use opencode_i18n::t;
@@ -13,18 +17,25 @@ use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 
 use super::AutomationsHost;
-use super::format::{at_trigger_instant, format_date, instant_zone_tooltip, relative_time, status_label, trigger_time_span};
-use super::parts::{
-    BODY, BODY_MED, CODE, META, META_MED, TITLE, Body, Section, rule, copy_path_button, field, inline_token,
-    selectable_text, session_link,
+#[cfg(not(target_arch = "wasm32"))]
+use super::format::{at_trigger_instant, format_date, instant_zone_tooltip, relative_time};
+use super::format::{status_label, trigger_time_span};
+#[cfg(target_arch = "wasm32")]
+use super::inspector_bridge::{
+    at_trigger_instant, format_date, instant_zone_tooltip, relative_time, rule, selectable_text,
 };
-use super::source::{self, Entry, MutatePhase, Operation};
+use super::parts::{BODY, BODY_MED, CODE, META, META_MED, TITLE, Body, Section, field, inline_token};
+#[cfg(not(target_arch = "wasm32"))]
+use super::parts::{copy_path_button, rule, selectable_text, session_link};
+#[cfg(not(target_arch = "wasm32"))]
+use super::source;
+use super::source::{Entry, MutatePhase, Operation};
 
 /// The section that holds what a run does: its prompt, code or command.
 pub const DO_BODY: &str = "auto-do-body";
 
 #[derive(Clone, Copy)]
-enum EntryAction {
+pub(crate) enum EntryAction {
     Run,
     Pause,
     Resume,
@@ -33,24 +44,37 @@ enum EntryAction {
     Fix,
 }
 
+fn run_mutate(s: &mut dyn AutomationsHost, target: &Entry, op: Operation, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    super::inspector_bridge::run_mutate(s, target, op, tx);
+    #[cfg(not(target_arch = "wasm32"))]
+    source::mutate(s, target, op, tx);
+}
+
 fn run_entry_action(s: &mut dyn AutomationsHost, target: &Entry, action: EntryAction, tx: &mut Tx) {
     match action {
-        EntryAction::Run => source::mutate(s, target, Operation::Run, tx),
-        EntryAction::Pause => source::mutate(s, target, Operation::Pause, tx),
-        EntryAction::Resume => source::mutate(s, target, Operation::Resume, tx),
+        EntryAction::Run => run_mutate(s, target, Operation::Run, tx),
+        EntryAction::Pause => run_mutate(s, target, Operation::Pause, tx),
+        EntryAction::Resume => run_mutate(s, target, Operation::Resume, tx),
         EntryAction::Edit => {
             tx.instant();
+            #[cfg(target_arch = "wasm32")]
+            super::inspector_bridge::edit_open(s, target);
+            #[cfg(not(target_arch = "wasm32"))]
             super::edit::open(s, target);
         }
         EntryAction::Delete => {
             tx.instant();
-            super::ask_delete(
-                s,
+            let (key, server, id, name) = (
                 target.key.clone(),
                 target.server.clone(),
                 target.row.id.clone(),
                 target.row.name.clone(),
             );
+            #[cfg(target_arch = "wasm32")]
+            super::inspector_bridge::ask_delete(s, key, server, id, name);
+            #[cfg(not(target_arch = "wasm32"))]
+            super::ask_delete(s, key, server, id, name);
         }
         EntryAction::Fix => super::fix_in_session(s, target, tx),
     }
@@ -78,11 +102,12 @@ trait DetailOps {
     fn render_section(&self, section: Section, p: &Pal, id: &str) -> El;
     fn scroll_pane(&self, key: &'static str, p: &Pal, viewport: El, content: El) -> El;
     fn scroll_failure(&self, p: &Pal, viewport: El, content: El) -> El;
-    fn wire_entry_button(&self, btn: Button, target: Rc<Entry>, action: EntryAction) -> Button;
+    fn wire_entry_button(&self, btn: Button, target: &Rc<Entry>, action: EntryAction) -> Button;
 }
 
 const _: Option<&dyn DetailOps> = None;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<H: AutomationsHost + 'static> DetailOps for H {
     fn session_link(&self, p: &Pal, args: SessionLinkArgs<'_>) -> El {
         session_link::<H>(p, args.key, args.server, args.id, args.title, args.font)
@@ -106,13 +131,55 @@ impl<H: AutomationsHost + 'static> DetailOps for H {
         session_view::scroller::scroller("auto-failure-output").build::<H>(p, viewport, content)
     }
 
-    fn wire_entry_button(&self, btn: Button, target: Rc<Entry>, action: EntryAction) -> Button {
+    fn wire_entry_button(&self, btn: Button, target: &Rc<Entry>, action: EntryAction) -> Button {
+        let target = Rc::clone(target);
         btn.on_press(move |s: &mut H, tx: &mut Tx| run_entry_action(s, &target, action, tx))
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+struct HostDetail<'a, H>(&'a dyn Any, PhantomData<fn() -> H>);
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> DetailOps for HostDetail<'_, H> {
+    fn session_link(&self, p: &Pal, args: SessionLinkArgs<'_>) -> El {
+        super::inspector_bridge::session_link(p, args.key, args.server, args.id, args.title, args.font)
+    }
+
+    fn copy_path_button(&self, p: &Pal, id: &str, shown: String, full_path: String) -> El {
+        super::inspector_bridge::copy_path_button(self.0, p, id, shown, full_path)
+    }
+
+    fn render_section(&self, section: Section, p: &Pal, id: &str) -> El {
+        super::inspector_bridge::render_section(section, self.0, p, id)
+    }
+
+    fn scroll_pane(&self, key: &'static str, p: &Pal, viewport: El, content: El) -> El {
+        session_view::scroller::scroller(key)
+            .bar(session_view::scroller::Bar::ScrollView)
+            .build::<H>(p, viewport, content)
+    }
+
+    fn scroll_failure(&self, p: &Pal, viewport: El, content: El) -> El {
+        session_view::scroller::scroller("auto-failure-output").build::<H>(p, viewport, content)
+    }
+
+    fn wire_entry_button(&self, btn: Button, target: &Rc<Entry>, action: EntryAction) -> Button {
+        super::inspector_bridge::wire_entry_button(btn, target, action, run_entry_action)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn inspector<H: AutomationsHost + 'static>(s: &H, p: &Pal, entry: &Rc<Entry>, multi_project: bool, width: f32) -> El {
     inspector_inner(s, s, p, entry, multi_project, width)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn inspector_any<H: 'static>(host: &dyn Any, p: &Pal, entry: &Rc<Entry>, multi_project: bool, width: f32) -> El {
+    let Some(s) = super::inspector_bridge::as_host(host) else {
+        return el();
+    };
+    inspector_inner(s, &HostDetail(host, PhantomData::<fn() -> H>), p, entry, multi_project, width)
 }
 
 #[inline(never)]
@@ -120,6 +187,9 @@ fn inspector_inner(s: &dyn AutomationsHost, ops: &dyn DetailOps, p: &Pal, entry:
     let info = &entry.row;
     let failed = info.last_outcome == Some(AutomationOutcome::Failed) && info.status != AutomationStatus::Done;
     let busy = !matches!(s.automations().mutate, MutatePhase::Idle);
+    #[cfg(target_arch = "wasm32")]
+    let running = super::inspector_bridge::is_running(s, entry);
+    #[cfg(not(target_arch = "wasm32"))]
     let running = source::is_running(s, entry);
     let mut definition = col().w_full().child(action_section(p, ops, entry));
     if let Some(body) = entry.pretty_args() {
@@ -188,7 +258,7 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
         row()
             .gap(6.0)
             .center_y()
-            .child(rune_kit::Loader::new().size(12.0).build(&kit(p)))
+            .child(rune_kit::Loader::new().size(12.0).build(&kit(p)).a11y_hidden())
             .child(text(t!("automations.status.running")).font(BODY).color(p.text))
     } else if failed {
         status_pill(p.danger, true, text(t!("automations.note.failed")).font(BODY).color(p.danger))
@@ -256,7 +326,7 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
             actions = actions.child(
                 button(t!("automations.action.running"), ButtonVariant::Loading)
                     .control_size(ControlSize::Small)
-                    .leading(rune_kit::Loader::new().size(14.0).build(&kit(p)))
+                    .leading(rune_kit::Loader::new().size(14.0).build(&kit(p)).a11y_hidden())
                     .build(&kit(p))
                     .key("auto-run-now"),
             );
@@ -264,7 +334,7 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
             let btn = button(t!("automations.action.runNow"), ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(busy);
-            actions = actions.child(ops.wire_entry_button(btn, Rc::clone(entry), EntryAction::Run).build(&kit(p)).key("auto-run-now"));
+            actions = actions.child(ops.wire_entry_button(btn, entry, EntryAction::Run).build(&kit(p)).key("auto-run-now"));
         }
     }
     if info.status != AutomationStatus::Done {
@@ -272,16 +342,16 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
         let label = if paused { t!("automations.action.resume") } else { t!("automations.action.pause") };
         let action = if paused { EntryAction::Resume } else { EntryAction::Pause };
         let btn = button(label, ButtonVariant::Neutral).control_size(ControlSize::Small).disabled(busy);
-        actions = actions.child(ops.wire_entry_button(btn, Rc::clone(entry), action).build(&kit(p)).key("auto-pause-resume"));
+        actions = actions.child(ops.wire_entry_button(btn, entry, action).build(&kit(p)).key("auto-pause-resume"));
     }
     let edit_btn = button(t!("common.edit"), ButtonVariant::Neutral).control_size(ControlSize::Small).disabled(busy);
-    actions = actions.child(ops.wire_entry_button(edit_btn, Rc::clone(entry), EntryAction::Edit).build(&kit(p)).key("auto-edit"));
+    actions = actions.child(ops.wire_entry_button(edit_btn, entry, EntryAction::Edit).build(&kit(p)).key("auto-edit"));
     let delete_btn = button(t!("automations.delete.button"), ButtonVariant::Danger).control_size(ControlSize::Small).disabled(busy);
-    actions = actions.child(ops.wire_entry_button(delete_btn, Rc::clone(entry), EntryAction::Delete).build(&kit(p)).key("auto-delete"));
+    actions = actions.child(ops.wire_entry_button(delete_btn, entry, EntryAction::Delete).build(&kit(p)).key("auto-delete"));
 
     let heading = col()
         .min_w(0.0)
-        .child(text(&entry.name).key("auto-detail-name").font(TITLE).color(p.text).truncate().dir(Direction::Auto))
+        .child(text(&entry.name).key("auto-detail-name").role("heading").level(2).font(TITLE).color(p.text).truncate().dir(Direction::Auto))
         .child(sub);
     let controls = if width < 490.0 {
         col().gap(10.0).child(heading.w_full()).child(actions.flex_wrap())
@@ -321,14 +391,14 @@ fn failure_card(s: &dyn AutomationsHost, p: &Pal, entry: &Rc<Entry>, busy: bool,
 
     let fix_btn = button(t!("automations.action.fixInSession"), ButtonVariant::Neutral).control_size(ControlSize::Small);
     let mut btns = row().w_full().flex_wrap().gap(8.0).center_y().child(
-        ops.wire_entry_button(fix_btn, Rc::clone(entry), EntryAction::Fix).build(&kit(p)).key("auto-fix-in-session"),
+        ops.wire_entry_button(fix_btn, entry, EntryAction::Fix).build(&kit(p)).key("auto-fix-in-session"),
     );
     if info.status == AutomationStatus::Paused {
         let resume_btn = button(t!("automations.action.resume"), ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .disabled(busy);
         btns = btns.child(
-            ops.wire_entry_button(resume_btn, Rc::clone(entry), EntryAction::Resume)
+            ops.wire_entry_button(resume_btn, entry, EntryAction::Resume)
                 .build(&kit(p))
                 .key("auto-failure-resume"),
         );
@@ -370,13 +440,21 @@ fn action_section(p: &Pal, ops: &dyn DetailOps, entry: &Entry) -> El {
             (desc, Body::Command)
         }
     };
+    #[cfg(target_arch = "wasm32")]
+    let glyph = super::inspector_bridge::action_icon(&entry.row.action);
+    #[cfg(not(target_arch = "wasm32"))]
+    let glyph = super::list::action_icon(&entry.row.action);
+    #[cfg(target_arch = "wasm32")]
+    let body = super::inspector_bridge::entry_action_body(entry);
+    #[cfg(not(target_arch = "wasm32"))]
+    let body = entry.action_body();
     ops.render_section(
         Section {
             slot: DO_BODY,
-            glyph: super::list::action_icon(&entry.row.action),
+            glyph,
             title: t!("automations.action"),
             description: Some(desc),
-            body: entry.action_body(),
+            body,
             kind,
         },
         p,

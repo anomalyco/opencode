@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 ຍ້າຍໄປແຖບຖັດໄປ. Ctrl+F6 ສົ່ງ F6 ໄປຫາເທີມິນອນ.",
   "rune.a11y.terminal.output": "{{count}} ແຖວ. ສຸດທ້າຍ: {{last}}",
   "rune.a11y.turn": "ຄຳສັ່ງ {{turn}} ຈາກ {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "ຄຳສັ່ງທີ {{back}} ຈາກທ້າຍ: {{text}}",
+  "rune.a11y.turnFromEnd": "ຄຳສັ່ງ {{turn}} ຈາກ {{turns}} ທີ່ໂຫຼດແລ້ວ: {{text}}",
   "rune.a11y.working": "ເຮັດວຽກ",
   "rune.attach.failed": "ບໍ່ສາມາດແນບໄຟລ໌ໄດ້",
   "rune.attach.folder": "{{name}} ເປັນໂຟນເດີ. ແນບໄດ້ສະເພາະໄຟລ໌.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "ສະແດງ",
   "rune.rename.auto": "ອັດຕະໂນມັດ",
   "rune.sections.addTo": "ເພີ່ມໃສ່ພາກສ່ວນ",
-  "rune.sidebar.unsentDraft": "ສະບັບຮ່າງທີ່ບໍ່ໄດ້ສົ່ງ"
+  "rune.sidebar.unsentDraft": "ສະບັບຮ່າງທີ່ບໍ່ໄດ້ສົ່ງ",
+  "rune.settings.appearance.row.screenReader.title": "ໂປຣແກຣມອ່ານໜ້າຈໍ",
+  "rune.settings.appearance.row.screenReader.description": "ປະກາດສະຖານະການສົນທະນາ ແລະ ເປີດໃຊ້ການຮອງຮັບໂປຣແກຣມອ່ານໜ້າຈໍ, ຫຼື ກວດຈັບອັດຕະໂນມັດ"
 }

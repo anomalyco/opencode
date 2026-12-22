@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 use opencode_kit::model::{Message, Transcript};
 
@@ -84,25 +84,24 @@ fn scan_prompts(t: &Transcript, dst: &mut Vec<usize>) {
 }
 
 struct TurnOfLru {
-    entries: VecDeque<TurnOfEntry>,
+    entries: Vec<TurnOfEntry>,
     total_entries: usize,
 }
 
 impl TurnOfLru {
     const fn new() -> Self {
-        Self { entries: VecDeque::new(), total_entries: 0 }
+        Self { entries: Vec::new(), total_entries: 0 }
     }
 
     fn evict_for_budget(&mut self, needed: usize) {
-        while let Some(front) = self.entries.front() {
+        while !self.entries.is_empty() {
             if self.total_entries.saturating_add(needed) <= MAX_TURN_OF_ENTRIES
                 && self.entries.len() < MAX_TURN_OF_SESSIONS
             {
                 break;
             }
-            let len = front.prompts.len();
-            self.entries.pop_front();
-            self.total_entries = self.total_entries.saturating_sub(len);
+            let evicted = self.entries.remove(0);
+            self.total_entries = self.total_entries.saturating_sub(evicted.prompts.len());
         }
     }
 
@@ -111,18 +110,17 @@ impl TurnOfLru {
         let last = t.messages.last().map(Message::id);
         if let Some(pos) = self.entries.iter().rposition(|e| e.session == t.session) {
             let last_idx = self.entries.len().saturating_sub(1);
-            if pos != last_idx
-                && let Some(entry) = self.entries.remove(pos)
-            {
-                self.entries.push_back(entry);
+            if pos < last_idx {
+                let entry = self.entries.remove(pos);
+                self.entries.push(entry);
             }
-            if let Some(entry) = self.entries.back()
+            if let Some(entry) = self.entries.last()
                 && entry.matches(t, first, last)
             {
                 return f(&entry.prompts);
             }
             // Existing entry is stale: detach it so budget accounting stays exact before rebuilding.
-            if let Some(mut stale) = self.entries.pop_back() {
+            if let Some(mut stale) = self.entries.pop() {
                 self.total_entries = self.total_entries.saturating_sub(stale.prompts.len());
                 scan_prompts(t, &mut stale.prompts);
                 if stale.prompts.len() > MAX_TURN_OF_ENTRIES {
@@ -135,8 +133,8 @@ impl TurnOfLru {
                 sync_opt_str(&mut stale.first_id, first);
                 sync_opt_str(&mut stale.last_id, last);
                 self.total_entries = self.total_entries.saturating_add(needed);
-                self.entries.push_back(stale);
-                if let Some(entry) = self.entries.back() {
+                self.entries.push(stale);
+                if let Some(entry) = self.entries.last() {
                     return f(&entry.prompts);
                 }
             }
@@ -159,8 +157,8 @@ impl TurnOfLru {
         };
         entry.set_from(t, first, last, prompts);
         self.total_entries = self.total_entries.saturating_add(needed);
-        self.entries.push_back(entry);
-        match self.entries.back() {
+        self.entries.push(entry);
+        match self.entries.last() {
             Some(e) => f(&e.prompts),
             None => f(&[]),
         }

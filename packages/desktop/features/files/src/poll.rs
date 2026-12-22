@@ -750,7 +750,14 @@ pub fn key_files(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             && !ws.pdfs.contains_key(&path)
             && let Some(doc) = ws.docs.get_mut(&path)
         {
-            return doc.handle_key(&scroll_key, ev, tx, &FilesKeyMatch);
+            #[cfg(target_arch = "wasm32")]
+            let was_find_open = doc.find_open();
+            let handled = doc.handle_key(&scroll_key, ev, tx, &FilesKeyMatch);
+            #[cfg(target_arch = "wasm32")]
+            if was_find_open != doc.find_open() && markdown::is_markdown(&path) {
+                markdown::split_bridge::clear_failed_find_attempt();
+            }
+            return handled;
         }
     }
     false

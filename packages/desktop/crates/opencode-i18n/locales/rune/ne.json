@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 ले अर्को प्यानमा लैजान्छ। Ctrl+F6 ले टर्मिनलमा F6 पठाउँछ।",
   "rune.a11y.terminal.output": "{{count}} हरफहरू। अन्तिम: {{last}}",
   "rune.a11y.turn": "प्रम्प्ट {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "अन्त्यबाट {{back}} प्रम्प्ट: {{text}}",
+  "rune.a11y.turnFromEnd": "प्रम्प्ट {{turn}} / {{turns}} लोड गरिएका: {{text}}",
   "rune.a11y.working": "काम हुँदै छ",
   "rune.attach.failed": "फाइल संलग्न गर्न सकिएन",
   "rune.attach.folder": "{{name}} फोल्डर हो। फाइल मात्र संलग्न गर्न सकिन्छ।",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "देखाउनुहोस्",
   "rune.rename.auto": "स्वतः",
   "rune.sections.addTo": "खण्डमा थप्नुहोस्",
-  "rune.sidebar.unsentDraft": "नपठाइएको मस्यौदा"
+  "rune.sidebar.unsentDraft": "नपठाइएको मस्यौदा",
+  "rune.settings.appearance.row.screenReader.title": "स्क्रिन रिडर",
+  "rune.settings.appearance.row.screenReader.description": "च्याट स्थिति घोषणा गर्नुहोस् र स्क्रिन रिडर समर्थन सक्षम पार्नुहोस्, वा स्वतः पत्ता लगाउनुहोस्"
 }

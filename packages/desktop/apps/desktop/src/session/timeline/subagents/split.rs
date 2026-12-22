@@ -11,21 +11,19 @@
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+mod core_ops;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod sync;
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::sync::OnceLock;
 
-use opencode_feature_subagents::shells::PollChange;
-use opencode_feature_subagents::{Running, jobs, marks, reply, shells};
 use opencode_kernel::Slot;
-use opencode_kit::model::Message;
 use rune::split::{SplitSlot, slot};
 use rune::{Cx, El, Transition, Tx, Waker, el};
-use serde_json::Value;
-use session_view::activity::events::SubagentTarget;
-use session_view::palette::Pal;
+
+pub(super) use self::core_ops::SubagentsModule;
+use self::core_ops::build_module;
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use super::SHELLS;
@@ -34,36 +32,6 @@ use crate::{App, Route};
 
 /// Per-window split slot and deferred hydration/open state (`0` new `App` fields).
 pub(super) static SUBAGENTS_SPLIT: Slot<SubagentsSplit> = Slot::new_untracked_mut();
-
-/// `Copy` vtable of plain function pointers returned across `#[rune::split("subagents")]`.
-#[derive(Clone, Copy)]
-pub(super) struct SubagentsModule {
-    pub(super) running_subagents: fn(&App, &str) -> Vec<Running>,
-    pub(super) resolve_target: for<'a> fn(&'a App, &str, SubagentTarget<'a>) -> Option<&'a str>,
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    toggle_activity: fn(&mut App, &mut Tx),
-    pub(super) has_capsule: fn(&App, &str) -> bool,
-    pub(super) counts: fn(&App, &str) -> (usize, usize, usize),
-    pub(super) capsule: fn(&App, &Pal, &str) -> Option<El>,
-    panel: fn(&App, &Pal, &str) -> Option<El>,
-    pub(super) shells_set_open: fn(&mut App, bool),
-    pub(super) shells_list: fn(&mut App, &str),
-    pub(super) shells_forget_lists: fn(&mut App),
-    pub(super) shells_event: fn(&mut App, &str, &Value) -> bool,
-    pub(super) shells_poll: fn(&mut App, &mut Tx) -> PollChange,
-    pub(super) shells_sync_capsule: fn(&App, Option<&str>) -> bool,
-    pub(super) jobs_list_all: fn(&mut App),
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(super) jobs_seed_all: fn(&mut App, &Value),
-    pub(super) jobs_list: fn(&mut App, &str),
-    pub(super) jobs_reset: fn(&mut App),
-    pub(super) jobs_event: fn(&mut App, &str, &Value) -> bool,
-    pub(super) marks_event: fn(&mut App, &str, &Value, &str, &[String]) -> bool,
-    pub(super) marks_reset: fn(&mut App),
-    pub(super) marks_note_messages: fn(&mut App, &str, &[Message]) -> bool,
-    pub(super) marks_note_transcript: fn(&mut App, &str) -> bool,
-    pub(super) reply_status_line: fn(&App, &Pal, &str) -> Option<El>,
-}
 
 /// Per-window loader slot and lazy state stored in [`SUBAGENTS_SPLIT`].
 pub(super) struct SubagentsSplit {
@@ -94,40 +62,6 @@ mod loader {
 
     #[rune::split("subagents")]
     pub(super) async fn load_subagents_module() -> SubagentsModule { build_module() }
-}
-
-fn resolve_target_impl<'a>(s: &'a App, parent: &str, target: SubagentTarget<'a>) -> Option<&'a str> {
-    opencode_feature_subagents::resolve_target(s, parent, target)
-}
-
-fn build_module() -> SubagentsModule {
-    SubagentsModule {
-        running_subagents: |s, id| opencode_feature_subagents::running_subagents(s, id),
-        resolve_target: resolve_target_impl,
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        toggle_activity: |s, tx| opencode_feature_subagents::toggle_activity(s, tx),
-        has_capsule: |s, id| opencode_feature_subagents::has_capsule(s, id),
-        counts: |s, id| opencode_feature_subagents::counts(s, id),
-        capsule: opencode_feature_subagents::capsule::<App>,
-        panel: opencode_feature_subagents::panel::<App>,
-        shells_set_open: |s, open| shells::set_open(s, open),
-        shells_list: |s, dir| shells::list(s, dir),
-        shells_forget_lists: |s| shells::forget_lists(s),
-        shells_event: |s, ty, data| shells::event(s, ty, data),
-        shells_poll: |s, tx| shells::poll(s, tx),
-        shells_sync_capsule: |s, active| shells::sync_capsule(s, active),
-        jobs_list_all: |s| jobs::list_all(s),
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        jobs_seed_all: |s, value| jobs::seed_all(s, opencode_kit::model::parse_jobs(value)),
-        jobs_list: |s, sid| jobs::list(s, sid),
-        jobs_reset: |s| jobs::reset(s),
-        jobs_event: |s, ty, data| jobs::event(s, ty, data),
-        marks_event: |s, ty, data, sid, deleted| marks::event(s, ty, data, sid, deleted),
-        marks_reset: |s| marks::reset(s),
-        marks_note_messages: |s, id, messages| marks::note_messages(s, id, messages),
-        marks_note_transcript: |s, id| marks::note_transcript(s, id),
-        reply_status_line: reply::status_line::<App>,
-    }
 }
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -198,9 +132,14 @@ pub(super) fn dismiss(s: &mut App, restore_focus: bool, tx: &mut Tx) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { let _ = (restore_focus, tx); (eager_module().shells_set_open)(s, false); }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { let _ = (restore_focus, tx); (m.shells_set_open)(s, false); }
+    if let Some(m) = ready_module(s) { let _unused = (restore_focus, tx); (m.shells_set_open)(s, false); }
     else { lazy::cancel_pending(s, restore_focus, Some(tx)); }
 }
+
+/// Retained as a no-op because `panel` is folded into `subagents`; called by `shells_split`.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(super) fn dismiss_for_shells(_s: &mut App, _restore: bool, _tx: Option<&mut Tx>) -> bool { false }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) mod lazy {

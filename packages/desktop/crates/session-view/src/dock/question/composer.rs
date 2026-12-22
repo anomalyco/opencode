@@ -302,7 +302,9 @@ fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<B
     let advance_btn = if live { s.attach_advance(advance_btn, &bound) } else { advance_btn };
     let mut footer = composer_footer_frame(p, s.dock_fade(), allow_custom, custom_mark, input_wrap, advance_btn);
     if live && allow_custom {
-        footer = s.attach_footer_press(footer, &bound);
+        // Keep the clickable padding wrapper a non-focusable group so it does not become an
+        // opaque unnamed button swallowing `q-input` and `q-next` in screen-reader browse mode.
+        footer = s.attach_footer_press(footer, &bound).role("group").focusable(false);
     }
     vec![body, footer]
 }

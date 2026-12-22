@@ -3,7 +3,6 @@
 mod trigger;
 mod widths;
 
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use opencode_ui::focus::FocusExt;
@@ -205,7 +204,7 @@ fn prepare_tab_bar(
 
 #[inline(never)]
 fn tab_list_base(keys: &'static PaneKeys) -> El {
-    row().key(keys.tab_list).role("tablist").gap(8.0).center_y()
+    row().key(keys.tab_list).role("tablist").label_static(opencode_i18n::t!("titlebar.tabs")).gap(8.0).center_y()
 }
 
 #[inline(never)]
@@ -553,7 +552,7 @@ fn compact_close_face(p: &Pal, key: &str, title: &str) -> El {
 
 #[inline(never)]
 fn compact_bar_frame(keys: &'static PaneKeys, grip: Option<El>, close: Option<El>) -> El {
-    let tabs = grip.map(|g| row().key(keys.compact_tab_list).role("tablist").child(g));
+    let tabs = grip.map(|g| row().key(keys.compact_tab_list).role("tablist").label_static(opencode_i18n::t!("titlebar.tabs")).child(g));
     row()
         .w_full()
         .h(crate::width::COMPACT_SIDE_BAR_H)
@@ -715,18 +714,18 @@ fn fade_width_frac(dist: f32) -> f32 {
 fn strip_fades(key: (usize, usize)) -> [Live<f32>; 2] {
     const CAP: usize = 32;
     thread_local! {
-        static FADES: std::cell::RefCell<VecDeque<((usize, usize), [Live<f32>; 2])>> =
-            const { std::cell::RefCell::new(VecDeque::new()) };
+        static FADES: std::cell::RefCell<Vec<((usize, usize), [Live<f32>; 2])>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
     FADES.with_borrow_mut(|entries| {
         if let Some((_, pair)) = entries.iter().find(|(k, _)| *k == key) {
             return pair.clone();
         }
         if entries.len() >= CAP {
-            entries.pop_front();
+            entries.remove(0);
         }
         let pair = [Live::new(0.0), Live::new(0.0)];
-        entries.push_back((key, pair.clone()));
+        entries.push((key, pair.clone()));
         pair
     })
 }

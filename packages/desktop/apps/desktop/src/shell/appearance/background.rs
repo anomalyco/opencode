@@ -10,7 +10,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use rune::{El, KeyEvent, Tx, row, text};
@@ -40,8 +40,8 @@ const HINT_H: f32 = 24.0;
 /// fades in over [`FADE_IN`], and a call that ends between 300 and 1000 would flash it for a
 /// frame or two half drawn, so it waits 1000.
 const HINT_DELAY_MS: i64 = 1000;
-const HINT_WAKE: rune::WakeKey = rune::WakeKey::new(0x6267_5f68_696e_7473);
-const ROW_HANDOFF_WAKE: rune::WakeKey = rune::WakeKey::new(0x6267_5f72_6f77_686f);
+const HINT_WAKE: rune::WakeKey = rune::WakeKey::new(0x6267_5f68_696e_7430);
+const ROW_HANDOFF_WAKE: rune::WakeKey = rune::WakeKey::new(0x6267_5f72_6f77_6830);
 const ROW_HANDOFF_TIMEOUT_MS: i64 = 10_000;
 /// The hint's fade in and out, in seconds.
 const FADE_IN: f32 = 0.18;
@@ -62,6 +62,10 @@ pub struct Background {
     armed_wake: Cell<Option<(i64, f64)>>,
     row_handoff: RowHandoff,
     row_wake: Cell<Option<(i64, f64)>>,
+    /// Last focused non-hint key for the active session (untracked to avoid frame-time dirtying).
+    prior_focus: RefCell<Option<(String, String)>>,
+    /// Last focused non-hint key outside the timeline, used if a watched timeline row unmounts.
+    prior_non_timeline: RefCell<Option<(String, String)>>,
 }
 
 impl Default for Background {
@@ -74,6 +78,8 @@ impl Default for Background {
             armed_wake: Cell::new(None),
             row_handoff: RowHandoff::default(),
             row_wake: Cell::new(None),
+            prior_focus: RefCell::new(None),
+            prior_non_timeline: RefCell::new(None),
         }
     }
 }
@@ -248,9 +254,15 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
         );
     }
     if let Some(session) = handoff_session {
-        host.handoff_background_focus(&session, BackgroundFocusOrigin::Hint, tx);
+        let prior = prior_for(&host.background_untracked().prior_focus, &session);
+        host.handoff_background_focus(&session, BackgroundFocusOrigin::Hint { prior }, tx);
     } else if let Some(focus) = row_focus {
         host.handoff_background_focus(&focus.session, focus.origin, tx);
+    }
+    if let Some(sid) = host.active_session_route() && !hint_focused(tx) && let Some(key) = tx.focused() && key != "timeline" && key != HINT_KEY && !is_scroll_key(key, sid) {
+        let bg = host.background_untracked();
+        record_prior(&bg.prior_focus, sid, key);
+        if !tx.focus_within("timeline") { record_prior(&bg.prior_non_timeline, sid, key); }
     }
     fx.changed
 }
@@ -300,12 +312,22 @@ pub(super) fn steer_reverted_host(host: &mut dyn AppearanceHost, session: &str, 
     host.background_mut().awaiting.remove(&(session.to_owned(), id.to_owned()));
 }
 
+fn record_prior(slot: &RefCell<Option<(String, String)>>, sid: &str, key: &str) {
+    let mut guard = slot.borrow_mut();
+    if guard.as_ref().is_some_and(|(s, k)| s == sid && k == key) { return; }
+    *guard = Some((sid.to_owned(), key.to_owned()));
+}
+
+fn prior_for(slot: &RefCell<Option<(String, String)>>, sid: &str) -> Option<String> {
+    slot.borrow().as_ref().filter(|(s, _)| s == sid).map(|(_, k)| k.clone())
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct RowWatch {
     session: String,
     parts: Vec<String>,
     origin_key: String,
-    was_screen_reader: bool,
+    prior: Option<String>,
     was_focus_visible: bool,
     ring: bool,
     deadline_ms: i64,
@@ -324,10 +346,7 @@ impl RowWatch {
     fn focus(&self) -> RowFocus {
         RowFocus {
             session: self.session.clone(),
-            origin: BackgroundFocusOrigin::Timeline {
-                was_screen_reader: self.was_screen_reader,
-                ring: self.ring,
-            },
+            origin: BackgroundFocusOrigin::Timeline { prior: self.prior.clone(), ring: self.ring },
         }
     }
 }
@@ -558,7 +577,7 @@ fn arm_row_handoff(
         session: session.to_owned(),
         parts,
         origin_key,
-        was_screen_reader: tx.system_screen_reader(),
+        prior: prior_for(&host.background_untracked().prior_non_timeline, session),
         was_focus_visible: tx.focus_visible(),
         ring: tx.by_keys() || tx.focus_visible(),
         deadline_ms: host.now_ms().saturating_add(ROW_HANDOFF_TIMEOUT_MS),
@@ -610,7 +629,8 @@ pub(super) fn move_to_background_host(host: &mut dyn AppearanceHost, tx: &mut Tx
     }
     sync_wake(ROW_HANDOFF_WAKE, &host.background_untracked().row_wake, now_ms, target_ms, tx);
     if on_hint {
-        host.handoff_background_focus(&id, BackgroundFocusOrigin::Hint, tx);
+        let prior = prior_for(&host.background_untracked().prior_focus, &id);
+        host.handoff_background_focus(&id, BackgroundFocusOrigin::Hint { prior }, tx);
     }
     tx.instant();
     true

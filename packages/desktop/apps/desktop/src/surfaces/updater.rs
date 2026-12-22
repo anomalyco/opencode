@@ -10,18 +10,21 @@ pub use opencode_feature_updater::{
     BuildInfo, DiagnosticSnapshot, Polled, StateView, Updater, UpdaterConfig, UpdaterHost,
     arm_relaunch_on_quit, diagnostic_snapshot, finish_quit, flush_quit_timing, handoff_quit,
     installs_on_quit, mark_quit_timing, mark_quit_timing_once, poll, poll_owed,
-    read_store_diagnostic_with, shared_enabled, supports_install_on_quit,
+    read_store_diagnostic_with, shared_enabled, supports_install_on_quit, wake_seq,
 };
 
-#[cfg(target_arch = "wasm32")]
-pub fn shared_enabled() -> bool {
-    false
-}
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub(crate) fn has_pending_wake() -> bool { opencode_feature_updater::has_pending_wake() || PENDING_DIALOG_INSTALL.load(std::sync::atomic::Ordering::Acquire) }
 
 #[cfg(target_arch = "wasm32")]
-pub fn supports_install_on_quit(_: &App) -> bool {
-    false
-}
+pub fn shared_enabled() -> bool { false }
+#[cfg(target_arch = "wasm32")]
+pub fn supports_install_on_quit(_: &App) -> bool { false }
+#[cfg(target_arch = "wasm32")]
+pub fn wake_seq() -> u64 { 0 }
+#[cfg(target_arch = "wasm32")]
+pub fn handoff_quit() -> bool { false }
 
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Feature, KernelBuilder};
@@ -221,6 +224,7 @@ pub fn check_with_dialog(s: &mut App) {
                         let _guard = guard;
                         if dialog::confirm(&ready_title, &body, &restart_label, &later_label) {
                             PENDING_DIALOG_INSTALL.store(true, Ordering::Release);
+                            opencode_feature_updater::note_wake();
                             if let Some(w) = waker {
                                 w();
                             }
@@ -234,6 +238,7 @@ pub fn check_with_dialog(s: &mut App) {
                         let _guard = guard;
                         if dialog::confirm(&avail_title, &body, &download_label, &later_label) {
                             PENDING_DIALOG_INSTALL.store(true, Ordering::Release);
+                            opencode_feature_updater::note_wake();
                             if let Some(w) = waker {
                                 w();
                             }
@@ -451,6 +456,7 @@ pub(crate) fn menu_item() -> MenuItem {
 }
 
 /// The words of the app menu's `item`; `None` keeps the plugin's own (Check for Updates…).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn menu_label(item: &MenuItem) -> Option<String> {
     Some(match item {
         MenuItem::Check => return None,
@@ -462,15 +468,16 @@ pub(crate) fn menu_label(item: &MenuItem) -> Option<String> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn sanitize_label(raw: &str) -> String {
     raw.trim().chars().filter(|c| !c.is_control()).take(64).collect()
 }
 
 /// The app menu's Check for Updates… item was chosen: Restart to Update installs, Download
 /// Update opens the download, and the rest checks or brings the check's toast back.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run_menu(s: &mut App) {
     match menu_item() {
-        #[cfg(not(target_arch = "wasm32"))]
         MenuItem::Restart(_) | MenuItem::Download(_) if !opencode_feature_updater::is_suppressed() => progress::install(s),
         _ => check_with_dialog(s),
     }
@@ -760,21 +767,16 @@ impl Feature<App> for UpdaterFeature {
                 });
             }
             let polled = poll(s, tx);
-            if polled != Polled::Unchanged {
-                progress::changed(s, tx);
-            }
+            if polled == Polled::Changed && handoff_quit() { return true; }
+            if polled != Polled::Unchanged { progress::changed(s, tx); }
             // Only the view or an answer moves what plugins hear: progress stays with the toast,
             // the pill and Settings › Updates.
             if polled == Polled::Changed {
                 let state = state_record(s);
                 let mut notice = s.kernel.slots.untracked(&UPDATER_NOTICE).clone();
                 let effect = step_installed_notice(&mut notice, InstalledNoticeEvent::StateChanged(state.as_ref()));
-                if notice != *s.kernel.slots.untracked(&UPDATER_NOTICE) {
-                    *s.kernel.slots.get_mut(&UPDATER_NOTICE) = notice;
-                }
-                if effect == InstalledNoticeEffect::Wake {
-                    crate::plugin_host::notify_updater_state_changed(s, tx);
-                }
+                if notice != *s.kernel.slots.untracked(&UPDATER_NOTICE) { *s.kernel.slots.get_mut(&UPDATER_NOTICE) = notice; }
+                if effect == InstalledNoticeEffect::Wake { crate::plugin_host::notify_updater_state_changed(s, tx); }
             }
             polled != Polled::Unchanged
         });

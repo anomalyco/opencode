@@ -19,12 +19,13 @@ use super::index::fences::FenceSyntaxCache;
 use super::index::{HeadingEntry, VirtualDoc};
 use super::tables::TablePlanCache;
 use super::{ReadFrame, ReadWidth};
-use crate::FilesHost;
 use crate::frontmatter::Property;
 
 pub(crate) use store::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
 pub(in crate::markdown) use store::enforce_budget_after_growth;
 pub(super) use store::{evict_slot_id, peek_math, prepare_doc, tls_estimated_bytes};
+#[cfg(target_arch = "wasm32")]
+pub(super) use store::evict_all;
 pub use store::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
 
 /// Resolves the cached [`PreparedDoc`] for rendered Find or heading navigation.
@@ -621,11 +622,10 @@ mod recall_ops {
     use rune::{El, Tx};
 
     use super::{DocRecall, ReadFrame, VirtualDoc, apply_mount_recall};
-    use crate::FilesHost;
 
     pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
 
-    pub(super) const fn wire<H: FilesHost + 'static>() -> Wire<H> {
+    pub(super) const fn wire<H: 'static>() -> Wire<H> {
         Wire(PhantomData)
     }
 
@@ -636,7 +636,7 @@ mod recall_ops {
 
     const _: Option<&dyn RecallOps> = None;
 
-    impl<H: FilesHost + 'static> RecallOps for Wire<H> {
+    impl<H: 'static> RecallOps for Wire<H> {
         fn wire_mount(&self, viewport: El, recall: Rc<DocRecall>, skey: String, vdoc: Rc<VirtualDoc>) -> El {
             viewport.on_mount(move |_: &mut H, tx: &mut Tx| apply_mount_recall(&recall, &skey, &vdoc, tx))
         }
@@ -707,7 +707,7 @@ fn finish_scroll_recall(
 /// reading-place restoration around a `scroller(key).build` call for a virtualized Markdown
 /// scroller without registering per-frame `Live<[f32; 4]>` `drawn_rect_into` mutex writes.
 #[inline]
-pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
+pub(super) fn attach_scroll_recall<H: 'static>(
     sid: &str,
     path: &str,
     slot: &VirtualSlot,

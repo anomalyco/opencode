@@ -563,7 +563,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
                 .child(marker)
                 .child(label_el)
                 .child(with_prefixed_key("pin-group-trigger-", &g.id, |k| super::group_chevron(p, open, k)));
-            let dots = super::super::super::home::projects::icon_button(p, menu_key.as_str(), t!("navigation.group.options"), &ic::OUTLINE_DOTS, menu_open)
+            let dots = super::super::super::home::projects::icon_button(p, menu_key.as_str(), &format!("{}: {}", t!("navigation.group.options"), g.name), &ic::OUTLINE_DOTS, Some(menu_open))
                 .menu_button(menu_key.as_str(), move |s: &mut App, tx: &mut Tx| {
                     open_group_menu(s, &trigger_id, trigger_key.clone().into(), rune::Align::End, tx)
                 });
@@ -648,7 +648,11 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
     let mut lines = vec![
         crate::session_menu::Line::Extra(Item::new("rename", t!("common.rename")).enabled(!regenerating)),
     ];
-    lines.extend(pins::menu_lines(s, &server, &id));
+    let pinned = pins::state(s).doc.is_pinned_on(&server, &id);
+    lines.push(crate::session_menu::Line::Extra(Item::new(
+        if pinned { "pin:unpin" } else { "pin:pin" },
+        if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") },
+    )));
     if vertical && let Some((at, count)) = pin_drag::position_in_area(s, &server, &id).filter(|&(_, count)| count > 1) {
         lines.push(crate::session_menu::Line::Extra(Item::new("pin-up", t!("sidebar.recent.moveUp")).enabled(at > 0)));
         lines.push(crate::session_menu::Line::Extra(Item::new("pin-down", t!("sidebar.recent.moveDown")).enabled(at + 1 < count)));
@@ -686,10 +690,9 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
             Some("close") => pins::close(s, &pin, tx),
             Some(action @ ("regenerate-title" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
             Some(action) if action.starts_with("copy:") || action.starts_with("plugin:") || action.starts_with("export:") => crate::session_menu::run(s, &target, action, tx),
-            Some(menu_id) => {
-                pins::run_menu(s, &server, &id, menu_id, tx);
-            }
-            None => {}
+            Some("pin:pin") => pins::update(s, |d| d.pin(pin)),
+            Some("pin:unpin") => pins::update(s, |d| d.unpin(&pin)),
+            _ => {}
         }
         crate::shell::navigation::archive::animate_unless_switched(s, &before, tx);
     });

@@ -40,6 +40,12 @@ impl Notes {
     fn spot(&self, host: &dyn LineCommentsHost, path: &str) -> Spot {
         Spot { server: resolve_bucket(host, &self.server), session: self.session.clone(), surface: self.surface, path: path.to_owned() }
     }
+
+    /// Resolves this view's [`Spot`] for `path` using `host`'s canonical server bucket.
+    #[cfg(target_arch = "wasm32")]
+    pub fn spot_for(&self, host: &dyn LineCommentsHost, path: &str) -> Spot {
+        self.spot(host, path)
+    }
 }
 
 fn text_selection_impl(
@@ -106,6 +112,31 @@ fn plus_impl(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, side: O
     let current = host.line_comments().mode(&spot).gutter_selected();
     let range = current.filter(|r| r.contains(line, side)).unwrap_or(Range::line(line, side));
     line_comment(host, &spot, Event::DraftOpened(range), tx);
+}
+
+/// Trait-object entry point for [`LineNotes::text_selection`] on `wasm32` split boundaries.
+#[cfg(target_arch = "wasm32")]
+pub fn text_selection_dyn(
+    notes: &Notes,
+    host: &mut dyn LineCommentsHost,
+    viewer: &str,
+    dragging: bool,
+    selected: Option<(&str, Range, bool)>,
+    tx: &mut Tx,
+) {
+    text_selection_impl(notes, host, viewer, dragging, selected, tx);
+}
+
+/// Trait-object entry point for [`LineNotes::handoff`] on `wasm32` split boundaries.
+#[cfg(target_arch = "wasm32")]
+pub fn handoff_dyn(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, h: Handoff, tx: &mut Tx) {
+    handoff_impl(notes, host, path, h, tx);
+}
+
+/// Trait-object entry point for [`LineNotes::plus`] on `wasm32` split boundaries.
+#[cfg(target_arch = "wasm32")]
+pub fn plus_dyn(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, side: Option<Side>, line: u32, tx: &mut Tx) {
+    plus_impl(notes, host, path, side, line, tx);
 }
 
 fn pointer_moved_impl(host: &mut dyn LineCommentsHost, tx: &mut Tx) {
@@ -250,6 +281,11 @@ impl PollCache {
         self.mention.set(MentionCache::Unknown);
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn clear_focus_clean(&self) {
+        self.focus_clean_seq.set(None);
+    }
+
     pub(super) fn mentions_need_scan(&self, seq: Seq, now: f64) -> bool {
         match self.mention.get() {
             MentionCache::Empty(s) => s != seq,
@@ -382,6 +418,9 @@ pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
         if changed {
             let _ = host.line_comments_untracked().has_pending_focus();
         }
+        host.line_comments_untracked().sync_focus_wake(tx);
+    } else {
+        host.line_comments_untracked().cancel_focus_wake(tx);
     }
     resync(host);
     changed

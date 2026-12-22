@@ -9,7 +9,7 @@ use crate::TimelineHost;
 use crate::detail::{Category, Detail};
 use crate::disclosure::{Disclosure, Disclosures};
 
-use super::{RowContent, RowSpec, TurnRowKind, turn_words};
+use super::{RowContent, RowSpec, TurnRowKind, turn_heading_words};
 
 /// Bottom feather (points) for compact single-line 28 pt rows (`Subagent`, `CompactionQueued`,
 /// and closed `folds()` triggers) so a 24 pt stack mask neither buries a 28 pt arrival nor leaves
@@ -79,8 +79,8 @@ fn assistive_heading_el(
 }
 
 #[inline]
-fn turn_heading_el(turn: (usize, usize), more: bool, text: &str) -> El {
-    assistive_heading_el("turn-heading", 2, true, std::borrow::Cow::Owned(turn_words(turn, more, text)))
+fn turn_heading_el(turn: (usize, usize), more: bool) -> El {
+    assistive_heading_el("turn-heading", 2, true, std::borrow::Cow::Owned(turn_heading_words(turn, more)))
 }
 
 #[inline]
@@ -718,8 +718,8 @@ impl RowSpec {
     }
 
     #[inline(never)]
-    fn wrap_turn_ops(&self, s: &dyn ops::WrapOps, turn: (usize, usize), more: bool, text: &str, bubble: El) -> El {
-        let heading = s.assistive().then(|| turn_heading_el(turn, more, text));
+    fn wrap_turn_ops(&self, s: &dyn ops::WrapOps, turn: (usize, usize), more: bool, _text: &str, bubble: El) -> El {
+        let heading = s.assistive().then(|| turn_heading_el(turn, more));
         self.wrap_row_ops(s, heading, bubble, WrapOpts::new(self.streaming))
     }
 

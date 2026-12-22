@@ -4,6 +4,7 @@
 //! Matches [`super::script_notice`]: quiet hover-reveal chevron, `disclosure::body_slot` under a
 //! gap-free `col()`, and `ConsoleFold::Static` output card via [`crate::tools::shell_console`].
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use opencode_kit::model::ShellFinished;
@@ -42,32 +43,32 @@ fn is_expandable(e: &Event, sr: Option<&ShellFinished>) -> bool {
     e.kind == Kind::Shell && (sr.is_some() || non_empty_shell(e).is_some())
 }
 
-fn stopped_label(signal: Option<&str>) -> String {
+fn stopped_label(signal: Option<&str>) -> Cow<'static, str> {
     let stopped = opencode_i18n::t!("ui.timeline.shell.stopped");
     match signal {
-        Some(sig) => format!("{stopped} ({sig})"),
-        None => stopped.to_owned(),
+        Some(sig) => Cow::Owned(format!("{stopped} ({sig})")),
+        None => Cow::Borrowed(stopped),
     }
 }
 
-fn status_tag(e: &Event, sr: Option<&ShellFinished>) -> Option<(String, bool)> {
+fn status_tag(e: &Event, sr: Option<&ShellFinished>) -> Option<(Cow<'static, str>, bool)> {
     let signal = sr.and_then(|r| r.signal.as_deref());
     if e.verb == Verb::Stopped || sr.is_some_and(|r| r.killed) {
         return Some((stopped_label(signal), false));
     }
     if sr.is_some_and(|r| r.timeout) {
-        return Some((opencode_i18n::t!("ui.timeline.shell.timedOut").to_owned(), true));
+        return Some((Cow::Borrowed(opencode_i18n::t!("ui.timeline.shell.timedOut")), true));
     }
     if let Some(code) = sr.and_then(|r| r.exit).filter(|&c| c != 0) {
-        return Some((opencode_i18n::t!("ui.timeline.shell.exit", code = code), true));
+        return Some((Cow::Owned(opencode_i18n::t!("ui.timeline.shell.exit", code = code)), true));
     }
     if let Some(sig) = signal {
         return Some((stopped_label(Some(sig)), true));
     }
-    e.failed.then(|| (opencode_i18n::t!("ui.toolErrorCard.failed").to_owned(), true))
+    e.failed.then(|| (Cow::Borrowed(opencode_i18n::t!("ui.toolErrorCard.failed")), true))
 }
 
-fn tile_state_and_tag(e: &Event, sr: Option<&ShellFinished>, activity: CallActivity) -> (TileState, Option<(String, bool)>) {
+fn tile_state_and_tag(e: &Event, sr: Option<&ShellFinished>, activity: CallActivity) -> (TileState, Option<(Cow<'static, str>, bool)>) {
     let mut tag = status_tag(e, sr);
     let stopped = e.verb == Verb::Stopped || sr.is_some_and(|r| r.killed) || (sr.is_none() && activity == CallActivity::Orphan);
     let has_signal = sr.and_then(|r| r.signal.as_deref()).is_some();
@@ -89,14 +90,14 @@ fn tile_state_and_tag(e: &Event, sr: Option<&ShellFinished>, activity: CallActiv
     (state, tag)
 }
 
-fn right_status(p: &Pal, tag: Option<&(String, bool)>) -> Option<El> {
+fn right_status(p: &Pal, tag: Option<&(Cow<'static, str>, bool)>) -> Option<El> {
     let (label, danger) = tag?;
     let ink = if *danger { p.danger } else { p.muted };
-    Some(row().key("right").gap(6.0).center_y().transition(Transition::none()).child(text(label.clone()).key("word").font(UI).color(ink)))
+    Some(row().key("right").gap(6.0).center_y().transition(Transition::none()).child(text(label.as_ref()).key("word").font(UI).color(ink)))
 }
 
 fn command_line(p: &Pal, command: &str, font: rune::TextStyle, expandable: bool) -> El {
-    let line = text(crate::tools::plain::one_line(command)).key("title").dir(rune::Direction::Ltr).font(font).color(p.text).truncate_fade();
+    let line = text(rune::text::collapse_whitespace(command)).key("title").dir(rune::Direction::Ltr).font(font).color(p.text).truncate_fade();
     let line = if expandable { line.shrink().min_w(0.0) } else { readable(p, line).shrink().min_w(0.0) };
     align_baseline(line, UI, font)
 }
@@ -142,7 +143,7 @@ fn build_card<S: TimelineHost>(
     crate::tools::shell_console(s, p, session, card_id, command, body, shared, empty_label, copy_command, copy_output)
 }
 
-fn said_label(prefix: &str, command: &str, tag: Option<&(String, bool)>) -> String {
+fn said_label(prefix: &str, command: &str, tag: Option<&(Cow<'static, str>, bool)>) -> String {
     match tag {
         Some((w, _)) => format!("{prefix} {command}, {w}"),
         None => format!("{prefix} {command}"),
@@ -164,15 +165,18 @@ pub(super) fn single_tile<S: TimelineHost>(
     let activity = event_row::shell_live_activity(s, session, e);
     let expandable = is_expandable(e, sr.as_deref());
     let (st, tag) = tile_state_and_tag(e, sr.as_deref(), activity);
-    let prefix = format!("{} {}", events::verb_word(e.verb), opencode_i18n::t!("ui.tool.shell"));
-    let said = said_label(&prefix, command, tag.as_ref());
+    let (verb, shell) = (events::verb_word(e.verb), opencode_i18n::t!("ui.tool.shell"));
+    let said = match &tag {
+        Some((w, _)) => format!("{verb} {shell} {command}, {w}"),
+        None => format!("{verb} {shell} {command}"),
+    };
     let slot_el = tiles::slot(p, opts, TileKind::Shell, st);
     let right = right_status(p, tag.as_ref());
     let left = row().key("left").gap(6.0).center_y().shrink().min_w(0.0)
         .child(command_line(p, command, tiles::CODE_LINE, expandable))
         .children(crate::tools::codemode::repeat_badge(p, e.count));
     if !expandable {
-        let line = tiles::row_line("trigger", slot_el, left, right).role("group").label(said).help(command.to_owned());
+        let line = tiles::row_line("trigger", slot_el, left, right).role("group").label(said).help(command);
         return col().w_full().child(line);
     }
     // Use `:solo:sh:{id}` when a shell id exists so single-shell tiles are distinct from bare
@@ -182,14 +186,19 @@ pub(super) fn single_tile<S: TimelineHost>(
         let open = s.expanded().contains(&disc_key);
         let shutting = crate::disclosure::is_shutting(s, &disc_key);
         let hold = format!("{row_key}/trigger");
-        let press = crate::disclosure::set_in_row::<S>(disc_key.clone(), false, row_key.to_owned(), hold.clone(), 0.0);
+        let (press_key, press_hold, body_keys) = if open || shutting {
+            (disc_key.clone(), hold.clone(), Some((disc_key, hold)))
+        } else {
+            (disc_key, hold, None)
+        };
+        let press = crate::disclosure::set_in_row::<S>(press_key, false, row_key.to_owned(), press_hold, 0.0);
         let left = left.child(script_notice::disclosure_arrow(p, open, 24.0));
         let trigger = tiles::hoverable_row_line(p, "trigger", slot_el, left, right)
-            .role("button").label(said).expanded(open).help(command.to_owned()).on_press(press);
+            .role("button").label(said).expanded(open).help(command).on_press(press);
         let out = col().w_full().child(trigger);
-        if !open && !shutting {
+        let Some((disc_key, hold)) = body_keys else {
             return out;
-        }
+        };
         let card = build_card(s, p, session, &disc_key, Some(command), e, sr.as_ref(), activity.live());
         let collapse = crate::disclosure::collapse_in_row::<S>(disc_key, false, row_key.to_owned(), hold, 0.0);
         let body = crate::disclosure::reveal(s.knobs(), nested_collapsible(p, NESTED_GAP, card, collapse));
@@ -197,7 +206,7 @@ pub(super) fn single_tile<S: TimelineHost>(
     }
     let left = left.child(script_notice::disclosure_arrow(p, open, 24.0));
     let trigger = tiles::hoverable_row_line(p, "trigger", slot_el, left, right)
-        .role("button").label(said).expanded(open).help(command.to_owned()).on_press(press);
+        .role("button").label(said).expanded(open).help(command).on_press(press);
     let shutting = crate::disclosure::is_shutting(s, key);
     let out = col().w_full().child(trigger);
     if !open && !shutting {
@@ -220,14 +229,19 @@ fn expandable_item<S: TimelineHost>(
     let open = s.expanded().contains(&sub_key);
     let shutting = crate::disclosure::is_shutting(s, &sub_key);
     let hold = format!("{row_key}/trigger");
-    let press = crate::disclosure::set_in_row::<S>(sub_key.clone(), false, row_key.to_owned(), hold.clone(), 0.0);
+    let (press_key, press_hold, body_keys) = if open || shutting {
+        (sub_key.clone(), hold.clone(), Some((sub_key, hold)))
+    } else {
+        (sub_key, hold, None)
+    };
+    let press = crate::disclosure::set_in_row::<S>(press_key, false, row_key.to_owned(), press_hold, 0.0);
     let trigger = event_row::hoverable(p, build_trigger(open))
-        .role("button").label(said).expanded(open).help(command.to_owned()).on_press(press);
+        .role("button").label(said).expanded(open).help(command).on_press(press);
     let head = if wrap_row { row().w_full().min_w(0.0).child(trigger) } else { trigger };
     let out = col().key(&*item_key).w_full().min_w(0.0).child(head);
-    if !open && !shutting {
+    let Some((sub_key, hold)) = body_keys else {
         return out;
-    }
+    };
     let live = event_row::shell_live_activity(s, session, e).live();
     let card = build_card(s, p, session, &sub_key, Some(command), e, sr, live);
     let collapse = crate::disclosure::collapse_in_row::<S>(sub_key, false, row_key.to_owned(), hold, 0.0);
@@ -249,7 +263,7 @@ pub(super) fn classic_item<S: TimelineHost>(s: &S, p: &Pal, ids: (&str, &str, &s
         let mut key_buf = [0u8; 32];
         let item_key = format_index_key(b"item-", k, &mut key_buf);
         return row().key(&*item_key).h(28.0).w_full().gap(6.0).center_y().shrink().min_w(0.0)
-            .role("group").label(said).help(command.to_owned())
+            .role("group").label(said).help(command)
             .child(text(shell).key("name").font(UI).color(p.muted))
             .child(line).children(crate::tools::codemode::repeat_badge(p, e.count)).children(tag_el);
     }
@@ -274,7 +288,7 @@ pub(super) fn tile_item<S: TimelineHost>(s: &S, p: &Pal, ids: (&str, &str, &str)
         let mut key_buf = [0u8; 32];
         let item_key = format_index_key(b"item-", k, &mut key_buf);
         let mut r = row().key(&*item_key).h(tiles::ROW_H).w_full().gap(6.0).center_y().shrink().min_w(0.0)
-            .role("group").label(said).help(command.to_owned())
+            .role("group").label(said).help(command)
             .child(line).children(crate::tools::codemode::repeat_badge(p, e.count));
         if let Some((w, danger)) = tag {
             r = r.child(el().grow(1.0)).child(text(w).key("status").font(UI).color(if danger { p.danger } else { p.muted }));

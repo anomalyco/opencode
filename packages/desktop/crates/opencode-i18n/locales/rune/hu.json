@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "Az F6 a következő panelre lép. A Ctrl+F6 F6-ot küld a terminálnak.",
   "rune.a11y.terminal.output": "{{count}} sor. Utolsó: {{last}}",
   "rune.a11y.turn": "{{turn}} / {{turns}} utasítás: {{text}}",
-  "rune.a11y.turnFromEnd": "Utasítás hátulról {{back}}.: {{text}}",
+  "rune.a11y.turnFromEnd": "{{turn}} / {{turns}} betöltött utasítás: {{text}}",
   "rune.a11y.working": "Dolgozik",
   "rune.attach.failed": "Nem sikerült fájlt csatolni",
   "rune.attach.folder": "A(z) {{name}} egy mappa. Csak fájlok csatolhatók.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Megjelenítés",
   "rune.rename.auto": "Automatikus",
   "rune.sections.addTo": "Hozzáadás szakaszhoz",
-  "rune.sidebar.unsentDraft": "Elküldetlen piszkozat"
+  "rune.sidebar.unsentDraft": "Elküldetlen piszkozat",
+  "rune.settings.appearance.row.screenReader.title": "Képernyőolvasó",
+  "rune.settings.appearance.row.screenReader.description": "A csevegés állapotának felolvasása és a képernyőolvasó támogatásának bekapcsolása, vagy automatikus felismerés"
 }

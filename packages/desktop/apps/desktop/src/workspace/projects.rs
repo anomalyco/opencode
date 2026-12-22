@@ -225,7 +225,7 @@ impl ProjectsHost for App {
     }
 
     fn lists_saved_sessions(&self, key: &ServerKey) -> bool {
-        key.is_sidecar() && self.launch.saved_list.is_some()
+        self.launch.lists_saved(key.as_str())
     }
 
     fn server_sources_hydrated(&self) -> bool {
@@ -552,8 +552,11 @@ pub(crate) fn open_settings_project_impl(s: &mut App, dir: &str, tx: &mut Tx) {
     );
 }
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) fn spawn_job_impl(s: &mut App, job: ProjectsJob) {
-    use opencode_feature_projects::{apply_reply, execute_import, execute_local, execute_remote};
+    #[cfg(not(target_arch = "wasm32"))]
+    use opencode_feature_projects::execute_local;
+    use opencode_feature_projects::{apply_reply, execute_import, execute_remote};
     match job {
         ProjectsJob::ImportSession { attempt, payload, token } => {
             s.job_async(move |srv| async move {
@@ -568,6 +571,7 @@ pub(crate) fn spawn_job_impl(s: &mut App, job: ProjectsJob) {
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
             });
         }
+        #[cfg(not(target_arch = "wasm32"))]
         ProjectsJob::Local { home, start, request } => {
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground(move || {

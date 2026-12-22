@@ -354,6 +354,7 @@ fn run_tail_hooks_impl(
     crate::surfaces::browser::rpc::trim_reconcile_scratch(s);
     match mode {
         SweepMode::FullRest => {
+            crate::plugin_host::dormant::sleep_unused(s);
             storage_cold_trim::mark_trimmed();
             trim_session_view_tls(s, true);
             rune_kit::markdown::trim_unused();
@@ -377,6 +378,7 @@ fn run_tail_hooks_impl(
         }
         #[cfg(target_arch = "wasm32")]
         SweepMode::HiddenRest => {
+            crate::plugin_host::dormant::sleep_unused(s);
             storage_cold_trim::mark_trimmed();
             trim_session_view_tls(s, true);
             rune_kit::markdown::trim_unused();

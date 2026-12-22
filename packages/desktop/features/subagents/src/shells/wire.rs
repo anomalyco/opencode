@@ -138,8 +138,10 @@ fn stop_subagent(
     })
 }
 
-/// Executes a [`SubagentRequest`] off the UI thread against the live [`Server`].
-pub async fn execute_request(srv: &Server, request: SubagentRequest) -> SubagentReply {
+/// Executes shell and stop [`SubagentRequest`] variants off the UI thread against the live
+/// [`Server`] without calling [`Server::list_jobs`]. Returns [`SubagentReply::None`] for
+/// [`SubagentRequest::ListJobs`].
+pub async fn execute_shell_request(srv: &Server, request: SubagentRequest) -> SubagentReply {
     match request {
         SubagentRequest::ListShells { scope, directory } => {
             let path = format!("/api/shell?{}", location(&directory));
@@ -183,6 +185,13 @@ pub async fn execute_request(srv: &Server, request: SubagentRequest) -> Subagent
             };
             SubagentReply::Stopped { scope, attempt, ok, reconcile }
         }
+        SubagentRequest::ListJobs { .. } => SubagentReply::None,
+    }
+}
+
+/// Executes a [`SubagentRequest`] off the UI thread against the live [`Server`].
+pub async fn execute_request(srv: &Server, request: SubagentRequest) -> SubagentReply {
+    match request {
         SubagentRequest::ListJobs { attempt, scope } => {
             let result = match srv.list_jobs(&scope.query()).await {
                 Ok(JobEndpoint::Supported(jobs)) => JobListReply::Supported(jobs),
@@ -191,6 +200,7 @@ pub async fn execute_request(srv: &Server, request: SubagentRequest) -> Subagent
             };
             SubagentReply::Jobs { attempt, result }
         }
+        other => execute_shell_request(srv, other).await,
     }
 }
 
@@ -297,7 +307,7 @@ fn page_of(v: &Value) -> Page {
     Page { output: d["output"].as_str().unwrap_or("").to_owned(), cursor: d["cursor"].as_u64().unwrap_or(0), size: d["size"].as_u64().unwrap_or(0) }
 }
 
-fn parse_list(v: &Value, directory: &str) -> Vec<Shell> {
+pub(super) fn parse_list(v: &Value, directory: &str) -> Vec<Shell> {
     let dir = v["location"]["directory"].as_str().unwrap_or(directory);
     v["data"].as_array().into_iter().flatten().filter(|i| i["status"] == "running").filter_map(|i| parse(i, dir)).collect()
 }

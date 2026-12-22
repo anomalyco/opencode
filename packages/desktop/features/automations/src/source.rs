@@ -92,7 +92,7 @@ fn matches_entry_key(server: &ServerKey, id: &str, key: &str) -> bool {
         && key.ends_with(id)
 }
 
-fn spawn_bg(
+pub(super) fn spawn_bg(
     name: &str,
     results: Arc<Mutex<Vec<BgResult>>>,
     has_results: Arc<AtomicBool>,
@@ -227,6 +227,8 @@ pub fn forget_server(s: &mut dyn AutomationsHost, server: &ServerKey, permanent:
     if has_modal {
         st.delete_modal = super::DeleteModal::Closed;
         s.on_overlay_closed(super::DELETE_OVERLAY_ID);
+        #[cfg(target_arch = "wasm32")]
+        super::inspector_bridge::note_delete_closed();
     }
 }
 
@@ -601,6 +603,8 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
     }
     if close_delete_overlay {
         s.on_overlay_closed(super::DELETE_OVERLAY_ID);
+        #[cfg(target_arch = "wasm32")]
+        super::inspector_bridge::note_delete_closed();
     }
 
     let mut spawn_failed = false;

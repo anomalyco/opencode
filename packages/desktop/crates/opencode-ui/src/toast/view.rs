@@ -417,7 +417,7 @@ fn assemble_one_line_body(
     action_btn: El,
     close: El,
 ) -> El {
-    let title = text(title.to_owned())
+    let title = text(title)
         .key("toast-title")
         .font(TITLE)
         .color(p.text)
@@ -463,7 +463,7 @@ fn assemble_card_body(
         .min_w(0.0)
         .gap(4.0)
         .child(
-            text(title.to_owned())
+            text(title)
                 .key("toast-title")
                 .font(TITLE)
                 .color(p.text)
@@ -471,7 +471,7 @@ fn assemble_card_body(
                 .w_full(),
         )
         .children(description.map(|desc| {
-            text(desc.to_owned())
+            text(desc)
                 .key("toast-description")
                 .font(desc_font)
                 .color(p.muted)
@@ -486,10 +486,10 @@ fn assemble_card_body(
                 .pl(9.0)
                 .py(1.0)
                 .border_sides([0.0, 0.0, 0.0, 2.0], p.border)
-                .child(text(q.to_owned()).font(DESC).color(p.text).wrap_anywhere().w_full())
+                .child(text(q).font(DESC).color(p.text).wrap_anywhere().w_full())
         }))
         .children(next.map(|n| {
-            text(n.to_owned())
+            text(n)
                 .key("toast-next")
                 .font(DESC)
                 .color(p.muted)
@@ -605,7 +605,7 @@ fn frame_base(p: &Pal, title: &str, body: El, progress: Option<f32>) -> El {
 
 /// The card's surface around `body`; each layout sets its own padding.
 fn frame<S: ToastHost>(p: &Pal, entry: &Entry<S::CustomAction>, body: El) -> El {
-    frame_base(p, &entry.title, body, entry.progress).on_press(|_: &mut S| {})
+    frame_base(p, &entry.title, body, entry.progress).on_background_press(|_: &mut S| {})
 }
 
 /// `rune_kit::Toast::progress`'s bar: 3 pt along the card's bottom edge, inside its rounded

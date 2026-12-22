@@ -149,6 +149,7 @@ impl App {
             session_view::dock::focus(self, tx);
             return SessionEntryFocus::Focused;
         }
+
         if !rune::Tracked::untracked(&self.composer).focused {
             self.composer.focused = true;
         }

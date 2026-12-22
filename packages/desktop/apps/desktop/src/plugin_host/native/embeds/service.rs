@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use opencode_plugin_runtime::bindings::{Encoded, TypedCompleter, services::embeds as binding};
+use opencode_plugin_runtime::console::DataJson;
 use opencode_plugin_runtime::js::{
     Completer, Data, DirectArgs, HostCtx, JsResult, Key, Val, arg_i64, arg_opt_decode,
     async_method, val_to_data,
@@ -105,7 +106,7 @@ impl binding::Service for EmbedsServiceHost {
 
     fn post_message(&self, ctx: &mut HostCtx<'_>, id: String, payload: Val) -> JsResult<bool> {
         let data = val_to_data(ctx, payload)?;
-        let Ok(payload_json) = serde_json::to_string(&data.to_json()) else {
+        let Ok(payload_json) = serde_json::to_string(&DataJson(&data)) else {
             return Ok(false);
         };
         if payload_json.len() > bridge::MAX_EMBED_MSG_BYTES {

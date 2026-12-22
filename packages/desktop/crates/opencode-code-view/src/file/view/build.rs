@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Drag, El, GrowthSpec, Key, KeyEvent, Phase, ScrollSpec, Tx, col, memo, row};
+use rune::{Drag, El, GrowthSpec, Key, KeyEvent, Phase, ScrollSpec, Transition, Tx, col, memo, row};
 use rune_kit::ScrollBar;
 
 use super::gutter::{StackKey, band_gutter_overlay, gutter_base, gutter_hitbox, line_may_break_vertically};
@@ -61,6 +61,7 @@ const _: Option<&dyn CodeRowOps> = None;
 
 struct LineRowArgs {
     n: u32,
+    lid: u32,
     hl_hash: u64,
     matches: u64,
     selected: bool,
@@ -256,21 +257,13 @@ pub(super) fn build_code_view(
         .virtual_rows_version((st.keys_rev, sticky_x, a11y_active, st.web_syntax_version()));
     let list = ops.wire_visible_rows(list);
 
-    let pose = pose.certify(st, || pose_quiet);
     let scroll = with_prefixed_key(root_key, "-scroll", |k| col().key(k))
         .w_full()
         .grow(1.0)
         .min_h(0.0);
     let scroll = ops.wire_scroll_layout(scroll).scroll(ScrollSpec { stick_bottom: false });
     let scroll = if wrap {
-        // `El::retained_layer` goes on before `scroll_bar_styled` registers the native scroll
-        // chrome, as Files HTML's certified view does.
-        let scroll = scroll.child(list);
-        let scroll = match pose.spec().filter(|_| opencode_ui::scroller::use_legacy_retained_layer()) {
-            Some(spec) => scroll.retained_layer(spec),
-            None => scroll,
-        };
-        scroll.scroll_bar_styled(bar)
+        scroll.child(list).scroll_bar_styled(bar)
     } else {
         scroll
             .scroll_xy()
@@ -278,7 +271,7 @@ pub(super) fn build_code_view(
             .child(list)
             .scroll_bars_xy_styled(bar, bar.horizontal().track_offset(gutter_w, 0.0))
     };
-    let root = if let PoseRoute::Pilot(_) = pose {
+    let root = if pose == PoseRoute::Pilot {
         pilot_root(root_key.to_owned(), p.bg_base, scroll)
     } else {
         // The rows on `background-stronger`, the panel's own background under them.
@@ -365,13 +358,26 @@ fn row_inner(
     // Per-file `(notes_version, quiet)` come from `CodeViewer::build`; per-line flags run here.
     let (notes_version, quiet) = (meta.notes_version, meta.quiet);
     let has_notes = ops.has_notes();
+    let annotated = !omit_gutter_text && has_notes && !meta.pose_quiet && ops.has_annotations(n);
+    let needs_height = !omit_gutter_text
+        && (st.wrap()
+            || annotated
+            || line_may_break_vertically(
+                st.line(n).unwrap_or(""),
+                super::MAX_SHAPED_LINE_BYTES,
+            ));
     let commented = has_notes && ops.commented(n);
     let selected = st.selection().is_some_and(|sel| sel.contains(n)) || commented;
     // Find lights rows by what each holds, so a key rebuilds only rows whose matches moved.
     let matches = super::row_matches_hash(st, n);
     let lid = st.line_id(n);
     let hl_hash = st.highlight_hash(n);
-    let row_memo_key = StackKey::row(lid);
+    // `memo` stamps its id onto the returned root `El`. Fixed-height unannotated rows memoize
+    // directly under `"cl{n}"` (skipping the wrapper `col()` while preserving `cl{n}` focus/scroll
+    // keys). Rows that measure height or carry annotations stay wrapped under `"cr{lid}"` so
+    // `line` keeps `"cl{n}"` beside `annotation_row` and in-place edits allocate a fresh `NodeId`
+    // (re-firing `on_layout_tx` after `retain_heights_prefix` even when rect/scale stay unchanged).
+    let row_memo_key = if needs_height { StackKey::row(lid) } else { StackKey::line(n) };
     let cursor = st.clamped_cursor() == n;
     let tab_stop = cursor && meta.cursor_in_view;
     let hovered = st.hovered_line() == Some(n);
@@ -381,41 +387,54 @@ fn row_inner(
             meta.look.version,
             &*meta.path,
             st.digits(),
+            lid,
             n,
             hl_hash,
             matches,
             notes_version,
-            (st.wrap(), meta.sticky_x, meta.a11y_active, selected, quiet, cursor, tab_stop, hovered, omit_gutter_text),
+            (
+                st.wrap(),
+                meta.sticky_x,
+                meta.a11y_active,
+                selected,
+                quiet,
+                cursor,
+                tab_stop,
+                hovered,
+                omit_gutter_text,
+                annotated,
+            ),
         ),
         || {
-            let line_key = super::line_key_rc(n);
-            let items = if has_notes { ops.annotations(n) } else { Vec::new() };
+            let items = if annotated { ops.annotations(n) } else { Vec::new() };
             let show_plus = hovered || cursor || commented || !items.is_empty();
             let line = line_row_inner(
                 meta,
                 st,
-                LineRowArgs { n, hl_hash, matches, selected, show_plus, omit_gutter_text },
+                LineRowArgs { n, lid, hl_hash, matches, selected, show_plus, omit_gutter_text },
                 ops,
             );
-            let line = line_stop_inner(meta, st, n, tab_stop, line, ops).key(line_key);
-            let wrap_row = col().w_full().child(line);
-            let needs_height = !omit_gutter_text
-                && (st.wrap()
-                    || !items.is_empty()
-                    || line_may_break_vertically(
-                        st.line(n).unwrap_or(""),
-                        super::MAX_SHAPED_LINE_BYTES,
-                    ));
-            let wrap_row = if items.is_empty() {
-                wrap_row
+            let line = line_stop_inner(meta, st, n, tab_stop, line, ops);
+            let line = if has_notes && (!needs_height || annotated) {
+                line.transition(Transition::none())
             } else {
-                wrap_row.child(crate::notes::annotation_row(&meta.pal, meta.look.number_w(st.digits()), items))
+                line
             };
             if needs_height {
+                let line_key = super::line_key_rc(n);
+                let mut wrap_row = col().w_full();
+                if annotated {
+                    wrap_row = wrap_row.transition(Transition::none()).focus_return(&*line_key);
+                }
+                wrap_row = wrap_row.child(line.key(line_key));
+                if !items.is_empty() {
+                    let gutter_w = meta.look.number_w(st.digits());
+                    wrap_row = wrap_row.child(crate::notes::annotation_row(&meta.pal, gutter_w, items));
+                }
                 ops.wire_report_height(wrap_row, n)
             } else {
                 st.heights.remove(n);
-                wrap_row
+                line
             }
         },
     )
@@ -466,7 +485,7 @@ fn line_row_inner(meta: &CodeViewMeta, st: &CodeDocState, args: LineRowArgs, ops
 
     let code_col = memo(
         "code",
-        (l.version, &*meta.path, st.wrap(), args.n, args.hl_hash, args.matches),
+        (l.version, &*meta.path, st.wrap(), args.lid, args.n, args.hl_hash, args.matches),
         || ops.wire_code_tap(super::code_col_base(l, st, args.n), args.n),
     );
 
@@ -475,7 +494,6 @@ fn line_row_inner(meta: &CodeViewMeta, st: &CodeDocState, args: LineRowArgs, ops
         .min_h(LINE_H)
         .items_start()
         .fill(fill)
-        .role("listitem")
         .child(gutter)
         // The pointer's click, not a control: the keyboard selects and comments by the line's row.
         .child(code_col);

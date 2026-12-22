@@ -162,7 +162,7 @@ impl SlashHost for App {
     fn slash_prefetch_ready(&self) -> bool {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         {
-            if crate::attachments::split::ready_module(self).is_none() {
+            if crate::attachments::split::ready_input_module(self).is_none() {
                 return false;
             }
             if crate::attachments::split::lazy::forcing_slash_fetch() {

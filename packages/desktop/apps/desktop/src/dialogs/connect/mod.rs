@@ -333,7 +333,7 @@ impl ConnectHost for App {
             tx.return_focus(focus, tx.focus_visible());
             return;
         }
-        if crate::auto_focus_composer(tx) { self.composer.focused = self.has_composer() && !self.settings_open(); }
+        crate::settings::focus_session_heading_or_composer(self, false, tx);
     }
 
     fn open_external(&mut self, url: &str, tx: &mut Tx) -> bool { crate::open_in::open_external(tx, url) }
@@ -522,6 +522,10 @@ impl Feature<App> for ConnectFeature {
         builder.register_slot(&CONNECT).register_slot(&CATALOGS).register_slot(&CONNECT_SPLIT);
         builder.add_setup("connect.split_waker", |s, w| {
             s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT).set_waker(w);
+        });
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        builder.add_setup("connect_accounts.eager", |_, _| {
+            accounts_split::install_eager::<App>();
         });
         builder.schedule(crate::tick::stage::INGEST_LOCAL, "connect.split", |s, _, tx| split::poll(s, tx));
         builder.add_command(

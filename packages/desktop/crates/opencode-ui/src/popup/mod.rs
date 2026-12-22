@@ -33,8 +33,8 @@ mod view;
 pub use keys::key;
 pub use menu::{Indicator, Item, Menu};
 pub use rune::{Align, PopupAnchor, PopupItem, PopupMenu, Side};
-pub use state::{dismiss, open, open_drawn, open_drawn_live, open_searchable, open_with_field, poll, set_highlight};
-pub use trigger::{MenuButton, menu_button};
+pub use state::{dismiss, dismiss_by_keys, open, open_drawn, open_drawn_live, open_searchable, open_with_field, poll, set_highlight};
+pub use trigger::{MenuButton, dots_menu_button, dots_menu_button_face, menu_button};
 pub use view::{surface, view};
 
 /// Native menus where Kit chose them (macOS).
@@ -260,6 +260,9 @@ pub struct Popup<S> {
     pub(super) query: TextEdit,
     /// The element focused as a [`Menu::remembers_focus`] menu opened.
     pub(super) remembered: Option<String>,
+    /// Whether keyboard dismissal ([`focus::Reason::Keys`]) returns focus to `remembered`
+    /// instead of the trigger button (set when opened remotely, e.g. via `Alt`/`F10`).
+    pub(super) restore_remembered_on_key_close: bool,
     /// A menu button's mouse press in progress ([`MenuButton`]).
     pub(super) press: trigger::Press,
     /// State of a native AppKit pop-up menu, so a second press on its trigger closes rather than
@@ -292,6 +295,7 @@ impl<S> Popup<S> {
             shown: None,
             query: TextEdit::default(),
             remembered: None,
+            restore_remembered_on_key_close: false,
             press: trigger::Press::Idle,
             native: native::State::Closed,
             rows: RefCell::new(Vec::new()),
@@ -324,6 +328,13 @@ impl<S> Popup<S> {
     /// put focus back there before they send their keys.
     pub fn remembered(&self) -> Option<&str> {
         self.remembered.as_deref()
+    }
+
+    /// Returns focus to [`Self::remembered`] (falling back to the trigger button when nothing was
+    /// recorded) when the open menu closes via the keyboard (`Escape`, `Tab`, or
+    /// [`dismiss_by_keys`]). Cleared on the next open or close.
+    pub fn restore_remembered_on_key_close(&mut self) {
+        self.restore_remembered_on_key_close = self.shown.is_some();
     }
 
     /// Whether the menu showing now is anchored at element `key`.

@@ -11,30 +11,32 @@
 //! the other calls, the launch, the health probe and the OS say steps it; the header reads it.
 //! Desktop shows nothing while a server is away; the header label is Kit's (`motion_gate` ALLOW).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use opencode_kit::client::Request;
 use opencode_kit::model::{Message, Part, ToolStatus};
 use opencode_kit::servers::link::{Event, Link};
-use rune::Tx;
-use rune::time::Instant;
+use rune::{Tx, WakeKey, time::Instant};
 
 use crate::{App, Route, Source};
 
 /// A short drop says nothing; the stream thread retries after 1 s (official `reconnectDelay`).
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub const QUIET: f64 = opencode_kit::servers::link::QUIET;
-/// The event stream is reopened after this long with nothing on it, matching official
-/// `defaultIdleTimeout = 45_000` (`packages/client/src/solid/connection.ts:35`). The server
-/// writes a keepalive every 15 s, so a healthy remote link tolerates two missed heartbeats.
+/// Reopen after silence (`defaultIdleTimeout = 45_000`, `connection.ts:35`); tolerates two 15 s keepalives.
 pub const STREAM_IDLE: Duration = Duration::from_secs(45);
-/// Backoff bounds for retrying failed reconnect reads (`Active`, `Sessions`, `Projects`).
 const ACTIVE_RETRY_MIN: f64 = 0.25;
 const ACTIVE_RETRY_MAX: f64 = 4.0;
 const INDEX_RETRY_MAX: f64 = 2.0;
 const IN_FLIGHT_LEASE: Duration = Duration::from_secs(30);
+/// Even ASCII `WakeKey`s (LSB `0`): `act`/`ses`/`prj` retry backoff and `idl` `Link` grace ticks.
+const RECONNECT_ACT_WAKE_KEY: WakeKey = WakeKey::new(0x7263_6e5f_6163_7430); // b"rcn_act0"
+const RECONNECT_SES_WAKE_KEY: WakeKey = WakeKey::new(0x7263_6e5f_7365_7330); // b"rcn_ses0"
+const RECONNECT_PRJ_WAKE_KEY: WakeKey = WakeKey::new(0x7263_6e5f_7072_6a30); // b"rcn_prj0"
+const RECONNECT_IDL_WAKE_KEY: WakeKey = WakeKey::new(0x7263_6e5f_6964_6c30); // b"rcn_idl0"
+const RETRY_WAKE_KEYS: [WakeKey; 3] = [RECONNECT_ACT_WAKE_KEY, RECONNECT_SES_WAKE_KEY, RECONNECT_PRJ_WAKE_KEY];
 
 enum FetchSync<P = ()> {
     Idle { synced: bool },
@@ -42,11 +44,7 @@ enum FetchSync<P = ()> {
     Retry { due: Instant, attempts: u32, synced: bool },
 }
 
-impl<P: Default> Default for FetchSync<P> {
-    fn default() -> Self {
-        Self::Idle { synced: false }
-    }
-}
+impl<P: Default> Default for FetchSync<P> { fn default() -> Self { Self::Idle { synced: false } } }
 
 impl<P: Default> FetchSync<P> {
     fn synced(&self) -> bool {
@@ -83,19 +81,18 @@ impl<P: Default> FetchSync<P> {
         }
     }
 
-    fn abandon(&mut self, mark_synced: bool) {
-        *self = Self::Idle { synced: mark_synced || self.synced() };
-    }
+    fn abandon(&mut self, mark_synced: bool) { *self = Self::Idle { synced: mark_synced || self.synced() }; }
+    fn retry_due(&self) -> Option<Instant> { match *self { Self::Retry { due, .. } => Some(due), _ => None } }
 
-    fn failed(&mut self, now: Instant, max_shift: u32, max_delay: f64) -> Duration {
+    fn failed(&mut self, now: Instant, max_shift: u32, max_delay: f64) -> Instant {
         let attempts = match *self {
             Self::InFlight { attempts, .. } | Self::Retry { attempts, .. } => attempts,
             Self::Idle { .. } => 0,
         };
-        let synced = self.synced();
         let delay = Duration::from_secs_f64((ACTIVE_RETRY_MIN * f64::from(1u32 << attempts.min(max_shift))).min(max_delay));
-        *self = Self::Retry { due: now + delay, attempts: attempts.saturating_add(1), synced };
-        delay
+        let due = now + delay;
+        *self = Self::Retry { due, attempts: attempts.saturating_add(1), synced: self.synced() };
+        due
     }
 
     fn release_owner(&mut self, token: u64, now: Instant) -> bool {
@@ -108,10 +105,7 @@ impl<P: Default> FetchSync<P> {
         }
     }
 
-    fn is_armed(&self) -> bool {
-        !matches!(self, Self::Idle { .. })
-    }
-
+    fn is_armed(&self) -> bool { !matches!(self, Self::Idle { .. }) }
     fn is_due(&self, now: Instant) -> bool {
         match *self {
             Self::Retry { due, .. } => now >= due,
@@ -182,13 +176,9 @@ impl ActiveSync {
             | self.projects.release_owner(token, now)
     }
 
-    fn any_armed(&self) -> bool {
-        self.active.is_armed() || self.sessions.is_armed() || self.projects.is_armed()
-    }
-
-    fn any_due(&self, now: Instant) -> bool {
-        self.active.is_due(now) || self.sessions.is_due(now) || self.projects.is_due(now)
-    }
+    fn any_armed(&self) -> bool { self.active.is_armed() || self.sessions.is_armed() || self.projects.is_armed() }
+    fn any_due(&self, now: Instant) -> bool { self.active.is_due(now) || self.sessions.is_due(now) || self.projects.is_due(now) }
+    fn retry_dues(&self) -> [Option<Instant>; 3] { [self.active.retry_due(), self.sessions.retry_due(), self.projects.retry_due()] }
 }
 
 /// Requests `/api/session/active`, collapsing duplicate in-flight reads while tracking concurrent
@@ -223,38 +213,58 @@ pub fn request_shared(s: &mut App) {
     }
 }
 
-/// Records a `Request::Active` failure: retries transient errors with exponential backoff and
-/// settles non-transient ones (such as `404` on older servers) so background gates never starve.
-pub fn active_failed(s: &mut App, e: &opencode_kit::wire_error::WireError, tx: &mut Tx) {
-    call_failed(s, e, tx);
-    if !e.transient() {
-        s.stops.active_sync.active.abandon(true);
-        return;
+#[derive(Default)]
+struct RetryWakes { due: [HashMap<ServerId, Instant>; 3], armed: [Option<(Instant, f64)>; 3] }
+
+/// Arms the earliest pending retry deadline across servers for `RETRY_WAKE_KEYS[idx]`, or cancels it.
+fn sync_retry_slot(s: &App, idx: usize, due: Option<Instant>, now: Instant, tx: &mut Tx, prune_other: bool) {
+    let links = rune::Tracked::untracked(&s.services.server_links);
+    let (bit, mask) = (1u8 << idx, links.wake_mask.get());
+    if due.is_none() && mask & bit == 0 { return; }
+    let (srv, clock) = (s.checkout.active_untracked().as_str(), tx.clock());
+    let mut rw = links.retry_wakes.borrow_mut();
+    let map = &mut rw.due[idx];
+    match due {
+        Some(d) => if let Some(v) = map.get_mut(srv) { *v = d; } else { map.insert(srv.to_owned(), d); },
+        None => { map.remove(srv); }
     }
-    let delay = s.stops.active_sync.active.failed(Instant::now(), 4, ACTIVE_RETRY_MAX);
-    tx.wake_after(delay);
+    if prune_other { map.retain(|k, d| k.as_str() == srv || *d > now); }
+    let Some(d) = map.values().copied().min() else {
+        rw.armed[idx] = None; links.wake_mask.set(mask & !bit); drop(rw); tx.cancel_wake(RETRY_WAKE_KEYS[idx]); return;
+    };
+    if rw.armed[idx].is_some_and(|(inst, clk)| inst == d && clock.is_finite() && clock + 0.005 < clk) { return; }
+    let delay = d.saturating_duration_since(now); rw.armed[idx] = Some((d, clock + delay.as_secs_f64()));
+    links.wake_mask.set(mask | bit); drop(rw); tx.wake_after_key(RETRY_WAKE_KEYS[idx], delay);
+}
+fn sync_retry_wakes(s: &App, live: bool, now: Instant, tx: &mut Tx, prune_other: bool) {
+    let dues = if live { rune::Tracked::untracked(&s.stops).active_sync.retry_dues() } else { [None; 3] };
+    for (idx, due) in dues.into_iter().enumerate() { sync_retry_slot(s, idx, due, now, tx, prune_other); }
+}
+/// Reconciles the checked-out server's retry wakes (including parked drains) without pruning others.
+pub(crate) fn sync_current_retry_wakes(s: &App, tx: &mut Tx) {
+    if rune::Tracked::untracked(&s.services.server_links).wake_mask.get() & 7 == 0 { return; }
+    sync_retry_wakes(s, matches!(rune::Tracked::untracked(&s.source), Source::Live { requests: Some(_), .. }), Instant::now(), tx, false);
 }
 
-/// Intercepts `Request::Sessions` and `Request::Projects` failures: retries transient (`503` /
-/// transport) errors with coalesced backoff and clears `InFlight` on non-transient errors.
+/// Records `Request::Active` failure: retries transient errors with backoff; settles others (e.g. `404`).
+pub fn active_failed(s: &mut App, e: &opencode_kit::wire_error::WireError, tx: &mut Tx) {
+    call_failed(s, e, tx);
+    let now = Instant::now();
+    let due = if e.transient() { Some(s.stops.active_sync.active.failed(now, 4, ACTIVE_RETRY_MAX)) } else { s.stops.active_sync.active.abandon(true); None };
+    sync_retry_slot(s, 0, due, now, tx, false);
+}
+
+/// Intercepts `Request::Sessions`/`Projects` failures: retries transient errors or clears `InFlight`.
 pub fn shared_failed(s: &mut App, e: &opencode_kit::wire_error::WireError, tx: &mut Tx) -> bool {
-    if e.method != "GET" {
-        return false;
-    }
-    let slot = if e.path == opencode_kit::client::SESSION_INDEX_PATH {
-        &mut s.stops.active_sync.sessions
-    } else if e.path == "/api/project" {
-        &mut s.stops.active_sync.projects
-    } else {
-        return false;
-    };
-    if !e.transient() {
-        slot.abandon(false);
-        return false;
-    }
-    let delay = slot.failed(Instant::now(), 3, INDEX_RETRY_MAX);
-    tx.wake_after(delay);
-    true
+    if e.method != "GET" { return false; }
+    let (idx, slot) = if e.path == opencode_kit::client::SESSION_INDEX_PATH { (1, &mut s.stops.active_sync.sessions) }
+        else if e.path == "/api/project" { (2, &mut s.stops.active_sync.projects) }
+        else { return false; };
+    let now = Instant::now();
+    let due = e.transient().then(|| slot.failed(now, 3, INDEX_RETRY_MAX));
+    if due.is_none() { slot.abandon(false); }
+    sync_retry_slot(s, idx, due, now, tx, false);
+    due.is_some()
 }
 
 /// A server's key (`opencode_kit::servers::ServerKey`'s text: `"sidecar"`, an address, `wsl:…`).
@@ -274,14 +284,12 @@ pub enum CatchUp {
 /// from server restarts or config changes while keeping brief transient reconnects lean).
 const CATALOG_REFRESH_OUTAGE_SECS: f64 = 30.0;
 
-/// Every server's link (`opencode_kit::servers::link`), many at once, and the catch-up after a
-/// reconnect.
+/// Every server's link (`opencode_kit::servers::link`), many at once, and post-reconnect catch-up.
 #[derive(Default)]
 pub struct Links {
     /// Each server's link that isn't online; one not listed is.
     states: HashMap<ServerId, Link>,
-    /// Servers whose `/api/event` SSE stream has genuinely completed a handshake and has not
-    /// dropped, gone unauthorized, or gone unanswered.
+    /// Servers with an open `/api/event` SSE handshake that has not dropped, failed auth, or gone unanswered.
     stream_open: HashSet<ServerId>,
     /// Earliest `/api/event` drop timestamp per server (cleared on `StreamUp`) for the 30 s catalog refresh.
     stream_down_since: HashMap<ServerId, f64>,
@@ -292,26 +300,39 @@ pub struct Links {
     catch_up: HashMap<ServerId, CatchUp>,
     /// Subagents whose pages were asked for again after a reconnect, by server.
     refreshing: HashMap<ServerId, HashSet<String>>,
-    /// Cached `(health_ver, healthy_probe_ver, runtime_ver, checkout_ver, launch_ver, links_ver)` for `probed()`.
+    /// Cached `(health, healthy_probe, runtime, checkout, launch, links)` versions for `probed()`.
     probe_stamp: Cell<Option<(u64, u64, u64, u64, u64, u64)>>,
+    retry_wakes: RefCell<RetryWakes>,
+    /// Bit `0..=2`: armed `RETRY_WAKE_KEYS`; bit `3`: armed `RECONNECT_IDL_WAKE_KEY` (cleared only in `poll`).
+    wake_mask: Cell<u8>,
 }
 
 impl Links {
     /// Server `server`'s link as the header tells it.
-    pub fn state(&self, server: &str) -> Link {
-        self.states.get(server).cloned().unwrap_or(Link::Online)
-    }
-
+    pub fn state(&self, server: &str) -> Link { self.states.get(server).cloned().unwrap_or(Link::Online) }
     /// A server that leaves this window forgets its link.
     pub fn forget(&mut self, server: &str) {
-        self.states.remove(server);
-        self.stream_open.remove(server);
-        self.stream_down_since.remove(server);
-        self.server_versions.remove(server);
-        self.heard.remove(server);
-        self.catch_up.remove(server);
+        self.states.remove(server); self.stream_open.remove(server); self.stream_down_since.remove(server);
+        self.server_versions.remove(server); self.heard.remove(server); self.catch_up.remove(server);
         self.refreshing.remove(server);
+        for map in &mut self.retry_wakes.get_mut().due { map.remove(server); }
     }
+}
+
+fn link_wake_at(link: &Link) -> Option<f64> {
+    match *link {
+        Link::Reopening { since, shown: false } | Link::Suspect { since, shown: false } => Some(since + opencode_kit::servers::link::QUIET),
+        Link::Suspect { since, shown: true } => Some(since + opencode_kit::servers::link::SUSPECT_FOR),
+        _ => None,
+    }
+}
+
+fn sync_link_wake(links: &Links, tx: &mut Tx) {
+    let mask = links.wake_mask.get();
+    if let Some(at) = links.states.values().filter_map(link_wake_at).filter(|d| d.is_finite()).reduce(f64::min) {
+        links.wake_mask.set(mask | 8);
+        tx.wake_at_key(RECONNECT_IDL_WAKE_KEY, at);
+    } else if mask & 8 != 0 { tx.cancel_wake(RECONNECT_IDL_WAKE_KEY); }
 }
 
 /// The server the window is checked out on (`servers::runtime`): the key the stream's lines and
@@ -324,7 +345,7 @@ fn server_of(s: &App) -> Option<ServerId> {
 pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::Event, tx: &mut Tx) -> bool {
     use opencode_kit::servers::link::Effect;
     let mut state = s.services.server_links.state(server);
-    let was_online = state == Link::Online;
+    let (was_online, was_ticking) = (state == Link::Online, state.ticks());
     let was_streaming = was_online && s.services.server_links.stream_open.contains(server);
     let was_signed_out = matches!(state, Link::SignedOut);
     let opened = matches!(event, Event::StreamUp);
@@ -346,7 +367,7 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
     }
     if !opened && !call_intercepted && let Link::Reopening { since, .. } | Link::Offline { since, .. } | Link::Intercepted { since } = state { s.services.server_links.stream_down_since.entry(server.to_owned()).or_insert(since); }
     let key = opencode_kit::servers::ServerKey::new(server);
-    let online_now = state == Link::Online;
+    let (online_now, is_ticking) = (state == Link::Online, state.ticks());
     let streaming_now = online_now && s.services.server_links.stream_open.contains(server);
     if online_now {
         s.services.server_links.states.remove(server);
@@ -357,23 +378,18 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
         }
         if s.services.server_links.states.get(server) != Some(&state) { s.services.server_links.states.insert(server.to_owned(), state); }
     }
-    // `health::streaming` is strictly true iff a real `/api/event` SSE stream is open AND `Link`
-    // is `Online` (never on `Offline -> Connecting` or probe-only `Healthy`, and always cleared on
-    // `StreamDown`, `Offline`, or `SignedOut`), so periodic `/api/info` polling never stands down
-    // without a live SSE stream.
+    // `health::streaming` requires an open `/api/event` SSE stream AND `Link::Online` so `/api/info` polling never stands down without SSE.
     if opened || stream_closed || was_streaming != streaming_now { crate::servers::health::streaming(s, &key, streaming_now, tx); }
     if stream_down && signed_out && !was_signed_out && !was_streaming { crate::servers::health::nudge(s, &key, tx); }
-    let mut changed = false;
+    let (mut changed, mut had_wake) = (false, false);
     for effect in effects {
         match effect {
             Effect::Repaint => { tx.instant(); changed = true; }
-            Effect::WakeAt(at) => tx.wake_after(Duration::from_secs_f64((at - *s.clock).max(0.0))),
-            Effect::Reconnect => {
-                opencode_kit::client::Server::wake_reconnects();
-                crate::servers::health::nudge(s, &opencode_kit::servers::ServerKey::new(server), tx);
-            }
+            Effect::WakeAt(_) => had_wake = true,
+            Effect::Reconnect => { opencode_kit::client::Server::wake_reconnects(); crate::servers::health::nudge(s, &key, tx); }
         }
     }
+    if had_wake || was_ticking || is_ticking { sync_link_wake(rune::Tracked::untracked(&s.services.server_links), tx); }
     if !was_online && online_now && crate::servers::runtime::active(s).as_str() == server { s.pump_outbox(); }
     changed
 }
@@ -547,54 +563,39 @@ pub fn down(s: &App) -> bool {
     link_of(s, crate::servers::runtime::active(s).as_str()) != Link::Online
 }
 
-/// Marks the header once trouble has lasted [`QUIET`], for every server whose link waits on
-/// the clock; and steps the window's server's link with what its launch and health probe say
-/// when that changes.
+/// Marks the header past [`QUIET`] for ticking server links, applies changed launch/health probes, and retries due sync slots.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let now = *s.clock;
     let mut changed = probed(s, tx);
-    if rune::Tracked::untracked(&s.services.server_links)
-        .states
-        .values()
-        .any(Link::ticks)
-    {
+    let has_ticking = rune::Tracked::untracked(&s.services.server_links).states.values().any(Link::ticks);
+    if has_ticking {
         let ticking: Vec<ServerId> = rune::Tracked::untracked(&s.services.server_links)
-            .states
-            .iter()
-            .filter(|(_, l)| l.ticks())
-            .map(|(k, _)| k.clone())
-            .collect();
-        for server in ticking {
-            changed |= step_link(s, &server, Event::Tick { now }, tx);
-        }
+            .states.iter().filter(|(_, l)| l.ticks()).map(|(k, _)| k.clone()).collect();
+        for server in ticking { changed |= step_link(s, &server, Event::Tick { now }, tx); }
     }
-    // A `&mut` borrow of `stops` is a write that rebuilds every region reading it (the composer
-    // dock): skip `Instant::now()` unless a live sync slot is armed, and borrow mutably only when
-    // a retry or in-flight lease is due.
-    let armed = matches!(
-        rune::Tracked::untracked(&s.source),
-        Source::Live { requests: Some(_), .. }
-    ) && rune::Tracked::untracked(&s.stops).active_sync.any_armed();
-    if let Some(now_inst) = armed.then(Instant::now)
-        && rune::Tracked::untracked(&s.stops)
-            .active_sync
-            .any_due(now_inst)
-    {
-        let owner = crate::windows::peer::token(s);
-        let sync = &mut s.stops.active_sync;
-        let ask_active = sync.active.is_due(now_inst) && sync.active.start(false, true, owner, now_inst);
-        let ask_sessions = sync.sessions.is_due(now_inst) && sync.sessions.start(false, true, owner, now_inst);
-        let ask_projects = sync.projects.is_due(now_inst) && sync.projects.start(false, true, owner, now_inst);
-        let active_epoch = ask_active.then(|| sync.next_epoch());
-        let sessions_epoch = ask_sessions.then(|| sync.next_epoch());
-        if let Source::Live { requests: Some(r), .. } = &*s.source {
-            if let Some(epoch) = active_epoch { r.send(Request::Active { epoch }).ok(); }
-            if let Some(epoch) = sessions_epoch { r.send(Request::Sessions { epoch }).ok(); }
-            if ask_projects { r.send(Request::Projects).ok(); }
+    let links = rune::Tracked::untracked(&s.services.server_links);
+    let mask = links.wake_mask.get();
+    if mask & 8 != 0 && (!has_ticking || !links.states.values().any(Link::ticks)) { links.wake_mask.set(mask & !8); tx.cancel_wake(RECONNECT_IDL_WAKE_KEY); }
+    // `&mut s.stops` rebuilds composer-dock readers: skip `Instant::now()` unless armed or a retry wake is set.
+    let live = matches!(rune::Tracked::untracked(&s.source), Source::Live { requests: Some(_), .. });
+    let armed = live && rune::Tracked::untracked(&s.stops).active_sync.any_armed();
+    let had_retry = mask & 7 != 0 || (live && rune::Tracked::untracked(&s.stops).active_sync.retry_dues().iter().any(Option::is_some));
+    if let Some(now_inst) = (armed || had_retry).then(Instant::now) {
+        if armed && rune::Tracked::untracked(&s.stops).active_sync.any_due(now_inst) {
+            let owner = crate::windows::peer::token(s);
+            let sync = &mut s.stops.active_sync;
+            let ask_active = sync.active.is_due(now_inst) && sync.active.start(false, true, owner, now_inst);
+            let ask_sessions = sync.sessions.is_due(now_inst) && sync.sessions.start(false, true, owner, now_inst);
+            let ask_projects = sync.projects.is_due(now_inst) && sync.projects.start(false, true, owner, now_inst);
+            let (active_epoch, sessions_epoch) = (ask_active.then(|| sync.next_epoch()), ask_sessions.then(|| sync.next_epoch()));
+            if let Source::Live { requests: Some(r), .. } = &*s.source {
+                if let Some(epoch) = active_epoch { r.send(Request::Active { epoch }).ok(); }
+                if let Some(epoch) = sessions_epoch { r.send(Request::Sessions { epoch }).ok(); }
+                if ask_projects { r.send(Request::Projects).ok(); }
+            }
+            if ask_active || ask_sessions || ask_projects { crate::windows::peer::touch(s); }
         }
-        if ask_active || ask_sessions || ask_projects {
-            crate::windows::peer::touch(s);
-        }
+        if had_retry { sync_retry_wakes(s, live, now_inst, tx, true); }
     }
     changed
 }
@@ -669,6 +670,7 @@ fn probed(s: &mut App, tx: &mut Tx) -> bool {
 /// `--stream-audit <file>` (the resilience harness's stream cuts): each poll where the open
 /// session's newest reply shows other text than the last, one JSON line with it, so the harness
 /// can check every text shown was a start of the final one.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn audit(s: &App) {
     use std::io::Write;
     static FILE: std::sync::OnceLock<Option<std::sync::Mutex<(std::fs::File, String)>>> = std::sync::OnceLock::new();
@@ -677,13 +679,12 @@ pub fn audit(s: &App) {
     let Some(Message::Assistant(a)) = s.transcripts.get(id).and_then(|t| t.messages.iter().rev().find(|m| matches!(m, Message::Assistant(_)))) else { return };
     let text: String = a.parts.iter().filter_map(|p| if let Part::Text { text } = p { Some(text.as_cow()) } else { None }).collect();
     let mut f = file.lock().unwrap_or_else(|e| e.into_inner());
-    if f.1 == text {
-        return;
-    }
+    if f.1 == text { return; }
     let line = serde_json::json!({ "t": *s.clock, "msg": a.id, "done": a.completed.is_some(), "text": text });
     writeln!(f.0, "{line}").ok();
     f.1 = text;
 }
+#[cfg(target_arch = "wasm32")] pub fn audit(_s: &App) {}
 
 /// After a reconnect, reads again what the lost link may have hidden: the pages of the open
 /// session's subagents that were running, so their rows say where they are now, not where they

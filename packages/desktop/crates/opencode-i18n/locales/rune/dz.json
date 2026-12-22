@@ -9,7 +9,7 @@
   "rune.a11y.sidebar": "ལཱ་ཡུན་ཚུ།",
   "rune.a11y.terminal.output": "{{count}} lines. Last: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} of {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Prompt {{back}} from the end: {{text}}",
+  "rune.a11y.turnFromEnd": "Prompt {{turn}} of {{turns}} loaded: {{text}}",
   "rune.a11y.working": "ལཱ་འབད་དོ།",
   "rune.branch.choose": "ཡལ་ག་གདམ།",
   "rune.browser.engine.download": "བརའུ་ཟར་ཕབ་ལེན་འབད།",
@@ -238,5 +238,7 @@
   "rune.navigation.view.row": "སྟོན",
   "rune.rename.auto": "རང་བཞིན",
   "rune.sections.addTo": "དབྱེ་ཚན་ནང་ཁ་སྐོང་འབད",
-  "rune.sidebar.unsentDraft": "མ་གཏང་བའི་ཟིན་བྲིས།"
+  "rune.sidebar.unsentDraft": "མ་གཏང་བའི་ཟིན་བྲིས།",
+  "rune.settings.appearance.row.screenReader.title": "གསལ་གཞི་ལྷག་བྱེད།",
+  "rune.settings.appearance.row.screenReader.description": "ཁ་ལབ་གནས་སྟངས་གསལ་བསྒྲགས་འབད་དེ་ གསལ་གཞི་ལྷག་བྱེད་རྒྱབ་སྐྱོར་ལྕོགས་ཅན་བཟོ། ཡང་ན་ རང་བཞིན་གྱིས་ངོས་འཛིན་འབད།"
 }

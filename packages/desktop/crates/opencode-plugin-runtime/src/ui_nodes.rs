@@ -319,7 +319,7 @@ fn divider(a: &mut NodeArgs) -> Result<El, String> {
 }
 
 fn icon(a: &mut NodeArgs) -> Result<El, String> {
-    let name = a.content().unwrap_or_default().to_owned();
+    let name = a.content().unwrap_or_default();
     let size = a.number("size").unwrap_or(16.0) as f32;
     let pal = p(a);
     let color = a.color("color").unwrap_or(match a.string("tone") {
@@ -329,7 +329,7 @@ fn icon(a: &mut NodeArgs) -> Result<El, String> {
         Some("accent") => pal.v2.icon_accent,
         _ => pal.icon,
     });
-    let mut el = rune_icon(named_icon(&name), size).color(color);
+    let mut el = rune_icon(named_icon(name), size).color(color);
     if a.flag("spin") {
         let spec = rune::LoopSpec::rotation(0.9)
             .fps(rune::AnimRate::DEFAULT_ICON_FPS)
@@ -342,7 +342,7 @@ fn icon(a: &mut NodeArgs) -> Result<El, String> {
 /// A number whose changed digits roll (`opencode_ui::odometer`), or plain text.
 fn metric(a: &mut NodeArgs) -> Result<El, String> {
     let value = a.number("value").unwrap_or(0.0);
-    let words = a.string("text").unwrap_or_default().to_owned();
+    let words = a.string("text").unwrap_or_default();
     let mut font = text_style(a, TextStyle::new(13.0, 440.0));
     if flag_or_true(a, "tabular") {
         font = font.features("\"tnum\"");
@@ -366,7 +366,7 @@ fn metric(a: &mut NodeArgs) -> Result<El, String> {
         }
         None => format!("js:{key}"),
     });
-    Ok(odometer::odometer_end(odo_key, words, value, font, color))
+    Ok(odometer::odometer_end(odo_key, words.to_owned(), value, font, color))
 }
 
 fn keybind(a: &mut NodeArgs, command_strokes: fn(&str) -> Vec<Chord>) -> Result<El, String> {
@@ -397,7 +397,7 @@ fn variant(name: Option<&str>) -> ButtonVariant {
 fn button(a: &mut NodeArgs) -> Result<El, String> {
     let pal = p(a);
     let k = kit(&pal);
-    let words = a.string("text").unwrap_or_default().to_owned();
+    let words = a.string("text").unwrap_or_default();
     let (disabled, loading) = (a.flag("disabled"), a.flag("loading"));
     // Desktop's button sizes (`button.css`): small 24 tall, normal 28, large 32 with 15 a side.
     #[allow(deprecated)]
@@ -412,7 +412,7 @@ fn button(a: &mut NodeArgs) -> Result<El, String> {
     // `icon={props.busy ? undefined : props.icon}`, `<Loader width={14} height={14} />`;
     // `button.css:13`). The SSH cover's and row's own buttons do the same (`ssh/cover.tsx:46-59`).
     let button_variant = variant(a.string("variant"));
-    let mut b = widgets::button(words.clone(), button_variant).size(size).disabled(disabled || loading);
+    let mut b = widgets::button(words, button_variant).size(size).disabled(disabled || loading);
     if let Some(lead) = a.string("icon").filter(|_| !loading) {
         match named_icon(lead) {
             IconSource::Static(ic) => b = b.icon(ic),
@@ -424,9 +424,10 @@ fn button(a: &mut NodeArgs) -> Result<El, String> {
     }
     if loading {
         let k_spin = k.clone();
+        let label = words.to_owned();
         b = b.label_with(move |style, ink| {
             let spinner = Loader::new().size(14.0).color(ink).build(&k_spin);
-            row().gap(6.0).center_y().child(spinner).child(text(words).font(style).color(ink))
+            row().gap(6.0).center_y().child(spinner).child(text(label).font(style).color(ink))
         });
     }
     let el = focus(a, widgets::not_allowed(b.build(&k), disabled));
@@ -435,7 +436,7 @@ fn button(a: &mut NodeArgs) -> Result<El, String> {
 
 fn icon_button(a: &mut NodeArgs, command_strokes: fn(&str) -> Vec<Chord>) -> Result<El, String> {
     let pal = p(a);
-    let name = a.string("icon").unwrap_or_default().to_owned();
+    let name = a.string("icon").unwrap_or_default();
     let small = a.string("size") == Some("small");
     let side = if small { 24.0 } else { 28.0 };
     let pressed = a.flag("pressed");
@@ -452,7 +453,7 @@ fn icon_button(a: &mut NodeArgs, command_strokes: fn(&str) -> Vec<Chord>) -> Res
     }
     // ghost-muted draws its icon in icon-muted, icon-base while pressed (`icon-button.css`).
     let ink = a.color("color").unwrap_or(if a.string("variant") == Some("ghost-muted") && !active { pal.icon_muted } else { pal.icon });
-    let mut b = b.child(rune_icon(named_icon(&name), 16.0).color(ink));
+    let mut b = b.child(rune_icon(named_icon(name), 16.0).color(ink));
     if let Some(command) = a.string("keybind") {
         let caps = keymap::sequence::caps(&command_strokes(command));
         if !caps.is_empty() {
@@ -472,7 +473,9 @@ fn radio(a: &mut NodeArgs) -> Result<El, String> {
     let checked = a.flag("checked");
     // A description's tone is Desktop's `state-fg-*` (`data-tone` on a status line).
     let tone = match a.string("tone") {
-        Some(t @ ("success" | "warning" | "danger")) => token(pal.dark, &format!("state-fg-{t}")),
+        Some("success") => token(pal.dark, "state-fg-success"),
+        Some("warning") => token(pal.dark, "state-fg-warning"),
+        Some("danger") => token(pal.dark, "state-fg-danger"),
         Some("accent") => token(pal.dark, "text-text-accent"),
         _ => None,
     };
@@ -550,9 +553,9 @@ fn checkbox_box(k: &rune_kit::Kit, mark: Mark, disabled: bool, layer: bool) -> E
 
 fn checkbox_widget(k: &rune_kit::Kit, label: &str, description: &str, mark: Mark, disabled: bool, layer: bool) -> El {
     let c = &k.c;
-    let mut words = col().key("text").gap(6.0).grow(1.0).shrink().min_w(0.0).child(text(label.to_owned()).key("label").font(TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04)).color(c.text_base));
+    let mut words = col().key("text").gap(6.0).grow(1.0).shrink().min_w(0.0).child(text(label).key("label").font(TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04)).color(c.text_base));
     if !description.is_empty() {
-        words = words.child(text(description.to_owned()).key("description").font(TextStyle::new(11.0, 440.0).lh(16.0).tracking(0.05)).color(c.text_muted));
+        words = words.child(text(description).key("description").font(TextStyle::new(11.0, 440.0).lh(16.0).tracking(0.05)).color(c.text_muted));
     }
     let r = row().role("checkbox").label(label.to_owned()).checked(mark == Mark::Check).gap(8.0).items_start().disabled(disabled)
         .child(checkbox_box(k, mark, false, layer).a11y_hidden())
@@ -590,10 +593,10 @@ fn radio_widget(k: &rune_kit::Kit, label: &str, description: &str, checked: bool
     let ink = if disabled { c.text_muted } else { c.text_base };
     // The 16-point text sits centred in its line box.
     let lead = ((label_lh - 16.0) / 2.0).max(0.0);
-    let mut words = col().key("text").gap(6.0 + lead).grow(1.0).shrink().min_w(0.0).child(text(label.to_owned()).key("label").font(TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04)).color(ink).mt(lead));
+    let mut words = col().key("text").gap(6.0 + lead).grow(1.0).shrink().min_w(0.0).child(text(label).key("label").font(TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04)).color(ink).mt(lead));
     if !description.is_empty() {
         let ink = if disabled { c.text_faint } else { tone.unwrap_or(c.text_muted) };
-        words = words.child(text(description.to_owned()).key("description").font(TextStyle::new(12.0, 440.0).lh(12.0).tracking(0.05).features("\"tnum\"")).color(ink));
+        words = words.child(text(description).key("description").font(TextStyle::new(12.0, 440.0).lh(12.0).tracking(0.05).features("\"tnum\"")).color(ink));
     }
     row().role("radio").label(label.to_owned()).gap(8.0).items_start().focus_selected(checked).disabled(disabled)
         .child(el().key("stack").size(16.0, 20.0).child(control).a11y_hidden())
@@ -652,20 +655,20 @@ fn server_indicator(a: &mut NodeArgs) -> Result<El, String> {
 /// 20 pt close button wired by `attach_close`.
 pub fn dialog_header(a: &mut NodeArgs, attach_close: impl FnOnce(El) -> El) -> Result<El, String> {
     let pal = p(a);
-    let title = a.string("title").unwrap_or_default().to_owned();
-    let badge = a.string("badge").map(str::to_owned);
+    let title = a.string("title").unwrap_or_default();
+    let badge = a.string("badge");
     let title_el = text(title).font(TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13)).color(pal.text);
     // With a badge the title stays on its line beside it, and each is cut short where the line
     // has no room for both (`site-chooser.tsx:363-369`: `truncate` beside a `min-w-0 shrink` badge).
     let title_el = match badge {
         Some(badge) => row().key("dialog-title-line").w_full().min_w(0.0).gap(6.0).center_y()
             .child(title_el.truncate().shrink().min_w(0.0))
-            .child(badge_widget(&kit(&pal), &badge)),
+            .child(badge_widget(&kit(&pal), badge)),
         None => if flag_or_true(a, "wrapTitle") { title_el.wrap_anywhere().w_full() } else { title_el },
     };
     let mut group = col().key("dialog-title-group").grow(1.0).shrink().min_w(0.0).gap(4.0).child(title_el);
     if let Some(description) = a.string("description") {
-        group = group.child(text(description.to_owned()).font(widgets::BODY).color(pal.muted).wrap_anywhere().w_full());
+        group = group.child(text(description).font(widgets::BODY).color(pal.muted).wrap_anywhere().w_full());
     }
     let mut header = row().key("dialog-header").w_full().padding(16.0).child(group);
     if !a.flag("hideClose") {
@@ -716,28 +719,42 @@ fn insert_bounded<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, cap: usiz
 /// The ring's track and arc icons (`None` for an empty arc), sharing one cached track slot per
 /// `(view, stroke)` and bounded ephemeral arc entries regenerated transparently if evicted.
 pub fn ring_icons(view: f32, stroke: f32, percent: u32) -> (Option<OwnedIcon>, Option<OwnedIcon>) {
+    type TrackEntry = ((u32, u32), DynamicIconId);
     thread_local! {
-        static TRACKS: RefCell<HashMap<(u32, u32), DynamicIconId>> = RefCell::default();
+        static TRACKS: RefCell<[Option<TrackEntry>; 16]> = const { RefCell::new([const { None }; 16]) };
         static ARCS: RefCell<HashMap<(u32, u32, u32), Option<DynamicIconId>>> = RefCell::default();
     }
     let tk = (view.to_bits(), stroke.to_bits());
     let ak = (tk.0, tk.1, percent);
-    let hit_track = TRACKS.with_borrow(|t| t.get(&tk).copied()).and_then(icons::icon);
+    let hit_track = TRACKS.with_borrow(|t| t.iter().flatten().find_map(|&(k, id)| (k == tk).then_some(id))).and_then(icons::icon);
     let hit_arc = ARCS.with_borrow(|a| a.get(&ak).copied()).and_then(|aid| aid.map_or(Some(None), |id| icons::icon(id).map(Some)));
     if let (Some(track), Some(arc)) = (hit_track.as_ref(), hit_arc.as_ref()) {
         return (Some(track.clone()), arc.clone());
     }
     let (c, r) = (view / 2.0, view / 2.0 - stroke / 2.0);
-    let circle = format!(r#"<circle cx="{c}" cy="{c}" r="{r}" stroke="currentColor" stroke-width="{stroke}"/>"#);
+    let circle_svg = || format!(r#"<circle cx="{c}" cy="{c}" r="{r}" stroke="currentColor" stroke-width="{stroke}"/>"#);
+    let mut circle = None;
     let track = hit_track.or_else(|| {
-        let (tid, ic) = icons::register_ephemeral(&format!("ring-track-{view}-{stroke}"), view, &circle)?;
-        TRACKS.with_borrow_mut(|t| insert_bounded(t, 16, tk, tid));
+        let svg = circle.get_or_insert_with(circle_svg);
+        let (tid, ic) = icons::register_ephemeral(&format!("ring-track-{view}-{stroke}"), view, svg.as_str())?;
+        TRACKS.with_borrow_mut(|t| {
+            if let Some((_, slot)) = t.iter_mut().flatten().find(|entry| entry.0 == tk) {
+                *slot = tid;
+                return;
+            }
+            if let Some(empty) = t.iter_mut().find(|slot| slot.is_none()) {
+                *empty = Some((tk, tid));
+                return;
+            }
+            t.fill(None);
+            t[0] = Some((tk, tid));
+        });
         Some(ic)
     });
     let arc = hit_arc.unwrap_or_else(|| {
         let body = match percent {
             0 => None,
-            100 => Some(circle),
+            100 => Some(circle.unwrap_or_else(circle_svg)),
             _ => {
                 let a = percent as f32 / 100.0 * std::f32::consts::TAU;
                 Some(format!(r#"<path d="M{c} {t}A{r} {r} 0 {l} 1 {:.3} {:.3}" stroke="currentColor" stroke-width="{stroke}"/>"#, c + r * a.sin(), c - r * a.cos(), t = c - r, l = u8::from(percent > 50)))

@@ -24,10 +24,11 @@ mod wake;
 
 use std::{cell::Cell, collections::VecDeque};
 
-use rune::{LiveRegion, Tx};
+use rune::{LiveRegion, Tracked, Tx};
 use serde_json::Value;
 
 use crate::App;
+use crate::settings::ScreenReaderMode;
 
 /// The least time between two tools said for one run, in seconds.
 const TOOL_GAP: f64 = 4.0;
@@ -64,6 +65,7 @@ impl Turn {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Heard {
     Started { session: String },
+    Thinking { session: String, now: f64 },
     ToolInputStarted { session: String, id: String, name: String },
     Tool { session: String, step: String, now: f64 },
     Succeeded { session: String, reply: Option<String> },
@@ -335,12 +337,17 @@ pub fn step(turn: Turn, heard: Heard) -> (Turn, Option<Say>) {
     let assertive = |words: String| Some(Say { words, how: LiveRegion::Assertive });
     match (turn, heard) {
         (_, Heard::Started { session }) => (Turn::Working { session, said: None, tools: Vec::new() }, polite(opencode_i18n::t!("rune.a11y.working").to_owned())),
+        (Turn::Working { session, said, tools }, Heard::Thinking { session: s, now }) if s == session => {
+            let label = opencode_i18n::t!("ui.sessionTurn.status.thinking");
+            if said.as_ref().is_some_and(|(last, at)| last == label || now - at < TOOL_GAP) { return (Turn::Working { session, said, tools }, None); }
+            (Turn::Working { session, said: Some((label.to_owned(), now)), tools }, polite(label.to_owned()))
+        }
         (Turn::Working { session, said, mut tools }, Heard::ToolInputStarted { session: s, id, name }) if s == session => {
             tools.push((id, name));
             (Turn::Working { session, said, tools }, None)
         }
         (Turn::Working { session, said, tools }, Heard::Tool { session: s, step, now }) if s == session => {
-            let quiet = said.as_ref().is_some_and(|(last, at)| *last == step || now - at < TOOL_GAP);
+            let quiet = said.as_ref().is_some_and(|(last, at)| *last == step || (last.as_str() != opencode_i18n::t!("ui.sessionTurn.status.thinking") && now - at < TOOL_GAP));
             if quiet {
                 return (Turn::Working { session, said, tools }, None);
             }
@@ -399,6 +406,7 @@ pub fn event(app: &mut App, ty: &str, data: &Value, sid: &str) {
             "permission.asked" => "permission.asked",
             "form.created" => "form.created",
             "session.execution.started" if loading => "session.execution.started",
+            "session.reasoning.started" if loading => "session.reasoning.started",
             "session.tool.input.started" if loading => "session.tool.input.started",
             "session.tool.called" if loading => "session.tool.called",
             "session.execution.succeeded" if loading => "session.execution.succeeded",
@@ -425,6 +433,7 @@ fn event_body(app: &mut App, ty: &str, data: &Value, sid: &str) {
         { let now = *app.clock; app.kernel.slots.get_mut(&SPEECH).say(s.words, s.how, now); }
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
     if crate::flag("--log-speech") && (ty.starts_with("session.") || ty.ends_with(".asked") || ty.starts_with("form.")) {
         eprintln!("speech: {ty} session {sid:?} open {:?}", open_session(app));
     }
@@ -436,6 +445,7 @@ fn event_body(app: &mut App, ty: &str, data: &Value, sid: &str) {
     }
     let Some(heard) = hear(app, ty, data, sid) else { return };
     let clear_pending = matches!(ty, "session.execution.started" | "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted");
+    let clears_stopping = matches!(heard, Heard::Started { .. } | Heard::Succeeded { .. } | Heard::Failed { .. } | Heard::Interrupted { .. });
     let awaiting = match &heard {
         Heard::Succeeded { session, reply: None } => Some(session.clone()),
         _ => None,
@@ -445,6 +455,7 @@ fn event_body(app: &mut App, ty: &str, data: &Value, sid: &str) {
             l.awaiting_reply = None;
         }
         let (turn, say) = step(std::mem::take(&mut l.turn), heard);
+        if say.is_some() && clears_stopping { l.queued.retain(|s| s.words != opencode_i18n::t!("session.activity.shell.stopping")); }
         if say.is_some() && let Some(session) = awaiting {
             l.awaiting_reply = Some(wake::PendingReply { session, saw_delta_at: None });
         }
@@ -465,6 +476,36 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
 /// Whether an assistive client read the window at the last poll (tracked for UI regions).
 pub fn listening(app: &App) -> bool {
     matches!(app.kernel.slots.get(&SPEECH).mode, Mode::Listening(_))
+}
+
+/// Resolves whether assistive speech is active for `mode` and a runtime probe result.
+#[inline]
+pub const fn resolve_listening(mode: ScreenReaderMode, detected: bool) -> bool { mode.resolve(detected) }
+
+/// Whether assistive speech and timelines should be active for `app`.
+#[inline]
+pub(crate) fn assistive_active(app: &App, tx: &Tx) -> bool {
+    Tracked::untracked(&app.settings).effective_screen_reader_mode().resolve_with(|| tx.assistive_technology())
+}
+
+/// Whether screen-reader-specific behavior (reading guard, timeline handoff) is active.
+/// Keeps `Tx::system_screen_reader()` on `Auto` so non-screen-reader AX tools stay unaffected.
+#[inline]
+pub(crate) fn system_screen_reader_active(app: &App, tx: &Tx) -> bool {
+    Tracked::untracked(&app.settings).effective_screen_reader_mode().resolve_with(|| tx.system_screen_reader())
+}
+
+/// Announces once that the open session's active run is stopping while listening.
+pub fn note_stopping(app: &mut App, sid: &str) {
+    if !listening_untracked(app) || open_session(app) != Some(sid) { return; }
+    let (now, label) = (*app.clock, opencode_i18n::t!("session.activity.shell.stopping"));
+    if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode
+        && let Turn::Working { session, said, .. } = &mut l.turn
+        && session.as_str() == sid && said.as_ref().is_none_or(|(last, _)| last.as_str() != label)
+    {
+        *said = Some((label.to_owned(), now));
+        l.queued.push(Say { words: label.to_owned(), how: LiveRegion::Polite });
+    }
 }
 
 /// Seeds or resets `turn` silently when listening starts or the routed session changes.
@@ -490,7 +531,7 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
     {
         tx.focus_when_shown(key, tx.focus_visible());
     }
-    let (is_listening, now) = (tx.assistive_technology(), *app.clock);
+    let (is_listening, now) = (assistive_active(app, tx), *app.clock);
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     {
         if !is_listening {
@@ -569,7 +610,7 @@ fn poll_active(app: &mut App, tx: &mut Tx, now: f64) {
     if route_changed {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { if !was_listening { prepare_early_replay(app, now); } }
         let viewed = open_session(app).map(str::to_owned);
-        let busy = viewed.as_deref().is_some_and(|s| app.busy(s));
+        let busy = viewed.as_deref().is_some_and(|s| app.busy(s) || app.stopping(s));
         let speech = app.kernel.slots.get_mut(&SPEECH);
         if !was_listening { speech.mode.step(ModeEvent::Assistive(true), now); }
         if let Mode::Listening(l) = &mut speech.mode { sync_viewed(l, viewed, busy); }
@@ -586,7 +627,7 @@ fn poll_active(app: &mut App, tx: &mut Tx, now: f64) {
         if dock_changed && let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
             if let Some((id, words, focus)) = shown {
                 l.queued.push(Say { words, how: LiveRegion::Assertive });
-                if l.in_prompt { tx.focus(focus, tx.focus_visible()); }
+                if l.in_prompt && tx.focused().is_none_or(|k| k == "prompt") { tx.focus(focus, tx.focus_visible()); }
                 l.dock = Some(id);
             } else { l.dock = None; }
         }
@@ -609,6 +650,7 @@ fn poll_active(app: &mut App, tx: &mut Tx, now: f64) {
     if !queued.is_empty() {
         let how = if queued.iter().any(|s| s.how == LiveRegion::Assertive) { LiveRegion::Assertive } else { LiveRegion::Polite };
         let words = split::join_queued(queued);
+        #[cfg(not(target_arch = "wasm32"))]
         if crate::flag("--log-speech") {
             eprintln!("speech: say {how:?} {words:?}");
         }
@@ -690,6 +732,14 @@ fn open_session(app: &App) -> Option<&str> {
     match &*app.route { crate::Route::Session { id, .. } => Some(id.as_str()), _ => None }
 }
 fn open_root(app: &App) -> Option<String> { open_session(app).map(|id| app.root_of(id).to_owned()) }
+fn fallback_title(title: &str) -> String {
+    let trimmed = title.trim();
+    if trimmed.is_empty() { opencode_i18n::t!("rune.session.untitled").to_owned() } else { trimmed.to_owned() }
+}
+fn session_or_root_title(app: &App, sid: &str) -> String {
+    let own = app.session(sid).map(|s| &*s.title).filter(|t| !t.trim().is_empty());
+    fallback_title(own.or_else(|| app.session(app.root_of(sid)).map(|s| &*s.title)).unwrap_or(""))
+}
 
 fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
     if crate::servers::registry::is_hidden(app, crate::servers::runtime::active(app)) {
@@ -702,6 +752,7 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
     let family_eligible = || app.session_alert_title(sid).is_some() || app.session_alert_title(app.root_of(sid)).is_some();
     Some(match ty {
         "session.execution.started" if open => Heard::Started { session },
+        "session.reasoning.started" if open => Heard::Thinking { session, now: *app.clock },
         "session.tool.input.started" => {
             let (id, name) = (data["id"].as_str()?, data["name"].as_str()?);
             Heard::ToolInputStarted { session, id: id.to_owned(), name: name.to_owned() }
@@ -715,7 +766,7 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
         "session.execution.failed" if open => Heard::Failed { session, error: data["error"]["message"].as_str().or(data["error"].as_str()).map(str::to_owned) },
         "session.execution.interrupted" if open => Heard::Interrupted { session },
         "session.execution.succeeded" | "session.execution.failed" if eligible() => {
-            let title = app.session(sid).filter(|s| s.parent.is_none()).map(|s| s.title.to_string())?;
+            let title = app.session(sid).filter(|s| s.parent.is_none()).map(|s| fallback_title(&s.title))?;
             Heard::Elsewhere { title, failed: ty == "session.execution.failed" }
         }
         // The open page's own requests are said as its dock shows them (`poll`).
@@ -729,11 +780,11 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
                 })
                 .flatten()
                 .or_else(|| data["resources"].as_array().and_then(|r| r.first()).and_then(Value::as_str));
-            let title = app.session(sid).map(|s| s.title.clone()).unwrap_or_default();
+            let title = session_or_root_title(app, sid);
             Heard::AskedElsewhere { words: format!("{title}: {}", split::permission_words(data["action"].as_str().unwrap_or(""), target)) }
         }
         "form.created" if !open_family && family_eligible() => {
-            let title = app.session(sid).map(|s| s.title.clone()).unwrap_or_default();
+            let title = session_or_root_title(app, sid);
             Heard::AskedElsewhere { words: opencode_i18n::t!("sidebar.inbox.announce.input", title = title) }
         }
         _ => return None,

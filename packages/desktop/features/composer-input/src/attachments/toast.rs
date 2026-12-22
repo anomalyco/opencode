@@ -118,5 +118,5 @@ pub fn card<H: AttachmentsHost + 'static>(s: &H, p: &Pal, content_shows: bool) -
             upload_row_shell(p, u, i > 0, cancel)
         })
         .collect();
-    card_shell(p, content_shows, rows).on_press(|_: &mut H| {})
+    card_shell(p, content_shows, rows).on_background_press(|_: &mut H| {})
 }

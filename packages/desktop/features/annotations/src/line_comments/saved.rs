@@ -18,7 +18,7 @@ use opencode_kit::servers::key::SCOPE_SEPARATOR;
 use rune_kit::diff::Side;
 use serde_json::{Value, json};
 
-use super::{LineComment, LineCommentsHost, Range, resolve_bucket};
+use super::{LineComment, LineCommentsHost, Range};
 
 pub const NAMESPACE: &str = "opencode.comments";
 pub const KEY_PREFIX: &str = "comments:";
@@ -55,6 +55,9 @@ pub struct Saved {
     /// comments are filtered out and storage is updated once the read lands.
     deleted_ids: Vec<(ServerKey, String, String)>,
     phase: Phase,
+    /// Monotonic dirty/tombstone count on `wasm32` (retries transient failures on fresh writes).
+    #[cfg(target_arch = "wasm32")]
+    mutation_seq: u64,
 }
 
 #[derive(Default)]
@@ -140,9 +143,19 @@ impl Saved {
         dirty_b.saturating_add(legacy_b).saturating_add(forgotten_b).saturating_add(cleared_b).saturating_add(deleted_b).saturating_add(phase_b)
     }
 
+    #[cfg(target_arch = "wasm32")] #[inline] fn bump_mutation(&mut self) { self.mutation_seq = self.mutation_seq.wrapping_add(1); }
+    #[cfg(not(target_arch = "wasm32"))] #[inline] fn bump_mutation(&self) {}
+    #[cfg(target_arch = "wasm32")] #[inline] pub(super) fn has_dirty(&self) -> bool { !self.dirty.is_empty() }
+    #[cfg(target_arch = "wasm32")] #[inline] pub(super) fn is_reading(&self) -> bool { matches!(self.phase, Phase::Reading(_)) }
+    #[cfg(target_arch = "wasm32")] #[inline] pub(super) fn mutation_seq(&self) -> u64 { self.mutation_seq }
+    #[cfg(target_arch = "wasm32")] #[inline] pub(super) fn has_tombstones(&self) -> bool {
+        !self.forgotten_servers.is_empty() || !self.cleared_sessions.is_empty() || !self.deleted_ids.is_empty()
+    }
+
     /// `(server, sid)`'s list changed.
     pub fn touch(&mut self, server: &ServerKey, sid: &str) {
         self.dirty.insert((server.clone(), sid.to_owned()));
+        self.bump_mutation();
     }
 
     pub(super) fn is_dirty(&self, server: &ServerKey, sid: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
@@ -154,11 +167,14 @@ impl Saved {
     }
 
     pub(super) fn touch_legacy_for_server(&mut self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
+        let mut touched = false;
         for (sid, owner) in &self.legacy_on_disk {
             if same_peer(owner, server) {
                 self.dirty.insert((owner.clone(), sid.clone()));
+                touched = true;
             }
         }
+        if touched { self.bump_mutation(); }
     }
 
     pub(super) fn needs_forget_filter(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
@@ -196,12 +212,14 @@ impl Saved {
     pub(super) fn push_cleared_session(&mut self, server: &ServerKey, sid: &str) {
         if !matches!(self.phase, Phase::Read) {
             self.cleared_sessions.push((server.clone(), sid.to_owned()));
+            self.bump_mutation();
         }
     }
 
     pub(super) fn push_deleted_comment(&mut self, server: &ServerKey, sid: &str, id: &str) {
         if !matches!(self.phase, Phase::Read) {
             self.deleted_ids.push((server.clone(), sid.to_owned(), id.to_owned()));
+            self.bump_mutation();
         }
     }
 
@@ -219,6 +237,7 @@ impl Saved {
         self.deleted_ids.retain(|(ds, dsid, _)| !(dsid == sid && same_peer(ds, server)));
         if !self.cleared_sessions.iter().any(|(cs, csid)| csid == sid && same_peer(cs, server)) {
             self.cleared_sessions.push((server.clone(), sid.to_owned()));
+            self.bump_mutation();
         }
     }
 
@@ -237,6 +256,7 @@ impl Saved {
         }
         if !self.deleted_ids.iter().any(|(ds, dsid, did)| dsid == sid && did == id && same_peer(ds, server)) {
             self.deleted_ids.push((server.clone(), sid.to_owned(), id.to_owned()));
+            self.bump_mutation();
         }
     }
 
@@ -253,6 +273,7 @@ impl Saved {
     pub(super) fn record_forgotten(&mut self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
         if self.needs_forget_filter(server, &same_peer) {
             self.forgotten_servers.push(server.clone());
+            self.bump_mutation();
         }
         self.cleared_sessions.retain(|(cs, _)| !same_peer(cs, server));
         self.deleted_ids.retain(|(ds, _, _)| !same_peer(ds, server));
@@ -498,7 +519,42 @@ fn is_deleted_comment(
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+mod ops {
+    use opencode_kit::servers::ServerKey;
+    use crate::line_comments::{LineComment, LineComments, LineCommentsHost, SessionComments, saved::Saved};
+    pub(super) type Core = crate::line_comments::saved_bridge::SavedCoreOps;
+    #[inline] pub(super) fn resolve(h: &dyn LineCommentsHost, c: Core, s: &ServerKey) -> ServerKey { (c.resolve_bucket)(h, s) }
+    #[inline] pub(super) fn has_comments(lc: &LineComments, c: Core, b: &ServerKey, sid: &str) -> bool { (c.session_has_comments)(lc, b, sid) }
+    #[inline] pub(super) fn ensure(lc: &mut LineComments, c: Core, b: ServerKey, sid: String) -> &mut SessionComments { (c.ensure_session)(&mut lc.by_server, b, sid) }
+    #[inline] pub(super) fn touch(sv: &mut Saved, c: Core, b: &ServerKey, sid: &str) { (c.touch_saved)(sv, b, sid) }
+    #[inline] pub(super) fn list<'a>(lc: &'a LineComments, h: &dyn LineCommentsHost, c: Core, s: &ServerKey, sid: &str) -> Option<&'a [LineComment]> { (c.session_list)(lc, h, s, sid) }
+}
+#[cfg(not(target_arch = "wasm32"))]
+mod ops {
+    use opencode_kit::servers::ServerKey;
+    use crate::line_comments::{LineComment, LineComments, LineCommentsHost, SessionComments, resolve_bucket, saved::Saved};
+    pub(super) type Core = ();
+    #[inline] pub(super) fn resolve(h: &dyn LineCommentsHost, _: (), s: &ServerKey) -> ServerKey { resolve_bucket(h, s) }
+    #[inline] pub(super) fn has_comments(lc: &LineComments, _: (), b: &ServerKey, sid: &str) -> bool { lc.by_server.get(b).and_then(|m| m.get(sid)).is_some_and(|s| !s.list().is_empty()) }
+    #[inline] pub(super) fn ensure(lc: &mut LineComments, _: (), b: ServerKey, sid: String) -> &mut SessionComments { lc.by_server.entry(b).or_default().entry(sid).or_default() }
+    #[inline] pub(super) fn touch(sv: &mut Saved, _: (), b: &ServerKey, sid: &str) { sv.touch(b, sid) }
+    #[inline] pub(super) fn list<'a>(lc: &'a LineComments, h: &dyn LineCommentsHost, _: (), s: &ServerKey, sid: &str) -> Option<&'a [LineComment]> { lc.session_matching(s, sid, |a, b| h.same_peer_key(a, b)).map(SessionComments::list).filter(|l| !l.is_empty()) }
+}
+
+/// Reads persisted comment rows once after storage opens and flushes dirty sessions.
 pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
+    #[cfg(target_arch = "wasm32")] { super::saved_bridge::poll(host) }
+    #[cfg(not(target_arch = "wasm32"))] { poll_with(host, ()) }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(super) fn poll_impl(host: &mut dyn LineCommentsHost, core: super::saved_bridge::SavedCoreOps) -> bool {
+    poll_with(host, core)
+}
+
+fn poll_with(host: &mut dyn LineCommentsHost, core: ops::Core) -> bool {
     let mut landed = false;
     enum Action {
         None,
@@ -587,11 +643,9 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                         delete_keys.push(key(&norm, &sid));
                     }
                     if is_cleared {
-                        let bucket = resolve_bucket(host, &server);
+                        let bucket = ops::resolve(host, core, &server);
                         let lc = host.line_comments_mut();
-                        if lc.by_server.get(&bucket).and_then(|m| m.get(&sid)).is_some_and(|s| !s.list.is_empty()) {
-                            lc.saved.touch(&bucket, &sid);
-                        }
+                        if ops::has_comments(lc, core, &bucket, &sid) { ops::touch(&mut lc.saved, core, &bucket, &sid); }
                     }
                     continue;
                 }
@@ -608,23 +662,20 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                         if norm != server {
                             delete_keys.push(key(&norm, &sid));
                         }
-                        let bucket = resolve_bucket(host, &server);
+                        let bucket = ops::resolve(host, core, &server);
                         let lc = host.line_comments_mut();
-                        if lc.by_server.get(&bucket).and_then(|m| m.get(&sid)).is_some_and(|s| !s.list.is_empty()) {
-                            lc.saved.touch(&bucket, &sid);
-                        }
+                        if ops::has_comments(lc, core, &bucket, &sid) { ops::touch(&mut lc.saved, core, &bucket, &sid); }
                     }
                     continue;
                 }
-                let bucket = resolve_bucket(host, &server);
+                let bucket = ops::resolve(host, core, &server);
                 let lc = host.line_comments_mut();
-                let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.clone()).or_default();
-                session.mutate_list(|target| merge_loaded(target, list));
+                ops::ensure(lc, core, bucket.clone(), sid.clone()).mutate_list(|target| merge_loaded(target, list));
                 if bucket != server {
-                    lc.saved.touch(&bucket, &sid);
+                    ops::touch(&mut lc.saved, core, &bucket, &sid);
                     delete_keys.push(key(&server, &sid));
                 } else if filtered {
-                    lc.saved.touch(&bucket, &sid);
+                    ops::touch(&mut lc.saved, core, &bucket, &sid);
                 }
             }
             // Server removal drops tabs before `forget_server_state` runs; if any server was
@@ -641,10 +692,10 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                         let ro: &dyn LineCommentsHost = &*host;
                         list.retain(|c| !is_deleted_comment(ro, &deleted, deleted_by_key.as_ref(), &server, &sid, &c.id));
                     }
-                    let bucket = resolve_bucket(host, &server);
+                    let bucket = ops::resolve(host, core, &server);
                     let lc = host.line_comments_mut();
                     if !list.is_empty() {
-                        let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.clone()).or_default();
+                        let session = ops::ensure(lc, core, bucket.clone(), sid.clone());
                         session.mutate_list(|target| {
                             let mut seen: Option<HashSet<String>> = None;
                             for c in list {
@@ -663,7 +714,7 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                         });
                     }
                     lc.saved.legacy_on_disk.insert(sid.clone(), bucket.clone());
-                    lc.saved.touch(&bucket, &sid);
+                    ops::touch(&mut lc.saved, core, &bucket, &sid);
                 }
             }
             host.line_comments_mut().saved.phase = Phase::Read;
@@ -687,11 +738,7 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
             let ro: &dyn LineCommentsHost = &*host;
             let lc = ro.line_comments_untracked();
             for (srv, sid) in dirty {
-                let payload = lc
-                    .session_matching(&srv, &sid, |a, b| ro.same_peer_key(a, b))
-                    .map(|s| s.list.as_slice())
-                    .filter(|l| !l.is_empty())
-                    .map(encode);
+                let payload = ops::list(lc, ro, core, &srv, &sid).map(encode);
                 writes.push((srv, sid, payload));
             }
         }
