@@ -162,7 +162,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         && !editing_ready
         && matches!(
             rune::Tracked::untracked(&s.route),
-            Route::Session { id, .. } if !crate::queue::rows(s, id).is_empty()
+            Route::Session { id, .. } if crate::queue::has_rows(s, id)
         );
     let toolbar_slots_ver = crate::plugin_host::ui::slots::slot_surfaces_version(
         s,
