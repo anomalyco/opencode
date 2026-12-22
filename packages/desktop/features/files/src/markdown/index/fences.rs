@@ -14,9 +14,7 @@ use rune_kit::markdown::Block;
 use rune_kit::syntax::{SyntaxTheme, known};
 use rune_theme_opencode::icons as ic;
 
-use super::super::blocks::fence_open;
-#[cfg(not(target_arch = "wasm32"))]
-use super::super::blocks::is_fence_close;
+use super::super::blocks::{fence_open, is_fence_close};
 #[cfg(target_arch = "wasm32")]
 use super::super::split_bridge::{self, FencePieceRenderCall, TrySplitFenceCall};
 use super::{RowEntry, VirtualDoc};
@@ -99,10 +97,25 @@ fn may_split_fence_slice(slice: &str) -> bool {
     let Some(open_end) = slice.find('\n') else { return false };
     let open = slice[..open_end].trim_end_matches('\r');
     if open.starts_with([' ', '\t']) { return false; }
-    let Some((_, run)) = fence_open(open) else { return false };
-    let lang = open[run..].trim().split_whitespace().next().unwrap_or("");
+    let Some((ch, run)) = fence_open(open) else { return false };
+    let lang = open[run..].split_whitespace().next().unwrap_or("");
     if rune_kit::math::is_math_fence(Some(lang)) { return false; }
-    slice[open_end + 1..].split_inclusive('\n').take(MIN_SPLIT_FENCE_LINES).count()
+    let tail = &slice[open_end + 1..];
+    let mut trailing = 0usize;
+    let mut body_len = tail.len();
+    for raw in tail.split_inclusive('\n').rev() {
+        let line = raw.trim_end_matches(['\n', '\r']);
+        if line.trim().is_empty() {
+            trailing += raw.len();
+            continue;
+        }
+        let indent = line.bytes().take_while(|&b| b == b' ').count();
+        if indent < 4 && is_fence_close(&line[indent..], ch, run) {
+            body_len -= trailing + raw.len();
+        }
+        break;
+    }
+    tail[..body_len].split_inclusive('\n').take(MIN_SPLIT_FENCE_LINES).count()
         >= MIN_SPLIT_FENCE_LINES
 }
 

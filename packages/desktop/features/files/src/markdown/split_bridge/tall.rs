@@ -98,6 +98,7 @@ pub(in crate::markdown) struct ConfigureSliceCall<'a> {
 pub(super) struct TallHostOps {
     pub configure_slice: fn(Markdown, ConfigureSliceCall<'_>) -> Markdown,
     pub enforce_budget: fn(),
+    pub evict_all: fn(),
     pub math_gen_tracked: fn() -> u64,
     pub fence_open: fn(&str) -> Option<(u8, usize)>,
     pub is_fence_close: fn(&str, u8, usize) -> bool,
@@ -132,7 +133,21 @@ thread_local! {
     static TALL_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
     static TALL_LOAD_REQ: Cell<bool> = const { Cell::new(false) };
     static TALL_DEFER_TICK: Cell<u64> = const { Cell::new(0) };
+    static TALL_ACTIVE_BASE: Cell<Option<u64>> = const { Cell::new(None) };
+    static TALL_DEFERRED_OVERFLOWED: Cell<bool> = const { Cell::new(false) };
     static TALL_DEFERRED_DOCS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) struct DeferScope(Option<u64>);
+
+impl Drop for DeferScope {
+    fn drop(&mut self) {
+        let _ok = TALL_ACTIVE_BASE.try_with(|cell| cell.set(self.0));
+    }
+}
+
+pub(super) fn enter_defer_scope(before: u64) -> DeferScope {
+    DeferScope(TALL_ACTIVE_BASE.replace(Some(before)))
 }
 
 pub(super) fn install_host_ops(ops: TallHostOps) {
@@ -179,6 +194,7 @@ pub fn mark_tall_failed() {
     TALL_LOAD_REQ.set(false);
     TALL_WAKE.set(None);
     TALL_STATE.set(TallState::Failed);
+    TALL_DEFERRED_OVERFLOWED.set(false);
     let _cleared = TALL_DEFERRED_DOCS.try_with(|cell| {
         if let Ok(mut list) = cell.try_borrow_mut() {
             let _dropped = take(&mut *list);
@@ -187,9 +203,16 @@ pub fn mark_tall_failed() {
 }
 
 fn drain_deferred_docs() -> bool {
+    let overflowed = TALL_DEFERRED_OVERFLOWED.try_with(|c| c.replace(false)).unwrap_or(false);
     let docs = TALL_DEFERRED_DOCS
         .try_with(|cell| cell.try_borrow_mut().map(|mut l| take(&mut *l)).unwrap_or_default())
         .unwrap_or_default();
+    if overflowed {
+        if let Some(ops) = TALL_HOST_OPS.try_with(Cell::get).ok().flatten() {
+            (ops.evict_all)();
+        }
+        return true;
+    }
     let had = !docs.is_empty();
     if had && let Some(h) = HOOKS.try_with(Cell::get).ok().flatten() {
         for (sid, path) in docs {
@@ -246,15 +269,24 @@ fn note_deferred() {
 #[inline(never)]
 pub(super) fn record_deferred_doc(sid: &str, path: &str) {
     if TALL_STATE.get() == TallState::Failed || TALL_HOOKS.get().is_some() { return; }
+    if TALL_DEFERRED_OVERFLOWED.get() {
+        request_load();
+        return;
+    }
     let _ok = TALL_DEFERRED_DOCS.try_with(|cell| {
-        let Ok(mut list) = cell.try_borrow_mut() else { return };
+        let Ok(mut list) = cell.try_borrow_mut() else {
+            TALL_DEFERRED_OVERFLOWED.set(true);
+            return;
+        };
         if let Some(pos) = list.iter().position(|(s, p)| s == sid && p == path) {
             let item = list.remove(pos);
             list.push(item);
             return;
         }
         if list.len() >= MAX_DEFERRED_DOCS {
-            let _oldest = list.remove(0);
+            TALL_DEFERRED_OVERFLOWED.set(true);
+            let _dropped = take(&mut *list);
+            return;
         }
         list.push((sid.to_owned(), path.to_owned()));
     });
@@ -271,9 +303,12 @@ pub(super) fn clear_deferred_for(sid: &str, path: Option<&str>) {
 
 pub(in crate::markdown) fn subscribe_tall_if_pending(sid: &str, path: &str) {
     if is_tall_settled() { return; }
-    let pending = TALL_DEFERRED_DOCS
-        .try_with(|cell| cell.try_borrow().is_ok_and(|l| l.iter().any(|(s, p)| s == sid && p == path)))
-        .unwrap_or(false);
+    let deferred_now = TALL_ACTIVE_BASE.get().is_some_and(|base| TALL_DEFER_TICK.get() != base);
+    let pending = deferred_now
+        || TALL_DEFERRED_OVERFLOWED.get()
+        || TALL_DEFERRED_DOCS
+            .try_with(|cell| cell.try_borrow().is_ok_and(|l| l.iter().any(|(s, p)| s == sid && p == path)))
+            .unwrap_or(false);
     if pending {
         subscribe_ready();
     }

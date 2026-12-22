@@ -511,9 +511,11 @@ mod cold {
 
     #[inline]
     fn track_tall_defer<R>(sid: &str, path: &str, f: impl FnOnce() -> R) -> R {
-        if tall::is_ready() { return f(); }
+        if tall::is_tall_settled() { return f(); }
         let before = tall::defer_tick();
+        let scope = tall::enter_defer_scope(before);
         let out = f();
+        drop(scope);
         if tall::defer_tick() != before { tall::record_deferred_doc(sid, path); }
         out
     }
@@ -611,6 +613,7 @@ mod cold {
         TallHostOps {
             configure_slice: configure_slice_hook::<H>,
             enforce_budget: cache::enforce_budget_after_growth,
+            evict_all: cache::evict_all,
             math_gen_tracked,
             fence_open: blocks::fence_open,
             is_fence_close: blocks::is_fence_close,
