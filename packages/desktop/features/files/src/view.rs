@@ -302,6 +302,10 @@ fn render_tree_row(
         chrome::PIERRE,
     )
     .position_in_set(pos, size);
+    let r = match status {
+        Some(st) => r.label(format!("{}, {}", node.name, chrome::status_label(st))),
+        None => r,
+    };
     let r = attach_pick(r, Rc::clone(&id), is_dir);
     let r = r.children(status.map(|st| chrome::change_letter(ctx.pal, st).ml(6.0)));
     attach_ctx(r, id)
