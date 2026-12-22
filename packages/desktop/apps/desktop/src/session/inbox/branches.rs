@@ -2,7 +2,9 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +17,7 @@ use crate::Source;
 
 const BRANCH_BATCH: usize = 4;
 /// Cap on `.git` pointer and `HEAD` reads so a malformed file never allocates unboundedly.
+#[cfg(not(target_arch = "wasm32"))]
 const GIT_FILE_MAX_BYTES: u64 = 4096;
 pub(super) const BRANCH_RETRY_DELAY: f64 = 1.0;
 pub(super) const BRANCH_RETRY_MAX_DELAY: f64 = 4.0;
@@ -61,6 +64,7 @@ impl GitHead {
 /// official's `git symbolic-ref --quiet --short HEAD` (`packages/core/src/plugin/vcs/git.ts`):
 /// returns `Branch(name)` for `ref: refs/heads/<branch>`, `Detached` for a git detached HEAD,
 /// and `None` for non-git folders.
+#[cfg(not(target_arch = "wasm32"))]
 fn read_local_git_head(dir: &Path) -> GitHead {
     let Some(head) = find_git_head(dir) else { return GitHead::None };
     let Some(content) = read_bounded(&head) else { return GitHead::None };
@@ -77,6 +81,7 @@ fn read_local_git_head(dir: &Path) -> GitHead {
     GitHead::Detached
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn find_git_head(dir: &Path) -> Option<PathBuf> {
     for ancestor in dir.ancestors() {
         let dot_git = ancestor.join(".git");
@@ -100,6 +105,7 @@ fn find_git_head(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_bounded(path: &Path) -> Option<String> {
     let file = std::fs::File::open(path).ok()?;
     let mut buf = String::new();
@@ -114,6 +120,7 @@ enum Branch {
     /// (remote servers) or await a passive local `.git/HEAD` read (local servers).
     Observed,
     /// Passive local `.git/HEAD` read in flight (never boots a server location or shows a skeleton).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     LocalReading,
     Queued { failures: u32, since: Option<f64>, skeleton: bool },
     Loading { failures: u32, since: f64, skeleton: bool },
@@ -373,6 +380,7 @@ impl Branches {
                 Cow::Owned(s) => s.into_boxed_str(),
             };
             self.set_entry(server.clone(), norm.clone(), Branch::Observed);
+            #[cfg(not(target_arch = "wasm32"))]
             self.local_observed.push(((server.clone(), norm), dir));
         }
     }
@@ -643,49 +651,52 @@ impl Branches {
         };
         // Passive Inbox/Home rows on a local server read `.git/HEAD` directly off-thread,
         // avoiding `/api/vcs` so server project locations are never booted passively.
-        let mut local_batch: Vec<(ServerKey, String)> = Vec::new();
-        let mut i = 0;
-        while i < self.local_observed.len() {
-            if self.local_observed[i].0.0 != *server_key {
-                i += 1;
-                continue;
-            }
-            let (k, dir) = self.local_observed.remove(i);
-            if server.is_local()
-                && let Some(slot) = self.by_dir.get_mut(&k.0).and_then(|m| m.get_mut(k.1.as_ref()))
-                && *slot == Branch::Observed
-            {
-                *slot = Branch::LocalReading;
-                local_batch.push((server_key.clone(), dir));
-            }
-        }
-        if !local_batch.is_empty() {
-            let keys: Vec<BranchKey> = local_batch.iter().map(|(srv, dir)| branch_key(srv, dir)).collect();
-            let (landed, has_landed, wake) =
-                (Arc::clone(&self.landed), Arc::clone(&self.has_landed), waker.cloned());
-            let spawned = rune::task::spawn("inbox-local-branch", move || {
-                let results: Vec<BranchResult> = local_batch
-                    .into_iter()
-                    .map(|(srv, dir)| {
-                        let branch = read_local_git_head(Path::new(&dir));
-                        (srv, dir, Ok(branch))
-                    })
-                    .collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut local_batch: Vec<(ServerKey, String)> = Vec::new();
+            let mut i = 0;
+            while i < self.local_observed.len() {
+                if self.local_observed[i].0.0 != *server_key {
+                    i += 1;
+                    continue;
+                }
+                let (k, dir) = self.local_observed.remove(i);
+                if server.is_local()
+                    && let Some(slot) = self.by_dir.get_mut(&k.0).and_then(|m| m.get_mut(k.1.as_ref()))
+                    && *slot == Branch::Observed
                 {
-                    let mut guard = landed.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.extend(results);
-                    has_landed.store(true, Ordering::Release);
+                    *slot = Branch::LocalReading;
+                    local_batch.push((server_key.clone(), dir));
                 }
-                if let Some(w) = wake {
-                    w();
-                }
-            });
-            if spawned.is_err() {
-                for k in keys {
-                    if let Some(slot) = self.by_dir.get_mut(&k.0).and_then(|m| m.get_mut(k.1.as_ref()))
-                        && *slot == Branch::LocalReading
+            }
+            if !local_batch.is_empty() {
+                let keys: Vec<BranchKey> = local_batch.iter().map(|(srv, dir)| branch_key(srv, dir)).collect();
+                let (landed, has_landed, wake) =
+                    (Arc::clone(&self.landed), Arc::clone(&self.has_landed), waker.cloned());
+                let spawned = rune::task::spawn("inbox-local-branch", move || {
+                    let results: Vec<BranchResult> = local_batch
+                        .into_iter()
+                        .map(|(srv, dir)| {
+                            let branch = read_local_git_head(Path::new(&dir));
+                            (srv, dir, Ok(branch))
+                        })
+                        .collect();
                     {
-                        *slot = Branch::Observed;
+                        let mut guard = landed.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.extend(results);
+                        has_landed.store(true, Ordering::Release);
+                    }
+                    if let Some(w) = wake {
+                        w();
+                    }
+                });
+                if spawned.is_err() {
+                    for k in keys {
+                        if let Some(slot) = self.by_dir.get_mut(&k.0).and_then(|m| m.get_mut(k.1.as_ref()))
+                            && *slot == Branch::LocalReading
+                        {
+                            *slot = Branch::Observed;
+                        }
                     }
                 }
             }
@@ -715,11 +726,20 @@ impl Branches {
                     )
                     .await
                     .map_err(|_| ())
-                    .map(|(branch, detached)| match GitHead::from_vcs(branch, detached) {
-                        // A cold server can answer before the VCS plugin registers. Use the
-                        // same off-thread HEAD read as local Home rows until the SSE update.
-                        GitHead::None if server.is_local() => read_local_git_head(Path::new(&dir_spawn)),
-                        head => head,
+                    .map(|(branch, detached)| {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            match GitHead::from_vcs(branch, detached) {
+                                // A cold server can answer before the VCS plugin registers. Use the
+                                // same off-thread HEAD read as local Home rows until the SSE update.
+                                GitHead::None if server.is_local() => read_local_git_head(Path::new(&dir_spawn)),
+                                head => head,
+                            }
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            GitHead::from_vcs(branch, detached)
+                        }
                     });
                 {
                     let mut guard = landed.lock().unwrap_or_else(|e| e.into_inner());
