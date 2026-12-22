@@ -58,6 +58,15 @@ export const Plugin = Schema.Union([
 export const DiffSource = Schema.Union([Vcs.Mode, Schema.Literal("turn")])
 export type DiffSource = Schema.Schema.Type<typeof DiffSource>
 
+export const CopyMode = Schema.Literals(["manual", "select", "primary", "both"])
+export type CopyMode = Schema.Schema.Type<typeof CopyMode>
+
+export function copyMode(config: Pick<Info, "terminal">): CopyMode {
+  if (config.terminal?.copy) return config.terminal.copy
+  if (process.platform === "win32") return "manual"
+  return process.platform === "linux" ? "both" : "select"
+}
+
 export const Cursor = Schema.Struct({
   style: Schema.optional(Schema.Literals(["block", "underline", "line", "default"])).annotate({
     description: "Cursor shape. Use 'default' to preserve the terminal setting",
@@ -132,8 +141,9 @@ export const Info = Schema.Struct({
   terminal: Schema.optional(
     Schema.Struct({
       title: Schema.optional(Schema.Boolean).annotate({ description: "Update the terminal window title" }),
-      copy: Schema.optional(Schema.Literals(["manual", "select"])).annotate({
-        description: "Copy text manually or immediately after selecting it",
+      copy: Schema.optional(CopyMode).annotate({
+        description:
+          "Copy text manually, or on selection to the clipboard ('select'), the primary selection for middle-click paste ('primary'), or both",
       }),
     }),
   ).annotate({ description: "Terminal integration settings" }),
@@ -147,6 +157,9 @@ export const Info = Schema.Struct({
       }),
       image_preview: Schema.optional(Schema.Boolean).annotate({
         description: "Show image attachment previews above the prompt input",
+      }),
+      hints: Schema.optional(Schema.Boolean).annotate({
+        description: "Show the agent and command palette shortcut hints under the prompt input",
       }),
     }),
   ).annotate({ description: "Prompt input behavior" }),
@@ -422,6 +435,12 @@ export function useNewDesigns() {
 export function useSessionFindExperiment() {
   const config = useConfig()
   return () => config.data.experimental?.["session-find"] === true
+}
+
+/** Reactive accessor for the temporary "compaction_fold" experiment. */
+export function useCompactionFoldExperiment() {
+  const config = useConfig()
+  return () => config.data.experimental?.compaction_fold === true
 }
 
 /** Reactive accessor for the temporary "client-mcp" experiment. */

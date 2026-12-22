@@ -1,5 +1,6 @@
 export * as PhotonNormalize from "./photon-normalize.js"
 
+import { base64ToBytes } from "@opencode/util/base64"
 import photonWasm from "#photon-wasm"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -62,7 +63,9 @@ function hasTransparency(pixels: Uint8Array, width: number, height: number) {
 export function normalize(photon: Photon, content: Content, limits: Readonly<Limits>): Result {
   let decoded: InstanceType<Photon["PhotonImage"]>
   try {
-    decoded = photon.PhotonImage.new_from_byteslice(Buffer.from(content.content, "base64"))
+    const raw = base64ToBytes(content.content)
+    if (raw.length === 0) return { _tag: "DecodeError" }
+    decoded = photon.PhotonImage.new_from_byteslice(raw)
   } catch {
     return { _tag: "DecodeError" }
   }

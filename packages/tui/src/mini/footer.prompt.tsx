@@ -16,7 +16,8 @@ import {
   type PasteEvent,
   type TextareaRenderable,
 } from "@opentui/core"
-import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
 import { deleteCells, normalizePromptContent } from "../prompt/content"
 import { deduplicatePromptImages, promptAttachmentLabel } from "../prompt/attachment"
 import { resolvePastedAttachments } from "../component/prompt/local-attachment"
@@ -463,7 +464,7 @@ export function createPromptState(input: PromptInput): PromptState {
         const url = pathToFileURL(path.resolve(input.directory(), item))
         let filename = item
         if (next.lineRange && !item.endsWith("/")) {
-          filename = `${item}#${next.lineRange.startLine}${next.lineRange.endLine ? `-${next.lineRange.endLine}` : ""}`
+          filename = `${item}#${next.lineRange.startLine}${next.lineRange.endLine === undefined ? "-" : next.lineRange.endLine !== next.lineRange.startLine ? `-${next.lineRange.endLine}` : ""}`
           url.searchParams.set("start", String(next.lineRange.startLine))
           if (next.lineRange.endLine !== undefined) {
             url.searchParams.set("end", String(next.lineRange.endLine))

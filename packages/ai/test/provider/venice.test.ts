@@ -1,7 +1,9 @@
+import { resolve } from "../../src/route/credential.js"
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LanguageModel, Message } from "../../src/effect.js"
+import { ai, Message } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { OpenAI } from "../../src/providers/openai.js"
 import { Venice } from "../../src/providers/venice.js"
@@ -11,6 +13,7 @@ import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const model = Venice.venice({ apiKey: "fixture" }).model("fixture-model")
 const frame = (delta: Record<string, unknown>, finish_reason: string | null = null) => ({
@@ -23,14 +26,14 @@ it.effect("Venice owns its endpoint, environment auth, aliases, and SDK-compatib
     expect(selected.api.name).toBe("chat-completions")
     const request = ai.request({ model: selected, prompt: "Hello", affinity: "session-123" })
     const compiled = yield* compileRequest(request)
-    const url = Endpoint.render(selected.api, { request, body: compiled.body }).toString()
+    const url = (yield* Endpoint.render(internal(selected.api), { request, body: compiled.body })).toString()
     expect(url).toBe("https://api.venice.ai/api/v1/chat/completions")
     expect(selected.provider).toBe("venice")
     expect(compiled.body.venice_parameters).toEqual({ include_venice_system_prompt: false })
     expect(compiled.body.prompt_cache_key).toBe("session-123")
     expect(compiled.body.store).toBeUndefined()
     expect(compiled.body.stream_options).toEqual({ include_usage: true })
-    const headers = yield* selected.api.auth.apply({
+    const headers = yield* resolve(internal(selected.api).auth, selected.auth).apply({
       request,
       method: "POST",
       url,
@@ -42,8 +45,12 @@ it.effect("Venice owns its endpoint, environment auth, aliases, and SDK-compatib
       baseURL: "https://gateway.example/v1",
       queryParams: { deployment: "private" },
     }).model("qwen3-6-27b")
-    const custom = LanguageModel.update(base, { api: base.api.with({ auth: Auth.header("x-key", "fixture") }) })
-    expect(Endpoint.render(custom.api, { request, body: compiled.body }).toString()).toBe(
+    const custom = languageModel({
+      ...base,
+      auth: undefined,
+      api: base.api.with({ auth: Auth.header("x-key", "fixture") }),
+    })
+    expect((yield* Endpoint.render(internal(custom.api), { request, body: compiled.body })).toString()).toBe(
       "https://gateway.example/v1/chat/completions?deployment=private",
     )
   }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { VENICE_API_KEY: "fixture" } })))),
@@ -57,7 +64,7 @@ it.effect("Venice lowers typed options, model defaults, and explicit reasoning o
         prompt: "Hello",
         maxTokens: 200,
         topK: 20,
-        providerOptions: {
+        native: {
           reasoningEffort: "future-effort",
           reasoning: { effort: "high", enabled: true, summary: "concise" },
           veniceParameters: { includeVeniceSystemPrompt: true, enableWebSearch: "auto", stripThinkingResponse: false },
@@ -100,9 +107,8 @@ it.effect("Venice lowers typed options, model defaults, and explicit reasoning o
     expect(compiled.body.reasoning_effort).toBeUndefined()
     expect(compiled.body.max_tokens).toBeUndefined()
     expect(
-      (yield* compileRequest(
-        ai.request({ model, prompt: "Hello", providerOptions: { reasoning: { enabled: false } } }),
-      )).body.reasoning,
+      (yield* compileRequest(ai.request({ model, prompt: "Hello", native: { reasoning: { enabled: false } } }))).body
+        .reasoning,
     ).toEqual({ enabled: false })
     expect(
       (yield* compileRequest(ai.request({ model, prompt: "Hello", cache: "none", affinity: "session-123" }))).body
@@ -224,8 +230,8 @@ it.effect("Venice keeps late Gemini signatures attached to the correct parallel 
       ),
     )
     expect(response.toolCalls).toHaveLength(2)
-    expect(response.toolCalls[0].providerMetadata?.venice?.thoughtSignature).toBe("signed-first-call")
-    expect(response.toolCalls[1].providerMetadata?.venice?.thoughtSignature).toBeUndefined()
+    expect(response.toolCalls[0].native?.venice?.thoughtSignature).toBe("signed-first-call")
+    expect(response.toolCalls[1].native?.venice?.thoughtSignature).toBeUndefined()
     const replay = yield* compileRequest(ai.request({ model, messages: [Message.user("Lookup"), response.message] }))
     expect(replay.body.messages).toEqual(
       expect.arrayContaining([
@@ -253,7 +259,7 @@ it.effect("Venice preserves message signatures even for identical answers and em
       model,
       messages: [
         Message.assistant([
-          { type: "text", text: "42", providerMetadata: { venice: { messageThoughtSignature: "first-signature" } } },
+          { type: "text", text: "42", native: { venice: { messageThoughtSignature: "first-signature" } } },
         ]),
         Message.assistant(""),
         response.message,
@@ -343,7 +349,7 @@ it.effect("Venice maps cache-write usage and retains the raw wire spelling", () 
           cacheWriteInputTokens: 30,
           reasoningTokens: 10,
         })
-        expect(response.usage?.providerMetadata?.venice).toMatchObject({
+        expect(response.usage?.native?.venice).toMatchObject({
           prompt_tokens_details: { cache_creation_input_tokens: 30 },
         })
       }),
@@ -376,5 +382,46 @@ it.effect("Venice surfaces HTTP string errors and streaming validation details w
       expect(streamed.failure.message).toContain("reasoning.effort: Unsupported value")
       expect(JSON.parse(streamed.failure.reason.body ?? "{}")).toEqual(payload)
     }
+  }),
+)
+
+it.effect("Venice Chat preserves toolChoice.disableParallelToolUse when native.parallelToolCalls is omitted", () =>
+  Effect.gen(function* () {
+    const tools = [{ name: "lookup", description: "Look up a value", inputSchema: { type: "object", properties: {} } }]
+    const disabled = yield* compileRequest(
+      ai.request({
+        model,
+        prompt: "Hello",
+        tools,
+        toolChoice: { type: "auto", disableParallelToolUse: true },
+      }),
+    )
+    expect(disabled.body.parallel_tool_calls).toBe(false)
+
+    const overridden = yield* compileRequest(
+      ai.request({
+        model,
+        prompt: "Hello",
+        tools,
+        toolChoice: { type: "auto", disableParallelToolUse: true },
+        native: { parallelToolCalls: true },
+      }),
+    )
+    expect(overridden.body.parallel_tool_calls).toBe(true)
+  }),
+)
+
+it.effect("Venice sends the typed promptCacheKey option and omits it when caching is disabled", () =>
+  Effect.gen(function* () {
+    const compiled = yield* compileRequest(
+      ai.request({ model, prompt: "Hello", affinity: "session-123", native: { promptCacheKey: "explicit-key" } }),
+    )
+    expect(compiled.body.promptCacheKey).toBeUndefined()
+    expect(compiled.body.prompt_cache_key).toBe("explicit-key")
+
+    const disabled = yield* compileRequest(
+      ai.request({ model, prompt: "Hello", cache: "none", native: { promptCacheKey: "explicit-key" } }),
+    )
+    expect(disabled.body.prompt_cache_key).toBeUndefined()
   }),
 )

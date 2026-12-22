@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { OpenCode } from "@opencode/client"
 import { Database } from "@opencode/core/database/database"
 import { Global } from "@opencode/util/global"
-import { Context, Effect } from "effect"
+import { Context, Effect, Logger, References } from "effect"
 import { tempGlobalLayer } from "../../core/test/fixture/global"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -25,6 +25,7 @@ const boot = Effect.gen(function* () {
   const db = Context.get(server.context, Database.Service).db
   return {
     db,
+    handler: server.handler,
     location: { directory: dir.path },
     request: (method: string, route: string, body?: unknown) =>
       Effect.promise(async () => {
@@ -79,5 +80,26 @@ it.live("other defects answer 500 with a ref, and unknown routes keep their 404"
     })
 
     expect((yield* server.request("GET", "/api/does-not-exist")).status).toBe(404)
+  }),
+)
+
+it.live("the defect log redacts credentials in the request's query", () =>
+  Effect.gen(function* () {
+    const server = yield* boot
+    const session = yield* Effect.promise(() => server.api.session.create({ location: server.location }))
+    const routes: unknown[] = []
+    const logger = Logger.make((options) => {
+      routes.push(options.fiber.getRef(References.CurrentLogAnnotations).route)
+    })
+    yield* server.db.run("CREATE TEMP TABLE session_v2 (shadow text)").pipe(Effect.orDie)
+    const response = yield* Effect.promise(() =>
+      server.handler(
+        new Request(`http://opencode.local/api/session/${session.id}?ticket=1.secret&auth_token=b3BlbmNvZGU6c2VjcmV0`),
+        Context.make(Logger.CurrentLoggers, new Set([logger])),
+      ),
+    )
+    yield* server.db.run("DROP TABLE temp.session_v2").pipe(Effect.orDie)
+    expect(response.status).toBe(500)
+    expect(routes).toContain(`GET /api/session/${session.id}?ticket=REDACTED&auth_token=REDACTED`)
   }),
 )

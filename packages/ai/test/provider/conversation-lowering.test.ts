@@ -14,7 +14,7 @@ it.effect("conversation lowering excludes generation settings and tool definitio
         messages: [Message.user("hello"), Message.assistant("hi")],
         maxTokens: 100,
         temperature: 0.5,
-        providerOptions: { store: false },
+        native: { store: false },
         tools: [{ name: "unsupported", description: "Generation only", inputSchema: {}, native: { unsupported: {} } }],
       }),
       { id: "open-responses", name: "Open Responses" },

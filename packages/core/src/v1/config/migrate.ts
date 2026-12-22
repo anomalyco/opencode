@@ -124,8 +124,9 @@ export function migrateProvider(sourceID: string, info: ConfigProviderV1.Info) {
 }
 
 function migrateStandardProvider(info: ConfigProviderV1.Info) {
-  // V1 `setCacheKey` toggled `prompt_cache_key` for the whole provider; it is not a provider package setting.
-  const { setCacheKey, ...rest } = info.options ?? {}
+  // V1 `setCacheKey` toggled `prompt_cache_key` for the whole provider, and `enterpriseUrl` configured Copilot sign-in,
+  // which now keeps it with the credential. Neither is a provider package setting.
+  const { setCacheKey, enterpriseUrl: _, ...rest } = info.options ?? {}
   const options = ConfigProviderOptionsV1.provider(rest)
   return {
     name: info.name,
@@ -253,7 +254,10 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | un
     capabilities,
     headers: info.headers,
     body: migrated?.body,
-    variants: info.variants && Object.entries(info.variants).map(([id, options]) => ({ id, ...split(options) })),
+    // V1 `disabled` hid a variant from the picker; it is not a provider option.
+    variants:
+      info.variants &&
+      Object.entries(info.variants).map(([id, { disabled: _, ...options }]) => ({ id, ...split(options) })),
     cost: costs,
     disabled: info.status === "deprecated" ? true : undefined,
     limit: info.limit && {

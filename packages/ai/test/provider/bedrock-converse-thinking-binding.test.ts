@@ -1,9 +1,10 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LanguageModel, type GenerationOptionsFields } from "../../src/effect.js"
+import { ai, type LanguageModel, type GenerationOptionsFields } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { it } from "../lib/effect.js"
+import { languageModel } from "../lib/model.js"
 
 const binding = { prefix_mismatch_behavior: "drop_block" }
 const beta = ["thinking-binding-controls-2026-08-01"]
@@ -30,6 +31,8 @@ describe("Bedrock Converse thinking block binding", () => {
     "anthropic.claude-mythos-5-1",
     "us.anthropic.claude-opus-5-5",
     "global.anthropic.claude-sonnet-5-5",
+    "global.anthropic.claude-opus-5-6",
+    "global.anthropic.claude-sonnet-5-6",
     "anthropic.claude-opus-6",
   ]) {
     it.effect(`defaults adaptive thinking to drop_block with the beta for ${id}`, () =>
@@ -87,20 +90,50 @@ describe("Bedrock Converse thinking block binding", () => {
     }),
   )
 
-  it.effect("honors the compatibility override in both directions", () =>
+  it.effect("honors the capability override in both directions", () =>
     Effect.gen(function* () {
       const arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123"
       expect(yield* fields(bedrock(arn))).toBeUndefined()
       expect(
-        yield* fields(LanguageModel.update(bedrock(arn), { compatibility: { supportsThinkingBlockBinding: true } })),
+        yield* fields(languageModel({ ...bedrock(arn), capabilities: { reasoning: { blockBinding: true } } })),
       ).toEqual({ thinking: { type: "adaptive", block_binding: binding }, anthropic_beta: beta })
       expect(
         yield* fields(
-          LanguageModel.update(bedrock("global.anthropic.claude-fable-5-1"), {
-            compatibility: { supportsThinkingBlockBinding: false },
+          languageModel({
+            ...bedrock("global.anthropic.claude-fable-5-1"),
+            capabilities: { reasoning: { blockBinding: false } },
           }),
         ),
       ).toBeUndefined()
+    }),
+  )
+
+  it.effect("adds the thinking-titles beta only when display is titles", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* fields(
+          bedrock("global.anthropic.claude-opus-5-6", { thinking: { type: "adaptive", display: "titles" } }),
+        ),
+      ).toEqual({
+        thinking: { type: "adaptive", display: "titles", block_binding: binding },
+        anthropic_beta: ["thinking-binding-controls-2026-08-01", "thinking-display-titles-2026-12-01"],
+      })
+      expect(
+        yield* fields(
+          bedrock("global.anthropic.claude-opus-4-8", { thinking: { type: "adaptive", display: "titles" } }),
+        ),
+      ).toEqual({
+        thinking: { type: "adaptive", display: "titles" },
+        anthropic_beta: ["thinking-display-titles-2026-12-01"],
+      })
+      expect(
+        yield* fields(
+          bedrock("global.anthropic.claude-opus-5-6", { thinking: { type: "adaptive", display: "summarized" } }),
+        ),
+      ).toEqual({
+        thinking: { type: "adaptive", display: "summarized", block_binding: binding },
+        anthropic_beta: beta,
+      })
     }),
   )
 })

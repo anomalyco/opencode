@@ -3,20 +3,9 @@ import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
 import { OpenAIImages } from "../protocols/openai-images.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { SystemOne } from "../protocols/system-one.js"
-import { cacheControl } from "../protocols/utils/cache.js"
 import { Provider } from "../provider.js"
-import { Protocol } from "../route/protocol.js"
-import type { OpenAIProviderOptionsInput } from "./openai-options.js"
-import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
-
-const protocol = Protocol.make({
-  id: "digitalocean-chat",
-  body: {
-    schema: OpenAIChat.protocol.body.schema,
-    from: (request) => OpenAIChat.fromRequest(request, { cacheControl: cacheControl() }),
-  },
-  stream: OpenAIChat.protocol.stream,
-})
+import type { OpenAINativeOptionsInput } from "./openai-options.js"
+import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export const digitalocean = Provider.make({
   id: "digitalocean",
@@ -24,11 +13,10 @@ export const digitalocean = Provider.make({
   auth: Provider.apiKey(["DIGITALOCEAN_ACCESS_TOKEN", "DIGITALOCEAN_API_KEY", "DO_INFERENCE_API_KEY"]),
   apis: {
     language: [
-      { ...OpenAIChat.api, protocol }.with<OpenAIProviderOptionsInput>({
-        capabilities: { cache: { affinity: true } },
-        cachePolicy: "auto",
+      OpenAIChat.api.with<OpenAINativeOptionsInput>({
+        capabilities: { cache: { affinity: true, explicit: true } },
       }),
-      OpenResponses.api.with<OpenResponsesProviderOptionsInput>({ options: statelessResponses }),
+      OpenResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),
     ],
     image: OpenAIImages.api,
     embedding: OpenAIEmbeddings.api,

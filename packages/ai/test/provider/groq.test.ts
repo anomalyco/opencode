@@ -1,16 +1,18 @@
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LanguageModel, Message } from "../../src/effect.js"
+import { ai, Message } from "../../src/effect.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
 import { Groq } from "../../src/providers/groq.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { weatherTool } from "../recorded-scenarios.js"
+import { languageModel } from "../lib/model.js"
 
 it.effect("Groq reuses Chat streaming and defaults to parsed reasoning", () =>
   Effect.gen(function* () {
     const model = Groq.groq({ apiKey: "fixture" }).model("llama-3.3-70b-versatile")
-    expect(model.api.protocol.stream).toBe(OpenAIChat.protocol.stream)
+    expect(internal(model.api).protocol.stream).toBe(OpenAIChat.protocol.stream)
     expect(model.api.baseURL).toBe("https://api.groq.com/openai/v1")
     const compiled = yield* compileRequest(ai.request({ model, prompt: "Hello", tools: [weatherTool], maxTokens: 64 }))
     expect(compiled.body).toMatchObject({
@@ -26,8 +28,8 @@ it.effect("Groq reuses Chat streaming and defaults to parsed reasoning", () =>
 
 it.effect("Groq lowers its own options for custom catalog identities and endpoints", () =>
   Effect.gen(function* () {
-    const model = LanguageModel.update(
-      Groq.model("qwen/qwen3.6-27b", {
+    const model = languageModel({
+      ...Groq.model("qwen/qwen3.6-27b", {
         apiKey: "fixture",
         baseURL: "https://gateway.example/v1",
         headers: { "x-client": "test" },
@@ -37,14 +39,14 @@ it.effect("Groq lowers its own options for custom catalog identities and endpoin
         serviceTier: "flex",
         user: "test-user",
       }),
-      { provider: "custom-groq" },
-    )
+      provider: "custom-groq",
+    })
     const compiled = yield* compileRequest(
       ai.request({
         model,
         prompt: "Hello",
         tools: [weatherTool],
-        providerOptions: { parallelToolCalls: false, includeReasoning: false },
+        native: { parallelToolCalls: false, includeReasoning: false },
       }),
     )
     expect(model.api.baseURL).toBe("https://gateway.example/v1")
@@ -76,7 +78,7 @@ it.effect("Groq honors disableParallelToolUse and sends parallel_tool_calls only
     )
     expect(withTools.body.parallel_tool_calls).toBe(false)
     const withoutTools = yield* compileRequest(
-      ai.request({ model, prompt: "Hello", providerOptions: { parallelToolCalls: true } }),
+      ai.request({ model, prompt: "Hello", native: { parallelToolCalls: true } }),
     )
     expect(withoutTools.body).not.toHaveProperty("parallel_tool_calls")
   }),
@@ -97,7 +99,7 @@ it.effect("Groq replays reasoning only when present and preserves explicit reaso
           Message.assistant("Answer only"),
           Message.user("Continue"),
         ],
-        providerOptions: { reasoningEffort: "low", includeReasoning: false },
+        native: { reasoningEffort: "low", includeReasoning: false },
       }),
     )
     expect(compiled.body).toMatchObject({ reasoning_effort: "low", include_reasoning: false })
@@ -126,7 +128,7 @@ it.effect("Groq validates option types", () =>
       ai.request({
         model: Groq.groq({ apiKey: "fixture" }).model("qwen"),
         prompt: "Hello",
-        providerOptions: { includeReasoning: "false" },
+        native: { includeReasoning: "false" },
       }),
     ).pipe(Effect.flip)
     expect(error.reason._tag).toBe("InvalidRequest")

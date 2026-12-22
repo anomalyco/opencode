@@ -2,11 +2,12 @@ import { describe, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { renderHelp } from "./fixture/help"
 
-describe("upgrade command", () => {
+describe.concurrent("upgrade command", () => {
   test("is registered in root help and documents its options", async () => {
-    const root = await cli(["--help"], {}, "../src/index.ts")
-    const help = await cli(["upgrade", "--help"], {}, "../src/index.ts")
+    const root = await renderHelp(["--help"])
+    const help = await renderHelp(["upgrade", "--help"])
     expect(root.exitCode).toBe(0)
     expect(root.stdout).toContain("upgrade")
     expect(help.exitCode).toBe(0)

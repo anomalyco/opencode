@@ -10,6 +10,7 @@ interface Box {
 interface LayoutContext {
   displayMode: boolean
   compactScripts: boolean
+  inline: boolean
   style?: MathStyle
   variant?: MathVariant
 }
@@ -71,10 +72,77 @@ const subscripts: Readonly<Record<string, string>> = {
   x: "ₓ",
 }
 
+// Inline math has no room for stacked scripts, so it also takes the characters that read well only at text size.
+const inlineSuperscripts: Readonly<Record<string, string>> = {
+  a: "ᵃ",
+  b: "ᵇ",
+  c: "ᶜ",
+  d: "ᵈ",
+  e: "ᵉ",
+  f: "ᶠ",
+  g: "ᵍ",
+  h: "ʰ",
+  j: "ʲ",
+  k: "ᵏ",
+  l: "ˡ",
+  m: "ᵐ",
+  o: "ᵒ",
+  p: "ᵖ",
+  r: "ʳ",
+  s: "ˢ",
+  t: "ᵗ",
+  u: "ᵘ",
+  v: "ᵛ",
+  w: "ʷ",
+  x: "ˣ",
+  y: "ʸ",
+  z: "ᶻ",
+  A: "ᴬ",
+  B: "ᴮ",
+  D: "ᴰ",
+  E: "ᴱ",
+  G: "ᴳ",
+  H: "ᴴ",
+  I: "ᴵ",
+  J: "ᴶ",
+  K: "ᴷ",
+  L: "ᴸ",
+  M: "ᴹ",
+  N: "ᴺ",
+  O: "ᴼ",
+  P: "ᴾ",
+  R: "ᴿ",
+  T: "ᵀ",
+  U: "ᵁ",
+  V: "ⱽ",
+  W: "ᵂ",
+  α: "ᵅ",
+  β: "ᵝ",
+  γ: "ᵞ",
+  δ: "ᵟ",
+  ε: "ᵋ",
+  θ: "ᶿ",
+  ι: "ᶥ",
+  ϕ: "ᵠ",
+  φ: "ᵠ",
+  χ: "ᵡ",
+  "′": "′",
+}
+
+const inlineSubscripts: Readonly<Record<string, string>> = {
+  β: "ᵦ",
+  γ: "ᵧ",
+  ρ: "ᵨ",
+  ϕ: "ᵩ",
+  φ: "ᵩ",
+  χ: "ᵪ",
+}
+
 export function layoutMath(node: MathNode, options: RenderLatexOptions = {}): MathLayout {
   const context: LayoutContext = {
     displayMode: options.displayMode ?? true,
     compactScripts: options.compactScripts ?? true,
+    inline: options.inline ?? false,
     ...(options.color ? { style: { color: options.color } } : {}),
   }
   return asPublicLayout(layoutNode(node, context))
@@ -188,8 +256,8 @@ function layoutScripts(node: Extract<MathNode, { type: "scripts" }>, context: La
 
   const base = layoutNode(node.base, context)
   if (context.compactScripts && base.height === 1) {
-    const superscript = mapScript(superscriptNode ? simpleNodeText(superscriptNode) : "", superscripts)
-    const subscript = mapScript(subscriptNode ? simpleNodeText(subscriptNode) : "", subscripts)
+    const superscript = superscriptNode ? scriptText(superscriptNode, true, context.inline) : ""
+    const subscript = subscriptNode ? scriptText(subscriptNode, false, context.inline) : ""
     if (superscript !== undefined && subscript !== undefined) {
       return hpack([base, textBox(superscript + subscript, context.style)])
     }
@@ -554,11 +622,15 @@ function simpleNodeText(node: MathNode): string | undefined {
   return undefined
 }
 
-function mapScript(value: string | undefined, table: Readonly<Record<string, string>>): string | undefined {
+/** A script as Unicode super- or subscript characters, or undefined when one of its characters has none. */
+export function scriptText(node: MathNode, superscript: boolean, inline: boolean): string | undefined {
+  const value = simpleNodeText(node)
   if (value === undefined) return undefined
+  const table = superscript ? superscripts : subscripts
+  const extra = inline ? (superscript ? inlineSuperscripts : inlineSubscripts) : undefined
   let result = ""
   for (const char of value) {
-    const mapped = table[char]
+    const mapped = table[char] ?? extra?.[char]
     if (!mapped) return undefined
     result += mapped
   }

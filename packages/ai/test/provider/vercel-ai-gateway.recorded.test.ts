@@ -1,7 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent } from "../../src/effect.js"
-import { isRetryable } from "../../src/provider-error.js"
 import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { recordedTests } from "../recorded-test.js"
 import { expectWeatherToolLoop, goldenWeatherToolLoopRequest, runWeatherToolLoop } from "../recorded-scenarios.js"
@@ -67,13 +66,11 @@ for (const item of [
             maxTokens: 2048,
             temperature: false,
           }),
-          providerOptions: item.options,
+          native: item.options,
         })
         expectWeatherToolLoop(events)
         expect(
-          events
-            .filter((event) => event.type === "finish")
-            .every((event) => event.providerMetadata?.gateway !== undefined),
+          events.filter((event) => event.type === "finish").every((event) => event.native?.gateway !== undefined),
         ).toBe(true)
         if (item.reasoning) expect(events.some((event) => event.type === "reasoning-end")).toBe(true)
       }),
@@ -100,7 +97,7 @@ recorded.effect(
         )
         .pipe(Effect.flip)
       expect(error.reason.http?.status).toBe(401)
-      expect(isRetryable(error)).toBe(false)
+      expect(error.isRetryable).toBe(false)
     }),
   30_000,
 )
@@ -123,7 +120,7 @@ recorded.effect(
         ],
         prompt: "Confirm.",
         maxTokens: 32,
-        providerOptions: { gateway: { only: ["anthropic"] } },
+        native: { gateway: { only: ["anthropic"] } },
       })
       yield* ai.generate(request)
       const second = yield* ai.generate(request)

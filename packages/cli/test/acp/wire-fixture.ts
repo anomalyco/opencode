@@ -511,23 +511,16 @@ export async function startWire(options: WireOptions = {}) {
       ),
     })
 
-  const until = <T>(read: () => T | undefined | false, description = "condition", timeout = 5_000) => {
+  // Re-checks whenever the fixture's state changes; a condition that never holds hangs until the test timeout.
+  const until = <T>(read: () => T | undefined | false, _description = "condition") => {
     const initial = read()
     if (initial !== undefined && initial !== false) return Promise.resolve(initial)
-    return new Promise<T>((resolve, reject) => {
+    return new Promise<T>((resolve) => {
       const check = () => {
         const value = read()
         if (value === undefined || value === false) return
-        cleanup()
-        resolve(value)
-      }
-      const timer = setTimeout(() => {
-        cleanup()
-        reject(new Error(`timed out waiting for ${description}`))
-      }, timeout)
-      const cleanup = () => {
-        clearTimeout(timer)
         waiters.delete(check)
+        resolve(value)
       }
       waiters.add(check)
     })

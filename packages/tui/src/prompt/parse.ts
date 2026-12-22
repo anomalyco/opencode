@@ -6,7 +6,8 @@ export function parseFileLineRange(input: string) {
   if (!match) return { base: input }
 
   const startLine = Number(match[1])
-  const endLine = match[2] && startLine < Number(match[2]) ? Number(match[2]) : undefined
+  // `#7` is one line; `#7-` runs to the end of the file.
+  const endLine = match[2] === undefined ? startLine : Number(match[2]) >= startLine ? Number(match[2]) : undefined
   return { base: input.slice(0, hash), lineRange: { startLine, endLine } }
 }
 

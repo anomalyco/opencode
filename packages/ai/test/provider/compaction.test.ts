@@ -38,7 +38,7 @@ for (const model of [
       const request = ai.request({
         model,
         prompt: "hello",
-        providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
+        native: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
       })
       const first = yield* generateResponse(request)
       expect(first.message.content).toHaveLength(1)
@@ -51,7 +51,7 @@ for (const model of [
         .generate({
           ...request,
           model: XAI.xai({ apiKey: "test" }).model("grok-4.6"),
-          providerOptions: {},
+          native: {},
           messages: [message],
         })
         .pipe(Effect.flip)
@@ -79,7 +79,7 @@ testEffect(
     const error = yield* ai
       .generate(ai.request({ model: OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"), prompt: "hello" }))
       .pipe(Effect.flip)
-    expect(error.reason._tag).toBe("InvalidProviderOutput")
+    expect(error.reason._tag).toBe("InvalidOutput")
     expect(error.reason.body).toContain("cmp_bad")
   }),
 )
@@ -115,7 +115,7 @@ for (const completed of [false, true]) {
         return
       }
       const error = yield* ai.generate(request).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("Cannot recover a compaction checkpoint")
       expect(error.reason.body).toContain("response.completed")
       expect(error.reason.http?.status).toBe(200)

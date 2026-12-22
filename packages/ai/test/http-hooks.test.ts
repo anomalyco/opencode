@@ -11,20 +11,20 @@ import { handlerFetch } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
 // Every Promise method that talks to a provider must send its requests through the caller's `middleware`. The
-// Promise client runs the Effect API under `RequestExecutor.withMiddleware`, so this covers the Effect side too.
+// Promise client runs the Effect API under `AI.withMiddleware`, so this covers the Effect side too.
 // Adding a method to the client fails "lists every method" until it is listed here: as a provider call, with a way to
 // call it, or as a local helper.
 
 const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" })
-const video = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" }).model("grok-imagine-video-1.5", {
+const video = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" }).video("grok-imagine-video-1.5", {
   api: "xai-video",
 })
-const transcription = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).model(
+const transcription = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).transcription(
   "universal-2",
   { api: "assemblyai-transcription" },
 )
 const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3]), "audio/mpeg")
-const image = openai.model("gpt-image-2", { api: "openai-images" })
+const image = openai.image("gpt-image-2", { api: "openai-images" })
 const chat = { model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }
 
 type Client = ReturnType<typeof AI.make>
@@ -33,7 +33,6 @@ type Call = (ai: Client, middleware: FetchMiddleware) => Promise<unknown> | Asyn
 const providerCalls: Record<string, Call> = {
   generate: (ai, middleware) => ai.generate(chat, { middleware }),
   text: (ai, middleware) => ai.text(chat, { middleware }),
-  object: (ai, middleware) => ai.object({ ...chat, schema: { type: "object" } }, { middleware }),
   stream: (ai, middleware) => ai.stream(chat, { middleware }),
   loop: (ai, middleware) => ai.loop(chat, { middleware }),
   compact: (ai, middleware) =>
@@ -47,7 +46,7 @@ const providerCalls: Record<string, Call> = {
   "decision.generate": (ai, middleware) =>
     ai.decision.generate(
       {
-        model: openai.model("gpt-6-luna", { api: "openai-decisions" }),
+        model: openai.decision("gpt-6-luna", { api: "openai-decisions" }),
         input: "Is this a greeting? hello",
         questions: [{ name: "greeting", type: "choice", instructions: "Greeting?", choices: [{ value: true }] }],
       },
@@ -55,31 +54,32 @@ const providerCalls: Record<string, Call> = {
     ),
   "embedding.generate": (ai, middleware) =>
     ai.embedding.generate(
-      { model: openai.model("text-embedding-3-small", { api: "openai-embeddings" }), values: ["hello"] },
+      { model: openai.embedding("text-embedding-3-small", { api: "openai-embeddings" }), values: ["hello"] },
       { middleware },
     ),
+  "video.generate": (ai, middleware) => ai.video.generate({ model: video, prompt: "A balloon" }, { middleware }),
+  "video.stream": (ai, middleware) => ai.video.stream({ model: video, prompt: "A balloon" }, { middleware }),
   "video.start": (ai, middleware) => ai.video.start({ model: video, prompt: "A balloon" }, { middleware }),
   "video.status": (ai, middleware) => ai.video.status(video, "job", { middleware }),
   "video.result": (ai, middleware) => ai.video.result(video, "job", { middleware }),
   "video.cancel": (ai, middleware) => ai.video.cancel(video, "job", { middleware }),
-  "experimental.speech.generate": (ai, middleware) =>
-    ai.experimental.speech.generate(
-      { model: openai.model("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
+  "speech.generate": (ai, middleware) =>
+    ai.speech.generate(
+      { model: openai.speech("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
       { middleware },
     ),
-  "experimental.speech.stream": (ai, middleware) =>
-    ai.experimental.speech.stream(
-      { model: openai.model("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
+  "speech.stream": (ai, middleware) =>
+    ai.speech.stream(
+      { model: openai.speech("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
       { middleware },
     ),
-  "experimental.transcription.generate": (ai, middleware) =>
-    ai.experimental.transcription.generate({ model: transcription, audio }, { middleware }),
-  "experimental.transcription.stream": (ai, middleware) =>
-    ai.experimental.transcription.stream({ model: transcription, audio }, { middleware }),
-  "experimental.transcription.start": (ai, middleware) =>
-    ai.experimental.transcription.start({ model: transcription, audio }, { middleware }),
-  "experimental.transcription.resume": (ai, middleware) =>
-    ai.experimental.transcription.resume(transcription, { transcriptID: "tr_1" }, { middleware }),
+  "transcription.generate": (ai, middleware) =>
+    ai.transcription.generate({ model: transcription, audio }, { middleware }),
+  "transcription.stream": (ai, middleware) => ai.transcription.stream({ model: transcription, audio }, { middleware }),
+  "transcription.start": (ai, middleware) => ai.transcription.start({ model: transcription, audio }, { middleware }),
+  "transcription.status": (ai, middleware) => ai.transcription.status(transcription, "tr_1", { middleware }),
+  "transcription.result": (ai, middleware) => ai.transcription.result(transcription, "tr_1", { middleware }),
+  "transcription.cancel": (ai, middleware) => ai.transcription.cancel(transcription, "tr_1", { middleware }),
 }
 
 // No provider request of their own: request builders, local folds and asset helpers. Downloads use the asset's own
@@ -87,6 +87,8 @@ const providerCalls: Record<string, Call> = {
 const local = [
   "bytes",
   "base64",
+  "dataUrl",
+  "chunks",
   "materialize",
   "file",
   "write",
@@ -97,8 +99,8 @@ const local = [
   "decision.request",
   "embedding.request",
   "video.request",
-  "experimental.speech.request",
-  "experimental.transcription.request",
+  "speech.request",
+  "transcription.request",
   "dispose",
 ]
 
@@ -143,8 +145,8 @@ describe("fetch middleware", () => {
       )
       await ai.dispose()
       expect(unhooked).toEqual([])
-      // A route that can't do the operation (no queued image route ships, xAI can't cancel) fails before any request.
-      if (error instanceof AIError && error.reason._tag === "UnsupportedOperation") return
+      // A route that can't do the operation (no queued image route ships, xAI and AssemblyAI can't cancel) fails before any request.
+      if (error instanceof AIError && error.reason._tag === "Unsupported") return
       expect(hooked.length).toBeGreaterThan(0)
     })
 
@@ -273,6 +275,29 @@ describe("Media fetch middleware", () => {
     await ai.dispose()
     // The second read is cached, so only one download happens.
     expect(headers).toEqual(["Bearer asset"])
+  })
+
+  test("client middleware wraps a url asset's own middleware", async () => {
+    const order: Array<string> = []
+    const ai = AI.make({
+      fetch: chatFetch(() => {
+        order.push("fetch")
+        return new Response(Uint8Array.from([1]))
+      }),
+      middleware: (request, next) => {
+        order.push("client")
+        return next(request)
+      },
+    })
+    const asset = Media.url("https://cdn.test/a.png", {
+      middleware: (request, next) => {
+        order.push("asset")
+        return next(request)
+      },
+    })
+    await ai.bytes(asset)
+    await ai.dispose()
+    expect(order).toEqual(["client", "asset", "fetch"])
   })
 
   test("streams a download through the middleware without buffering it", async () => {

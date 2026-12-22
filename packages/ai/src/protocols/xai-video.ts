@@ -1,11 +1,10 @@
 import { Effect, Schema } from "effect"
-import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords } from "../schema/index.js"
-import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
-import { ProviderShared, optionalNull } from "./shared.js"
+import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "xai-video", name: "xAI Video", provider: "xai" })
 export const DEFAULT_BASE_URL = "https://api.x.ai/v1"
@@ -44,10 +43,24 @@ const StartResponse = Schema.Struct({ request_id: Schema.String })
 const VideoStatus = Schema.Struct({
   status: Schema.String,
   progress: optionalNull(Schema.Number),
+  queue_position: optionalNull(Schema.Number),
+  queue_wait_s: optionalNull(Schema.Number),
+  step: optionalNull(Schema.Number),
+  total_steps: optionalNull(Schema.Number),
+  window: optionalNull(Schema.Number),
+  total_windows: optionalNull(Schema.Number),
+  rendered_s: optionalNull(Schema.Number),
+  eta_s: optionalNull(Schema.Number),
+  phase: optionalNull(Schema.String),
+  refine_step: optionalNull(Schema.Number),
+  refine_total: optionalNull(Schema.Number),
+  preview_urls: optionalNull(Schema.Array(Schema.String)),
   video: optionalNull(
     Schema.Struct({
       url: optionalNull(Schema.String),
       duration: optionalNull(Schema.Number),
+      width: optionalNull(Schema.Number),
+      height: optionalNull(Schema.Number),
       respect_moderation: optionalNull(Schema.Boolean),
     }),
   ),
@@ -58,11 +71,19 @@ const VideoStatus = Schema.Struct({
     }),
   ),
   model: optionalNull(Schema.String),
+  usage: lenient(JsonObject),
 })
 
 const STATUS = {
   pending: "running",
+  queued: "running",
+  running: "running",
+  processing: "running",
+  in_progress: "running",
   done: "completed",
+  completed: "completed",
+  cancelled: "cancelled",
+  canceled: "cancelled",
   failed: "failed",
   expired: "expired",
 } as const satisfies Record<string, MediaProtocol.State>
@@ -72,6 +93,7 @@ const FAILURE = {
   invalid_argument: "InvalidRequest",
   failed_precondition: "InvalidRequest",
   permission_denied: "Authentication",
+  "imagine:content-moderated": "ContentFilter",
 } as const satisfies Record<string, MediaProtocol.Failure>
 
 // ---------------------------------------------------------------------------
@@ -115,13 +137,13 @@ const fromRequest = Effect.fn("XAIVideo.fromRequest")(function* (request: Reques
         last_frame: lastFrame,
         reference_images: images.length === 0 ? undefined : images,
         reference_audios: audios.length === 0 ? undefined : audios,
-        duration: request.duration === undefined ? undefined : seconds(request.duration),
+        duration: request.duration,
         // xAI follows the input image's shape when a start frame is set, which is what `auto` asks for.
         aspect_ratio: request.aspect === "auto" && request.start !== undefined ? undefined : request.aspect,
         resolution: request.resolution,
         generate_audio: request.sound,
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )
@@ -133,7 +155,7 @@ const fromRequest = Effect.fn("XAIVideo.fromRequest")(function* (request: Reques
 
 const decodeStart = route.decodeStarted(StartResponse, (value) => ({
   token: value.request_id,
-  snapshot: { id: value.request_id, status: "running" },
+  status: { status: "running" },
 }))
 
 // `progress` is undocumented but observed live as a 0..100 percentage (recorded cassette: 1 → 10 → 37 → 100).
@@ -142,55 +164,89 @@ const fraction = (progress: number | null | undefined) =>
 
 const decodeVideoStatus = route.decodeJson(VideoStatus)
 
+const jobStatus = (output: Effect.Success<ReturnType<typeof decodeVideoStatus>>) => {
+  const phase = output.value.phase?.toLowerCase()
+  if (output.value.status === "expired" && (phase === "cancelled" || phase === "canceled"))
+    return Effect.succeed({ status: "cancelled" as const })
+  return output.status(STATUS, output.value.status, () => {
+    const code = output.value.error?.code ?? undefined
+    const message = output.value.error?.message ?? undefined
+    return output.failed(
+      `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${message === undefined ? "" : `: ${message}`}`,
+      MediaProtocol.failure(FAILURE, code),
+    )
+  })
+}
+
 const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
+  output: Effect.Success<ReturnType<typeof decodeVideoStatus>>,
 ) {
-  const output = yield* decodeVideoStatus(response)
+  const status = yield* jobStatus(output)
+  if (status.status !== "running") return status
+  const progress = fraction(output.value.progress)
+  const queuePosition = output.value.queue_position ?? undefined
+  const queueWaitSeconds = output.value.queue_wait_s ?? undefined
+  const step = output.value.step ?? undefined
+  const totalSteps = output.value.total_steps ?? undefined
+  const window = output.value.window ?? undefined
+  const totalWindows = output.value.total_windows ?? undefined
+  const renderedSeconds = output.value.rendered_s ?? undefined
+  const etaSeconds = output.value.eta_s ?? undefined
+  const phase = output.value.phase ?? undefined
+  const refineStep = output.value.refine_step ?? undefined
+  const refineTotal = output.value.refine_total ?? undefined
+  const previewUrls = output.value.preview_urls ?? undefined
   return {
-    id: context.token,
-    ...MediaProtocol.status(STATUS, output.value.status),
-    progress: fraction(output.value.progress),
+    status: "running" as const,
+    ...(progress === undefined ? {} : { progress }),
+    ...(queuePosition === undefined ? {} : { queuePosition }),
+    ...(queueWaitSeconds === undefined ? {} : { queueWaitSeconds }),
+    ...(step === undefined ? {} : { step }),
+    ...(totalSteps === undefined ? {} : { totalSteps }),
+    ...(window === undefined ? {} : { window }),
+    ...(totalWindows === undefined ? {} : { totalWindows }),
+    ...(renderedSeconds === undefined ? {} : { renderedSeconds }),
+    ...(etaSeconds === undefined ? {} : { etaSeconds }),
+    ...(phase === undefined ? {} : { phase }),
+    ...(refineStep === undefined ? {} : { refineStep }),
+    ...(refineTotal === undefined ? {} : { refineTotal }),
+    ...(previewUrls === undefined ? {} : { previewUrls }),
   }
 })
 
 const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
+  output: Effect.Success<ReturnType<typeof decodeVideoStatus>>,
   context: MediaProtocol.PollContext<Token>,
 ) {
-  const output = yield* decodeVideoStatus(response)
   const decoded = output.value
-  const status = MediaProtocol.state(STATUS, decoded.status)
-  if (status === "running") return yield* output.pending(context.token)
-  if (status === "failed") {
-    const code = decoded.error?.code ?? undefined
-    const message = decoded.error?.message ?? undefined
-    return yield* output.ended(
-      "failed",
-      `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${message === undefined ? "" : `: ${message}`}`,
-      MediaProtocol.failure(FAILURE, code),
-    )
-  }
-  if (status !== "completed") return yield* output.ended("expired", `${route.name} request ${context.token} expired`)
   // `respect_moderation: false` marks a filtered result; a URL may still be present, so only a missing one fails.
   const moderated = decoded.video?.respect_moderation === false
-  const url = decoded.video?.url ?? undefined
+  const url = decoded.video?.url || undefined
   if (url === undefined && moderated)
     return yield* output.contentPolicy(`${route.name} withheld the video for moderation`)
   if (url === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
   const duration = decoded.video?.duration ?? undefined
+  const width = decoded.video?.width ?? undefined
+  const height = decoded.video?.height ?? undefined
+  const info =
+    duration === undefined && width === undefined && height === undefined
+      ? undefined
+      : { durationSeconds: duration, width, height }
   return new VideoResponse({
     videos: [
       Media.url(url, {
         mediaType: "video/mp4",
-        info: duration === undefined ? undefined : { durationSeconds: duration },
+        info,
       }),
     ],
-    providerMetadata: {
+    // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens or seconds.
+    usage: ProviderShared.xaiUsage(decoded.usage),
+    native: {
       xai: {
         requestId: context.token,
         model: decoded.model ?? undefined,
         respectModeration: decoded.video?.respect_moderation ?? undefined,
+        usage: decoded.usage,
       },
     },
   })
@@ -205,14 +261,14 @@ const statusPath = (token: Token) => `${STATUS_PATH}/${encodeURIComponent(token)
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
-  status: { path: statusPath, decode: decodeStatus },
-  result: { path: statusPath, decode: decodeResult },
+  job: route.job({ path: statusPath, decode: decodeVideoStatus, status: decodeStatus, result: decodeResult }),
+  cancel: { method: "DELETE", path: statusPath },
 })
 
-// `providerOptions.mode` sends the native `video` source to the edit or extension endpoint.
+// `native.mode` sends the native `video` source to the edit or extension endpoint.
 const startPath = (request: Request) => {
-  if (request.providerOptions?.mode === "edit") return EDIT_PATH
-  if (request.providerOptions?.mode === "extend") return EXTEND_PATH
+  if (request.native?.mode === "edit") return EDIT_PATH
+  if (request.native?.mode === "extend") return EXTEND_PATH
   return PATH
 }
 

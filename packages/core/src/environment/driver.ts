@@ -1,6 +1,7 @@
 export * as EnvironmentDriver from "./driver.js"
 
 import { Duration, Effect, PlatformError, Scope } from "effect"
+import path from "node:path"
 import { type ChildProcess, ChildProcessSpawner } from "effect/process"
 import type { Options } from "./index.js"
 import { execSpawnToFile, makeFiles } from "./exec-defaults.js"
@@ -77,7 +78,10 @@ export const lazy = (acquire: Effect.Effect<Driver, unknown, Scope.Scope>, confi
     Effect.flatMap(acquireForSpawn, (driver) => driver.spawner.spawn(command)),
   )
   const spawnToFile: NonNullable<Driver["spawnToFile"]> = (input) =>
-    Effect.flatMap(acquireForSpawn, (driver) => (driver.spawnToFile ?? execSpawnToFile(driver.spawner))(input))
+    Effect.flatMap(acquireForSpawn, (driver) => {
+      const paths = driver.options?.path ?? config.options?.path ?? path.posix
+      return (driver.spawnToFile ?? execSpawnToFile(driver.spawner, paths))(input)
+    })
   const withFiles = <A, E>(path: string, use: (files: Files) => Effect.Effect<A, E>): Effect.Effect<A, E | Failed> =>
     Effect.scoped(
       acquire.pipe(
@@ -86,7 +90,7 @@ export const lazy = (acquire: Effect.Effect<Driver, unknown, Scope.Scope>, confi
             new Failed({
               path,
               cause,
-              ...(isTransientAcquireCause(cause) ? { transient: true } : {}),
+              ...(isTransientLinkFailure(cause) ? { transient: true } : {}),
             }),
         ),
         Effect.flatMap((driver) => use(makeFiles(driver))),
@@ -105,5 +109,11 @@ export const lazy = (acquire: Effect.Effect<Driver, unknown, Scope.Scope>, confi
   return { spawner, spawnToFile, overrides, options: config.options }
 }
 
-const isTransientAcquireCause = (cause: unknown) =>
-  cause !== null && typeof cause === "object" && "_tag" in cause && cause._tag === "Link.Closed"
+/** Whether `cause` represents a transient link drop, including errors wrapped in `Workspace.ProviderError` or `Environment.Failed`. */
+export const isTransientLinkFailure = (cause: unknown): boolean => {
+  if (cause instanceof Failed) return cause.transient === true
+  if (cause === null || typeof cause !== "object" || !("_tag" in cause)) return false
+  if (cause._tag === "Link.Closed") return true
+  if (cause._tag === "WorkspaceDriver.Error" && "cause" in cause) return isTransientLinkFailure(cause.cause)
+  return false
+}

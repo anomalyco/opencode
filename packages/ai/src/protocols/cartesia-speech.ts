@@ -4,7 +4,7 @@ import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -89,17 +89,17 @@ const outputFormat = Effect.fnUntraced(function* (request: MediaProtocol.Address
       "media.format",
       `${route.name} streams and timestamps only raw PCM; request format "pcm" instead of "${format}"`,
     )
-  const sampleRate = request.providerOptions?.sampleRate ?? DEFAULT_SAMPLE_RATE
+  const sampleRate = request.native?.sampleRate ?? DEFAULT_SAMPLE_RATE
   if (container === "mp3")
-    return { container, sample_rate: sampleRate, bit_rate: request.providerOptions?.bitRate ?? DEFAULT_BIT_RATE }
-  return { container, encoding: request.providerOptions?.encoding ?? "pcm_s16le", sample_rate: sampleRate }
+    return { container, sample_rate: sampleRate, bit_rate: request.native?.bitRate ?? DEFAULT_BIT_RATE }
+  return { container, encoding: request.native?.encoding ?? "pcm_s16le", sample_rate: sampleRate }
 })
 
 const fromRequest = Effect.fn("CartesiaSpeech.fromRequest")(function* (request: MediaProtocol.Addressed<Request>) {
   const voice = SpeechStream.voiceID(request.voice)
   if (voice === undefined)
     return yield* ProviderShared.invalidRequest(`${route.name} requires a voice id; pass it as \`voice\``)
-  const { sampleRate: _sampleRate, bitRate: _bitRate, encoding: _encoding, ...native } = request.providerOptions ?? {}
+  const { sampleRate: _sampleRate, bitRate: _bitRate, encoding: _encoding, ...native } = request.native ?? {}
   return MediaProtocol.json(
     mergeJsonRecords(
       {

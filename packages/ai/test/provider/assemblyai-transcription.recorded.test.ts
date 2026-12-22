@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { Transcription } from "../../src/experimental.js"
+import { Transcription } from "../../src/transcription.js"
 import { AssemblyAI } from "../../src/providers/assemblyai.js"
 import { recordedTests } from "../recorded-test.js"
 import { TRANSCRIPT, audio, audioRecording } from "./transcription-recording.js"
@@ -10,7 +10,7 @@ import { queuedPoll } from "./queued-recording.js"
 const model = AssemblyAI.assemblyai({
   apiKey: process.env.ASSEMBLYAI_API_KEY ?? "fixture",
   baseURL: "https://api.eu.assemblyai.com",
-}).model("universal-3-5-pro", { api: "assemblyai-transcription" })
+}).transcription("universal-3-5-pro", { api: "assemblyai-transcription" })
 
 const recorded = recordedTests({
   prefix: "assemblyai-transcription",
@@ -25,14 +25,16 @@ describe("AssemblyAI Transcription recorded", () => {
     "uploads, submits, and polls a transcript",
     () =>
       Effect.gen(function* () {
-        const generation = yield* Transcription.start({ model, audio: yield* audio, diarize: true })
-        const response = yield* generation.await({ poll: queuedPoll })
+        const response = yield* Transcription.generate(
+          { model, audio: yield* audio, diarize: true },
+          { poll: queuedPoll },
+        )
 
         expect(response.text).toMatch(TRANSCRIPT)
         expect(response.words?.[0]).toMatchObject({ text: "Hello", speaker: "A" })
         expect(response.words?.every((word) => word.startSeconds < 5 && word.endSeconds < 5)).toBe(true)
         expect(response.segments?.[0]?.speaker).toBe("A")
-        expect(response.usage).toEqual({ type: "seconds", seconds: expect.any(Number) })
+        expect(response.usage).toEqual({ audio: { input: { seconds: expect.any(Number) } } })
       }),
     { timeout: 15 * 60 * 1000 },
   )

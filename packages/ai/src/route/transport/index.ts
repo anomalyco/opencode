@@ -44,7 +44,7 @@ export interface TransportPrepareInput<Body> {
   readonly webSocket?: WebSocketChannelExecutor
 }
 
-export * as HttpTransport from "./http.js"
+export { HttpTransport } from "./http.js"
 export type { HttpHandler, HttpMiddleware } from "../executor.js"
 export type {
   ChannelCheckpoint,
@@ -55,5 +55,5 @@ export type {
   WebSocketChannelExecution,
   WebSocketChannelExecutor,
 } from "./websocket-channel.js"
-export type { WebSocketConnection, WebSocketConnector, WebSocketRequest } from "./websocket.js"
+export type { Channel, Connector, Handshake } from "./websocket.js"
 export { WebSocketTransport } from "./websocket.js"

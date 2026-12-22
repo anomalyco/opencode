@@ -12,9 +12,9 @@ import type { GenerationRoute } from "../src/effect.js"
 // @ts-expect-error
 import type { LLM } from "../src/effect.js"
 // @ts-expect-error
-import type { SpeechRoute } from "../src/experimental.js"
+import type { SpeechRoute } from "../src/effect.js"
 // @ts-expect-error
-import type { TranscriptionRoute } from "../src/experimental.js"
+import type { TranscriptionRoute } from "../src/effect.js"
 // @ts-expect-error
 import type { ExtractionRoute } from "../src/experimental.js"
 // @ts-expect-error

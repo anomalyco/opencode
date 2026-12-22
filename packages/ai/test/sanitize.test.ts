@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { ai, LanguageModel, type LLMRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
+import { ai, type LLMRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
 import { sanitizeSurrogates } from "../src/utils/sanitize.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
   api: OpenAIChat.api.with({
@@ -60,7 +61,7 @@ describe("sanitizeSurrogates", () => {
       tools: [tool],
       messages: [...messages, Message.user("bad \uD800")],
       maxTokens: 10,
-      providerOptions: { nested: { list: ["a", "b"] } },
+      native: { nested: { list: ["a", "b"] } },
     })
     const sanitized = sanitizeRequest(request)
 
@@ -76,7 +77,7 @@ describe("sanitizeSurrogates", () => {
     const output = sanitizeSurrogates(input)
     expect(output.system).toBe(input.system)
     expect(output.tools).toBe(input.tools)
-    expect(output.providerOptions).toBe(input.providerOptions)
+    expect(output.native).toBe(input.native)
     expect(output.messages).not.toBe(input.messages)
 
     const clean = ai.request({ model, system: "system", tools: [tool], messages })

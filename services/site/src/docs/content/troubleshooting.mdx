@@ -82,7 +82,7 @@ mode uses the persisted list. CORS does not change the listening address or bypa
 The `api` command uses the local service discovery and authentication flow. It accepts either an HTTP method and path or an
 OpenAPI operation ID.
 
-See the [API reference](/api) for all endpoints and operation IDs.
+See the [API reference](/build/api) for all endpoints and operation IDs.
 
 Pass a JSON request body with `--data` or `-d`, and add headers with `--header` or `-H`.
 
@@ -111,6 +111,39 @@ tool activity.
 grep 'role=server' ~/.local/share/opencode/log/opencode.log
 grep 'run=8fc3b1d5' ~/.local/share/opencode/log/opencode.log
 ```
+
+## Export logs
+
+In the desktop app, you can bundle recent diagnostics and redacted logs into one ZIP archive for a bug report.
+
+1. Open the menu and select **Help**, then **Export Logs…**. On Windows and Linux, click the menu button in the top
+   left of the window. On macOS, use **Help** or **OpenCode** in the menu bar. You can also open the command palette
+   (`Cmd+K` or `Ctrl+K`) and run **Export logs**, or choose **Export logs** from the crash notification after an
+   unexpected exit.
+2. Wait for the **Logs exported** notification. OpenCode saves an archive such as `opencode-debug-20261023T013012.zip`
+   to your Downloads folder and reveals it in Finder or File Explorer, or opens the folder on Linux.
+3. Open an issue in [GitHub Issues](https://github.com/anomalyco/opencode/issues) describing what happened, and keep the
+   archive ready to share privately when a maintainer asks for it. Do not attach the `.zip` file to a public issue.
+
+The archive includes the following files when present.
+
+- Structured desktop snapshots (`system.json`, `settings.json`, `plugins.json`, `servers.json`, `browser.json`,
+  `crash.json`, `updater.json`, `perf.json`, and `perf/rune-perf-v1.json`) plus a `manifest.json` index.
+- Local desktop and server logs from the last 24 hours, capped at 10 MiB per file and 50 MiB compressed total. Remote
+  server logs are not included, and raw browser engine logs are excluded.
+- Updater apply logs (`updater/apply.log`, capped at the last 256 KiB, and `updater/apply-timing.json`, up to 64 KiB).
+  These are not trimmed to the last 24 hours.
+- Up to 10 recent [performance traces](#capture-a-performance-trace) (`opencode-perf-*.json`) saved in your Downloads
+  folder in the last 24 hours, up to 4 MiB each.
+
+<Callout type="warning">
+  OpenCode automatically scrubs common secrets, private keys, tokens, emails, IP addresses, URLs, home and local file
+  paths, and `sessionID` fields, and omits binary files. However, exported server logs can still retain internal IDs in
+  request paths or JSON keys (such as session, message, shell, or organization IDs), configured model and provider
+  names, MCP server names, skill names, plugin IDs, relative paths in `/api/fs/read/` requests, bare hostnames in DNS
+  errors, raw MCP transport error payloads, and free-form upstream error text. Treat exported archives as private and do
+  not share them publicly.
+</Callout>
 
 ## Export telemetry
 
@@ -194,6 +227,29 @@ opencode-heap-2026-10-23T013012345Z/
 - The server writes its snapshot straight into the folder, so nothing large is moved or copied.
 - Browser tabs are not included, because their snapshots contain the content of the pages you visited.
 
+## Capture a performance trace
+
+If the desktop app feels sluggish, stutters, or uses more memory than expected, the built-in performance monitor can
+record a trace you can attach to a bug report.
+
+1. Open the performance monitor by pressing `Cmd+Shift+F3` on macOS or `Ctrl+Shift+F3` on Windows and Linux. You can
+   also open the command palette (`Cmd+K` or `Ctrl+K`) and run **Toggle Performance**.
+2. Keep the window visible and the panel open while you use the app normally to trigger the issue. Scroll, switch tabs,
+   or let a reply stream so the monitor captures real activity. Closing the panel clears what it has collected.
+3. Give the buffers a little time to fill. The monitor keeps the last 2,000 frames and roughly 4 minutes of memory
+   samples (240 at one per second), so wait a minute or two for steady memory growth, or export right after a stutter so
+   the slow frames stay in the window.
+4. Click the download icon in the panel header to export the trace. OpenCode saves a file such as
+   `opencode-perf-20261023-013012.json` to your Downloads folder and shows a **Copy file** button in the notification.
+5. Attach that `.json` file to a new issue in [GitHub Issues](https://github.com/anomalyco/opencode/issues), along with
+   a short note on what you were doing when it happened.
+
+<Callout type="note">
+  Performance traces only store timing and memory metrics, your OpenCode version, OS, GPU, and active plugin names. They
+  do not include prompts, file contents, file paths, session IDs, hostnames, or URLs, so they are safe to upload to a
+  public issue.
+</Callout>
+
 ## Capture CPU and memory profiles
 
 On macOS and Linux, you can signal a running OpenCode process to capture diagnostic data. Get the background server PID
@@ -255,6 +311,25 @@ The database normally lives at:
   Do not delete or edit service files or the database while troubleshooting. Use the service commands to manage the
   daemon, and make a backup before inspecting persistent data with external tools.
 </Callout>
+
+## Illegal instruction at startup
+
+If `opencode` exits right away with `Illegal instruction` or `SIGILL`, or the desktop app reports
+`Server process terminated by SIGILL`, the CPU is probably missing instructions that OpenCode needs. Check it against the
+[system requirements](/#system-requirements):
+
+<CodeTabs
+  id="cpu-flags"
+  label="Platform"
+  tabs={[
+    { label: "Linux", code: "grep -o -w -E 'sse4_2|popcnt|avx|avx2' /proc/cpuinfo | sort -u" },
+    { label: "macOS", code: "sysctl hw.optional.sse4_2 hw.optional.avx1_0 hw.optional.avx2_0" },
+  ]}
+/>
+
+On a CPU without AVX, every crash report includes `CPU lacks AVX support`, whatever caused the crash. If the CPU meets
+the requirements, or OpenCode crashes later instead of at startup, [report an issue](#report-an-issue) with the full
+crash output, including the `bun.report` link.
 
 ## Report an issue
 

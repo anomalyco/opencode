@@ -137,7 +137,7 @@ export const dict = {
   "home.noRetentionTitle": "لا توجد بيانات احتفاظ",
   "home.noRetentionDescription": "تظهر بيانات الاحتفاظ بعد توفر أسبوع عودة مكتمل.",
   "home.comparisonsTitle": "مقارنات النماذج",
-  "home.comparisonsDescription": "أزواج النماذج الشائعة من لوحة الترتيب.",
+  "home.comparisonsDescription": "استنادًا إلى الاستخدام عبر جميع منتجات OpenCode.",
   "table.rank": "الترتيب",
   "newModels.releasedBy": "{{author}}، صدر في {{date}}",
   "newModels.released": "صدر في {{date}}",
@@ -152,7 +152,7 @@ export const dict = {
   "retention.aria": "{{model}}، احتفاظ أسبوعي {{rate}}، {{users}} أسابيع مستخدم مؤهلة",
   "compare.detail.topTwo": "أفضل نموذجين حسب الاستخدام الأخير",
   "compare.detail.leaderChallenger": "المتصدر مقابل المنافس",
-  "compare.detail.adjacent": "زوج متجاور في لوحة الترتيب",
+  "compare.detail.adjacent": "المركز الثاني مقابل الثالث",
   "compare.detail.topAlternative": "أفضل بديل للنموذج",
   "lab.title": "استخدام وترتيب نماذج {{lab}} للذكاء الاصطناعي | OpenCode Data",
   "lab.description":

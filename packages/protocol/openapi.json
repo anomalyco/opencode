@@ -84,6 +84,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
           }
         },
         "description": "Create a short-lived, single-use code for a /auth/connect/:code pairing link.",
@@ -132,6 +142,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
                 }
               }
             }
@@ -586,6 +606,23 @@
               "$ref": "#/components/schemas/Plugin.ID"
             },
             "required": true
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["files"]
+            },
+            "required": false
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
           }
         ],
         "security": [],
@@ -648,8 +685,8 @@
             }
           }
         },
-        "description": "Read an active plugin's prebuilt CommonJS `./gui-experimental` bundle. Desktop app windows run its default export; the desktop app's main process runs its `main` export. Fails with not found when no active plugin has the id or the plugin exports no `./gui-experimental`.",
-        "summary": "Read plugin GUI bundle"
+        "description": "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Pass `include=files` to also return the folder's UTF-8 source and asset files for web and remote clients. Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
+        "summary": "Read plugin GUI manifest"
       }
     },
     "/api/plugin/check": {
@@ -3154,6 +3191,355 @@
         "summary": "Commit staged revert"
       }
     },
+    "/api/experimental/session/{sessionID}/context/usage": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.contextUsage",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "topItems",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Maximum number of top items returned per bucket (1-50). Defaults to 12."
+          },
+          {
+            "name": "includeText",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "When true, include verbatim text/JSON bodies on prompt.system[] and prompt.tools[] entries. Defaults to false."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionContextUsage.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Compute per-step provider-delta context occupancy and bucket breakdown for a session's active epoch.",
+        "summary": "Get session context usage"
+      }
+    },
+    "/api/experimental/session/{sessionID}/context/raw": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.contextRaw",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "includePrompt",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "When true, embed verbatim text on system and tools parts only (message bodies stay lazy). Defaults to false."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionContextUsage.RawInfo"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Return a lightweight wire-ordered index of system prompt slices, tool definitions, and active epoch messages.",
+        "summary": "Get ordered raw session context index"
+      }
+    },
+    "/api/experimental/session/{sessionID}/asset": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.asset",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SessionAsset.Type"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SessionAsset.Type"
+                  }
+                }
+              ]
+            },
+            "required": false,
+            "description": "Only these types. Repeat it for several, as in type=image&type=video."
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/SessionAsset.Order"
+            },
+            "required": false,
+            "description": "asc, oldest first (the default), or desc, newest first."
+          },
+          {
+            "name": "counts",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "When true, also return how many images, videos, audio files and documents match the other filters, for tab badges."
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/SessionAsset.Source"
+            },
+            "required": false
+          },
+          {
+            "name": "messageID",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Session.Message.ID"
+            },
+            "required": false,
+            "description": "Only the assets this message shows."
+          },
+          {
+            "name": "distinct",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "Only the first appearance of each file, by key, whatever the order. Defaults to false."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Maximum number of assets to return. Defaults to 100."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/SessionAsset.ListCursor"
+            },
+            "required": false,
+            "description": "Opaque cursor from a previous page's cursor.next, with the same filters."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "SessionAsset.ListResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionAsset.ListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. List the images, videos, audio files and documents a session's transcript shows, oldest first: user attachments, tool files, documents the read tool read, generated media, files finished replies name that exist, and media files and documents the write tool wrote. Text files, as Markdown, plain text and code, are not listed. Leaves out messages at or after a staged revert. session.asset.added, session.asset.updated and session.asset.removed events keep a listed session current; staging or clearing a revert changes what this returns without them, so list again on session.revert.staged and session.revert.cleared.",
+        "summary": "List session assets"
+      }
+    },
     "/api/session/{sessionID}/context": {
       "get": {
         "tags": ["session"],
@@ -3866,6 +4252,16 @@
               }
             }
           },
+          "502": {
+            "description": "SkillLoadError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillLoadErrorEncoded"
+                }
+              }
+            }
+          },
           "503": {
             "description": "ServiceUnavailableError",
             "content": {
@@ -3887,6 +4283,18 @@
                 "properties": {
                   "prompt": {
                     "type": "string"
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/PromptInput.FileAttachment"
+                    }
+                  },
+                  "skills": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/PromptInput.SkillAttachment"
+                    }
                   }
                 },
                 "required": ["prompt"],
@@ -5556,6 +5964,211 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Generate.ImageRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/generate/speech": {
+      "post": {
+        "tags": ["generate"],
+        "operationId": "experimental.generate.speech",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ProviderNotFoundError | ModelNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "UnsupportedModelError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedModelErrorEncoded"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "ProviderRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Speak text with a speech model using the server's base configuration and stream the audio back as the provider makes it, with the format's media type, such as audio/mpeg for mp3. Stateless: nothing is stored.",
+        "summary": "Generate speech",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Generate.SpeechRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/generate/transcription": {
+      "post": {
+        "tags": ["generate"],
+        "operationId": "experimental.generate.transcription",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "GenerateTranscriptionResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerateTranscriptionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ProviderNotFoundError | ModelNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "UnsupportedModelError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedModelErrorEncoded"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "ProviderRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Transcribe base64 audio, such as audio/wav, audio/mpeg or audio/webm, with a transcription model or an audio-capable chat model using the server's base configuration and return the text. Dedicated transcription models also accept timestamps; chat-based models do not. Optional images are accepted by audio-capable chat models that also support image input. Stateless: nothing is stored. Experimental: may change without compatibility guarantees.",
+        "summary": "Transcribe audio",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Generate.TranscriptionRequest"
               }
             }
           },
@@ -8051,6 +8664,304 @@
         },
         "description": "Retrieve resources and resource templates from connected MCP servers.",
         "summary": "List MCP resources"
+      }
+    },
+    "/api/experimental/mcp/{server}/app/resource": {
+      "post": {
+        "tags": ["mcp"],
+        "operationId": "experimental.mcp.app.resource",
+        "parameters": [
+          {
+            "name": "server",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Absolute path of the directory."
+                }
+              },
+              "additionalProperties": false
+            },
+            "required": false,
+            "style": "deepObject",
+            "explode": true,
+            "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "location": {
+                      "$ref": "#/components/schemas/Location.PublicRef"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Mcp.ResourceContent"
+                    }
+                  },
+                  "required": ["location", "data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "McpServerNotFoundError | SessionNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/McpServerNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Read a resource of an MCP server for its MCP App's view shown in a Session, such as the view's own ui:// document. Resources other than ui:// ones are asked for as the read_mcp_resource tool asks. Requires the mcp_apps flag. Experimental: may change without compatibility guarantees.",
+        "summary": "Read MCP App resource",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sessionID": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/Session.ID"
+                      },
+                      {
+                        "description": "Session the view is shown in."
+                      }
+                    ]
+                  },
+                  "uri": {
+                    "type": "string"
+                  }
+                },
+                "required": ["sessionID", "uri"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/mcp/{server}/app/call": {
+      "post": {
+        "tags": ["mcp"],
+        "operationId": "experimental.mcp.app.call",
+        "parameters": [
+          {
+            "name": "server",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Absolute path of the directory."
+                }
+              },
+              "additionalProperties": false
+            },
+            "required": false,
+            "style": "deepObject",
+            "explode": true,
+            "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "location": {
+                      "$ref": "#/components/schemas/Location.PublicRef"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Mcp.AppCallResult"
+                    }
+                  },
+                  "required": ["location", "data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Call a tool of an MCP server for its MCP App's view shown in a Session, asking for permission as the model's call of the tool would. Only tools the server lets its app call run; a failed call returns a result with isError. Requires the mcp_apps flag. Experimental: may change without compatibility guarantees.",
+        "summary": "Call MCP tool from an MCP App",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sessionID": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/Session.ID"
+                      },
+                      {
+                        "description": "Session the view is shown in."
+                      }
+                    ]
+                  },
+                  "name": {
+                    "type": "string",
+                    "allOf": [
+                      {
+                        "description": "The tool's name on the server."
+                      }
+                    ]
+                  },
+                  "arguments": {
+                    "anyOf": [
+                      {
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["sessionID", "name"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/experimental/client-mcp/token": {
@@ -10664,6 +11575,9 @@
                     "websearch.updated",
                     "experimental.push.updated",
                     "artifact.updated",
+                    "session.asset.added",
+                    "session.asset.updated",
+                    "session.asset.removed",
                     "session.status",
                     "session.idle",
                     "tui.prompt.append",
@@ -10778,6 +11692,9 @@
                           "websearch.updated",
                           "experimental.push.updated",
                           "artifact.updated",
+                          "session.asset.added",
+                          "session.asset.updated",
+                          "session.asset.removed",
                           "session.status",
                           "session.idle",
                           "tui.prompt.append",
@@ -12636,6 +13553,19 @@
             "description": "Only blobs made in this session."
           },
           {
+            "name": "mime",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Only blobs whose mime type starts with this, matched case-sensitively: video/ for every video, image/png for PNGs."
+          },
+          {
             "name": "limit",
             "in": "query",
             "schema": {
@@ -12659,7 +13589,7 @@
               ]
             },
             "required": false,
-            "description": "Opaque cursor from a previous page's cursor.next or cursor.previous. It carries that page's filter, so sessionID is ignored."
+            "description": "Opaque cursor from a previous page's cursor.next or cursor.previous. It carries that page's filter, so sessionID and mime are ignored."
           }
         ],
         "security": [],
@@ -12702,7 +13632,7 @@
             }
           }
         },
-        "description": "List stored blobs newest first, one session's or every blob. Use cursor.next or cursor.previous to move through the pages. Experimental: may change without compatibility guarantees.",
+        "description": "List stored blobs newest first, one session's or every blob, or those whose mime type starts with a prefix. Use cursor.next or cursor.previous to move through the pages. Experimental: may change without compatibility guarantees.",
         "summary": "List blobs"
       },
       "post": {
@@ -13001,9 +13931,19 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
           }
         },
-        "description": "Delete a blob and its bytes. Experimental: may change without compatibility guarantees.",
+        "description": "Delete a blob and its bytes. Returns 409 if it is still referenced by a session. Experimental: may change without compatibility guarantees.",
         "summary": "Delete blob"
       }
     },
@@ -13374,6 +14314,99 @@
         },
         "description": "Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
         "summary": "Get automation"
+      },
+      "patch": {
+        "tags": ["experimental"],
+        "operationId": "experimental.automation.update",
+        "parameters": [
+          {
+            "name": "automationID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Automation.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Automation.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "AutomationNotFoundError | SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AutomationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
+        "summary": "Update automation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Automation.UpdatePayload"
+              }
+            }
+          },
+          "required": true
+        }
       },
       "delete": {
         "tags": ["experimental"],
@@ -14127,11 +15160,14 @@
             }
           },
           "404": {
-            "description": "ArtifactNotFoundError | LocationNotFoundError",
+            "description": "ProviderNotFoundError | ArtifactNotFoundError | LocationNotFoundError",
             "content": {
               "application/json": {
                 "schema": {
                   "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderNotFoundErrorEncoded"
+                    },
                     {
                       "$ref": "#/components/schemas/ArtifactNotFoundErrorEncoded"
                     },
@@ -14246,11 +15282,14 @@
             }
           },
           "404": {
-            "description": "SessionNotFoundError | ArtifactNotFoundError | LocationNotFoundError",
+            "description": "ProviderNotFoundError | SessionNotFoundError | ArtifactNotFoundError | LocationNotFoundError",
             "content": {
               "application/json": {
                 "schema": {
                   "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderNotFoundErrorEncoded"
+                    },
                     {
                       "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
                     },
@@ -14361,11 +15400,14 @@
             }
           },
           "404": {
-            "description": "ArtifactNotFoundError | LocationNotFoundError",
+            "description": "ProviderNotFoundError | ArtifactNotFoundError | LocationNotFoundError",
             "content": {
               "application/json": {
                 "schema": {
                   "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderNotFoundErrorEncoded"
+                    },
                     {
                       "$ref": "#/components/schemas/ArtifactNotFoundErrorEncoded"
                     },
@@ -14635,6 +15677,20 @@
               "type": "string"
             },
             "required": true
+          },
+          {
+            "name": "quiet",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["true", "false"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "When true, cancel without queuing a cancellation notice because the caller reports it itself."
           }
         ],
         "security": [],
@@ -14663,7 +15719,7 @@
             }
           }
         },
-        "description": "Cancel a running background job, interrupting the work it started. Cancelling a job that already finished does nothing. Experimental: may change without compatibility guarantees.",
+        "description": "Cancel a running background job, interrupting the work it started. Cancelling a job that already finished does nothing. With quiet=true, no cancellation notice is queued because the caller reports it itself. Experimental: may change without compatibility guarantees.",
         "summary": "Cancel background job"
       }
     },
@@ -15029,6 +16085,293 @@
           },
           "required": true
         }
+      }
+    },
+    "/api/experimental/machine/file/ticket": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.machine.file.ticket",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "A machine or workspace path, absolute or from its home: `gpu:/work/a.png`, `gpu:~/a.png`, `win:C:/Users/a.png`, `wrk_…:/workspace/a.png`."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Machine.FileTicket"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Create a read URL for one machine path that media elements can load without credentials. With a server password it carries a ticket valid for an hour, across any number of range requests, for that exact path only; changing the password revokes it. A path that is not a machine path is a 400 InvalidRequestError; the machine need not be online. Behind the machines flag. Experimental: may change without compatibility guarantees.",
+        "summary": "Create a machine file URL"
+      }
+    },
+    "/api/experimental/machine/file/read": {
+      "get": {
+        "tags": ["experimental"],
+        "operationId": "experimental.machine.file.read",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "A machine or workspace path, absolute or from its home: `gpu:/work/a.png`, `gpu:~/a.png`, `win:C:/Users/a.png`, `wrk_…:/workspace/a.png`."
+          },
+          {
+            "name": "ticket",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "A ticket from experimental.machine.file.ticket for this exact path, which authorizes the read without the usual credentials."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "MachineNotFoundError | FileNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/MachineNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FileNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Stream one file on a paired machine or in a workspace with the same ETag, Last-Modified and single-range support as fs.read. A workspace is woken by the read. A relative path is a 400 InvalidRequestError, a ticket that is invalid, expired or for another path a 401 UnauthorizedError, a file the machine may not open a 403 ForbiddenError, an unknown machine or workspace or a missing file a 404, any other refusal by the machine a 409 ConflictError with its reason, and an offline machine or a workspace that cannot be woken a 503 ServiceUnavailableError. Behind the machines flag. Experimental: may change without compatibility guarantees.",
+        "summary": "Read a machine file"
+      }
+    },
+    "/api/experimental/machine/file/list": {
+      "get": {
+        "tags": ["experimental"],
+        "operationId": "experimental.machine.file.list",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "A machine or workspace path, absolute or from its home: `gpu:/work/a.png`, `gpu:~/a.png`, `win:C:/Users/a.png`, `wrk_…:/workspace/a.png`."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Machine.FileEntry"
+                      }
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "MachineNotFoundError | FileNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/MachineNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FileNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "List the files and directories directly in a directory on a paired machine or in a workspace, directories first. A symlink is listed as what it points to, and a dangling one is left out. Errors as in file.read. Behind the machines flag. Experimental: may change without compatibility guarantees.",
+        "summary": "List a machine directory"
       }
     },
     "/api/experimental/push": {
@@ -15917,6 +17260,78 @@
         },
         "description": "Replace the epoch, so every client's saved cursor becomes unusable and its next sync starts from a snapshot. A restored backup brings back its old epoch, and cursors issued after the backup would then get wrong deltas: after restoring one, call this before clients reconnect, and do not serve writes or subscribers until it has run. To follow a space, a client opens /api/event and reads its stream ID from server.connected, syncs with experimental.space.sync until no space has a `next` or is left without a page, then subscribes the stream with the saved cursor through experimental.space.subscribe and applies the stream's events in order. On experimental.space.resync it syncs and subscribes that space again; after a reconnect it subscribes again with its latest cursor. Experimental: may change without compatibility guarantees.",
         "summary": "Reset revisions"
+      }
+    },
+    "/api/experimental/location/scratch": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.location.scratch",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Location.PublicRef",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Location.PublicRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Create a persistent working directory for a session without a project.",
+        "summary": "Create a scratch location"
       }
     },
     "/api/shell": {
@@ -18494,7 +19909,7 @@
       },
       "Artifact.Capability": {
         "type": "string",
-        "enum": ["static", "server-code", "sqlite", "durable-objects"]
+        "enum": ["static", "spa", "server-code", "sqlite", "kv", "blob", "cron", "durable-objects"]
       },
       "Artifact.Content": {
         "type": "object",
@@ -18507,9 +19922,19 @@
             "additionalProperties": {
               "type": "string"
             }
+          },
+          "omitted": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "source": {
+            "type": "string",
+            "enum": ["live", "snapshot"]
           }
         },
-        "required": ["info", "files"],
+        "required": ["info", "files", "omitted", "source"],
         "additionalProperties": false
       },
       "Artifact.CreateInput": {
@@ -18529,6 +19954,9 @@
           },
           "provider": {
             "type": "string"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/Artifact.Visibility"
           },
           "sessionID": {
             "$ref": "#/components/schemas/Session.ID"
@@ -18562,6 +19990,9 @@
           "url": {
             "type": "string"
           },
+          "visibility": {
+            "$ref": "#/components/schemas/Artifact.Visibility"
+          },
           "time": {
             "$ref": "#/components/schemas/Artifact.Time"
           }
@@ -18584,11 +20015,20 @@
               "$ref": "#/components/schemas/Artifact.Capability"
             }
           },
+          "audiences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Artifact.Visibility"
+            }
+          },
+          "defaultAudience": {
+            "$ref": "#/components/schemas/Artifact.Visibility"
+          },
           "default": {
             "type": "boolean"
           }
         },
-        "required": ["id", "name", "capabilities", "default"],
+        "required": ["id", "name", "capabilities", "audiences", "defaultAudience", "default"],
         "additionalProperties": false
       },
       "Artifact.ProviderIDEncoded": {
@@ -18628,6 +20068,10 @@
         },
         "required": ["files"],
         "additionalProperties": false
+      },
+      "Artifact.Visibility": {
+        "type": "string",
+        "enum": ["local", "private", "public"]
       },
       "ArtifactNotFoundErrorEncoded": {
         "type": "object",
@@ -18730,9 +20174,11 @@
           "code": {
             "type": "string",
             "minLength": 1,
-            "description": "Code Mode JavaScript run on each trigger with no model (32 KB output cap). Call tools statically as tools.<ns>.<tool>(...) or tools[\"ns-name\"].tool(...); each is authorized once at creation to run unattended. A shell command still running at its timeout is stopped and the call throws; it never moves to the background. Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs. Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema. Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs. Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent } } } starts a permitted child that does not report back. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done. Example code string: if (runs < 2) return; return { done: true, send: { prompt: \"Three checks elapsed. Review the build.\" } }"
+            "description": "Code Mode JavaScript run on each trigger with no model (32 KB output cap). Call tools statically as tools.<ns>.<tool>(...) or tools[\"ns-name\"].tool(...); each is authorized once at creation to run unattended. A shell command still running at its timeout is stopped and the call throws; it never moves to the background. Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs. Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema. Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs. Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent, model? } } } starts a permitted child that does not report back, where model \"providerID/modelID\" (or \"providerID/modelID#variant\") picks the child's model. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done. Example code string: if (runs < 2) return; return { done: true, send: { prompt: \"Three checks elapsed. Review the build.\" } }"
           },
-          "args": {}
+          "args": {
+            "description": "JSON passed to every run as input.args."
+          }
         },
         "required": ["type", "code"],
         "additionalProperties": false
@@ -18759,7 +20205,15 @@
             "$ref": "#/components/schemas/Automation.ActionInput"
           },
           "expires": {
-            "type": "string"
+            "type": "string",
+            "description": "When it stops for good: an instant, a wall-clock time in tz, or \"in 8 hours\"."
+          },
+          "timeout": {
+            "type": "string",
+            "description": "Max run duration for code and shell only, like \"10 minutes\" (no limit if unset)."
+          },
+          "state": {
+            "description": "Initial JSON state (`input.state` for code actions). Defaults to `null`."
           }
         },
         "required": ["name", "trigger", "action"],
@@ -18823,6 +20277,12 @@
           "lastOutput": {
             "type": "string"
           },
+          "timeout": {
+            "$ref": "#/components/schemas/Automation.Duration"
+          },
+          "running": {
+            "type": "boolean"
+          },
           "state": {},
           "time": {
             "type": "object",
@@ -18858,7 +20318,14 @@
             "description": "The message the target Session receives, with enough context to act on it without this conversation."
           },
           "to": {
-            "$ref": "#/components/schemas/Automation.Target"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Automation.Target"
+              },
+              {
+                "description": "Where the prompt goes: { session: \"ses_...\" }, or { subagent: \"<agent>\", model?: \"providerID/modelID\" | \"providerID/modelID#variant\" } to start a new child of the creating Session each run (model overrides the agent's and creating Session's). Defaults to the creating Session."
+              }
+            ]
           }
         },
         "required": ["type", "prompt"],
@@ -18894,6 +20361,9 @@
               },
               "subagent": {
                 "not": {}
+              },
+              "model": {
+                "not": {}
               }
             },
             "required": ["session"],
@@ -18907,6 +20377,11 @@
               },
               "session": {
                 "not": {}
+              },
+              "model": {
+                "type": "string",
+                "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$",
+                "description": "A model written \"providerID/modelID\", or \"providerID/modelID#variant\" to include a variant."
               }
             },
             "required": ["subagent"],
@@ -18943,7 +20418,8 @@
             "description": "An instant with an offset, a wall-clock time in tz such as \"2026-10-27T09:00\", or \"in 10 minutes\"."
           },
           "tz": {
-            "type": "string"
+            "type": "string",
+            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
           }
         },
         "required": ["type", "at"],
@@ -18960,7 +20436,8 @@
             "type": "string"
           },
           "tz": {
-            "type": "string"
+            "type": "string",
+            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
           }
         },
         "required": ["type", "cron"],
@@ -18999,7 +20476,8 @@
             "$ref": "#/components/schemas/Automation.Duration"
           },
           "tz": {
-            "type": "string"
+            "type": "string",
+            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
           }
         },
         "required": ["type", "every"],
@@ -19020,6 +20498,48 @@
             "$ref": "#/components/schemas/Automation.Trigger.Event"
           }
         ]
+      },
+      "Automation.UpdatePayload": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A short label shown in lists."
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/Automation.Trigger"
+          },
+          "action": {
+            "$ref": "#/components/schemas/Automation.ActionInput"
+          },
+          "expires": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean",
+                "enum": [false]
+              }
+            ],
+            "description": "When it stops for good: an instant, a wall-clock time in tz, \"in 8 hours\", or false to remove."
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean",
+                "enum": [false]
+              }
+            ],
+            "description": "Max run duration for code and shell only, like \"10 minutes\", or false to remove."
+          },
+          "state": {}
+        },
+        "additionalProperties": false
       },
       "AutomationNotFoundErrorEncoded": {
         "type": "object",
@@ -19706,6 +21226,73 @@
         },
         "additionalProperties": false
       },
+      "Config.Identity.CommandEncoded": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["command"]
+          },
+          "name": {
+            "type": "string",
+            "description": "Name shown in messages, such as Acme SSO."
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Program and arguments that print a token: either the bare token, or JSON with \"token\" and an optional \"expires_at\" (ISO 8601 or Unix seconds). Runs on the machine running the opencode server."
+          }
+        },
+        "required": ["type", "name", "command"],
+        "additionalProperties": false
+      },
+      "Config.Identity.OidcEncoded": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["oidc"]
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of the sign-in, such as Acme SSO. Providers offer it as \"Sign in with <name>\" in /connect."
+          },
+          "issuer": {
+            "type": "string",
+            "description": "OpenID Connect issuer URL. Its endpoints are discovered from /.well-known/openid-configuration."
+          },
+          "client_id": {
+            "type": "string",
+            "description": "Client ID registered with the identity provider."
+          },
+          "client_secret": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "token": {
+            "$ref": "#/components/schemas/Config.Identity.Token"
+          },
+          "callback_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "redirect_uri": {
+            "type": "string"
+          }
+        },
+        "required": ["type", "name", "issuer", "client_id"],
+        "additionalProperties": false
+      },
+      "Config.Identity.Token": {
+        "type": "string",
+        "enum": ["access", "id"],
+        "description": "Which token to send: \"access\" (default), the access token, or \"id\", the OpenID Connect ID token, for gateways that validate ID tokens."
+      },
       "Config.InfoEncoded": {
         "type": "object",
         "properties": {
@@ -19785,6 +21372,7 @@
                     "tool.use",
                     "experimental.tool.auto",
                     "experimental.permission.save",
+                    "experimental.server.pair",
                     "integration.connect",
                     "integration.use",
                     "mcp.use",
@@ -20065,6 +21653,19 @@
               "$ref": "#/components/schemas/Config.ProviderEncoded"
             }
           },
+          "identities": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Config.Identity.OidcEncoded"
+                },
+                {
+                  "$ref": "#/components/schemas/Config.Identity.CommandEncoded"
+                }
+              ]
+            }
+          },
           "experimental": {
             "type": "object",
             "properties": {
@@ -20072,6 +21673,9 @@
                 "type": "boolean"
               },
               "codemode_vm": {
+                "type": "boolean"
+              },
+              "session_tools": {
                 "type": "boolean"
               },
               "all_flags": {
@@ -20083,16 +21687,31 @@
               "media_blob": {
                 "type": "boolean"
               },
+              "session_asset": {
+                "type": "boolean"
+              },
               "artifacts": {
                 "type": "boolean"
               },
               "console_watches": {
                 "type": "boolean"
               },
+              "model_promotions": {
+                "type": "boolean"
+              },
               "model_speeds": {
                 "type": "boolean"
               },
               "full_codemode": {
+                "type": "boolean"
+              },
+              "subagent_join": {
+                "type": "boolean"
+              },
+              "codemode_repl": {
+                "type": "boolean"
+              },
+              "codemode_shell_timeout": {
                 "type": "boolean"
               },
               "codemode_agents": {
@@ -20110,19 +21729,34 @@
               "opencode_api": {
                 "type": "boolean"
               },
-              "mcp_skills": {
-                "type": "boolean"
-              },
               "compaction_jobs": {
                 "type": "boolean"
               },
               "sqlite_fts": {
                 "type": "boolean"
               },
-              "google_ai_plan": {
+              "litellm_gateways": {
+                "type": "boolean"
+              },
+              "portkey": {
+                "type": "boolean"
+              },
+              "bifrost": {
                 "type": "boolean"
               },
               "browser_stream_tunnel": {
+                "type": "boolean"
+              },
+              "rich_media": {
+                "type": "boolean"
+              },
+              "mcp_apps": {
+                "type": "boolean"
+              },
+              "no_project": {
+                "type": "boolean"
+              },
+              "sidebar_multi_select": {
                 "type": "boolean"
               },
               "video_generate": {
@@ -20158,6 +21792,11 @@
                             "additionalProperties": false
                           }
                         ]
+                      },
+                      "duration": {
+                        "type": "integer",
+                        "maximum": 9007199254740991,
+                        "exclusiveMinimum": 0
                       }
                     },
                     "additionalProperties": false
@@ -20222,6 +21861,20 @@
                   }
                 ]
               },
+              "machine_relays": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  }
+                ]
+              },
               "policies": {
                 "type": "array",
                 "items": {
@@ -20234,6 +21887,7 @@
                         "tool.use",
                         "experimental.tool.auto",
                         "experimental.permission.save",
+                        "experimental.server.pair",
                         "integration.connect",
                         "integration.use",
                         "mcp.use",
@@ -20493,6 +22147,9 @@
           "package": {
             "type": "string"
           },
+          "realtime": {
+            "$ref": "#/components/schemas/Model.Realtime"
+          },
           "settings": {
             "$ref": "#/components/schemas/Config.Model.Settings"
           },
@@ -20592,22 +22249,39 @@
           },
           "agents": {
             "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Config.ModelShort"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "experimental": {
+            "type": "object",
             "properties": {
-              "title": {
-                "type": "object",
-                "properties": {
-                  "model": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/components/schemas/Config.ModelShort"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
+              "mcp_apps": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
                   }
-                },
-                "additionalProperties": false
+                ]
               }
             },
             "additionalProperties": false
@@ -20627,6 +22301,11 @@
         },
         "required": ["package"],
         "additionalProperties": false
+      },
+      "Config.Provider.DiscoveryFormat": {
+        "type": "string",
+        "enum": ["openai", "openrouter", "litellm"],
+        "description": "How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`."
       },
       "Config.Provider.Settings": {
         "type": "object",
@@ -20726,6 +22405,24 @@
           },
           "body": {
             "type": "object"
+          },
+          "identity": {
+            "type": "string"
+          },
+          "discovery": {
+            "type": "object",
+            "properties": {
+              "format": {
+                "$ref": "#/components/schemas/Config.Provider.DiscoveryFormat"
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^\\/(?![/\\\\])[^\\\\\\s]*$",
+                "description": "The model list's URL path on the host of `settings.baseURL`, such as `/v1/models`. It isn't appended to the base URL's path. Defaults to the base URL's path plus `/models`, or for `litellm` that path without a trailing `/v1` plus `/v1/model/info`."
+              }
+            },
+            "required": ["format"],
+            "additionalProperties": false
           },
           "models": {
             "type": "object",
@@ -20882,6 +22579,15 @@
           },
           "status": {
             "$ref": "#/components/schemas/Connection.Status"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "identity": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": ["type", "id", "label", "method"],
@@ -22544,6 +24250,12 @@
           },
           "native": {
             "$ref": "#/components/schemas/Generate.Native"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": ["images"],
@@ -22684,6 +24396,119 @@
         "required": ["type", "name", "instructions", "levels"],
         "additionalProperties": false,
         "description": "Place the input on ordered levels, lowest first"
+      },
+      "Generate.SpeechRequest": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Text to speak; expressive models read inline tags such as [laughs]"
+          },
+          "voice": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "speed": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "language": {
+            "type": "string"
+          },
+          "instructions": {
+            "type": "string"
+          }
+        },
+        "required": ["model", "text"],
+        "additionalProperties": false
+      },
+      "Generate.TranscriptionRequest": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "audio": {
+            "$ref": "#/components/schemas/Generate.File"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Generate.ImageFile"
+            }
+          },
+          "language": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "timestamps": {
+            "type": "string",
+            "enum": ["segment", "word"]
+          }
+        },
+        "required": ["model", "audio"],
+        "additionalProperties": false
+      },
+      "Generate.TranscriptionResult": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "duration": {
+            "type": "number"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Generate.TranscriptionTiming"
+            }
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Generate.TranscriptionTiming"
+            }
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Money.USD"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/Generate.Usage"
+          },
+          "native": {
+            "$ref": "#/components/schemas/Generate.Native"
+          }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      },
+      "Generate.TranscriptionTiming": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "startSeconds": {
+            "type": "number"
+          },
+          "endSeconds": {
+            "type": "number"
+          }
+        },
+        "required": ["text", "startSeconds", "endSeconds"],
+        "additionalProperties": false
       },
       "Generate.Usage": {
         "type": "object",
@@ -22874,6 +24699,16 @@
         "required": ["data"],
         "additionalProperties": false
       },
+      "GenerateTranscriptionResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Generate.TranscriptionResult"
+          }
+        },
+        "required": ["data"],
+        "additionalProperties": false
+      },
       "GenerateVideoCreateResponse": {
         "type": "object",
         "properties": {
@@ -22982,6 +24817,9 @@
           "paste": {
             "type": "boolean",
             "enum": [true]
+          },
+          "notice": {
+            "type": "string"
           },
           "time": {
             "type": "object",
@@ -23481,6 +25319,15 @@
             "items": {
               "$ref": "#/components/schemas/Connection.Info"
             }
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "$ref": "#/components/schemas/Connection.Status"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": ["id", "name", "methods", "connections"],
@@ -23671,6 +25518,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Job.Progress"
           }
         },
         "required": ["kind", "id", "sessionID", "status", "time"],
@@ -23697,6 +25547,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Job.Progress"
           },
           "path": {
             "type": "string"
@@ -23731,6 +25584,39 @@
         "type": "string",
         "enum": ["shell", "subagent", "image", "video", "codemode"]
       },
+      "Job.Progress": {
+        "type": "object",
+        "properties": {
+          "progress": {
+            "type": "number",
+            "description": "Completed units of work (0..1 fraction when total is omitted, or progress/total when total is set)"
+          },
+          "total": {
+            "type": "number",
+            "description": "Total units of work, matching MCP progress notifications when known"
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable status label for the current step"
+          },
+          "phase": {
+            "type": "string",
+            "description": "Coarse phase identifier such as rendering, refining, or finalizing"
+          },
+          "etaSeconds": {
+            "type": "number",
+            "description": "Estimated seconds remaining until completion"
+          },
+          "previews": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Preview URLs or URIs produced while the job is running"
+          }
+        },
+        "additionalProperties": false
+      },
       "Job.Shell": {
         "type": "object",
         "properties": {
@@ -23753,11 +25639,17 @@
           "time": {
             "$ref": "#/components/schemas/Job.Time"
           },
+          "progress": {
+            "$ref": "#/components/schemas/Job.Progress"
+          },
           "shellID": {
             "type": "string"
           },
           "command": {
             "type": "string"
+          },
+          "persistent": {
+            "type": "boolean"
           }
         },
         "required": ["kind", "id", "sessionID", "status", "time", "shellID", "command"],
@@ -23788,6 +25680,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Job.Progress"
           },
           "childSessionID": {
             "$ref": "#/components/schemas/Session.ID"
@@ -23837,6 +25732,9 @@
           },
           "time": {
             "$ref": "#/components/schemas/Job.Time"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Job.Progress"
           },
           "path": {
             "type": "string"
@@ -23937,6 +25835,45 @@
         "required": ["name", "reach"],
         "additionalProperties": false
       },
+      "Machine.FileEntry": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The entry's machine path; Windows drive paths use forward slashes."
+          },
+          "type": {
+            "type": "string",
+            "enum": ["file", "directory"]
+          }
+        },
+        "required": ["path", "type"],
+        "additionalProperties": false
+      },
+      "Machine.FileTicket": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The server-relative read URL, carrying the ticket when the server has a password."
+          },
+          "expires": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the ticket expires, in milliseconds."
+          }
+        },
+        "required": ["url"],
+        "additionalProperties": false
+      },
       "Machine.Info": {
         "type": "object",
         "properties": {
@@ -23977,6 +25914,12 @@
                     "type": {
                       "type": "string",
                       "enum": ["iroh"]
+                    },
+                    "relays": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": ["type"],
@@ -24216,6 +26159,26 @@
         "required": ["_tag", "machine", "message"],
         "additionalProperties": false
       },
+      "Mcp.AppCallResult": {
+        "type": "object",
+        "properties": {
+          "isError": {
+            "type": "boolean"
+          },
+          "content": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "structuredContent": {},
+          "_meta": {
+            "type": "object"
+          }
+        },
+        "required": ["isError", "content"],
+        "additionalProperties": false
+      },
       "Mcp.LocalConfigEncoded": {
         "type": "object",
         "properties": {
@@ -24333,6 +26296,9 @@
               }
             ]
           },
+          "identity": {
+            "type": "string"
+          },
           "disabled": {
             "type": "boolean"
           },
@@ -24410,6 +26376,75 @@
         },
         "required": ["resources", "templates"],
         "additionalProperties": false
+      },
+      "Mcp.ResourceContent": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          },
+          "contents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Mcp.ResourceContentPart"
+            }
+          }
+        },
+        "required": ["server", "uri", "contents"],
+        "additionalProperties": false
+      },
+      "Mcp.ResourceContentPart": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["text"]
+              },
+              "uri": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "mimeType": {
+                "type": "string"
+              },
+              "_meta": {
+                "type": "object"
+              }
+            },
+            "required": ["type", "uri", "text"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["blob"]
+              },
+              "uri": {
+                "type": "string"
+              },
+              "blob": {
+                "type": "string"
+              },
+              "mimeType": {
+                "type": "string"
+              },
+              "_meta": {
+                "type": "object"
+              }
+            },
+            "required": ["type", "uri", "blob"],
+            "additionalProperties": false
+          }
+        ]
       },
       "Mcp.ResourceTemplate": {
         "type": "object",
@@ -24722,6 +26757,9 @@
           "package": {
             "type": "string"
           },
+          "realtime": {
+            "$ref": "#/components/schemas/Model.Realtime"
+          },
           "settings": {
             "$ref": "#/components/schemas/Model.Settings"
           },
@@ -24748,6 +26786,12 @@
             "properties": {
               "speed": {
                 "$ref": "#/components/schemas/Model.Speed"
+              },
+              "promotion": {
+                "$ref": "#/components/schemas/Model.Promotion"
+              },
+              "defaultVariant": {
+                "type": "string"
               }
             },
             "additionalProperties": false
@@ -24821,6 +26865,43 @@
         "type": "string",
         "enum": ["assets", "state", "root"]
       },
+      "Model.Promotion": {
+        "type": "object",
+        "properties": {
+          "factor": {
+            "type": "number"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": ["factor", "until"],
+        "additionalProperties": false
+      },
+      "Model.Realtime": {
+        "type": "object",
+        "properties": {
+          "protocol": {
+            "type": "string"
+          },
+          "transports": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["webrtc", "websocket"]
+            }
+          },
+          "auth": {
+            "$ref": "#/components/schemas/Model.RealtimeAuth"
+          }
+        },
+        "required": ["protocol"],
+        "additionalProperties": false
+      },
+      "Model.RealtimeAuth": {
+        "type": "string",
+        "enum": ["ephemeral", "none", "direct"]
+      },
       "Model.ReasoningField": {
         "anyOf": [
           {
@@ -24888,7 +26969,7 @@
         "anyOf": [
           {
             "type": "string",
-            "enum": ["chat", "decision", "image", "video", "realtime", "embedding", "transcription"]
+            "enum": ["chat", "decision", "image", "video", "realtime", "embedding", "transcription", "speech"]
           },
           {
             "type": "string"
@@ -25486,7 +27567,10 @@
       "Plugin.GuiBundle": {
         "type": "object",
         "properties": {
-          "code": {
+          "directory": {
+            "type": "string"
+          },
+          "manifest": {
             "type": "string"
           },
           "revision": {
@@ -25494,9 +27578,31 @@
           },
           "options": {
             "type": "object"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Plugin.GuiFile"
+            }
+          },
+          "filesError": {
+            "type": "string"
           }
         },
-        "required": ["code", "revision", "options"],
+        "required": ["directory", "manifest", "revision", "options"],
+        "additionalProperties": false
+      },
+      "Plugin.GuiFile": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": ["path", "content"],
         "additionalProperties": false
       },
       "Plugin.ID": {
@@ -26036,6 +28142,15 @@
           },
           "body": {
             "type": "object"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "identity": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": ["id", "name", "activation", "package"],
@@ -27365,6 +29480,9 @@
           "model": {
             "$ref": "#/components/schemas/Model.Ref"
           },
+          "credentialID": {
+            "$ref": "#/components/schemas/Credential.ID"
+          },
           "content": {
             "type": "array",
             "items": {
@@ -27604,6 +29722,9 @@
           },
           "model": {
             "$ref": "#/components/schemas/Model.Ref"
+          },
+          "credentialID": {
+            "$ref": "#/components/schemas/Credential.ID"
           },
           "native": {
             "$ref": "#/components/schemas/Session.Message.Native"
@@ -28259,6 +30380,168 @@
         "required": ["type"],
         "additionalProperties": false
       },
+      "SessionAsset.Counts": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "number"
+          },
+          "video": {
+            "type": "number"
+          },
+          "audio": {
+            "type": "number"
+          },
+          "document": {
+            "type": "number"
+          }
+        },
+        "required": ["image", "video", "audio", "document"],
+        "additionalProperties": false
+      },
+      "SessionAsset.Info": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable for the same message and slot: <messageID>:file:<index>, <messageID>:attachment:<index>, <messageID>:tool:<callID>:<index>, <messageID>:read:<callID>, <messageID>:generated:<index>, <messageID>:text:<part>:<index> (counted from 0 among the reply's text parts and the files each names) or <messageID>:written:<callID>. Nested read and written slots append :<index> for the call within execute."
+          },
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "callID": {
+            "type": "string",
+            "description": "The tool call that produced it."
+          },
+          "source": {
+            "$ref": "#/components/schemas/SessionAsset.Source"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SessionAsset.Type"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "description": "The same for every appearance of one file: file:<environmentID>:<path> for a file on disk, sha256:<hex> for bytes with no file behind them."
+          },
+          "blobID": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Blob.ID"
+              },
+              {
+                "description": "The blob holding its bytes; read them from /api/experimental/blob/:blobID/content."
+              }
+            ]
+          },
+          "path": {
+            "type": "string",
+            "description": "The file's absolute path in its environment. When both are set, the file is current and blobID holds the bytes as they were shown."
+          },
+          "environmentID": {
+            "type": "string",
+            "description": "Where path is: local for the server's own disk, or a workspace or paired machine ID."
+          },
+          "bytes": {
+            "type": "number"
+          },
+          "size": {
+            "$ref": "#/components/schemas/Blob.Size"
+          },
+          "durationMs": {
+            "type": "number"
+          },
+          "text": {
+            "type": "string",
+            "description": "How a reply named the file, as written, so a client can place it under the text that names it."
+          },
+          "time": {
+            "$ref": "#/components/schemas/SessionAsset.Time"
+          }
+        },
+        "required": ["id", "sessionID", "messageID", "source", "type", "mime", "key", "time"],
+        "additionalProperties": false
+      },
+      "SessionAsset.ListCursor": {
+        "type": "string",
+        "description": "Opaque pagination cursor returned as cursor.next in the previous response."
+      },
+      "SessionAsset.ListResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionAsset.Info"
+            }
+          },
+          "cursor": {
+            "type": "object",
+            "properties": {
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SessionAsset.ListCursor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "counts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionAsset.Counts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["data", "cursor"],
+        "additionalProperties": false
+      },
+      "SessionAsset.Order": {
+        "type": "string",
+        "enum": ["asc", "desc"]
+      },
+      "SessionAsset.Source": {
+        "type": "string",
+        "enum": ["user", "tool", "generated", "reply", "written"],
+        "description": "Where it came from: a user attachment (inline, or sent as a path), a tool's output (a file it returned, or a document the read tool read), an image or video generation, a file a finished reply names, or a file the write tool wrote."
+      },
+      "SessionAsset.Time": {
+        "type": "object",
+        "properties": {
+          "created": {
+            "type": "number",
+            "description": "When the message that shows it was created."
+          },
+          "updated": {
+            "type": "number",
+            "description": "When the index last changed this row."
+          }
+        },
+        "required": ["created", "updated"],
+        "additionalProperties": false
+      },
+      "SessionAsset.Type": {
+        "type": "string",
+        "enum": ["image", "video", "audio", "document"],
+        "description": "document is a PDF, office, iWork, OpenDocument, EPUB, RTF or ZIP file. Text files, as Markdown, plain text and code, are not assets."
+      },
       "SessionBusyErrorEncoded": {
         "type": "object",
         "properties": {
@@ -28274,6 +30557,529 @@
           }
         },
         "required": ["_tag", "sessionID", "message"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.Bucket": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SessionContextUsage.BucketID"
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.BucketItem"
+            }
+          },
+          "inTok": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "outTok": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["id", "tokens", "count", "items"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.BucketID": {
+        "type": "string",
+        "enum": [
+          "codemode",
+          "files",
+          "shell",
+          "agents",
+          "media",
+          "compaction",
+          "notices",
+          "skills",
+          "agents_global",
+          "agents_local",
+          "mcp",
+          "cm_catalog",
+          "baseline",
+          "reasoning",
+          "chat"
+        ]
+      },
+      "SessionContextUsage.BucketItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "chars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "ref": {
+            "$ref": "#/components/schemas/SessionContextUsage.ItemRef"
+          },
+          "inTok": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "outTok": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["id", "label", "tokens", "chars"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.Cache": {
+        "type": "object",
+        "properties": {
+          "last": {
+            "$ref": "#/components/schemas/SessionContextUsage.CacheTokens"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionContextUsage.CacheTokens"
+          },
+          "misses": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["last", "session", "misses"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.CacheTokens": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cacheRead": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cacheWrite": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["input", "cacheRead", "cacheWrite"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.Info": {
+        "type": "object",
+        "properties": {
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "throughSeq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "compacted": {
+            "type": "boolean"
+          },
+          "compactionCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "estimatedTotal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "window": {
+            "$ref": "#/components/schemas/SessionContextUsage.Window"
+          },
+          "cache": {
+            "$ref": "#/components/schemas/SessionContextUsage.Cache"
+          },
+          "media": {
+            "$ref": "#/components/schemas/SessionContextUsage.Media"
+          },
+          "prompt": {
+            "$ref": "#/components/schemas/SessionContextUsage.Prompt"
+          },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.Bucket"
+            }
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.Step"
+            }
+          }
+        },
+        "required": [
+          "sessionID",
+          "throughSeq",
+          "compacted",
+          "compactionCount",
+          "estimatedTotal",
+          "window",
+          "cache",
+          "media",
+          "prompt",
+          "buckets",
+          "steps"
+        ],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.ItemRef": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/SessionContextUsage.ItemRefKind"
+          },
+          "source": {
+            "type": "string"
+          },
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "partID": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "name": {
+            "type": "string"
+          },
+          "toolName": {
+            "type": "string"
+          }
+        },
+        "required": ["kind"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.ItemRefKind": {
+        "type": "string",
+        "enum": ["system", "tools", "instruction", "message", "part", "compaction"]
+      },
+      "SessionContextUsage.Media": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "dims": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.MediaDim"
+            }
+          }
+        },
+        "required": ["count", "bytes"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.MediaDim": {
+        "type": "object",
+        "properties": {
+          "width": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "mime": {
+            "type": "string"
+          }
+        },
+        "required": ["width", "height", "mime"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.Prompt": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/SessionContextUsage.PromptSource"
+          },
+          "system": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.PromptPart"
+            }
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.PromptPart"
+            }
+          }
+        },
+        "required": ["source", "system", "tools"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.PromptPart": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "chars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": ["label", "source", "chars", "tokens"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.PromptSource": {
+        "type": "string",
+        "enum": ["live", "estimated"]
+      },
+      "SessionContextUsage.RawInfo": {
+        "type": "object",
+        "properties": {
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "throughSeq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "source": {
+            "$ref": "#/components/schemas/SessionContextUsage.PromptSource"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "measuredPrompt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.RawPart"
+            }
+          }
+        },
+        "required": ["sessionID", "throughSeq", "source", "measuredPrompt", "parts"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.RawPart": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "slot": {
+            "$ref": "#/components/schemas/SessionContextUsage.RawSlot"
+          },
+          "wire": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/SessionContextUsage.RawRole"
+          },
+          "category": {
+            "$ref": "#/components/schemas/SessionContextUsage.BucketID"
+          },
+          "title": {
+            "type": "string"
+          },
+          "chars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "offsetTokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "meta": {
+            "type": "string"
+          },
+          "ref": {
+            "$ref": "#/components/schemas/SessionContextUsage.ItemRef"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": ["index", "slot", "wire", "role", "category", "title", "chars", "tokens", "offsetTokens"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.RawRole": {
+        "type": "string",
+        "enum": ["system", "tools", "user", "assistant", "tool"]
+      },
+      "SessionContextUsage.RawSlot": {
+        "type": "string",
+        "enum": ["system", "tools", "messages"]
+      },
+      "SessionContextUsage.Step": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "prompt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "input": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "output": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reasoning": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cacheRead": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cacheWrite": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "delta": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "primary": {
+            "$ref": "#/components/schemas/SessionContextUsage.BucketID"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "messageID",
+          "prompt",
+          "input",
+          "output",
+          "reasoning",
+          "cacheRead",
+          "cacheWrite",
+          "delta",
+          "label"
+        ],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.Window": {
+        "type": "object",
+        "properties": {
+          "measured": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "compactionTrigger": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reserve": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "lastOutput": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "lastReasoning": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          }
+        },
+        "required": ["measured", "limit", "lastOutput", "lastReasoning"],
         "additionalProperties": false
       },
       "SessionGenerateResponse": {
@@ -29638,6 +32444,15 @@
           },
           {
             "$ref": "#/components/schemas/artifact.updated"
+          },
+          {
+            "$ref": "#/components/schemas/session.asset.added"
+          },
+          {
+            "$ref": "#/components/schemas/session.asset.updated"
+          },
+          {
+            "$ref": "#/components/schemas/session.asset.removed"
           },
           {
             "$ref": "#/components/schemas/SessionStatusUpdated"
@@ -31650,6 +34465,114 @@
         "required": ["id", "created", "type", "durable", "data"],
         "additionalProperties": false
       },
+      "session.asset.added": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.asset.added"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "asset": {
+                "$ref": "#/components/schemas/SessionAsset.Info"
+              }
+            },
+            "required": ["sessionID", "asset"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
+      "session.asset.removed": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.asset.removed"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "assetID": {
+                "type": "string"
+              }
+            },
+            "required": ["sessionID", "assetID"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
+      "session.asset.updated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.asset.updated"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "asset": {
+                "$ref": "#/components/schemas/SessionAsset.Info"
+              }
+            },
+            "required": ["sessionID", "asset"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
       "session.compaction.delta": {
         "type": "object",
         "properties": {
@@ -31733,6 +34656,9 @@
               },
               "model": {
                 "$ref": "#/components/schemas/Model.Ref"
+              },
+              "credentialID": {
+                "$ref": "#/components/schemas/Credential.ID"
               },
               "native": {
                 "$ref": "#/components/schemas/Session.Message.Native"
@@ -33748,6 +36674,9 @@
               },
               "model": {
                 "$ref": "#/components/schemas/Model.Ref"
+              },
+              "credentialID": {
+                "$ref": "#/components/schemas/Credential.ID"
               },
               "snapshot": {
                 "$ref": "#/components/schemas/Snapshot.ID"

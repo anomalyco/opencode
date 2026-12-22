@@ -6,7 +6,6 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
-import { isRetryable } from "../../src/provider-error.js"
 import { generateResponse } from "../lib/response.js"
 
 it.effect("Gateway defaults preserve full model IDs and select the requested families", () =>
@@ -77,7 +76,7 @@ it.effect("Gateway keeps distinct system blocks, cache hints, and upstream-scope
         ],
         prompt: "Hello",
         cache: "none",
-        providerOptions: {
+        native: {
           gateway: { only: ["anthropic", "bedrock"], order: ["bedrock"], zeroDataRetention: true },
           upstream: {
             anthropic: { thinking: { type: "adaptive" } },
@@ -127,7 +126,7 @@ it.effect("Gateway Responses keeps cache-key and cache controls out of upstream 
         model: VercelAIGateway.vercelAIGateway({ apiKey: "fixture" }).model("openai/gpt-6-luna", { api: "responses" }),
         prompt: "Hello",
         affinity: "opaque-session",
-        providerOptions: { cacheTTL: "1h", cacheAnchorItems: 1 },
+        native: { cacheTTL: "1h", cacheAnchorItems: 1 },
       }),
     )
     expect(compiled.body).toMatchObject({ prompt_cache_key: "opaque-session", cache_ttl: "1h", cache_anchor_items: 1 })
@@ -178,7 +177,7 @@ it.effect("Gateway Messages preserves signatures and billing metadata through to
         ),
       ),
     )
-    expect(response.events.find((event) => event.type === "finish")?.providerMetadata?.gateway).toMatchObject({
+    expect(response.events.find((event) => event.type === "finish")?.native?.gateway).toMatchObject({
       cost: "0.001",
       routing: { finalProvider: "bedrock" },
     })
@@ -253,6 +252,7 @@ it.effect("Gateway Responses replays encrypted reasoning alongside tool calls", 
       call_id: "call_1",
       name: "lookup",
       arguments: "{}",
+      status: "completed",
     })
   }),
 )
@@ -283,7 +283,7 @@ it.effect("Gateway 401 and 403 failures are terminal and retain HTTP context", (
           Effect.flip,
         )
       expect(error.reason.http?.status).toBe(status)
-      expect(isRetryable(error)).toBe(false)
+      expect(error.isRetryable).toBe(false)
     }
   }),
 )

@@ -6,12 +6,12 @@ const model = GoogleVertex.model("gemini-2.5-pro", { apiKey: "test" })
 ai.request({
   model,
   prompt: "Hello",
-  providerOptions: { thinkingConfig: { includeThoughts: true } },
+  native: { thinkingConfig: { includeThoughts: true } },
 })
 
 ai.request({
   model,
   prompt: "Hello",
   // @ts-expect-error Vertex Gemini includeThoughts must be boolean.
-  providerOptions: { thinkingConfig: { includeThoughts: "yes" } },
+  native: { thinkingConfig: { includeThoughts: "yes" } },
 })

@@ -178,10 +178,20 @@ const graph = (fixture: Fixture, realPermissions = false) =>
 
 const fixture = (directory: string): Fixture => ({ directory, assertions: [], processes: [] })
 
-const connected = (machines: Machines.Interface, name: string, system?: Parameters<typeof makeWorker>[2]) =>
+const connected = (
+  machines: Machines.Interface,
+  name: string,
+  system?: Parameters<typeof makeWorker>[2],
+  options?: Parameters<typeof makeWorker>[3],
+) =>
   Effect.gen(function* () {
     const id = yield* machines.add(name)
-    const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, undefined, system)
+    const worker = yield* makeWorker(
+      { connect: (connection) => machines.connect(id, connection) },
+      undefined,
+      system,
+      options,
+    )
     yield* worker.restore
     return { id, worker }
   })
@@ -348,6 +358,103 @@ describe("EnvironmentPath", () => {
     expect(await Effect.runPromise(EnvironmentPath.typed("win:C:app", known).pipe(Effect.flip))).toBeInstanceOf(
       EnvironmentPath.NotAbsolute,
     )
+  })
+
+  test("resolvePrefixed expands ~, checks Windows drive roots, and optionally refuses UNC/device shares", async () => {
+    const gpu = Environment.ID.make("gpu")
+    const win = Environment.ID.make("win")
+
+    expect(
+      await Effect.runPromise(
+        EnvironmentPath.resolvePrefixed({
+          machine: gpu,
+          written: "~/sub/../file.txt",
+          rules: path.posix,
+          home: Effect.succeed("/home/worker"),
+        }),
+      ),
+    ).toBe("/home/worker/file.txt")
+
+    expect(
+      await Effect.runPromise(
+        EnvironmentPath.resolvePrefixed({
+          machine: win,
+          written: "~\\Docs\\a.txt",
+          rules: path.win32,
+          home: Effect.succeed("C:\\Users\\worker"),
+        }),
+      ),
+    ).toBe("C:\\Users\\worker\\Docs\\a.txt")
+
+    // POSIX does not expand backslash tilde; missing home refuses `~`.
+    expect(
+      await Effect.runPromise(
+        EnvironmentPath.resolvePrefixed({
+          machine: gpu,
+          written: "~\\x",
+          rules: path.posix,
+          home: Effect.succeed("/home/worker"),
+        }).pipe(Effect.flip),
+      ),
+    ).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+    expect(
+      await Effect.runPromise(
+        EnvironmentPath.resolvePrefixed({
+          machine: gpu,
+          written: "~/x",
+          rules: path.posix,
+          home: Effect.undefined,
+        }).pipe(Effect.flip),
+      ),
+    ).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+
+    // Windows UNC shares are allowed by default (for FileAccess) and refused when rejectWindowsShare is true (HTTP routes).
+    expect(
+      await Effect.runPromise(
+        EnvironmentPath.resolvePrefixed({
+          machine: win,
+          written: "\\\\server\\share\\a.png",
+          rules: path.win32,
+        }),
+      ),
+    ).toBe("\\\\server\\share\\a.png")
+    const shareErr = await Effect.runPromise(
+      EnvironmentPath.resolvePrefixed({
+        machine: win,
+        written: "\\\\server\\share\\a.png",
+        text: "win:\\\\server\\share\\a.png",
+        rules: path.win32,
+        rejectWindowsShare: true,
+      }).pipe(Effect.flip),
+    )
+    expect(shareErr).toBeInstanceOf(EnvironmentPath.WindowsShareNotAllowed)
+    expect(shareErr.message).toContain("Windows network shares and device paths are not read")
+
+    // Bare Windows drives (`C:sub`) are always refused even when requireAbsolute is false.
+    const driveRelativeErr = await Effect.runPromise(
+      EnvironmentPath.resolvePrefixed({
+        machine: win,
+        written: "C:sub",
+        rules: path.win32,
+        origin: "D:\\work",
+        requireAbsolute: false,
+      }).pipe(Effect.flip),
+    )
+    expect(driveRelativeErr).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+    expect(driveRelativeErr instanceof EnvironmentPath.NotAbsolute && driveRelativeErr.windows).toBe(true)
+
+    // Relative and drive-root-relative paths resolve against origin when requireAbsolute is false.
+    expect(
+      await Effect.runPromise(
+        EnvironmentPath.resolvePrefixed({
+          machine: win,
+          written: "\\x",
+          rules: path.win32,
+          origin: "D:\\work",
+          requireAbsolute: false,
+        }),
+      ),
+    ).toBe("D:\\x")
   })
 })
 
@@ -1162,13 +1269,56 @@ on.effect("names the machine when its working directory does not exist", () =>
     const tools = fixture(tmp.path)
     return Effect.gen(function* () {
       const machines = yield* Machines.Service
-      const { worker } = yield* connected(machines, "gpu")
+      const { worker } = yield* connected(machines, "gpu", undefined, { validateCwd: true })
       const result = yield* executeTool(
         yield* Tool.Service,
         call("shell", { command: "pwd", workdir: "gpu:/no/such/dir" }),
       )
       expect(result.status).toBe("error")
       expect(result.error?.message).toBe("Working directory does not exist on gpu: /no/such/dir")
+      expect(worker.runs).toEqual([])
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("skips the upfront stat RPC on a remote shell happy path", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const { id, worker } = yield* connected(machines, "gpu", undefined, { validateCwd: true })
+      const gpu = yield* machines.get(id)
+      yield* gpu.files.mkdir("/work")
+      worker.received.length = 0
+
+      const running = yield* Effect.forkChild(
+        executeTool(yield* Tool.Service, call("shell", { command: "true", workdir: "gpu:/work" })),
+        { startImmediately: true },
+      )
+      while (worker.runs.length === 0) yield* Effect.yieldNow
+      yield* worker.runs[0]!.exit(0)
+      const result = yield* Fiber.join(running)
+
+      expect(result.status).toBe("completed")
+      expect(worker.received.filter((m) => m.type === "fs" && m.call === "stat")).toEqual([])
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("reports a non-directory remote working directory when spawn fails", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const { id, worker } = yield* connected(machines, "gpu", undefined, { validateCwd: true })
+      const gpu = yield* machines.get(id)
+      yield* gpu.files.write("/not-a-dir", bytes("hello"))
+      const result = yield* executeTool(
+        yield* Tool.Service,
+        call("shell", { command: "pwd", workdir: "gpu:/not-a-dir" }),
+      )
+      expect(result.status).toBe("error")
+      expect(result.error?.message).toBe("Working directory is not a directory: /not-a-dir")
       expect(worker.runs).toEqual([])
     }).pipe(Effect.provide(graph(tools)))
   }),

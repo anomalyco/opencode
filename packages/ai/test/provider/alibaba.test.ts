@@ -1,7 +1,9 @@
+import { resolve } from "../../src/route/credential.js"
+import { internal } from "../../src/api-internal.js"
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LanguageModel, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { ai, Media, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Alibaba } from "../../src/providers/alibaba.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -9,6 +11,8 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { session, unused } from "../lib/websocket.js"
+import { languageModel } from "../lib/model.js"
 
 const tool = ToolDefinition.make({
   name: "lookup",
@@ -21,6 +25,19 @@ const bases = {
   messages: "/apps/anthropic/v1",
   responses: "/compatible-mode/v1",
 }
+
+it.effect("Alibaba Chat takes input_audio data URLs", () =>
+  Effect.gen(function* () {
+    const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "fixture" }).model("qwen-omni-turbo")
+    const audio = Media.base64("UklGRg==", "audio/wav")
+    const prepared = yield* compileRequest(
+      ai.request({ model, messages: [Message.user({ type: "media", media: audio })] }),
+    )
+    expect(prepared.body.messages[0].content).toEqual([
+      { type: "input_audio", input_audio: { data: "data:audio/wav;base64,UklGRg==", format: "wav" } },
+    ])
+  }),
+)
 
 it.effect("Alibaba owns regional shared and workspace-specific endpoints", () =>
   Effect.gen(function* () {
@@ -74,15 +91,10 @@ it.effect("Alibaba owns regional shared and workspace-specific endpoints", () =>
 
 it.effect("Alibaba requires explicit placement and supports complete base URL overrides", () =>
   Effect.gen(function* () {
-    for (const region of ["eu-central-1", "ap-northeast-1", "future-region"]) {
-      const error = yield* compileRequest(
-        ai.request({ model: Alibaba.alibaba({ region }).model("qwen3.8-max"), prompt: "Hello" }),
-      ).pipe(Effect.flip)
-      expect(error.reason).toMatchObject({
-        _tag: "InvalidRequest",
-        message: `Alibaba region ${region} requires workspaceID or baseURL`,
-      })
-    }
+    for (const region of ["eu-central-1", "ap-northeast-1", "future-region"])
+      expect(() => Alibaba.alibaba({ region }).model("qwen3.8-max")).toThrow(
+        `Alibaba region ${region} requires workspaceID or baseURL`,
+      )
     for (const config of [
       { baseURL: "https://gateway.example/prefix" },
       { region: "future-region", workspaceID: "ignored", baseURL: "https://gateway.example/prefix" },
@@ -122,9 +134,10 @@ it.effect("Alibaba resolves explicit auth, API keys, and regional environment cr
       const provider = Alibaba.alibaba({ region: "ap-southeast-1", ...item.config })
       for (const api of apis) {
         const base = provider.model("qwen3.8-max", { api })
-        const model = "auth" in item ? LanguageModel.update(base, { api: base.api.with({ auth: item.auth }) }) : base
+        const model =
+          "auth" in item ? languageModel({ ...base, auth: undefined, api: base.api.with({ auth: item.auth }) }) : base
         const request = ai.request({ model, prompt: "Hello" })
-        const headers = yield* request.model.api.auth
+        const headers = yield* resolve(internal(request.model.api).auth, request.model.auth)
           .apply({ request, method: "POST", url: "https://fixture", body: "{}", headers: Headers.empty })
           .pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: item.env }))))
         expect(headers).toEqual(expect.objectContaining(item.headers))
@@ -141,21 +154,21 @@ it.effect("Alibaba keeps native reasoning controls and future efforts on their s
         ai.request({
           model: provider.model("qwen3.8-max", { api: "chat-completions" }),
           prompt: "Hello",
-          providerOptions: { reasoningEffort: effort },
+          native: { reasoningEffort: effort },
         }),
       )
       const messages = yield* compileRequest(
         ai.request({
           model: provider.model("qwen3.8-max", { api: "messages" }),
           prompt: "Hello",
-          providerOptions: { effort },
+          native: { effort },
         }),
       )
       const responses = yield* compileRequest(
         ai.request({
           model: provider.model("qwen3.8-max", { api: "responses" }),
           prompt: "Hello",
-          providerOptions: { reasoningEffort: effort },
+          native: { reasoningEffort: effort },
         }),
       )
       expect(chat.body.reasoning_effort).toBe(effort)
@@ -174,7 +187,7 @@ it.effect("Alibaba keeps native reasoning controls and future efforts on their s
           tools: [tool],
           maxTokens: 1234,
           topK: 20,
-          providerOptions: {
+          native: {
             enableThinking,
             thinkingBudget: 512,
             preserveThinking: false,
@@ -210,7 +223,7 @@ it.effect("Alibaba keeps native reasoning controls and future efforts on their s
         ai.request({
           model: provider.model("qwen3.7-plus", { api: "responses" }),
           prompt: "Hello",
-          providerOptions: { enableThinking, store: false, previousResponseId: "resp_previous" },
+          native: { enableThinking, store: false, previousResponseId: "resp_previous" },
         }),
       )
       expect(responses.body).toMatchObject({
@@ -229,7 +242,7 @@ it.effect("Alibaba keeps native reasoning controls and future efforts on their s
         ai.request({
           model: provider.model("qwen3.7-plus", { api: "messages" }),
           prompt: "Hello",
-          providerOptions: { thinking },
+          native: { thinking },
         }),
       )
       expect(messages.body.thinking).toEqual({
@@ -249,7 +262,7 @@ it.effect("Alibaba fits explicit thinking budgets to half the output limit", () 
           model: provider.model("qwen3.7-plus", { api: "chat-completions" }),
           prompt: "hi",
           ...(maxTokens === undefined ? {} : { maxTokens }),
-          providerOptions: { enableThinking: true, thinkingBudget: 131_071 },
+          native: { enableThinking: true, thinkingBudget: 131_071 },
         }),
       ).pipe(Effect.map((prepared) => prepared.body.thinking_budget))
     const messages = yield* compileRequest(
@@ -257,7 +270,7 @@ it.effect("Alibaba fits explicit thinking budgets to half the output limit", () 
         model: provider.model("qwen3.7-plus", { api: "messages" }),
         prompt: "hi",
         maxTokens: 32_000,
-        providerOptions: { thinking: { type: "enabled", budgetTokens: 131_071 } },
+        native: { thinking: { type: "enabled", budgetTokens: 131_071 } },
       }),
     )
 
@@ -269,15 +282,14 @@ it.effect("Alibaba fits explicit thinking budgets to half the output limit", () 
 
 it.effect("Alibaba validates malformed options before execution", () =>
   Effect.gen(function* () {
-    for (const [api, providerOptions] of [
+    for (const [api, native] of [
       ["chat-completions", { preserveThinking: "false" }],
       ["messages", { thinking: { type: "enabled", budgetTokens: "512" } }],
       ["responses", { enableThinking: "false" }],
     ] as const) {
-      const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "fixture", ...providerOptions }).model(
-        "qwen3.8-max",
-        { api },
-      )
+      const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "fixture", ...native }).model("qwen3.8-max", {
+        api,
+      })
       const error = yield* compileRequest(ai.request({ model, prompt: "Hello" })).pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidRequest")
     }
@@ -291,13 +303,13 @@ it.effect("Alibaba preserves unsigned and signed Messages thinking without a bud
         model: Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "fixture" }).model("qwen3.8-max", {
           api: "messages",
         }),
-        providerOptions: { thinking: { type: "enabled" }, effort: "low" },
+        native: { thinking: { type: "enabled" }, effort: "low" },
         messages: [
           Message.user("Hello"),
           Message.assistant([
             ReasoningPart.make("unsigned"),
             ReasoningPart.make("signed", {
-              providerMetadata: { alibaba: { signature: "opaque" } },
+              native: { alibaba: { signature: "opaque" } },
             }),
           ]),
         ],
@@ -329,7 +341,7 @@ it.effect("Alibaba serializes Messages configuration, per-request controls, and 
           effort: "high",
         }).model("qwen3.8-max", { api: "messages" }),
         prompt: "Hello",
-        providerOptions: { effort: "low" },
+        native: { effort: "low" },
         http: { body: { output_config: { effort: "medium" }, extension: true } },
       }),
     )
@@ -384,9 +396,9 @@ it.effect("Alibaba Responses lowers hosted tools and named selection using HTTP 
       mode: "required",
       tools: [{ type: "function", name: "lookup" }],
     })
-    const response = yield* generateResponse(request, {
-      webSocket: { execute: () => Effect.die("Unexpected WebSocket") },
-    })
+    const response = yield* generateResponse(request, { webSocket: session }).pipe(
+      Effect.provideContext(unused("Unexpected WebSocket")),
+    )
     expect(response.toolCalls).toMatchObject([
       {
         name: "web_extractor",
@@ -436,4 +448,46 @@ it.effect("Alibaba Responses lowers hosted tools and named selection using HTTP 
       ),
     ),
   ),
+)
+
+it.effect("Alibaba Chat stops at [DONE] and Alibaba Messages ignores unknown SSE event names", () =>
+  Effect.gen(function* () {
+    const provider = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "fixture" })
+    const chat = provider.model("qwen3.5-plus", { api: "chat-completions" })
+    const chatBody = [
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "Hi" }, finish_reason: null }] })}`,
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}`,
+      "data: [DONE]",
+      "data: not-valid-json",
+      "",
+    ].join("\n\n")
+    const chatResponse = yield* generateResponse(ai.request({ model: chat, prompt: "Hello" })).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.succeed(input.respond(chatBody, { headers: { "content-type": "text/event-stream" } })),
+        ),
+      ),
+    )
+    expect(Message.text(chatResponse.message)).toBe("Hi")
+
+    const messages = provider.model("qwen3.5-plus", { api: "messages" })
+    const messagesBody = [
+      "event: keepalive\ndata: not-valid-json",
+      `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 1, output_tokens: 0 } } })}`,
+      `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}`,
+      `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hello" } })}`,
+      `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}`,
+      `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } })}`,
+      `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}`,
+      "",
+    ].join("\n\n")
+    const messagesResponse = yield* generateResponse(ai.request({ model: messages, prompt: "Hello" })).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.succeed(input.respond(messagesBody, { headers: { "content-type": "text/event-stream" } })),
+        ),
+      ),
+    )
+    expect(Message.text(messagesResponse.message)).toBe("Hello")
+  }),
 )

@@ -1,13 +1,13 @@
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { Provider } from "../provider.js"
-import type { OpenAIProviderOptionsInput } from "./openai-options.js"
+import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
 export const cerebras = Provider.make({
   id: "cerebras",
   baseURL: "https://api.cerebras.ai/v1",
   auth: Provider.apiKey("CEREBRAS_API_KEY"),
   apis: {
-    language: OpenAIChat.api.with<OpenAIProviderOptionsInput>({
+    language: OpenAIChat.api.with<OpenAINativeOptionsInput>({
       compatibility: { maxTokensField: "max_tokens", reasoningField: "reasoning" },
       capabilities: { cache: { affinity: true } },
     }),

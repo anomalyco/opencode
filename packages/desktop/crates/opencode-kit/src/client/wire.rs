@@ -1,0 +1,393 @@
+//! What goes over the connection's channels: reads asked of the fetch thread (`Request`),
+//! writes for the write thread (`Write`), and what comes back to the app (`Incoming`).
+
+mod stream_events;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+pub use stream_events::{
+    DeltaKind, EventLocation, PartLifecycleKind, PreparedToolEvent, StreamDelta,
+    StreamPartLifecycle, StreamStep, StreamUsageUpdated, ToolEventKind,
+};
+use super::Prompt;
+use crate::model::{self, Delivery, Message, ModelRef, Pending, SessionInfo};
+use crate::wire_error::WireError;
+
+/// Outcome of `GET /api/experimental/flag` (`packages/client/src/solid/data.ts:244-252`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FlagsOutcome {
+    /// Server returned resolved flags (plus optional canonical `location.directory`).
+    Loaded { canonical: Option<String>, flags: std::collections::BTreeMap<String, bool> },
+    /// Older server answered 404/405/501 without `LocationNotFoundError`: every flag is off.
+    Unsupported,
+    /// Directory is absent on the server (404 `LocationNotFoundError`): park without backoff polling.
+    LocationNotFound,
+    /// Transient transport/5xx/malformed error: caller should retry rather than cache empty.
+    Failed,
+}
+
+#[derive(Clone)]
+pub enum Incoming {
+    Sessions { sessions: Vec<SessionInfo>, epoch: u64 },
+    Info(SessionInfo),
+    LookupMissing(String),
+    Inbox { session: String, since: u64, result: Result<Vec<Value>, WireError> },
+    /// Every worktree, and those of them OpenCode made (`managed`).
+    Worktrees { project: String, directories: Vec<String>, managed: Vec<String> },
+    /// `Request::Worktrees` failed for `project`.
+    WorktreesFailed { project: String, error: WireError },
+    Branches { directory: String, search: String, generation: u64, result: Result<Vec<String>, WireError> },
+    InterruptAcknowledged { session: String, attempt: u32, interrupted: bool },
+    WorktreeCreated { project: String },
+    RequestReplied(String),
+    PromptAccepted { session: String, id: String },
+    /// Every direct subagent session of `parent` (the reply to `Request::Children`).
+    Children { parent: String, sessions: Vec<SessionInfo> },
+    Messages { session: String, messages: Vec<Message> },
+    Event { ty: String, data: Value },
+    /// Zero-DOM `session.text.delta` / `session.reasoning.delta` SSE fast path.
+    Delta(StreamDelta),
+    /// Zero-DOM `session.step.streamed` SSE fast path.
+    StepStreamed(StreamStep),
+    /// Zero-DOM `session.{text,reasoning}.{started,ended}` SSE fast path.
+    PartLifecycle(StreamPartLifecycle),
+    /// Zero-DOM `session.usage.updated` SSE fast path.
+    UsageUpdated(StreamUsageUpdated),
+    /// Zero-DOM `session.tool.progress` SSE fast path carrying optional raw JSON `metadata` in one
+    /// contiguous `Arc<str>` (omitted when no consumer requests raw metadata and the tool name was
+    /// known for `prepared`) alongside its event-owned pre-scanned `PreparedToolProgress`
+    /// (coalesced and dropped together with zero global cache retention).
+    ToolProgress {
+        session_id: String,
+        assistant_message_id: String,
+        id: String,
+        location: Option<EventLocation>,
+        raw_metadata: Option<Arc<str>>,
+        prepared: Option<Arc<model::PreparedToolProgress>>,
+    },
+    /// Worker-prepared `session.tool.called` / `session.tool.success` / `session.tool.failed`
+    /// SSE fast path with pre-scanned summaries and pre-compressed `ColdStr` payloads.
+    ToolEvent(Arc<PreparedToolEvent>),
+    /// A line for the debug bar or a toast that isn't a failure (`Saved session to …`).
+    Status(String),
+    /// The event stream dropped, or failed to open, with what it failed with. Its reader tries
+    /// again on its own.
+    StreamDown(WireError),
+    /// After a network change or a wake, the stream's server didn't answer a check
+    /// (`streams::verify`): it's offline now, whatever its stream looked like.
+    Unanswered(WireError),
+    /// A read or write that failed, as the client knows it: the call and what answered, typed.
+    /// The UI builds what it says from this, never from text.
+    Failed(WireError),
+    /// A prompt write (`Write::Send`, `SendFromRevert`, `StartAs`) that failed,
+    /// with the id the prompt was sent under and its error.
+    SendFailed { session: String, id: String, error: WireError },
+    /// A rename, delete, archive or restore this window sent (`client.session.write`'s `data`),
+    /// and its error when it failed.
+    SessionWrite { data: Value, error: Option<WireError> },
+    /// A session's open permission requests and forms, reported separately so a transient HTTP
+    /// error on one endpoint never prunes cached items, tagged with the fetch's `epoch` so a
+    /// delayed snapshot never drops a request that arrived over SSE while the GET was in flight.
+    Pending {
+        session: String,
+        directory: Option<String>,
+        epoch: u64,
+        permissions: Result<Vec<Pending>, WireError>,
+        forms: Result<Vec<Pending>, WireError>,
+    },
+    /// A session this app just created, paired with its initiating prompt id on `Write::Start`.
+    Created(SessionInfo, Option<String>),
+    /// The event stream is back after a drop: anything may have changed in the gap.
+    Reconnected,
+    /// The event stream opened for the first time (`server.connected`): the server is alive for as
+    /// long as it stays up, so its health needn't be polled.
+    Opened,
+    /// The sessions running right now (the reply to `Request::Active`).
+    Active { ids: Vec<String>, epoch: u64 },
+    /// `Request::Active` failed; the app keeps its unsettled-turn fallback and retries with backoff.
+    ActiveFailed(WireError),
+    /// The server's project list (`/api/project`).
+    Projects(Vec<model::Project>),
+    /// The folder the server was started in, its default location (the reply to
+    /// `Request::DefaultDirectory`, carrying its request sequence number).
+    DefaultDirectory(u64, String),
+    /// Resolved UI feature flags for `directory` (the reply to `Request::Flags`).
+    /// `req` is the id the request carried.
+    Flags { directory: Option<String>, req: u64, outcome: FlagsOutcome },
+    /// A folder resolved and registered as a project (`Write::OpenProject`), carrying the
+    /// originally `requested` directory so symlink/subfolder replies still correlate cleanly, with
+    /// the updated project list and, when `start_session` was set, the new session opened in it.
+    ProjectOpened { requested: String, location: model::LocationInfo, projects: Vec<model::Project>, session: Option<SessionInfo> },
+    /// `Write::OpenProject` failed for `directory`, carrying the typed error for normal failure
+    /// reporting while letting Home settle the matching `Adding::Waiting` attempt cleanly.
+    ProjectOpenFailed { directory: String, error: WireError },
+    /// A `Write::Tracked` write's outcome, under the ticket it was sent with: `Ok(Some(session))`
+    /// for a fork (the session it made), `Ok(None)` for any other write, or the raw error.
+    Settled { ticket: Ticket, result: Result<Option<SessionInfo>, WireError> },
+    /// Fail-open new-session start gate: emitted on the owning `Server`'s write thread right after
+    /// `POST /api/session` succeeds and before `POST /prompt`. Dropping or sending on `release`
+    /// immediately wakes the worker (which also times out fail-open after `PROMPT_GATE_TIMEOUT_MS`).
+    #[cfg(not(target_arch = "wasm32"))]
+    PromptGate { session: String, directory: String, release: std::sync::mpsc::Sender<()> },
+}
+
+impl Incoming {
+    /// Approximate heap bytes owned by this queued stream message, deduplicating shared `Arc`
+    /// payloads against `seen` so multi-subscriber/multi-window queues never double-count.
+    pub fn heap_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
+        match self {
+            Self::ToolProgress {
+                session_id,
+                assistant_message_id,
+                id,
+                location,
+                raw_metadata,
+                prepared,
+            } => {
+                let meta = raw_metadata.as_ref().map_or(0, |r| {
+                    if seen.insert(Arc::as_ptr(r).cast::<()>() as usize) {
+                        r.len()
+                    } else {
+                        0
+                    }
+                });
+                let prep = prepared.as_ref().map_or(0, |p| {
+                    if seen.insert(Arc::as_ptr(p) as usize) {
+                        std::mem::size_of::<model::PreparedToolProgress>()
+                            .saturating_add(p.heap_bytes())
+                    } else {
+                        0
+                    }
+                });
+                session_id
+                    .capacity()
+                    .saturating_add(assistant_message_id.capacity())
+                    .saturating_add(id.capacity())
+                    .saturating_add(location.as_ref().map_or(0, EventLocation::heap_bytes))
+                    .saturating_add(meta)
+                    .saturating_add(prep)
+            }
+            Self::Delta(delta) => delta.heap_bytes(),
+            Self::StepStreamed(step) => step.heap_bytes(),
+            Self::PartLifecycle(lc) => lc.heap_bytes_dedup(seen),
+            Self::UsageUpdated(usage) => usage.heap_bytes(),
+            Self::ToolEvent(ev) => PreparedToolEvent::heap_bytes_dedup(ev, seen),
+            Self::Event { ty, data } => {
+                ty.capacity().saturating_add(crate::json::value_heap_bytes_capped(data, 65_536))
+            }
+            Self::Status(s) | Self::LookupMissing(s) | Self::RequestReplied(s) | Self::DefaultDirectory(_, s) => {
+                s.capacity()
+            }
+            Self::SessionWrite { data, .. } => crate::json::value_heap_bytes_capped(data, 65_536),
+            Self::Inbox { session, result, .. } => {
+                let payload = match result {
+                    Ok(items) => items
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<Value>())
+                        .saturating_add(
+                            items
+                                .iter()
+                                .fold(0usize, |a, v| a.saturating_add(crate::json::value_heap_bytes_capped(v, 4096))),
+                        ),
+                    Err(e) => e.path.capacity(),
+                };
+                session.capacity().saturating_add(payload)
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// Which machine asked for a tracked write, for which session, at which attempt: the write's
+/// `Incoming::Settled` comes back with it, so a result for an attempt that is no longer current
+/// is dropped by the machine rather than parsed out of an error string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ticket {
+    pub kind: TicketKind,
+    pub session: String,
+    pub attempt: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TicketKind {
+    /// `Write::Interrupt` from Stop.
+    Stop,
+    /// A rewind, undo or redo (`RevertStage`, `RevertClear`).
+    Revert,
+    /// `Write::Fork`.
+    Fork,
+    /// A queued or pending prompt's steer, move, removal or undo (`Deliver`, `Cancel`).
+    Inbox,
+    /// `Write::View`, reporting a session viewed.
+    View,
+}
+
+pub enum Request {
+    Session(String),
+    Sessions { epoch: u64 },
+    /// The server's project list (`/api/project`).
+    Projects,
+    /// The server's default location (`GET /api/location` with no directory), replied as
+    /// `Incoming::DefaultDirectory` with the same sequence number (empty string on failure).
+    DefaultDirectory(u64),
+    /// Resolved UI feature flags for `directory` (`GET /api/experimental/flag`,
+    /// `packages/protocol/src/groups/flag.ts`), replied as `Incoming::Flags`.
+    /// `req` identifies the request, so overlapping fetches for one directory stay apart.
+    Flags { directory: Option<String>, req: u64 },
+    /// One session's info (`time.idle`/`time.viewed` after it finishes or someone views it).
+    Info(String),
+    /// [`Request::Info`] for a session named in a message, which may not exist: replied as
+    /// `Incoming::Info`, or `Incoming::LookupMissing` when the server can't give it.
+    Lookup(String),
+    Pending { session: String, directory: Option<String>, epoch: u64 },
+    /// A session's undelivered items (`Incoming::Inbox`), stamped with the inbox's start revision.
+    Inbox { session: String, since: u64 },
+    /// Which sessions are running (`/api/session/active`).
+    Active { epoch: u64 },
+    /// A project's worktree inventory (`GET /api/worktree?projectID=`), the project's `root`
+    /// left out (`Incoming::Worktrees`).
+    Worktrees { project: String, root: String },
+    /// The branches at `directory` matching `search` (`GET /api/vcs/branch`, 50 at most). The
+    /// reply is `Incoming::Branches`.
+    Branches { directory: String, search: String, generation: u64 },
+    /// Every direct subagent session of a session, page after page (`GET /api/session?parentID=`,
+    /// as Desktop's `listChildren`), replied as `Incoming::Children`: a root's cost counts them.
+    Children(String),
+}
+
+pub enum Write {
+    Prompt { session: String, text: String },
+    /// A permission's reply. Once the server takes it, `Incoming::RequestReplied`
+    /// follows (also for `Form` and
+    /// `CancelForm`, with the form's id); a failure reports `Incoming::Status`.
+    Permission { session: String, request: String, decision: String },
+    Form { session: String, form: String, answer: Value, directory: Option<String> },
+    CancelForm { session: String, form: String, directory: Option<String> },
+    /// Stop: interrupts the session's run, which goes on with the steers waiting
+    /// (`Server::stop`). `Incoming::InterruptAcknowledged` follows.
+    Interrupt(String),
+    /// A new session in `directory`, then `text` as its first prompt.
+    Create { directory: String, text: String },
+    /// `Prompt` with its client id and files.
+    Send { session: String, prompt: Prompt },
+
+    /// `Create` with a full first prompt.
+    Start { directory: String, prompt: Prompt },
+    /// `Start` under an id the app chose (`session_id`), so it can show the session before the
+    /// server has it: one create carrying the prompt's agent and model, then the prompt.
+    /// `Incoming::Created` follows once both land. Failure reports `Incoming::SendFailed`
+    /// with the prompt's id; ambiguous replies leave the session intact for a receipt check.
+    StartAs { session: String, directory: String, prompt: Prompt },
+    /// Withdraws an undelivered prompt (`DELETE /api/session/:id/inbox/:item`).
+    Cancel { session: String, item: String },
+    /// Moves an undelivered prompt between the queue and steering (`PATCH …/inbox/:item`).
+    Deliver { session: String, item: String, delivery: Delivery },
+    /// Runs one shell command in the session's directory (`POST …/shell`).
+    Shell { session: String, id: Option<String>, command: String },
+    /// Renames a session (`PATCH /api/session/:id`, as Desktop's `session.update`).
+    Rename { session: String, title: String },
+    /// Deletes a session and its subagents (`DELETE /api/session/:id`).
+    Delete(String),
+    /// Archives a session (`PATCH /api/session/:id` with `{ archived: true }`).
+    Archive(String),
+    /// Brings an archived session back (`PATCH /api/session/:id` with `{ archived: false }`).
+    Unarchive(String),
+    /// Marks a session read up to its `idle` (`POST /api/session/:id/view`).
+    View { session: String, idle: i64 },
+    /// Replaces a session's `metadata` (`PATCH /api/session/:id`).
+    Metadata { session: String, metadata: Value },
+    /// Moves the session's blocking shells and subagents to the background (`POST …/background`).
+    /// `quiet` drops a failure rather than reporting it, as a steer's move does.
+    Background { session: String, quiet: bool },
+    /// Summarizes the session to shrink its context (`POST …/compact`, Desktop's Compact session;
+    /// `packages/app/src/session/commands/use-session-commands.tsx:256-261`,
+    /// `packages/client/src/solid/data.ts:1948-1972`): switches to the selected composer `model`
+    /// first when present, then submits `{ "id": id }`.
+    Compact { session: String, id: String, model: Option<ModelRef> },
+    /// Rebuilds every location from its config (`POST /api/location/reload`, Desktop's `/reload`).
+    Reload,
+    /// Resolves `directory` (`/api/location`, registering its project on the server), reloads
+    /// `/api/project`, and when `start_session` is set creates a session in `directory`.
+    OpenProject { directory: String, start_session: bool },
+    /// Stages a revert to `message` (`POST /api/session/:id/revert/stage`), settling active work
+    /// first (`interrupt` + `wait`) when `settle` is true, as Desktop's `revert.stage` does.
+    RevertStage { session: String, message: String, settle: bool },
+    /// Clears a staged revert (`DELETE /api/session/:id/revert`), as Desktop's `revert.redo` and
+    /// toast `Undo` do.
+    RevertClear(String),
+    /// Commits a staged revert (`POST /api/session/:id/revert/commit`).
+    RevertCommit(String),
+    /// Sends `prompt` while `session` has a staged revert, committing the revert after the agent
+    /// switch and before the model switch and admission, as Desktop's `composer/submit.ts` does.
+    SendFromRevert { session: String, prompt: Prompt },
+    /// Forks `session` before `before` (`POST /api/session/:id/fork`); tracked, it settles with
+    /// the session it made.
+    Fork { session: String, before: Option<String> },
+    /// `write`, whose outcome comes back as `Incoming::Settled` under `ticket`, success or not
+    /// (no `Incoming::Status` for its failure).
+    Tracked { ticket: Ticket, write: Box<Write> },
+    /// `write` (a prompt's), held on the write lane until `gate` says the outbox row that keeps it
+    /// is durable. The lane makes the request meanwhile (reads only, nothing changes on the
+    /// server), sends it on `true` and drops it on `false` (the app hears why from its storage).
+    #[cfg(not(target_arch = "wasm32"))]
+    Gated { gate: std::sync::mpsc::Receiver<bool>, write: Box<Write> },
+    /// `StartAs` in a new worktree of `project` (Desktop's `createWorktree`): `POST /api/worktree`
+    /// from the checkout `from`, on `branch` or its current one, then the session in the
+    /// worktree it made. `Incoming::WorktreeCreated` follows the worktree, then
+    /// `Incoming::Created`; a failure reports `Incoming::SendFailed` with the prompt's id.
+    StartInNewWorktree { session: String, project: String, from: String, branch: Option<String>, prompt: Prompt },
+}
+
+/// Ordering lane for a [`Write`] (`worker.rs`):
+/// - `Session(id)`: ordered per-session mutations (prompts, shells, creates, reverts, forks, inbox,
+///   metadata), keeping shells and prompts in Enter-press order (`packages/app/src/composer/submit.ts`).
+/// - `Control(id)`: urgent control replies (`Interrupt`, `Background`, `Permission`, `Form`,
+///   `CancelForm`) that must never queue behind long-running shell/command executions.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum WriteLane {
+    Session(Option<String>),
+    Control(String),
+}
+
+impl Write {
+    /// The ordering lane, including writes held for durable storage or tracked by a caller.
+    /// Session-less operations keep their own serial lane.
+    pub(super) fn lane(&self) -> WriteLane {
+        match self {
+            Self::Interrupt(session)
+            | Self::Background { session, .. }
+            | Self::Permission { session, .. }
+            | Self::Form { session, .. }
+            | Self::CancelForm { session, .. } => WriteLane::Control(session.clone()),
+            Self::Tracked { write, .. } => write.lane(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Gated { write, .. } => write.lane(),
+            _ => WriteLane::Session(self.session().map(str::to_owned)),
+        }
+    }
+
+    fn session(&self) -> Option<&str> {
+        match self {
+            Self::Prompt { session, .. } | Self::Permission { session, .. }
+            | Self::Form { session, .. } | Self::CancelForm { session, .. }
+            | Self::Send { session, .. }
+            | Self::StartAs { session, .. } | Self::Cancel { session, .. }
+            | Self::Deliver { session, .. } | Self::Shell { session, .. }
+            | Self::Rename { session, .. } | Self::View { session, .. }
+            | Self::Metadata { session, .. } | Self::Background { session, .. }
+            | Self::Compact { session, .. }
+            | Self::RevertStage { session, .. } | Self::SendFromRevert { session, .. }
+            | Self::Fork { session, .. } | Self::StartInNewWorktree { session, .. }
+            | Self::Interrupt(session) | Self::Delete(session) | Self::Archive(session)
+            | Self::Unarchive(session) | Self::RevertClear(session)
+            | Self::RevertCommit(session) => Some(session),
+            Self::Tracked { write, .. } => write.session(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Gated { write, .. } => write.session(),
+            Self::Create { .. } | Self::Start { .. } | Self::Reload | Self::OpenProject { .. } => None,
+        }
+    }
+}

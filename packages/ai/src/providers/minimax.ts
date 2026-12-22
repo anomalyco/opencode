@@ -7,7 +7,6 @@ import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/index.js"
 import type { LLMRequest } from "../schema/index.js"
 
 export type MessagesOptionsInput = {
@@ -16,48 +15,36 @@ export type MessagesOptionsInput = {
   readonly metadata?: AnthropicMessages.OptionsInput["metadata"]
 }
 
-export type ChatOptionsInput = {
-  /** M3 defaults to adaptive; M2.x always thinks. */
-  readonly thinking?: { readonly type: "adaptive" | "disabled" | (string & {}) }
-  /** Separates reasoning from text. Defaults to true. */
-  readonly reasoningSplit?: boolean
-}
-
 export type ResponsesOptionsInput = {
   /** M3 defaults to none. Other supported values enable thinking without changing its depth. */
   readonly reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | (string & {})
 }
 
-export type ProviderOptionsInput = MessagesOptionsInput | ChatOptionsInput | ResponsesOptionsInput
+export type NativeOptionsInput = MessagesOptionsInput | ChatOptionsInput | ResponsesOptionsInput
 
 export type { MiniMaxImageOptions, MiniMaxVideoOptions }
 
 const ChatOptions = Schema.Struct({
-  thinking: Schema.optional(Schema.Struct({ type: Schema.String })),
+  /** M3 defaults to adaptive; M2.x always thinks. */
+  thinking: Schema.optional(Schema.Struct({ type: ProviderShared.knownString<"adaptive" | "disabled">() })),
+  /** Separates reasoning from text. Defaults to true. */
   reasoningSplit: Schema.optional(Schema.Boolean),
 })
 
-const chatProtocol = Protocol.make({
+export type ChatOptionsInput = typeof ChatOptions.Encoded
+
+const chatProtocol = Protocol.extend(OpenAIChat.protocol, {
   id: "minimax-chat",
-  body: {
-    schema: Schema.Struct({
-      ...OpenAIChat.bodyFields,
-      thinking: ChatOptions.fields.thinking,
-      reasoning_split: Schema.Boolean,
-    }),
-    from: Effect.fn("MiniMax.chatFromRequest")(function* (request: LLMRequest) {
-      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(
-        request.providerOptions ?? {},
-      )
-      return {
-        ...(yield* OpenAIChat.protocol.body.from(request)),
-        thinking: options.thinking,
-        // MiniMax otherwise embeds <think> tags in ordinary assistant text.
-        reasoning_split: options.reasoningSplit ?? true,
-      }
-    }),
-  },
-  stream: OpenAIChat.protocol.stream,
+  nativeKeys: Object.keys(ChatOptions.fields),
+  from: Effect.fn("MiniMax.chatFromRequest")(function* (request: LLMRequest, base) {
+    const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
+    return {
+      ...(yield* base(request)),
+      thinking: options.thinking,
+      // MiniMax otherwise embeds <think> tags in ordinary assistant text.
+      reasoning_split: options.reasoningSplit ?? true,
+    }
+  }),
 })
 
 /** `baseURL` replaces every API's; video paths carry their own `/v2`, so video drops the version it carries. */
@@ -68,10 +55,7 @@ export const minimax = ({ baseURL, ...settings }: Provider.Settings<MessagesOpti
     auth: Provider.apiKey("MINIMAX_API_KEY"),
     apis: {
       language: [
-        {
-          ...AnthropicMessages.api,
-          transport: HttpTransport.httpJson({ framing: AnthropicMessages.framing }),
-        }.with<MessagesOptionsInput>({
+        AnthropicMessages.compatibleApi().with<MessagesOptionsInput>({
           baseURL: baseURL ?? "https://api.minimax.io/anthropic/v1",
           compatibility: { requireSignature: false },
         }),

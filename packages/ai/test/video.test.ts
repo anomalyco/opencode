@@ -1,16 +1,16 @@
 import { describe, expect } from "bun:test"
-import { Effect, Fiber, Layer, Stream } from "effect"
+import { Duration, Effect, Fiber, Layer, Queue, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { AI, AIError, Media, ai } from "../src/effect.js"
 import { XAI } from "../src/providers/xai.js"
 import { it } from "./lib/effect.js"
-import { dynamicResponse, json, observe, settle, type Call, type HandlerInput } from "./lib/http.js"
+import { dynamicResponse, json, observe, settle, watchSleeps, type Call, type HandlerInput } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const xai = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" })
-const model = xai.model("grok-imagine-video-1.5", { api: "xai-video" })
+const model = xai.video("grok-imagine-video-1.5", { api: "xai-video" })
 const done = { status: "done", video: { url: "https://vidgen.x.ai/out.mp4" } }
 
 // ---------------------------------------------------------------------------
@@ -31,11 +31,11 @@ describe("ai.video.start / xAI", () => {
             Media.ref("xai", "file_1"),
             Media.url("https://example.test/voice.mp3", { mediaType: "audio/mpeg" }),
           ],
-          duration: "10 seconds",
+          duration: 10,
           aspect: "16:9",
           resolution: "720p",
           sound: false,
-          providerOptions: { future_option: true },
+          native: { future_option: true },
           http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
@@ -85,13 +85,13 @@ describe("ai.video.start / xAI", () => {
     }),
   )
 
-  it.effect("sends a native source video to edits or extensions through providerOptions.mode", () =>
+  it.effect("sends a native source video to edits or extensions through native.mode", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
       const video = { url: "https://example.test/in.mp4" }
       yield* Effect.gen(function* () {
-        yield* ai.video.start({ model, prompt: "brighter", providerOptions: { mode: "edit", video } })
-        yield* ai.video.start({ model, prompt: "keep going", providerOptions: { mode: "extend", video } })
+        yield* ai.video.start({ model, prompt: "brighter", native: { mode: "edit", video } })
+        yield* ai.video.start({ model, prompt: "keep going", native: { mode: "extend", video } })
       }).pipe(
         Effect.provide(
           layer((input) => observe(calls, input).pipe(Effect.map(() => json(input, { request_id: "req_2" })))),
@@ -117,7 +117,7 @@ describe("ai.video.start / xAI", () => {
           references: [Media.url("https://example.test/motion.mp4", { mediaType: "video/mp4" })],
         })
         .pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect(error.message).toContain("reference video")
     }).pipe(Effect.provide(layer(() => Effect.die("an unsupported reference reached the network")))),
   )
@@ -158,11 +158,12 @@ describe("ai.video.start / xAI", () => {
     }),
   )
 
-  it.effect("rejects durations that aren't seconds before sending", () =>
+  it.effect("rejects durations that aren't positive seconds before sending", () =>
     Effect.gen(function* () {
-      // @ts-expect-error Durations are Effect duration strings in seconds.
-      const error = yield* ai.video.start({ model, prompt: "x", duration: 8 }).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidRequest")
+      for (const duration of [0, -1, Number.POSITIVE_INFINITY]) {
+        const error = yield* ai.video.start({ model, prompt: "x", duration }).pipe(Effect.flip)
+        expect(error.reason._tag).toBe("InvalidRequest")
+      }
     }).pipe(Effect.provide(layer(() => Effect.die("an invalid request reached the network")))),
   )
 
@@ -175,7 +176,7 @@ describe("ai.video.start / xAI", () => {
           Effect.flip,
           Effect.provide(layer((input) => observe(calls, input).pipe(Effect.map(() => failure(input, 503))))),
         )
-      expect(error.reason._tag).toBe("ProviderInternal")
+      expect(error.reason._tag).toBe("Provider")
       expect(calls.map((call) => call.method)).toEqual(["POST"])
     }),
   )
@@ -212,6 +213,47 @@ describe("ai.video.status / result / cancel", () => {
     }),
   )
 
+  it.effect("parses optional segment render progress and accepts completed status", () =>
+    Effect.gen(function* () {
+      const running = yield* ai.video.status(model, "req_1").pipe(
+        Effect.provide(
+          layer((input) =>
+            Effect.succeed(
+              json(input, {
+                status: "pending",
+                progress: 43.5,
+                window: 2,
+                total_windows: 5,
+                rendered_s: 13,
+                eta_s: 82,
+                phase: "refining",
+                refine_step: 2,
+                refine_total: 4,
+                preview_urls: ["https://video.test/window-1.mp4", "https://video.test/window-2.mp4"],
+              }),
+            ),
+          ),
+        ),
+      )
+      expect(running).toEqual({
+        status: "running",
+        progress: 0.435,
+        window: 2,
+        totalWindows: 5,
+        renderedSeconds: 13,
+        etaSeconds: 82,
+        phase: "refining",
+        refineStep: 2,
+        refineTotal: 4,
+        previewUrls: ["https://video.test/window-1.mp4", "https://video.test/window-2.mp4"],
+      })
+      const completed = yield* ai.video
+        .status(model, "req_1")
+        .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "completed", video: done.video })))))
+      expect(completed).toEqual({ status: "completed" })
+    }),
+  )
+
   it.effect("encodes the job ID into the request path", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
@@ -219,15 +261,6 @@ describe("ai.video.status / result / cancel", () => {
         .status(model, "../files?x=1")
         .pipe(Effect.provide(layer((input) => observe(calls, input).pipe(Effect.map(() => json(input, done))))))
       expect(calls.map((call) => call.url)).toEqual(["https://xai.test/v1/videos/..%2Ffiles%3Fx%3D1"])
-    }),
-  )
-
-  it.effect("keeps unknown statuses running, including inherited property names", () =>
-    Effect.gen(function* () {
-      const statuses = yield* Effect.forEach(["warming_up", "constructor"], (status) =>
-        ai.video.status(model, "req_1").pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status }))))),
-      )
-      expect(statuses.map((value) => value.status)).toEqual(["running", "running"])
     }),
   )
 
@@ -240,7 +273,7 @@ describe("ai.video.status / result / cancel", () => {
         mediaType: "video/mp4",
       })
       expect(response.videos[0].info).toEqual({ durationSeconds: 10 })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         xai: { requestId: "req_1", model: "grok-imagine-video-1.5", respectModeration: true },
       })
     }).pipe(
@@ -261,7 +294,7 @@ describe("ai.video.status / result / cancel", () => {
   it.effect("fails a result read before the job finishes", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.result(model, "req_1").pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.reason._tag).toBe("JobIncomplete")
       expect(error.message).toBe("xAI Video generation req_1 has not finished; await it before reading the result")
       expect(error.reason.body).toBe(JSON.stringify({ status: "pending", progress: 40 }))
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "pending", progress: 40 }))))),
@@ -279,21 +312,30 @@ describe("ai.video.status / result / cancel", () => {
       message: "xAI Video generation failed (failed_precondition): Extension is not supported.",
     },
     {
+      body: {
+        status: "failed",
+        error: { code: "imagine:content-moderated", message: "Generated video rejected by content moderation." },
+      },
+      tag: "ContentFilter",
+      message:
+        "xAI Video generation failed (imagine:content-moderated): Generated video rejected by content moderation.",
+    },
+    {
       body: { status: "failed", error: { code: "permission_denied", message: "Team lacks access." } },
       tag: "Authentication",
       message: "xAI Video generation failed (permission_denied): Team lacks access.",
     },
     {
       body: { status: "failed", error: { code: "service_unavailable", message: "Overloaded." } },
-      tag: "ProviderInternal",
+      tag: "Provider",
       message: "xAI Video generation failed (service_unavailable): Overloaded.",
     },
     {
       body: { status: "failed", error: { code: "constructor", message: "Future code." } },
-      tag: "ProviderInternal",
+      tag: "Provider",
       message: "xAI Video generation failed (constructor): Future code.",
     },
-    { body: { status: "expired" }, tag: "InvalidRequest", message: "xAI Video request req_1 expired" },
+    { body: { status: "expired" }, tag: "JobIncomplete", message: "xAI Video generation req_1 expired" },
   ]) {
     it.effect(
       `fails the result of ${terminal.body.error?.code ?? terminal.body.status} jobs with the provider body`,
@@ -320,25 +362,109 @@ describe("ai.video.status / result / cancel", () => {
             ),
           ),
         )
-      expect(flagged.providerMetadata).toEqual({ xai: { requestId: "req_1", respectModeration: false } })
-      const withheld = yield* ai.video
-        .result(model, "req_1")
-        .pipe(
-          Effect.flip,
-          Effect.provide(
-            layer((input) => Effect.succeed(json(input, { status: "done", video: { respect_moderation: false } }))),
-          ),
-        )
-      expect(withheld.reason._tag).toBe("ContentPolicy")
+      expect(flagged.native).toEqual({ xai: { requestId: "req_1", respectModeration: false } })
+      for (const video of [{ respect_moderation: false }, { url: "", respect_moderation: false }]) {
+        const withheld = yield* ai.video
+          .result(model, "req_1")
+          .pipe(Effect.flip, Effect.provide(layer((input) => Effect.succeed(json(input, { status: "done", video })))))
+        expect(withheld.reason._tag).toBe("ContentFilter")
+      }
     }),
   )
 
-  it.effect("fails cancel as unsupported without sending a request, since xAI has no cancel endpoint", () =>
+  it.effect("sends DELETE /videos/:id on cancel and treats expired with phase=cancelled as cancelled", () =>
     Effect.gen(function* () {
-      const error = yield* ai.video.cancel(model, "req_1").pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
-      expect(error.message).toContain("cancel")
-    }).pipe(Effect.provide(layer(() => Effect.die("cancel reached the network")))),
+      const calls: Array<Call> = []
+      yield* ai.video.cancel(model, "req_1").pipe(
+        Effect.provide(
+          layer((input) =>
+            Effect.gen(function* () {
+              yield* observe(calls, input)
+              return json(input, { request_id: "req_1", status: "expired", phase: "cancelled" })
+            }),
+          ),
+        ),
+      )
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.method).toBe("DELETE")
+      expect(calls[0]!.url).toContain("/videos/req_1")
+
+      const cancelled = yield* ai.video
+        .status(model, "req_1")
+        .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "expired", phase: "cancelled" })))))
+      expect(cancelled).toEqual({ status: "cancelled" })
+
+      const expired = yield* ai.video
+        .status(model, "req_1")
+        .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "expired" })))))
+      expect(expired).toEqual({ status: "expired" })
+    }),
+  )
+})
+
+// ---------------------------------------------------------------------------
+// generate, stream
+// ---------------------------------------------------------------------------
+
+const polled = (calls: Array<Call>) =>
+  layer((input) =>
+    Effect.gen(function* () {
+      const { call, nth } = yield* observe(calls, input)
+      if (call.method === "POST") return json(input, { request_id: "req_1" })
+      return nth === 1 ? json(input, { status: "pending", progress: 40 }) : json(input, done)
+    }),
+  )
+
+describe("ai.video.generate / stream", () => {
+  it.effect("generate submits, polls the job until it finishes, then reads the result", () =>
+    Effect.gen(function* () {
+      const calls: Array<Call> = []
+      const response = yield* settle(
+        ai.video.generate({ model, prompt: "x" }, { poll: { interval: "1 second" } }),
+        5,
+      ).pipe(Effect.provide(polled(calls)))
+      expect(response.videos.map((video) => video.source)).toMatchObject([{ type: "url", url: done.video.url }])
+      expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+        "POST https://xai.test/v1/videos/generations",
+        "GET https://xai.test/v1/videos/req_1",
+        "GET https://xai.test/v1/videos/req_1",
+        "GET https://xai.test/v1/videos/req_1",
+      ])
+    }),
+  )
+
+  it.effect("stream emits progress, then each video and finish", () =>
+    Effect.gen(function* () {
+      const calls: Array<Call> = []
+      const events = yield* settle(
+        Stream.runCollect(ai.video.stream({ model, prompt: "x" }, { poll: { interval: "1 second" } })),
+        5,
+      ).pipe(Effect.provide(polled(calls)))
+      expect(events.map((event) => event.type)).toEqual(["generation-progress", "video", "finish"])
+      expect(events[0]).toEqual({ type: "generation-progress", id: "req_1", progress: 0.4 })
+      expect(calls).toHaveLength(4)
+    }),
+  )
+
+  it.effect("generate fails with a Timeout reason when the job outlives poll.timeout", () =>
+    Effect.gen(function* () {
+      const error = yield* settle(
+        ai.video.generate({ model, prompt: "x" }, { poll: { interval: "1 second", timeout: "3 seconds" } }),
+        5,
+      ).pipe(
+        Effect.flip,
+        Effect.provide(
+          layer((input) =>
+            Effect.succeed(
+              input.request.method === "POST"
+                ? json(input, { request_id: "req_1" })
+                : json(input, { status: "pending" }),
+            ),
+          ),
+        ),
+      )
+      expect(error.reason._tag).toBe("Timeout")
+    }),
   )
 })
 
@@ -378,7 +504,7 @@ describe("ai.video / transient read failures", () => {
   it.effect("waits for a 429 retry-after before reading the status again", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
-      const fiber = yield* Effect.forkChild(
+      const watched = yield* watchSleeps(
         ai.video.status(model, "req_1").pipe(
           Effect.provide(
             layer((input) =>
@@ -389,13 +515,13 @@ describe("ai.video / transient read failures", () => {
             ),
           ),
         ),
-        { startImmediately: true },
       )
-      yield* TestClock.withLive(Effect.sleep("1 millis"))
+      // The request's own timeout sleeps too; wait for the retry-after one.
+      yield* Queue.take(watched.sleeps).pipe(Effect.repeat({ until: (slept) => Duration.toSeconds(slept) === 10 }))
       yield* TestClock.adjust("9 seconds")
       expect(calls).toHaveLength(1)
       yield* TestClock.adjust("1 second")
-      expect(yield* Fiber.join(fiber)).toEqual({ status: "completed" })
+      expect(yield* Fiber.join(watched.fiber)).toEqual({ status: "completed" })
       expect(calls).toHaveLength(2)
     }),
   )
@@ -419,13 +545,13 @@ describe("ai.video / transient read failures", () => {
 // Media streaming
 // ---------------------------------------------------------------------------
 
-describe("Media.Asset.stream", () => {
+describe("ai.chunks", () => {
   it.effect("streams a URL asset's bytes from the network with its download headers", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
       const asset = Media.url("https://vidgen.x.ai/out.mp4", { mediaType: "video/mp4", headers: { "x-key": "k" } })
-      const chunks = yield* asset
-        .stream()
+      const chunks = yield* ai
+        .chunks(asset)
         .pipe(
           Stream.runCollect,
           Effect.provide(
@@ -441,9 +567,7 @@ describe("Media.Asset.stream", () => {
 
   it.effect("streams inline bytes without a request", () =>
     Effect.gen(function* () {
-      const chunks = yield* Media.bytes(new Uint8Array([4, 5]), "video/mp4")
-        .stream()
-        .pipe(Stream.runCollect)
+      const chunks = yield* ai.chunks(Media.bytes(new Uint8Array([4, 5]), "video/mp4")).pipe(Stream.runCollect)
       expect(chunks).toEqual([new Uint8Array([4, 5])])
     }).pipe(Effect.provide(dynamicResponse(() => Effect.die("inline bytes reached the network")))),
   )

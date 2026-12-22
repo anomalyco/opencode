@@ -56,6 +56,17 @@ export const layer = Layer.effect(
     const context = yield* SessionContext.Service
     const store = yield* SessionStore.Service
     const db = (yield* Database.Service).db
+    // Generations in flight per session; a rename committed meanwhile marks them stale, even when it keeps the same text.
+    const inFlight = new Map<SessionSchema.ID, Set<{ renamed: boolean }>>()
+    // Location layers are rebuilt; remove the projector with this layer so it does not outlive it.
+    const unproject = yield* bus.project(SessionEvent.Renamed, (event) =>
+      Effect.sync(() =>
+        inFlight.get(event.data.sessionID)?.forEach((watch) => {
+          watch.renamed = true
+        }),
+      ),
+    )
+    yield* Effect.addFinalizer(() => unproject)
 
     const attempt = Effect.fn("SessionTitle.attempt")(function* (input: {
       readonly session: SessionSchema.Info
@@ -89,7 +100,7 @@ export const layer = Layer.effect(
         Stream.runForEach((event) => {
           // Responses can classify a text block only when it ends; filter after the stream completes.
           if (event.type === "text-start" || event.type === "text-delta" || event.type === "text-end") {
-            const phase = event.providerMetadata?.[metadataKey]?.phase
+            const phase = event.native?.[metadataKey]?.phase
             if (phase === "commentary") commentary.add(event.id)
             if (phase === "final_answer" || phase === null) commentary.delete(event.id)
           }
@@ -119,6 +130,19 @@ export const layer = Layer.effect(
     })
 
     const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
+      const watch = yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const watch = { renamed: false }
+          inFlight.set(sessionID, (inFlight.get(sessionID) ?? new Set()).add(watch))
+          return watch
+        }),
+        (watch) =>
+          Effect.sync(() => {
+            const watches = inFlight.get(sessionID)
+            watches?.delete(watch)
+            if (watches?.size === 0) inFlight.delete(sessionID)
+          }),
+      )
       const session = yield* store.get(sessionID)
       if (!session) return
       const firstUser = yield* SessionHistory.firstUserMessage(db, session.id)
@@ -157,7 +181,7 @@ export const layer = Layer.effect(
       if (!title) return
       const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)
-      if (!current || current.title !== session.title || current.title === truncate(title)) return
+      if (!current || watch.renamed || current.title !== session.title || current.title === truncate(title)) return
       yield* bus
         .publish(
           SessionEvent.Renamed,
@@ -168,7 +192,7 @@ export const layer = Layer.effect(
           { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.fail(new TitleChanged())) },
         )
         .pipe(Effect.catchTag("SessionTitle.TitleChanged", () => Effect.void))
-    })
+    }, Effect.scoped)
     return Service.of({ generate })
   }),
 )

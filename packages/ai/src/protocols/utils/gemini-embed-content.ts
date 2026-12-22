@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
-import { EmbeddingUsage, type EmbeddingRequest } from "../../embedding.js"
-import type { AIError } from "../../schema/index.js"
+import type { EmbeddingRequest } from "../../embedding.js"
+import { Usage, type AIError } from "../../schema/index.js"
 import { GeminiGenerateContent } from "./gemini-generate-content.js"
 
 // What Gemini `batchEmbedContents` and Vertex `embedContent` share: content parts, option fields and usage.
@@ -8,7 +8,10 @@ import { GeminiGenerateContent } from "./gemini-generate-content.js"
 export const Values = Schema.Struct({ values: Schema.Array(Schema.Number) })
 
 export const UsageMetadata = Schema.StructWithRest(
-  Schema.Struct({ promptTokenCount: Schema.optional(Schema.Number) }),
+  Schema.Struct({
+    promptTokenCount: Schema.optional(Schema.Number),
+    promptTokenDetails: GeminiGenerateContent.ModalityTokenCounts,
+  }),
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
 
@@ -26,10 +29,15 @@ export const content = (
 export const config = (request: EmbeddingRequest) => ({
   ...(request.inputType === undefined ? {} : { taskType: TASK_TYPES[request.inputType] }),
   ...(request.dimensions === undefined ? {} : { outputDimensionality: request.dimensions }),
-  ...request.providerOptions,
+  ...request.native,
 })
 
 export const usage = (metadata: Schema.Schema.Type<typeof UsageMetadata> | undefined) =>
-  metadata?.promptTokenCount === undefined ? undefined : new EmbeddingUsage({ inputTokens: metadata.promptTokenCount })
+  metadata?.promptTokenCount === undefined
+    ? undefined
+    : new Usage({
+        inputTokens: metadata.promptTokenCount,
+        ...GeminiGenerateContent.modalityUsage(metadata.promptTokenDetails, undefined),
+      })
 
 export * as GeminiEmbedContent from "./gemini-embed-content.js"

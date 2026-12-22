@@ -31,8 +31,8 @@ pub struct Options {
     /// Use a standalone server instead of starting the service when none runs (`autostart: false`,
     /// which `run` uses so a one-off run leaves no service behind).
     pub standalone_fallback: bool,
-    /// Restart a mismatched service in the client's own channel using the resolved TypeScript binary. Otherwise
-    /// accept any version.
+    /// Restart a service older than the resolved TypeScript binary, in the client's own channel. Otherwise accept any
+    /// version.
     pub replace: bool,
     /// Runs once before the service is started or restarted, for "Starting background server..." and "Restarting
     /// background server (version mismatch)...".
@@ -170,7 +170,7 @@ pub async fn resolve(
     if let Some(url) = &options.server {
         let endpoint = Endpoint::new(url, env.password.clone());
         let version = server_version(transport, &endpoint).await?;
-        let warning = mismatch(&endpoint, &version, options);
+        let warning = mismatch(env, &endpoint, &version, options);
         if let Some(warning) = &warning {
             eprintln!("{warning}");
         }
@@ -205,14 +205,16 @@ pub async fn resolve(
     // TS's `local` build registers in channel `local`, so it never restarts the shared service. This client's channel
     // defaults to `latest`, and no TS binary there reports `local`: a `local` build restarts only in channel `local`.
     let local = options.client_version == "local" && channels.channel != "local";
-    let found =
-        match options.replace && !local && found.file == own && restarts(env, &found, &options.client_version).await {
-            true => {
-                let version = Some(options.client_version.clone());
-                run_ensure(transport, paths, env, &config, found.file, version, options.on_start).await?
-            }
-            false => found,
-        };
+    let newer = match options.replace && !local && found.file == own {
+        true => newer_binary(env, &found).await,
+        false => None,
+    };
+    let found = match newer {
+        Some(version) => {
+            run_ensure(transport, paths, env, &config, found.file, Some(version), options.on_start).await?
+        }
+        None => found,
+    };
     log::info!(
         "service connected channel={} file={} url={}",
         found.channel,
@@ -220,7 +222,7 @@ pub async fn resolve(
         found.service.endpoint.url
     );
     let version = found.service.version.clone().unwrap_or_default();
-    if let Some(warning) = mismatch(&found.service.endpoint, &version, options) {
+    if let Some(warning) = mismatch(env, &found.service.endpoint, &version, options) {
         log::warn!("{warning}");
     }
     let pid = found.service.registration.pid;
@@ -269,33 +271,22 @@ async fn ensure_missing(
     run_ensure(transport, paths, env, config, missing.pending.unwrap_or(file), None, on_start).await
 }
 
-// A development client and its server binary can have different versions. A restart that cannot fix the mismatch
-// would restart the service on every launch: never restart through the binary the service already runs, or through
-// one that reports the service's version. Try the binary if its version probe times out.
-async fn restarts(env: &Env, found: &discover::Found, client_version: &str) -> bool {
-    let running = found.service.version.as_deref();
-    if running == Some(client_version) {
-        return false;
-    }
+// The version of the resolved binary when the service is older than it, and so is restarted on it. The client's own
+// version says nothing here: a release ships a published server under that server's version. A service of the same
+// version is the user's own install, and a newer one may have moved the database past what this binary knows, so both
+// are used as they are, as is any service when either version is unknown.
+async fn newer_binary(env: &Env, found: &discover::Found) -> Option<String> {
     let ts = env.ts();
+    let running = found.service.version.as_deref()?;
     if discover::runs(&ts, found.service.registration.pid) {
-        log::info!(
-            "background service version={} differs from this client's {client_version}, but it runs {:?}, which a restart would start again; not restarted",
-            running.unwrap_or_default(),
-            ts.program
-        );
-        return false;
+        return None;
     }
-    let binary = discover::binary_version(&ts).await;
-    if binary.is_some() && binary.as_deref() == running {
-        log::info!(
-            "background service version={} differs from this client's {client_version}, but {:?} starts the same version; not restarted",
-            running.unwrap_or_default(),
-            ts.program
-        );
-        return false;
+    let binary = discover::binary_version(&ts).await?;
+    if discover::older(running, &binary) {
+        return Some(binary);
     }
-    true
+    log::info!("background service version={running} is not older than {binary} of {:?}; not restarted", ts.program);
+    None
 }
 
 // `ensure` on `file` with the service config's environment, requiring `version` of the service registered there.
@@ -321,7 +312,16 @@ async fn run_ensure(
     Ok(discover::Found { channel: discover::channel_of(&ensured.file), service: ensured.service, file: ensured.file })
 }
 
-fn mismatch(endpoint: &Endpoint, version: &str, options: &Options) -> Option<String> {
+// A release knows the server it ships with, and warns of an older one. Any other build has the server's own version.
+fn mismatch(env: &Env, endpoint: &Endpoint, version: &str, options: &Options) -> Option<String> {
+    if let Some(shipped) = discover::shipped_version(&env.ts()) {
+        return discover::older(version, &shipped).then(|| {
+            format!(
+                "Warning: Server at {} has version {version}; this client comes with {shipped}. Continuing anyway.",
+                endpoint.url
+            )
+        });
+    }
     (version != options.client_version).then(|| {
         format!(
             "Warning: Server at {} has version {version}; this client is {}. Continuing anyway.",
@@ -492,9 +492,17 @@ mod tests {
         );
         assert_eq!(connection.warning, None);
         let endpoint = Endpoint::new(URL, None);
-        assert!(mismatch(&endpoint, "2.0.0", &options(None)).is_some());
+        assert!(mismatch(&Env::default(), &endpoint, "2.0.0", &options(None)).is_some());
         let same = Options { client_version: "2.0.0".to_owned(), ..options(None) };
-        assert_eq!(mismatch(&endpoint, "2.0.0", &same), None);
+        assert_eq!(mismatch(&Env::default(), &endpoint, "2.0.0", &same), None);
+
+        // A release's server has its own version: only an older one is worth a warning.
+        std::fs::write(dir.path().join("opencode.version"), "2.4.5\n").unwrap();
+        let release =
+            Env { ts_bin: Some(dir.path().join("opencode").to_string_lossy().into_owned()), ..Env::default() };
+        for (version, warns) in [("2.4.4", true), ("2.4.5", false), ("2.5.0", false), ("0.0.0-dev-1413", false)] {
+            assert_eq!(mismatch(&release, &endpoint, version, &options(None)).is_some(), warns, "{version}");
+        }
     }
 
     // Never the real `opencode`: the child would inherit this process's real state directories.

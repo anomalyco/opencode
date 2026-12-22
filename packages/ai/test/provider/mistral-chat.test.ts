@@ -1,7 +1,8 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LanguageModel, StreamEvent, Media, Message, SystemPart, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message, SystemPart, ToolDefinition } from "../../src/effect.js"
 import { Mistral } from "../../src/providers/mistral.js"
 import { MistralChat } from "../../src/protocols/mistral-chat.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -9,6 +10,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const model = Mistral.mistral({ apiKey: "fixture" }).model("mistral-large-latest")
 const request = ai.request({ model, prompt: "Hello" })
@@ -26,7 +28,7 @@ describe("Mistral Chat", () => {
     expect(model.provider).toBe("mistral")
     expect(model.api.name).toBe("mistral-chat")
     expect(model.api.metadataKey).toBe("mistral")
-    expect(model.api.protocol.id).toBe("mistral-chat")
+    expect(internal(model.api).protocol.id).toBe("mistral-chat")
     expect(model.api.baseURL).toBe("https://api.mistral.ai/v1")
     expect(entrypoint.model).toBeFunction()
   })
@@ -65,7 +67,7 @@ describe("Mistral Chat", () => {
           frequencyPenalty: 0.1,
           presencePenalty: 0.3,
           stop: ["done"],
-          providerOptions: {
+          native: {
             safePrompt: true,
             documentImageLimit: 3,
             documentPageLimit: 8,
@@ -159,7 +161,7 @@ describe("Mistral Chat", () => {
           model,
           affinity: "common-key",
           messages: [Message.assistant("Earlier"), Message.user("Continue"), Message.assistant("Prefix")],
-          providerOptions: { promptCacheKey: "native-key", promptMode: "reasoning" },
+          native: { promptCacheKey: "native-key", promptMode: "reasoning" },
         }),
       )
       expect(prepared.body.prompt_cache_key).toBe("native-key")
@@ -191,17 +193,17 @@ describe("Mistral Chat", () => {
           prompt: "Hello",
           affinity: "common-key",
           cache: "none",
-          providerOptions: { promptCacheKey: "native-key" },
+          native: { promptCacheKey: "native-key" },
         }),
       )
       expect(uncached.body.prompt_cache_key).toBeUndefined()
 
       const unsupported = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { capabilities: { cache: { affinity: false } } }),
+          model: languageModel({ ...model, capabilities: { cache: { affinity: false } } }),
           prompt: "Hello",
           affinity: "common-key",
-          providerOptions: { promptCacheKey: "native-key" },
+          native: { promptCacheKey: "native-key" },
         }),
       )
       expect(unsupported.body.prompt_cache_key).toBeUndefined()
@@ -220,7 +222,7 @@ describe("Mistral Chat", () => {
         ai.request({
           model,
           prompt: "Hello",
-          providerOptions: { reasoningEffort: "high", promptMode: "reasoning" },
+          native: { reasoningEffort: "high", promptMode: "reasoning" },
         }),
       ).pipe(Effect.flip)
       expect(conflict.message).toContain("mutually exclusive")
@@ -254,10 +256,10 @@ describe("Mistral Chat", () => {
         ai.request({
           model,
           messages: [
-            Message.user({
-              type: "media",
-              media: Media.url("https://assets.example.test/input.png", { mediaType: "image/png" }),
-            }),
+            Message.user([
+              { type: "media", media: Media.url("https://assets.example.test/input.png", { mediaType: "image/png" }) },
+              { type: "media", media: Media.base64("UklGRg==", "audio/wav") },
+            ]),
             Message.tool({
               id: "Ab12Cd34E",
               name: "inspect",
@@ -266,6 +268,7 @@ describe("Mistral Chat", () => {
                 { type: "text", text: "Result" },
                 { type: "file", mime: "image/jpeg", uri: "https://assets.example.test/output.jpg" },
                 { type: "file", mime: "application/pdf", uri: "cGRm" },
+                { type: "file", mime: "audio/mpeg", uri: "data:audio/mpeg;base64,SUQz" },
               ],
             }),
           ],
@@ -274,7 +277,10 @@ describe("Mistral Chat", () => {
       expect(prepared.body.messages).toEqual([
         {
           role: "user",
-          content: [{ type: "image_url", image_url: "https://assets.example.test/input.png" }],
+          content: [
+            { type: "image_url", image_url: "https://assets.example.test/input.png" },
+            { type: "input_audio", input_audio: "UklGRg==" },
+          ],
         },
         {
           role: "tool",
@@ -284,6 +290,7 @@ describe("Mistral Chat", () => {
             { type: "text", text: "Result" },
             { type: "image_url", image_url: "https://assets.example.test/output.jpg" },
             { type: "document_url", document_url: "data:application/pdf;base64,cGRm" },
+            { type: "input_audio", input_audio: "SUQz" },
           ],
         },
       ])
@@ -337,11 +344,9 @@ describe("Mistral Chat", () => {
 
       expect(response.reasoning).toBe("Consider")
       expect(response.text).toBe("Answer")
-      expect(response.events.find((event) => event.type === "reasoning-start")?.providerMetadata).toBeUndefined()
+      expect(response.events.find((event) => event.type === "reasoning-start")?.native).toBeUndefined()
       expect(
-        response.events
-          .filter((event) => event.type === "reasoning-delta")
-          .map((event) => [event.text, event.providerMetadata]),
+        response.events.filter((event) => event.type === "reasoning-delta").map((event) => [event.text, event.native]),
       ).toEqual([
         ["Con", undefined],
         ["sider", undefined],
@@ -350,7 +355,7 @@ describe("Mistral Chat", () => {
         {
           type: "reasoning",
           text: "Consider",
-          providerMetadata: {
+          native: {
             mistral: {
               thinking: {
                 type: "thinking",
@@ -398,13 +403,13 @@ describe("Mistral Chat", () => {
           ),
         ),
       )
-      expect(response.events.find((event) => event.type === "reasoning-start")?.providerMetadata).toBeUndefined()
+      expect(response.events.find((event) => event.type === "reasoning-start")?.native).toBeUndefined()
       expect(response.events.filter((event) => event.type === "reasoning-delta")).toEqual([])
       expect(response.message.content).toEqual([
         {
           type: "reasoning",
           text: "",
-          providerMetadata: {
+          native: {
             mistral: { thinking: { type: "thinking", thinking: [], marker: "opaque" } },
           },
         },
@@ -452,7 +457,7 @@ describe("Mistral Chat", () => {
             event.type === "tool-call",
         ),
       ).toEqual([
-        { type: "tool-input-start", id: "Ab12Cd34E", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-start", id: "Ab12Cd34E", name: "lookup", native: undefined },
         {
           type: "tool-input-delta",
           id: "Ab12Cd34E",
@@ -467,14 +472,14 @@ describe("Mistral Chat", () => {
           text: '"Paris"}',
           input: { city: "Paris" },
         },
-        { type: "tool-input-end", id: "Ab12Cd34E", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-end", id: "Ab12Cd34E", name: "lookup", native: undefined },
         {
           type: "tool-call",
           id: "Ab12Cd34E",
           name: "lookup",
           input: { city: "Paris" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
       ])
       expect(response.events.filter((event) => event.type === "tool-call")).toHaveLength(1)
@@ -652,8 +657,8 @@ describe("Mistral Chat", () => {
       }
 
       for (const [raw, tag] of [
-        ["error", "UnknownProvider"],
-        ["network_error", "ProviderInternal"],
+        ["error", "Provider"],
+        ["network_error", "Provider"],
       ] as const) {
         const event = { ...chunk({}, raw), diagnostics: { trace: "failure" } }
         const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)

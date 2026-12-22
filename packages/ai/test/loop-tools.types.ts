@@ -1,10 +1,12 @@
 import { Effect, Schema } from "effect"
-import { ai, LanguageModel, tool } from "../src/effect.js"
+import { ai, tool } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
+import { imageGeneration } from "../src/providers/openai.js"
 import { Auth } from "../src/route/auth.js"
 import { PromiseAPI } from "./lib/promise-api.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
   api: OpenAIChat.api.with({ auth: Auth.bearer("fixture") }),
@@ -56,6 +58,9 @@ ai.loop({ model, prompt: "Use any tool.", tools: [add, echo, weather, shout] })
 
 // @ts-expect-error The loop runs tools, so each one needs an execute handler.
 ai.loop({ model, prompt: "Get weather.", tools: [schemaOnly] })
+// Hosted tools run on the provider, so they need no execute handler.
+ai.loop({ model, prompt: "Draw the weather.", tools: [weather, imageGeneration()] })
+PromiseAPI.ai.loop({ model, prompt: "Draw the weather.", tools: [add, imageGeneration()] })
 
 const unavailable = () => {
   throw new Error("Unavailable.")
@@ -75,9 +80,6 @@ const inspect = tool({
 })
 PromiseAPI.ai.loop({ model, prompt: "Fail.", tools: [fail, parse, inspect] })
 
-// A built text request is a plain object: spread it into `loop`, or add `schema` to `generate`.
+// A built text request is a plain object: spread it into `loop`.
 const built = ai.request({ model, prompt: "Add 1 and 2." })
 ai.loop({ ...built, tools: [add] })
-ai.generate({ ...built, schema: Schema.Struct({ sum: Schema.Number }) }).pipe(
-  Effect.map((response) => response.object.sum satisfies number),
-)

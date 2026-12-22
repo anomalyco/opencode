@@ -1,11 +1,10 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
-import { LLMResponse } from "../../src/schema/index.js"
 import { Meta } from "../../src/providers/meta.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
-import { generateResponse } from "../lib/response.js"
+import { expectUsage, generateResponse } from "../lib/response.js"
 
 const meta = Meta.meta({ apiKey: process.env.META_API_KEY ?? "fixture" })
 const modelID = "muse-spark-1.3"
@@ -40,7 +39,7 @@ for (const api of ["responses", "chat"] as const) {
               model: meta.model(modelID, { api: api === "responses" ? "responses" : "chat-completions" }),
               prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
               maxTokens: 1024,
-              providerOptions: {
+              native: {
                 reasoningEffort: effort,
                 ...(api === "responses" && effort === "high" ? { reasoningSummary: "auto" } : {}),
               },
@@ -71,10 +70,11 @@ for (const api of ["responses", "chat"] as const) {
             expect(response.finish.reason).toBe("stop")
             expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
             expectUsage(response)
+            expect(response.usage?.reasoningTokens).toBeGreaterThan(0)
             if (api === "chat") expect(response.reasoning).toBe("")
             if (api === "responses") {
               const reasoning = response.message.content.find((part) => part.type === "reasoning")
-              expect(reasoning?.providerMetadata?.meta?.reasoningEncryptedContent).toEqual(expect.stringMatching(/\S/))
+              expect(reasoning?.native?.meta?.reasoningEncryptedContent).toEqual(expect.stringMatching(/\S/))
             }
           }),
         90_000,
@@ -92,7 +92,7 @@ for (const api of ["responses", "chat"] as const) {
               "Look up the current weather in Paris using lookup_weather before answering. After receiving the result, report Paris's weather in one short sentence.",
             tools: [weather],
             toolChoice: "auto",
-            providerOptions: { reasoningEffort: "low" },
+            native: { reasoningEffort: "low" },
             maxTokens: 1024,
           })
           const compiled = yield* compileRequest(request)
@@ -104,6 +104,7 @@ for (const api of ["responses", "chat"] as const) {
           expect(first.toolCalls[0]).toMatchObject({ name: "lookup_weather", input: { city: "Paris" } })
           expect(first.events.some((event) => event.type === "tool-input-delta")).toBe(true)
           expectUsage(first)
+          expect(first.usage?.reasoningTokens).toBeGreaterThan(0)
 
           const followUp = {
             ...request,
@@ -118,13 +119,13 @@ for (const api of ["responses", "chat"] as const) {
           const replay = yield* compileRequest(followUp)
           if (api === "responses") {
             const reasoning = first.message.content.find((part) => part.type === "reasoning")
-            expect(reasoning?.providerMetadata?.meta?.reasoningEncryptedContent).toEqual(expect.stringMatching(/\S/))
+            expect(reasoning?.native?.meta?.reasoningEncryptedContent).toEqual(expect.stringMatching(/\S/))
             expect(replay.body.input).toEqual(
               expect.arrayContaining([
                 expect.objectContaining({
                   type: "reasoning",
                   summary: [],
-                  encrypted_content: reasoning?.providerMetadata?.meta?.reasoningEncryptedContent,
+                  encrypted_content: reasoning?.native?.meta?.reasoningEncryptedContent,
                 }),
                 expect.objectContaining({
                   type: "function_call",
@@ -168,15 +169,9 @@ for (const api of ["responses", "chat"] as const) {
           expect(second.text).toContain("Paris")
           expect(second.text.toLowerCase()).toContain("sunny")
           expectUsage(second)
+          expect(second.usage?.reasoningTokens).toBeGreaterThan(0)
         }),
       90_000,
     )
   })
-}
-
-function expectUsage(response: LLMResponse) {
-  expect(response.usage?.inputTokens).toBeGreaterThan(0)
-  expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.usage?.reasoningTokens).toBeGreaterThan(0)
-  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
 }

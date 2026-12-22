@@ -413,7 +413,7 @@ describe("instructions", () => {
     const full = await Effect.runPromise(CodeModeAgents.instructions(true, true)[0]!.read)
     const llmOnly = await Effect.runPromise(CodeModeAgents.instructions(true, false)[0]!.read)
     expect(typeof full === "string" && full).toContain("agent.start(")
-    expect(typeof full === "string" && full).toContain("Handles close automatically when `execute` returns")
+    expect(typeof full === "string" && full).toContain("A worker belongs to the script that started it")
     expect(typeof llmOnly === "string" && llmOnly).toContain("llm(")
     expect(typeof llmOnly === "string" && llmOnly).not.toContain("agent.start(")
     expect(typeof llmOnly === "string" && llmOnly).not.toContain("await agent(")
@@ -431,6 +431,48 @@ describe("sessionMarker and isClosedWorker", () => {
     expect(CodeModeAgents.isClosedWorker(id, unclosed)).toBe(false)
     expect(CodeModeAgents.isClosedWorker(id, closed)).toBe(true)
     expect(CodeModeAgents.isClosedWorker("ses_other", closed)).toBe(false)
+  })
+
+  test("tells a durable agent() child from an agent.start() worker, defaulting older markers to a worker", () => {
+    const id = "ses_child_kind"
+    const metadata = (marker: Record<string, unknown>) => ({
+      [CodeModeAgents.METADATA_KEY]: { childID: id, ...marker },
+    })
+
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false, kind: "agent", runID: "cm_run" }))).toEqual({
+      childID: id,
+      structured: false,
+      kind: "agent",
+      runID: "cm_run",
+    })
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false, kind: "worker" }))).toEqual({
+      childID: id,
+      structured: false,
+      kind: "worker",
+    })
+    // Markers written before durable agent() have no kind and must keep behaving as workers.
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false }))?.kind).toBeUndefined()
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false, kind: "other" }))?.kind).toBeUndefined()
+  })
+
+  test("reads a worker from its persisted marker and parent, not this process's open handles", () => {
+    const id = "ses_worker_persisted"
+    const metadata = { [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false } }
+
+    expect(CodeModeAgents.isWorkerSession({ id, parentID: "ses_parent", metadata })).toBe(true)
+    // A durable agent() child is an ordinary session: its own scripts deliver their notices after a restart.
+    expect(
+      CodeModeAgents.isWorkerSession({
+        id,
+        parentID: "ses_parent",
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false, kind: "agent" } },
+      }),
+    ).toBe(false)
+    // A root session is not a worker even if it inherited a marker-shaped entry.
+    expect(CodeModeAgents.isWorkerSession({ id, metadata })).toBe(false)
+    // Only the child's own marker counts.
+    expect(CodeModeAgents.isWorkerSession({ id: "ses_other", parentID: "ses_parent", metadata })).toBe(false)
+    expect(CodeModeAgents.isOpenWorker(id)).toBe(false)
   })
 })
 

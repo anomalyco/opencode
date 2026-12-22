@@ -27,6 +27,13 @@ import scheduleChecksMigration from "@opencode/core/database/migration/202610291
 import automationMigration from "@opencode/core/database/migration/20261116043204_automation"
 import automationEventPosition from "@opencode/core/database/migration/20261116181958_automation_event_position"
 import automationActiveIndex from "@opencode/core/database/migration/20261116213417_automation_active_index"
+import artifactMigration from "@opencode/core/database/migration/20261125001949_artifact"
+import artifactProviderMigration from "@opencode/core/database/migration/20261125002931_artifact-provider"
+import inboxWakeOnRestartMigration from "@opencode/core/database/migration/20261201211559_inbox_wake_on_restart"
+import sessionDoorbellMigration from "@opencode/core/database/migration/20261218030000_session_doorbell"
+import automationTimeout from "@opencode/core/database/migration/20261210063519_automation_timeout"
+import sessionAssetMigration from "@opencode/core/database/migration/20261211112203_session_asset"
+import clearEnvSecretMigration from "@opencode/core/database/migration/20261220221803_clear_env_secret"
 import { Global } from "@opencode/util/global"
 
 const run = <A, E>(
@@ -243,6 +250,47 @@ describe("DatabaseMigration", () => {
         yield* DatabaseMigration.applyOnly(db, [dropSessionPendingMigration])
 
         expect(yield* db.all(sql`SELECT name FROM sqlite_master WHERE name LIKE 'session_pending%'`)).toEqual([])
+      }),
+    )
+  })
+
+  test("backfills wake_on_restart marks into doorbells, clears the marks, and retains the column", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY, revert text)`)
+        yield* db.run(
+          sql`CREATE TABLE session_inbox (id text PRIMARY KEY, session_id text NOT NULL, delivery text NOT NULL)`,
+        )
+        yield* DatabaseMigration.applyOnly(db, [inboxWakeOnRestartMigration])
+        yield* db.run(sql`
+          INSERT INTO session_v2 (id, revert) VALUES
+            ('ses_marked', NULL),
+            ('ses_queued', NULL),
+            ('ses_reverted', '{}')
+        `)
+        yield* db.run(sql`
+          INSERT INTO session_inbox (id, session_id, delivery, wake_on_restart) VALUES
+            ('msg_marked', 'ses_marked', 'steer', 1),
+            ('msg_queued', 'ses_queued', 'queue', 1),
+            ('msg_reverted', 'ses_reverted', 'steer', 1)
+        `)
+        yield* DatabaseMigration.applyOnly(db, [sessionDoorbellMigration])
+        expect(yield* db.all(sql`SELECT id, doorbell FROM session_v2 ORDER BY id`)).toEqual([
+          { id: "ses_marked", doorbell: 1 },
+          { id: "ses_queued", doorbell: 1 },
+          { id: "ses_reverted", doorbell: 1 },
+        ])
+        expect(
+          (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_inbox')`)).map(
+            (column) => column.name,
+          ),
+        ).toEqual(["id", "session_id", "delivery", "wake_on_restart"])
+        expect(yield* db.all(sql`SELECT id, wake_on_restart FROM session_inbox ORDER BY id`)).toEqual([
+          { id: "msg_marked", wake_on_restart: 0 },
+          { id: "msg_queued", wake_on_restart: 0 },
+          { id: "msg_reverted", wake_on_restart: 0 },
+        ])
       }),
     )
   })
@@ -530,6 +578,95 @@ describe("DatabaseMigration", () => {
     )
   })
 
+  test("moves artifact KV records to the artifact table and leaves every other key", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(
+          sql`CREATE TABLE kv (key text PRIMARY KEY, value text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL)`,
+        )
+        const record = (id: string, provider: string, sessionID?: string) =>
+          JSON.stringify({
+            info: {
+              id,
+              provider,
+              ...(sessionID ? { sessionID } : {}),
+              title: `${provider} page`,
+              entry: "index.html",
+              url: `https://${provider}.example.test/${id}/`,
+              time: { created: 100, updated: 200 },
+            },
+            directory: "/repo",
+            projectID: "prj_1",
+          })
+        const keys = {
+          "artifact:item:art_console": record("art_console", "console", "ses_1"),
+          "artifact:item:art_local": record("art_local", "local"),
+          "artifact:item:art_plugin": record("art_plugin", "cloudflare"),
+          // `LIKE 'artifact:item:%'` would take these: `_` matches any character, and `;` sorts right after `:`.
+          "artifact:itemXart_lookalike": "{}",
+          "artifact:item;": "{}",
+          "plugin:0063:artifact-slug:art_console": JSON.stringify("console-page-onsole"),
+        }
+        yield* Effect.forEach(Object.entries(keys), ([key, value]) =>
+          db.run(sql`INSERT INTO kv VALUES (${key}, ${value}, 1, 1)`),
+        )
+
+        yield* DatabaseMigration.applyOnly(db, [artifactMigration])
+
+        expect(
+          yield* db.all(
+            sql`SELECT id, project_id, session_id, directory, provider, title, entry, url, time_created, time_updated FROM artifact ORDER BY id`,
+          ),
+        ).toEqual(
+          (
+            [
+              ["art_console", "console", "ses_1"],
+              ["art_local", "local", null],
+              ["art_plugin", "cloudflare", null],
+            ] as const
+          ).map(([id, provider, sessionID]) => ({
+            id,
+            project_id: "prj_1",
+            session_id: sessionID,
+            directory: "/repo",
+            provider,
+            title: `${provider} page`,
+            entry: "index.html",
+            url: `https://${provider}.example.test/${id}/`,
+            time_created: 100,
+            time_updated: 200,
+          })),
+        )
+        expect(yield* db.all(sql`SELECT key FROM kv ORDER BY key`)).toEqual([
+          { key: "artifact:item;" },
+          { key: "artifact:itemXart_lookalike" },
+          { key: "plugin:0063:artifact-slug:art_console" },
+        ])
+
+        // Console's and local artifacts get the audience they had; another plugin's stays unknown.
+        yield* DatabaseMigration.applyOnly(db, [artifactProviderMigration])
+        expect(
+          yield* db.all(sql`SELECT id, visibility, destination, manifest, receipt FROM artifact ORDER BY id`),
+        ).toEqual(
+          (
+            [
+              ["art_console", "private", null],
+              ["art_local", "local", "local"],
+              ["art_plugin", null, null],
+            ] as const
+          ).map(([id, visibility, destination]) => ({
+            id,
+            visibility,
+            destination,
+            manifest: '{"spa":false,"bindings":[],"crons":[]}',
+            receipt: null,
+          })),
+        )
+      }),
+    )
+  })
+
   test("imports legacy JSON credentials without changing the source file or existing credentials", async () => {
     await using tmp = await tmpdir()
     const source = path.join(tmp.path, "auth.json")
@@ -709,6 +846,67 @@ describe("DatabaseMigration", () => {
           { id: "key", value: JSON.stringify({ type: "key", key: "secret" }) },
           { id: "other", value: JSON.stringify(oauth) },
         ])
+      }),
+    )
+  })
+
+  test("empties the retained env_secret table without dropping it", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* DatabaseMigration.apply(db)
+        const now = Date.now()
+        yield* db.run(sql`
+          INSERT INTO env_secret (id, name, scope, scope_key, value, time_created, time_updated)
+          VALUES ('one', 'API_KEY', 'global', 'global', 'plain', ${now}, ${now})
+        `)
+        const rerun = Effect.gen(function* () {
+          yield* db.run(sql`DELETE FROM migration WHERE id = ${clearEnvSecretMigration.id}`)
+          yield* DatabaseMigration.applyOnly(db, [clearEnvSecretMigration])
+          return yield* db.get(sql`SELECT count(*) AS count FROM env_secret`)
+        })
+
+        expect(yield* rerun).toEqual({ count: 0 })
+        // The table is already empty on a database that never stored a secret.
+        expect(yield* rerun).toEqual({ count: 0 })
+      }),
+    )
+  })
+  test.each([
+    ["20261210185440_session_asset", "present"],
+    ["20261211110435_session_asset", "dropped"],
+    ["20261211110435_session_asset", "unapplied"],
+  ] as const)("upgrades draft %s with automation timeout %s", async (id, timeout) => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE automation (id text PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO automation VALUES ('task')`)
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY)`)
+        yield* db.run(sql`CREATE TABLE blob_v2 (id text PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO session_v2 VALUES ('session')`)
+        yield* db.run(sql`INSERT INTO blob_v2 VALUES ('blob')`)
+        yield* DatabaseMigration.applyOnly(db, timeout === "unapplied" ? [] : [automationTimeout])
+        if (timeout === "dropped") yield* db.run(sql`ALTER TABLE automation DROP COLUMN timeout`)
+        if (timeout === "present") yield* db.run(sql`UPDATE automation SET timeout = '5m'`)
+        yield* db.run(
+          sql`CREATE TABLE session_asset (
+            id text PRIMARY KEY, session_id text REFERENCES session_v2(id) ON DELETE CASCADE,
+            blob_id text REFERENCES blob_v2(id) ON DELETE SET NULL, seq integer, position integer
+          )`,
+        )
+        yield* db.run(sql`INSERT INTO session_asset VALUES ('asset', 'session', 'blob', 1, 0)`)
+        yield* db.run(sql`CREATE INDEX session_asset_session_seq_idx ON session_asset(session_id, seq, position)`)
+        yield* db.run(sql`INSERT INTO migration VALUES (${id}, 1)`)
+
+        yield* DatabaseMigration.applyOnly(db, [automationTimeout, sessionAssetMigration])
+        yield* DatabaseMigration.applyOnly(db, [automationTimeout, sessionAssetMigration])
+        expect(yield* db.all(sql`SELECT environment_id, text FROM session_asset`)).toEqual([])
+        expect(yield* db.all(sql`SELECT * FROM automation`)).toEqual([
+          { id: "task", timeout: timeout === "present" ? "5m" : null },
+        ])
+        expect(yield* db.all(sql`SELECT * FROM session_v2`)).toEqual([{ id: "session" }])
+        expect(yield* db.all(sql`SELECT * FROM blob_v2`)).toEqual([{ id: "blob" }])
       }),
     )
   })

@@ -1,0 +1,174 @@
+[package]
+name = "opencode-ai"
+description = "Schema-first multi-provider AI SDK for Rust (Rust port of @opencode/ai)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["ai", "llm", "openai", "anthropic", "streaming"]
+categories = ["api-bindings", "asynchronous", "web-programming::http-client"]
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = [
+  "rustls-ring",
+  "openai",
+  "anthropic",
+  "google",
+  "openai-compatible",
+  "catalog",
+]
+
+# Convenience bundles
+all-providers = [
+  "alibaba",
+  "amazon-bedrock",
+  "anthropic",
+  "anthropic-compatible",
+  "assemblyai",
+  "azure",
+  "baseten",
+  "byteplus",
+  "cartesia",
+  "cerebras",
+  "cloudflare-ai-gateway",
+  "cloudflare-workers-ai",
+  "cohere",
+  "deepgram",
+  "deepinfra",
+  "deepseek",
+  "digitalocean",
+  "elevenlabs",
+  "fireworks",
+  "google",
+  "google-vertex",
+  "groq",
+  "meta",
+  "minimax",
+  "mistral",
+  "moonshot",
+  "openai",
+  "openai-compatible",
+  "opencode",
+  "openrouter",
+  "togetherai",
+  "typesafe-ai",
+  "venice",
+  "vercel-ai-gateway",
+  "volcengine",
+  "xai",
+  "zai",
+  "zai-coding-plan",
+]
+all-media = [
+  "decision",
+  "embedding",
+  "image",
+  "speech",
+  "transcription",
+  "video",
+]
+full = [
+  "rustls-ring",
+  "catalog",
+  "all-providers",
+  "all-media",
+  "websocket",
+  "experimental",
+]
+
+# Opt-in capabilities
+testing = []
+
+# Transport & TLS
+reqwest-transport = ["dep:reqwest"]
+rustls-ring = [
+  "reqwest-transport",
+  "reqwest/rustls-no-provider",
+  "dep:rustls",
+  "dep:rustls-platform-verifier",
+  "dep:ring",
+]
+native-tls = ["reqwest-transport", "reqwest/native-tls"]
+websocket = ["dep:tokio-tungstenite", "dep:rustls", "dep:ring"]
+catalog = []
+
+# Modalities
+decision = []
+embedding = []
+experimental = []
+image = []
+speech = []
+transcription = []
+video = []
+
+# Protocols & Providers (parallel PRs add one feature per provider/protocol)
+alibaba = []
+amazon-bedrock = ["dep:ring", "anthropic", "openai-compatible"]
+anthropic = []
+anthropic-compatible = []
+assemblyai = ["transcription"]
+azure = ["anthropic", "openai-compatible", "openai-responses"]
+baseten = ["openai-compatible", "decision"]
+byteplus = ["video"]
+cartesia = ["speech"]
+cerebras = []
+cloudflare-ai-gateway = []
+cloudflare-workers-ai = []
+cohere = []
+deepgram = ["speech", "transcription"]
+deepinfra = []
+deepseek = []
+digitalocean = []
+elevenlabs = ["speech", "transcription"]
+fireworks = []
+google = []
+google-vertex = ["google", "openai-compatible"]
+groq = []
+meta = []
+minimax = []
+mistral = []
+moonshot = []
+openai-responses = []
+openai = ["openai-responses"]
+openai-compatible = ["openai-responses"]
+opencode = ["anthropic", "openai-compatible", "openai-responses"]
+openrouter = []
+togetherai = []
+typesafe-ai = ["decision"]
+venice = []
+vercel-ai-gateway = []
+volcengine = ["video"]
+xai = []
+zai = []
+zai-coding-plan = ["zai"]
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+futures-core.workspace = true
+futures-util.workspace = true
+regex.workspace = true
+reqwest = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite = { workspace = true, optional = true }
+url.workspace = true
+
+[dev-dependencies]
+opencode-ai-replay = { path = "../opencode-ai-replay", default-features = false }
+tear-pbt.workspace = true

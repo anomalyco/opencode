@@ -227,7 +227,7 @@ await ctx.agent.reload()
 
 #### Справочник
 
-Схема: [`Agent.Info`](/api#schema-Agent.Info)
+Схема: [`Agent.Info`](/build/api#schema-Agent.Info)
 
 ```ts
 interface AgentContext {
@@ -301,7 +301,7 @@ await ctx.provider.transform((editor) => {
 
 #### Справочник
 
-Схемы: [`Provider.Info`](/api#schema-Provider.Info), [`Model.Info`](/api#schema-Model.Info)
+Схемы: [`Provider.Info`](/build/api#schema-Provider.Info), [`Model.Info`](/build/api#schema-Model.Info)
 
 ```ts
 interface ProviderDomain extends ProviderApi {
@@ -371,7 +371,7 @@ await ctx.model.reload()
 
 #### Справочник
 
-Схема: [`Model.Info`](/api#schema-Model.Info)
+Схема: [`Model.Info`](/build/api#schema-Model.Info)
 
 ```ts
 interface ModelDomain extends ModelApi {
@@ -430,8 +430,8 @@ await ctx.command.reload()
 
 #### Справочник
 
-Схемы: [`Command.Info`](/api#schema-Command.Info),
-[`Session.Inbox.Delivery`](/api#schema-Session.Inbox.Delivery)
+Схемы: [`Command.Info`](/build/api#schema-Command.Info),
+[`Session.Inbox.Delivery`](/build/api#schema-Session.Inbox.Delivery)
 
 ```ts
 interface CommandContext {
@@ -524,8 +524,8 @@ await ctx.integration.reload()
 
 #### Справочник
 
-Схемы: [`Integration.Info`](/api#schema-Integration.Info), [`Integration.Method`](/api#schema-Integration.Method),
-[`Connection.Info`](/api#schema-Connection.Info), [`Form.Answer`](/api#schema-Form.Answer)
+Схемы: [`Integration.Info`](/build/api#schema-Integration.Info), [`Integration.Method`](/build/api#schema-Integration.Method),
+[`Connection.Info`](/build/api#schema-Connection.Info), [`Form.Answer`](/build/api#schema-Form.Answer)
 
 ```ts
 interface IntegrationContext {
@@ -625,8 +625,8 @@ await ctx.mcp.reload()
 
 #### Справочник
 
-Схемы: [`Mcp.Server`](/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/api#schema-Mcp.LocalConfigEncoded),
-[`Mcp.RemoteConfigEncoded`](/api#schema-Mcp.RemoteConfigEncoded)
+Схемы: [`Mcp.Server`](/build/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/build/api#schema-Mcp.LocalConfigEncoded),
+[`Mcp.RemoteConfigEncoded`](/build/api#schema-Mcp.RemoteConfigEncoded)
 
 ```ts
 interface MCPContext {
@@ -654,7 +654,7 @@ const plugins = await ctx.plugin.list()
 
 #### Справочник
 
-Схемы: [`Plugin.Info`](/api#schema-Plugin.Info), [`Plugin.Source`](/api#schema-Plugin.Source)
+Схемы: [`Plugin.Info`](/build/api#schema-Plugin.Info), [`Plugin.Source`](/build/api#schema-Plugin.Source)
 
 ```ts
 interface PluginContext {
@@ -691,8 +691,8 @@ await ctx.reference.reload()
 
 #### Справочник
 
-Схемы: [`Reference.Info`](/api#schema-Reference.Info), [`Reference.LocalSource`](/api#schema-Reference.LocalSource),
-[`Reference.GitSource`](/api#schema-Reference.GitSource)
+Схемы: [`Reference.Info`](/build/api#schema-Reference.Info), [`Reference.LocalSource`](/build/api#schema-Reference.LocalSource),
+[`Reference.GitSource`](/build/api#schema-Reference.GitSource)
 
 ```ts
 interface ReferenceContext {
@@ -847,9 +847,9 @@ await ctx.session.instructions.entry.remove({ sessionID, key: "deploy-target" })
 
 #### Справочник
 
-Схемы: [`Session.Info`](/api#schema-Session.Info), [`Model.Ref`](/api#schema-Model.Ref),
-[`Session.Inbox.User`](/api#schema-Session.Inbox.User), [`Session.Inbox.Synthetic`](/api#schema-Session.Inbox.Synthetic),
-[`InstructionEntry.Info`](/api#schema-InstructionEntry.Info)
+Схемы: [`Session.Info`](/build/api#schema-Session.Info), [`Model.Ref`](/build/api#schema-Model.Ref),
+[`Session.Inbox.User`](/build/api#schema-Session.Inbox.User), [`Session.Inbox.Synthetic`](/build/api#schema-Session.Inbox.Synthetic),
+[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info)
 
 ```ts
 interface SessionContext {
@@ -920,7 +920,7 @@ await ctx.skill.reload()
 
 #### Справочник
 
-Схема: [`Skill.Info`](/api#schema-Skill.Info)
+Схема: [`Skill.Info`](/build/api#schema-Skill.Info)
 
 ```ts
 interface SkillContext {
@@ -1083,8 +1083,8 @@ await registration.dispose()
 
 #### Справочник
 
-Схемы: [`Tool.Content`](/api#schema-Tool.Content), [`Tool.TextContent`](/api#schema-Tool.TextContent),
-[`Tool.FileContent`](/api#schema-Tool.FileContent)
+Схемы: [`Tool.Content`](/build/api#schema-Tool.Content), [`Tool.TextContent`](/build/api#schema-Tool.TextContent),
+[`Tool.FileContent`](/build/api#schema-Tool.FileContent)
 
 ```ts
 interface ToolContext {
@@ -1142,8 +1142,8 @@ await ctx.vcs.transform((editor) => {
 
 #### Справочник
 
-Схемы: [`Vcs.Info`](/api#schema-Vcs.Info), [`Vcs.FileStatus`](/api#schema-Vcs.FileStatus),
-[`FileDiff.Info`](/api#schema-FileDiff.Info)
+Схемы: [`Vcs.Info`](/build/api#schema-Vcs.Info), [`Vcs.FileStatus`](/build/api#schema-Vcs.FileStatus),
+[`FileDiff.Info`](/build/api#schema-FileDiff.Info)
 
 ```ts
 interface VcsContext {
@@ -1326,7 +1326,7 @@ await ctx.websearch.reload()
 
 #### Справочник
 
-Схемы: [`WebSearch.Provider`](/api#schema-WebSearch.Provider), [`WebSearch.Result`](/api#schema-WebSearch.Result)
+Схемы: [`WebSearch.Provider`](/build/api#schema-WebSearch.Provider), [`WebSearch.Result`](/build/api#schema-WebSearch.Result)
 
 ```ts
 interface WebSearchContext {
@@ -1361,7 +1361,7 @@ return () => controller.abort()
 
 #### Справочник
 
-Схема: [`V2EventEncoded`](/api#schema-V2EventEncoded)
+Схема: [`V2EventEncoded`](/build/api#schema-V2EventEncoded)
 
 ```ts
 type EventType = Exclude<OpenCodeEvent["type"], "server.connected">

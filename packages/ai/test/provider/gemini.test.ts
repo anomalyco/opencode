@@ -4,7 +4,6 @@ import * as TestClock from "effect/testing/TestClock"
 import {
   ai,
   AIError,
-  isRetryable,
   StreamEvent,
   Media,
   Message,
@@ -12,7 +11,6 @@ import {
   ToolDefinition,
   Usage,
   MediaPart,
-  LanguageModel,
 } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -22,6 +20,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents, sseRaw } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const geminiApi = Gemini.api.with({
   baseURL: "https://generativelanguage.test/v1beta/",
@@ -29,7 +28,7 @@ const geminiApi = Gemini.api.with({
   metadataKey: "google",
 })
 
-const geminiModel = (id: string) => LanguageModel.make({ id, provider: "google", api: geminiApi })
+const geminiModel = (id: string) => languageModel({ id, provider: "google", api: geminiApi })
 
 const model = geminiModel("gemini-2.5-flash")
 
@@ -60,7 +59,7 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest({
         ...request,
-        providerOptions: {
+        native: {
           cachedContent: "cachedContents/example",
           safetySettings: [{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_ONLY_HIGH" }],
           serviceTier: "priority",
@@ -69,13 +68,13 @@ describe("Gemini route", () => {
       })
       const filtered = yield* compileRequest({
         ...request,
-        providerOptions: { thinkingConfig: { thinkingBudget: "invalid", includeThoughts: false } },
+        native: { thinkingConfig: { thinkingBudget: "invalid", includeThoughts: false } },
       })
       const defaulted = yield* compileRequest({
         ...request,
-        providerOptions: { thinkingConfig: { thinkingLevel: "high" } },
+        native: { thinkingConfig: { thinkingLevel: "high" } },
       })
-      const emptySafetySettings = yield* compileRequest({ ...request, providerOptions: { safetySettings: [] } })
+      const emptySafetySettings = yield* compileRequest({ ...request, native: { safetySettings: [] } })
 
       expect(prepared.body.generationConfig?.thinkingConfig).toEqual({
         thinkingBudget: 0,
@@ -102,7 +101,7 @@ describe("Gemini route", () => {
         compileRequest({
           ...request,
           maxTokens,
-          providerOptions: { thinkingConfig: { thinkingBudget: budget } },
+          native: { thinkingConfig: { thinkingBudget: budget } },
         }).pipe(Effect.map((prepared) => prepared.body.generationConfig?.thinkingConfig?.thinkingBudget))
 
       expect(yield* thinkingBudget(32_768)).toBe(16_000)
@@ -542,7 +541,7 @@ describe("Gemini route", () => {
                 id: "call_image",
                 name: "read",
                 input: { path: "pixel.png" },
-                providerMetadata: { google: { thoughtSignature: "sig_1" } },
+                native: { google: { thoughtSignature: "sig_1" } },
               }),
             ]),
             Message.tool({
@@ -977,7 +976,7 @@ describe("Gemini route", () => {
       })
       const response = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.usage).toMatchObject({ inputTokens: 8, outputTokens: 2, cost: 0 })
+      expect(response.usage).toMatchObject({ inputTokens: 8, outputTokens: 2, cost: { usd: 0, source: "provider" } })
     }),
   )
 
@@ -1012,7 +1011,7 @@ describe("Gemini route", () => {
         outputTokens: 288,
         reasoningTokens: 158,
         totalTokens: 1039,
-        providerMetadata: { google: { promptTokenCount: 271, toolUsePromptTokenCount: 480 } },
+        native: { google: { promptTokenCount: 271, toolUsePromptTokenCount: 480 } },
       })
     }),
   )
@@ -1071,7 +1070,7 @@ describe("Gemini route", () => {
         cacheReadInputTokens: 1,
         reasoningTokens: 1,
         totalTokens: 7,
-        providerMetadata: {
+        native: {
           google: {
             promptTokenCount: 5,
             candidatesTokenCount: 2,
@@ -1166,22 +1165,22 @@ describe("Gemini route", () => {
         {
           type: "reasoning",
           text: "A",
-          providerMetadata: { google: { thoughtSignature: "reasoning_sig_a" } },
+          native: { google: { thoughtSignature: "reasoning_sig_a" } },
         },
         {
           type: "text",
           text: "X",
-          providerMetadata: { google: { thoughtSignature: "text_sig_x" } },
+          native: { google: { thoughtSignature: "text_sig_x" } },
         },
         {
           type: "reasoning",
           text: "B",
-          providerMetadata: { google: { thoughtSignature: "reasoning_sig_b" } },
+          native: { google: { thoughtSignature: "reasoning_sig_b" } },
         },
         {
           type: "text",
           text: "Y",
-          providerMetadata: { google: { thoughtSignature: "text_sig_y" } },
+          native: { google: { thoughtSignature: "text_sig_y" } },
         },
       ])
     }),
@@ -1230,8 +1229,8 @@ describe("Gemini route", () => {
       )
 
       expect(error).toBeInstanceOf(AIError)
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput" })
-      expect(error.message).toContain("Invalid google/gemini stream event")
+      expect(error.reason).toMatchObject({ _tag: "InvalidOutput" })
+      expect(error.message).toContain("Invalid google/generate-content stream event")
     }),
   )
 
@@ -1266,16 +1265,16 @@ describe("Gemini route", () => {
       expect(reasoning).toEqual({
         type: "reasoning-start",
         id: "reasoning-0",
-        providerMetadata: undefined,
+        native: undefined,
       })
       expect(reasoningEnd).toEqual({
         type: "reasoning-end",
         id: "reasoning-0",
-        providerMetadata: { google: { thoughtSignature: "thought_sig" } },
+        native: { google: { thoughtSignature: "thought_sig" } },
       })
       expect(toolCall).toMatchObject({
         id: "provider_call",
-        providerMetadata: { google: { thoughtSignature: "tool_sig" } },
+        native: { google: { thoughtSignature: "tool_sig" } },
       })
       expect(response.events.findIndex((event) => event.type === "reasoning-end")).toBeLessThan(
         response.events.findIndex((event) => event.type === "tool-call"),
@@ -1286,12 +1285,12 @@ describe("Gemini route", () => {
           model: gemini3,
           messages: [
             Message.assistant([
-              { type: "reasoning", text: "thinking", providerMetadata: reasoningEnd?.providerMetadata },
+              { type: "reasoning", text: "thinking", native: reasoningEnd?.native },
               ToolCallPart.make({
                 id: "provider_call",
                 name: "lookup",
                 input: { query: "weather" },
-                providerMetadata: toolCall?.providerMetadata,
+                native: toolCall?.native,
               }),
             ]),
             Message.tool({
@@ -1345,15 +1344,13 @@ describe("Gemini route", () => {
       expect(delta).toMatchObject({
         id: "text-0",
         text: "All done.",
-        providerMetadata: { google: { thoughtSignature: "text_sig" } },
+        native: { google: { thoughtSignature: "text_sig" } },
       })
 
       const prepared = yield* compileRequest(
         ai.request({
           model,
-          messages: [
-            Message.assistant([{ type: "text", text: "All done.", providerMetadata: delta?.providerMetadata }]),
-          ],
+          messages: [Message.assistant([{ type: "text", text: "All done.", native: delta?.native }])],
         }),
       )
       expect(prepared.body.contents).toEqual([
@@ -1379,10 +1376,10 @@ describe("Gemini route", () => {
       const delta = response.events.find((event) => event.type === "text-delta")
       const end = response.events.find((event) => event.type === "text-end")
 
-      expect(delta).toMatchObject({ id: "text-0", text: "Working.", providerMetadata: undefined })
+      expect(delta).toMatchObject({ id: "text-0", text: "Working.", native: undefined })
       expect(end).toMatchObject({
         id: "text-0",
-        providerMetadata: { google: { thoughtSignature: "tail_sig" } },
+        native: { google: { thoughtSignature: "tail_sig" } },
       })
     }),
   )
@@ -1436,7 +1433,7 @@ describe("Gemini route", () => {
                 id: "tool_0",
                 name: "lookup",
                 input: { query: "weather" },
-                providerMetadata: { google: { thoughtSignature: "parallel_signature" } },
+                native: { google: { thoughtSignature: "parallel_signature" } },
               }),
               ToolCallPart.make({ id: "tool_1", name: "lookup", input: { query: "news" } }),
               ToolCallPart.make({ id: "tool_2", name: "lookup", input: { query: "sports" } }),
@@ -1520,7 +1517,7 @@ describe("Gemini route", () => {
         cacheReadInputTokens: undefined,
         reasoningTokens: undefined,
         totalTokens: 6,
-        providerMetadata: { google: { promptTokenCount: 5, candidatesTokenCount: 1 } },
+        native: { google: { promptTokenCount: 5, candidatesTokenCount: 1 } },
       })
 
       expect(response.toolCalls[0].id).toMatch(/^tool_[0-9a-zA-Z]+$/)
@@ -1536,7 +1533,7 @@ describe("Gemini route", () => {
           name: "lookup",
           input: { query: "weather" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
         {
           type: "finish",
@@ -1580,7 +1577,7 @@ describe("Gemini route", () => {
           name: "lookup",
           input: { query: "weather" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
         { type: "text-start", id: "text-1" },
         { type: "text-delta", id: "text-1", text: "after" },
@@ -1717,7 +1714,7 @@ describe("Gemini route", () => {
 
       expect(response.toolCalls[0]).toMatchObject({
         id: "dup_call",
-        providerMetadata: undefined,
+        native: undefined,
       })
       expect(response.toolCalls[1].id).toMatch(/^tool_[0-9a-zA-Z]+$/)
       expect(response.toolCalls[1].id).not.toBe(response.toolCalls[0].id)
@@ -1813,7 +1810,7 @@ describe("Gemini route", () => {
         type: "finish",
         reason: "content-filter",
         raw: "FUTURE_SAFETY_REASON",
-        providerMetadata: {
+        native: {
           google: {
             promptFeedback: {
               blockReason: "FUTURE_SAFETY_REASON",
@@ -1859,14 +1856,18 @@ describe("Gemini route", () => {
       ]) {
         const event = { candidates: [{ finishReason: raw, finishMessage: "Provider detail" }], responseId: "failure" }
         const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
+        const recoverable =
+          raw === "MALFORMED_RESPONSE" || raw === "MALFORMED_FUNCTION_CALL" || raw === "UNEXPECTED_TOOL_CALL"
         expect(error).toMatchObject({
           _tag: "AI.Error",
-          reason: { _tag: "InvalidProviderOutput", body: JSON.stringify(event), http: { status: 200 } },
+          reason: {
+            _tag: recoverable ? "Provider" : "InvalidOutput",
+            body: JSON.stringify(event),
+            http: { status: 200 },
+          },
           message: `Gemini stopped with ${raw}`,
         })
-        expect(isRetryable(error)).toBe(
-          raw === "MALFORMED_RESPONSE" || raw === "MALFORMED_FUNCTION_CALL" || raw === "UNEXPECTED_TOOL_CALL",
-        )
+        expect(error.isRetryable).toBe(recoverable)
       }
     }),
   )
@@ -1954,8 +1955,8 @@ describe("Gemini route", () => {
         .pipe(Effect.provide(fixedResponse(sseRaw("data: {not json}"))), Effect.flip)
 
       expect(error).toBeInstanceOf(AIError)
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput" })
-      expect(error.message).toContain("Invalid google/gemini stream event")
+      expect(error.reason).toMatchObject({ _tag: "InvalidOutput" })
+      expect(error.message).toContain("Invalid google/generate-content stream event")
     }),
   )
 
@@ -1971,7 +1972,7 @@ describe("Gemini route", () => {
               {
                 type: "media",
                 media: Media.base64("AAECAw==", "image/png"),
-                providerMetadata: { google: { thoughtSignature: "sig_1" } },
+                native: { google: { thoughtSignature: "sig_1" } },
               },
             ]),
             Message.user("Now make it orange"),
@@ -2066,7 +2067,7 @@ describe("Gemini response continuation", () => {
         "finish",
       ])
       expect(response.events.find((event) => event.type === "reasoning-end")).toMatchObject({
-        providerMetadata: { google: { thoughtSignature: "sig_1" } },
+        native: { google: { thoughtSignature: "sig_1" } },
       })
       expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
       expect(server.bodies).toHaveLength(3)
@@ -2101,7 +2102,7 @@ describe("Gemini response continuation", () => {
       expect(response.events.filter((event) => event.type === "text-start")).toHaveLength(1)
       expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({
         id: "call_1",
-        providerMetadata: { google: { thoughtSignature: "call_sig" } },
+        native: { google: { thoughtSignature: "call_sig" } },
       })
       expect(response.finish).toEqual({ reason: "tool-calls", raw: "STOP" })
     }),
@@ -2119,9 +2120,9 @@ describe("Gemini response continuation", () => {
 
       expect(response.text).toBe("THIRTEEN THOUSAND")
       expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
-      expect(response.events.filter((event) => event.type === "finish").map((event) => event.providerMetadata)).toEqual(
-        [undefined],
-      )
+      expect(response.events.filter((event) => event.type === "finish").map((event) => event.native)).toEqual([
+        undefined,
+      ])
     }),
   )
 
@@ -2164,7 +2165,7 @@ describe("Gemini response continuation", () => {
           outputTokens: 32868,
           nonCachedInputTokens: 142,
           totalTokens: 33010,
-          providerMetadata: {
+          native: {
             google: {
               promptTokenCount: 33052,
               candidatesTokenCount: 32868,
@@ -2195,7 +2196,7 @@ describe("Gemini response continuation", () => {
       const server = scripted([{ dropped: chunks(text("Partial")) }])
       const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
 
-      expect(error.reason._tag).toBe("Transport")
+      expect(error.reason._tag).toBe("Network")
       expect(server.bodies).toHaveLength(1)
     }),
   )
@@ -2225,7 +2226,7 @@ describe("Gemini response continuation", () => {
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", code: "Timeout" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout" })
       expect(server.bodies).toHaveLength(1)
     }),
   )
@@ -2236,7 +2237,7 @@ describe("Gemini response continuation", () => {
       const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput", http: { status: 200 } },
+        reason: { _tag: "InvalidOutput", http: { status: 200 } },
         message: "Gemini continued the response without a token",
       })
       expect(server.bodies).toHaveLength(1)
@@ -2291,7 +2292,7 @@ describe("Gemini response continuation", () => {
           outputTokens: 105561,
           nonCachedInputTokens: 147,
           totalTokens: 105708,
-          providerMetadata: {
+          native: {
             google: {
               promptTokenCount: 197176,
               toolUsePromptTokenCount: 12,

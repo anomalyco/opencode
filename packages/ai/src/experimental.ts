@@ -1,30 +1,11 @@
-export { SpeechEvent, SpeechModel, SpeechModelSchema, SpeechResponse, SpeechTimestamp, SpeechVoice } from "./speech.js"
-export type { SpeechFormat, SpeechModelOptions, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
-export { Speech } from "./speech.js"
-export {
-  TranscriptionEvent,
-  TranscriptionModel,
-  TranscriptionModelSchema,
-  TranscriptionResponse,
-  TranscriptionSegment,
-  TranscriptionTimestamps,
-  TranscriptionWord,
-} from "./transcription.js"
-export type {
-  TranscriptionModelOptions,
-  TranscriptionOptions,
-  TranscriptionRequest,
-  TranscriptionRequestInput,
-} from "./transcription.js"
-export { Transcription } from "./transcription.js"
-export { Extraction, ExtractionModel, ExtractionResponse } from "./experimental/extraction.js"
+export { Extraction, ExtractionResponse } from "./experimental/extraction.js"
 export { cloudflareWorkersAIExtractionModel } from "./experimental/cloudflare-run-extraction.js"
 export type {
   ExtractionAnswerFor,
   ExtractionAnswersFor,
   ExtractionField,
   ExtractionFields,
-  ExtractionModelOptions,
+  ExtractionModel,
   ExtractionOptions,
   ExtractionRequest,
   ExtractionRequestInput,
@@ -32,6 +13,7 @@ export type {
 } from "./experimental/extraction.js"
 export { Realtime } from "./experimental/realtime.js"
 export type {
+  RealtimeAuth,
   RealtimeConnectInput,
   RealtimeEngine,
   RealtimeSession,

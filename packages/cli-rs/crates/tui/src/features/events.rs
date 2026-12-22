@@ -183,6 +183,9 @@ fn handle(tui: &Tui, event: &Handled) {
     }
     if let Handled::SessionDeleted(event) = event {
         tui.local.forget(&event.data.session_id);
+        // After the navigation below, whose closing prompt saves its draft.
+        let id = event.data.session_id.clone();
+        tui.app.defer(bind!(tui.weak(), |tui, _| tui.prompt.drafts.remove(&id)));
     }
     // The tab strip sees `session.deleted` first; with tabs on it leaves the deleted tab without a toast.
     if crate::tabs::event(tui, event) {
