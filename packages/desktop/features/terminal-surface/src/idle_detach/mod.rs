@@ -20,8 +20,10 @@ use terminal::SessionStatus;
 
 pub use self::session::{DemandEvent, DetachedDemand, DetachedInput, DetachedSession, TabSession};
 use crate::memory::WindowWakes;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::grid;
 use crate::{
-    HoverLink, TabBackend, TerminalPane, TerminalSurfaceHost, TerminalTab, calls, grid, mount, ops,
+    HoverLink, TabBackend, TerminalPane, TerminalSurfaceHost, TerminalTab, calls, mount, ops,
     panel_key, persist, side_ops,
 };
 
@@ -325,7 +327,11 @@ fn is_tab_detachable(
     {
         return false;
     }
-    if with_panel_key(&tab.id, |k| host.side_tab_visible(k)) || grid::is_tab_active_in_grid(&tab.id) {
+    let active_in_grid = |id: &str| {
+        #[cfg(target_arch = "wasm32")] { crate::split_bridge::surface_is_tab_active_in_grid(id) }
+        #[cfg(not(target_arch = "wasm32"))] { grid::is_tab_active_in_grid(id) }
+    };
+    if with_panel_key(&tab.id, |k| host.side_tab_visible(k)) || active_in_grid(&tab.id) {
         return false;
     }
     if tab.session.status() != SessionStatus::Connected || tab.session.generation() == 0 {
@@ -427,6 +433,9 @@ fn detach_workspace(host: &mut dyn TerminalSurfaceHost, ws_key: &str) -> bool {
         for effect in tab.mount.step(mount::MountEvent::IdleDetach) {
             if matches!(effect, mount::MountEffect::Detach) && tab.session.detach(theme.clone()) {
                 tab.fit.set(mount::Fit::Unmeasured);
+                #[cfg(target_arch = "wasm32")]
+                crate::split_bridge::surface_evict_tab_rows_if_hidden(&tab.id);
+                #[cfg(not(target_arch = "wasm32"))]
                 grid::evict_tab_rows_if_hidden(&tab.id);
                 detached_any = true;
             }
@@ -437,6 +446,11 @@ fn detach_workspace(host: &mut dyn TerminalSurfaceHost, ws_key: &str) -> bool {
 
 /// Per-frame zero-allocation idle-detach poll. Returns `true` when at least one tab detached.
 pub(crate) fn poll_idle_detach(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_poll_idle_detach(host, tx) }
+    #[cfg(not(target_arch = "wasm32"))] { poll_idle_detach_impl(host, tx) }
+}
+
+pub(crate) fn poll_idle_detach_impl(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
     let now = host.clock();
     sync_workspace_activity(host, now);
 
@@ -484,7 +498,7 @@ pub(crate) fn poll_idle_detach(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
     let mut wake_after = None;
     for effect in effects {
         match effect {
-            IdleDetachEffect::QueueSave => persist::queue_terminal_save(host),
+            IdleDetachEffect::QueueSave => persist::queue_terminal_save_impl(host),
             IdleDetachEffect::Detach { ws_key } => changed |= detach_workspace(host, &ws_key),
             IdleDetachEffect::Wake(after) => wake_after = Some(after),
         }

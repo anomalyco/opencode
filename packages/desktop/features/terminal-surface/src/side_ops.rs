@@ -547,6 +547,11 @@ pub fn toggle_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
 
 /// Handles server SSE `persistent-pty.*`, `pty.exited`, and `pty.updated` events (`packages/schema/src/pty.ts`).
 pub fn apply_pty_event(host: &mut dyn TerminalSurfaceHost, ty: &str, data: &Value) -> bool {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_apply_event(host, ty, data) }
+    #[cfg(not(target_arch = "wasm32"))] { apply_pty_event_impl(host, ty, data) }
+}
+
+pub(crate) fn apply_pty_event_impl(host: &mut dyn TerminalSurfaceHost, ty: &str, data: &Value) -> bool {
     let terminal = if data["terminal"].is_object() { &data["terminal"] } else { &data["properties"]["terminal"] };
     match ty {
         // Another client's terminal joins the session's strip at the end.
@@ -653,7 +658,7 @@ pub fn apply_pty_event(host: &mut dyn TerminalSurfaceHost, ty: &str, data: &Valu
                 }
             }
             if changed {
-                persist::queue_terminal_save(host);
+                persist::queue_terminal_save_impl(host);
             }
             changed
         }
@@ -667,10 +672,15 @@ fn wk_matches_server(wk: &str, srv: &str) -> bool {
 }
 
 pub(crate) fn remove_exited_pty(host: &mut dyn TerminalSurfaceHost, pty_id: &str) -> bool {
-    remove_exited_pty_in(host, None, pty_id)
+    remove_exited_pty_in_impl(host, None, pty_id)
 }
 
 pub(crate) fn remove_exited_pty_in(host: &mut dyn TerminalSurfaceHost, wk: Option<&str>, pty_id: &str) -> bool {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_remove_exited_in(host, wk, pty_id) }
+    #[cfg(not(target_arch = "wasm32"))] { remove_exited_pty_in_impl(host, wk, pty_id) }
+}
+
+pub(crate) fn remove_exited_pty_in_impl(host: &mut dyn TerminalSurfaceHost, wk: Option<&str>, pty_id: &str) -> bool {
     let has_match = {
         let srv = ops::server_id_str(host);
         let matches = |k: &str| wk.map_or_else(|| wk_matches_server(k, srv), |target| k == target);
@@ -746,9 +756,12 @@ pub(crate) fn remove_exited_pty_in(host: &mut dyn TerminalSurfaceHost, wk: Optio
         if affected_active {
             let _ = touch_keys::reset_ctrl_latch(host);
         }
+        #[cfg(target_arch = "wasm32")]
+        crate::split_bridge::surface_evict_tab_rows(pty_id);
+        #[cfg(not(target_arch = "wasm32"))]
         crate::grid::evict_tab_rows(pty_id);
         if wk.is_none_or(|k| wk_matches_server(k, ops::server_id_str(host))) {
-            persist::queue_terminal_save(host);
+            persist::queue_terminal_save_impl(host);
         }
     }
     removed

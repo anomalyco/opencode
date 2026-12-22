@@ -105,6 +105,11 @@ fn with_cache<R>(f: impl FnOnce(&mut HashMap<String, ServerCache>) -> R) -> R {
 
 /// Approximate heap bytes retained by `persist::CACHE` and any queued `PENDING` save snapshots.
 pub(crate) fn cache_estimated_bytes() -> usize {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_cache_bytes() }
+    #[cfg(not(target_arch = "wasm32"))] { cache_estimated_bytes_impl() }
+}
+
+pub(crate) fn cache_estimated_bytes_impl() -> usize {
     let cache_bytes = CACHE.try_lock().ok().map_or(0, |guard| {
         let Some(map) = guard.as_ref() else { return 0 };
         let mut total = map
@@ -419,6 +424,11 @@ pub enum Saved {
 /// thread after the first frame, and come in for every server when a dock first needs one.
 /// Nothing is read here. Already-ingested panes stay [`Saved::Taken`] across subsequent calls.
 pub fn load_persisted_terminals(host: &mut dyn TerminalSurfaceHost, server_base: &str) {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_load_persisted(host, server_base); }
+    #[cfg(not(target_arch = "wasm32"))] { load_persisted_terminals_impl(host, server_base); }
+}
+
+pub(crate) fn load_persisted_terminals_impl(host: &mut dyn TerminalSurfaceHost, server_base: &str) {
     if !host.persists() { return; }
     if !matches!(host.terminal().saved, Saved::Taken) {
         host.terminal_mut().saved = Saved::Waiting { server: server_base.to_owned() };
@@ -520,11 +530,24 @@ pub(crate) fn workspace_needs_save(host: &dyn TerminalSurfaceHost, ws_key: &str)
 
 /// Hands what the window's terminals hold for its server to the saver thread, which captures
 /// the open ones (their 2,000-row buffers) and writes their rows a second later.
-pub fn queue_terminal_save(host: &mut dyn TerminalSurfaceHost) { queue_terminal_save_with(host, SaveUrgency::Normal); }
+pub fn queue_terminal_save(host: &mut dyn TerminalSurfaceHost) {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_queue_save(host, false); }
+    #[cfg(not(target_arch = "wasm32"))] { queue_terminal_save_impl(host); }
+}
+
+pub(crate) fn queue_terminal_save_impl(host: &mut dyn TerminalSurfaceHost) { queue_terminal_save_with(host, SaveUrgency::Normal); }
 
 /// Passive OSC title updates coalesce over a longer cooldown so animated terminal titles never
 /// rewrite every open workspace's 2,000-row VT buffers every second.
-pub fn queue_terminal_title_save(host: &mut dyn TerminalSurfaceHost) { queue_terminal_save_with(host, SaveUrgency::Title); }
+pub fn queue_terminal_title_save(host: &mut dyn TerminalSurfaceHost) {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_queue_save(host, true); }
+    #[cfg(not(target_arch = "wasm32"))] { queue_terminal_save_with(host, SaveUrgency::Title); }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn queue_save_flag_impl(host: &mut dyn TerminalSurfaceHost, title_only: bool) {
+    queue_terminal_save_with(host, if title_only { SaveUrgency::Title } else { SaveUrgency::Normal });
+}
 
 fn prune_excess_stored(host: &mut dyn TerminalSurfaceHost, prefix: &str) {
     let victims = {
@@ -606,6 +629,11 @@ fn queue_terminal_save_with(host: &mut dyn TerminalSurfaceHost, urgency: SaveUrg
 /// terminals in the order this window last kept them (others the server has join at the
 /// end, as in Desktop's strip); elsewhere, the stored recordings.
 pub fn ensure_terminal_workspace_hydrated(host: &mut dyn TerminalSurfaceHost, ws_key: &str) -> bool {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_ensure_hydrated(host, ws_key) }
+    #[cfg(not(target_arch = "wasm32"))] { ensure_terminal_workspace_hydrated_impl(host, ws_key) }
+}
+
+pub(crate) fn ensure_terminal_workspace_hydrated_impl(host: &mut dyn TerminalSurfaceHost, ws_key: &str) -> bool {
     if host.terminal().workspaces.contains_key(ws_key) { return false; }
     take_stored_terminals(host);
     if host.persists()

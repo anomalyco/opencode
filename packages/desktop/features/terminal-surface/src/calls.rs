@@ -121,6 +121,11 @@ pub async fn launch(srv: &Server, l: &Launch, create: TerminalCreate, command: O
 /// Drops cached server shell detection for `base` (or all servers when `None`) so the next
 /// terminal launch re-reads `GET /api/config` and `GET /api/config/shell`.
 pub fn invalidate_server_shell(host: &dyn TerminalSurfaceHost, base: Option<&str>) {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_invalidate_shell(host, base); }
+    #[cfg(not(target_arch = "wasm32"))] { invalidate_server_shell_impl(host, base); }
+}
+
+pub(crate) fn invalidate_server_shell_impl(host: &dyn TerminalSurfaceHost, base: Option<&str>) {
     let mut shells = host.terminal().server_shells.borrow_mut();
     match base {
         Some(base) => {
@@ -449,6 +454,11 @@ pub fn list(host: &mut dyn TerminalSurfaceHost, ws_key: &str, session: String, s
 
 /// Asks the server to start a terminal for `session`; a second ask while one is out joins it.
 pub fn create(host: &mut dyn TerminalSurfaceHost, srv: &Server, ws_key: &str, session: String, create: TerminalCreate, after: After) {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_create(host, srv, ws_key, session, create, after); }
+    #[cfg(not(target_arch = "wasm32"))] { create_impl(host, srv, ws_key, session, create, after); }
+}
+
+pub(crate) fn create_impl(host: &mut dyn TerminalSurfaceHost, srv: &Server, ws_key: &str, session: String, create: TerminalCreate, after: After) {
     let launch = launch_inputs(host, srv);
     let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key) else { return };
     if ws.call != Call::Idle {
@@ -461,6 +471,11 @@ pub fn create(host: &mut dyn TerminalSurfaceHost, srv: &Server, ws_key: &str, se
 
 /// Retries loading/starting terminals for an empty failed workspace (Retry button on `ws.failure`).
 pub fn retry(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_retry(host, ws_key, tx); }
+    #[cfg(not(target_arch = "wasm32"))] { retry_impl(host, ws_key, tx); }
+}
+
+pub(crate) fn retry_impl(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tx: &mut Tx) {
     if host
         .terminal()
         .workspaces
@@ -473,21 +488,34 @@ pub fn retry(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tx: &mut Tx) {
     if let Some(sid) = host.active_session_id().map(str::to_owned)
         && ops::terminal_workspace_key_for_session(host, &sid) == ws_key
     {
+        #[cfg(target_arch = "wasm32")]
+        crate::split_bridge::surface_first_terminal(host, tx);
+        #[cfg(not(target_arch = "wasm32"))]
         crate::side_ops::first_terminal(host, tx);
     } else {
-        persist::ensure_terminal_workspace_hydrated(host, ws_key);
+        persist::ensure_terminal_workspace_hydrated_impl(host, ws_key);
     }
     tx.instant();
 }
 
 /// The server's part of [`list`], off the UI thread.
 pub async fn list_now(srv: &Server, ws: String, session: &str, order: Vec<String>, active: Option<String>) -> TerminalReply {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_list_now(srv, ws, session, order, active).await }
+    #[cfg(not(target_arch = "wasm32"))] { list_now_impl(srv, ws, session, order, active).await }
+}
+
+pub(crate) async fn list_now_impl(srv: &Server, ws: String, session: &str, order: Vec<String>, active: Option<String>) -> TerminalReply {
     let result = srv.terminal_list(session).await.map_err(|e| e.to_string());
     TerminalReply::Listed { ws, order, active, result }
 }
 
 /// The server's part of [`create`], off the UI thread.
 pub async fn create_now(srv: &Server, ws: String, session: &str, create: TerminalCreate, l: &Launch, after: After) -> TerminalReply {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_create_now(srv, ws, session, create, l, after).await }
+    #[cfg(not(target_arch = "wasm32"))] { create_now_impl(srv, ws, session, create, l, after).await }
+}
+
+pub(crate) async fn create_now_impl(srv: &Server, ws: String, session: &str, create: TerminalCreate, l: &Launch, after: After) -> TerminalReply {
     let (create, shell) = launch(srv, l, create, None, Vec::new()).await;
     let plain = create.program().is_none();
     let result = srv.terminal_create(session, &create).await.map_err(|e| e.to_string());
@@ -497,6 +525,11 @@ pub async fn create_now(srv: &Server, ws: String, session: &str, create: Termina
 /// The session's terminals as the server listed them, in the saved order; one that arrived
 /// meanwhile (another client's, a plugin's) stays.
 pub fn listed(host: &mut dyn TerminalSurfaceHost, ws_key: &str, order: &[String], active: Option<String>, result: Result<Vec<PersistentPtyInfo>, String>, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_listed(host, ws_key, order, active, result, tx); }
+    #[cfg(not(target_arch = "wasm32"))] { listed_impl(host, ws_key, order, active, result, tx); }
+}
+
+pub(crate) fn listed_impl(host: &mut dyn TerminalSurfaceHost, ws_key: &str, order: &[String], active: Option<String>, result: Result<Vec<PersistentPtyInfo>, String>, tx: &mut Tx) {
     let srv = ops::live_terminals(host)
         .map(|(srv, _)| srv)
         .filter(|srv| ws_key.split_once('\0').is_some_and(|(s, _)| s == srv.base));
@@ -531,6 +564,11 @@ pub fn listed(host: &mut dyn TerminalSurfaceHost, ws_key: &str, order: &[String]
 /// The terminal the server started joins its session's terminals, active, and shows as `after`
 /// says; a failed start shows in the panel when the session has no other terminal.
 pub fn created(host: &mut dyn TerminalSurfaceHost, ws_key: &str, plain: bool, shell: Option<Option<String>>, after: After, result: Result<PersistentPtyInfo, String>, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")] { crate::split_bridge::pty_created(host, ws_key, plain, shell, after, result, tx); }
+    #[cfg(not(target_arch = "wasm32"))] { created_impl(host, ws_key, plain, shell, after, result, tx); }
+}
+
+pub(crate) fn created_impl(host: &mut dyn TerminalSurfaceHost, ws_key: &str, plain: bool, shell: Option<Option<String>>, after: After, result: Result<PersistentPtyInfo, String>, tx: &mut Tx) {
     if let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key) {
         ws.call = Call::Idle;
     }
@@ -597,6 +635,6 @@ pub fn created(host: &mut dyn TerminalSurfaceHost, ws_key: &str, plain: bool, sh
             After::Nothing => {}
         }
     }
-    persist::queue_terminal_save(host);
+    persist::queue_terminal_save_impl(host);
     tx.instant();
 }

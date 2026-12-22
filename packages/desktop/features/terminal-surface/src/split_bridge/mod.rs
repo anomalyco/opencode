@@ -23,7 +23,10 @@ pub use self::core_ops::{TerminalCoreOps, install_core_for, replay_pending_host}
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 
-use opencode_kit::persistent_pty::PersistentPtyInfo;
+use opencode_kit::async_task::BoxFuture;
+use opencode_kit::client::Server;
+use opencode_kit::persistent_pty::{PersistentPtyInfo, TerminalCreate};
+use serde_json::Value;
 use opencode_ui::palette::Pal;
 use rune::machine::Attempt;
 use rune::{Cx, El, PointerPress, Tracked, Tx};
@@ -34,7 +37,7 @@ use self::pending::{
     PendingAction, capture_link_token, capture_workspace_active, tab_is_active_routed,
     tab_is_visible_routed,
 };
-use crate::{TerminalSurfaceHost, TerminalTab, rename};
+use crate::{TerminalReply, TerminalSurfaceHost, TerminalTab, calls, grid, idle_detach, persist, rename, side_ops};
 
 /// Load lifecycle mirrored from `opencode-desktop`'s `terminal_overlays` split driver.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -77,6 +80,8 @@ pub(super) struct OverlayHooks {
 
 thread_local! {
     static HOOKS: Cell<Option<OverlayHooks>> = const { Cell::new(None) };
+    static PTY_HOOKS: Cell<Option<PtyHooks>> = const { Cell::new(None) };
+    static SURFACE_HOOKS: Cell<Option<SurfaceHooks>> = const { Cell::new(None) };
     static READY_GEN: Tracked<()> = Tracked::new(());
     static VERSION: Cell<u64> = const { Cell::new(0) };
     static LOAD_STATE: Cell<LoadState> = const { Cell::new(LoadState::Idle) };
@@ -670,12 +675,113 @@ pub(crate) fn rename_poll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bo
 }
 
 pub(crate) fn apply_rename_reply(
-    host: &mut dyn TerminalSurfaceHost,
-    ws: &str,
-    id: &str,
-    attempt: Attempt,
-    answer: Result<PersistentPtyInfo, String>,
-    tx: &mut Tx,
+    host: &mut dyn TerminalSurfaceHost, ws: &str, id: &str, attempt: Attempt,
+    answer: Result<PersistentPtyInfo, String>, tx: &mut Tx,
 ) {
-    rename::apply_rename_reply(host, ws, id, attempt, answer, tx);
+    if let Some(h) = SURFACE_HOOKS.get() { (h.apply_rename_reply)(host, ws, id, attempt, answer, tx); }
 }
+
+type PtyListNowFn = for<'a> fn(&'a Server, String, &'a str, Vec<String>, Option<String>) -> BoxFuture<'a, TerminalReply>;
+type PtyCreateNowFn = for<'a> fn(&'a Server, String, &'a str, TerminalCreate, &'a calls::Launch, calls::After) -> BoxFuture<'a, TerminalReply>;
+type PtyListedFn = fn(&mut dyn TerminalSurfaceHost, &str, &[String], Option<String>, Result<Vec<PersistentPtyInfo>, String>, &mut Tx);
+type PtyCreatedFn = fn(&mut dyn TerminalSurfaceHost, &str, bool, Option<Option<String>>, calls::After, Result<PersistentPtyInfo, String>, &mut Tx);
+type RenameReplyFn = fn(&mut dyn TerminalSurfaceHost, &str, &str, Attempt, Result<PersistentPtyInfo, String>, &mut Tx);
+
+#[derive(Clone, Copy)]
+struct PtyHooks {
+    invalidate_shell: fn(&dyn TerminalSurfaceHost, Option<&str>),
+    create: fn(&mut dyn TerminalSurfaceHost, &Server, &str, String, TerminalCreate, calls::After),
+    retry: fn(&mut dyn TerminalSurfaceHost, &str, &mut Tx),
+    list_now: PtyListNowFn,
+    create_now: PtyCreateNowFn,
+    listed: PtyListedFn,
+    created: PtyCreatedFn,
+    cache_bytes: fn() -> usize,
+    load_persisted: fn(&mut dyn TerminalSurfaceHost, &str),
+    queue_save: fn(&mut dyn TerminalSurfaceHost, bool),
+    ensure_hydrated: fn(&mut dyn TerminalSurfaceHost, &str) -> bool,
+    poll_idle_detach: fn(&mut dyn TerminalSurfaceHost, &mut Tx) -> bool,
+    apply_event: fn(&mut dyn TerminalSurfaceHost, &str, &Value) -> bool,
+    remove_exited_in: fn(&mut dyn TerminalSurfaceHost, Option<&str>, &str) -> bool,
+}
+
+#[derive(Clone, Copy)]
+struct SurfaceHooks {
+    is_tab_active_in_grid: fn(&str) -> bool,
+    evict_tab_rows: fn(&str),
+    evict_tab_rows_if_hidden: fn(&str),
+    first_terminal: fn(&mut dyn TerminalSurfaceHost, &mut Tx),
+    apply_rename_reply: RenameReplyFn,
+}
+
+fn list_now_hook<'a>(srv: &'a Server, ws: String, session: &'a str, order: Vec<String>, active: Option<String>) -> BoxFuture<'a, TerminalReply> {
+    Box::pin(calls::list_now_impl(srv, ws, session, order, active))
+}
+
+fn create_now_hook<'a>(srv: &'a Server, ws: String, session: &'a str, create: TerminalCreate, l: &'a calls::Launch, after: calls::After) -> BoxFuture<'a, TerminalReply> {
+    Box::pin(calls::create_now_impl(srv, ws, session, create, l, after))
+}
+
+/// Registers the `terminal_pty` lifecycle hook table (idempotent).
+#[inline(never)]
+pub fn install_pty_hooks() {
+    if PTY_HOOKS.get().is_some() { return; }
+    PTY_HOOKS.set(Some(PtyHooks {
+        invalidate_shell: calls::invalidate_server_shell_impl,
+        create: calls::create_impl,
+        retry: calls::retry_impl,
+        list_now: list_now_hook,
+        create_now: create_now_hook,
+        listed: calls::listed_impl,
+        created: calls::created_impl,
+        cache_bytes: persist::cache_estimated_bytes_impl,
+        load_persisted: persist::load_persisted_terminals_impl,
+        queue_save: persist::queue_save_flag_impl,
+        ensure_hydrated: persist::ensure_terminal_workspace_hydrated_impl,
+        poll_idle_detach: idle_detach::poll_idle_detach_impl,
+        apply_event: side_ops::apply_pty_event_impl,
+        remove_exited_in: side_ops::remove_exited_pty_in_impl,
+    }));
+}
+
+/// Registers the `terminal_surface` UI hook table called back by `terminal_pty` (idempotent).
+#[inline(never)]
+pub fn install_surface_hooks() {
+    if SURFACE_HOOKS.get().is_some() { return; }
+    SURFACE_HOOKS.set(Some(SurfaceHooks {
+        is_tab_active_in_grid: grid::is_tab_active_in_grid,
+        evict_tab_rows: grid::evict_tab_rows,
+        evict_tab_rows_if_hidden: grid::evict_tab_rows_if_hidden,
+        first_terminal: side_ops::first_terminal,
+        apply_rename_reply: rename::apply_rename_reply,
+    }));
+}
+
+#[inline] pub(crate) fn pty_invalidate_shell(h: &dyn TerminalSurfaceHost, base: Option<&str>) { if let Some(p) = PTY_HOOKS.get() { (p.invalidate_shell)(h, base); } }
+#[inline] pub(crate) fn pty_create(h: &mut dyn TerminalSurfaceHost, srv: &Server, wk: &str, s: String, c: TerminalCreate, a: calls::After) { if let Some(p) = PTY_HOOKS.get() { (p.create)(h, srv, wk, s, c, a); } }
+#[inline] pub(crate) fn pty_retry(h: &mut dyn TerminalSurfaceHost, wk: &str, tx: &mut Tx) { if let Some(p) = PTY_HOOKS.get() { (p.retry)(h, wk, tx); } }
+#[inline] pub(crate) fn pty_list_now<'a>(srv: &'a Server, ws: String, s: &'a str, order: Vec<String>, active: Option<String>) -> BoxFuture<'a, TerminalReply> {
+    match PTY_HOOKS.get() {
+        Some(p) => (p.list_now)(srv, ws, s, order, active),
+        None => Box::pin(std::future::ready(TerminalReply::Listed { ws, order, active, result: Err("Terminal backend is unavailable".to_owned()) })),
+    }
+}
+#[inline] pub(crate) fn pty_create_now<'a>(srv: &'a Server, ws: String, s: &'a str, c: TerminalCreate, l: &'a calls::Launch, after: calls::After) -> BoxFuture<'a, TerminalReply> {
+    match PTY_HOOKS.get() {
+        Some(p) => (p.create_now)(srv, ws, s, c, l, after),
+        None => Box::pin(std::future::ready(TerminalReply::Created { ws, plain: c.program().is_none(), shell: None, after, result: Err("Terminal backend is unavailable".to_owned()) })),
+    }
+}
+#[inline] pub(crate) fn pty_listed(h: &mut dyn TerminalSurfaceHost, wk: &str, order: &[String], active: Option<String>, r: Result<Vec<PersistentPtyInfo>, String>, tx: &mut Tx) { if let Some(p) = PTY_HOOKS.get() { (p.listed)(h, wk, order, active, r, tx); } }
+#[inline] pub(crate) fn pty_created(h: &mut dyn TerminalSurfaceHost, wk: &str, plain: bool, shell: Option<Option<String>>, after: calls::After, r: Result<PersistentPtyInfo, String>, tx: &mut Tx) { if let Some(p) = PTY_HOOKS.get() { (p.created)(h, wk, plain, shell, after, r, tx); } }
+#[inline] pub(crate) fn pty_cache_bytes() -> usize { match PTY_HOOKS.get() { Some(p) => (p.cache_bytes)(), None => 0 } }
+#[inline] pub(crate) fn pty_load_persisted(h: &mut dyn TerminalSurfaceHost, base: &str) { if let Some(p) = PTY_HOOKS.get() { (p.load_persisted)(h, base); } }
+#[inline] pub(crate) fn pty_queue_save(h: &mut dyn TerminalSurfaceHost, title_only: bool) { if let Some(p) = PTY_HOOKS.get() { (p.queue_save)(h, title_only); } }
+#[inline] pub(crate) fn pty_ensure_hydrated(h: &mut dyn TerminalSurfaceHost, wk: &str) -> bool { match PTY_HOOKS.get() { Some(p) => (p.ensure_hydrated)(h, wk), None => false } }
+#[inline] pub fn pty_poll_idle_detach(h: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool { match PTY_HOOKS.get() { Some(p) => (p.poll_idle_detach)(h, tx), None => false } }
+#[inline] pub(crate) fn pty_apply_event(h: &mut dyn TerminalSurfaceHost, ty: &str, data: &Value) -> bool { match PTY_HOOKS.get() { Some(p) => (p.apply_event)(h, ty, data), None => false } }
+#[inline] pub fn pty_remove_exited_in(h: &mut dyn TerminalSurfaceHost, wk: Option<&str>, id: &str) -> bool { match PTY_HOOKS.get() { Some(p) => (p.remove_exited_in)(h, wk, id), None => false } }
+#[inline] pub(crate) fn surface_is_tab_active_in_grid(id: &str) -> bool { match SURFACE_HOOKS.get() { Some(s) => (s.is_tab_active_in_grid)(id), None => false } }
+#[inline] pub(crate) fn surface_evict_tab_rows(id: &str) { if let Some(s) = SURFACE_HOOKS.get() { (s.evict_tab_rows)(id); } }
+#[inline] pub(crate) fn surface_evict_tab_rows_if_hidden(id: &str) { if let Some(s) = SURFACE_HOOKS.get() { (s.evict_tab_rows_if_hidden)(id); } }
+#[inline] pub(crate) fn surface_first_terminal(h: &mut dyn TerminalSurfaceHost, tx: &mut Tx) { if let Some(s) = SURFACE_HOOKS.get() { (s.first_terminal)(h, tx); } }
