@@ -453,74 +453,7 @@ pub(crate) fn popover_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
     #[cfg(not(target_arch = "wasm32"))]
     { mention_items_shared(host) }
     #[cfg(target_arch = "wasm32")]
-    match ITEMS_HOOK.get() { Some(hook) => hook(host), None => empty_items_shared(host) }
-}
-
-/// Bare-`@` popover rows on `wasm32` before `mentions_search` loads, returning empty for closed
-/// or non-empty queries and avoiding `fuzzysort`, `case_fold`, and `BaseSessions`.
-#[cfg(target_arch = "wasm32")]
-pub fn empty_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
-    if host.mention_query() != Some("") { return Rc::<[Item]>::from([]); }
-    let (m, live) = (host.mentions(), host.is_live());
-    let (stamp, server, route, directory) = (host.sessions_stamp(), host.server_key(), host.active_session_id(), host.active_directory());
-    let same = |a: &ServerKey, b: &ServerKey| host.same_peer_key(a, b);
-    let (host_sessions, found_sessions) = (host.sessions(), m.found_sessions_matching(&server, same));
-    let counts = (host_sessions.len(), found_sessions.len(), stamp.tabs_len);
-    let sessions_stamp = (stamp.sessions, stamp.projects, stamp.tabs_version);
-    let (refs, skills_list, agents_list) = catalog_for(host, &server, &directory);
-    let catalog = (refs.len(), skills_list.len(), agents_list.len());
-    let context_stamp = host.context_stamp();
-    let stamped = context_stamp != (0, 0, 0);
-    let (reused_recent, reused_attachments) = {
-        let cache = m.cache.borrow();
-        let ok = |k: &ItemsKey| stamped && k.context_stamp != (0, 0, 0) && same(&k.sessions.server, &server);
-        if let Some((k, items)) = &cache.items
-            && ok(k) && k.query.is_empty() && matches!(k.files, FilesKey::Live { .. }) == live
-            && k.context_stamp.0 == context_stamp.0 && k.context_stamp.1 == context_stamp.1
-            && (k.attachments.is_empty() || k.context_stamp.2 == context_stamp.2)
-            && k.catalog == catalog && sessions_key_matches(&k.sessions, route, &directory, counts, sessions_stamp)
-        {
-            let cached = Rc::clone(items);
-            drop(cache);
-            return with_plugin_items(host, "", cached);
-        }
-        match &cache.items {
-            Some((k, _)) if ok(k) => (
-                (k.context_stamp.0 == context_stamp.0 && k.sessions.route.as_deref() == route).then(|| Rc::clone(&k.recent)),
-                (k.context_stamp.1 == context_stamp.1 && (k.attachments.is_empty() || k.context_stamp.2 == context_stamp.2)).then(|| Rc::clone(&k.attachments)),
-            ),
-            _ => (None, None),
-        }
-    };
-    let recent = match reused_recent { Some(r) => r, None => Rc::from(recent_files(host)) };
-    let attachments = match reused_attachments { Some(a) => a, None => Rc::from(attached_entries(host)) };
-    let files = if live { FilesKey::Live { query: String::new(), root: None, len: 0 } } else { FilesKey::Fixture { version: 0, len: m.file_index.len() } };
-    let key = ItemsKey {
-        query: String::new(),
-        sessions: SessionsKey { server, route: route.map(str::to_owned), directory, counts, stamp: sessions_stamp },
-        files, catalog, context_stamp, recent, attachments,
-    };
-    let builtin = {
-        let mut cache_ref = m.cache.borrow_mut();
-        let cache = &mut *cache_ref;
-        if let Some((k, items)) = &mut cache.items && items_key_eq(k, &key, same) {
-            k.context_stamp.2 = key.context_stamp.2;
-            Rc::clone(items)
-        } else {
-            let sessions = sessions::empty_sessions(host, host_sessions, found_sessions, key.sessions.route.as_deref(), &key.sessions.directory);
-            let mut items = Vec::with_capacity(key.attachments.len() + skills_list.len() + agents_list.len() + sessions.len() + refs.len() + key.recent.len());
-            for (id, label, detail) in key.attachments.iter() { items.push(attachment_item(id, label, detail)); }
-            for s in skills_list { items.push(tagged_item("skill:", &s.id, Kind::Skill, &s.id, collapse_whitespace(&s.description))); }
-            for (name, _) in agents_list { items.push(tagged_item("agent:", name, Kind::Agent, name, String::new())); }
-            items.extend(sessions);
-            for r in refs { items.push(tagged_item("reference:", &r.path, Kind::Reference, &r.name, collapse_whitespace(&r.description))); }
-            for path in key.recent.iter() { items.push(file_item(path, true)); }
-            let builtin: Rc<[Item]> = Rc::from(items);
-            cache.items = Some((key, Rc::clone(&builtin)));
-            builtin
-        }
-    };
-    with_plugin_items(host, "", builtin)
+    match ITEMS_HOOK.get() { Some(hook) => hook(host), None => Rc::<[Item]>::from([]) }
 }
 
 fn hash_catalog(refs: &[Reference], skills: &[crate::Skill], agents: &[(String, String)]) -> u64 {

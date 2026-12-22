@@ -421,25 +421,3 @@ pub fn step_catalog(seq: &mut Seq, state: &mut Catalog, event: CatalogEvent<'_>)
         }
     }
 }
-
-/// Returns `true` on `wasm32` when a live bare-`@` open lacks a cached (`Read`/`Reading`) catalog
-/// for `(server, directory)` or lacks an active/settled empty-word session search for that scope,
-/// so `mentions_search` loads to discover uncached agents, skills, references, and root sessions.
-#[cfg(target_arch = "wasm32")]
-pub fn needs_empty_discovery(
-    mentions: &crate::Mentions,
-    server: &opencode_kit::servers::ServerKey,
-    directory: &str,
-    same_peer: impl Fn(&opencode_kit::servers::ServerKey, &opencode_kit::servers::ServerKey) -> bool,
-) -> bool {
-    let catalog_cached = mentions.by_server.iter().any(|(k, entry)| {
-        same_peer(k, server)
-            && matches!(&entry.catalog, Catalog::Reading { directory: d, .. } | Catalog::Read { directory: d } if d == directory)
-    });
-    if !catalog_cached {
-        return true;
-    }
-    let scope_ok = mentions.search_server.as_ref().is_some_and(|k| same_peer(k, server))
-        && mentions.search_directory.as_deref() == Some(directory);
-    !(scope_ok && matches!(&mentions.search, Search::Active { sessions: Sessions::Loading { word, .. } | Sessions::Settled { word }, .. } if word.is_empty()))
-}
