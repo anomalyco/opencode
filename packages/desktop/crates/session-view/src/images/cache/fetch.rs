@@ -394,14 +394,26 @@ impl WebQueue {
 
 #[cfg(target_arch = "wasm32")] #[derive(Clone)]
 struct WebWorker { queue: Arc<Mutex<WebQueue>>, state: Arc<Mutex<FxHashMap<String, Fetched>>>, landed: Arc<AtomicBool>, version: Arc<AtomicU64>, visibility: Arc<Mutex<VisibilityMode>>, fetch: Fetch }
-#[cfg(target_arch = "wasm32")] struct WorkerSlotGuard<'a> { worker: &'a WebWorker, slot: usize, armed: bool }
+#[cfg(target_arch = "wasm32")] struct WorkerSlotGuard<'a> { worker: &'a WebWorker, slot: usize, armed: bool, active: Option<(String, u64)> }
 #[cfg(target_arch = "wasm32")]
 impl Drop for WorkerSlotGuard<'_> {
     fn drop(&mut self) {
         if !self.armed { return; }
-        let (waker, stack, has_more) = { let mut q = lock_web(&self.worker.queue); let (w, s) = q.finish_slot(self.slot); (w, s, !q.stack.is_empty()) };
+        let active = self.active.take();
+        let panicking = std::thread::panicking();
+        let (waker, stack, stranded, has_more, cur_gen) = {
+            let mut q = lock_web(&self.worker.queue);
+            let (w, s) = q.finish_slot(self.slot);
+            let stranded = if panicking && !q.has_active() { std::mem::take(&mut q.stack) } else { Vec::new() };
+            (w, s, stranded, !q.stack.is_empty(), q.generation)
+        };
         drop((waker, stack));
-        if has_more && !is_web_hidden(&self.worker.visibility) { self.worker.kick_workers(); }
+        if let Some((hash, item_gen)) = active && item_gen == cur_gen { self.worker.clear_loading(&hash); }
+        if !stranded.is_empty() {
+            let mut st = lock_web(&self.worker.state);
+            for h in &stranded { if matches!(st.get(h), Some(Fetched::Loading)) { st.remove(h); } }
+        }
+        if has_more && !panicking && !is_web_hidden(&self.worker.visibility) { self.worker.kick_workers(); }
     }
 }
 
@@ -434,19 +446,22 @@ impl WebWorker {
         for slot in slots.into_iter().flatten() { if !self.spawn(slot) { break; } }
     }
     async fn drain(self, slot: usize) {
-        let mut guard = WorkerSlotGuard { worker: &self, slot, armed: true };
+        // Declared before the loop so `fetch_one` (and its in-flight future) drops before `guard`.
+        let mut guard = WorkerSlotGuard { worker: &self, slot, armed: true, active: None };
         loop {
             if is_web_hidden(&self.visibility) { break; }
-            let (next, old_waker, old_stack) = {
+            let (old_waker, old_stack) = {
                 let mut q = lock_web(&self.queue);
                 if let Some(hash) = q.stack.pop() {
                     if q.stack.is_empty() && q.stack.capacity() > 64 { q.stack.shrink_to(16); }
-                    (Some((hash, q.generation)), None, Vec::new())
-                } else { guard.armed = false; let (w, s) = q.finish_slot(slot); (None, w, s) }
+                    guard.active = Some((hash, q.generation));
+                    (None, Vec::new())
+                } else { guard.armed = false; q.finish_slot(slot) }
             };
             drop((old_waker, old_stack));
-            let Some((hash, generation)) = next else { return };
-            self.fetch_one(slot, &hash, generation).await;
+            if !guard.armed { return; }
+            if let Some(active) = guard.active.as_ref() { self.fetch_one(slot, &active.0, active.1).await; }
+            guard.active = None;
         }
     }
     async fn fetch_one(&self, slot: usize, hash: &str, generation: u64) {
