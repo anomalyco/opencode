@@ -210,37 +210,40 @@ fn dismiss_menu(pk: &mut Pickers, tx: &mut Tx) {
     let _ = ui::close_menu(pk, false, tx);
 }
 
-trait ManageHost: 'static {
-    fn pickers_ref(&self) -> Option<&Pickers>;
-    fn with_pickers_mut(&mut self, f: impl FnOnce(&mut Pickers));
-    fn with_pickers_mut_or<R>(&mut self, default: R, f: impl FnOnce(&mut Pickers) -> R) -> R;
-    fn knobs_ref(&self) -> Option<&Knobs>;
-    fn model_actions(&self) -> Vec<ModelAction>;
-    fn run_model_action(&mut self, action: ModelAction, tx: &mut Tx);
+// Associated functions only (no `self` receiver): the `wasm32` blanket impl covers every
+// `S: 'static`, so method-call autoref on `&S` / `&mut S` would select the reference type itself
+// and trigger E0521. Call sites use explicit UFCS `<S as ManageHost>::...`.
+trait ManageHost: 'static + Sized {
+    fn pickers_ref(s: &Self) -> Option<&Pickers>;
+    fn with_pickers_mut(s: &mut Self, f: impl FnOnce(&mut Pickers));
+    fn with_pickers_mut_or<R>(s: &mut Self, default: R, f: impl FnOnce(&mut Pickers) -> R) -> R;
+    fn knobs_ref(s: &Self) -> Option<&Knobs>;
+    fn model_actions(s: &Self) -> Vec<ModelAction>;
+    fn run_model_action(s: &mut Self, action: ModelAction, tx: &mut Tx);
     fn wire_search_edit(field: El) -> El;
     fn menu_scrim(key: String, close: fn(&mut Pickers, &mut Tx)) -> El;
 }
 
 #[cfg(target_arch = "wasm32")]
 impl<S: 'static> ManageHost for S {
-    fn pickers_ref(&self) -> Option<&Pickers> { split_bridge::pickers(self) }
-    fn with_pickers_mut(&mut self, f: impl FnOnce(&mut Pickers)) { split_bridge::with_pickers_mut(self, f); }
-    fn with_pickers_mut_or<R>(&mut self, default: R, f: impl FnOnce(&mut Pickers) -> R) -> R { split_bridge::with_pickers_mut_or(self, default, f) }
-    fn knobs_ref(&self) -> Option<&Knobs> { split_bridge::knobs(self) }
-    fn model_actions(&self) -> Vec<ModelAction> { split_bridge::model_actions(self) }
-    fn run_model_action(&mut self, action: ModelAction, tx: &mut Tx) { split_bridge::run_model_action(self, action, tx); }
+    fn pickers_ref(s: &Self) -> Option<&Pickers> { split_bridge::pickers(s) }
+    fn with_pickers_mut(s: &mut Self, f: impl FnOnce(&mut Pickers)) { split_bridge::with_pickers_mut(s, f); }
+    fn with_pickers_mut_or<R>(s: &mut Self, default: R, f: impl FnOnce(&mut Pickers) -> R) -> R { split_bridge::with_pickers_mut_or(s, default, f) }
+    fn knobs_ref(s: &Self) -> Option<&Knobs> { split_bridge::knobs(s) }
+    fn model_actions(s: &Self) -> Vec<ModelAction> { split_bridge::model_actions(s) }
+    fn run_model_action(s: &mut Self, action: ModelAction, tx: &mut Tx) { split_bridge::run_model_action(s, action, tx); }
     fn wire_search_edit(field: El) -> El { split_bridge::wire_search_edit(field) }
     fn menu_scrim(key: String, close: fn(&mut Pickers, &mut Tx)) -> El { split_bridge::menu_scrim(key, close) }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<S: PickerHost> ManageHost for S {
-    fn pickers_ref(&self) -> Option<&Pickers> { Some(<S as PickerHost>::pickers(self)) }
-    fn with_pickers_mut(&mut self, f: impl FnOnce(&mut Pickers)) { f(<S as PickerHost>::pickers_mut(self)); }
-    fn with_pickers_mut_or<R>(&mut self, _default: R, f: impl FnOnce(&mut Pickers) -> R) -> R { f(<S as PickerHost>::pickers_mut(self)) }
-    fn knobs_ref(&self) -> Option<&Knobs> { Some(<S as PickerHost>::knobs(self)) }
-    fn model_actions(&self) -> Vec<ModelAction> { <S as PickerHost>::picker_model_actions(self) }
-    fn run_model_action(&mut self, action: ModelAction, tx: &mut Tx) { <S as PickerHost>::picker_model_action(self, action, tx); }
+    fn pickers_ref(s: &Self) -> Option<&Pickers> { Some(<S as PickerHost>::pickers(s)) }
+    fn with_pickers_mut(s: &mut Self, f: impl FnOnce(&mut Pickers)) { f(<S as PickerHost>::pickers_mut(s)); }
+    fn with_pickers_mut_or<R>(s: &mut Self, _default: R, f: impl FnOnce(&mut Pickers) -> R) -> R { f(<S as PickerHost>::pickers_mut(s)) }
+    fn knobs_ref(s: &Self) -> Option<&Knobs> { Some(<S as PickerHost>::knobs(s)) }
+    fn model_actions(s: &Self) -> Vec<ModelAction> { <S as PickerHost>::picker_model_actions(s) }
+    fn run_model_action(s: &mut Self, action: ModelAction, tx: &mut Tx) { <S as PickerHost>::picker_model_action(s, action, tx); }
     fn wire_search_edit(field: El) -> El { field.on_edit_opt(|s: &mut S| s.pickers_mut().manage_search_mut()) }
     fn menu_scrim(key: String, close: fn(&mut Pickers, &mut Tx)) -> El {
         pop::scrim_with::<S>(key, |s: &S| s.knobs(), move |s: &mut S, tx: &mut Tx| close(s.pickers_mut(), tx))
@@ -288,11 +291,11 @@ mod layer_ops {
     const _: Option<&dyn LayerOps> = None;
 
     impl<S: ManageHost> LayerOps for S {
-        fn pickers(&self) -> Option<&Pickers> { self.pickers_ref() }
+        fn pickers(&self) -> Option<&Pickers> { <S as ManageHost>::pickers_ref(self) }
         fn wire_search(&self, field: El) -> El {
             S::wire_search_edit(field)
                 .on_input_change(|s: &mut S, _: &mut Tx| {
-                    s.with_pickers_mut(|pk| {
+                    <S as ManageHost>::with_pickers_mut(s, |pk| {
                         // Clear any open inline-portaled provider menu so filtering out its section never
                         // leaves a hidden menu consuming Escape.
                         if let Some(m) = pk.manage.as_mut() {
@@ -302,13 +305,13 @@ mod layer_ops {
                 })
                 .on_input_key(|s: &mut S, ev, tx: &mut Tx| {
                     if ev.key != Key::Escape
-                        || s.pickers_ref().is_none_or(|pk| {
+                        || <S as ManageHost>::pickers_ref(s).is_none_or(|pk| {
                             pk.manage.as_ref().is_some_and(|m| m.search.is_composing())
                         })
                     {
                         return false;
                     }
-                    s.with_pickers_mut_or(false, |pk| {
+                    <S as ManageHost>::with_pickers_mut_or(s, false, |pk| {
                         if ui::close_menu(pk, true, tx) {
                             return true;
                         }
@@ -349,7 +352,7 @@ mod layer_ops {
         fn model_actions(&self) -> Vec<ModelAction> { <S as ManageHost>::model_actions(self) }
         fn connect(&self, p: &Pal) -> El { super::connect::<S>(p) }
         fn wire_dialog(&self, dialog: El) -> El {
-            dialog.modal(true, |s: &mut S| s.with_pickers_mut(Pickers::close_manage))
+            dialog.modal(true, |s: &mut S| <S as ManageHost>::with_pickers_mut(s, Pickers::close_manage))
         }
     }
 }
@@ -460,7 +463,7 @@ fn header<S: ManageHost>(
                 .press(p.pressed)
                 .on_press(move |s: &mut S, tx: &mut Tx| {
                     tx.instant();
-                    s.with_pickers_mut(|pk| {
+                    <S as ManageHost>::with_pickers_mut(s, |pk| {
                         let Some(m) = pk.manage.as_mut() else {
                             return;
                         };
@@ -474,22 +477,22 @@ fn header<S: ManageHost>(
     let key_id = category.to_owned();
     let mut more = ui::more_button_face(p, category, menu.is_some())
         .on_key(move |s: &mut S, ev, tx: &mut Tx| {
-            s.with_pickers_mut_or(false, |pk| ui::trigger_menu_key(pk, &key_id, ev, tx))
+            <S as ManageHost>::with_pickers_mut_or(s, false, |pk| ui::trigger_menu_key(pk, &key_id, ev, tx))
         })
         .on_press(move |s: &mut S, tx: &mut Tx| {
-            s.with_pickers_mut(|pk| ui::toggle_menu(pk, &menu_id, tx));
+            <S as ManageHost>::with_pickers_mut(s, |pk| ui::toggle_menu(pk, &menu_id, tx));
         });
     if let Some((active, keys)) = menu {
         let scrim = S::menu_scrim(format!("manage-menu-dismiss-{category}"), dismiss_menu)
             .a11y_hidden()
             .press_on_down()
             .on_secondary_press(|s: &mut S, _: rune::PointerPress, tx: &mut Tx| {
-                s.with_pickers_mut(|pk| dismiss_menu(pk, tx));
+                <S as ManageHost>::with_pickers_mut(s, |pk| dismiss_menu(pk, tx));
             });
         let menu = provider_menu::<S>(s, p, category, active, keys)
             .escape_band(EscapeBand::POPOVER)
             .on_escape(|s: &mut S, tx: &mut Tx| {
-                s.with_pickers_mut(|pk| {
+                <S as ManageHost>::with_pickers_mut(s, |pk| {
                     let _ = ui::close_menu(pk, true, tx);
                 });
             });
@@ -508,7 +511,7 @@ fn provider_menu<S: ManageHost>(
     active: Option<usize>,
     keys: Vec<String>,
 ) -> El {
-    let Some(knobs) = s.knobs_ref() else {
+    let Some(knobs) = <S as ManageHost>::knobs_ref(s) else {
         return rune::el();
     };
     let key_provider = provider.to_owned();
@@ -522,9 +525,9 @@ fn provider_menu<S: ManageHost>(
             Opt::new(key, label)
                 .role("menuitem")
                 .active(active == Some(idx)),
-            move |s: &mut S, tx: &mut Tx| s.with_pickers_mut(|pk| ui::hover_menu(pk, idx, tx)),
+            move |s: &mut S, tx: &mut Tx| <S as ManageHost>::with_pickers_mut(s, |pk| ui::hover_menu(pk, idx, tx)),
             move |s: &mut S, tx: &mut Tx| {
-                s.with_pickers_mut(|pk| {
+                <S as ManageHost>::with_pickers_mut(s, |pk| {
                     ui::apply_menu_pick(pk, &pick_provider, &pick_keys, shown, tx);
                 });
             },
@@ -533,7 +536,7 @@ fn provider_menu<S: ManageHost>(
         .focus_inset(p)
         .on_focus_change(move |s: &mut S, focused: bool, tx: &mut Tx| {
             if focused {
-                s.with_pickers_mut(|pk| ui::sync_menu_active(pk, idx, tx));
+                <S as ManageHost>::with_pickers_mut(s, |pk| ui::sync_menu_active(pk, idx, tx));
             } else {
                 tx.live_only();
             }
@@ -546,7 +549,7 @@ fn provider_menu<S: ManageHost>(
         opencode_i18n::t!("common.moreOptions"),
     )
     .on_key(move |s: &mut S, ev, tx: &mut Tx| {
-        s.with_pickers_mut_or(false, |pk| ui::menu_key(pk, &key_provider, &key_models, ev, tx))
+        <S as ManageHost>::with_pickers_mut_or(s, false, |pk| ui::menu_key(pk, &key_provider, &key_models, ev, tx))
     });
     let opt0 = option(
         0,
@@ -578,7 +581,7 @@ fn rows<'a, S: ManageHost>(
     mounted_keys: &mut FxHashSet<&'a str>,
 ) -> El {
     let mut list = col().key("rows").w_full().pt(4.0);
-    let Some(pk) = s.pickers_ref() else {
+    let Some(pk) = <S as ManageHost>::pickers_ref(s) else {
         return ui::rows_wrap(p, list);
     };
     let mut skipped: Option<(usize, usize)> = None;
@@ -641,10 +644,10 @@ fn build_manage_row<S: ManageHost>(p: &Pal, m: &Model, shown: bool) -> El {
     let layout_key = key.clone();
     let drag_key = key.clone();
     let drag = DragHandler::new(move |s: &mut S, d, tx: &mut Tx| {
-        s.with_pickers_mut(|pk| ui::paint_drag(pk, &drag_key, shown, d, tx));
+        <S as ManageHost>::with_pickers_mut(s, |pk| ui::paint_drag(pk, &drag_key, shown, d, tx));
     });
     let toggle = move |s: &mut S, tx: &mut Tx| {
-        s.with_pickers_mut(|pk| {
+        <S as ManageHost>::with_pickers_mut(s, |pk| {
             if tx.press_point().is_some()
                 && !tx.touch_tap()
                 && let Some(m) = pk.manage.as_mut()
@@ -660,7 +663,7 @@ fn build_manage_row<S: ManageHost>(p: &Pal, m: &Model, shown: bool) -> El {
     manage_row_shell(p, m.name.as_ref())
         .checked(shown)
         .on_layout_tx(move |s: &mut S, rect, tx: &mut Tx| {
-            if let Some(m) = s.pickers_ref().and_then(|pk| pk.manage.as_ref()) {
+            if let Some(m) = <S as ManageHost>::pickers_ref(s).and_then(|pk| pk.manage.as_ref()) {
                 m.paint.record_rect(&layout_key, rect);
             }
             tx.live_only();
@@ -688,8 +691,8 @@ fn connect<S: ManageHost>(p: &Pal) -> El {
         .icon(&ic::PLUS)
         .on_press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
-            s.with_pickers_mut(Pickers::close_manage);
-            s.run_model_action(ModelAction::Connect, tx);
+            <S as ManageHost>::with_pickers_mut(s, Pickers::close_manage);
+            <S as ManageHost>::run_model_action(s, ModelAction::Connect, tx);
         })
         .build(&opencode_ui::palette::kit(p))
         .key("manage-models-connect")
