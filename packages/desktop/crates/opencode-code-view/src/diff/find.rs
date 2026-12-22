@@ -5,7 +5,7 @@ use std::ops::Range;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use rune_kit::diff::{DiffMode, DiffRowKind, LineRef, Mark, Side};
 
-use super::state::DiffDocState;
+use super::state::{DiffDocState, state_ops};
 use crate::KeyMatch;
 use crate::file::state::{DocFind, DocFindEvent};
 
@@ -194,11 +194,11 @@ impl DiffDocState {
         let next = self.find.state.active();
         if prev != next {
             self.find.rev = self.find.rev.wrapping_add(1);
-            self.state.invalidate_highlights();
+            state_ops::invalidate_highlights(&mut self.state);
         }
         let ((f, side, line), _) = self.find.hits[next].0;
         tx.instant();
-        self.state.scroll_to_line(f as usize, LineRef::new(side, line), tx);
+        state_ops::scroll_to_line(&mut self.state, f as usize, LineRef::new(side, line), tx);
     }
 
     pub(crate) fn find_marks(&self, f: usize, at: LineRef) -> Vec<(Range<usize>, Mark)> {
@@ -276,14 +276,14 @@ impl DiffDocState {
                 self.find.line_hits.shrink_to_fit();
             }
             self.find.rev = self.find.rev.wrapping_add(1);
-            self.state.invalidate_highlights();
+            state_ops::invalidate_highlights(&mut self.state);
             return;
         }
-        let keys_rev = self.state.keys_rev();
+        let keys_rev = state_ops::keys_rev(&self.state);
         if self.find.slab.as_ref().is_none_or(|(rev, ..)| *rev != keys_rev) {
             let lines = self.shown_lines();
             let mut slab = opencode_search::SlabFind::default();
-            for &((f, side, n), _) in &lines { slab.push(self.side_line(f as usize, side, n).unwrap_or("")); }
+            for &((f, side, n), _) in &lines { slab.push(state_ops::line_text(&self.state, f as usize, LineRef::new(side, n)).unwrap_or("")); }
             self.find.slab = Some((keys_rev, lines, slab));
         }
         if let Some((_, lines, slab)) = &self.find.slab {
@@ -339,17 +339,17 @@ impl DiffDocState {
         crate::shrink_vec_slack(&mut self.find.line_starts, 16);
         crate::shrink_vec_slack(&mut self.find.line_hits, 32);
         self.find.rev = self.find.rev.wrapping_add(1);
-        self.state.invalidate_highlights();
+        state_ops::invalidate_highlights(&mut self.state);
     }
 
     fn shown_lines(&self) -> Vec<ShownLine> {
-        let split = self.state.mode() == DiffMode::Split;
+        let split = state_ops::mode(&self.state) == DiffMode::Split;
         let mut out = Vec::new();
-        for i in 0..self.state.row_count() {
-            let Some(m) = self.state.row_meta(i).filter(|m| m.kind == DiffRowKind::Line) else { continue };
+        for i in 0..state_ops::row_count(&self.state) {
+            let Some(m) = state_ops::row_meta(&self.state, i).filter(|m| m.kind == DiffRowKind::Line) else { continue };
             let f = m.file as u32;
             match (m.old_line, m.new_line) {
-                (Some(o), Some(n)) if self.side_line(m.file, Side::Old, o) == self.side_line(m.file, Side::New, n) => {
+                (Some(o), Some(n)) if state_ops::line_text(&self.state, m.file, LineRef::new(Side::Old, o)) == state_ops::line_text(&self.state, m.file, LineRef::new(Side::New, n)) => {
                     out.push(((f, Side::New, n), split.then_some(o)));
                 }
                 (old, new) => {

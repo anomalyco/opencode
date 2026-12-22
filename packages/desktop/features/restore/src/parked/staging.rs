@@ -169,10 +169,18 @@ pub(crate) fn parked_attachment_keys(window_id: &str) -> Vec<(ServerKey, String)
     keys
 }
 
-pub(crate) fn all_parked_inlines(window_id: &str) -> Vec<Attachment> {
+/// Visits every staged inline attachment for `window_id` without cloning.
+/// `f` runs under a shared `PARKED_INLINE_FILES` borrow and must not mutate staging.
+pub(crate) fn all_parked_inlines(window_id: &str, mut f: impl FnMut(&Attachment)) {
     PARKED_INLINE_FILES.with(|m| {
-        m.borrow().iter().filter(|((w, _, _), _)| w == window_id).flat_map(|(_, f)| f.iter().cloned()).collect()
-    })
+        let map = m.borrow();
+        if map.is_empty() { return; }
+        for ((w, _, _), files) in map.iter() {
+            if w == window_id {
+                for file in files { f(file); }
+            }
+        }
+    });
 }
 
 fn merge_parked_attachments(mut p: Parked, uploads: Vec<PathAttachment>, inlines: Vec<Attachment>) -> Parked {

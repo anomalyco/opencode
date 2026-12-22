@@ -105,6 +105,7 @@ pub(super) fn build_options_list(
                 gap: 2.0,
             },
         );
+        let row_el = row_el.position_in_set(i + 1, n);
         let row_el = if params.live {
             // Listbox `q-options-{tab}` is the single Tab stop (`session-question-dock-classic.tsx:81`); single-choice clicks advance after the 120 ms confirmation beat (`opencode#68047`).
             wire_option(row_el.focusable(false), i)

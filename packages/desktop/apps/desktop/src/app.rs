@@ -651,7 +651,7 @@ impl App {
 
     fn active_unsynced(&self) -> bool { !self.live() || !self.stops.active_sync.synced() }
 
-    fn last_settled_for(&self, id: &str) -> Option<&Message> {
+    pub(crate) fn last_settled_for(&self, id: &str) -> Option<&Message> {
         Tracked::untracked(&self.transcripts).get(id).and_then(|t| self.last_settled_message(t))
     }
 

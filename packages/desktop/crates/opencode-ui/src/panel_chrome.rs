@@ -225,14 +225,24 @@ pub fn tree_row_in(p: &Pal, name: &str, depth: u32, expanded: Option<bool>, file
         .child(el().grow(1.0))
 }
 
-/// A file's change letter at a row's end (`file-tree-v2-change`).
+/// Localized word for a file's change status (Added, Deleted, Modified).
+pub fn status_label(status: FileStatus) -> &'static str {
+    match status {
+        FileStatus::Added => opencode_i18n::t!("ui.sessionReview.change.added"),
+        FileStatus::Deleted => opencode_i18n::t!("ui.patch.action.deleted"),
+        _ => opencode_i18n::t!("ui.sessionReview.change.modified"),
+    }
+}
+
+/// A file's change letter at a row's end (`file-tree-v2-change`), hidden from assistive tech
+/// because callers include [status_label] in the row's accessible label.
 pub fn change_letter(p: &Pal, status: FileStatus) -> El {
     let (letter, color) = match status {
         FileStatus::Added => ("A", p.success),
         FileStatus::Deleted => ("D", p.danger),
         _ => ("M", p.info),
     };
-    el().w(16.0).center().child(text(letter).font(CHANGE).color(color))
+    el().w(16.0).center().a11y_hidden().child(text(letter).font(CHANGE).color(color))
 }
 
 const CHANGE: TextStyle = TextStyle::new(11.0, 530.0).lh(11.0).features("'tnum' 1, 'lnum' 1");

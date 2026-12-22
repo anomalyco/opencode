@@ -360,10 +360,28 @@ pub fn queue_pending(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut
 /// The row is leaving this window without a flight. Keep the exit on the
 /// exact tray that replaced it, even if the same view is built twice.
 pub fn dismiss_row(host: &dyn QueueHost, session: &str, tx: Option<&mut Tx>) {
+    #[cfg(target_arch = "wasm32")]
+    crate::ui_split_bridge::dismiss_row(host, session, tx);
+    #[cfg(not(target_arch = "wasm32"))]
+    dismiss_row_impl(host, session, tx);
+}
+
+#[inline(never)]
+pub(crate) fn dismiss_row_impl(host: &dyn QueueHost, session: &str, tx: Option<&mut Tx>) {
     if !host.tray_flights(session) { return; }
     let Some(inbox) = host.inboxes().get(session) else { return };
-    host.queue_reveals().dismiss(session, inbox.revision(), rows(host, session));
+    #[cfg(target_arch = "wasm32")]
+    let current = crate::ui_split_bridge::rows(host, session);
+    #[cfg(not(target_arch = "wasm32"))]
+    let current = rows(host, session);
+    host.queue_reveals().dismiss(session, inbox.revision(), current);
     if let Some(tx) = tx { tx.animated(); }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn retain_session_rows(reveals: &RowReveals, session: &str, rows: &[view::Row], ops: Option<&machine::Queue>) {
+    reveals.retain_session_rows(session, rows, ops);
 }
 
 /// Removes a queued prompt.
@@ -580,7 +598,7 @@ fn poll_timers_inner(host: &mut dyn QueueHost, tx: &mut Tx, arm_wake: bool) -> b
     changed
 }
 
-fn arm_timers_wake(host: &dyn QueueHost, now: f64, scale: f32, tx: &mut Tx) {
+pub(crate) fn arm_timers_wake(host: &dyn QueueHost, now: f64, scale: f32, tx: &mut Tx) {
     let next = host
         .queue_ops()
         .values()

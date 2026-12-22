@@ -4,8 +4,10 @@
 //!
 //! `opencode-feature-settings` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `pages::shortcuts::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32`
-//! builds install hooks synchronously via [`install_eager`] before Frame 0; split `wasm32` builds
-//! wire [`setup_waker`] and [`on_close`] through `HookSplitSpec` (`HookMode::Retryable`,
+//! builds install both `ShortcutsCoreOps` and hooks synchronously via [`install_eager`] before
+//! Frame 0; split `wasm32` builds install `ShortcutsCoreOps` synchronously from the
+//! already-loaded `settings` chunk (`settings_shortcuts_core_ops`), wire [`setup_waker`] and
+//! [`on_close`] through `HookSplitSpec` (`HookMode::Retryable`,
 //! `StaleToast::Once`) with `0` new `App` fields and only fetch the chunk when the user visits
 //! Settings › Shortcuts. `cache::cached_entries` and `run_bound` stay eager.
 
@@ -20,7 +22,10 @@ mod extensions_split;
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
 pub(super) fn install_eager() {
-    opencode_feature_settings::pages::shortcuts::split_bridge::install_for::<crate::App>();
+    use opencode_feature_settings::pages::shortcuts::split_bridge;
+
+    split_bridge::install_core_ops(split_bridge::build_core_ops::<crate::App>());
+    split_bridge::install_for::<crate::App>();
     extensions_split::install_eager();
 }
 
@@ -49,6 +54,36 @@ mod imp {
 
     static DRIVER: Slot<HookSplitDriver> = Slot::new_untracked_mut();
     thread_local! { static LOCAL: HookSplitLocal = const { HookSplitLocal::new() }; }
+
+    mod core_ops_split {
+        use super::split_bridge;
+
+        #[allow(unused_braces)]
+        mod loader {
+            use opencode_feature_settings::pages::shortcuts::split_bridge::{
+                ShortcutsCoreOps, build_core_ops,
+            };
+
+            use crate::App;
+
+            #[rune::split("settings", symbol = "settings_shortcuts_core_ops")]
+            pub(super) async fn load_settings_shortcuts_core_ops() -> ShortcutsCoreOps {
+                build_core_ops::<App>()
+            }
+        }
+
+        /// Installs `settings`-resident shortcut helpers synchronously once `settings` is loaded.
+        pub(super) fn install_when_loaded() {
+            if !split_bridge::has_core_ops()
+                && rune::split::is_chunk_loaded("settings")
+                && let Some(Ok(ops)) = opencode_kit::async_task::try_block_on_ready(
+                    loader::load_settings_shortcuts_core_ops(),
+                )
+            {
+                split_bridge::install_core_ops(ops);
+            }
+        }
+    }
 
     static SPEC: HookSplitSpec = HookSplitSpec {
         slot: &DRIVER,
@@ -168,6 +203,10 @@ mod imp {
         }
         if !shortcuts_visible(s) {
             cancel_if_unsettled(s, Some(tx));
+            return false;
+        }
+        core_ops_split::install_when_loaded();
+        if !split_bridge::has_core_ops() {
             return false;
         }
         SPEC.poll(s, tx)

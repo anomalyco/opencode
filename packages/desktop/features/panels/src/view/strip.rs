@@ -205,7 +205,7 @@ fn prepare_tab_bar(
 
 #[inline(never)]
 fn tab_list_base(keys: &'static PaneKeys) -> El {
-    row().key(keys.tab_list).role("tablist").gap(8.0).center_y()
+    row().key(keys.tab_list).role("tablist").label_static(opencode_i18n::t!("titlebar.tabs")).gap(8.0).center_y()
 }
 
 #[inline(never)]
@@ -553,7 +553,7 @@ fn compact_close_face(p: &Pal, key: &str, title: &str) -> El {
 
 #[inline(never)]
 fn compact_bar_frame(keys: &'static PaneKeys, grip: Option<El>, close: Option<El>) -> El {
-    let tabs = grip.map(|g| row().key(keys.compact_tab_list).role("tablist").child(g));
+    let tabs = grip.map(|g| row().key(keys.compact_tab_list).role("tablist").label_static(opencode_i18n::t!("titlebar.tabs")).child(g));
     row()
         .w_full()
         .h(crate::width::COMPACT_SIDE_BAR_H)

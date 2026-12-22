@@ -349,7 +349,7 @@ impl<H: ViewHost> ShellPanelOps for PhantomData<H> {
     }
 
     fn swallow_press(&self, el: El) -> El {
-        el.on_press(|_: &mut H| {})
+        el.on_background_press(|_: &mut H| {})
     }
 }
 

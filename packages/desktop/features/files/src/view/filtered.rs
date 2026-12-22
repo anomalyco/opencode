@@ -140,6 +140,10 @@ fn render_filtered_row(
         .child(label);
     let r = attach_pick(r, Rc::clone(&id));
     let status = ctx.kinds.and_then(|k| k.get(path.as_str())).and_then(|k| kind_status(k));
+    let r = match status {
+        Some(st) => r.label(format!("{trimmed}, {}", chrome::status_label(st))),
+        None => r,
+    };
     let r = r.children(status.map(|st| chrome::change_letter(pal, st)));
     attach_ctx(r, id)
 }

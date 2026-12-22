@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use opencode_feature_composer_input::dropzone::{Dropzone, Effect, Event, fade, step};
+use opencode_feature_composer_input::dropzone::{Dropzone, Event, apply_effect, fade, step};
 use opencode_i18n::t;
 use opencode_kernel::AppEnv;
 use rune::split::{SplitSlot, slot};
@@ -712,22 +712,12 @@ pub(super) fn toast_card(s: &App, p: &Pal, content_shows: bool) -> El {
     el().key("upload-toast-empty").inert()
 }
 
-fn apply_drop_effect(effect: Option<Effect>, tx: &mut Tx) -> bool {
-    match effect {
-        Some(Effect::Fade) => tx.animated(),
-        Some(Effect::FadeUntil(due)) => { tx.animated(); tx.wake_at(due); }
-        Some(Effect::Instant) => tx.instant(),
-        None => return false,
-    }
-    true
-}
-
 pub(super) fn dropzone_hover(s: &mut App, over: bool, tx: &mut Tx) {
     if let Some(m) = ready_module(s) { (m.dropzone_hover)(s, over, tx); return; }
     let cur = Tracked::untracked(s.composer_ext.attach.queue_tracked()).drop;
     if over || cur != Dropzone::Idle {
         let event = if over { Event::Enter } else { Event::Leave { now: tx.clock(), input: s.attachment_input() } };
-        let _applied = apply_drop_effect(step(&mut s.composer_ext.attach.drop, event), tx);
+        let _applied = apply_effect(matches!(cur, Dropzone::Leaving { .. }), step(&mut s.composer_ext.attach.drop, event), tx);
     }
     if over { request_load(s, false, Some(tx)); } else { cancel_unsettled(s, tx); }
 }
@@ -737,7 +727,7 @@ pub(super) fn dropzone_drop(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
     let cur = Tracked::untracked(s.composer_ext.attach.queue_tracked()).drop;
     if paths.is_empty() && cur == Dropzone::Idle { return; }
     if cur != Dropzone::Idle {
-        let _applied = apply_drop_effect(step(&mut s.composer_ext.attach.drop, Event::Dropped), tx);
+        let _applied = apply_effect(matches!(cur, Dropzone::Leaving { .. }), step(&mut s.composer_ext.attach.drop, Event::Dropped), tx);
     }
     if !paths.is_empty() {
         tx.follow_edge();
@@ -754,7 +744,7 @@ pub(super) fn dropzone_poll(s: &mut App, tx: &mut Tx) -> bool {
         Dropzone::Landed => Event::Settled { now, input: s.attachment_input() },
         _ => Event::Tick { now },
     };
-    let applied = apply_drop_effect(step(&mut s.composer_ext.attach.drop, event), tx);
+    let applied = apply_effect(matches!(zone, Dropzone::Leaving { .. }), step(&mut s.composer_ext.attach.drop, event), tx);
     if applied && !Tracked::untracked(s.composer_ext.attach.queue_tracked()).drop.shown() {
         cancel_unsettled(s, tx);
     }
