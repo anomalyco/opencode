@@ -1,5 +1,6 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
+import { availableProviders } from "../../model/available.js"
 import { SessionCompaction } from "../../session/compaction.js"
 import type { PluginInternal } from "../internal.js"
 
@@ -14,7 +15,7 @@ export const ClaudeContextCapsPlugin = define({
   id: "opencode.provider.claude-context-caps",
   effect: Effect.fn(function* (ctx) {
     yield* ctx.model.transform((models) => {
-      for (const item of models.provider.list())
+      for (const item of (availableProviders.get(models.provider.list) ?? models.provider.list)())
         for (const model of item.models.values()) {
           if (!model.family?.startsWith("claude") || SessionCompaction.inputWindow(model.limit) <= context) continue
           // Mutate via get() instead of list() or update() so untouched models across active providers stay uncloned

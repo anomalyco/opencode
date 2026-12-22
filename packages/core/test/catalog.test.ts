@@ -141,6 +141,20 @@ describe("Provider and Model", () => {
     }),
   )
 
+  it.effect("captures plugin model lists before the first snapshot read", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const id = Provider.ID.make("plugin")
+      const model = Model.Info.default(id, Model.ID.make("chat"))
+      const input = [model]
+      yield* providers.transform((editor) => editor.add({ info: Provider.Info.empty(id), models: input }))
+      const snapshot = yield* providers.snapshot()
+      input.length = 0
+      expect(Object.isFrozen(model)).toBe(true)
+      expect(snapshot.records.get(id)?.models.get(model.id)).toBe(model)
+    }),
+  )
+
   it.effect("preserves provider identity when updating new and existing providers", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service

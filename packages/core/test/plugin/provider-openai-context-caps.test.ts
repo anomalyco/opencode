@@ -245,4 +245,47 @@ describe("ClaudeContextCapsPlugin", () => {
       expect(yield* registry.get(providerID, untouched)).toBe(before)
     }),
   )
+
+  it.effect("keeps inactive providers visible to transforms and caps models once connected", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const credentials = yield* Credential.Service
+      const catalog = yield* Provider.Service
+      const registry = yield* Model.Service
+      const plugin = yield* Plugin.Service
+      const providerID = Provider.ID.make("inactive-caps")
+      const integrationID = Integration.ID.make(providerID)
+      const gptID = Model.ID.make("gpt-6.2-sol")
+      const claudeID = Model.ID.make("claude-sonnet-5")
+      const gpt: Model.Info = { ...Model.Info.default(providerID, gptID), limit: full, cost }
+      const claude: Model.Info = {
+        ...Model.Info.default(providerID, claudeID),
+        family: Model.Family.make("claude-sonnet"),
+        limit: { context: 1_000_000, input: 1_000_000, output: 64_000 },
+      }
+
+      yield* integrations.transform((editor) => editor.update(integrationID, () => {}))
+      yield* catalog.transform((editor) => {
+        editor.add({ info: { ...Provider.Info.empty(providerID), integrationID }, models: [gpt, claude] })
+      })
+      yield* OpenAIContextCapsPlugin.effect(yield* PluginHost.make(plugin, OpenAIContextCapsPlugin.id))
+      yield* ClaudeContextCapsPlugin.effect(yield* PluginHost.make(plugin, ClaudeContextCapsPlugin.id))
+
+      const seen: Provider.ID[] = []
+      yield* registry.transform((models) => {
+        seen.length = 0
+        for (const item of models.provider.list()) seen.push(item.provider.id)
+      })
+
+      yield* registry.available()
+      expect(seen).toContain(providerID)
+
+      yield* credentials.create({
+        integrationID,
+        value: Credential.Key.make({ type: "key", key: "secret" }),
+      })
+      expect((yield* registry.get(providerID, gptID))?.limit.input).toBe(272_000)
+      expect((yield* registry.get(providerID, claudeID))?.limit.context).toBe(432_000)
+    }),
+  )
 })

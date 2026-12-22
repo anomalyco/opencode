@@ -1,6 +1,7 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
 import { Integration } from "../../integration.js"
+import { availableProviders } from "../../model/available.js"
 import type { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
 import { SessionCompaction } from "../../session/compaction.js"
@@ -31,7 +32,7 @@ export const OpenAIContextCapsPlugin = define({
 
     yield* load()
     yield* ctx.model.transform((models) => {
-      for (const item of models.provider.list()) {
+      for (const item of (availableProviders.get(models.provider.list) ?? models.provider.list)()) {
         const openai = item.provider.id === Provider.ID.openai
         for (const model of item.models.values()) {
           const id = model.modelID ?? model.id

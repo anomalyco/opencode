@@ -5,6 +5,7 @@ import { Effect, Stream } from "effect"
 import { Bus } from "../bus.js"
 import { Flag } from "../flag.js"
 import { Model } from "../model.js"
+import { catalogModels } from "../model/available.js"
 import { ModelsDev } from "../models-dev.js"
 
 // These catalog entries require inference profiles on Bedrock Runtime.
@@ -115,6 +116,7 @@ function snapshots(data: readonly ModelsDev.Snapshot[]) {
           ),
       ),
     }))
+  for (const provider of result) catalogModels.add(provider.models)
   prepared.set(data, result)
   return result
 }

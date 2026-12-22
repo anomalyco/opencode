@@ -1,4 +1,5 @@
 import { Model } from "@opencode/schema/model"
+import { availableProviders } from "./model/available.js"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
 import { Context, Effect, Layer, Schema, Stream } from "effect"
@@ -155,6 +156,8 @@ const layer = Layer.effect(
         models: new Map((input?.available ?? []).map((record) => [record.provider.id, record.models])),
       }),
       editor: (data) => {
+        const listProviders = () => Array.from(input?.records.values() ?? [])
+        availableProviders.set(listProviders, () => input?.available ?? [])
         // Definitions are shared across Locations; a provider's map and a model are copied before their first edit.
         const owned = new WeakSet<ReadonlyMap<ID, Info>>()
         const drafts = new WeakSet<Info>()
@@ -215,7 +218,7 @@ const layer = Layer.effect(
             },
           },
           provider: {
-            list: () => Array.from(input?.records.values() ?? []),
+            list: listProviders,
             get: (providerID) => input?.records.get(providerID),
           },
         }
