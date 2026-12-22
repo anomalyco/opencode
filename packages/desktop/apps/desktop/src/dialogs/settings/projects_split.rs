@@ -171,7 +171,8 @@ mod imp {
     fn install_hooks(s: &mut App, tx: &mut Tx) {
         split_bridge::install_for::<App>();
         let deferred = split_bridge::take_deferred();
-        let finished = split_bridge::finish_install(s, tx, roles_visible(s));
+        let visible_roles = roles_visible(s);
+        let finished = split_bridge::finish_install(s, tx, visible_roles);
         if deferred || finished || projects_visible(s) {
             touch_and_invalidate(s, tx);
         } else {
@@ -242,6 +243,7 @@ mod imp {
     /// Drops any unsettled waiter/driver and stashed config bytes when Settings closes so the next
     /// visit starts with a fresh deadline (pinned Rune does not abort an in-flight browser fetch).
     pub(in super::super) fn on_settings_closed(s: &mut App) {
+        split_bridge::on_settings_closed_agent_models();
         if split_bridge::is_ready() {
             return;
         }
@@ -254,6 +256,8 @@ mod imp {
 
     /// Discards pending requests and resets unsettled driver state on window close.
     pub(in super::super) fn on_close(s: &mut App) {
+        split_bridge::clear_role_edit_gens();
+        split_bridge::clear_stashed_agent_models();
         SPEC.on_close(s);
         if split_bridge::take_driver_reset() {
             reset_unsettled_driver(s);

@@ -13,6 +13,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -35,16 +36,26 @@ use crate::search;
 const TITLE_MODEL_TARGET: &str = "settings-title-model";
 const MAX_STASHED_SERVERS: usize = 4;
 const MAX_STASHED_CONFIG_BYTES: usize = 1 << 20;
+const MAX_EDIT_GEN_SERVERS: usize = 16;
+const MAX_EDIT_GEN_ROLES: usize = 128;
+
+/// RAII token tracking an in-flight `GET /api/config` load and its pre-dispatch edit generation.
+pub struct AgentModelsLoadGuard { start_gen: u64 }
+impl AgentModelsLoadGuard {
+    /// Global role-edit generation captured synchronously before the request was dispatched.
+    #[inline] pub fn start_gen(&self) -> u64 { self.start_gen }
+}
+impl Drop for AgentModelsLoadGuard {
+    fn drop(&mut self) {
+        let remaining = IN_FLIGHT_AGENT_MODEL_LOADS.get().saturating_sub(1);
+        IN_FLIGHT_AGENT_MODEL_LOADS.set(remaining);
+        if remaining == 0 && CLEAR_EDIT_GENS_WHEN_IDLE.replace(false) { clear_role_edit_gens(); }
+    }
+}
 
 /// Load lifecycle mirrored from `opencode-desktop`'s `settings_projects` split driver.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum LoadState {
-    #[default]
-    Idle,
-    Loading,
-    Ready,
-    Failed { stale: bool },
-}
+pub enum LoadState { #[default] Idle, Loading, Ready, Failed { stale: bool } }
 
 pub(crate) type MenuOpenCb = Box<dyn Fn(&mut dyn Any, &mut Tx)>;
 pub(crate) type MenuPickCb = Box<dyn FnOnce(&mut dyn Any, Option<&str>, &mut Tx)>;
@@ -123,23 +134,16 @@ struct FallbackKeys { card: &'static str, failed: &'static str, loading: &'stati
 struct FallbackMeta<'a> { page_key: &'static str, keys: FallbackKeys, title: &'a str, description: &'a str, sectioned: bool }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RevealScope { Projects, ProjectGeneral, Roles, TitleModel }
+enum RevealScope { Projects, Roles, TitleModel }
 
 /// One-shot capture for a Settings search or command-palette reveal while unloaded.
 /// Mirrors `models::split_bridge::DeferredHighlight`: `saw_fading` distinguishes a brand-new `Lit`
 /// reveal from the same reveal while preventing cancelled reveals from recapturing.
 #[derive(Clone, Default)]
-enum DeferredReveal {
-    #[default]
-    None,
-    Pending { page: Page, target: String, stamp: u64, saw_fading: bool },
-    Cancelled { target: String, saw_fading: bool },
-}
+enum DeferredReveal { #[default] None, Pending { page: Page, target: String, stamp: u64, saw_fading: bool }, Cancelled { target: String, saw_fading: bool } }
 
-enum StashedConfig {
-    Bytes(Vec<u8>),
-    Overflow,
-}
+enum StashedConfig { Bytes { bytes: Vec<u8>, start_gen: u64 }, Overflow }
+type ServerEditGens = HashMap<ServerKey, (u64, HashMap<String, u64>)>;
 
 thread_local! {
     static CORE_OPS: Cell<Option<ProjectsCoreOps>> = const { Cell::new(None) };
@@ -155,8 +159,10 @@ thread_local! {
     static NEEDS_DRIVER_RESET: Cell<bool> = const { Cell::new(false) };
     static HAS_STASHED_AGENT_MODELS: Cell<bool> = const { Cell::new(false) };
     static STASHED_AGENT_MODELS: RefCell<Vec<(ServerKey, StashedConfig)>> = const { RefCell::new(Vec::new()) };
-    static OVERFLOW_RELOAD_KEY: RefCell<Option<ServerKey>> = const { RefCell::new(None) };
-    static ROLE_EDIT_GEN: Cell<u64> = const { Cell::new(0) };
+    static ROLE_EDIT_SEQ: Cell<u64> = const { Cell::new(0) };
+    static ROLE_EDIT_GENS: RefCell<ServerEditGens> = RefCell::new(HashMap::new());
+    static IN_FLIGHT_AGENT_MODEL_LOADS: Cell<usize> = const { Cell::new(0) };
+    static CLEAR_EDIT_GENS_WHEN_IDLE: Cell<bool> = const { Cell::new(false) };
     static PENDING_REVEAL: RefCell<DeferredReveal> = const { RefCell::new(DeferredReveal::None) };
 }
 
@@ -227,45 +233,90 @@ pub fn cancel_pending() {
 /// Clears pending state when the host window closes before the chunk settles.
 pub fn reset_on_close() { cancel_pending(); }
 
+/// Captures the current monotonic role-edit generation before dispatching `GET /api/config`.
+pub fn begin_agent_models_load() -> AgentModelsLoadGuard {
+    CLEAR_EDIT_GENS_WHEN_IDLE.set(false);
+    IN_FLIGHT_AGENT_MODEL_LOADS.set(IN_FLIGHT_AGENT_MODEL_LOADS.get().saturating_add(1));
+    AgentModelsLoadGuard { start_gen: ROLE_EDIT_SEQ.get() }
+}
+
+/// Drops per-server role-edit generation entries immediately (window close or idle Settings close).
+pub fn clear_role_edit_gens() {
+    CLEAR_EDIT_GENS_WHEN_IDLE.set(false);
+    ROLE_EDIT_GENS.with(|c| { let _dropped = c.take(); });
+}
+
+/// Clears per-server role-edit generations when Settings closes, or defers until in-flight `GET`s finish.
+pub fn on_settings_closed_agent_models() {
+    if IN_FLIGHT_AGENT_MODEL_LOADS.get() == 0 { clear_role_edit_gens(); } else { CLEAR_EDIT_GENS_WHEN_IDLE.set(true); }
+}
+
 /// Parses `GET /api/config` bytes immediately once loaded, or stashes the latest payload per
-/// `server` (bounded to [`MAX_STASHED_SERVERS`] and [`MAX_STASHED_CONFIG_BYTES`]) so
-/// [`finish_install`] can apply it synchronously without issuing a racy second network GET.
-pub fn parse_or_stash_agent_models(server: &ServerKey, bytes: &[u8]) -> Result<Option<AgentModelsSnapshot>, String> {
-    if let Some(hooks) = HOOKS.get() {
-        return (hooks.parse_agent_models)(bytes);
-    }
-    let entry = if bytes.len() <= MAX_STASHED_CONFIG_BYTES {
-        StashedConfig::Bytes(bytes.to_vec())
-    } else {
-        StashedConfig::Overflow
-    };
+/// `server` (bounded to [`MAX_STASHED_SERVERS`] and [`MAX_STASHED_CONFIG_BYTES`]) with `start_gen`
+/// so [`finish_install`] applies it synchronously without a second GET.
+pub fn parse_or_stash_agent_models(server: &ServerKey, start_gen: u64, bytes: &[u8]) -> Result<Option<AgentModelsSnapshot>, String> {
+    if let Some(hooks) = HOOKS.get() { return (hooks.parse_agent_models)(bytes); }
+    let entry = if bytes.len() <= MAX_STASHED_CONFIG_BYTES { StashedConfig::Bytes { bytes: bytes.to_vec(), start_gen } } else { StashedConfig::Overflow };
     STASHED_AGENT_MODELS.with(|c| {
         let mut list = c.borrow_mut();
         list.retain(|(k, _)| k != server);
-        if list.len() >= MAX_STASHED_SERVERS {
-            let _evicted = list.remove(0);
-        }
+        if list.len() >= MAX_STASHED_SERVERS { let _evicted = list.remove(0); }
         list.push((server.clone(), entry));
     });
     HAS_STASHED_AGENT_MODELS.set(true);
     Ok(None)
 }
 
-/// Captures the current role-edit generation synchronously when dispatching a fallback reload for
-/// an oversized (`> 1 MiB`) pre-load `/api/config` payload.
-pub fn begin_overflow_reload(server: &ServerKey) -> Option<u64> {
-    OVERFLOW_RELOAD_KEY.with(|c| {
-        let mut slot = c.borrow_mut();
-        (slot.as_ref() == Some(server)).then(|| {
-            let _consumed = slot.take();
-            ROLE_EDIT_GEN.get()
-        })
-    })
+/// Applies or merges a `GET /api/config` reply on the UI thread, preserving only roles on `key`
+/// edited after `guard.start_gen()` while keeping all other overrides and custom subagents.
+pub fn apply_agent_models_reply(s: &mut dyn SettingsHost, key: ServerKey, snapshot: Option<AgentModelsSnapshot>, guard: Option<AgentModelsLoadGuard>, tx: &mut Tx) {
+    if !s.settings_open() && !is_ready() { clear_stashed_agent_models(); }
+    if let Some(snapshot) = snapshot {
+        let start_gen = guard.as_ref().map_or_else(|| ROLE_EDIT_SEQ.get(), AgentModelsLoadGuard::start_gen);
+        tx.instant();
+        apply_or_merge_agent_models(s, key, start_gen, snapshot);
+    }
+    drop(guard);
 }
 
-/// Returns `false` if a user edited a role after an overflow fallback reload was dispatched, so a
-/// late response cannot clobber the newer optimistic or saved selection.
-#[inline] pub fn allow_agent_models_reply(guard: Option<u64>) -> bool { guard.is_none_or(|g| g == ROLE_EDIT_GEN.get()) }
+fn record_role_edit(server: &ServerKey, agent_id: String) {
+    let seq = ROLE_EDIT_SEQ.get().wrapping_add(1);
+    ROLE_EDIT_SEQ.set(seq);
+    ROLE_EDIT_GENS.with(|c| {
+        let mut map = c.borrow_mut();
+        if !map.contains_key(server) && map.len() >= MAX_EDIT_GEN_SERVERS && let Some(oldest) = map.iter().min_by_key(|(_, (g, _))| *g).map(|(k, _)| k.clone()) {
+            let _evicted = map.remove(&oldest);
+        }
+        let (last_gen, roles_map) = map.entry(server.clone()).or_insert_with(|| (seq, HashMap::new()));
+        *last_gen = seq;
+        if !roles_map.contains_key(&agent_id) && roles_map.len() >= MAX_EDIT_GEN_ROLES && let Some(oldest) = roles_map.iter().min_by_key(|(_, g)| **g).map(|(k, _)| k.clone()) {
+            let _evicted = roles_map.remove(&oldest);
+        }
+        let _prev = roles_map.insert(agent_id, seq);
+    });
+}
+
+fn apply_or_merge_agent_models(s: &mut dyn SettingsHost, key: ServerKey, start_gen: u64, mut snapshot: AgentModelsSnapshot) {
+    let newer: Vec<String> = ROLE_EDIT_GENS.with(|c| {
+        let map = c.borrow();
+        match map.get(&key) {
+            Some((last_gen, roles_map)) if *last_gen > start_gen => {
+                roles_map.iter().filter_map(|(id, &g)| (g > start_gen).then(|| id.clone())).collect()
+            }
+            _ => Vec::new(),
+        }
+    });
+    if !newer.is_empty() {
+        let cur_models = s.settings_pages().roles.by_server.get(&key).map(|cur| &cur.models);
+        for agent_id in newer {
+            match cur_models.and_then(|m| m.get(&agent_id)) {
+                Some(val) => { let _prev = snapshot.models.insert(agent_id, val.clone()); }
+                None => { let _prev = snapshot.models.remove(&agent_id); }
+            }
+        }
+    }
+    let _prev = s.settings_pages_mut().roles.by_server.insert(key, snapshot);
+}
 
 /// Applies stashed `/api/config` bytes and replays any still-valid pending Settings search reveal
 /// through `settings`-resident [`ProjectsCoreOps`] right after [`install_for`] completes.
@@ -342,32 +393,62 @@ fn request_retry() {
 fn reveal_stamp_hash(s: &dyn SettingsHost, page: &Page, target: &str) -> u64 {
     let pages = s.settings_pages();
     let mut h = DefaultHasher::new();
-    page.hash(&mut h);
-    target.hash(&mut h);
-    pages.server.key.hash(&mut h);
-    pages.find.query.text.hash(&mut h);
-    pages.find.selected.as_deref().hash(&mut h);
+    (page, target, &pages.server.key, &pages.find.query.text, pages.find.selected.as_deref()).hash(&mut h);
     h.finish()
 }
 
 fn target_matches_scope(s: &dyn SettingsHost, scope: RevealScope, target: &str) -> bool {
     match scope {
         RevealScope::Projects => target.starts_with("project-"),
-        RevealScope::ProjectGeneral => target.starts_with("settings-project-"),
         RevealScope::Roles => s.settings().model_roles() && (target == TITLE_MODEL_TARGET || target.starts_with("settings-subagent-model-")),
         RevealScope::TitleModel => !s.settings().model_roles() && target == TITLE_MODEL_TARGET,
     }
 }
 
+fn ensure_projects_target_mounted(s: &mut dyn SettingsHost, target: &str) -> bool {
+    let Some(dir) = target.strip_prefix("project-") else { return false };
+    let in_other = {
+        let used = s.used_projects();
+        let others = s.other_projects();
+        let (found, in_other) = match used.iter().copied().find(|p| p.directory == dir) {
+            Some(p) => (p, false),
+            None => match others.iter().copied().find(|p| p.directory == dir) {
+                Some(p) => (p, true),
+                None => return false,
+            },
+        };
+        if used.len() + others.len() > 7 || !others.is_empty() {
+            let q = opencode_search::case_fold::lower_query(s.settings_pages().projects.filter.text.trim());
+            if !q.is_empty() && !opencode_search::case_fold::contains_fold(&projects::name(found), &q) && !opencode_search::case_fold::contains_fold(&found.directory, &q) { return false; }
+        }
+        in_other
+    };
+    if in_other && !s.settings_pages().projects.others {
+        s.settings_pages_mut().projects.others = true;
+    }
+    true
+}
+
+fn ensure_target_mounted(s: &mut dyn SettingsHost, page: &Page, target: &str) -> bool {
+    match page {
+        Page::Projects => ensure_projects_target_mounted(s, target),
+        Page::Roles => {
+            if !s.settings().model_roles() { return false; }
+            if target == TITLE_MODEL_TARGET { return true; }
+            let Some(agent_id) = target.strip_prefix("settings-subagent-model-") else { return false };
+            let server = &s.settings_pages().server.key;
+            s.settings_pages().roles.subagents(server).iter().any(|e| e.id == agent_id)
+        }
+        Page::Models => !s.settings().model_roles() && target == TITLE_MODEL_TARGET,
+        _ => false,
+    }
+}
+
 fn note_pending_reveal(s: &dyn SettingsHost, scope: RevealScope) {
-    let Some(target) = search::revealed_target(s) else {
+    let Some(target) = search::revealed_target(s).filter(|t| target_matches_scope(s, scope, t)) else {
         PENDING_REVEAL.with(|c| { let _prev = c.take(); });
         return;
     };
-    if !target_matches_scope(s, scope, target) {
-        PENDING_REVEAL.with(|c| { let _prev = c.take(); });
-        return;
-    }
     let page = resolved_page(s);
     let active = search::reveal_of(s, target);
     let target = target.to_owned();
@@ -384,54 +465,27 @@ fn note_pending_reveal(s: &dyn SettingsHost, scope: RevealScope) {
         let next = match (cur, active) {
             (DeferredReveal::None, Some(lit)) => DeferredReveal::Pending { page, target, stamp, saw_fading: !lit },
             (DeferredReveal::None | DeferredReveal::Cancelled { .. }, None) => DeferredReveal::None,
-            (DeferredReveal::Pending { page: sp, target: st, stamp: saved, saw_fading }, Some(lit)) => {
-                if st != target || sp != page || (saw_fading && lit) {
-                    DeferredReveal::Pending { page, target, stamp, saw_fading: !lit }
-                } else if stamp != saved {
-                    DeferredReveal::Cancelled { target: st, saw_fading: saw_fading || !lit }
-                } else {
-                    DeferredReveal::Pending { page: sp, target: st, stamp: saved, saw_fading: saw_fading || !lit }
-                }
-            }
-            (DeferredReveal::Pending { page: sp, target: st, stamp: saved, saw_fading }, None) => {
-                if st == target && sp == page && stamp == saved {
-                    DeferredReveal::Pending { page: sp, target: st, stamp: saved, saw_fading }
-                } else {
-                    DeferredReveal::None
-                }
-            }
-            (DeferredReveal::Cancelled { target: st, saw_fading }, Some(lit)) => {
-                if st != target || (saw_fading && lit) {
-                    DeferredReveal::Pending { page, target, stamp, saw_fading: !lit }
-                } else {
-                    DeferredReveal::Cancelled { target: st, saw_fading: saw_fading || !lit }
-                }
-            }
+            (DeferredReveal::Pending { page: sp, target: st, saw_fading, .. }, Some(lit)) if st != target || sp != page || (saw_fading && lit) => DeferredReveal::Pending { page, target, stamp, saw_fading: !lit },
+            (DeferredReveal::Pending { target: st, stamp: saved, saw_fading, .. }, Some(lit)) if stamp != saved => DeferredReveal::Cancelled { target: st, saw_fading: saw_fading || !lit },
+            (DeferredReveal::Pending { page: sp, target: st, stamp: saved, saw_fading }, Some(lit)) => DeferredReveal::Pending { page: sp, target: st, stamp: saved, saw_fading: saw_fading || !lit },
+            (DeferredReveal::Pending { page: sp, target: st, stamp: saved, saw_fading }, None) if st == target && sp == page && stamp == saved => DeferredReveal::Pending { page: sp, target: st, stamp: saved, saw_fading },
+            (DeferredReveal::Pending { .. }, None) => DeferredReveal::None,
+            (DeferredReveal::Cancelled { target: st, saw_fading }, Some(lit)) if st != target || (saw_fading && lit) => DeferredReveal::Pending { page, target, stamp, saw_fading: !lit },
+            (DeferredReveal::Cancelled { target: st, saw_fading }, Some(lit)) => DeferredReveal::Cancelled { target: st, saw_fading: saw_fading || !lit },
         };
         *c.borrow_mut() = next;
     });
 }
 
 fn find_entry_for_reveal(s: &dyn SettingsHost, page: &Page, target: &str) -> Option<search::Entry> {
-    if let Some(id) = s.settings_pages().find.selected.as_deref()
-        && let Some(entry) = search::find_by_id(s, id)
-        && entry.page == *page
-        && entry.target.as_deref() == Some(target)
-    {
-        return Some(entry);
-    }
+    let matches = |e: &search::Entry| e.page == *page && e.target.as_deref() == Some(target);
+    if let Some(id) = s.settings_pages().find.selected.as_deref() && let Some(e) = search::find_by_id(s, id).filter(|e| matches(e)) { return Some(e); }
     let candidate = match page {
         Page::Projects => target.strip_prefix("project-").map(|dir| format!("project:{}:{dir}", s.settings_pages().server.key)),
         _ => Some(format!("{}:{target}", page.id())),
     };
-    if let Some(id) = candidate
-        && let Some(entry) = search::find_by_id(s, &id)
-        && entry.page == *page
-        && entry.target.as_deref() == Some(target)
-    {
-        return Some(entry);
-    }
-    search::index(s).into_iter().find(|e| e.page == *page && e.target.as_deref() == Some(target))
+    if let Some(id) = candidate && let Some(e) = search::find_by_id(s, &id).filter(|e| matches(e)) { return Some(e); }
+    search::index(s).into_iter().find(matches)
 }
 
 fn replay_search_entry(s: &mut dyn SettingsHost, entry: &search::Entry, tx: &mut Tx) -> bool {
@@ -461,10 +515,14 @@ fn replay_pending_reveal(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
                 && reveal_stamp_hash(s, &page, &target) == stamp
                 && search::revealed_target(s) == Some(target.as_str());
             if valid && let Some(entry) = find_entry_for_reveal(s, &page, &target) {
+                let can_replay = {
+                    let find = &s.settings_pages().find;
+                    find.selected.as_deref() == Some(entry.id.as_str()) || !find.query.focused
+                };
                 if target == TITLE_MODEL_TARGET && page == Page::Models {
                     models::split_bridge::clear_pending_title_model_highlight();
                 }
-                replay_search_entry(s, &entry, tx)
+                can_replay && ensure_target_mounted(s, &page, &target) && replay_search_entry(s, &entry, tx)
             } else {
                 false
             }
@@ -483,37 +541,38 @@ fn apply_stashed_agent_models(s: &mut dyn SettingsHost, roles_visible: bool) -> 
     let mut overflow_current = false;
     for (key, item) in items {
         match item {
-            StashedConfig::Bytes(bytes) => {
+            StashedConfig::Bytes { bytes, start_gen } => {
                 if let Some(parse) = parse && let Ok(Some(snapshot)) = parse(&bytes) {
-                    s.settings_pages_mut().roles.by_server.insert(key, snapshot);
+                    apply_or_merge_agent_models(s, key, start_gen, snapshot);
                     changed = true;
                 }
             }
             StashedConfig::Overflow => overflow_current |= roles_visible && key == current,
         }
     }
-    if overflow_current {
-        OVERFLOW_RELOAD_KEY.with(|c| *c.borrow_mut() = Some(current));
-        roles::load(s);
-        OVERFLOW_RELOAD_KEY.with(|c| { let _prev = c.take(); });
-    }
+    if overflow_current { roles::load(s); }
     changed
 }
 
-fn note_deferred(s: &dyn SettingsHost, scope: RevealScope) -> LoadState {
+fn note_deferred(s: &dyn SettingsHost, scope: Option<RevealScope>) -> LoadState {
     DEFERRED_RENDERED.set(true);
     subscribe_ready();
     request_load();
     let state = LOAD_STATE.get();
     if matches!(state, LoadState::Idle | LoadState::Loading) {
-        note_pending_reveal(s, scope);
+        match scope {
+            Some(scope) => note_pending_reveal(s, scope),
+            None => PENDING_REVEAL.with(|c| { let _prev = c.take(); }),
+        }
     }
     state
 }
 
+// `search/mod.rs` indexes projects under `Page::Projects` and currently emits no entries for
+// `Page::Project(_, Tab::General)`, so pass `None` to clear any stale reveal without capturing.
 pub(super) fn project_general_view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
     if let Some(hooks) = HOOKS.get() { return (hooks.project_general_view)(s, p, x); }
-    let state = note_deferred(s, RevealScope::ProjectGeneral);
+    let state = note_deferred(s, None);
     let title = projects::name(x);
     let keys = FallbackKeys { card: "settings-project-list", failed: "settings-project-split-failed", loading: "settings-project-split-loading", retry: "settings-project-split-retry", reload: "settings-project-split-reload" };
     fallback_page::<H>(p, FallbackMeta { page_key: "settings-project-page", keys, title: &title, description: "", sectioned: false }, None, state)
@@ -521,21 +580,21 @@ pub(super) fn project_general_view<H: SettingsHost + PopupHost + 'static>(s: &H,
 
 pub(crate) fn projects_view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     if let Some(hooks) = HOOKS.get() { return (hooks.projects_view)(s, p); }
-    let state = note_deferred(s, RevealScope::Projects);
+    let state = note_deferred(s, Some(RevealScope::Projects));
     let keys = FallbackKeys { card: "settings-projects", failed: "settings-projects-split-failed", loading: "settings-projects-split-loading", retry: "settings-projects-split-retry", reload: "settings-projects-split-reload" };
     fallback_page::<H>(p, FallbackMeta { page_key: "settings-projects-page", keys, title: t!("settings.projects.title"), description: t!("settings.projects.description"), sectioned: false }, servers::switcher(s, p), state)
 }
 
 pub(crate) fn roles_view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     if let Some(hooks) = HOOKS.get() { return (hooks.roles_view)(s, p); }
-    let state = note_deferred(s, RevealScope::Roles);
+    let state = note_deferred(s, Some(RevealScope::Roles));
     let keys = FallbackKeys { card: "settings-roles", failed: "settings-roles-split-failed", loading: "settings-roles-split-loading", retry: "settings-roles-split-retry", reload: "settings-roles-split-reload" };
     fallback_page::<H>(p, FallbackMeta { page_key: "settings-roles-page", keys, title: t!("settings.roles.title"), description: t!("settings.roles.description"), sectioned: true }, servers::switcher(s, p), state)
 }
 
 pub(crate) fn title_model_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     if let Some(hooks) = HOOKS.get() { return (hooks.title_model_section)(s, p); }
-    let state = note_deferred(s, RevealScope::TitleModel);
+    let state = note_deferred(s, Some(RevealScope::TitleModel));
     let keys = FallbackKeys { card: "settings-models-title-model-list", failed: "settings-title-model-split-failed", loading: "settings-title-model-split-loading", retry: "settings-title-model-split-retry", reload: "settings-title-model-split-reload" };
     col().key("settings-models-preferences").w_full().mb(12.0).child(fallback_card::<H>(p, keys, state))
 }
@@ -596,8 +655,8 @@ mod core_ops {
     use rune::{El, Icon, Tx, el};
 
     use super::{
-        GhostPressFn, MenuOpenCb, MenuPickCb, PENDING_REVEAL, ProjectsCoreOps, ROLE_EDIT_GEN,
-        SelectPickFn, apply_stashed_agent_models, clear_stashed_agent_models, replay_pending_reveal,
+        GhostPressFn, MenuOpenCb, MenuPickCb, PENDING_REVEAL, ProjectsCoreOps, SelectPickFn,
+        apply_stashed_agent_models, clear_stashed_agent_models, record_role_edit, replay_pending_reveal,
     };
     use crate::host::SettingsHost;
     use crate::pages::{self, models, project, projects, roles, servers};
@@ -621,8 +680,10 @@ mod core_ops {
         pages::ghost_button::<H>(p, key, label, glyph, muted, enabled, press)
     }
     fn roles_select(s: &mut dyn SettingsHost, agent_id: String, value: String) {
-        ROLE_EDIT_GEN.set(ROLE_EDIT_GEN.get().wrapping_add(1));
+        let key = s.settings_pages().server.key.clone();
+        let edit_id = (s.settings_pages().roles.current(&key, &agent_id) != value).then(|| agent_id.clone());
         roles::select(s, agent_id, value);
+        if let Some(id) = edit_id { record_role_edit(&key, id); }
     }
     fn finish_install<H: SettingsHost + 'static>(host: &mut dyn Any, tx: &mut Tx, roles_visible: bool) -> bool {
         let Some(s) = host.downcast_mut::<H>() else {
