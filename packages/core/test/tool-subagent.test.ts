@@ -959,6 +959,123 @@ describe("SubagentTool", () => {
       ),
     ),
   )
+
+  productionIt.live(
+    "filters available subagents using session permissions across context, compaction, and generate",
+    () =>
+      tmpdirScoped().pipe(
+        Effect.flatMap((dir) =>
+          Effect.gen(function* () {
+            const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+            const sessions = yield* Session.Service
+            const parent = yield* sessions.create({ location, model: parentModel })
+            yield* withSubagent(parent.location)
+            const locations = yield* LocationServiceMap.Service
+            const hooks = yield* PluginHooks.Service.pipe(Effect.provide(locations.get(parent.location)))
+            const describe = (hook: "context" | "compaction" | "generate") =>
+              hooks
+                .trigger("session", hook, {
+                  sessionID: parent.id,
+                  agent: toolIdentity.agent,
+                  model: parentModel,
+                  system: [],
+                  messages: [],
+                  options: {},
+                  tools: { [SubagentTool.name]: { description: "base", input: {} } },
+                })
+                .pipe(Effect.map((event) => event.tools[SubagentTool.name]?.description ?? ""))
+
+            // Agent allows reviewer, session denies it.
+            yield* sessions.setPermissions({
+              sessionID: parent.id,
+              permissions: [{ action: SubagentTool.name, resource: "reviewer", effect: "deny" }],
+            })
+            for (const hook of ["context", "compaction", "generate"] as const) {
+              const text = yield* describe(hook)
+              expect(text).toContain("- fallback:")
+              expect(text).not.toContain("- reviewer:")
+            }
+
+            // Agent denies reviewer, session allow or ask keeps it visible.
+            yield* Agent.Service.use((agents) =>
+              agents.transform((editor) => {
+                editor.update(toolIdentity.agent, (agent) => {
+                  agent.permissions.push({ action: SubagentTool.name, resource: "reviewer", effect: "deny" })
+                })
+              }),
+            ).pipe(Effect.provide(locations.get(parent.location)))
+            for (const effect of ["allow", "ask"] as const) {
+              yield* sessions.setPermissions({
+                sessionID: parent.id,
+                permissions: [{ action: SubagentTool.name, resource: "reviewer", effect }],
+              })
+              for (const hook of ["context", "compaction", "generate"] as const) {
+                expect(yield* describe(hook)).toContain("- reviewer:")
+              }
+            }
+          }),
+        ),
+      ),
+  )
+
+  it.live("propagates updated parent permissions to inherited children while preserving custom child rules", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const initial = [{ action: "shell", resource: "*", effect: "allow" as const }]
+          const tightened = [{ action: "shell", resource: "*", effect: "deny" as const }]
+          const custom = [{ action: "edit", resource: "*", effect: "deny" as const }]
+          const parent = yield* sessions.create({ location, model: parentModel, permissions: initial })
+          const customChild = yield* sessions.create({
+            parentID: parent.id,
+            title: "custom",
+            agent: Agent.ID.make("reviewer"),
+            permissions: custom,
+          })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+
+          const spawned = yield* executeTool(registry, {
+            sessionID: parent.id,
+            ...toolIdentity,
+            call: {
+              type: "tool-call",
+              id: "call-spawn-perms",
+              name: SubagentTool.name,
+              input: { agent: "reviewer", description: "review", prompt: "review this" },
+            },
+          })
+          const childID = outputSessionID(spawned.metadata)
+          expect((yield* sessions.get(childID)).permissions).toEqual(initial)
+
+          yield* sessions.setPermissions({ sessionID: parent.id, permissions: tightened })
+          expect((yield* sessions.get(childID)).permissions).toEqual(tightened)
+          expect((yield* sessions.get(customChild.id)).permissions).toEqual(custom)
+
+          const continued = yield* executeTool(registry, {
+            sessionID: parent.id,
+            ...toolIdentity,
+            call: {
+              type: "tool-call",
+              id: "call-continue-perms",
+              name: SubagentTool.name,
+              input: {
+                agent: "reviewer",
+                description: "follow up",
+                prompt: "continue this",
+                sessionID: childID,
+              },
+            },
+          })
+          expect(continued).toMatchObject({ status: "completed", metadata: { sessionID: childID, status: "running" } })
+          expect((yield* sessions.get(childID)).permissions).toEqual(tightened)
+        }),
+      ),
+    ),
+  )
 })
 
 /** A parent with the subagent tool registered, its child calls, and every synthetic notice it received. */
