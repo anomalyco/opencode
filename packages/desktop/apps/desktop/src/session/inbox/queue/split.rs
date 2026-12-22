@@ -211,6 +211,9 @@ pub(super) fn set_waker(s: &mut App, waker: Waker) {
     { lazy::setup_waker(s, waker.clone()); ui_split::setup_waker(s, waker); }
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn on_close(s: &mut App) { ui_split::on_close(s); }
+
 pub(super) fn poll_sends_tick(s: &mut App, tx: &mut Tx) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { let _ = tx; s.poll_sends() }

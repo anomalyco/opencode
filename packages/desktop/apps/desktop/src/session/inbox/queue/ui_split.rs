@@ -25,7 +25,7 @@ pub(super) fn install_eager() {
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) use imp::{
     cancel_for_server, cancel_for_sessions, dismiss_row, enqueue_card, enqueue_target,
-    flush_descents, footer, launch_row_steer, panel, poll_if_pending, setup_waker,
+    flush_descents, footer, launch_row_steer, on_close, panel, poll_if_pending, setup_waker,
 };
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -190,6 +190,7 @@ mod imp {
     }
 
     fn record_panel_demand(s: &App, sid: &str) {
+        let _paused = Paused::new();
         if DEMAND.with(|c| c.borrow().panel.as_ref().is_some_and(|(o, prev)| prev.as_str() == sid && o.matches_foreground(s))) {
             return;
         }
@@ -198,6 +199,7 @@ mod imp {
     }
 
     fn record_footer_demand(s: &App, sid: String, id: &str) {
+        let _paused = Paused::new();
         if DEMAND.with(|c| c.borrow().footer.as_ref().is_some_and(|(o, ps, pi)| ps.as_str() == sid.as_str() && pi.as_str() == id && o.matches_foreground(s))) {
             return;
         }
@@ -283,6 +285,12 @@ mod imp {
 
     pub(in super::super) fn setup_waker(s: &mut App, waker: Waker) { SPEC.setup_waker(s, waker); }
 
+    pub(in super::super) fn on_close(s: &mut App) {
+        SPEC.on_close(s);
+        clear_demand();
+        if ui_split_bridge::take_driver_reset() { reset_unsettled_driver(s); }
+    }
+
     pub(in super::super) fn poll_if_pending(s: &mut App, tx: &mut Tx) -> bool {
         if ui_split_bridge::is_ready() || (!ui_split_bridge::needs_poll() && !has_recorded_demand()) { return false; }
         drain_driver_reset(s, tx);
@@ -316,7 +324,7 @@ mod imp {
             return panel_el(p, LoadPhase::Idle, false, retry_load, reload_or_toast);
         }
         ui_split_bridge::subscribe_ready();
-        { let _paused = Paused::new(); record_panel_demand(s, sid); }
+        record_panel_demand(s, sid);
         ui_split_bridge::request_load_if_idle();
         panel_el(p, load_phase(), true, retry_load, reload_or_toast)
     }
@@ -328,7 +336,7 @@ mod imp {
             (FooterKind::Sending, _) => footer_el(p, id, LoadPhase::Requested { retry: false }, true, retry_load, reload_or_toast),
             (FooterKind::NeedUi { sending_ok }, session) => {
                 ui_split_bridge::subscribe_ready();
-                if let Some(sid) = session { let _paused = Paused::new(); record_footer_demand(s, sid, id); }
+                if let Some(sid) = session { record_footer_demand(s, sid, id); }
                 ui_split_bridge::request_load_if_idle();
                 footer_el(p, id, load_phase(), sending_ok, retry_load, reload_or_toast)
             }

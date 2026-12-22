@@ -604,6 +604,7 @@ impl Feature<App> for InboxFeature {
             {
                 builder.add_setup("inbox_rewrite.waker", rewrite_split::setup_waker);
                 builder.add_close("inbox_rewrite.close", rewrite_split::on_close);
+                builder.add_close("inbox_ui.close", split::on_close);
             }
         }
         builder.add_setup("inbox.waker", |s, w| {

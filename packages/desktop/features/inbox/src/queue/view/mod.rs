@@ -763,7 +763,7 @@ mod row_env {
                 None => tx.instant(),
             }
         }
-        pub(super) fn render_row<H: 'static>(host: &H, p: &Pal, s: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool) -> El {
+        pub(in super::super) fn render_row<H: 'static>(host: &H, p: &Pal, s: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool) -> El {
             row::queue_row::<H>(p, s, r, ids, row::row_state(host, s, r, k, busy))
         }
     }
