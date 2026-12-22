@@ -268,6 +268,14 @@ pub(super) fn ready_module(s: &App) -> Option<AttachModule> {
 }
 
 #[inline]
+pub(super) fn is_unsettled(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&COMPOSER_INPUT_SPLIT).is_some_and(|st| {
+        let a = &st.attach;
+        !a.is_settled_terminal() && (a.phase.is_requested() || a.is_active())
+    })
+}
+
+#[inline]
 fn ready_tracked(s: &App) -> Option<AttachModule> {
     s.kernel.slots.get(&COMPOSER_INPUT_SPLIT).attach.ready_module()
 }
@@ -404,7 +412,19 @@ pub(super) fn request_load(s: &mut App, explicit: bool, mut tx: Option<&mut Tx>)
 }
 
 pub(super) fn maybe_schedule_background_load(s: &App) {
-    if !has_external_demand(s) { return; }
+    if !has_external_demand(s) {
+        let disarm_and_poll = s.kernel.slots.try_untracked(&COMPOSER_INPUT_SPLIT).is_some_and(|st| {
+            let a = &st.attach;
+            if !a.is_settled_terminal() && (a.phase.is_requested() || a.is_active()) && !a.has_local_demand() {
+                a.wake_gate.disarm();
+                true
+            } else {
+                false
+            }
+        });
+        if disarm_and_poll { schedule_poll_now(s); }
+        return;
+    }
     let should = s.kernel.slots.try_untracked(&COMPOSER_INPUT_SPLIT).is_none_or(|st| {
         st.attach.phase == LoadPhase::Idle && st.attach.slot.is_idle() && !st.attach.queued_bg_load.get()
     });
@@ -655,10 +675,12 @@ pub(super) fn pick_attachment(s: &mut App, tx: &mut Tx) {
     tx.pick_files(options, move |app: &mut App, result, tx: &mut Tx| {
         guard.finish();
         let mapped = result.map_err(|e| e.to_string());
-        if let Some(m) = ready_module(app) {
+        if ready_module(app).is_some() {
             if !origin.is_valid(app, false) { return; }
             if matches!(&mapped, Ok(Some(h)) if !h.is_empty()) && !crate::dropzone::accepts_attachments(app) { return; }
-            (m.handle_picked_file_handles)(app, mapped, tx);
+            // Dispatch via `ComposerInputModule` so its split-`wasm32` field stays meaningfully read;
+            // `ready_module(app)` is `Some` above, so `handle_picked_file_handles` cannot recurse.
+            (super::vtable::attach_only_module().handle_picked_file_handles)(app, mapped, tx);
             return;
         }
         on_picked_handles(app, mapped, origin.clone(), tx);

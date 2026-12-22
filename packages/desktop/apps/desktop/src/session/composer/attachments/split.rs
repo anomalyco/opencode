@@ -77,7 +77,7 @@ pub(crate) fn eager_module() -> ComposerInputModule {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[inline]
-fn ready_input_module(s: &App) -> Option<ComposerInputModule> {
+pub(crate) fn ready_input_module(s: &App) -> Option<ComposerInputModule> {
     let st = s.kernel.slots.try_untracked(&COMPOSER_INPUT_SPLIT)?;
     (st.phase == LoadPhase::Initialized).then(|| st.slot.value().copied()).flatten()
 }
@@ -88,8 +88,13 @@ pub(crate) fn ready_module(s: &App) -> Option<ComposerInputModule> {
     if let Some(m) = ready_input_module(s) {
         return Some(m);
     }
-    // Expose `attach_only_module` only while an upload is active so untouched `App::cancel_upload`
-    // can abort it without loading `composer_input` and `slash_prefetch_ready` stays `false` at rest.
+    // Expose `attach_only_module` while `composer_attachments` is unsettled (so untouched
+    // `dropzone::hover(false)` cancels cold hover loads synchronously with `&mut Tx`) or while an
+    // upload is active with `composer_attachments` ready (so untouched `App::cancel_upload` works
+    // without loading `composer_input`). `slash_prefetch_ready` checks `ready_input_module`.
+    if attach_split::is_unsettled(s) {
+        return Some(vtable::attach_only_module());
+    }
     let has_uploads = !rune::Tracked::untracked(s.composer_ext.attach.queue_tracked()).uploads.is_empty();
     if has_uploads && attach_split::ready_module(s).is_some() {
         return Some(vtable::attach_only_module());
