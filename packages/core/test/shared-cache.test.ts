@@ -96,6 +96,34 @@ describe("SharedCache", () => {
     }),
   )
 
+  it.effect("keeps the last good value only for the failures the caller keeps", () =>
+    Effect.gen(function* () {
+      const cache = yield* SharedCache.Service
+      const remote = { results: [] as string[] }
+      const get = (force?: boolean) =>
+        cache.get({
+          key: "models",
+          force,
+          keep: (error: string) => error !== "revoked",
+          load: Effect.suspend(() => {
+            const result = remote.results.shift() ?? ""
+            return result.startsWith("list") ? Effect.succeed(result) : Effect.fail(result)
+          }),
+        })
+
+      remote.results = ["list", "offline"]
+      expect(yield* get()).toBe("list")
+      expect(yield* get(true)).toBe("list")
+      remote.results = ["revoked"]
+      expect(yield* Effect.flip(get(true))).toBe("revoked")
+      yield* TestClock.adjust("9 minutes")
+      expect(yield* Effect.flip(get())).toBe("revoked")
+      remote.results = ["list2", "offline"]
+      expect(yield* get(true)).toBe("list2")
+      expect(yield* get(true)).toBe("list2")
+    }),
+  )
+
   it.effect("never keeps interrupts or defects, and an interrupted caller leaves the load to the others", () =>
     Effect.gen(function* () {
       const cache = yield* SharedCache.Service

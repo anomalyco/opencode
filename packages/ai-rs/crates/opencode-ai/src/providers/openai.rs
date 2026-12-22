@@ -22,8 +22,9 @@ pub use crate::protocols::openai_embeddings::OpenAiEmbeddingOptions;
 #[cfg(feature = "image")]
 pub use crate::protocols::openai_images::OpenAiImageOptions;
 pub use crate::protocols::openai_responses::{
-    AllowedTools, ContextManagementEntry, OpenAiResponsesOptions, ReasoningContext, ReasoningMode,
-    ServiceTier, StreamOptions, TextVerbosity, Truncation,
+    AllowedTools, ContextManagementEntry, OpenAiResponsesExperimental, OpenAiResponsesOptions,
+    PersistentReasoning, ReasoningContext, ReasoningMode, ServiceTier, StreamOptions,
+    TextVerbosity, Truncation,
 };
 #[cfg(feature = "speech")]
 pub use crate::protocols::openai_speech::OpenAiSpeechOptions;

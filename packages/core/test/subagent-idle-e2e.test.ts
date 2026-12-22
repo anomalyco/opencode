@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "path"
-import { sql } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { AI } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
@@ -356,6 +356,17 @@ const claims = (app: { readonly database: Database.Interface }) =>
       Effect.map((rows) => Object.fromEntries(rows.map((row) => [row.id, row.claimed !== null]))),
     )
 
+const doorbellOf = (app: { readonly database: Database.Interface }, sessionID: Session.ID) =>
+  app.database.db
+    .select({ doorbell: SessionTable.doorbell })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(
+      Effect.orDie,
+      Effect.map((row) => row?.doorbell ?? false),
+    )
+
 const waitForReports = Effect.fnUntraced(function* (
   app: { readonly sessions: Session.Interface },
   sessionID: Session.ID,
@@ -651,7 +662,6 @@ describe("subagent idle reports end to end", () => {
       Effect.gen(function* () {
         const h = yield* harness({
           config: {
-            experimental: { subagent_depth: 2 },
             permissions: [{ action: "*", resource: "*", effect: "allow" }],
           },
         })
@@ -751,6 +761,8 @@ describe("subagent idle reports end to end", () => {
         expect(pending).toMatchObject([{ type: "synthetic", payload: { metadata: { childID: child } } }])
         expect(yield* next.jobs.pendingBackground).toEqual([])
         expect(yield* next.store.listSuspended()).toEqual([])
+        // The admission rang the parent's doorbell in its own transaction, before the acknowledgement.
+        expect(yield* doorbellOf(next, h.parent.id)).toBe(true)
         const parked = yield* next.sessions.create({ location: h.location })
         yield* next.sessions.synthetic({
           sessionID: parked.id,
@@ -766,6 +778,73 @@ describe("subagent idle reports end to end", () => {
       }),
     )
   }
+
+  e2e.live(
+    "cancelling a held child's blocking inbox rows one by one holds until the last and reports to the parent",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness({ config: { experimental: { subagent_join: true } } })
+        yield* h.llm.serve(
+          script({
+            reviewer: [TestLLM.text("held child answer", "turn-1")],
+            build: [TestLLM.text("parent ack", "parent-1")],
+          }),
+        )
+        const child = yield* h.sessions.create({
+          parentID: h.parent.id,
+          title: "join child",
+          agent: Agent.ID.make("reviewer"),
+          model: Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") }),
+        })
+        const grandchild = yield* h.sessions.create({
+          parentID: child.id,
+          title: "blocker",
+          model: Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") }),
+        })
+        const blocker = yield* h.sessions.prompt({
+          sessionID: grandchild.id,
+          id: SessionMessage.ID.make("msg_blocker"),
+          text: "blocking pending prompt",
+          delivery: "queue",
+          resume: false,
+        })
+
+        const launched = yield* h.call("call-launch", { description: "join review", sessionID: child.id })
+        expect(launched).toMatchObject({ status: "completed", metadata: { status: "running" } })
+        yield* h.execution.awaitIdle(child.id)
+        expect(yield* h.jobs.get(child.id)).toMatchObject({ status: "running" })
+        expect(yield* deliveredReports(h, h.parent.id)).toEqual([])
+
+        const childBlocker = yield* h.sessions.prompt({
+          sessionID: child.id,
+          id: SessionMessage.ID.make("msg_blocker_child"),
+          text: "child pending prompt",
+          delivery: "queue",
+          resume: false,
+        })
+
+        yield* h.sessions.cancelInbox({ sessionID: grandchild.id, inboxID: blocker.id })
+        yield* h.execution.awaitIdle(child.id)
+        expect(yield* h.jobs.get(child.id)).toMatchObject({ status: "running" })
+        expect(yield* deliveredReports(h, h.parent.id)).toEqual([])
+        expect((yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")).toHaveLength(1)
+        expect(yield* h.sessions.inbox(child.id)).toMatchObject([{ id: childBlocker.id }])
+        expect(yield* h.sessions.inbox(grandchild.id)).toEqual([])
+
+        yield* h.sessions.cancelInbox({ sessionID: child.id, inboxID: childBlocker.id })
+        yield* waitForReports(h, h.parent.id, 1)
+        const reports = yield* deliveredReports(h, h.parent.id)
+        expect(reports).toHaveLength(1)
+        expect(reports[0]!.text).toContain("held child answer")
+        expect(reports[0]!.metadata).toMatchObject({ source: "subagent", childID: child.id, state: "completed" })
+        yield* h.jobs.wait({ id: child.id })
+        expect(yield* h.jobs.get(child.id)).toBeUndefined()
+        expect(yield* h.jobs.pendingBackground).toEqual([])
+        expect(yield* h.sessions.inbox(child.id)).toEqual([])
+        expect(yield* h.sessions.inbox(grandchild.id)).toEqual([])
+      }),
+    30_000,
+  )
 
   e2e.live(
     "replays the report committed before a crash without running the child again",

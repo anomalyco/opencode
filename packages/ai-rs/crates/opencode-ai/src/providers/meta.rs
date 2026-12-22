@@ -13,6 +13,8 @@ pub(crate) const DEFAULT_BASE_URL: &str = "https://api.meta.ai/v1";
 
 #[cfg(feature = "image")]
 pub use crate::protocols::meta_images::MetaImageOptions;
+#[cfg(feature = "video")]
+pub use crate::protocols::meta_video::MetaVideoOptions;
 
 /// Approximate user location for Meta's hosted `web_search` tool.
 #[derive(Debug, Clone, Default)]
@@ -131,7 +133,7 @@ pub fn image_generation(options: ImageGenerationOptions) -> ToolDefinition {
 
 define_provider_handle! {
     /// Typed Meta Model API provider handle serving Responses (default), Chat Completions,
-    /// Messages, and images.
+    /// Messages, images, and video.
     pub struct Meta;
 }
 impl_provider_default_from_env!(Meta);
@@ -158,6 +160,7 @@ impl_provider_named_api!(
     "Build a Meta Messages model."
 );
 impl_provider_image!(Meta);
+impl_provider_video!(Meta);
 
 impl Meta {
     /// Build the Meta Model API provider reading `META_API_KEY` lazily on each request.
@@ -196,6 +199,12 @@ impl Meta {
         #[cfg(feature = "image")]
         {
             pb = pb.api(crate::protocols::meta_images::api().with(|o| {
+                o.base_url = Some(DEFAULT_BASE_URL.to_owned());
+            }));
+        }
+        #[cfg(feature = "video")]
+        {
+            pb = pb.api(crate::protocols::meta_video::api().with(|o| {
                 o.base_url = Some(DEFAULT_BASE_URL.to_owned());
             }));
         }

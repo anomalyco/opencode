@@ -79,7 +79,7 @@ Members and invitations: Read
 
 Reads of members, tags, and invitations need `members:read`, which every **Full access** and **Read only** key has.
 The three writes are opt-in: **Full access** leaves out `members:write`, `members:tags:write`, and
-`members:roles:write`. A key that writes needs **Custom** with those rows granted. **Member tags** and **Member
+`members:roles:write`. A key that writes needs **Custom** with those rows granted. **Member groups** and **Member
 roles** are separate rows from **Members and invitations**, so a key that can tag people can't invite or remove them
 without those rows too.
 
@@ -277,7 +277,8 @@ it (`409 cannot_remove_self`). Removing an admin without `members:roles:write` r
 
 A tag is a label on a member. Policies and budgets match on tags, directory sync adds a tag for each identity provider
 group, and owners and admins manage the manual ones. Manual tags are the ones named in Console or set through this API.
-Console may show tags as **Groups** in the workspace UI and as **Member groups** on a key's **Member tags** row.
+In Console, open **Team › Groups** to see the groups these tags represent. In the key editor, look for
+**Member groups** to grant `members:tags:write`.
 
 ### List tags
 

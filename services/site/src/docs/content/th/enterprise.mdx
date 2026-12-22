@@ -171,7 +171,8 @@ OpenCode บันทึกข้อมูลรับรองหนึ่ง�
 ### ลักษณะการทำงาน
 
 - การกำหนดค่ามีผลเฉพาะขณะที่นักพัฒนาลงชื่อเข้าใช้อยู่ `opencode auth logout https://ai.company.example` จะนำ
-  การกำหนดค่าออก และจะกลับมาหลังการดึงข้อมูลสำเร็จครั้งแรกเมื่อเข้าสู่ระบบอีกครั้ง
+  การกำหนดค่าออก และจะกลับมาหลังการดึงข้อมูลสำเร็จครั้งแรกเมื่อเข้าสู่ระบบอีกครั้ง หากไม่มีเทอร์มินัลแบบโต้ตอบ
+  ให้ระบุป้ายกำกับหรือ ID ข้อมูลรับรองของบัญชีจาก `opencode auth list` ด้วย
 - OpenCode ดึงการกำหนดค่าระยะไกลหลังการเข้าสู่ระบบแต่ละครั้ง และดึง manifest กับการกำหนดค่าระยะไกลอีกครั้งทุกประมาณ
   10 นาที
 - หากการรีเฟรชล้มเหลว การกำหนดค่าล่าสุดที่ OpenCode อ้างอิงได้จะยังมีผลอยู่
@@ -283,6 +284,9 @@ manifest นี้ส่ง OpenCode ผ่านเกตเวย์ภาย�
 (ดู [การนำไปใช้](#deploy)) หรือใส่ใน `config` ของ manifest
 (ดู [ให้บริการการกำหนดค่าจากโดเมนของคุณ](#serve-config-from-your-domain))
 
+Azure และ Vertex ไม่ต้องใช้ข้อมูลประจำตัว (ดู [Azure](/providers#azure) และ [Vertex](/providers#vertex))
+แต่คุณยังระบุข้อมูลประจำตัวให้ผู้ให้บริการทั้งสองได้
+
 ### การลงชื่อเข้าใช้
 
 - ใน `/connect` ผู้ให้บริการแต่ละรายที่ใช้ข้อมูลประจำตัวนี้จะแสดงเฉพาะ **Sign in with Acme SSO** ส่วนเซิร์ฟเวอร์ MCP
@@ -336,6 +340,7 @@ OpenID Connect โดยใช้ authorization code flow ร่วมกับ 
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -416,10 +421,11 @@ general_settings:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- หลังลงชื่อเข้าใช้ OpenCode จะแสดงเฉพาะโมเดลของทีมที่บุคคลนั้นสังกัด คำขอสำหรับโมเดลอื่นจะล้มเหลวด้วย
+- หลังลงชื่อเข้าใช้ OpenCode จะแสดงโมเดลของทีมที่บุคคลนั้นสังกัด หากบุคคลนั้นอยู่หลายทีม LiteLLM จะแสดงโมเดลของทีมเดียว
+  แต่คำขอสามารถใช้โมเดลของทีมใดก็ได้ที่บุคคลนั้นสังกัด คำขอสำหรับโมเดลที่ไม่อยู่ในทีมใดของบุคคลนั้นจะล้มเหลวด้วย
   `team_model_access_denied` ของ LiteLLM
 - LiteLLM สร้างผู้ใช้เมื่อใช้งานครั้งแรกและนับการใช้จ่ายของผู้ใช้กับทีม
 - กำหนดทีมให้ทุกกลุ่มที่ลงชื่อเข้าใช้ หากไม่มีกลุ่มใดของบุคคลตรงกับทีม LiteLLM จะแสดงทุกโมเดลแต่ปฏิเสธคำขอทั้งหมด
@@ -642,12 +648,15 @@ Tools สำหรับ `browser`
 
 ## เวอร์ชัน
 
-| การกระทำ                                                                       | ต้องใช้        |
-| ------------------------------------------------------------------------------ | -------------- |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3          |
-| `websearch.use`                                                                | 2.2.6          |
-| `tool.use` สำหรับเบราว์เซอร์ในตัว                                              | 2.4.0          |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4          |
-| `experimental.server.pair`                                                     | รุ่นถัดไป      |
+| ฟีเจอร์                                                                                                                  | ต้องใช้   |
+| ------------------------------------------------------------------------------------------------------------------------ | --------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`                                           | 2.2.3     |
+| `websearch.use`                                                                                                          | 2.2.6     |
+| `tool.use` สำหรับเบราว์เซอร์ในตัว                                                                                        | 2.4.0     |
+| `experimental.tool.auto`, `experimental.permission.save`                                                                 | 2.4.4     |
+| `experimental.server.pair`                                                                                               | 2.4.6     |
+| [การลงชื่อเข้าใช้ของบริษัท](#company-sign-in) ด้วย `identities`                                                          | 2.6.0     |
+| [LiteLLM](#litellm) และ [Kong AI Gateway](#kong-ai-gateway)                                                              | 2.6.0     |
+| [Portkey](/providers#portkey) และ [Bifrost](/providers#bifrost) ภายใต้ `experimental.portkey` และ `experimental.bifrost` | 2.6.0     |
 
-ไคลเอนต์รุ่นเก่าจะเพิกเฉยต่อข้อกำหนดเหล่านี้
+ไคลเอนต์รุ่นเก่าจะเพิกเฉยต่อข้อกำหนดและการตั้งค่าเหล่านี้

@@ -68,7 +68,7 @@ mod tests {
     #[test]
     fn every_diff_keybind_is_a_command_or_deprecated() {
         let deprecated = ["diff.toggle", "diff.expand", "diff.expand_all", "diff.collapse", "diff.switch_focus"];
-        let keybinds: Vec<&str> = opencode_ui::keymap::DEFINITIONS
+        let keybinds: Vec<&str> = opencode_tui_ui::keymap::DEFINITIONS
             .iter()
             .map(|definition| definition.name)
             .filter(|name| name.starts_with("diff."))

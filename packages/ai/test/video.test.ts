@@ -213,6 +213,47 @@ describe("ai.video.status / result / cancel", () => {
     }),
   )
 
+  it.effect("parses optional segment render progress and accepts completed status", () =>
+    Effect.gen(function* () {
+      const running = yield* ai.video.status(model, "req_1").pipe(
+        Effect.provide(
+          layer((input) =>
+            Effect.succeed(
+              json(input, {
+                status: "pending",
+                progress: 43.5,
+                window: 2,
+                total_windows: 5,
+                rendered_s: 13,
+                eta_s: 82,
+                phase: "refining",
+                refine_step: 2,
+                refine_total: 4,
+                preview_urls: ["https://video.test/window-1.mp4", "https://video.test/window-2.mp4"],
+              }),
+            ),
+          ),
+        ),
+      )
+      expect(running).toEqual({
+        status: "running",
+        progress: 0.435,
+        window: 2,
+        totalWindows: 5,
+        renderedSeconds: 13,
+        etaSeconds: 82,
+        phase: "refining",
+        refineStep: 2,
+        refineTotal: 4,
+        previewUrls: ["https://video.test/window-1.mp4", "https://video.test/window-2.mp4"],
+      })
+      const completed = yield* ai.video
+        .status(model, "req_1")
+        .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "completed", video: done.video })))))
+      expect(completed).toEqual({ status: "completed" })
+    }),
+  )
+
   it.effect("encodes the job ID into the request path", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
@@ -331,12 +372,33 @@ describe("ai.video.status / result / cancel", () => {
     }),
   )
 
-  it.effect("fails cancel as unsupported without sending a request, since xAI has no cancel endpoint", () =>
+  it.effect("sends DELETE /videos/:id on cancel and treats expired with phase=cancelled as cancelled", () =>
     Effect.gen(function* () {
-      const error = yield* ai.video.cancel(model, "req_1").pipe(Effect.flip)
-      expect(error.reason._tag).toBe("Unsupported")
-      expect(error.message).toContain("cancel")
-    }).pipe(Effect.provide(layer(() => Effect.die("cancel reached the network")))),
+      const calls: Array<Call> = []
+      yield* ai.video.cancel(model, "req_1").pipe(
+        Effect.provide(
+          layer((input) =>
+            Effect.gen(function* () {
+              yield* observe(calls, input)
+              return json(input, { request_id: "req_1", status: "expired", phase: "cancelled" })
+            }),
+          ),
+        ),
+      )
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.method).toBe("DELETE")
+      expect(calls[0]!.url).toContain("/videos/req_1")
+
+      const cancelled = yield* ai.video
+        .status(model, "req_1")
+        .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "expired", phase: "cancelled" })))))
+      expect(cancelled).toEqual({ status: "cancelled" })
+
+      const expired = yield* ai.video
+        .status(model, "req_1")
+        .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "expired" })))))
+      expect(expired).toEqual({ status: "expired" })
+    }),
   )
 })
 

@@ -5,7 +5,7 @@ use opencode_api::generated::{
     LocationRef, PromptFileAttachment, PromptFileSource, SessionMessageAssistantContentItem,
     SessionMessageAssistantTool, SessionMessageInfo, SessionMessageUser, ToolContent,
 };
-use opencode_ui::tool_info::tool_display_content;
+use opencode_tui_ui::tool_info::tool_display_content;
 use opencode_util::path::Flavor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -566,7 +566,7 @@ pub fn content_key(item: &MediaItem) -> Option<std::sync::Arc<str>> {
     if let Some(key) = KEYS.with_borrow(|keys| keys.get(&memo).cloned()) {
         return Some(key);
     }
-    let bytes = opencode_ui::prompt_input::attach::data_uri(&item.uri)?;
+    let bytes = opencode_tui_ui::prompt_input::attach::data_uri(&item.uri)?;
     let key: std::sync::Arc<str> = format!("sha256:{}", opencode_util::hash::sha256_hex(&bytes)).into();
     KEYS.with_borrow_mut(|keys| {
         if keys.len() >= 1024 {

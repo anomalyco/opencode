@@ -171,7 +171,14 @@ const configuredModel = (providerID: string, model: string) => ({
 })
 
 const registered = Tool.Service.use((registry) => registry.list()).pipe(
-  Effect.map((tools) => tools.some((tool) => tool.name === ImageGenerateTool.name && tool.options?.codemode === true)),
+  Effect.map((tools) =>
+    tools.some(
+      (tool) =>
+        tool.name === ImageGenerateTool.name &&
+        typeof tool.options?.codemode === "object" &&
+        tool.options.codemode.pinned === true,
+    ),
+  ),
 )
 // Catalog and config changes reach the tool through events, so wait for them instead of a fixed delay.
 const until = (expected: boolean) =>
@@ -680,6 +687,44 @@ describe("generate_image", () => {
       const photoJpg = path.join(directory, "photo.jpg")
       expect(yield* notice(mislabeled)).toContain(`Image request finished. Saved image: ${photoJpg} (test/painter).`)
       expect(yield* Effect.promise(() => Bun.file(photoJpg).exists())).toBe(true)
+    }),
+  )
+
+  it.live("accepts up to 16 reference images and forwards aspect and resolution", () =>
+    Effect.gen(function* () {
+      yield* imageModel("test", "painter")
+      const { run, notice, directory } = yield* setup()
+      const refs: string[] = []
+      for (let i = 0; i < 16; i++) {
+        const name = `ref-${i}.png`
+        yield* Effect.promise(() => fs.writeFile(path.join(directory, name), Buffer.from(PNG, "base64")))
+        refs.push(name)
+      }
+
+      const started = yield* run({
+        prompt: "Combine all references in native 4K",
+        images: refs,
+        aspect: "16:9",
+        resolution: "4K",
+      })
+      yield* notice(started)
+
+      expect(fixture.requests).toHaveLength(1)
+      expect(fixture.requests[0]!.images).toHaveLength(16)
+      expect(fixture.requests[0]!.aspect).toBe("16:9")
+      expect(fixture.requests[0]!.resolution).toBe("4K")
+    }),
+  )
+
+  it.live("rejects an invalid aspect before starting a background job", () =>
+    Effect.gen(function* () {
+      yield* imageModel("test", "painter")
+      const { run } = yield* setup()
+
+      const result = yield* run({ prompt: "bad aspect", aspect: "wide" })
+      expect(result.status).toBe("error")
+      expect(failure(result)).toContain('Invalid aspect "wide"')
+      expect(fixture.requests).toHaveLength(0)
     }),
   )
 })

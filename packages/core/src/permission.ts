@@ -75,6 +75,12 @@ export const Unattended = Context.Reference<Permission.Ruleset | undefined>("@op
 
 export class DeclinedError extends Schema.TaggedError<DeclinedError>()("Permission.DeclinedError", {}) {}
 
+export class CancelledError extends Schema.TaggedError<CancelledError>()("Permission.CancelledError", {}) {
+  override get message() {
+    return "Permission request cancelled because the location shut down."
+  }
+}
+
 export class CorrectedError extends Schema.TaggedError<CorrectedError>()("Permission.CorrectedError", {
   feedback: Schema.String,
 }) {
@@ -181,7 +187,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Pe
 interface Pending {
   readonly request: Request
   readonly agent?: Agent.ID
-  readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError>
+  readonly deferred: Deferred.Deferred<void, DeclinedError | CancelledError | CorrectedError>
 }
 
 const layer = Layer.effect(
@@ -208,7 +214,7 @@ const layer = Layer.effect(
             requestID: item.request.id,
             reply: "reject",
           })
-          .pipe(Effect.ensuring(Deferred.fail(item.deferred, new DeclinedError()))),
+          .pipe(Effect.ensuring(Deferred.fail(item.deferred, new CancelledError()))),
       )
       pending.clear()
     }).pipe(Effect.uninterruptible)
@@ -325,10 +331,10 @@ const layer = Layer.effect(
     const create = (request: Request, agent?: Agent.ID) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
-          const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError>()
+          const deferred = yield* Deferred.make<void, DeclinedError | CancelledError | CorrectedError>()
           const item = { request, agent, deferred }
           if (closed) {
-            yield* Deferred.fail(deferred, new DeclinedError())
+            yield* Deferred.fail(deferred, new CancelledError())
             return item
           }
           if (pending.has(request.id)) return yield* new AlreadyExistsError({ requestID: request.id })
@@ -350,7 +356,7 @@ const layer = Layer.effect(
 
     const assert = Effect.fn("Permission.assert")((input: AssertInput) =>
       Effect.gen(function* () {
-        if (closed) return yield* Effect.die(new DeclinedError())
+        // A running step still borrows this Location after reload. Only creating a prompt needs an open Location.
         const result = yield* evaluateInput(input)
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
@@ -361,12 +367,9 @@ const layer = Layer.effect(
               Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
             )
             return yield* restore(Deferred.await(item.deferred)).pipe(
-              // Deliberate defect tunnel: leaves wrap execution in blanket `mapError`, which
-              // must not convert a user's decline into model-facing tool output. The decline
-              // resurfaces as a typed failure at SessionModelRequest.executeTool. A decline
-              // WITH feedback (CorrectedError) intentionally stays typed so the leaf can turn
-              // it into ToolFailure and the model continues.
-              Effect.catchTag("Permission.DeclinedError", (error) => Effect.die(error)),
+              // Raise defects so tool mapError handlers can't turn a stop into a regular tool result.
+              // SessionModelRequest recovers them. Corrections stay typed so the model gets the feedback.
+              Effect.catchTag(["Permission.DeclinedError", "Permission.CancelledError"], Effect.die),
               // Still pending here means nobody answered: the waiting tool was interrupted (Esc, abort, a
               // cancelled step). Announce it as a reject, or every client that keeps asked requests until
               // `permission.replied` (desktop dock, external dashboards) shows a request that no longer exists.
@@ -396,7 +399,6 @@ const layer = Layer.effect(
     })
 
     const allows = Effect.fn("Permission.allows")(function* (input: AssertInput) {
-      if (closed) return false
       return (yield* evaluateInput(input)).effect === "allow"
     })
 

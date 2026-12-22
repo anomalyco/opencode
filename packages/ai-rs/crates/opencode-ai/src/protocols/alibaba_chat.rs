@@ -147,9 +147,13 @@ impl LanguageProtocol for AlibabaChatProtocol {
                 targets: Some(vec![CacheTarget::System, CacheTarget::Messages]),
             });
 
-        let mut body = openai_chat::encode_request_with(
+        let mut body = openai_chat::encode_request_with_hooks(
             request,
-            openai_chat::EncodeOptions { explicit_cache },
+            &openai_chat::LoweringHooks {
+                explicit_cache,
+                audio_data_url: true,
+                ..Default::default()
+            },
         )?;
 
         if let Some(v) = opts.enable_thinking {

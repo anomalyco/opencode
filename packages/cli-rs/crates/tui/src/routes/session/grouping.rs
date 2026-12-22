@@ -1,21 +1,21 @@
 //! Fold transcript entries into expandable exploration, reasoning, instruction, and activity groups.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use opencode_api::generated::{
     SessionMessageAssistant, SessionMessageAssistantContentItem, SessionMessageAssistantReasoning,
     SessionMessageAssistantTool, SessionMessageAssistantToolState, SessionMessageCompaction,
 };
 use opencode_local::cli_config::{Grouping, Info, Verbosity};
-use opencode_ui::motion::Spinner;
-use opencode_ui::tool_info::{ToolKind, canonical_tool_name, tool_metadata};
+use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::tool_info::{ToolKind, canonical_tool_name, tool_metadata};
 use opentui::widget::Markdown;
 
 use opencode_store::MessageKey;
 
-use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, Spec};
+use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, RowKey, Spec};
 use super::messages::reasoning;
-use opencode_ui::locale::duration;
+use opencode_tui_ui::locale::duration;
 
 use crate::prelude::*;
 
@@ -131,10 +131,22 @@ fn first_ref(nodes: &[Node]) -> Option<(MessageKey, Option<Part>)> {
 
 pub const DEFAULT_VERBOSITY: Verbosity = Verbosity::Low;
 
+/// Whether `info` makes the transcript Quiet (Low verbosity).
+pub fn quiet(info: &Info) -> bool {
+    info.session.as_ref().and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY) == Verbosity::Low
+}
+
 pub struct Settings {
     pub grouping: Cell<bool>,
+    /// The verbosity the reader chose.
     pub verbosity: Cell<Verbosity>,
+    /// What the reader opened or closed: groups by name, compactions by message ID.
     pub expanded: RefCell<HashMap<String, bool>>,
+    /// The message that holds Find's current match. A compaction stays open while it does.
+    pub found: RefCell<Option<String>>,
+    /// `session.details` shows the work Quiet hides, or opens the groups the other verbosities fold, in this view only,
+    /// until the reader folds it again or the verbosity changes.
+    pub revealed: Cell<bool>,
 }
 
 impl Settings {
@@ -143,6 +155,8 @@ impl Settings {
             grouping: Cell::new(true),
             verbosity: Cell::new(DEFAULT_VERBOSITY),
             expanded: RefCell::default(),
+            found: RefCell::default(),
+            revealed: Cell::new(false),
         });
         settings.read(info);
         settings
@@ -154,13 +168,62 @@ impl Settings {
         let verbosity = session.and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY);
         let grouping = self.grouping.replace(grouping) != grouping;
         let verbosity = self.verbosity.replace(verbosity) != verbosity;
+        if verbosity {
+            self.revealed.set(false);
+        }
         grouping || verbosity
     }
 
+    /// Quiet: Low shows the prose and hides the work between it ([`super::quiet`]), or with it revealed shows it open.
+    pub fn quiet(&self) -> bool {
+        self.verbosity.get() == Verbosity::Low
+    }
+
+    /// The classic verbosity whose groups fold the rows: Medium folds as Low and High as Medium.
+    pub fn folds(&self) -> Verbosity {
+        match self.verbosity.get() {
+            Verbosity::Low | Verbosity::Medium => Verbosity::Low,
+            Verbosity::High => Verbosity::Medium,
+        }
+    }
+
+    /// A group starts open only when `session.details` reveals the work (thoughts stay folded unless thinking shows).
     pub fn expanded(&self, id: &str, kind: Kind) -> bool {
-        self.expanded.borrow().get(id).copied().unwrap_or(
-            self.verbosity.get() == Verbosity::High && matches!(kind, Kind::Exploration | Kind::Instructions),
-        )
+        self.expanded.borrow().get(id).copied().unwrap_or(self.revealed.get() && kind != Kind::Reasoning)
+    }
+
+    /// Shows or folds the work the verbosity hides or folds. Each time it opens or folds afresh: the folds the reader
+    /// made in it go, but their thoughts' and the compactions', which are kept by message ID alone.
+    pub fn reveal(&self) {
+        let revealed = !self.revealed.get();
+        self.revealed.set(revealed);
+        let quiet = self.quiet();
+        // Hidden again, Quiet's work shows no group.
+        if quiet && !revealed {
+            return;
+        }
+        self.expanded.borrow_mut().retain(|name, _| {
+            let mut fields = name.rsplit('\u{1f}');
+            let (level, kind) = (fields.next(), fields.next());
+            match kind {
+                None => true,
+                Some(kind) if kind == Kind::Reasoning.name() => true,
+                // Quiet's groups alone are activity groups or nest below one; the other verbosities' folds stay.
+                Some(kind) if quiet => level == Some("0") && kind != Kind::Activity.name(),
+                Some(_) => false,
+            }
+        });
+    }
+
+    pub fn compaction_expanded(&self, id: &str) -> bool {
+        self.found.borrow().as_deref() == Some(id)
+            || self.expanded.borrow().get(id).copied().unwrap_or(self.verbosity.get() == Verbosity::High)
+    }
+
+    /// Keeps the reader's choice, which wins over Find's until it comes to another match.
+    pub fn set_expanded(&self, id: String, open: bool) {
+        self.found.borrow_mut().take_if(|found| *found == id);
+        self.expanded.borrow_mut().insert(id, open);
     }
 
     /// [`Self::expanded`] for a group ID, named only when the reader opened or closed some group.
@@ -182,7 +245,12 @@ impl Settings {
 
     /// `rowWeight`: the entries a row renders. A closed group renders its header only.
     pub fn weight(&self, spec: &Spec, hide_thinking: bool, messages: &Messages<'_>) -> usize {
-        let Spec::Group(group) = spec else { return 1 };
+        let group = match spec {
+            Spec::Group(group) => group,
+            // One line beside a paragraph, which weighs for both: a tail of short replies still fills the view.
+            Spec::Reply(_) => return 0,
+            _ => return 1,
+        };
         self.group_weight(group, 0, hide_thinking, messages)
     }
 
@@ -252,6 +320,20 @@ pub fn project(rows: Vec<Spec>, index: Messages<'_>, verbosity: Verbosity) -> Ve
     out
 }
 
+/// Quiet's revealed work as the rows of one activity group: thoughts, reads and instructions in groups of their kind,
+/// the other calls as rows of their own.
+pub fn nest(specs: Vec<Spec>, index: Messages<'_>) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    for spec in specs {
+        let path = match path(&spec, index, Verbosity::Low).0 {
+            [Kind::Activity, rest @ ..] => rest,
+            _ => &[],
+        };
+        append_child(&mut nodes, spec, path);
+    }
+    nodes
+}
+
 /// `partitionPending`: moves the exploration tools waiting on a permission request (by tool call ID) to the end
 /// of their group, keeping the order otherwise, and records the waiting rows of exploration, activity and agent
 /// groups, so a blocked `subagent` call shows outside a closed `→ Launched` line.
@@ -317,7 +399,7 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
             let message = index.get(*key);
             // A running compaction is pending and leaves the group before it open.
             let running = matches!(message, Some(SessionMessageInfo::Compaction(SessionMessageCompaction::Running(_))));
-            let path: &[Kind] = if instruction_paths(message).is_empty() {
+            let path: &[Kind] = if !has_instruction_paths(message) {
                 &[]
             } else if low {
                 &[Kind::Activity, Kind::Instructions]
@@ -395,17 +477,20 @@ fn reasoning_done(spec: &Spec, index: Messages<'_>) -> bool {
 }
 
 pub fn instruction_paths(message: Option<&SessionMessageInfo>) -> Vec<String> {
-    let Some(SessionMessageInfo::Synthetic(message)) = message else { return Vec::new() };
-    let Some(instruction) =
-        message.metadata.as_ref().and_then(|metadata| metadata.get("instruction")).and_then(|value| value.as_object())
-    else {
-        return Vec::new();
-    };
-    instruction
-        .get("paths")
-        .and_then(|paths| paths.as_array())
-        .map(|paths| paths.iter().filter_map(|path| path.as_str().map(str::to_owned)).collect())
-        .unwrap_or_default()
+    instruction_entries(message).filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+/// Whether [`instruction_paths`] has any, without collecting them.
+pub fn has_instruction_paths(message: Option<&SessionMessageInfo>) -> bool {
+    instruction_entries(message).any(Value::is_string)
+}
+
+/// The entries of the paths an instruction message read in.
+fn instruction_entries(message: Option<&SessionMessageInfo>) -> std::slice::Iter<'_, Value> {
+    let Some(SessionMessageInfo::Synthetic(message)) = message else { return Default::default() };
+    let instruction = message.metadata.as_ref().and_then(|metadata| metadata.get("instruction"));
+    let paths = instruction.and_then(Value::as_object).and_then(|instruction| instruction.get("paths"));
+    paths.and_then(Value::as_array).map_or_else(Default::default, |paths| paths.iter())
 }
 
 pub fn exploration_label(tools: &[&SessionMessageAssistantTool], completed: bool) -> String {
@@ -578,15 +663,15 @@ struct Inner {
 }
 
 #[derive(Clone, PartialEq)]
-struct Header {
-    icon: &'static str,
-    label: String,
-    spinner: bool,
-    color: HeaderColor,
+pub struct Header {
+    pub icon: &'static str,
+    pub label: String,
+    pub spinner: bool,
+    pub color: HeaderColor,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum HeaderColor {
+pub enum HeaderColor {
     Muted,
     Base,
     /// Finished reasoning: warning, dimmed unless hovered or open.
@@ -654,7 +739,7 @@ impl GroupView {
             let open = inner.settings.expanded(&id, kind);
             inner.settings.expanded.borrow_mut().insert(id, !open);
             // Only the Low summary keeps its line, as in TS (`toggle(event.currentTarget)`).
-            let held = (kind == Kind::Activity).then_some(group);
+            let held = (kind == Kind::Activity).then_some(RowKey::Group(group));
             inner.events.send(RowEvent::Toggled { held, closed: inner.body_rows() });
         }));
         if level == 0 {
@@ -678,19 +763,11 @@ impl GroupView {
         if !inner.open.get() {
             return None;
         }
-        let group = inner.id.borrow().as_ref()?.0;
+        let (group, name) = inner.id.borrow().clone()?;
         let header = inner.painted.borrow().as_ref()?.0.clone();
         let (top, body) = (inner.header.rect(), inner.body.rect());
         let (end, x) = (body.screen_y + f64::from(body.height), top.screen_x + f64::from(INDENT));
-        Some(Open { group, header, top: top.screen_y, end, x })
-    }
-
-    /// Closes the group, as a click on its header does, without holding its line.
-    pub fn close(&self) {
-        let inner = &self.0;
-        let Some((_, id)) = inner.id.borrow().clone() else { return };
-        inner.settings.expanded.borrow_mut().insert(id, false);
-        inner.events.send(RowEvent::Toggled { held: None, closed: inner.body_rows() });
+        Some(Open { row: RowKey::Group(group), name, header, top: top.screen_y, end, x, closed: inner.body_rows() })
     }
 
     pub fn restyle(&self, cx: &Context<'_>) {
@@ -800,7 +877,7 @@ impl GroupView {
         let header = Header {
             icon: if expanded { "-" } else { "+" },
             label,
-            spinner: !completed,
+            spinner: !completed && self.0.spins(),
             color: if completed { HeaderColor::Warning { open: expanded } } else { HeaderColor::Base },
         };
         (Some(header), expanded.then_some(Mode::Thought))
@@ -837,7 +914,7 @@ impl GroupView {
         let header = Header {
             icon: if completed { "→" } else { "✱" },
             label: exploration_label(&tools, completed),
-            spinner: !completed,
+            spinner: !completed && self.0.spins(),
             color: HeaderColor::Muted,
         };
         (Some(header), expanded.then_some(Mode::Tool))
@@ -872,7 +949,7 @@ impl GroupView {
         let header = Header {
             icon: if expanded { "−" } else { "+" },
             label,
-            spinner: !expanded && active,
+            spinner: !expanded && active && self.0.spins(),
             color: HeaderColor::Muted,
         };
         (Some(header), expanded.then_some(Mode::Normal))
@@ -943,7 +1020,7 @@ impl GroupView {
         let header = Header {
             icon: if expanded { "−" } else { "→" },
             label,
-            spinner: !expanded && tools.iter().any(running),
+            spinner: !expanded && tools.iter().any(running) && self.0.spins(),
             color: HeaderColor::Base,
         };
         (Some(header), expanded.then_some(Mode::Normal))
@@ -1002,6 +1079,11 @@ fn instruction_files(cx: &Context<'_>, entries: &[&Spec]) -> usize {
 }
 
 impl Inner {
+    /// A running group's header spins, except in Quiet, where the live line alone does.
+    fn spins(&self) -> bool {
+        !self.settings.quiet()
+    }
+
     /// The rows below the header that the open body and its margin take, which closing the group takes away.
     fn body_rows(&self) -> f32 {
         if !self.open.get() {
@@ -1040,15 +1122,24 @@ impl Inner {
     ) {
         let waiting = |node: &Node| matches!(node, Node::Entry(spec) if pending.contains(spec));
         let mut children = store.borrow_mut();
-        let mut old = std::mem::take(&mut *children);
+        let mut old = VecDeque::from(std::mem::take(&mut *children));
+        // The children mount again only when one came or moved: those that stay in order stay in place.
+        let mut moved = false;
         for (index, node) in nodes.iter().enumerate() {
             if waiting(node) {
                 continue;
             }
             let level = self.level + 1;
             let Some(key) = ChildKey::new(node, mode, level) else { continue };
-            let (key, child) = match old.iter().position(|(other, _)| *other == key) {
-                Some(position) => old.remove(position),
+            let kept = match old.front().is_some_and(|(other, _)| *other == key) {
+                true => old.pop_front(),
+                false => {
+                    moved = true;
+                    old.iter().position(|(other, _)| *other == key).and_then(|position| old.remove(position))
+                }
+            };
+            let (key, child) = match kept {
+                Some(kept) => kept,
                 None => {
                     let child = match node {
                         Node::Entry(_) if mode == Mode::Thought => Child::Thought(Thought::new(cx)),
@@ -1088,6 +1179,9 @@ impl Inner {
         }
         for (_, child) in &old {
             child_root(child).detach();
+        }
+        if !moved {
+            return;
         }
         target.clear();
         for (_, child) in children.iter() {
@@ -1159,15 +1253,19 @@ fn stuck_surface(theme: &Theme, hover: bool) -> Color {
     opaque(if hover { theme.background.raised.max } else { theme.background.raised.high })
 }
 
-/// An open group's header and where it is on screen ([`GroupView::open`]).
+/// An open group's or compaction's header and where it is on screen ([`GroupView::open`]).
 pub struct Open {
-    pub group: GroupId,
-    header: Header,
+    pub row: RowKey,
+    /// What [`Settings::expanded`] keeps its state under.
+    pub name: String,
+    pub header: Header,
     /// The header's top line, and where its icon starts.
     pub top: f64,
     pub x: f64,
     /// The line after the body.
     pub end: f64,
+    /// The rows the body takes with it when it closes.
+    pub closed: f32,
 }
 
 /// A one-line copy of an open group's header over the transcript's first line, while the real header is above the
@@ -1179,19 +1277,22 @@ struct StuckInner {
     app: App,
     theme: Live,
     root: View,
+    /// From the left edge to the icon, which lines the copy up with the header.
+    lead: View,
     /// The header's icon and label.
     line: View,
     /// From the label to the right edge.
     rule: View,
     painted: RefCell<Option<(Header, Painted)>>,
     hover: Cell<bool>,
-    group: Cell<Option<GroupId>>,
-    /// The left padding that lines the copy up with the header.
-    indent: Cell<f64>,
+    row: Cell<Option<RowKey>>,
+    /// The icon's column, and whether a rule leads up to it, as on a compaction's line.
+    place: Cell<(f64, bool)>,
 }
 
 impl Stuck {
     pub fn new(app: &App, theme: Live) -> Self {
+        let lead = View::new(app).height(1).shrink(0.0).margin_edge(Edge::Right, 1);
         let line = View::new(app).shrink(0.0);
         let rule = View::new(app).height(1).grow(1.0).margin_edge(Edge::Left, 1).border_sides(Sides::TOP);
         let root = View::new(app)
@@ -1204,18 +1305,20 @@ impl Stuck {
             .z_index(1)
             .mouse_pointer(MousePointer::POINTER)
             .visible(false)
+            .child(&lead)
             .child(&line)
             .child(&rule);
         let inner = Rc::new(StuckInner {
             app: app.clone(),
             theme,
             root,
+            lead,
             line,
             rule,
             painted: RefCell::default(),
             hover: Cell::new(false),
-            group: Cell::new(None),
-            indent: Cell::new(-1.0),
+            row: Cell::new(None),
+            place: Cell::new((-1.0, false)),
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
             inner.hover.set(hovered);
@@ -1231,19 +1334,21 @@ impl Stuck {
         &self.0.root
     }
 
-    /// The group whose header the line shows.
-    pub fn group(&self) -> Option<GroupId> {
-        self.0.group.get()
+    /// The row whose header the line shows.
+    pub fn row(&self) -> Option<RowKey> {
+        self.0.row.get()
     }
 
     /// Shows `open`'s header, its left edge `indent` cells into the line, or hides the line.
     pub fn show(&self, open: Option<(Open, f64)>) {
         let inner = &self.0;
-        inner.group.set(open.as_ref().map(|(open, _)| open.group));
+        inner.row.set(open.as_ref().map(|(open, _)| open.row));
         inner.root.visible(open.is_some());
         let Some((open, indent)) = open else { return };
-        if inner.indent.replace(indent) != indent {
-            inner.root.padding_edge(Edge::Left, indent.max(0.0) as f32);
+        let ruled = matches!(open.row, RowKey::Message(_));
+        if inner.place.replace((indent, ruled)) != (indent, ruled) {
+            let sides = if ruled { Sides::TOP } else { Sides::NONE };
+            inner.lead.width((indent - 1.0).max(0.0) as f32).border_sides(sides);
         }
         // A scroll calls this on every move; only a changed header paints.
         if inner.painted.borrow().as_ref().is_some_and(|(shown, _)| *shown == open.header) {
@@ -1257,6 +1362,7 @@ impl Stuck {
         let inner = &self.0;
         let theme = inner.theme.get();
         inner.root.bg(stuck_surface(&theme, inner.hover.get()));
+        inner.lead.border_color(theme.border.base);
         inner.rule.border_color(theme.border.base);
         recolor(&inner.painted, &theme, inner.hover.get());
     }
@@ -1281,7 +1387,7 @@ struct Thought {
 impl Thought {
     fn new(cx: &Context<'_>) -> Self {
         let markdown =
-            opencode_ui::markdown::view(cx.app, cx.theme, cx.thinking_syntax, cx.renderers, cx.conceal, true)
+            opencode_tui_ui::markdown::view(cx.app, cx.theme, cx.thinking_syntax, cx.renderers, cx.conceal, true)
                 .colors(thought_colors(cx.theme));
         let bar = View::new(cx.app)
             .border(BorderStyle::Heavy)
@@ -1295,7 +1401,7 @@ impl Thought {
 
     fn restyle(&self, cx: &Context<'_>) {
         self.bar.border_color(cx.theme.decrease(&cx.theme.background.raised.base, 1));
-        opencode_ui::markdown::restyle(&self.markdown, cx.theme, thought_colors(cx.theme), cx.thinking_syntax);
+        opencode_tui_ui::markdown::restyle(&self.markdown, cx.theme, thought_colors(cx.theme), cx.thinking_syntax);
     }
 
     fn update(&self, message: &SessionMessageAssistant, part: &SessionMessageAssistantReasoning, conceal: bool) {
@@ -1315,7 +1421,7 @@ impl Thought {
 }
 
 fn thought_colors(theme: &Theme) -> opentui::widget::MarkdownColors {
-    opentui::widget::MarkdownColors { text: theme.text.muted, ..opencode_ui::markdown::colors(theme) }
+    opentui::widget::MarkdownColors { text: theme.text.muted, ..opencode_tui_ui::markdown::colors(theme) }
 }
 
 #[cfg(test)]
@@ -1394,6 +1500,57 @@ mod tests {
         assert_eq!((activity.kind, activity.size), (Kind::Activity, 5));
         assert!(matches!(&activity.children[0], Node::Group(group) if group.kind == Kind::Reasoning));
         assert!(matches!(&activity.children[2], Node::Entry(_)));
+    }
+
+    #[test]
+    fn verbosity_shifts_each_level_one_step_and_details_opens_its_folds() {
+        let info = |verbosity: &str| {
+            let text = json!({ "session": { "verbosity": verbosity } });
+            opencode_local::cli_config::decode_text(&text.to_string()).unwrap()
+        };
+        for (verbosity, folds) in [("low", Verbosity::Low), ("medium", Verbosity::Low), ("high", Verbosity::Medium)] {
+            let settings = Settings::new(&info(verbosity));
+            assert_eq!((settings.folds(), settings.quiet()), (folds, verbosity == "low"), "{verbosity}");
+        }
+        // The graduated `quiet-transcript` key in cli.json is preserved and ignored.
+        for flag in [false, true] {
+            let decoded = opencode_local::cli_config::decode_text(
+                &json!({ "experimental": { "quiet-transcript": flag } }).to_string(),
+            )
+            .unwrap();
+            assert_eq!(decoded.to_value()["experimental"]["quiet-transcript"], json!(flag));
+            assert!(quiet(&decoded) && Settings::new(&decoded).quiet());
+        }
+        // At High the reads stay folded as classic Medium's do, and compactions still open by default.
+        let settings = Settings::new(&info("high"));
+        assert!(!settings.expanded("read", Kind::Exploration) && settings.compaction_expanded("msg_c"));
+        // Details opens all but the thoughts, and drops the reader's own folds but those of thoughts and compactions.
+        let thought = "msg_2\u{1f}reasoning:0\u{1f}reasoning\u{1f}0".to_owned();
+        let read = "msg_2\u{1f}tool:call_1\u{1f}exploration\u{1f}0".to_owned();
+        settings.expanded.borrow_mut().extend([
+            (thought.clone(), true),
+            (read.clone(), false),
+            ("msg_c".into(), false),
+        ]);
+        settings.reveal();
+        assert!(settings.expanded("other", Kind::Activity) && !settings.expanded("other", Kind::Reasoning));
+        assert!(settings.expanded(&read, Kind::Exploration) && settings.expanded(&thought, Kind::Reasoning));
+        assert!(!settings.compaction_expanded("msg_c"));
+        settings.reveal();
+        assert!(!settings.expanded("other", Kind::Activity));
+        // Another verbosity folds them again.
+        settings.reveal();
+        assert!(settings.read(&info("medium")) && !settings.revealed.get());
+        // In Quiet the revealed groups' folds go, but a thought's in them and the other levels' folds stay.
+        let settings = Settings::new(&info("low"));
+        let nested = "msg_2\u{1f}reasoning:0\u{1f}reasoning\u{1f}1".to_owned();
+        let activity = "msg_2\u{1f}tool:call_1\u{1f}activity\u{1f}0".to_owned();
+        let entries = [(nested.clone(), true), (activity.clone(), false), (read.clone(), false)];
+        settings.expanded.borrow_mut().extend(entries);
+        settings.reveal();
+        let mut kept: Vec<String> = settings.expanded.borrow().keys().cloned().collect();
+        kept.sort();
+        assert_eq!(kept, [nested, read]);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { Model } from "@opencode/schema/model"
+import { inheritedSettings } from "./model/inherit.js"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
 import { Context, Effect, Layer, Schema, Stream } from "effect"
@@ -47,6 +48,12 @@ export const Cost = Model.Cost
 
 export const Type = Model.Type
 export type Type = Model.Type
+
+export const RealtimeAuth = Model.RealtimeAuth
+export type RealtimeAuth = Model.RealtimeAuth
+
+export const Realtime = Model.Realtime
+export type Realtime = Model.Realtime
 
 export const Ref = Model.Ref
 export type Ref = typeof Ref.Type
@@ -259,7 +266,7 @@ const layer = Layer.effect(
                         ? model.compatibility
                         : { ...provider.compatibility, ...model.compatibility },
                     settings: Provider.mergeOverlay(
-                      Provider.modelSettings(provider?.settings),
+                      Provider.modelSettings(inheritedSettings(provider, model.package)),
                       Provider.modelSettings(model.settings),
                     ),
                     headers: Provider.mergeHeaders(provider?.headers, model.headers),
@@ -419,6 +426,14 @@ export function supportsText(model: Pick<Info, "capabilities">) {
     (model.capabilities.input.length === 0 || model.capabilities.input.some((item) => item.startsWith("text"))) &&
     (model.capabilities.output.length === 0 || model.capabilities.output.some((item) => item.startsWith("text")))
   )
+}
+
+export function supportsAudio(model: Pick<Info, "capabilities">) {
+  return model.capabilities.input.some((item) => item.startsWith("audio"))
+}
+
+export function supportsImage(model: Pick<Info, "capabilities">) {
+  return model.capabilities.input.some((item) => item.startsWith("image"))
 }
 
 export function compatibility(input: unknown): Compatibility | undefined {

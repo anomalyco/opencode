@@ -1,5 +1,6 @@
 import { Effect, Schema, SchemaAST, SchemaGetter } from "effect"
 import { Api } from "../api.js"
+import { Media } from "../media.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { AIError, StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
@@ -109,6 +110,13 @@ type State = {
 
 const TOOL_CHOICE = { auto: undefined, none: "NONE", required: "REQUIRED", tool: "REQUIRED" } as const
 
+const lowerImage = Effect.fnUntraced(function* (media: Media.Asset) {
+  if (media.kind !== "image")
+    return yield* ProviderShared.invalidRequest(`Cohere Chat does not support media type ${media.mediaType}`)
+  const url = ProviderShared.mediaUrl(media) ?? (yield* ProviderShared.requireInlineMedia("Cohere Chat", media)).dataUrl
+  return { type: "image_url" as const, image_url: { url } }
+})
+
 const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMRequest) {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
@@ -132,9 +140,18 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
       for (const part of message.content) {
         if (part.type !== "tool-result")
           return yield* ProviderShared.unsupportedContent("Cohere Chat", "tool", ["tool-result"])
-        if (part.result.type === "content" && part.result.value.some((item) => item.type === "file"))
-          return yield* ProviderShared.invalidRequest("Cohere Chat does not support file content in tool results")
-        messages.push({ role: "tool", tool_call_id: part.id, content: ProviderShared.toolResultText(part) })
+        if (part.result.type !== "content" || !part.result.value.some((item) => item.type === "file")) {
+          messages.push({ role: "tool", tool_call_id: part.id, content: ProviderShared.toolResultText(part) })
+          continue
+        }
+        // Command A+ accepts image_url in tool messages, even though the v2 schema only lists text and documents.
+        const content: Content[] = []
+        for (const item of part.result.value) {
+          content.push(
+            item.type === "text" ? { type: "text", text: item.text } : yield* lowerImage(Media.fromToolFile(item)),
+          )
+        }
+        messages.push({ role: "tool", tool_call_id: part.id, content })
       }
       continue
     }
@@ -156,11 +173,8 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
         calls.push({ id: part.id, type: "function", function: { name: part.name, arguments: args } })
         continue
       }
-      if (message.role === "user" && part.type === "media" && part.media.mediaType.startsWith("image/")) {
-        const url =
-          ProviderShared.mediaUrl(part.media) ??
-          (yield* ProviderShared.requireInlineMedia("Cohere Chat", part.media)).dataUrl
-        content.push({ type: "image_url", image_url: { url } })
+      if (message.role === "user" && part.type === "media") {
+        content.push(yield* lowerImage(part.media))
         continue
       }
       return yield* ProviderShared.unsupportedContent(

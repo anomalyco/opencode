@@ -29,7 +29,9 @@ use crate::protocols::shared::{
     flatten_tools, json_number_f64, subtract_tokens, tool_call_from_json_text, tool_result_text,
     total_tokens, wrap_system_update,
 };
-use crate::protocols::{anthropic_messages, gemini, google_interactions, openai_chat};
+use crate::protocols::{
+    anthropic_messages, gemini, google_interactions, mistral_content, openai_chat,
+};
 use crate::provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -108,7 +110,7 @@ fn service_tier_header(request: &Request) -> BTreeMap<String, String> {
 
 define_provider_handle! {
     /// Typed Google Vertex AI provider handle serving Gemini GenerateContent, Interactions,
-    /// OpenAI Chat/Responses, Anthropic Messages, Mistral, images, embeddings, speech, and
+    /// OpenAI Chat/Responses, Anthropic Messages, Mistral, images, decisions, embeddings, speech, and
     /// transcription.
     ///
     /// Model constructors return `Result<Model>` because Vertex resolves regional/project/Express
@@ -178,6 +180,22 @@ impl GoogleVertex {
     pub fn mistral(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
         self.inner
             .try_model_with(model_id, ModelDefinition::api("mistral-chat"))
+    }
+
+    /// Build a Vertex decision [`Model`].
+    #[cfg(feature = "decision")]
+    pub fn decision(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner.try_decision(model_id)
+    }
+
+    /// Build a Vertex decision [`Model`] with explicit overrides.
+    #[cfg(feature = "decision")]
+    pub fn decision_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_decision_with(model_id, definition)
     }
 
     /// Build a Vertex default image [`Model`].
@@ -594,6 +612,13 @@ impl GoogleVertexBuilder {
                     o.auth = Some(express_or_oauth_auth.clone());
                 });
             builder = builder.api(google_img_api).api(interactions_img_api);
+        }
+        #[cfg(feature = "decision")]
+        {
+            builder = builder.api(crate::protocols::google_decisions::api().with(|o| {
+                o.base_url_fn = Some(interactions_url);
+                o.auth = Some(express_or_oauth_auth.clone());
+            }));
         }
         #[cfg(feature = "embedding")]
         {
@@ -1439,54 +1464,7 @@ impl LanguageProtocol for VertexMistralProtocol {
                         );
                     }
                 }
-                Message::User(user) => {
-                    if user
-                        .content
-                        .iter()
-                        .all(|p| matches!(p, UserContentPart::Text(_)))
-                    {
-                        let text: String = user
-                            .content
-                            .iter()
-                            .filter_map(|p| match p {
-                                UserContentPart::Text(t) => Some(t.text.as_str()),
-                                _ => None,
-                            })
-                            .collect();
-                        messages.push(json!({ "role": "user", "content": text }));
-                    } else {
-                        let mut parts = Vec::new();
-                        for p in &user.content {
-                            match p {
-                                UserContentPart::Text(t) => {
-                                    parts.push(json!({ "type": "text", "text": t.text }));
-                                }
-                                UserContentPart::Media(m) => {
-                                    let url = m.media.wire_url().ok_or_else(|| {
-                                        AiError::invalid_request(
-                                            "Mistral Chat requires inline media or a URL",
-                                        )
-                                    })?;
-                                    let mime = m.media.media_type.to_ascii_lowercase();
-                                    if mime.starts_with("image/") {
-                                        parts
-                                            .push(json!({ "type": "image_url", "image_url": url }));
-                                    } else if mime == "application/pdf" {
-                                        parts.push(
-                                            json!({ "type": "document_url", "document_url": url }),
-                                        );
-                                    } else {
-                                        return Err(AiError::invalid_request(format!(
-                                            "Mistral Chat does not support media type {}",
-                                            m.media.media_type
-                                        )));
-                                    }
-                                }
-                            }
-                        }
-                        messages.push(json!({ "role": "user", "content": parts }));
-                    }
-                }
+                Message::User(user) => messages.push(mistral_content::user(user)?),
                 Message::Assistant(assistant) => {
                     let mut text = String::new();
                     let mut tool_calls = Vec::new();
@@ -1523,7 +1501,7 @@ impl LanguageProtocol for VertexMistralProtocol {
                             "role": "tool",
                             "tool_call_id": normalize_mistral_tool_id(&tr.id),
                             "name": tr.name,
-                            "content": tool_result_text(tr),
+                            "content": mistral_content::tool(tr)?,
                         }));
                     }
                 }

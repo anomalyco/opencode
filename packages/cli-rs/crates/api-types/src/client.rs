@@ -71,6 +71,12 @@ pub fn plugin_gui(input: &PluginGuiInput) -> Call<PluginGuiOutput> {
         call.query("location", value);
     }
     call.query("id", &input.id);
+    if let Some(value) = &input.include {
+        call.query("include", value);
+    }
+    if let Some(value) = &input.revision {
+        call.query("revision", value);
+    }
     call
 }
 
@@ -418,10 +424,16 @@ pub fn session_inbox_update(input: &SessionInboxUpdateInput) -> Call<()> {
 
 /// `POST /api/session/:sessionID/generate` (`generate`)
 pub fn session_generate(input: &SessionGenerateInput) -> Call<SessionGenerateOutput> {
-    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 503]);
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 502, 503]);
     call.path = format!("/api/session/{}/generate", call.param(&input.session_id));
     call.object();
     call.field("prompt", &input.prompt);
+    if let Some(value) = &input.files {
+        call.field("files", value);
+    }
+    if let Some(value) = &input.skills {
+        call.field("skills", value);
+    }
     call
 }
 
@@ -606,6 +618,37 @@ pub fn experimental_session_context_raw(
     call
 }
 
+/// `GET /api/experimental/session/:sessionID/asset` (`asset`)
+pub fn experimental_session_asset(input: &ExperimentalSessionAssetInput) -> Call<ExperimentalSessionAssetOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Json, 200, &[400, 401, 404, 500, 503]);
+    call.path = format!("/api/experimental/session/{}/asset", call.param(&input.session_id));
+    if let Some(value) = &input.r#type {
+        call.query("type", value);
+    }
+    if let Some(value) = &input.order {
+        call.query("order", value);
+    }
+    if let Some(value) = &input.counts {
+        call.query("counts", value);
+    }
+    if let Some(value) = &input.source {
+        call.query("source", value);
+    }
+    if let Some(value) = &input.message_id {
+        call.query("messageID", value);
+    }
+    if let Some(value) = &input.distinct {
+        call.query("distinct", value);
+    }
+    if let Some(value) = &input.limit {
+        call.query("limit", value);
+    }
+    if let Some(value) = &input.cursor {
+        call.query("cursor", value);
+    }
+    call
+}
+
 /// `GET /api/experimental/session/:sessionID/instructions/entries` (`instructions.entry.list`)
 pub fn experimental_session_instructions_entry_list(
     input: &ExperimentalSessionInstructionsEntryListInput,
@@ -782,11 +825,17 @@ pub fn experimental_generate_transcription(
     call.object();
     call.field("model", &input.model);
     call.field("audio", &input.audio);
+    if let Some(value) = &input.images {
+        call.field("images", value);
+    }
     if let Some(value) = &input.language {
         call.field("language", value);
     }
     if let Some(value) = &input.prompt {
         call.field("prompt", value);
+    }
+    if let Some(value) = &input.timestamps {
+        call.field("timestamps", value);
     }
     call
 }
@@ -1963,42 +2012,6 @@ pub fn experimental_artifacts_view(input: &ExperimentalArtifactsViewInput) -> Ca
     call
 }
 
-/// `GET /api/experimental/secret` (`secret.list`)
-pub fn experimental_secret_list(input: &ExperimentalSecretListInput) -> Call<ExperimentalSecretListOutput> {
-    let mut call = Call::new("GET", "/api/experimental/secret".to_owned(), Reply::Data, 200, &[400, 401, 403]);
-    if let Some(value) = &input.project_id {
-        call.query("projectID", value);
-    }
-    if let Some(value) = &input.scope {
-        call.query("scope", value);
-    }
-    call
-}
-
-/// `PUT /api/experimental/secret` (`secret.set`)
-pub fn experimental_secret_set(input: &ExperimentalSecretSetInput) -> Call<ExperimentalSecretSetOutput> {
-    let mut call = Call::new("PUT", "/api/experimental/secret".to_owned(), Reply::Data, 200, &[400, 401, 403]);
-    call.object();
-    call.field("name", &input.name);
-    call.field("value", &input.value);
-    call.field("scope", &input.scope);
-    if let Some(value) = &input.project_id {
-        call.field("projectID", value);
-    }
-    call
-}
-
-/// `DELETE /api/experimental/secret` (`secret.remove`)
-pub fn experimental_secret_remove(input: &ExperimentalSecretRemoveInput) -> Call<()> {
-    let mut call = Call::new("DELETE", "/api/experimental/secret".to_owned(), Reply::Empty, 204, &[400, 401, 403]);
-    call.query("name", &input.name);
-    call.query("scope", &input.scope);
-    if let Some(value) = &input.project_id {
-        call.query("projectID", value);
-    }
-    call
-}
-
 /// `GET /api/experimental/job` (`job.list`)
 pub fn experimental_job_list(input: &ExperimentalJobListInput) -> Call<ExperimentalJobListOutput> {
     let mut call = Call::new("GET", "/api/experimental/job".to_owned(), Reply::Data, 200, &[400, 401, 404]);
@@ -2021,6 +2034,9 @@ pub fn experimental_job_list(input: &ExperimentalJobListInput) -> Call<Experimen
 pub fn experimental_job_cancel(input: &ExperimentalJobCancelInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401]);
     call.path = format!("/api/experimental/job/{}/cancel", call.param(&input.id));
+    if let Some(value) = &input.quiet {
+        call.query("quiet", value);
+    }
     call
 }
 
@@ -2250,6 +2266,11 @@ pub fn experimental_space_unsubscribe(input: &ExperimentalSpaceUnsubscribeInput)
 /// `POST /api/experimental/space/reset` (`space.reset`)
 pub fn experimental_space_reset() -> Call<()> {
     Call::new("POST", "/api/experimental/space/reset".to_owned(), Reply::Empty, 204, &[400, 401])
+}
+
+/// `POST /api/experimental/location/scratch` (`location.scratch`)
+pub fn experimental_location_scratch() -> Call<ExperimentalLocationScratchOutput> {
+    Call::new("POST", "/api/experimental/location/scratch".to_owned(), Reply::Json, 200, &[400, 401, 403, 404, 503])
 }
 
 /// `GET /api/shell` (`list`)
@@ -2565,7 +2586,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         })()),
         "plugin.list" => Some((|| Ok(plugin_list(&PluginListInput { location: field(input, "location")? }).cast()))()),
         "plugin.gui" => Some((|| {
-            Ok(plugin_gui(&PluginGuiInput { location: field(input, "location")?, id: field(input, "id")? }).cast())
+            Ok(plugin_gui(&PluginGuiInput {
+                location: field(input, "location")?,
+                id: field(input, "id")?,
+                include: field(input, "include")?,
+                revision: field(input, "revision")?,
+            })
+            .cast())
         })()),
         "plugin.check" => Some((|| {
             Ok(plugin_check(&PluginCheckInput { location: field(input, "location")?, target: field(input, "target")? })
@@ -2753,6 +2780,8 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(session_generate(&SessionGenerateInput {
                 session_id: field(input, "sessionID")?,
                 prompt: field(input, "prompt")?,
+                files: field(input, "files")?,
+                skills: field(input, "skills")?,
             })
             .cast())
         })()),
@@ -2875,6 +2904,20 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
+        "experimental.session.asset" => Some((|| {
+            Ok(experimental_session_asset(&ExperimentalSessionAssetInput {
+                session_id: field(input, "sessionID")?,
+                r#type: field(input, "type")?,
+                order: field(input, "order")?,
+                counts: field(input, "counts")?,
+                source: field(input, "source")?,
+                message_id: field(input, "messageID")?,
+                distinct: field(input, "distinct")?,
+                limit: field(input, "limit")?,
+                cursor: field(input, "cursor")?,
+            })
+            .cast())
+        })()),
         "experimental.session.instructions.entry.list" => Some((|| {
             Ok(experimental_session_instructions_entry_list(&ExperimentalSessionInstructionsEntryListInput {
                 session_id: field(input, "sessionID")?,
@@ -2955,8 +2998,10 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_generate_transcription(&ExperimentalGenerateTranscriptionInput {
                 model: field(input, "model")?,
                 audio: field(input, "audio")?,
+                images: field(input, "images")?,
                 language: field(input, "language")?,
                 prompt: field(input, "prompt")?,
+                timestamps: field(input, "timestamps")?,
             })
             .cast())
         })()),
@@ -3552,30 +3597,6 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
-        "experimental.secret.list" => Some((|| {
-            Ok(experimental_secret_list(&ExperimentalSecretListInput {
-                project_id: field(input, "projectID")?,
-                scope: field(input, "scope")?,
-            })
-            .cast())
-        })()),
-        "experimental.secret.set" => Some((|| {
-            Ok(experimental_secret_set(&ExperimentalSecretSetInput {
-                name: field(input, "name")?,
-                value: field(input, "value")?,
-                scope: field(input, "scope")?,
-                project_id: field(input, "projectID")?,
-            })
-            .cast())
-        })()),
-        "experimental.secret.remove" => Some((|| {
-            Ok(experimental_secret_remove(&ExperimentalSecretRemoveInput {
-                name: field(input, "name")?,
-                scope: field(input, "scope")?,
-                project_id: field(input, "projectID")?,
-            })
-            .cast())
-        })()),
         "experimental.job.list" => Some((|| {
             Ok(experimental_job_list(&ExperimentalJobListInput {
                 session_id: field(input, "sessionID")?,
@@ -3585,9 +3606,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
-        "experimental.job.cancel" => {
-            Some((|| Ok(experimental_job_cancel(&ExperimentalJobCancelInput { id: field(input, "id")? }).cast()))())
-        }
+        "experimental.job.cancel" => Some((|| {
+            Ok(experimental_job_cancel(&ExperimentalJobCancelInput {
+                id: field(input, "id")?,
+                quiet: field(input, "quiet")?,
+            })
+            .cast())
+        })()),
         "experimental.machine.list" => Some((|| Ok(experimental_machine_list().cast()))()),
         "experimental.machine.add" => Some((|| {
             Ok(experimental_machine_add(&ExperimentalMachineAddInput {
@@ -3707,6 +3732,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             .cast())
         })()),
         "experimental.space.reset" => Some((|| Ok(experimental_space_reset().cast()))()),
+        "experimental.location.scratch" => Some((|| Ok(experimental_location_scratch().cast()))()),
         "shell.list" => Some((|| Ok(shell_list(&ShellListInput { location: field(input, "location")? }).cast()))()),
         "shell.create" => Some((|| {
             Ok(shell_create(&ShellCreateInput {

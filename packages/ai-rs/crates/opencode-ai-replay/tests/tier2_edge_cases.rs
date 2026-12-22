@@ -8,14 +8,15 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use opencode_ai::providers::{
-    alibaba, meta, minimax, moonshot, openai, opencode, openrouter, zai, zai_coding_plan,
+    alibaba, google_vertex, meta, minimax, mistral, moonshot, openai, opencode, openrouter, zai,
+    zai_coding_plan,
 };
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, Client, FinishReason,
-    HttpOptions, HttpRequest, HttpResponse, Message, ModelDefinition, Request, StreamEvent,
-    TextPart, Timeout, TimeoutConfig, ToolCallPart, ToolDefinition, ToolResultContentPart,
-    ToolResultPart, ToolResultValue, Transport, TransportError,
+    HttpOptions, HttpRequest, HttpResponse, MediaAsset, MediaPart, Message, ModelDefinition,
+    Request, StreamEvent, TextPart, Timeout, TimeoutConfig, ToolCallPart, ToolDefinition,
+    ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, TransportError,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -415,8 +416,101 @@ fn unknown_native_options_pass_through_and_http_body_wins_across_tier2_providers
 }
 
 // =============================================================================
-// 4. Meta video lifting (Messages & Responses) & pending commentary phase strip
+// 4. Media inputs and tool results
 // =============================================================================
+
+#[test]
+fn chat_audio_uses_each_protocols_format_and_tool_placement() {
+    let client = offline_client();
+    let messages = [
+        Message::user_parts([MediaPart::new(MediaAsset::from_bytes(
+            Bytes::from_static(b"RIFF"),
+            "audio/x-wav",
+        ))
+        .into()]),
+        Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
+            ToolCallPart::new("Ab12Cd34E", "read", json!({})),
+        )])),
+        Message::tool(ToolResultPart::new(
+            "Ab12Cd34E",
+            "read",
+            ToolResultValue::Content {
+                value: vec![ToolResultContentPart::File {
+                    uri: Some("data:audio/mpeg;base64,SUQz".into()),
+                    data: None,
+                    mime: "audio/mpeg".into(),
+                    filename: None,
+                }],
+            },
+        )),
+    ];
+    let compile = |model| {
+        client
+            .compile_request(&Request::messages(model, messages.clone()))
+            .unwrap()
+            .body
+    };
+    let openai = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .chat("gpt-audio");
+    let alibaba = alibaba::Alibaba::region(alibaba::REGION_AP_SOUTHEAST_1)
+        .unwrap()
+        .api_key("fixture")
+        .model("qwen-omni-turbo");
+    for (model, wav, mp3) in [
+        (openai, "UklGRg==", "SUQz"),
+        (
+            alibaba,
+            "data:audio/x-wav;base64,UklGRg==",
+            "data:audio/mpeg;base64,SUQz",
+        ),
+    ] {
+        let body = compile(model);
+        let parts = &body["messages"];
+        assert_eq!(
+            parts[0]["content"][0],
+            json!({"type":"input_audio","input_audio":{"format":"wav","data":wav}})
+        );
+        assert_eq!(parts[2]["role"], "tool");
+        assert_eq!(parts[3]["role"], "user");
+        assert_eq!(
+            parts[3]["content"][0],
+            json!({"type":"input_audio","input_audio":{"format":"mp3","data":mp3}})
+        );
+    }
+    let mistral = mistral::Mistral::from_env()
+        .api_key("fixture")
+        .model("voxtral-small-latest");
+    let vertex = google_vertex::GoogleVertex::builder()
+        .access_token("fixture")
+        .location("us-central1")
+        .project("test")
+        .build()
+        .model_with("voxtral-small-latest", ModelDefinition::api("mistral-chat"))
+        .unwrap();
+    for model in [mistral, vertex] {
+        let body = compile(model);
+        let parts = &body["messages"];
+        assert_eq!(
+            parts[0]["content"][0],
+            json!({"type":"input_audio","input_audio":"UklGRg=="})
+        );
+        assert_eq!(parts[2]["role"], "tool");
+        assert_eq!(
+            parts[2]["content"][0],
+            json!({"type":"input_audio","input_audio":"SUQz"})
+        );
+    }
+    let meta = compile(
+        meta::Meta::from_env()
+            .api_key("fixture")
+            .model("muse-spark-1.3"),
+    );
+    assert_eq!(
+        meta["input"][0]["content"][0],
+        json!({"type":"input_audio","audio_url":"data:audio/x-wav;base64,UklGRg=="})
+    );
+}
 
 #[test]
 fn meta_lifts_tool_result_audio_but_not_images_on_meta_and_gateways() {
@@ -469,7 +563,7 @@ fn meta_lifts_tool_result_audio_but_not_images_on_meta_and_gateways() {
         input[2]["output"],
         json!([
             { "type": "input_text", "text": "clip.wav" },
-            { "type": "input_image", "image_url": "data:image/png;base64,AAECAw==" }
+            { "type": "input_image", "image_url": "data:image/png;base64,AAECAw==", "detail": "auto" }
         ])
     );
     assert_eq!(
@@ -488,21 +582,19 @@ fn meta_lifts_tool_result_audio_but_not_images_on_meta_and_gateways() {
         })
     );
 
-    // Meta's own API moves the generic path's audio file parts.
+    // Meta's own API moves native audio parts.
     let meta_model = meta::Meta::from_env()
         .api_key("fixture")
         .model("muse-spark-1.3");
     let input = client.compile_request(&request(meta_model)).unwrap().body["input"].clone();
     let last = input.as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["role"], "user");
-    assert_eq!(last["content"][0]["type"], "input_file");
     assert_eq!(
-        last["content"][0]["file_data"],
-        "data:audio/wav;base64,UklGRg=="
-    );
-    assert_eq!(
-        last["content"][1]["file_data"],
-        "data:audio/mpeg;base64,SUQz"
+        last["content"],
+        json!([
+            { "type": "input_audio", "audio_url": "data:audio/wav;base64,UklGRg==" },
+            { "type": "input_audio", "audio_url": "data:audio/mpeg;base64,SUQz" }
+        ])
     );
 
     // A gateway on the generic Responses route moves it too.

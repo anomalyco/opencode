@@ -9,13 +9,14 @@ import { SessionSystemPrompt } from "../session/system-prompt.js"
 import PROMPT_GPT from "./system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "./system-prompt/gpt-6.2.txt"
 import PROMPT_ASTRA from "./system-prompt/gpt-astra.txt"
+import PROMPT_ASTRA_6_3 from "./system-prompt/gpt-astra-6.3.txt"
 import PROMPT_META from "./system-prompt/meta.txt"
 import PROMPT_META_EMBER from "./system-prompt/meta-ember.txt"
 import PROMPT_KIMI from "./system-prompt/kimi.txt"
 import PROMPT_TRINITY from "./system-prompt/trinity.txt"
 import PROMPT_ANTHROPIC from "./system-prompt/anthropic.txt"
 
-const GPT_6_2 = ["gpt-6.2", "gpt-6-2", "gpt-62", "gpt-latest", "gpt-sol-latest", "gpt-astra-latest", "gpt-terra-latest"]
+const GPT_6_2 = ["gpt-6.2", "gpt-6-2", "gpt-62", "gpt-latest", "gpt-sol-latest", "gpt-terra-latest"]
 
 type ModelMatch = { readonly id: string; readonly name?: string; readonly family?: string }
 type Mode = "override" | "append" | "after-first-line"
@@ -27,10 +28,16 @@ type Rule = {
 const rules: Array<Rule> = []
 export const OpenAIPlugin = make("opencode.prompt.openai", (model) => {
   const id = model.id.toLowerCase()
+  if (id.includes("gpt-astra-latest")) return PROMPT_ASTRA_6_3
   // Derived from Codex's prompts, where GPT-6.2 Sol and Astra share the same core instructions.
   if (GPT_6_2.some((prefix) => id.includes(prefix))) return PROMPT_GPT_6_2
   if (!id.includes("gpt")) return undefined
-  return id.includes("astra") ? PROMPT_ASTRA : PROMPT_GPT
+  if (!id.includes("astra")) return PROMPT_GPT
+  const match = id.match(/gpt-(\d)(?:[.-]?(\d+))?-astra\b/)
+  if (!match) return PROMPT_ASTRA
+  const major = Number(match[1])
+  const minor = Number(match[2] ?? 0)
+  return major > 6 || (major === 6 && minor >= 3) ? PROMPT_ASTRA_6_3 : PROMPT_ASTRA
 })
 
 export const AnthropicPlugin = make(

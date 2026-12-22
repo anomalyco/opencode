@@ -1,10 +1,10 @@
 //! The fullscreen media viewer (`packages/tui/src/component/media/viewer.tsx`), open while `Media::viewer` holds one.
 
-use opencode_ui::dialog::MODAL_MODE;
+use opencode_tui_ui::dialog::MODAL_MODE;
 use opentui::native::{ImageFit, KittyFileState};
 use opentui::widget::{ImageView, VideoEvent, VideoView};
 
-use opencode_ui::select::truncate_middle;
+use opencode_tui_ui::select::truncate_middle;
 use opentui::app::{HandlerId, TimerId};
 use opentui::style::{Span, Style};
 
@@ -271,7 +271,7 @@ impl Viewer {
         // The viewer takes the keys: what had focus gets it back once the viewer closes.
         *self.focused.borrow_mut() = tui.app.focused();
         tui.app.blur();
-        opencode_ui::root::add(&tui.app, &self.root);
+        opencode_tui_ui::root::add(&tui.app, &self.root);
         on_click(tui, &self.esc, |tui| close(tui));
         let weak = self.this.clone();
         on_click(tui, &self.name, move |tui| {

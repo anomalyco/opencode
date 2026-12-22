@@ -1,10 +1,10 @@
 use opencode_parity::assert_fixture;
-use opencode_ui::dialog::{DialogKeymap, Dialogs, route_keys};
-use opencode_ui::keymap::{Keybinds, Options};
-use opencode_ui::keymap::{KeymapLayer, TuiCommand};
-use opencode_ui::select::{self, SelectAction, SelectOption, SelectProps};
-use opencode_ui::theme::{Catalog, Theme, ThemeError, ThemeMode};
-use opencode_ui::{alert, confirm, fuzzy, help, palette, path, prompt, toast};
+use opencode_tui_ui::dialog::{DialogKeymap, Dialogs, route_keys};
+use opencode_tui_ui::keymap::{Keybinds, Options};
+use opencode_tui_ui::keymap::{KeymapLayer, TuiCommand};
+use opencode_tui_ui::select::{self, SelectAction, SelectOption, SelectProps};
+use opencode_tui_ui::theme::{Catalog, Theme, ThemeError, ThemeMode};
+use opencode_tui_ui::{alert, confirm, fuzzy, help, palette, path, prompt, toast};
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 use std::cell::RefCell;
@@ -224,6 +224,55 @@ fn a_release_frees_the_open_dialog_without_its_close_handler() {
     }
 }
 
+/// A fitting dialog finds its place in the next frame after it replaces another (TS #70034) or the terminal resizes,
+/// also when its panel keeps its height and whether or not a frame was drawn at each step. Its panel is `rows` plus a
+/// padding row; the label sits on the row after the top gap, or on row 0 once the dialog is tight.
+#[test]
+fn a_fitting_dialog_measures_itself_after_a_replace_or_resize() {
+    let open = |kit: &Kit, label: &'static str, rows: u32, fit: bool| {
+        kit.dialogs.replace(
+            move |cx| {
+                cx.dialogs.set_fit(fit);
+                View::new(&cx.app).height(rows).child(&Text::new(&cx.app, label))
+            },
+            None,
+            Default::default(),
+        );
+    };
+    // (the rows of the dialog it replaces and whether that one fits, rows, the terminal's heights, the label's row)
+    for ((before, fit), rows, heights, want) in [
+        ((20, false), 20, &[12][..], 0),
+        ((20, true), 20, &[12], 0),
+        // Tight at 20 rows, then 19 and a padding row.
+        ((20, true), 19, &[12], 0),
+        ((10, true), 10, &[12], 3),
+        ((10, false), 10, &[12, 11], 2),
+        ((10, false), 10, &[12, 10], 0),
+        // As tall as the one before, so the panel keeps its 11 rows until both resizes are laid out.
+        ((10, true), 10, &[12, 10, 9], 0),
+        ((10, false), 10, &[11, 12], 3),
+        ((20, true), 10, &[10, 12], 3),
+    ] {
+        for frames in [true, false] {
+            let kit = kit(60, heights[0]);
+            open(&kit, "BEFORE", before, fit);
+            kit.app.render();
+            open(&kit, "FITTING", rows, true);
+            for &height in &heights[1..] {
+                if frames {
+                    kit.app.render();
+                }
+                kit.app.resize(60, height);
+            }
+            let screen = kit.app.render().text();
+            let row = screen.lines().position(|line| line.contains("FITTING"));
+            let case = format!("{rows} rows after {before} (fit {fit}), {heights:?} high, frames {frames}");
+            assert_eq!(row, Some(want), "{case}:\n{screen}");
+            assert_eq!(kit.app.render().text(), screen, "{case} settles in one frame");
+        }
+    }
+}
+
 fn toasts(kit: &Kit) -> toast::Toasts {
     toast::Toasts::new(&kit.app, theme(), &kit.app.root())
 }
@@ -415,7 +464,9 @@ fn select_scrolls_as_typescript() {
             let kit = self::kit(72, 30);
             open_long(&kit);
             press(&kit, "down", count, frames);
-            let suffix = if frames { "-frames" } else { "" };
+            // Five presses before a frame scroll past the start, which OpenTUI's Rust scroll box does not keep
+            // (parity/deviations/OT2278-scroll-by-floor.md), so they land where five presses with frames do.
+            let suffix = if frames || count == 5 { "-frames" } else { "" };
             assert_fixture(&kit.app.render(), &format!("U.3/select-scroll-{count}{suffix}"));
         }
     }
@@ -790,6 +841,38 @@ fn options_prepended_before_a_kept_selection_show_it_in_the_same_frame() {
     slot.take().unwrap().set_options(options);
     let screen = kit.app.render().text();
     assert!(screen.contains("Item 100."), "{screen}");
+}
+
+/// Options that land for a filter that matched none show from the top, with the first one selected and in view, though
+/// the list was scrolled before the filter emptied it (TS remounts the scroll box).
+#[test]
+fn options_for_a_filter_that_matched_none_show_from_the_top() {
+    let kit = kit(72, 30);
+    let slot = Rc::new(RefCell::new(None));
+    let handle = slot.clone();
+    kit.dialogs.replace(
+        move |cx| {
+            let mut props = SelectProps::new("Pick", numbered(30, |i| format!("Item {i:02}.")));
+            props.preserve_selection = true;
+            let (view, select) = select::select(cx, props);
+            *handle.borrow_mut() = Some(select);
+            view
+        },
+        None,
+        Default::default(),
+    );
+    kit.app.render();
+    let select = slot.take().unwrap();
+    press(&kit, "down", 25, true);
+    assert!(select.scroll_top() > 0.0);
+    kit.app.type_text("Older");
+    assert!(kit.app.render().text().contains("No results found"));
+    let older = (0..20).map(|i| SelectOption::new(format!("Older {i:02}."), 100 + i));
+    select.set_options(numbered(30, |i| format!("Item {i:02}.")).into_iter().chain(older).collect());
+    let screen = kit.app.render().text();
+    let first = select.filtered()[0].title.clone();
+    assert_eq!(select.selected().map(|option| option.title), Some(first.clone()));
+    assert!(screen.lines().any(|line| line.contains("┃") && line.contains(&first)), "{first} not shown:\n{screen}");
 }
 
 #[test]

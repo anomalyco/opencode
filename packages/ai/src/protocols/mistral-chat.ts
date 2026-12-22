@@ -52,6 +52,7 @@ type MistralUserContent =
   | MistralTextContent
   | { readonly type: "image_url"; readonly image_url: string }
   | { readonly type: "document_url"; readonly document_url: string }
+  | { readonly type: "input_audio"; readonly input_audio: string }
 
 type MistralAssistantToolCall = {
   readonly id: string
@@ -199,6 +200,11 @@ type MistralEvent = Schema.Schema.Type<typeof MistralEvent>
 const MistralStreamEvent = Schema.Union([Schema.Literal(DONE), Protocol.jsonEvent(MistralEvent)])
 
 const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
+  if (part.media.kind === "audio")
+    return {
+      type: "input_audio" as const,
+      input_audio: (yield* ProviderShared.requireInlineMedia("Mistral Chat", part.media)).base64,
+    }
   const mime = part.media.mediaType.toLowerCase()
   const url =
     ProviderShared.mediaUrl(part.media) ??

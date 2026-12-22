@@ -18,6 +18,7 @@ import { contentFilterError } from "../to-session-error.js"
 import type { Tool } from "../../tool.js"
 import { LiveText } from "./live-text.js"
 import { LiveToolMetadata } from "./live-tool-metadata.js"
+import { HOSTED_JSON_RESULT_KEY } from "./to-llm-message.js"
 import { stringify } from "../../tool/runtime.js"
 
 type Input = {
@@ -72,6 +73,8 @@ const INPUT_FAILURES = {
 export interface StepRecord {
   /** The model produced visible output this attempt, which bars transparent retries and overflow recovery. */
   readonly outputStarted: boolean
+  /** The model produced non-whitespace text or at least one tool call in this step. */
+  readonly hasVisibleOutput: boolean
   readonly providerFailed: boolean
   /** The step's recorded assistant failure, if any. */
   readonly failure?: SessionError.Error
@@ -90,6 +93,7 @@ type NonEmptyContent = readonly [Tool.Content, ...Tool.Content[]]
 
 const hostedContent = (result: ToolResultValue): NonEmptyContent => {
   if (result.type === "content" && isReadonlyArrayNonEmpty(result.value)) return result.value
+  if (result.type === "json") return [{ type: "text", text: JSON.stringify(result.value) ?? "null" }]
   return [{ type: "text", text: stringify(result.value) }]
 }
 
@@ -129,6 +133,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   let stepStarted = false
   let providerFailed = false
   let outputStarted = false
+  let hasText = false
   let stepFailure: SessionError.Error | undefined
   let stepSettlement: StepRecord["finish"]
 
@@ -208,11 +213,14 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       if (delta) current.pending += value
       if (native !== undefined) current.native = { ...current.native, ...native }
       if (current.pending && !current.timer) {
+        // Publish the leading chunk now, then batch the chunks that follow.
+        yield* publishDelta(id)
         // Own the trailing flush in the provider fiber, even if no more chunks arrive.
         current.timer = yield* Effect.gen(function* () {
+          yield* Effect.sleep(deltaBatchInterval)
           while (current.pending) {
-            yield* Effect.sleep(deltaBatchInterval)
             yield* publishDelta(id)
+            yield* Effect.sleep(deltaBatchInterval)
           }
         }).pipe(
           Effect.ensuring(
@@ -466,9 +474,11 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         LiveText.set(assistantMessageID, "")
         return
       case "text-delta":
+        if (event.text.trim() !== "") hasText = true
         yield* text.append(event.id, event.text, native(event.native))
         return
       case "text-end":
+        if (event.text !== undefined && event.text.trim() !== "") hasText = true
         yield* text.end(event.id, native(event.native), event.text)
         LiveText.clear(assistantMessageID)
         return
@@ -556,13 +566,17 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
           })
           return
         }
+        const providerNative = native(event.native)
         yield* bus.publish(SessionEvent.Tool.Success, {
           sessionID: input.sessionID,
           assistantMessageID,
           id: event.id,
           content: hostedContent(event.result),
           executed,
-          native: native(event.native),
+          native:
+            executed && event.result.type === "json"
+              ? { ...providerNative, [HOSTED_JSON_RESULT_KEY]: true }
+              : providerNative,
         })
         return
       }
@@ -635,6 +649,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     /** Immutable snapshot of everything recorded for this step so far. */
     record: (): StepRecord => ({
       outputStarted,
+      hasVisibleOutput: hasText || tools.size > 0,
       providerFailed,
       failure: stepFailure,
       finish: stepSettlement,

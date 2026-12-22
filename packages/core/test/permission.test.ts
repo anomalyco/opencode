@@ -163,6 +163,49 @@ test("leaves artifact_publish out of the rules a blanket allow scopes", () => {
   expect(Permission.Policy.scopedRules(policy, "read")).toHaveLength(1)
 })
 
+// #55678: an interrupted tool that was waiting for permission must be announced as rejected, or clients
+// that keep the asked request until `permission.replied` (desktop dock, external dashboards) show it forever.
+describe("Permission interrupted requests", () => {
+  it.effect("announces a reject when the waiting tool is interrupted", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const bus = yield* Bus.Service
+      const replied: Array<{ requestID: string; reply: string }> = []
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type === Permission.Event.Replied.type)
+          replied.push(event.data as { requestID: string; reply: string })
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const { service, fiber, request } = yield* waitForRequest()
+
+      yield* Fiber.interrupt(fiber)
+
+      expect(yield* service.list()).toEqual([])
+      expect(replied).toEqual([expect.objectContaining({ requestID: request.id, reply: "reject" })])
+    }),
+  )
+
+  it.effect("announces an answered request only once", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const bus = yield* Bus.Service
+      const replied: string[] = []
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type === Permission.Event.Replied.type) replied.push((event.data as { reply: string }).reply)
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const { service, fiber, request } = yield* waitForRequest()
+
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      yield* Fiber.join(fiber)
+
+      expect(replied).toEqual(["once"])
+    }),
+  )
+})
+
 describe("Permission.isActionDenied", () => {
   const rule = (action: string, resource: string, effect: Permission.Rule["effect"]): Permission.Rule => ({
     action,
@@ -890,44 +933,40 @@ describe("Permission", () => {
     }),
   )
 
-  // A tool interrupted while it waits (Esc, abort, cancelled step) used to drop the request silently: clients
-  // that keep the asked request until `permission.replied` (desktop dock, external dashboards) showed it forever.
-  it.effect("announces a reject when the waiting tool is interrupted", () =>
+  it.effect("keeps evaluating allow and deny rules after closing prompts", () =>
     Effect.gen(function* () {
-      yield* setup()
-      const bus = yield* Bus.Service
-      const replied: Array<{ requestID: string; reply: string }> = []
-      const unsubscribe = yield* bus.listen((event) => {
-        if (event.type === Permission.Event.Replied.type)
-          replied.push(event.data as { requestID: string; reply: string })
-        return Effect.void
-      })
-      yield* Effect.addFinalizer(() => unsubscribe)
-      const { service, fiber, request } = yield* waitForRequest()
-
-      yield* Fiber.interrupt(fiber)
-
-      expect(yield* service.list()).toEqual([])
-      expect(replied).toEqual([expect.objectContaining({ requestID: request.id, reply: "reject" })])
+      yield* setup([
+        { action: "read", resource: "*", effect: "allow" },
+        { action: "read", resource: "private", effect: "deny" },
+      ])
+      const service = yield* Permission.Service
+      yield* service.close
+      yield* service.assert(assertion())
+      expect(yield* service.allows(assertion())).toBe(true)
+      const denied = assertion({ resources: ["private"] })
+      expect(yield* service.allows(denied)).toBe(false)
+      expect(yield* service.assert(denied).pipe(Effect.flip)).toBeInstanceOf(Permission.BlockedError)
     }),
   )
 
-  it.effect("announces an answered request only once", () =>
+  it.effect("cancels pending and new prompts on location shutdown", () =>
     Effect.gen(function* () {
       yield* setup()
-      const bus = yield* Bus.Service
-      const replied: string[] = []
-      const unsubscribe = yield* bus.listen((event) => {
-        if (event.type === Permission.Event.Replied.type) replied.push((event.data as { reply: string }).reply)
-        return Effect.void
-      })
-      yield* Effect.addFinalizer(() => unsubscribe)
-      const { service, fiber, request } = yield* waitForRequest()
-
-      yield* service.reply({ requestID: request.id, reply: "once" })
-      yield* Fiber.join(fiber)
-
-      expect(replied).toEqual(["once"])
+      const { service, fiber } = yield* waitForRequest()
+      yield* service.close
+      const pending = yield* Fiber.await(fiber)
+      const late = yield* service.assert(assertion()).pipe(Effect.exit)
+      for (const exit of [pending, late]) {
+        expect(exit._tag).toBe("Failure")
+        if (exit._tag === "Failure")
+          expect(
+            exit.cause.reasons.some(
+              (reason) => Cause.isDieReason(reason) && reason.defect instanceof Permission.CancelledError,
+            ),
+          ).toBe(true)
+      }
+      expect(yield* service.list()).toEqual([])
+      expect(yield* service.ask(assertion())).toMatchObject({ effect: "deny" })
     }),
   )
 

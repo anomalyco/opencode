@@ -1,12 +1,12 @@
 export * as ToolInputRepairPlugin from "./tool-input-repair.js"
 
-import { ToolFailure } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect, JsonSchema, Option, Schema } from "effect"
 import { toolExpression } from "@opencode/codemode"
 import { isRecord } from "@opencode/util/record"
 import { CodeModeTool } from "../codemode/tool.js"
 import { definition, normalizeContent } from "../tool/runtime.js"
+import { ToolFailureWithNote } from "../session/to-session-error.js"
 
 // Repairs apply only when the input schema unambiguously supports them:
 // - Stringified root or nested object: '{"limit":"20"}' -> { limit: 20 }
@@ -82,11 +82,7 @@ export const Plugin = define({
           }\n</tool-repair>`
           // First, so it survives when a long result is cut at the tool output limit.
           if (event.status === "error") {
-            event.error = new ToolFailure({
-              message: `${note}\n\n${event.error.message}`,
-              error: event.error.error,
-              metadata: event.error.metadata,
-            })
+            event.error = new ToolFailureWithNote(event.error, note)
             return
           }
           event.result = {

@@ -193,10 +193,15 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
               if (server !== undefined) return server
             }
             const owner = port === undefined ? undefined : yield* PortOwner.describe(port, hostname)
+            const range =
+              port === undefined || owner !== undefined ? undefined : yield* PortOwner.reserved(port, hostname)
             return yield* Effect.fail(
               new Error(
-                `Managed service port ${port} on ${hostname} is already in use by ${owner ?? "another process"}. ` +
-                  "Configure another port with `opencode service set port <port>` and start the service again.",
+                range === undefined
+                  ? `Managed service port ${port} on ${hostname} is already in use by ${owner ?? "another process"}. ` +
+                    PortOwner.remedy(owner)
+                  : `Managed service port ${port} on ${hostname} is in a range Windows reserves (${range}). ` +
+                    "Configure another port with `opencode service set port <port>` and start the service again.",
                 { cause: error },
               ),
             )

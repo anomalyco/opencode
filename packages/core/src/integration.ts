@@ -22,6 +22,7 @@ import { Integration } from "@opencode/schema/integration"
 import { Credential } from "./credential.js"
 import { State } from "./state.js"
 import { Bus } from "./bus.js"
+import { providerAccess } from "./integration/access.js"
 import { IntegrationConnection } from "./integration/connection.js"
 import { AppProcess } from "@opencode/util/process"
 import { ChildProcess } from "effect/process"
@@ -88,6 +89,8 @@ export interface OAuthImplementation {
     readonly name: string
     /** A problem with a saved sign-in, such as one the identity provider refused, shown on its connection. */
     readonly status?: (credential: Credential.Value) => IntegrationConnection.Status | undefined
+    /** Reported on each integration that offers this sign-in while it has none, before the first and after a sign-out. */
+    readonly required?: IntegrationConnection.Status
   }
   readonly authorize: (answer: Form.Answer) => Effect.Effect<OAuthAuthorization, unknown, Scope.Scope>
   readonly refresh?: (credential: Credential.OAuth) => Effect.Effect<Credential.OAuth, unknown>
@@ -168,7 +171,10 @@ type Entry = {
 }
 
 type Data = {
+  validated: boolean
   integrations: Map<ID, Entry>
+  /** Integrations whose provider sends an identity's token instead of a credential of their own; see offered. */
+  identities: Set<ID>
 }
 
 export type Editor = {
@@ -176,6 +182,8 @@ export type Editor = {
   get: (id: ID) => Types.DeepMutable<Ref> | undefined
   update: (id: ID, update: (integration: Types.DeepMutable<Ref>) => void) => void
   remove: (id: ID) => void
+  /** Marks an integration whose provider sends an identity's token, so it offers only the identity's sign-in, if any. */
+  identity: (id: ID) => void
   method: {
     list: (integrationID: ID) => readonly Method[]
     /** Adds or replaces a method; `first` puts a new one ahead of the integration's other methods. */
@@ -323,7 +331,7 @@ const layer = Layer.effect(
       `${integrationID}:${IntegrationConnection.key(connection)}`
     const state = State.create<Data, Editor>({
       name: "integration",
-      initial: () => ({ integrations: new Map<ID, Entry>() }),
+      initial: () => ({ validated: false, integrations: new Map<ID, Entry>(), identities: new Set<ID>() }),
       editor: (editor) => {
         const ensure = (id: ID): Entry => {
           const current = editor.integrations.get(id) ?? {
@@ -343,6 +351,7 @@ const layer = Layer.effect(
             current.ref.id = id
           },
           remove: (id) => editor.integrations.delete(id),
+          identity: (id) => editor.identities.add(id),
           method: {
             list: (integrationID) => editor.integrations.get(integrationID)?.methods ?? [],
             update: (implementation, options) => {
@@ -366,10 +375,13 @@ const layer = Layer.effect(
         }
       },
       notify: State.changes(
-        (data) =>
-          Array.from(data.integrations.values(), (entry) => project(entry, resolveConnections(entry, [], []))).toSorted(
-            (a, b) => a.name.localeCompare(b.name),
-          ),
+        (data) => {
+          const entries = Array.from(data.integrations.values(), (entry) =>
+            project(data, entry, resolveConnections(entry, [], [])),
+          )
+          data.validated = true
+          return entries.sort((a, b) => a.name.localeCompare(b.name))
+        },
         () => bus.publish(Integration.Event.Updated, {}).pipe(Effect.asVoid),
       ),
     })
@@ -431,47 +443,58 @@ const layer = Layer.effect(
         label: item.label,
         method: item.value.type,
       })
-      const credentials = [
-        ...shared.flatMap((group) =>
-          group.saved
-            .map((item) => {
-              const status = group.identity.status?.(item.value)
-              return {
-                ...credential(item),
-                ...(status ? { status } : {}),
-                experimental: { identity: group.identity.name },
-              }
-            })
-            .toReversed(),
-        ),
-        ...saved.map(credential).toReversed(),
-      ]
-      const env = (entry?.methods ?? [])
-        .filter((method) => method.type === "env")
-        .flatMap((method) => method.names.filter((name) => process.env[name]))
-        .map((name) => ({ type: "env" as const, name }))
-      return [...credentials, ...env]
+      const connections: IntegrationConnection.Info[] = []
+      for (const group of shared) {
+        // Run status callbacks in storage order, then put the active account first within each identity.
+        const items = group.saved.map((item) => {
+          const status = group.identity.status?.(item.value)
+          return {
+            ...credential(item),
+            ...(status ? { status } : {}),
+            experimental: { identity: group.identity.name },
+          }
+        })
+        for (let i = items.length - 1; i >= 0; i--) connections.push(items[i])
+      }
+      for (let i = saved.length - 1; i >= 0; i--) connections.push(credential(saved[i]))
+      if (!entry) return connections
+      for (const method of entry.methods) {
+        if (method.type !== "env") continue
+        for (const name of method.names.filter((name) => process.env[name])) connections.push({ type: "env", name })
+      }
+      return connections
     }
 
-    const project = (entry: Entry, connections: IntegrationConnection.Info[]): Info =>
-      Info.make({
+    const project = (data: Data, entry: Entry, connections: IntegrationConnection.Info[]): Info => {
+      // A shared sign-in's credentials are listed with the identity's name, so none listed means nobody signed in.
+      const required = sharedSignIns(entry).find(
+        (identity) =>
+          identity.required !== undefined &&
+          !connections.some(
+            (connection) => connection.type === "credential" && connection.experimental?.identity === identity.name,
+          ),
+      )?.required
+      return Info.make({
         id: entry.ref.id,
         name: entry.ref.name,
         ...(entry.ref.metadata === undefined ? {} : { metadata: entry.ref.metadata }),
-        methods: offered(entry),
+        methods: offered(data, entry),
         connections: connections.map((connection) => {
           const status = statuses.get(statusKey(entry.ref.id, connection))
           return status ? { ...connection, status } : connection
         }),
+        ...(required ? { experimental: { status: required } } : {}),
       })
+    }
 
-    // An integration that offers a shared sign-in, such as a company identity, offers only that: the identity's token
-    // is what its provider sends. Connections made with its other methods stay listed.
-    const offered = (entry: Entry) => {
+    // An integration whose provider sends an identity's token offers only the identity's shared sign-in, or nothing for
+    // a command identity, which needs none: whatever its other methods saved would go unused. Connections made with
+    // them stay listed, so they can still be removed.
+    const offered = (data: Data, entry: Entry) => {
       const shared = entry.methods.filter(
         (method) => method.type === "oauth" && entry.implementations.get(method.id)?.identity,
       )
-      return shared.length ? shared : entry.methods
+      return shared.length || data.identities.has(entry.ref.id) ? shared : entry.methods
     }
 
     const authorize = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -544,11 +567,18 @@ const layer = Layer.effect(
             .integrations.get(attempt.integrationID)
             ?.implementations.get(attempt.methodID)
           const shared = implementation?.identity?.integrationID
-          // A shared sign-in has one account: signing in again replaces it.
-          const previous = shared ? yield* credentials.list(shared) : []
+          const integrationID = shared ?? attempt.integrationID
+          // A shared sign-in has one account: signing in again replaces it. Any sign-in replaces the accounts a refused
+          // refresh left unusable (see Credential.invalidated), and takes the name of the one it replaces.
+          const previous = (yield* credentials.list(integrationID)).filter(
+            (credential) => shared !== undefined || Credential.isInvalidated(credential.value),
+          )
           const created = yield* createCredential({
-            integrationID: shared ?? attempt.integrationID,
-            label: attempt.label ?? implementation?.label?.(exit.value),
+            integrationID,
+            label:
+              attempt.label ??
+              implementation?.label?.(exit.value) ??
+              previous.find((credential) => Credential.isInvalidated(credential.value))?.label,
             value: exit.value,
           })
           yield* Effect.forEach(
@@ -768,7 +798,19 @@ const layer = Layer.effect(
       return CommandAttempt.make({ attemptID, time })
     })
 
-    return Service.of({
+    const list = <A>(select: (data: Data, entry: Entry, connections: IntegrationConnection.Info[]) => A) =>
+      Effect.gen(function* () {
+        const saved = Map.groupBy(yield* credentials.all(), (credential) => credential.integrationID)
+        return sortedEntries().map((entry) => {
+          const shared = entry.implementations.size
+            ? sharedSignIns(entry).map((identity) => ({ identity, saved: saved.get(identity.integrationID) ?? [] }))
+            : []
+          const connections = resolveConnections(entry, saved.get(entry.ref.id) ?? [], shared)
+          return select(state.get(), entry, connections)
+        })
+      })
+
+    const service = Service.of({
       transform: state.transform,
       reload: state.reload,
       revision: state.revision,
@@ -776,21 +818,9 @@ const layer = Layer.effect(
         const entry = state.get().integrations.get(id)
         if (!entry) return undefined
         const saved = yield* savedFor(id, entry)
-        return project(entry, resolveConnections(entry, saved.own, saved.shared))
+        return project(state.get(), entry, resolveConnections(entry, saved.own, saved.shared))
       }),
-      list: Effect.fn("Integration.list")(function* () {
-        const saved = Map.groupBy(yield* credentials.all(), (credential) => credential.integrationID)
-        return sortedEntries().map((entry) =>
-          project(
-            entry,
-            resolveConnections(
-              entry,
-              saved.get(entry.ref.id) ?? [],
-              sharedSignIns(entry).map((identity) => ({ identity, saved: saved.get(identity.integrationID) ?? [] })),
-            ),
-          ),
-        )
-      }),
+      list: Effect.fn("Integration.list")(() => list(project)),
       connection: {
         active: Effect.fn("Integration.connection.active")(function* (id) {
           const entry = state.get().integrations.get(id)
@@ -944,6 +974,16 @@ const layer = Layer.effect(
         cancel: Effect.fn("Integration.command.cancel")((input) => cancel(commandAttempts, input)),
       },
     })
+    providerAccess.set(
+      service,
+      list((data, entry, connections) => {
+        // Batched reads can precede validation. Connections and shared sign-ins can add live status data.
+        if (!data.validated || connections.length || entry.implementations.size)
+          return project(data, entry, connections)
+        return { id: entry.ref.id, name: entry.ref.name, connections }
+      }),
+    )
+    return service
   }),
 )
 

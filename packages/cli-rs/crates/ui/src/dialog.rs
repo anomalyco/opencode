@@ -79,6 +79,8 @@ struct Inner {
     /// Told when the backdrop shows or goes ([`Dialogs::on_backdrop`]).
     on_backdrop: RefCell<Option<Box<dyn Fn()>>>,
     panel: View,
+    /// An empty box in the panel that reports every measurement asked for ([`Dialogs::remeasure`]).
+    probe: View,
     stack: RefCell<Vec<Entry>>,
     size: Cell<DialogSize>,
     centered: Cell<bool>,
@@ -86,8 +88,6 @@ struct Inner {
     fit: Cell<bool>,
     /// Drop the dialog's own padding and inter-block gaps once its content cannot fit even at the top.
     tight: Cell<bool>,
-    /// The panel's last measured height, which decides how far a fitting dialog can be raised.
-    panel_height: Cell<f32>,
     mode: RefCell<Option<Disposer>>,
     layer: RefCell<Option<Disposer>>,
     focus: RefCell<Option<AnyWidget>>,
@@ -115,7 +115,8 @@ impl Dialogs {
             .align_items(Align::Center)
             .bg(Color::rgba(0, 0, 0, 150))
             .visible(false);
-        let panel = View::new(app).padding_edge(Edge::Top, 1);
+        let probe = View::new(app).absolute().height(0);
+        let panel = View::new(app).padding_edge(Edge::Top, 1).child(&probe);
         backdrop.add(&panel);
         host.add(&backdrop);
         app.root().add(&host);
@@ -127,12 +128,12 @@ impl Dialogs {
             backdrop,
             on_backdrop: RefCell::default(),
             panel,
+            probe,
             stack: RefCell::new(Vec::new()),
             size: Cell::new(DialogSize::Medium),
             centered: Cell::new(false),
             fit: Cell::new(false),
             tight: Cell::new(false),
-            panel_height: Cell::new(0.0),
             mode: RefCell::new(None),
             layer: RefCell::new(None),
             focus: RefCell::new(None),
@@ -203,29 +204,36 @@ impl Dialogs {
             cx.stop_propagation();
         }));
         self.0.app.on_resize(bind!(self.0, |inner, _cx, _, _| {
-            if inner.fit.get() {
-                inner.tight.set(false);
-                inner.panel_height.set(0.0);
-            }
-            Dialogs(inner).layout_frame();
+            // A tight panel gets its spacing back before it is measured against the new size.
+            inner.tight.set(false);
+            let dialogs = Dialogs(inner);
+            dialogs.layout_frame();
+            dialogs.remeasure();
         }));
-        // The panel's height does not depend on the top gap, so a fitting dialog settles in one frame.
-        let weak = Rc::downgrade(&self.0);
-        self.0.panel.on_resize(move |_cx, rect| {
-            let Some(inner) = weak.upgrade() else { return };
-            if !inner.fit.get() {
-                return;
-            }
-            // Once there is no gap left to give, drop the dialog's own vertical spacing before any row is cut. It
-            // stays tight until the terminal resizes, so the layout cannot flip back and forth.
-            let tight = inner.tight.get() || rect.height > f32::from(inner.app.size().1);
-            if tight == inner.tight.get() && rect.height == inner.panel_height.get() {
-                return;
-            }
-            inner.tight.set(tight);
-            inner.panel_height.set(rect.height);
-            Dialogs(inner).layout_frame();
-        });
+        self.0.panel.on_resize(bind!(weak, |inner, _cx, _| Dialogs(inner).measure()));
+        self.0.probe.on_resize(bind!(weak, |inner, _cx, _| Dialogs(inner).measure()));
+    }
+
+    /// Measures the panel in the next layout even if it keeps its height, which its own resize event does not report.
+    /// The probe gets another width than the one last laid out, however often this runs before that layout, and a
+    /// child reports its size after its parent.
+    fn remeasure(&self) {
+        let laid_out = self.0.probe.rect().width;
+        self.0.probe.width(if laid_out == 1.0 { 2 } else { 1 });
+    }
+
+    /// Fits the open dialog to the panel's height in this layout. That height does not depend on the top gap, so the
+    /// dialog settles in one frame.
+    fn measure(&self) {
+        if !self.0.fit.get() {
+            return;
+        }
+        // Once there is no gap left to give, drop the dialog's own vertical spacing before any row is cut. It stays
+        // tight until the terminal resizes, so the layout cannot flip back and forth.
+        if self.0.panel.rect().height > f32::from(self.0.app.size().1) {
+            self.0.tight.set(true);
+        }
+        self.layout_frame();
     }
 
     /// Replaces the stack with one dialog, closing the ones open before (TS `replace`).
@@ -252,7 +260,6 @@ impl Dialogs {
         self.0.fit.set(false);
         self.0.tight.set(false);
         self.0.panel.shrink(1.0);
-        self.0.panel_height.set(0.0);
         let cx = self.cx(None);
         // The mode goes first, so layers registered while building see it.
         if self.0.mode.borrow().is_none() {
@@ -412,7 +419,7 @@ impl Dialogs {
         self.0.panel.padding_edge(Edge::Top, if tight { 0 } else { 1 });
         // The panel's last row is its own bottom padding, which the usual gap already cuts on short terminals;
         // only the rows above it have to fit. A tightly spaced dialog has no padding row of its own.
-        let needed = (self.0.panel_height.get() - if tight { 0.0 } else { 1.0 }).max(0.0);
+        let needed = (self.0.panel.rect().height - if tight { 0.0 } else { 1.0 }).max(0.0);
         if fit && let Some(entry) = self.0.stack.borrow().last() {
             entry.content.gap(if tight { 0 } else { 1 });
             entry.content.padding_edge(Edge::Bottom, if tight { 0 } else { 1 });
@@ -482,6 +489,7 @@ impl Dialogs {
         self.0.fit.set(fit);
         self.0.panel.shrink(if fit { 0.0 } else { 1.0 });
         self.layout_frame();
+        self.remeasure();
     }
 
     /// Whether a fitting dialog has dropped its own padding and inter-block gaps to keep its content visible.

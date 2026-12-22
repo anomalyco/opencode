@@ -12,6 +12,7 @@ import { useArea } from "~/i18n/content"
 import { extensionsSource } from "~/i18n/content/areas/extensions"
 import { ExtensionDownload } from "./download-sections"
 import { extensionPages, type ExtensionSlug } from "./extension-data"
+import { GitHubLink } from "./github-link"
 import { NewTab } from "./icons"
 import { heroStills, ProductHero } from "./product-hero"
 import { MoreFromAnomaly } from "./product-list"
@@ -76,37 +77,41 @@ export function ExtensionPage(props: { slug: ExtensionSlug; path?: string }) {
         ])}
       />
 
-      <nav data-component="breadcrumb" aria-label={i18n.t("site.breadcrumb")}>
-        <a href={language.route("/product")} link>
-          {i18n.t("site.nav.product")}
-        </a>
-        <span aria-hidden="true">|</span>
-        <span aria-current="page">{extension().name}</span>
-      </nav>
-
-      {/* Fixed beside the GitHub mark in the top-right corner (product-page.css). */}
-      <Show when={extensionPages.length > 1 && !data().product}>
-        <nav data-component="product-cycle" aria-label={i18n.t("site.cycle.extensions")}>
-          <a
-            href={language.route(`/extensions/${neighbour(-1).slug}`)}
-            aria-label={i18n.t("site.cycle.previousExtension", { name: neighbour(-1).name })}
-            data-tip={i18n.t("site.cycle.previous", { name: neighbour(-1).name })}
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M10 4L6 8L10 12" stroke="currentColor" stroke-width="1" />
-            </svg>
+      <div data-component="product-header">
+        <nav data-component="breadcrumb" aria-label={i18n.t("site.breadcrumb")}>
+          <a href={language.route("/product")} link>
+            {i18n.t("site.nav.product")}
           </a>
-          <a
-            href={language.route(`/extensions/${neighbour(1).slug}`)}
-            aria-label={i18n.t("site.cycle.nextExtension", { name: neighbour(1).name })}
-            data-tip={i18n.t("site.cycle.next", { name: neighbour(1).name })}
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="1" />
-            </svg>
-          </a>
+          <span aria-hidden="true">|</span>
+          <span aria-current="page">{extension().name}</span>
         </nav>
-      </Show>
+
+        <div data-slot="controls">
+          <Show when={extensionPages.length > 1 && !data().product}>
+            <nav data-component="product-cycle" aria-label={i18n.t("site.cycle.extensions")}>
+              <a
+                href={language.route(`/extensions/${neighbour(-1).slug}`)}
+                aria-label={i18n.t("site.cycle.previousExtension", { name: neighbour(-1).name })}
+                data-tip={i18n.t("site.cycle.previous", { name: neighbour(-1).name })}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M10 4L6 8L10 12" stroke="currentColor" stroke-width="1" />
+                </svg>
+              </a>
+              <a
+                href={language.route(`/extensions/${neighbour(1).slug}`)}
+                aria-label={i18n.t("site.cycle.nextExtension", { name: neighbour(1).name })}
+                data-tip={i18n.t("site.cycle.next", { name: neighbour(1).name })}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="1" />
+                </svg>
+              </a>
+            </nav>
+          </Show>
+          <GitHubLink owner="bar" />
+        </div>
+      </div>
 
       <div data-slot="first-screen">
         {/* Plain black until the extension has a hero. No card grows into it, so it has no slug. */}

@@ -126,14 +126,18 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ri
 
 const failure = (message: string, cause?: unknown) => new Error({ message, cause })
 
-const normalizePath = (value: string) =>
-  value
-    .replace(/^(?:\.[\\/])+/u, "")
-    .replace(/^[\\/]+/u, "")
-    .replaceAll("\\", "/")
+const normalizePath = (value: string, environment: Environment.Interface) => {
+  const path = environment.path.sep === "\\" ? value.replaceAll("\\", "/") : value
+  return path.replace(/^(?:\.\/)+/u, "").replace(/^\/+/u, "")
+}
 
+// ripgrep also rejects patterns that parse but cannot be built: a literal newline outside multiline mode, or a
+// regex that compiles past its size limit. All of them exit 2 before searching anything.
 const isInvalidPattern = (stderr: string) =>
-  stderr.includes("regex parse error") || stderr.includes("error parsing regex")
+  stderr.includes("regex parse error") ||
+  stderr.includes("error parsing regex") ||
+  stderr.includes("is not allowed in a regex") ||
+  stderr.includes("exceeds size limit")
 
 const layer = Layer.effect(
   Service,
@@ -226,7 +230,7 @@ const layer = Layer.effect(
             "--glob=!**/.git/**",
             ".",
           ],
-          parse: (line) => Effect.succeed(normalizePath(line)),
+          parse: (line) => Effect.succeed(normalizePath(line, input.environment)),
         }).pipe(
           Effect.map((result) =>
             result.map((relative) =>
@@ -255,7 +259,7 @@ const layer = Layer.effect(
             ".",
           ],
           parse: (line) => {
-            const relative = normalizePath(line)
+            const relative = normalizePath(line, input.environment)
             return Effect.succeed(
               Entry.make({
                 path: RelativePath.make(relative),
@@ -291,7 +295,7 @@ const layer = Layer.effect(
                   Effect.map((match) => ({
                     ...match.data,
                     lines: { text: preview(match.data.lines, match.data.submatches[0]?.start) },
-                    path: { text: normalizePath(rawText(match.data.path)) },
+                    path: { text: normalizePath(rawText(match.data.path), input.environment) },
                     submatches: match.data.submatches.slice(0, MAX_SUBMATCHES).map((submatch) => ({
                       ...submatch,
                       match: { text: rawText(submatch.match) },

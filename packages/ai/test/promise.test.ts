@@ -222,12 +222,11 @@ describe("AI promise client", () => {
     const response = await ai.video.result(model, id)
     expect(response.videos[0]).toBeInstanceOf(Media.Asset)
     expect(response.videos[0].source).toMatchObject({ type: "url", url: "https://vidgen.x.ai/out.mp4" })
-    expect(await ai.video.cancel(model, id).catch((error: unknown) => error)).toMatchObject({
-      reason: { _tag: "Unsupported" },
-    })
+    expect(await ai.video.cancel(model, id)).toBeUndefined()
 
     expect(seen).toEqual([
       "https://xai.test/v1/videos/generations",
+      "https://xai.test/v1/videos/req_1",
       "https://xai.test/v1/videos/req_1",
       "https://xai.test/v1/videos/req_1",
       "https://xai.test/v1/videos/req_1",

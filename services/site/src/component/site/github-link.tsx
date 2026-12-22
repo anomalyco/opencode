@@ -8,7 +8,7 @@ import { GitHubMark } from "./icons"
  * bare pages), in the top bar on small screens (site.tsx), and in the 404 arcade's phone bar. It needs
  * no router, so the docs render it too.
  */
-export function GitHubLink(props: { owner: "corner" | "topbar" }) {
+export function GitHubLink(props: { owner: "corner" | "topbar" | "bar" }) {
   const i18n = useI18n()
   return (
     <a

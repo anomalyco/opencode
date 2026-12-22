@@ -1,6 +1,6 @@
 //! Debug details and clipboard export for bug reports.
 
-use opencode_ui::dialog::{DIALOG_INSET, FooterAction, FooterProps, footer, layout_view};
+use opencode_tui_ui::dialog::{DIALOG_INSET, FooterAction, FooterProps, footer, layout_view};
 use opencode_util::time;
 
 use crate::prelude::*;

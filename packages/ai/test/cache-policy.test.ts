@@ -6,6 +6,7 @@ import { compileRequest } from "../src/route/client.js"
 import { Alibaba } from "../src/providers/alibaba.js"
 import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
 import { AnthropicCompatible } from "../src/providers/anthropic-compatible.js"
+import { Azure } from "../src/providers/azure.js"
 import { CloudflareAIGateway } from "../src/providers/cloudflare-ai-gateway.js"
 import { DigitalOcean } from "../src/providers/digitalocean.js"
 import { GoogleVertex } from "../src/providers/google-vertex.js"
@@ -232,6 +233,10 @@ describe("applyCachePolicy", () => {
     [
       "alibaba-messages",
       Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).model("qwen3.8-max", { api: "messages" }),
+    ],
+    [
+      "azure-messages",
+      Azure.azure({ resourceName: "fixture", apiKey: "test" }).model("claude-haiku-4-5", { api: "messages" }),
     ],
     [
       "cloudflare-ai-gateway-messages",

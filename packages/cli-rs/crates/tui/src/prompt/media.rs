@@ -192,7 +192,7 @@ pub fn read_kept(prompt: &Value) -> Vec<(usize, String, String)> {
         .filter_map(|(index, file)| {
             let uri = file["uri"].as_str().filter(|uri| uri.starts_with("file:"))?;
             let path = file["path"].as_str().filter(|path| !path.is_empty())?;
-            let limit = opencode_ui::prompt_input::attach::MAX_LOCAL_ATTACHMENT_BYTES;
+            let limit = opencode_tui_ui::prompt_input::attach::MAX_LOCAL_ATTACHMENT_BYTES;
             let info = fs::metadata(path).ok().filter(|info| info.is_file() && info.len() <= limit)?;
             let bytes = fs::read(path).ok().filter(|bytes| bytes.len() as u64 == info.len())?;
             let extension =
