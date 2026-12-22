@@ -2272,3 +2272,56 @@ it.effect("chunked folding drops a stale prior checkpoint after chunk 1 absorbs 
     expect(later.every((request) => !JSON.stringify(request.messages).includes("STALE_PRIOR_CHECKPOINT"))).toBe(true)
   }),
 )
+
+it.effect("first-request overflow still triggers chunked folding when retry shrink would omit exchanges", () =>
+  Effect.gen(function* () {
+    const fixture = yield* foldFixture(foldHistory(220))
+    let firstOverflow = false
+    reject = () => {
+      if (!firstOverflow) {
+        firstOverflow = true
+        return true
+      }
+      return false
+    }
+    let chunkCalls = 0
+    respond = (request) => {
+      chunkCalls++
+      if (chunkCalls === 1) return "## Objective\n- FIRST_CHUNK_MARKER"
+      const carries = JSON.stringify(request.messages).includes("FIRST_CHUNK_MARKER")
+      return `## Objective\n- ${carries ? "FIRST_CHUNK_MARKER" : "LOST"} RELAY_${chunkCalls}`
+    }
+
+    expect(yield* fixture.run()).toEqual({ status: "completed" })
+    expect(firstOverflow).toBe(true)
+    const foldRequests = requests.slice(1)
+    expect(foldRequests.length).toBeGreaterThanOrEqual(3)
+    expect(foldRequests.every((request) => !/older exchanges? omitted/.test(JSON.stringify(request.messages)))).toBe(
+      true,
+    )
+    const stored = yield* (yield* SessionStore.Service).context(fixture.session.id)
+    const summary = stored.find((message) => message.type === "compaction")?.summary
+    expect(summary).toContain("FIRST_CHUNK_MARKER")
+    expect(summary).not.toContain("LOST")
+  }),
+)
+
+it.effect("mid-fold seed overflow fails explicitly instead of falling back to lossy single-pass compaction", () =>
+  Effect.gen(function* () {
+    const fixture = yield* foldFixture(foldHistory(250))
+    let chunkCalls = 0
+    respond = () => {
+      chunkCalls++
+      // Exceeds the entire 128k window once chunk 1 returns.
+      return chunkCalls === 1 ? `## Objective\n- ${"s".repeat(600_000)}` : "## Objective\n- SHOULD_NOT_RUN"
+    }
+
+    const outcome = yield* fixture.run()
+    expect(outcome).toMatchObject({
+      status: "failed",
+      error: { type: "compaction.failed" },
+    })
+    expect(requests).toHaveLength(1)
+    expect(yield* failedEvents(fixture.session.id)).toHaveLength(1)
+  }),
+)

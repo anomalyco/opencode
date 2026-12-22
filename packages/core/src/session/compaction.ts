@@ -120,9 +120,16 @@ type Precomputed = {
 }
 
 const NOTHING_TO_COMPACT: Failure = { error: { type: "compaction.unavailable", message: "Nothing to compact yet" } }
-/** Returned when a history cannot be folded into chunks; callers fall back to the single-pass request. */
+/** Returned before any chunk is sent when a history cannot be folded; callers fall back to the single-pass request. */
 const FOLD_UNAVAILABLE: Failure = {
   error: { type: "compaction.failed", message: "The history cannot be split into foldable chunks" },
+}
+/** Returned after at least one chunk has already been folded when no room remains; callers must fail loudly. */
+const FOLD_SEED_OVERFLOW: Failure = {
+  error: {
+    type: "compaction.failed",
+    message: "Compaction summary seed filled the model window before all chunks could be folded",
+  },
 }
 /** After each "too long" rejection, the next attempt aims at this share of the first rejected request's size. */
 const SHRINK_STEPS = [0.85, 0.7, 0.5, 0.35]
@@ -730,11 +737,10 @@ export const layer = Layer.effect(
         const flattened = unchanged
           ? undefined
           : flattenAndDropOldest(shrink.history, context, target, shrink.pinned)
-        // Option B: fold before silently dropping older exchanges from a single-pass transcript. Only a pre-flight
-        // `FOLD_UNAVAILABLE` falls through to the single-pass request; real mid-fold failures propagate directly.
+        // Option B: fold before silently dropping older exchanges from a single-pass transcript, including on overflow
+        // retries. Only a pre-flight `FOLD_UNAVAILABLE` falls through; mid-fold failures propagate directly.
         if (
           unchanged === undefined &&
-          rejections === 0 &&
           !foldAttempted &&
           foldable &&
           shrink.proactiveFold &&
@@ -922,7 +928,7 @@ export const layer = Layer.effect(
           const prefixTokens = seed !== undefined && summary !== undefined ? systemTokens : base
           const seedTokens = seed === undefined ? 0 : size(seed)
           const available = room - prefixTokens - seedTokens
-          if (available <= 0) return yield* Effect.fail(FOLD_UNAVAILABLE)
+          if (available <= 0) return yield* Effect.fail(seed === undefined ? FOLD_UNAVAILABLE : FOLD_SEED_OVERFLOW)
 
           // Reserve room for the summary seed only on the first chunk; later chunks adapt to the actual seed length.
           const chunkRoom =
