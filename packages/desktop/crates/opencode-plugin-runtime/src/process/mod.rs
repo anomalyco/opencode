@@ -22,7 +22,7 @@ mod worker;
 
 use std::ops::ControlFlow;
 use std::process::Child;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -175,15 +175,6 @@ struct Ctl {
     stdin: Mutex<Option<Sender<Vec<u8>>>>,
 }
 
-impl Default for Ctl {
-    fn default() -> Ctl {
-        Ctl {
-            life: Mutex::new(CtlState { life: Life::Queued, timeout: None }),
-            stdin: Mutex::new(None),
-        }
-    }
-}
-
 impl Drop for Ctl {
     fn drop(&mut self) {
         if let Some(key) = self.life.get_mut().unwrap_or_else(PoisonError::into_inner).timeout.take() {
@@ -302,31 +293,42 @@ pub fn flush_detached(timeout: Duration) {
 
 /// Starts `spec` on the supervisor, as a plugin's process (window hidden, in the app's job unless
 /// `spec.detached`); `sink` hears its output and exit on the supervisor's threads.
-pub fn launch(spec: Spec, sink: impl Fn(Event) + Send + Sync + 'static) -> Control {
-    let ctl = Arc::new(Ctl::default());
+pub fn launch(mut spec: Spec, sink: impl Fn(Event) + Send + Sync + 'static) -> Control {
+    let (stdin_tx, stdin_rx) = if spec.keep_stdin || !spec.stdin.is_empty() {
+        let (tx, rx) = channel();
+        if !spec.stdin.is_empty() { tx.send(std::mem::take(&mut spec.stdin)).ok(); }
+        (spec.keep_stdin.then_some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+    let ctl = Arc::new(Ctl {
+        life: Mutex::new(CtlState { life: Life::Queued, timeout: None }),
+        stdin: Mutex::new(stdin_tx),
+    });
     let sink: Sink = Arc::new(sink);
     let detached_guard = DetachedSpawnGuard::arm(spec.detached);
     if spec.detached && let Ok(mut n) = pending_detached().0.lock() {
         *n += 1;
     }
-    let job = Job { spec, ctl: ctl.clone(), sink: sink.clone(), detached_guard };
+    let queued = (Job { spec, ctl: ctl.clone(), sink: sink.clone(), detached_guard }, stdin_rx);
     #[cfg(not(target_arch = "wasm32"))]
-    let sent = supervisor().send(job).is_ok();
+    let sent = supervisor().send(queued).is_ok();
     #[cfg(target_arch = "wasm32")]
-    let sent = supervisor().lock().ok().is_some_and(|tx| tx.send(job).is_ok());
+    let sent = supervisor().lock().ok().is_some_and(|tx| tx.send(queued).is_ok());
     if !sent {
         ctl.step(LifeEvent::Exited);
+        ctl.close_stdin();
         sink(Event::Exit { code: None, error: "the process supervisor isn't running".into() });
     }
     Control(ctl)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn supervisor() -> &'static rune::task::Queue<Job> {
-    static QUEUE: OnceLock<rune::task::Queue<Job>> = OnceLock::new();
+fn supervisor() -> &'static rune::task::Queue<(Job, Option<Receiver<Vec<u8>>>)> {
+    static QUEUE: OnceLock<rune::task::Queue<(Job, Option<Receiver<Vec<u8>>>)>> = OnceLock::new();
     QUEUE.get_or_init(|| {
-        rune::task::queue("plugin-processes", |job: Job| {
-            worker::start(job);
+        rune::task::queue("plugin-processes", |(job, stdin_rx)| {
+            worker::start(job, stdin_rx);
             ControlFlow::Continue(())
         })
     })
@@ -334,11 +336,12 @@ fn supervisor() -> &'static rune::task::Queue<Job> {
 
 /// On `wasm32`, `rune::task::Queue` wraps `!Sync` `mpsc::Sender`, so guard the static in a `Mutex`.
 #[cfg(target_arch = "wasm32")]
-fn supervisor() -> &'static Mutex<rune::task::Queue<Job>> {
-    static QUEUE: OnceLock<Mutex<rune::task::Queue<Job>>> = OnceLock::new();
+fn supervisor() -> &'static Mutex<rune::task::Queue<(Job, Option<Receiver<Vec<u8>>>)>> {
+    static QUEUE: OnceLock<Mutex<rune::task::Queue<(Job, Option<Receiver<Vec<u8>>>)>>> =
+        OnceLock::new();
     QUEUE.get_or_init(|| {
-        Mutex::new(rune::task::queue("plugin-processes", |job: Job| {
-            worker::start(job);
+        Mutex::new(rune::task::queue("plugin-processes", |(job, stdin_rx)| {
+            worker::start(job, stdin_rx);
             ControlFlow::Continue(())
         }))
     })
@@ -387,7 +390,7 @@ impl Ctl {
     }
 
     fn step_inner(&self, event: LifeEvent, fired: Option<TimeoutKey>) {
-        let cancel_key = {
+        let (finished, cancel_key) = {
             let Ok(mut state) = self.life.lock() else { return };
             let (next, effect) = std::mem::replace(&mut state.life, Life::Queued).step(event);
             let finished = !next.active();
@@ -396,11 +399,18 @@ impl Ctl {
             if let Some(LifeEffect::Terminate(k)) = effect {
                 k.kill();
             }
-            taken.filter(|k| fired != Some(*k))
+            (finished, taken.filter(|k| fired != Some(*k)))
         };
+        if finished { self.close_stdin(); }
         if let Some(key) = cancel_key {
             timeout::cancel(key);
         }
+    }
+
+    /// Drops the stdin sender outside the lock (never nested with `self.life`).
+    pub(super) fn close_stdin(&self) {
+        let prev = self.stdin.lock().ok().and_then(|mut slot| slot.take());
+        drop(prev);
     }
 
     pub(super) fn is_active(&self) -> bool {
