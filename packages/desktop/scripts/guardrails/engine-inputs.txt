@@ -1,9 +1,9 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 76
+revision 77
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
-528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
+7a959c82d3c01b0b735d6db91cd8c0a486839b26 apps/browser-engine/build.rs
 a3defc5f8cfad8908ac2e1962ed06586ca21e7ae apps/browser-engine/entitlements.plist
 e66825be2d63836b6663b78e09c3d7c26a94b9ce apps/browser-engine/scripts/bump-cef.sh
 fc5316f797979a98a2eeeebe7bbade28b4231c51 apps/browser-engine/scripts/install-local.sh
@@ -62,7 +62,7 @@ adf8f1af4c9b2a7873aeba9e0d7471caf4bd5160 apps/browser-engine/src/engine/software
 cbee06e3b0331fe86af42e7ba90b4633a840db08 apps/browser-engine/src/extensions/integrity.rs
 d55066b70c4368df327c79281f8eb0be67c29795 apps/browser-engine/src/extensions/lifecycle.rs
 c934b48c9502578e33441e717638f9b6062e28b3 apps/browser-engine/src/extensions/manifest.rs
-9fb1bb0920dcacc9a1373ee6314c7017d948a6ba apps/browser-engine/src/extensions/mod.rs
+d7a087fe1a3d62c1612113d168dc4751aa76c852 apps/browser-engine/src/extensions/mod.rs
 c5f98834329a49745039b6b50e4ab5c2a4380751 apps/browser-engine/src/extensions/pipe.rs
 9ab29702e9bea95cba5fb4ae4a6ae9003b7bfbdc apps/browser-engine/src/extensions/rpc/actions.rs
 a41e266eac112d84876c9338b38a59bfc71299d1 apps/browser-engine/src/extensions/rpc/mod.rs
