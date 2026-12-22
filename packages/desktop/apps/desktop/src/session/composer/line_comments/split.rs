@@ -13,6 +13,8 @@
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod pending;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod ui_split;
 pub(crate) mod vtable;
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -39,6 +41,8 @@ pub(crate) struct AnnotationsSplit {
     pub(crate) slot: SplitSlot<AnnotationsModule>,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(crate) lazy: lazy::State,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    ui: ui_split::UiSplit,
     #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
     pub(crate) phase: LoadPhase,
 }
@@ -49,6 +53,8 @@ impl Default for AnnotationsSplit {
             slot: slot(loader::load_annotations_module),
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             lazy: lazy::State::default(),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            ui: ui_split::UiSplit::default(),
             phase: LoadPhase::Idle,
         }
     }
@@ -78,6 +84,12 @@ pub(crate) fn ready_module(s: &App) -> Option<AnnotationsModule> {
     (st.phase == LoadPhase::Initialized).then(|| st.slot.value().copied()).flatten()
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(super) fn selection_resync_stamp(s: &App) -> u64 {
+    ui_split::ready_module(s).map_or(0, |m| (m.resync_stamp)(s))
+}
+
 /// Wires the window waker for both `annotations` and `composer_quote` (and, on split `wasm32`,
 /// a `jobs.poll`-backed `App::deliverer` wake so chunk completion and deadlines run even while
 /// `line_comments.poll` and `quote.poll` are gated by `SKIP_QUIET`).
@@ -88,6 +100,11 @@ pub(super) fn setup_waker(s: &mut App, w: Waker) {
     lazy::setup_waker(s, w);
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     {
+        #[cfg(target_arch = "wasm32")]
+        {
+            opencode_feature_annotations::line_comments::install_default_cards_hooks();
+            s.kernel.slots.get_mut(&LINE_COMMENTS).set_ui_ready();
+        }
         s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT).slot.set_waker(w.clone());
         (eager_module().init_state)(s, Some(w));
         s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT).phase = LoadPhase::Initialized;
@@ -146,7 +163,7 @@ pub(super) fn render_quote_editor_overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> 
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         let mut out = crate::quote::split::render_editor_overlay(s, cx);
-        if ready_module(s).is_none() { out.extend(pending::render_pending_overlay(s, cx)); }
+        if ready_module(s).is_none() || ui_split::ready_module(s).is_none() { out.extend(pending::render_pending_overlay(s, cx)); }
         out
     }
 }
@@ -157,7 +174,7 @@ pub(super) fn is_line_comment_toolbar_open(s: &App) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { matches!(s.kernel.slots.get(&LINE_COMMENTS).selection, selection::State::Shown(_)) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { s.kernel.slots.get(&ANNOTATIONS_SPLIT).phase == LoadPhase::Initialized && matches!(s.kernel.slots.get(&LINE_COMMENTS).selection, selection::State::Shown(_)) }
+    { let st = s.kernel.slots.get(&ANNOTATIONS_SPLIT); st.phase == LoadPhase::Initialized && st.ui.phase == LoadPhase::Initialized && matches!(s.kernel.slots.get(&LINE_COMMENTS).selection, selection::State::Shown(_)) }
 }
 
 pub(super) fn render_quote_toolbar_overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
@@ -184,7 +201,7 @@ pub(super) fn is_comment_selection_escape_open(s: &App) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { loaded() }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if ready_module(s).is_some() { loaded() } else { !is_pending_modal_open(s) && lazy::has_pending_lc_selection(s) }
+    if ready_module(s).is_some() && ui_split::ready_module(s).is_some() { loaded() } else { !is_pending_modal_open(s) && lazy::has_pending_lc_selection(s) }
 }
 
 #[inline]
@@ -283,7 +300,7 @@ pub(super) fn poll_line_comments(s: &mut App, tx: &mut Tx) -> bool {
     { (eager_module().lc_poll)(s, tx) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
-        let split_changed = lazy::poll(s, tx);
+        let split_changed = lazy::poll_both(s, tx);
         let lc_changed = ready_module(s).is_some_and(|m| (m.lc_poll)(s, tx));
         split_changed || lc_changed
     }
@@ -303,8 +320,7 @@ pub(super) fn selection_dispatch(s: &mut App, event: selection::Event, tx: &mut 
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod lazy {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use opencode_feature_annotations::line_comments::{Discarded, Spot, machine, selection};
     use opencode_kit::servers::ServerKey;
@@ -312,11 +328,12 @@ pub(crate) mod lazy {
     use rune_kit::diff::Side;
 
     use super::pending::{PendingLcHandoff, PendingLcOps, PendingLcSelection, ServerLcOps, WakeGate, arm_wake_timer, replay_lc_ops, replay_open};
+    use super::ui_split;
     use super::vtable::{AnnotationsModule, Notes};
     use super::{ANNOTATIONS_SPLIT, AnnotationsSplit, LINE_COMMENTS};
-    use crate::jobs::Apply;
-    use crate::surfaces::split::{ActionOrigin, LoadPhase, slot_failed_stale, toast_load_failure, wake_app};
-    use crate::{App, Route, Source};
+    pub(crate) use super::ui_split::{ModalOrigin, begin_modal_origin, composer_dock_visible, restore_modal_focus};
+    use crate::surfaces::split::{LoadPhase, build_poll_waker, slot_failed_stale, toast_load_failure, wake_app};
+    use crate::App;
 
     pub(super) const SURFACE_NAME: &str = "Comments";
 
@@ -337,53 +354,16 @@ pub(crate) mod lazy {
         fn requires_composer(&self) -> bool { self.required_quote_key().is_some() }
     }
 
-    pub(crate) struct ModalOrigin {
-        origin: ActionOrigin, route: Route, nav_index: usize, settings_open: bool,
-        requires_composer: bool, narrow_view: Option<String>,
-        restore_composer: bool, restore_focus: Option<String>,
-    }
-
-    impl ModalOrigin {
-        pub(crate) fn belongs_to_server(&self, key: &ServerKey) -> bool { self.origin.belongs_to_server(key) }
-        pub(crate) fn inherit_focus(&mut self, prev: Option<Box<Self>>, prev_valid: bool) {
-            let Some(prev) = prev.filter(|_| prev_valid) else { return };
-            self.restore_composer |= prev.restore_composer;
-            if prev.restore_focus.is_some() { self.restore_focus = prev.restore_focus; }
-        }
-        pub(crate) fn origin_valid(&self, s: &App, tracked: bool) -> bool {
-            let same_route = if tracked { *s.route == self.route } else { *Tracked::untracked(&s.route) == self.route };
-            let nav_index = if tracked { s.nav.index() } else { Tracked::untracked(&s.nav).index() };
-            let settings_open = if tracked { s.settings_open() }
-                else { s.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open()) };
-            if !self.origin.matches_server(s) || !same_route || nav_index != self.nav_index || settings_open != self.settings_open { return false; }
-            if let Some(sid) = self.origin.session.as_deref() && !self.origin.matches_target_session(s, sid) { return false; }
-            let check_narrow = || match &self.narrow_view {
-                Some(v) => s.narrow() && s.narrow_view() == v,
-                None => !s.narrow(),
-            };
-            let same_narrow = if tracked { check_narrow() } else { let _paused = rune::tracked::Paused::new(); check_narrow() };
-            if !same_narrow { return false; }
-            if self.requires_composer {
-                let ok = if tracked { !crate::location_missing::replaces_composer(s) }
-                    else { let _paused = rune::tracked::Paused::new(); !crate::location_missing::replaces_composer(s) };
-                if !ok { return false; }
-            }
-            if !tracked { return true; }
-            matches!(&*s.source, Source::Live { .. }) == self.origin.server.is_some()
-                && self.origin.server.as_ref().is_none_or(|k| crate::servers::runtime::same_peer_key(k, crate::servers::runtime::active(s)))
-        }
-    }
-
     struct PendingOpen { ctx: Box<ModalOrigin>, kind: OpenKind }
     struct StaleModal { ctx: Box<ModalOrigin>, required_quote_key: Option<u64> }
 
     #[derive(Default)]
     pub(crate) struct State {
-        schedule_poll: Option<Waker>, window_waker: Option<Waker>, wake_gate: Arc<WakeGate>,
+        pub(super) schedule_poll: Option<Waker>, window_waker: Option<Waker>, wake_gate: Arc<WakeGate>,
         pending_open: Option<Box<PendingOpen>>, stale_modal: Option<StaleModal>,
         pub(super) pending_lc_ops: PendingLcOps, pub(super) pending_lc_selection: Option<PendingLcSelection>,
         pub(super) pending_lc_handoff: Option<PendingLcHandoff>,
-        explicit_request: bool, failure_toast_shown: bool,
+        pub(super) explicit_request: bool, pub(super) failure_toast_shown: bool, pub(super) stale_toast_shown: bool,
         pub(super) saved_checked: bool, pub(super) saved_checked_empty: bool, pub(super) saved_load_requested: bool,
     }
 
@@ -406,6 +386,17 @@ pub(crate) mod lazy {
         fn take_modal(&mut self) -> Option<Box<ModalOrigin>> {
             self.pending_open.take().map(|p| p.ctx).or_else(|| self.stale_modal.take().map(|m| m.ctx))
         }
+        pub(super) fn has_ui_work(&self) -> bool {
+            self.pending_open.is_some() || self.pending_lc_selection.is_some() || self.pending_lc_handoff.is_some()
+        }
+        pub(super) fn clear_deferred_ui(&mut self) -> bool {
+            self.pending_lc_selection.take().is_some() | self.pending_lc_handoff.take().is_some()
+        }
+        pub(super) fn move_pending_to_stale(&mut self) -> bool {
+            let Some(p) = self.pending_open.take() else { return false };
+            self.stale_modal = Some(StaleModal { ctx: p.ctx, required_quote_key: p.kind.required_quote_key() });
+            true
+        }
         fn has_background_work(&self) -> bool {
             self.pending_lc_ops.has_replayable()
                 || self.pending_lc_selection.is_some() || self.pending_lc_handoff.is_some() || self.saved_load_requested
@@ -418,20 +409,15 @@ pub(crate) mod lazy {
     // Keep `AnnotationsModule` and owned replay queues outside `Outcome` to avoid `large_enum_variant`.
     struct PollStep {
         changed: bool, outcome: Outcome, module: Option<AnnotationsModule>, waker: Option<Waker>,
-        pending_open: Option<Box<PendingOpen>>, pending_lc_ops: Vec<ServerLcOps>,
-        pending_lc_selection: Option<PendingLcSelection>, pending_lc_handoff: Option<PendingLcHandoff>,
+        pending_lc_ops: Vec<ServerLcOps>,
     }
 
     struct DropFlags { modal: bool, lcsel: bool, handoff: bool }
 
-    pub(crate) fn composer_dock_visible(s: &App, tracked: bool) -> bool {
-        let check = || s.composer_mounted() && (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION);
-        if tracked { check() } else { let _paused = rune::tracked::Paused::new(); check() }
-    }
     fn active_comment_server_untracked(s: &App, server: &ServerKey) -> bool {
         let _paused = rune::tracked::Paused::new(); s.is_active_comment_server(server)
     }
-    fn touch_annotations(s: &App) {
+    pub(super) fn touch_annotations(s: &App) {
         if s.kernel.slots.contains(&crate::quote::QUOTE) { s.kernel.slots.touch(&crate::quote::QUOTE); }
         if s.kernel.slots.contains(&LINE_COMMENTS) { s.kernel.slots.touch(&LINE_COMMENTS); }
     }
@@ -439,7 +425,7 @@ pub(crate) mod lazy {
         matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true)
     }
     pub(super) fn restore_unstarted_phase(st: &mut AnnotationsSplit) {
-        if st.phase.is_requested() && !st.slot.is_loading() {
+        if st.phase.is_requested() && !st.slot.is_loading() && !st.slot.is_waiting_retry() {
             if let Some(stale) = slot_failed_stale(&st.slot) { st.phase = LoadPhase::Failed { stale }; }
             else if !st.lazy.has_background_work() { st.phase = LoadPhase::Idle; }
         }
@@ -447,7 +433,7 @@ pub(crate) mod lazy {
 
     pub(super) fn is_open(s: &App) -> bool {
         s.kernel.slots.try_get(&ANNOTATIONS_SPLIT).is_some_and(|st| {
-            st.phase != LoadPhase::Initialized
+            (st.phase != LoadPhase::Initialized || st.ui.phase != LoadPhase::Initialized)
                 && st.lazy.active_modal().is_some_and(|ctx| ctx.origin_valid(s, true))
                 && st.lazy.active_modal_item_exists(s, true)
         })
@@ -471,19 +457,23 @@ pub(crate) mod lazy {
         }
     }
 
+    pub(super) fn ensure_waker(s: &mut App) {
+        if s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(|st| st.lazy.schedule_poll.is_some()) { return; }
+        if let Some(w) = Tracked::untracked(&s.waker).clone() { rune::split::set_stale_build_waker(w); }
+        let schedule = build_poll_waker(s, poll_both);
+        let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
+        st.lazy.schedule_poll = Some(Arc::clone(&schedule));
+        st.slot.set_waker(Arc::clone(&schedule));
+        st.ui.slot.set_waker(schedule);
+    }
+
     pub(super) fn setup_waker(s: &mut App, w: Waker) {
-        let queued = Arc::new(AtomicBool::new(false));
-        let deliver = Mutex::new(s.deliverer());
-        let schedule: Waker = Arc::new(move || {
-            if queued.swap(true, Ordering::AcqRel) { return; }
-            let clear = Arc::clone(&queued);
-            let job: Apply = Box::new(move |app: &mut App, tx: &mut Tx| { clear.store(false, Ordering::Release); let _polled = poll(app, tx); });
-            match deliver.lock() { Ok(send) => send(job), Err(poisoned) => (poisoned.into_inner())(job) }
-        });
+        let schedule = build_poll_waker(s, poll_both);
         let ready = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
             st.lazy.schedule_poll = Some(Arc::clone(&schedule));
-            st.slot.set_waker(schedule);
+            st.slot.set_waker(Arc::clone(&schedule));
+            st.ui.slot.set_waker(schedule);
             if st.phase == LoadPhase::Initialized { st.slot.value().copied() } else { st.lazy.window_waker = Some(w.clone()); None }
         };
         if let Some(m) = ready { (m.init_state)(s, Some(w)); }
@@ -491,7 +481,7 @@ pub(crate) mod lazy {
 
     pub(super) fn schedule_poll_now(s: &App) {
         if let Some(schedule) = s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).and_then(|st| st.lazy.schedule_poll.clone()) { schedule(); }
-        else { s.later(Box::new(|app: &mut App, tx: &mut Tx| { let _polled = poll(app, tx); })); }
+        else { let _paused = rune::tracked::Paused::new(); s.later(Box::new(|app: &mut App, tx: &mut Tx| { let _polled = poll_both(app, tx); })); }
     }
 
     fn sync_wake_timer(s: &App, now: f64) {
@@ -503,11 +493,12 @@ pub(crate) mod lazy {
     }
 
     pub(super) fn request_load(s: &mut App, allow_retry: bool, explicit: bool, mut tx: Option<&mut Tx>) {
+        ensure_waker(s);
         let (changed, settled, need_later) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
             let slot_stale = slot_failed_stale(&st.slot) == Some(true);
             let is_stale = matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_stale;
-            if !is_stale { st.lazy.explicit_request |= explicit; }
+            if !is_stale && !ui_split::is_stale(st) { st.lazy.explicit_request |= explicit; }
             let mut changed = false;
             match st.phase {
                 LoadPhase::Idle => { st.phase = LoadPhase::Requested { retry: false }; changed = true; }
@@ -518,9 +509,9 @@ pub(crate) mod lazy {
                 _ => {}
             }
             let mut need_later = false;
-            if let LoadPhase::Requested { retry } = st.phase {
+            if let LoadPhase::Requested { retry } = st.phase && !st.slot.is_waiting_retry() {
                 match tx.as_deref_mut() {
-                    Some(tx) if st.slot.is_idle() => changed |= st.slot.load(tx),
+                    Some(tx) if st.slot.is_idle() => { st.phase = LoadPhase::Requested { retry: false }; changed |= st.slot.load(tx); }
                     Some(tx) if retry && slot_failed_stale(&st.slot) == Some(false) => {
                         st.phase = LoadPhase::Requested { retry: false }; changed |= st.slot.retry(tx);
                     }
@@ -533,29 +524,8 @@ pub(crate) mod lazy {
         if changed { s.kernel.slots.touch(&ANNOTATIONS_SPLIT); }
         if need_later { schedule_poll_now(s); }
         else if let Some(tx) = tx {
-            if settled { let _polled = poll(s, tx); } else { sync_wake_timer(s, tx.clock()); if changed { wake_app(s); } }
+            if settled { let _polled = poll_both(s, tx); } else { sync_wake_timer(s, tx.clock()); if changed { wake_app(s); } }
         }
-    }
-
-    pub(crate) fn begin_modal_origin(s: &mut App, requires_composer: bool, tx: &mut Option<&mut Tx>) -> Option<ModalOrigin> {
-        if !matches!(Tracked::untracked(&s.route), Route::Session { .. }) { return None; }
-        if requires_composer && crate::location_missing::replaces_composer(s) { return None; }
-        let restore_focus = tx.as_deref().and_then(|t| t.focused()).map(str::to_owned).filter(|k| !matches!(
-            k.as_str(),
-            "annotations-split-retry" | "annotations-split-reload" | "annotations-split-close"
-                | "quote-split-retry" | "quote-split-reload" | "quote-split-close"
-        ));
-        let restore_composer = Tracked::untracked(&s.composer).focused;
-        if Tracked::untracked(&s.composer).is_composing() { s.composer.cancel_composition(); }
-        if restore_composer { s.composer.focused = false; }
-        if let Some(t) = tx.as_deref_mut() && t.focused() == Some("prompt") { t.blur(); }
-        // Flush any same-tick route move before capturing `ActionOrigin::nav_index`.
-        s.sync_history();
-        let origin = ActionOrigin::capture(s);
-        let (route, nav_index) = (Tracked::untracked(&s.route).clone(), Tracked::untracked(&s.nav).index());
-        let settings_open = s.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open());
-        let narrow_view = { let _paused = rune::tracked::Paused::new(); s.narrow().then(|| s.narrow_view().to_owned()) };
-        Some(ModalOrigin { origin, route, nav_index, settings_open, requires_composer, narrow_view, restore_composer, restore_focus })
     }
 
     pub(super) fn request_open(s: &mut App, kind: OpenKind, mut tx: Option<&mut Tx>) {
@@ -563,41 +533,38 @@ pub(crate) mod lazy {
         let _cancelled = crate::quote::split::lazy::cancel_pending(s, false, None);
         let prev_valid = s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT)
             .and_then(|st| st.lazy.active_modal()).is_some_and(|c| c.origin_valid(s, false));
-        let (is_stale, was_open) = {
+        let (is_stale, was_open, load_ann, load_ui) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
-            let is_stale = is_slot_stale(st);
+            let is_stale = ui_split::is_any_stale(st);
             let prev = st.lazy.take_modal();
             let was_open = prev_valid && prev.is_some();
             ctx.inherit_focus(prev, prev_valid);
             let ctx = Box::new(ctx);
             if is_stale {
-                st.phase = LoadPhase::Failed { stale: true }; st.lazy.explicit_request = false;
-                st.lazy.wake_gate.disarm();
+                if is_slot_stale(st) { st.phase = LoadPhase::Failed { stale: true }; st.lazy.wake_gate.disarm(); }
+                if ui_split::is_stale(st) { ui_split::mark_stale(st); }
+                st.lazy.explicit_request = false; st.ui.explicit_request = false;
+                if !was_open { st.lazy.stale_toast_shown = true; }
                 st.lazy.stale_modal = Some(StaleModal { ctx, required_quote_key: kind.required_quote_key() });
             } else { st.lazy.pending_open = Some(Box::new(PendingOpen { ctx, kind })); }
-            (is_stale, was_open)
+            (is_stale, was_open, st.phase != LoadPhase::Initialized, st.ui.phase != LoadPhase::Initialized)
         };
         s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
         touch_annotations(s);
         if is_stale { if !was_open { toast_load_failure(s, SURFACE_NAME, true); } return; }
-        request_load(s, true, true, tx);
+        if load_ann { request_load(s, true, true, tx.as_deref_mut()); }
+        if load_ui { ui_split::request_load(s, true, true, tx); }
     }
 
     pub(super) fn retry_load(s: &mut App, tx: &mut Tx) {
-        let valid = s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(|st| {
-            st.lazy.pending_open.as_deref().is_some_and(|p| p.ctx.origin_valid(s, false)) && st.lazy.active_modal_item_exists(s, false)
-        });
-        if valid { request_load(s, true, true, Some(tx)); } else { let _cancelled = dismiss_pending(s, false, Some(tx)); }
-    }
-
-    pub(crate) fn restore_modal_focus(s: &mut App, ctx: ModalOrigin, restore: bool, tx: Option<&mut Tx>) {
-        if !restore || !ctx.origin_valid(s, false) { return; }
-        if ctx.restore_composer && composer_dock_visible(s, false) && s.fixture_run.stage.is_none() {
-            s.composer.focused = true;
-            if let Some(tx) = tx { tx.focus("prompt", false); }
-        } else if let Some(key) = ctx.restore_focus && let Some(tx) = tx {
-            tx.return_focus(key, tx.focus_visible());
-        }
+        let Some((valid, stale, load_ann, load_ui)) = s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).map(|st| (
+            st.lazy.pending_open.as_deref().is_some_and(|p| p.ctx.origin_valid(s, false)) && st.lazy.active_modal_item_exists(s, false),
+            ui_split::is_any_stale(st), st.phase != LoadPhase::Initialized, st.ui.phase != LoadPhase::Initialized,
+        )) else { return };
+        if !valid { let _cancelled = dismiss_pending(s, false, Some(tx)); return; }
+        if stale { return; }
+        if load_ann { request_load(s, true, true, Some(&mut *tx)); }
+        if load_ui { ui_split::request_load(s, true, true, Some(tx)); }
     }
 
     pub(crate) fn cancel_pending(s: &mut App, restore: bool, tx: Option<&mut Tx>) -> bool {
@@ -605,7 +572,7 @@ pub(crate) mod lazy {
             let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return false };
             let Some(ctx) = st.lazy.take_modal() else { return false };
             st.lazy.explicit_request = false;
-            restore_unstarted_phase(st);
+            restore_unstarted_phase(st); ui_split::restore_unstarted_phase(st);
             ctx
         };
         s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
@@ -623,7 +590,7 @@ pub(crate) mod lazy {
             let had_lcsel = st.lazy.pending_lc_selection.take().is_some();
             let had_handoff = st.lazy.pending_lc_handoff.take().is_some();
             if removed.is_some() { st.lazy.explicit_request = false; }
-            if st.lazy.active_modal().is_none() { restore_unstarted_phase(st); }
+            if st.lazy.active_modal().is_none() { restore_unstarted_phase(st); ui_split::restore_unstarted_phase(st); }
             (removed.is_some() || had_lcsel || had_handoff, removed)
         };
         if !had_any { return false; }
@@ -637,12 +604,12 @@ pub(crate) mod lazy {
         let changed = {
             let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return };
             let mut changed = if permanent { st.lazy.pending_lc_ops.forget_server(key) } else { st.lazy.pending_lc_ops.prune_dead() };
-            if st.lazy.active_modal().is_some_and(|c| c.origin.belongs_to_server(key)) {
+            if st.lazy.active_modal().is_some_and(|c| c.belongs_to_server(key)) {
                 st.lazy.explicit_request = false; changed |= st.lazy.take_modal().is_some();
             }
             if st.lazy.pending_lc_selection.as_ref().is_some_and(|sel| sel.origin.belongs_to_server(key)) { st.lazy.pending_lc_selection = None; changed = true; }
             if st.lazy.pending_lc_handoff.as_ref().is_some_and(|h| h.origin.belongs_to_server(key)) { st.lazy.pending_lc_handoff = None; changed = true; }
-            if st.lazy.active_modal().is_none() { restore_unstarted_phase(st); }
+            if st.lazy.active_modal().is_none() { restore_unstarted_phase(st); ui_split::restore_unstarted_phase(st); }
             changed
         };
         if changed { s.kernel.slots.touch(&ANNOTATIONS_SPLIT); touch_annotations(s); }
@@ -650,7 +617,9 @@ pub(crate) mod lazy {
 
     pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let Some((needs_step, drops, has_ops)) = s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).map(|st| (
-            st.slot.is_loading() || st.phase.is_requested(),
+            st.slot.is_loading() || st.slot.is_waiting_retry() || st.phase.is_requested()
+                || (st.phase != LoadPhase::Initialized && st.slot.value().is_some())
+                || (slot_failed_stale(&st.slot) == Some(true) && !matches!(st.phase, LoadPhase::Failed { stale: true })),
             DropFlags {
                 modal: st.lazy.active_modal().is_some_and(|c| !c.origin_valid(s, false)) || !st.lazy.active_modal_item_exists(s, false),
                 lcsel: st.lazy.pending_lc_selection.as_ref().is_some_and(|sel| !sel.origin.matches_foreground(s) || !active_comment_server_untracked(s, &sel.offer.spot.server)),
@@ -667,6 +636,7 @@ pub(crate) mod lazy {
                 if drops.lcsel { touched |= st.lazy.pending_lc_selection.take().is_some(); }
                 if drops.handoff { touched |= st.lazy.pending_lc_handoff.take().is_some(); }
                 if has_ops { touched |= st.lazy.pending_lc_ops.prune_dead(); }
+                if touched && st.lazy.active_modal().is_none() { restore_unstarted_phase(st); ui_split::restore_unstarted_phase(st); }
             }
             if touched { s.kernel.slots.touch(&ANNOTATIONS_SPLIT); touch_annotations(s); return true; }
             return false;
@@ -679,13 +649,18 @@ pub(crate) mod lazy {
     fn step_slot(s: &mut App, tx: &mut Tx, drops: DropFlags) -> PollStep {
         let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
         let mut changed = false;
-        if let LoadPhase::Requested { retry } = st.phase {
-            if st.slot.is_idle() { changed |= st.slot.load(tx); }
+        if let LoadPhase::Requested { retry } = st.phase && !st.slot.is_waiting_retry() {
+            if st.slot.is_idle() { st.phase = LoadPhase::Requested { retry: false }; changed |= st.slot.load(tx); }
             else if retry && slot_failed_stale(&st.slot) == Some(false) {
                 st.phase = LoadPhase::Requested { retry: false }; changed |= st.slot.retry(tx);
             }
         }
         changed |= st.slot.poll(tx);
+        let mut dropped = false;
+        if drops.modal { st.lazy.explicit_request = false; st.ui.explicit_request = false; dropped |= st.lazy.take_modal().is_some(); }
+        if drops.lcsel { dropped |= st.lazy.pending_lc_selection.take().is_some(); }
+        if drops.handoff { dropped |= st.lazy.pending_lc_handoff.take().is_some(); }
+        if dropped && st.lazy.active_modal().is_none() { ui_split::restore_unstarted_phase(st); }
         if let Some(module) = st.slot.value().copied() {
             let became_ready = st.phase != LoadPhase::Initialized;
             if became_ready {
@@ -693,46 +668,40 @@ pub(crate) mod lazy {
                 st.lazy.failure_toast_shown = false; st.lazy.wake_gate.disarm();
             }
             let waker = became_ready.then(|| st.lazy.window_waker.take()).flatten();
-            let pending_open = st.lazy.pending_open.take();
-            let dropped_stale = st.lazy.stale_modal.take().is_some();
             st.lazy.saved_load_requested = false;
             return PollStep {
-                changed: changed || became_ready || pending_open.is_some() || dropped_stale,
-                outcome: Outcome::Ready { became_ready }, module: Some(module), waker, pending_open,
+                changed: changed || dropped || became_ready, outcome: Outcome::Ready { became_ready }, module: Some(module), waker,
                 pending_lc_ops: std::mem::take(&mut st.lazy.pending_lc_ops.servers),
-                pending_lc_selection: st.lazy.pending_lc_selection.take(),
-                pending_lc_handoff: st.lazy.pending_lc_handoff.take(),
             };
         }
-        let empty = |c, outcome| PollStep {
-            changed: c, outcome, module: None, waker: None, pending_open: None,
-            pending_lc_ops: Vec::new(), pending_lc_selection: None, pending_lc_handoff: None,
-        };
+        let empty = |c, outcome| PollStep { changed: c, outcome, module: None, waker: None, pending_lc_ops: Vec::new() };
         if let Some(stale) = slot_failed_stale(&st.slot) {
             st.lazy.wake_gate.disarm();
             if stale {
-                st.lazy.pending_lc_ops.clear_replayable(); st.lazy.pending_lc_selection = None;
-                st.lazy.pending_lc_handoff = None; st.lazy.saved_load_requested = false;
+                st.lazy.pending_lc_ops.clear_replayable(); let _cleared = st.lazy.clear_deferred_ui();
+                st.lazy.saved_load_requested = false;
             } else {
-                let _dropped = st.lazy.pending_lc_ops.prune_dead();
-                if drops.lcsel { st.lazy.pending_lc_selection = None; }
-                if drops.handoff { st.lazy.pending_lc_handoff = None; }
+                let _pruned = st.lazy.pending_lc_ops.prune_dead();
             }
-            let (dropped, moved_stale) = if drops.modal { st.lazy.explicit_request = false; (st.lazy.take_modal().is_some(), false) }
-            else if stale && let Some(p) = st.lazy.pending_open.take() {
-                st.lazy.stale_modal = Some(StaleModal { ctx: p.ctx, required_quote_key: p.kind.required_quote_key() }); (false, true)
-            } else { (false, false) };
+            let moved_stale = stale && st.lazy.move_pending_to_stale();
             let next_phase = LoadPhase::Failed { stale };
             let transitioned = st.phase != next_phase;
-            let show_toast = transitioned && !drops.modal && st.lazy.explicit_request && !st.lazy.failure_toast_shown;
-            if transitioned { st.phase = next_phase; st.lazy.failure_toast_shown |= show_toast; st.lazy.explicit_request = false; }
+            let ui_stale = ui_split::is_stale(st);
+            let show_toast = if stale {
+                transitioned && !drops.modal && !st.lazy.stale_toast_shown
+                    && (st.lazy.explicit_request || st.ui.explicit_request || st.lazy.active_modal().is_some())
+            } else {
+                transitioned && !drops.modal && st.lazy.explicit_request
+                    && !st.lazy.failure_toast_shown && !st.ui.failure_toast_shown && !ui_stale
+            };
+            if transitioned {
+                st.phase = next_phase; st.lazy.explicit_request = false;
+                if stale { st.lazy.stale_toast_shown |= show_toast; } else { st.lazy.failure_toast_shown |= show_toast; }
+            }
             return empty(changed || dropped || moved_stale || transitioned, Outcome::Failed { stale, show_toast });
         }
-        let _dropped = st.lazy.pending_lc_ops.prune_dead();
-        if drops.lcsel { st.lazy.pending_lc_selection = None; }
-        if drops.handoff { st.lazy.pending_lc_handoff = None; }
-        let dropped = if drops.modal { st.lazy.explicit_request = false; st.lazy.take_modal().is_some() } else { false };
-        empty(changed || dropped, Outcome::Pending { loading: st.slot.is_loading() })
+        let _pruned = st.lazy.pending_lc_ops.prune_dead();
+        empty(changed || dropped, Outcome::Pending { loading: st.slot.is_loading() || st.slot.is_waiting_retry() })
     }
 
     fn apply_step(s: &mut App, step: PollStep, tx: &mut Tx) -> bool {
@@ -752,24 +721,56 @@ pub(crate) mod lazy {
                     if s.persists() { replayed |= (module.lc_poll_saved)(s); }
                 }
                 replayed |= replay_lc_ops(s, module, step.pending_lc_ops, tx);
-                if let Some(lc_sel) = step.pending_lc_selection
-                    && lc_sel.origin.matches_foreground(s) && s.is_active_comment_server(&lc_sel.offer.spot.server)
-                {
-                    let now = tx.clock();
-                    replayed |= (module.lc_selection_dispatch)(s, selection::Event::Release(lc_sel.offer, now), tx);
-                }
-                if let Some(h) = step.pending_lc_handoff
-                    && h.origin.matches_foreground(s) && s.is_active_comment_server(&h.spot.server)
-                {
-                    let n = Notes::from_spot(&h.spot);
-                    (module.notes.handoff)(&n, s, &h.spot.path, h.handoff, tx);
-                    replayed = true;
-                }
-                if let Some(open) = step.pending_open && open.ctx.origin_valid(s, false) {
-                    replayed |= replay_open(s, module, open.kind, tx);
+                replayed |= replay_ui_pending(s, tx);
+                if ui_split::ready_module(s).is_some() {
+                    if became_ready { replayed |= (module.lc_poll)(s, tx); }
+                } else if let Some((has_ui, has_open, idle)) = s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).map(|st| (
+                    st.lazy.has_ui_work(), st.lazy.pending_open.is_some(), st.ui.phase == LoadPhase::Idle && st.ui.slot.is_idle(),
+                )) && has_ui && idle {
+                    ui_split::request_load(s, false, has_open, Some(tx));
                 }
                 step.changed || became_ready || replayed
             }
         }
+    }
+
+    /// Replays deferred UI selection, handoff, and explicit open actions once both `annotations`
+    /// and `annotations_ui` are initialized (in either completion order).
+    pub(super) fn replay_ui_pending(s: &mut App, tx: &mut Tx) -> bool {
+        let taken = {
+            let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return false };
+            if st.phase != LoadPhase::Initialized || st.ui.phase != LoadPhase::Initialized { return false; }
+            let Some(module) = st.slot.value().copied() else { return false };
+            (module, st.lazy.pending_lc_selection.take(), st.lazy.pending_lc_handoff.take(),
+                st.lazy.pending_open.take(), st.lazy.stale_modal.take().is_some())
+        };
+        let (module, lc_sel, handoff, open, dropped_stale) = taken;
+        if lc_sel.is_some() || handoff.is_some() || open.is_some() || dropped_stale {
+            s.kernel.slots.touch(&ANNOTATIONS_SPLIT); touch_annotations(s);
+        }
+        let mut replayed = dropped_stale;
+        if let Some(lc_sel) = lc_sel
+            && lc_sel.origin.matches_foreground(s) && s.is_active_comment_server(&lc_sel.offer.spot.server)
+        {
+            let now = tx.clock();
+            replayed |= (module.lc_selection_dispatch)(s, selection::Event::Release(lc_sel.offer, now), tx);
+        }
+        if let Some(h) = handoff
+            && h.origin.matches_foreground(s) && s.is_active_comment_server(&h.spot.server)
+        {
+            let n = Notes::from_spot(&h.spot);
+            (module.notes.handoff)(&n, s, &h.spot.path, h.handoff, tx);
+            replayed = true;
+        }
+        if let Some(open) = open && open.ctx.origin_valid(s, false) {
+            replayed |= replay_open(s, module, open.kind, tx);
+        }
+        replayed
+    }
+
+    pub(super) fn poll_both(s: &mut App, tx: &mut Tx) -> bool {
+        let a = poll(s, tx);
+        let u = ui_split::poll(s, tx);
+        a || u
     }
 }

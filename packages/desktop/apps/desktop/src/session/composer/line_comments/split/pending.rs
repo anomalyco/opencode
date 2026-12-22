@@ -19,7 +19,7 @@ use opencode_kit::model::{CommentOrigin, DiffSide, FileComment, PromptComment};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::popover::{self, MENU};
 use rune::lazy::{LazyError, LazyView};
-use rune::split::SplitError;
+use rune::split::{SplitError, SplitSlot};
 use rune::{Align, Cx, El, Key, KeyEvent, Tracked, Transition, Tx, Waker, col, el, row, text};
 use rune_kit::ButtonVariant;
 use rune_kit::diff::Side;
@@ -555,39 +555,49 @@ pub(super) fn line_comment_unloaded(s: &mut App, spot: &Spot, event: machine::Ev
 }
 
 pub(super) fn record_lc_selection(s: &mut App, offer: selection::Offer, tx: &mut Tx) {
-    if s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(is_slot_stale) { return; }
+    if s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(super::ui_split::is_any_stale) { return; }
     s.sync_history();
-    let origin = ActionOrigin::capture(s);
-    let idle = {
+    let origin = { let _paused = rune::tracked::Paused::new(); ActionOrigin::capture(s) };
+    let (load_ann, load_ui) = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
         st.lazy.pending_lc_selection = Some(PendingLcSelection { origin, offer });
-        st.phase == LoadPhase::Idle && st.slot.is_idle()
+        (st.phase == LoadPhase::Idle && st.slot.is_idle(), st.ui.phase == LoadPhase::Idle && st.ui.slot.is_idle())
     };
     s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
-    if idle { request_load(s, false, false, Some(tx)); }
+    if load_ann { request_load(s, false, false, Some(&mut *tx)); }
+    if load_ui { super::ui_split::request_load(s, false, false, Some(tx)); }
 }
 
 pub(super) fn clear_pending_lc_selection(s: &mut App) {
-    if s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT).is_some_and(|st| st.lazy.pending_lc_selection.take().is_some()) {
+    if s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT).is_some_and(|st| {
+        let had = st.lazy.pending_lc_selection.take().is_some();
+        if had && st.lazy.active_modal().is_none() { restore_unstarted_phase(st); super::ui_split::restore_unstarted_phase(st); }
+        had
+    }) {
         s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
     }
 }
 
 pub(super) fn record_lc_handoff(s: &mut App, spot: Spot, handoff: Handoff, tx: &mut Tx) {
-    if s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(is_slot_stale) { return; }
+    if s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(super::ui_split::is_any_stale) { return; }
     s.sync_history();
-    let origin = ActionOrigin::capture(s);
-    let idle = {
+    let origin = { let _paused = rune::tracked::Paused::new(); ActionOrigin::capture(s) };
+    let (load_ann, load_ui) = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
         st.lazy.pending_lc_handoff = Some(PendingLcHandoff { origin, spot, handoff });
-        st.phase == LoadPhase::Idle && st.slot.is_idle()
+        (st.phase == LoadPhase::Idle && st.slot.is_idle(), st.ui.phase == LoadPhase::Idle && st.ui.slot.is_idle())
     };
     s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
-    if idle { request_load(s, false, false, Some(tx)); }
+    if load_ann { request_load(s, false, false, Some(&mut *tx)); }
+    if load_ui { super::ui_split::request_load(s, false, false, Some(tx)); }
 }
 
 pub(super) fn clear_pending_lc_handoff(s: &mut App) {
-    if s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT).is_some_and(|st| st.lazy.pending_lc_handoff.take().is_some()) {
+    if s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT).is_some_and(|st| {
+        let had = st.lazy.pending_lc_handoff.take().is_some();
+        if had && st.lazy.active_modal().is_none() { restore_unstarted_phase(st); super::ui_split::restore_unstarted_phase(st); }
+        had
+    }) {
         s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
     }
 }
@@ -600,7 +610,7 @@ pub(super) fn selection_dispatch_unloaded(s: &mut App, event: selection::Event, 
                 let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return false };
                 let a = st.lazy.pending_lc_selection.take().is_some();
                 let b = clear_handoff && st.lazy.pending_lc_handoff.take().is_some();
-                if (a || b) && st.lazy.active_modal().is_none() { restore_unstarted_phase(st); }
+                if (a || b) && st.lazy.active_modal().is_none() { restore_unstarted_phase(st); super::ui_split::restore_unstarted_phase(st); }
                 a || b
             };
             if had { s.kernel.slots.touch(&ANNOTATIONS_SPLIT); }
@@ -675,6 +685,11 @@ fn failed(p: &Pal, err: &LazyError<SplitError>) -> El {
         .child(row().gap(8.0).pt(2.0).child(primary).child(close))
 }
 
+fn lazy_body<T>(p: &Pal, slot: &SplitSlot<T>, title: &str) -> El {
+    LazyView::new(slot).region("annotations-split-region", title).region_role("group")
+        .placeholder(|| skeleton(p)).failed(|err| failed(p, err)).ready(|_| skeleton(p)).finish().w_full()
+}
+
 pub(super) fn render_pending_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
     let split = s.kernel.slots.get(&ANNOTATIONS_SPLIT);
     let Some(ctx) = split.lazy.active_modal() else { return Vec::new() };
@@ -687,11 +702,19 @@ pub(super) fn render_pending_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
         schedule_poll_now(s);
         return Vec::new();
     }
-    if split.slot.value().is_some() { schedule_poll_now(s); }
+    if (split.phase != LoadPhase::Initialized && split.slot.value().is_some())
+        || (split.ui.phase != LoadPhase::Initialized && split.ui.slot.value().is_some())
+    {
+        schedule_poll_now(s);
+    }
     let p = &crate::palette::pal(s.dark(cx));
     let title = t!("session.quote.addComment");
-    let body = LazyView::new(&split.slot).region("annotations-split-region", title).region_role("group")
-        .placeholder(|| skeleton(p)).failed(|err| failed(p, err)).ready(|_| skeleton(p)).finish().w_full();
+    let body = if is_slot_stale(split) { lazy_body(p, &split.slot, title) }
+        else if super::ui_split::is_stale(split) { lazy_body(p, &split.ui.slot, title) }
+        else if split.slot.is_failed() { lazy_body(p, &split.slot, title) }
+        else if split.ui.slot.is_failed() { lazy_body(p, &split.ui.slot, title) }
+        else if split.phase != LoadPhase::Initialized { lazy_body(p, &split.slot, title) }
+        else { lazy_body(p, &split.ui.slot, title) };
     let anchor = if composer_dock_visible(s, true) {
         let preferred = split.lazy.active_anchor();
         if cx.window_layout(&preferred).is_some() { Some(preferred) }
