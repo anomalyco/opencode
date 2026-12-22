@@ -1,5 +1,6 @@
 export * as ServerAuth from "./auth"
 
+import { createHash, timingSafeEqual } from "node:crypto"
 import { ConfigService } from "@/effect/config-service"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Config as EffectConfig, Context, Option, Redacted } from "effect"
@@ -28,8 +29,8 @@ export function required(config: Info) {
 export function authorized(credentials: DecodedCredentials, config: Info) {
   return (
     Option.isSome(config.password) &&
-    credentials.username === config.username &&
-    Redacted.value(credentials.password) === config.password.value
+    safeEqual(credentials.username, config.username) &&
+    safeEqual(Redacted.value(credentials.password), config.password.value)
   )
 }
 
@@ -45,4 +46,11 @@ export function headers(credentials?: Credentials) {
   const authorization = header(credentials)
   if (!authorization) return undefined
   return { Authorization: authorization }
+}
+
+// Kompas: constant-time comparison so the password can't be recovered by timing.
+function safeEqual(a: string, b: string) {
+  const left = createHash("sha256").update(a).digest()
+  const right = createHash("sha256").update(b).digest()
+  return timingSafeEqual(left, right)
 }

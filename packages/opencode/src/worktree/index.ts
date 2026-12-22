@@ -421,7 +421,15 @@ export const layer: Layer.Layer<
       const entry = yield* locateWorktree(entries, directory)
 
       if (!entry?.path) {
+        // Kompas: only clean up leftovers inside our own worktree folder. Without
+        // this, DELETE /experimental/worktree removed any directory on disk.
+        const root = yield* canonical(pathSvc.join(Global.Path.data, "worktree", ctx.project.id))
+        const relative = pathSvc.relative(root, directory)
+        const managed = relative !== "" && !relative.startsWith("..") && !pathSvc.isAbsolute(relative)
         const directoryExists = yield* fs.exists(directory).pipe(Effect.orDie)
+        if (directoryExists && !managed) {
+          return yield* new RemoveFailedError({ message: `Not a worktree of this project: ${input.directory}` })
+        }
         if (directoryExists) {
           yield* stopFsmonitor(directory)
           yield* cleanDirectory(directory)

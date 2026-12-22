@@ -36,11 +36,22 @@ interface State {
   approved: PermissionV1.Rule[]
 }
 
+// Backport of upstream 79bd2c6f11: macOS volumes ignore case, so `.ENV` opens
+// `.env`; file-path rules must match without case or `*.env: ask` is bypassed.
+const pathPermissions = ["external_directory", "read", "edit"]
+
+export function ignoresCase(permission: string) {
+  return process.platform === "darwin" && pathPermissions.includes(permission)
+}
+
 export function evaluate(permission: string, pattern: string, ...rulesets: PermissionV1.Ruleset[]): PermissionV1.Rule {
+  const ignoreCase = ignoresCase(permission)
   return (
     rulesets
       .flat()
-      .findLast((rule) => Wildcard.match(permission, rule.permission) && Wildcard.match(pattern, rule.pattern)) ?? {
+      .findLast(
+        (rule) => Wildcard.match(permission, rule.permission) && Wildcard.match(pattern, rule.pattern, ignoreCase),
+      ) ?? {
       action: "ask",
       permission,
       pattern: "*",

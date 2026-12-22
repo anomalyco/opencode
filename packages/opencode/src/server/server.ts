@@ -12,6 +12,7 @@ import { WebSocketTracker } from "./routes/instance/httpapi/websocket-tracker"
 import { PublicApi } from "./routes/instance/httpapi/public"
 import type { CorsOptions } from "./cors"
 import { lazy } from "@/util/lazy"
+import { Flag } from "@opencode-ai/core/flag/flag"
 
 // @ts-ignore This global is needed to prevent ai-sdk from logging warnings to stdout https://github.com/vercel/ai/blob/2dc67e0ef538307f21368db32d5a12345d98831b/packages/ai/src/logger/log-warnings.ts#L85
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -69,7 +70,22 @@ export async function openapi() {
 
 export let url: URL
 
+// Kompas: without a password every API (shell, PTY, files, config) is open to
+// anyone who can reach the port, so only loopback binds may run unauthenticated.
+const loopbackHosts = new Set(["127.0.0.1", "localhost", "::1", "[::1]"])
+
+export function assertSafeBind(hostname: string, password = Flag.OPENCODE_SERVER_PASSWORD) {
+  if (loopbackHosts.has(hostname.toLowerCase()) || hostname.startsWith("127.")) return
+  if (password) return
+  if (process.env.KOPENCODE_ALLOW_INSECURE_NETWORK === "1") return
+  throw new Error(
+    `Refusing to listen on ${hostname} without OPENCODE_SERVER_PASSWORD: anyone on the network could run commands on this machine. ` +
+      "Set OPENCODE_SERVER_PASSWORD, bind to 127.0.0.1, or set KOPENCODE_ALLOW_INSECURE_NETWORK=1 to override.",
+  )
+}
+
 export async function listen(opts: ListenOptions): Promise<Listener> {
+  assertSafeBind(opts.hostname)
   const listener = await Effect.runPromise(listenEffect(opts))
   return {
     hostname: listener.hostname,

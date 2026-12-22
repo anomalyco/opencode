@@ -9,6 +9,9 @@ import { WorkspacePaths } from "../../src/server/routes/instance/httpapi/groups/
 import { resetDatabase } from "../fixture/db"
 import { disposeAllInstances, TestInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
+import fs from "fs/promises"
+import os from "os"
+import path from "path"
 
 const stateLayer = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -301,6 +304,33 @@ describe("worktree endpoint reproduction", () => {
         })
 
         expect(Date.now() - started).toBeLessThan(1_500)
+      }),
+    { git: true },
+  )
+
+  worktreeTest(
+    "worktree remove refuses directories outside the managed worktree folder",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const server = yield* serverScoped()
+        const victim = yield* Effect.promise(() => fs.mkdtemp(path.join(os.tmpdir(), "kopencode-victim-")))
+        yield* Effect.promise(() => fs.writeFile(path.join(victim, "keep.txt"), "data"))
+
+        const response = yield* request(
+          server,
+          `${ExperimentalPaths.worktree}?directory=${encodeURIComponent(test.directory)}`,
+          {
+            method: "DELETE",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ directory: victim }),
+          },
+        )
+
+        expect(response.status).not.toBe(200)
+        const kept = yield* Effect.promise(() => fs.readFile(path.join(victim, "keep.txt"), "utf8"))
+        expect(kept).toBe("data")
+        yield* Effect.promise(() => fs.rm(victim, { recursive: true, force: true }))
       }),
     { git: true },
   )

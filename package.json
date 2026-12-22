@@ -136,7 +136,11 @@
     "@opentui/keymap": "catalog:",
     "@opentui/solid": "catalog:",
     "@types/bun": "catalog:",
-    "@types/node": "catalog:"
+    "@types/node": "catalog:",
+    "tar": "7.5.24",
+    "fast-uri": "3.1.9",
+    "ip-address": "10.7.7",
+    "proxy-addr": "2.0.8"
   },
   "patchedDependencies": {
     "@ff-labs/fff-bun@0.9.3": "patches/@ff-labs%2Ffff-bun@0.9.3.patch",

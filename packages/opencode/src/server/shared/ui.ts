@@ -87,7 +87,7 @@ export function serveUIEffect(
 
     const response = yield* services.client.execute(
       HttpClientRequest.make(request.method)(upstreamURL(path), {
-        headers: ProxyUtil.headers(request.headers, { host: UI_UPSTREAM.host }),
+        headers: withoutCredentials(ProxyUtil.headers(request.headers, { host: UI_UPSTREAM.host })),
         body: requestBody(request),
       }),
     )
@@ -105,4 +105,12 @@ export function serveUIEffect(
       headers,
     })
   })
+}
+
+// Kompas: the remote UI origin must never receive the local server's password
+// or session cookies.
+function withoutCredentials(headers: Headers) {
+  headers.delete("authorization")
+  headers.delete("cookie")
+  return headers
 }

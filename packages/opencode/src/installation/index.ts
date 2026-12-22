@@ -275,6 +275,15 @@ export const layer: Layer.Layer<Service, never, HttpClient.HttpClient | AppProce
         return data.tag_name.replace(/^v/, "")
       }, Effect.orDie),
       upgrade: Effect.fn("Installation.upgrade")(function* (m: Method, target: string) {
+        // Kompas: every method here installs *upstream* opencode (no provider
+        // allowlist, no Kompas patches), and the server's /global/upgrade route
+        // makes it remotely triggerable. kopencode updates only through
+        // kopencode-install.sh, so refuse unless explicitly overridden.
+        if (process.env.KOPENCODE_ALLOW_UPSTREAM_UPGRADE !== "1") {
+          return yield* new UpgradeFailedError({
+            stderr: "kopencode is built from source; update it with kopencode-install.sh --update",
+          })
+        }
         let upgradeResult: { code: number; stdout: string; stderr: string } | undefined
         switch (m) {
           case "curl":

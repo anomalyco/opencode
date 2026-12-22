@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
@@ -6,6 +6,9 @@ import { Installation } from "../../src/installation"
 import { InstallationChannel } from "@opencode-ai/core/installation/version"
 import { AppProcess } from "@opencode-ai/core/process"
 import { testEffect } from "../lib/effect"
+
+// Kompas blocks upstream installs by default; these tests exercise the real paths.
+process.env.KOPENCODE_ALLOW_UPSTREAM_UPGRADE = "1"
 
 const encoder = new TextEncoder()
 
@@ -226,5 +229,18 @@ describe("installation", () => {
         yield* Installation.use.upgrade("curl", "9.9.9")
       }),
     )
+  })
+})
+
+describe("kopencode upgrade guard", () => {
+  test("refuses to install upstream opencode by default", async () => {
+    delete process.env.KOPENCODE_ALLOW_UPSTREAM_UPGRADE
+    try {
+      const err = await Installation.upgrade("curl", "9.9.9").catch((e) => e)
+      expect(err).toBeInstanceOf(Installation.UpgradeFailedError)
+      expect(err.stderr).toContain("kopencode-install.sh")
+    } finally {
+      process.env.KOPENCODE_ALLOW_UPSTREAM_UPGRADE = "1"
+    }
   })
 })
