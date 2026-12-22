@@ -670,4 +670,15 @@ describe("GatewayDiscoveryPlugin", () => {
       expect(acmeGateway.state.requests).toEqual([])
     }),
   )
+
+  it.effect("leaves named LiteLLM gateways to LiteLLM's plugin", () =>
+    Effect.gen(function* () {
+      const acmeGateway = yield* gateway
+      yield* configure({ providers: { staging: acme(acmeGateway.origin, { canonical: "litellm" }) } })
+      yield* install()
+      yield* drain
+
+      expect(acmeGateway.state.requests).toEqual([])
+    }),
+  )
 })
