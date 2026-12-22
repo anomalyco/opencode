@@ -235,6 +235,7 @@ pub mod shells {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         if let Some(m) = split::ready_module(s) {
             if !open && shells_split::suppress_synthetic_close(s) { return; }
+            if !open { split::lazy::cancel_pending(s, false, None); }
             (m.shells_set_open)(s, open);
         } else if open { lazy::request_open(s, None); } else { lazy::cancel_pending(s, false, None); }
     }
@@ -438,7 +439,7 @@ impl SubagentsHost for App {
     fn navigate_to_session(&mut self, id: &str, tx: &mut Tx) { self.open(id, tx); }
     fn on_activity_open_changed(&mut self, open: bool) {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        shells_split::on_activity_open_changed(self, open);
+        { shells_split::on_activity_open_changed(self, open); split::on_activity_open_changed(self, open); }
         crate::pill_menu::set(self, crate::pill_menu::PillMenu::Activity, open);
     }
     fn spawn_shell_request(&mut self, job: SubagentJob) {
@@ -635,6 +636,7 @@ impl Feature<App> for SubagentsFeature {
         {
             builder.add_setup("subagent_shells.waker", shells_split::setup_waker);
             builder.add_close("subagent_shells.close", shells_split::on_close);
+            builder.add_close("subagents_panel.close", split::on_close);
         }
         builder.add_setup("subagents.split_waker", split::setup_waker);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

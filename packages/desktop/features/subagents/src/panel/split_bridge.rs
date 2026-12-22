@@ -12,7 +12,7 @@
 #![forbid(unsafe_code)]
 
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rune::{Color, El, KeyEvent, Tx};
@@ -81,6 +81,7 @@ thread_local! {
     static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
     static NEEDS_DRIVER_RESET: Cell<bool> = const { Cell::new(false) };
+    static PENDING_FOCUS: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 fn wake_host() { if let Some(wake) = HOST_WAKE.get() { wake(); } }
@@ -123,9 +124,24 @@ pub fn request_load_or_retry() {
     }
 }
 
+/// Stores the focused widget key from a warm toggle until `on_activity_open_changed` claims it.
+pub fn set_pending_focus(key: Option<&str>) {
+    let next = key
+        .filter(|k| !matches!(*k, "subagents-split-retry" | "subagents-split-reload" | "subagents-split-close"))
+        .map(str::to_owned);
+    PENDING_FOCUS.with(|c| *c.borrow_mut() = next);
+}
+
+/// Takes and clears the pending warm-toggle focus key recorded by [`set_pending_focus`].
+pub fn take_pending_focus() -> Option<String> { PENDING_FOCUS.with(|c| c.borrow_mut().take()) }
+
+/// Discards pending requests, transient state, and buffered focus on window close.
+pub fn reset_on_close() { let _cleared = clear_pending(); }
+
 /// Clears queued load/retry flags and resets transient unsettled state back to `Idle`.
 /// Returns `true` when the host driver must disarm and reset its slot.
 pub fn clear_pending() -> bool {
+    PENDING_FOCUS.with(|c| *c.borrow_mut() = None);
     if is_ready() { return false; }
     let (cl, cr, cur) = (LOAD_REQ.replace(false), RETRY_REQ.replace(false), LOAD_STATE.get());
     if matches!(cur, LoadState::Loading | LoadState::Failed { stale: false }) || ((cl || cr) && cur == LoadState::Idle) {
@@ -155,6 +171,7 @@ pub fn install_for<H: 'static>() {
     LOAD_REQ.set(false);
     RETRY_REQ.set(false);
     NEEDS_DRIVER_RESET.set(false);
+    PENDING_FOCUS.with(|c| *c.borrow_mut() = None);
     set_state(LoadState::Ready);
 }
 

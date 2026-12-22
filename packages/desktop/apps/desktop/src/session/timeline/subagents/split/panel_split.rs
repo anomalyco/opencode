@@ -15,13 +15,14 @@ pub(super) fn install_eager() {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) use imp::{
-    cancel_for_server, cancel_pending, is_ready, is_stale, note_origin, poll_if_pending,
-    render_pending_overlay, request_open, setup_waker,
+    cancel_for_server, cancel_pending, dismiss_open, is_origin_invalid, is_ready, is_stale,
+    note_origin, on_activity_open_changed, on_close, poll_if_pending, render_pending_overlay,
+    request_open, setup_waker,
 };
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     use opencode_feature_subagents::panel::split_bridge::{self, LoadState};
     use opencode_feature_subagents::shells;
@@ -45,6 +46,7 @@ mod imp {
     static DRIVER: Slot<HookSplitDriver> = Slot::new_untracked_mut();
     thread_local! {
         static LOCAL: HookSplitLocal = const { HookSplitLocal::new() };
+        static CLOSED: Cell<bool> = const { Cell::new(false) };
         static PENDING_ORIGIN: RefCell<Option<ModalOrigin>> = const { RefCell::new(None) };
     }
 
@@ -59,7 +61,7 @@ mod imp {
         take_requests: split_bridge::take_requests,
         set_loading: || split_bridge::set_state(LoadState::Loading),
         set_failed: |stale| split_bridge::set_state(LoadState::Failed { stale }),
-        on_close_discard: None,
+        on_close_discard: Some(split_bridge::reset_on_close),
         mode: HookMode::Retryable {
             surface: SURFACE_NAME,
             stale_toast: StaleToast::Once,
@@ -96,6 +98,24 @@ mod imp {
 
     fn panel_wanted(s: &App) -> bool {
         has_pending_open(s) || shells::split_bridge::has_pending_ui() || list_open_untracked(s)
+    }
+
+    fn origin_invalid(s: &App, tracked: bool) -> bool {
+        PENDING_ORIGIN.with(|c| c.borrow().as_ref().is_some_and(|o| !o.origin_valid(s, tracked)))
+    }
+
+    fn capture_origin(s: &mut App, focus: Option<String>) {
+        if CLOSED.get() || split_bridge::is_ready() { return; }
+        let prev = PENDING_ORIGIN.with(|c| c.borrow_mut().take()).filter(|c| c.origin_valid(s, false));
+        let ctx = ModalOrigin::capture(s, focus, prev);
+        PENDING_ORIGIN.with(|c| *c.borrow_mut() = Some(ctx));
+    }
+
+    fn dismiss_invalid(s: &mut App, tx: Option<&mut Tx>) {
+        clear_pending_inner(s, false, tx);
+        if let Some(m) = super::super::ready_module(s) && list_open_untracked(s) {
+            (m.shells_set_open)(s, false);
+        }
     }
 
     fn reset_unsettled_driver(s: &mut App) {
@@ -145,6 +165,10 @@ mod imp {
 
     fn sync_pending(s: &mut App, tx: &mut Tx) -> bool {
         cancel_reset(s, Some(tx));
+        if origin_invalid(s, false) {
+            dismiss_invalid(s, Some(tx));
+            return false;
+        }
         if !panel_wanted(s) {
             clear_pending_inner(s, false, Some(tx));
             return false;
@@ -153,13 +177,13 @@ mod imp {
     }
 
     fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
-        if split_bridge::is_ready() { return false; }
+        if CLOSED.get() || split_bridge::is_ready() { return false; }
         sync_pending(s, tx) && SPEC.poll(s, tx)
     }
 
     fn retry_load(s: &mut App, tx: &mut Tx) {
-        if !list_open_untracked(s) {
-            clear_pending_inner(s, false, Some(tx));
+        if CLOSED.get() || origin_invalid(s, false) || !list_open_untracked(s) {
+            dismiss_invalid(s, Some(tx));
             return;
         }
         split_bridge::request_retry();
@@ -176,18 +200,50 @@ mod imp {
         }
     }
 
-    pub(in super::super) fn setup_waker(s: &mut App, waker: Waker) { SPEC.setup_waker(s, waker); }
+    pub(in super::super) fn setup_waker(s: &mut App, waker: Waker) {
+        CLOSED.set(false);
+        SPEC.setup_waker(s, waker);
+    }
     pub(in super::super) fn is_ready() -> bool { split_bridge::is_ready() }
     pub(in super::super) fn is_stale() -> bool { split_bridge::load_state() == LoadState::Failed { stale: true } }
 
+    pub(in super::super) fn is_origin_invalid(s: &App, tracked: bool) -> bool {
+        if CLOSED.get() || split_bridge::is_ready() { return false; }
+        let invalid = origin_invalid(s, tracked);
+        if tracked && invalid { SPEC.wake(); }
+        invalid
+    }
+
     pub(in super::super) fn note_origin(origin: ModalOrigin) {
-        if !split_bridge::is_ready() {
+        if !CLOSED.get() && !split_bridge::is_ready() {
             PENDING_ORIGIN.with(|c| *c.borrow_mut() = Some(origin));
         }
     }
 
+    pub(in super::super) fn on_activity_open_changed(s: &mut App, open: bool) {
+        if CLOSED.get() || split_bridge::is_ready() { return; }
+        if !open {
+            clear_pending_inner(s, false, None);
+            return;
+        }
+        if s.kernel.slots.try_untracked(&SHELLS).is_some_and(|sh| sh.activity.is_detail()) {
+            let _discarded = split_bridge::take_pending_focus();
+            return;
+        }
+        capture_origin(s, split_bridge::take_pending_focus());
+    }
+
+    pub(in super::super) fn dismiss_open(s: &mut App, set_open: fn(&mut App, bool), restore: bool, tx: &mut Tx) {
+        let origin = if split_bridge::is_ready() { None } else { PENDING_ORIGIN.with(|c| c.borrow_mut().take()) };
+        cancel_pending(s, false, Some(tx));
+        set_open(s, false);
+        if restore && let Some(ctx) = origin {
+            ctx.restore(s, Some(tx));
+        }
+    }
+
     pub(in super::super) fn request_open(s: &mut App, tx: Option<&mut Tx>) {
-        if split_bridge::is_ready() || is_stale() { return; }
+        if CLOSED.get() || split_bridge::is_ready() || is_stale() { return; }
         split_bridge::request_load_or_retry();
         if let Some(tx) = tx {
             let _polled = drive_poll(s, tx);
@@ -195,28 +251,46 @@ mod imp {
     }
 
     pub(in super::super) fn cancel_pending(s: &mut App, restore: bool, tx: Option<&mut Tx>) {
-        if split_bridge::is_ready() { return; }
+        if CLOSED.get() || split_bridge::is_ready() { return; }
         clear_pending_inner(s, restore, tx);
     }
 
     pub(in super::super) fn cancel_for_server(s: &mut App, key: &ServerKey) {
-        if split_bridge::is_ready() { return; }
+        if CLOSED.get() || split_bridge::is_ready() { return; }
         let matches_origin = PENDING_ORIGIN.with(|c| c.borrow().as_ref().is_some_and(|o| o.origin.belongs_to_server(key)));
         let matches_active = same_peer_key(s.checkout.active_untracked(), key);
         if matches_origin || (matches_active && !panel_wanted(s)) {
-            clear_pending_inner(s, false, None);
+            if matches_active { dismiss_invalid(s, None); } else { clear_pending_inner(s, false, None); }
+        }
+    }
+
+    pub(in super::super) fn on_close(s: &mut App) {
+        CLOSED.set(true);
+        PENDING_ORIGIN.with(|c| *c.borrow_mut() = None);
+        SPEC.on_close(s);
+        if split_bridge::take_driver_reset() {
+            reset_unsettled_driver(s);
         }
     }
 
     pub(in super::super) fn poll_if_pending(s: &mut App, tx: &mut Tx) -> bool {
-        if split_bridge::is_ready() { return false; }
-        let want_open = has_pending_open(s) || list_open_untracked(s);
+        if CLOSED.get() || split_bridge::is_ready() { return false; }
+        if origin_invalid(s, false) {
+            dismiss_invalid(s, Some(tx));
+            return true;
+        }
+        let pending_cold = has_pending_open(s);
+        let list_open = list_open_untracked(s);
+        let want_open = pending_cold || list_open;
         let keep_alive = want_open || shells::split_bridge::has_pending_ui();
         if !keep_alive {
             if split_bridge::needs_poll() || PENDING_ORIGIN.with(|c| c.borrow().is_some()) {
                 clear_pending_inner(s, false, Some(tx));
             }
             return false;
+        }
+        if list_open && !pending_cold && PENDING_ORIGIN.with(|c| c.borrow().is_none()) {
+            capture_origin(s, tx.focused().map(str::to_owned));
         }
         if want_open && split_bridge::load_state() == LoadState::Idle {
             split_bridge::request_load_if_idle();
@@ -227,9 +301,10 @@ mod imp {
 
     pub(in super::super) fn render_pending_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
         let sh = s.kernel.slots.get(&SHELLS);
-        if !sh.activity.is_open() || sh.activity.is_detail() || split_bridge::is_ready() {
+        if CLOSED.get() || !sh.activity.is_open() || sh.activity.is_detail() || split_bridge::is_ready() {
             return Vec::new();
         }
+        if origin_invalid(s, true) { SPEC.wake(); return Vec::new(); }
         let Route::Session { id, server } = &*s.route else { SPEC.wake(); return Vec::new(); };
         if !same_peer_key(server, crate::servers::runtime::active(s))
             || s.settings.background_activity == crate::settings::BackgroundActivity::Off
