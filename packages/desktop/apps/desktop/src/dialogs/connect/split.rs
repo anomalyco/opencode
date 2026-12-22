@@ -96,16 +96,16 @@ pub(crate) struct ConnectDialogsModule {
 
 /// Per-window loader slot and pending-action queue stored in [`CONNECT_SPLIT`].
 pub(crate) struct ConnectSplit {
-    pub(super) slot: SplitSlot<ConnectDialogsModule>,
-    pub(super) pending: VecDeque<PendingConnectAction>,
-    pub(super) pending_modal: PendingModal,
+    slot: SplitSlot<ConnectDialogsModule>,
+    pending: VecDeque<PendingConnectAction>,
+    pending_modal: PendingModal,
     phase: LoadPhase,
     #[cfg(target_arch = "wasm32")]
     pub(super) qr: super::qr::QrSplit,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(super) aux_split: aux_loader::AuxSplit,
+    aux_split: aux_loader::AuxSplit,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(super) accounts_split: accounts_loader::AccountsSplit,
+    accounts_split: accounts_loader::AccountsSplit,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     servers: servers::PendingServers,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -155,6 +155,8 @@ impl ConnectSplit {
     }
 
     pub(super) fn maybe_reset_requested(&mut self, direct_open: bool) -> bool {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if self.accounts_split.needs_core() { return false; }
         if self.phase == LoadPhase::Requested
             && self.pending.is_empty()
             && self.pending_modal.is_none()
@@ -218,7 +220,7 @@ fn dismiss_overlay_impl(s: &mut App, tx: &mut Tx, which: SplitOverlay) {
 }
 
 #[inline]
-pub(super) fn ready_module(s: &App) -> Option<ConnectDialogsModule> {
+fn ready_module(s: &App) -> Option<ConnectDialogsModule> {
     s.kernel.slots.try_untracked(&CONNECT_SPLIT)?.slot.value().copied()
 }
 
@@ -313,7 +315,7 @@ pub(crate) fn is_loading_connect_modal(s: &App) -> bool {
     })
 }
 
-pub(super) fn is_pending_modal_untracked(s: &App, which: SplitOverlay) -> bool {
+fn is_pending_modal_untracked(s: &App, which: SplitOverlay) -> bool {
     s.kernel.slots.try_untracked(&CONNECT_SPLIT).is_some_and(|st| {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         if which.is_aux() { return st.aux_split.pending_modal_which() == Some(which); }
@@ -341,7 +343,7 @@ fn begin_pending_modal(s: &mut App, which: SplitOverlay, ctx: ActionContext, fro
     AppOverlays::on_overlay_opened(s, which.overlay_id(), return_focus);
 }
 
-pub(super) fn clear_pending_modal_only(s: &mut App, which: SplitOverlay) -> bool {
+fn clear_pending_modal_only(s: &mut App, which: SplitOverlay) -> bool {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if which.is_aux() { return aux_loader::clear_pending_modal_only(s, which); }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -477,18 +479,24 @@ fn poll_connect(s: &mut App, tx: &mut Tx) -> bool {
         PollOutcome::Failed { stale, nonmodal } => {
             let had_nonmodal = !nonmodal.is_empty();
             if had_nonmodal { settle_failed_nonmodal(s, nonmodal, stale, tx); }
-            touched || had_nonmodal
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            let had_acc = accounts_loader::on_core_failed(s, stale, tx);
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            let had_acc = false;
+            touched || had_nonmodal || had_acc
         }
         PollOutcome::Ready { module: m, prev_modal, actions } => {
             let _installed = LOADED_MODULE.set(m).is_ok();
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-            let _core = accounts_loader::install_core_when_loaded();
+            let acc_ready = accounts_loader::on_core_ready(s, tx);
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            let acc_ready = false;
             let drained = !actions.is_empty();
             replay_actions(s, m, actions, tx);
             if let Some(ov) = prev_modal && !has_direct_open_untracked(s, ov) {
                 AppOverlays::on_overlay_closed(s, ov.overlay_id());
             }
-            touched || drained
+            touched || drained || acc_ready
         }
     }
 }
