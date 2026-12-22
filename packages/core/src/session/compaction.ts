@@ -120,6 +120,17 @@ type Precomputed = {
 }
 
 const NOTHING_TO_COMPACT: Failure = { error: { type: "compaction.unavailable", message: "Nothing to compact yet" } }
+/** Returned before any chunk is sent when a history cannot be folded; callers fall back to the single-pass request. */
+const FOLD_UNAVAILABLE: Failure = {
+  error: { type: "compaction.failed", message: "The history cannot be split into foldable chunks" },
+}
+/** Returned after at least one chunk has already been folded when no room remains; callers must fail loudly. */
+const FOLD_SEED_OVERFLOW: Failure = {
+  error: {
+    type: "compaction.failed",
+    message: "Compaction summary seed filled the model window before all chunks could be folded",
+  },
+}
 /** After each "too long" rejection, the next attempt aims at this share of the first rejected request's size. */
 const SHRINK_STEPS = [0.85, 0.7, 0.5, 0.35]
 // The least of the window kept free for the last reply before compaction and for the summary itself.
@@ -519,11 +530,10 @@ export const layer = Layer.effect(
       const keepID = background ? undefined : split.keepID
 
       const previous = previousCompaction(messages)
-      const prompt = buildPrompt(
-        previous !== undefined,
-        previous?.summary.includes(LEGACY_HEADING) ?? false,
-        yield* flags.enabled("compaction_jobs"),
-      )
+      const jobs = yield* flags.enabled("compaction_jobs")
+      const legacy = previous?.summary.includes(LEGACY_HEADING) ?? false
+      const prompt = buildPrompt(previous !== undefined, legacy, jobs)
+      const updatePrompt = buildPrompt(true, false, jobs)
       const headings = SUMMARY_TEMPLATE.split("\n").filter((line) => line.startsWith("##"))
       const filled = (text: string) => text.split("\n").some((line) => headings.includes(line.trim()))
       const prepared = yield* prepare(context, messages, budget)
@@ -534,23 +544,25 @@ export const layer = Layer.effect(
       const measured = trigger.reason === "overflow" ? undefined : measuredPrompt({ ...context, messages })
 
       // Hooks saw the request without the summary prompt, so it is appended here. A reply that ignores the
-      // template gets one reminder before it counts as a failure.
-      const send = (request: LLMRequest, size?: Estimate) =>
-        Effect.gen(function* () {
+      // template gets one reminder before it counts as a failure. `override` lets folded chunks ask for an update
+      // of the running seed instead of a fresh summary; `emitDelta` suppresses intermediate chunk output.
+      const send = (request: LLMRequest, size?: Estimate, override?: string, emitDelta = true) => {
+        const instruction = override ?? prompt
+        return Effect.gen(function* () {
           const prompted = fitOutput(
-            { ...request, messages: [...request.messages, Message.user(prompt)] },
+            { ...request, messages: [...request.messages, Message.user(instruction)] },
             context.model.limit,
-            size && { ...size, estimated: size.estimated + Token.estimate(prompt) },
+            size && { ...size, estimated: size.estimated + Token.estimate(instruction) },
           )
-          const reply = yield* stream(context, prompted, prepared, background)
+          const reply = yield* stream(context, prompted, prepared, background, emitDelta)
           if (filled(reply.text)) return reply
 
           const nudged = fitOutput(
             { ...prompted, messages: [...prompted.messages, Message.user(NUDGE)] },
             context.model.limit,
-            size && { ...size, estimated: size.estimated + Token.estimate(prompt) + Token.estimate(NUDGE) },
+            size && { ...size, estimated: size.estimated + Token.estimate(instruction) + Token.estimate(NUDGE) },
           )
-          const retry = yield* stream(context, nudged, prepared, background)
+          const retry = yield* stream(context, nudged, prepared, background, emitDelta)
           if (filled(retry.text)) return retry
           return yield* Effect.fail<Failure>({
             error: {
@@ -561,8 +573,16 @@ export const layer = Layer.effect(
             },
           })
         })
+      }
 
       const overhead = Token.estimate(prompt) + Token.estimate(NUDGE)
+      const foldOverhead = Math.max(Token.estimate(prompt), Token.estimate(updatePrompt)) + Token.estimate(NUDGE)
+      // Only foreground summaries fold: background precompute stays on the critical path's shortcut and never
+      // spawns nested compactions of its own.
+      const fold =
+        background === undefined && keepID !== undefined
+          ? () => foldChunks(trigger, prepared, budget, keepID, updatePrompt, foldOverhead, send)
+          : undefined
       // Automatic compaction starts past the ceiling, so the whole conversation is sent unchanged while the window can
       // still fit the summary. Below that, the history before the tail is sent instead, as before: unchanged when it fits,
       // which still reuses the cache for that shorter prefix, and as text otherwise. Dropping exchanges to make room
@@ -583,6 +603,16 @@ export const layer = Layer.effect(
           measured,
           // The provider just rejected this conversation, so sending it unchanged again would be rejected too.
           text: trigger.reason === "overflow",
+          proactiveFold: fold,
+          recover: fold
+            ? (error) =>
+                fold().pipe(
+                  Effect.catchIf(
+                    (failure) => failure.error === FOLD_UNAVAILABLE.error,
+                    () => Effect.fail<Failure>({ error }),
+                  ),
+                )
+            : undefined,
         },
         background,
       )
@@ -657,6 +687,12 @@ export const layer = Layer.effect(
      * it as text, which carries no media, without counting; one on text counts as "too long". Other provider errors
      * resend the same request under the session's retry policy. A `Failure` from `send` is a reply that cannot be
      * used, and is never retried.
+     *
+     * On a model with a known window, `shrink.proactiveFold` replaces a single-pass transcript that would omit older
+     * exchanges with iterative chunked folding, and `shrink.recover` falls back to the same folding when an oversized
+     * request cannot be reduced any further. `shrink.pinned` protects leading messages (such as a running fold seed)
+     * from ever being shortened or omitted during overflow retries. Neither runs on retryable provider errors: those
+     * stay on the retry policy.
      */
     const deliver = Effect.fnUntraced(function* (
       trigger: Trigger,
@@ -668,6 +704,9 @@ export const layer = Layer.effect(
         readonly history: LLMRequest
         readonly measured?: Estimate
         readonly text?: boolean
+        readonly pinned?: number
+        readonly proactiveFold?: () => Effect.Effect<Result, Failure>
+        readonly recover?: (error: SessionError.Error) => Effect.Effect<Result, Failure>
       } = {
         fit: target,
         history: prepared.request,
@@ -677,11 +716,14 @@ export const layer = Layer.effect(
       const context = trigger.context
       if (prepared.event.result) return yield* fromHook(context, prepared.event.result, background)
 
+      const window = inputWindow(context.model.limit)
+      const foldable = Number.isFinite(window) && window > 0
       const policy = yield* SessionRunnerRetry.policy(context.session.id)
       let rejections = 0
       let rejected: number | undefined
       let asText = shrink.text ?? false
       let fit = shrink.fit
+      let foldAttempted = false
 
       while (true) {
         const measured = rejections === 0 ? shrink.measured : undefined
@@ -692,22 +734,44 @@ export const layer = Layer.effect(
             : estimateRequest(shrink.history) <= target
               ? shrink.history
               : undefined
+        const flattened = unchanged
+          ? undefined
+          : flattenAndDropOldest(shrink.history, context, target, shrink.pinned)
+        // Option B: fold before silently dropping older exchanges from a single-pass transcript, including on overflow
+        // retries. Only a pre-flight `FOLD_UNAVAILABLE` falls through; mid-fold failures propagate directly.
+        if (
+          unchanged === undefined &&
+          !foldAttempted &&
+          foldable &&
+          shrink.proactiveFold &&
+          flattened &&
+          flattened.omitted > 0
+        ) {
+          foldAttempted = true
+          const folded = yield* Effect.result(shrink.proactiveFold())
+          if (Result.isSuccess(folded)) return folded.success
+          if (folded.failure.error !== FOLD_UNAVAILABLE.error) return yield* Effect.fail(folded.failure)
+        }
         const request =
           unchanged ??
-          flattenAndDropOldest(shrink.history, context, target) ??
+          flattened?.request ??
           (rejections > 0
             ? undefined
             : asText
-              ? flattenAndDropOldest(shrink.history, context, Number.POSITIVE_INFINITY)
+              ? flattenAndDropOldest(shrink.history, context, Number.POSITIVE_INFINITY, shrink.pinned)?.request
               : shrink.history)
         if (!request) {
-          return yield* Effect.fail<Failure>({
-            error: {
-              type: "compaction.failed",
-              message:
-                "The compaction request cannot be reduced further without losing the latest exchange or checkpoint",
-            },
-          })
+          const error: SessionError.Error = {
+            type: "compaction.failed",
+            message:
+              "The compaction request cannot be reduced further without losing the latest exchange or checkpoint",
+          }
+          const size = estimateRequest(prepared.request)
+          if (!foldAttempted && foldable && shrink.recover && size > window) {
+            foldAttempted = true
+            return yield* shrink.recover(error)
+          }
+          return yield* Effect.fail<Failure>({ error })
         }
 
         const size = request === prepared.request ? measured : undefined
@@ -728,7 +792,14 @@ export const layer = Layer.effect(
 
         if (tooLarge || cause.reason._tag === "ContextOverflow") {
           const step = SHRINK_STEPS[rejections]
-          if (step === undefined) return yield* Effect.fail<Failure>({ error })
+          if (step === undefined) {
+            const size = rejected ?? estimateRequest(request)
+            if (!foldAttempted && foldable && shrink.recover && size > window) {
+              foldAttempted = true
+              return yield* shrink.recover(error)
+            }
+            return yield* Effect.fail<Failure>({ error })
+          }
           rejected ??= size ? total(size) : estimateRequest(request)
           // The characters can still say a rejected request fits, so the conversation or the history before the tail
           // only goes out again as text.
@@ -752,6 +823,161 @@ export const layer = Layer.effect(
       }
     })
 
+    /** Shared prefix and exchange-grouping helper for `flattenAndDropOldest` and `foldChunks`. */
+    const transcriptParts = (request: LLMRequest, context: SessionContext.Loaded, pinned = 0) => {
+      const previous = previousCompaction(context.messages)
+      const end =
+        request.messages.findLastIndex(
+          (message) =>
+            (previous !== undefined && message.id === previous.id) ||
+            message.content.some((part) => part.type === "compaction"),
+        ) + 1
+      const summary = previous !== undefined && !SessionHistory.isNativeCompaction(previous) ? previous : undefined
+      // TODO: Read the previous summary from the hooked request once it no longer merges summary and recent into one
+      // message. Until then it is rebuilt from storage, which drops a compaction hook's edits to that message.
+      // `pinned > 0` means the running fold seed already subsumed any prior text checkpoint, so do not replay it.
+      const baseLead =
+        summary && pinned === 0
+          ? toLLMMessages([{ ...summary, metadata: { ...summary.metadata, recent: "" } }], context.model.ref)
+          : request.messages.slice(0, end)
+      // `pinned` protects leading non-compaction messages (such as a running fold seed) from being shortened or omitted.
+      const pinnedLead = pinned > 0 ? request.messages.slice(end, end + pinned) : []
+      const lead = pinnedLead.length > 0 ? [...baseLead, ...pinnedLead] : baseLead
+      const recent = summary && pinned === 0 ? SessionRecentText.kept(summary) : ""
+      const groups = request.messages.slice(end + pinned).reduce<Message[][]>((acc, message) => {
+        if (message.role === "user" || acc.length === 0) acc.push([message])
+        else acc[acc.length - 1].push(message)
+        return acc
+      }, [])
+      return { summary, lead, recent, groups }
+    }
+
+    /**
+     * Summarizes a history too large for one request by folding it in order: `[chunk 1] -> seed 1`,
+     * `[seed 1, chunk 2] -> seed 2`, ... Each chunk is sized dynamically from the actual remaining room after the
+     * previous chunk's summary seed, and the seed is pinned inside `deliver` so overflow retries can shrink only the
+     * current chunk and never silently drop prior summaries. Every chunk runs through `deliver` without `recover` or
+     * `proactiveFold`, preventing recursion and inheriting the retry policy, output fitting, template check, and usage
+     * accounting.
+     */
+    const foldChunks = (
+      trigger: Trigger,
+      prepared: Prepared,
+      budget: number,
+      keepID: SessionMessage.ID,
+      updatePrompt: string,
+      overhead: number,
+      send: (
+        request: LLMRequest,
+        size?: Estimate,
+        override?: string,
+        emitDelta?: boolean,
+      ) => Effect.Effect<Result, AIError | Failure>,
+    ): Effect.Effect<Result, Failure> =>
+      Effect.gen(function* () {
+        const context = trigger.context
+        const history = withoutTail(prepared.request, keepID)
+        const { summary, lead, recent, groups } = transcriptParts(history, context)
+        const base = estimateRequest({ system: history.system, tools: [], messages: lead })
+        const systemTokens = estimateRequest({ system: history.system, tools: [], messages: [] })
+        const room = Math.min(budget, summaryRoom(context.model.limit, prepared.request.maxTokens)) - overhead
+        if (room <= base) return yield* Effect.fail(FOLD_UNAVAILABLE)
+
+        const entries: Array<{ readonly recent?: string; readonly messages?: ReadonlyArray<Message> }> = [
+          ...(recent ? [{ recent }] : []),
+          ...groups
+            .filter((group) => group.some((message) => flattenMessage(message, 0)))
+            .map((messages) => ({ messages })),
+        ]
+        if (entries.length <= 1) return yield* Effect.fail(FOLD_UNAVAILABLE)
+
+        const size = (text: string) => (text ? Token.estimate(text) + 1 : 0)
+        const fitClip = (text: string, limit: number) => {
+          if (size(text) <= limit) return text
+          let cap = Math.max(1, limit * 3 - 64)
+          for (let attempt = 0; attempt < 6; attempt++) {
+            const clipped = clipTo(text, cap)
+            if (size(clipped) <= limit || cap <= 1) return clipped
+            cap = Math.max(1, Math.floor(((cap * limit) / Math.max(1, size(clipped))) * 0.9))
+          }
+          return clipTo(text, 1)
+        }
+        const render = (entry: (typeof entries)[number], limit: number) => {
+          if (entry.recent !== undefined) return fitClip(entry.recent, limit)
+          const messages = entry.messages ?? []
+          let fallback = ""
+          for (const level of TRANSCRIPT_LEVELS.slice(0, OMITTED)) {
+            const text = messages
+              .map((message) => flattenMessage(message, level))
+              .filter(Boolean)
+              .join("\n")
+            if (!text) continue
+            if (size(text) <= limit) return text
+            fallback = text
+          }
+          return fallback ? fitClip(fallback, limit) : ""
+        }
+
+        const preparedSize = estimateRequest(prepared.request)
+        let cursor = 0
+        let seed: string | undefined
+        let last: Result | undefined
+        while (cursor < entries.length) {
+          // Once chunk 1 has absorbed a prior text checkpoint into `seed`, stop replaying the stale `lead`.
+          const prefix = seed !== undefined && summary !== undefined ? [] : lead
+          const prefixTokens = seed !== undefined && summary !== undefined ? systemTokens : base
+          const seedTokens = seed === undefined ? 0 : size(seed)
+          const available = room - prefixTokens - seedTokens
+          if (available <= 0) return yield* Effect.fail(seed === undefined ? FOLD_UNAVAILABLE : FOLD_SEED_OVERFLOW)
+
+          // Reserve room for the summary seed only on the first chunk; later chunks adapt to the actual seed length.
+          const chunkRoom =
+            seed === undefined ? Math.max(1, available - Math.min(RESERVE_MIN, Math.floor(available / 4))) : available
+          let chunk = ""
+          while (cursor < entries.length) {
+            const text = render(entries[cursor], chunkRoom)
+            if (!text) {
+              cursor++
+              continue
+            }
+            const next = chunk ? `${chunk}\n\n${text}` : text
+            if (chunk && size(next) > chunkRoom) break
+            chunk = next
+            cursor++
+          }
+          if (!chunk) {
+            if (cursor >= entries.length) break
+            return yield* Effect.fail(FOLD_UNAVAILABLE)
+          }
+          // Everything fit inside a single chunk before any fold call; let the caller stay on the single-pass path.
+          if (seed === undefined && cursor >= entries.length) return yield* Effect.fail(FOLD_UNAVAILABLE)
+
+          const isFinal = cursor >= entries.length
+          const messages =
+            seed === undefined ? [...prefix, Message.user(chunk)] : [...prefix, Message.user(seed), Message.user(chunk)]
+          const request: LLMRequest = { ...history, tools: [], messages }
+          const chunkTarget = Math.min(room, Math.max(0, estimateRequest(request)))
+          // Keep `prepared.request` out of `deliver`'s unchanged check so the fold never sends the whole history.
+          const fit = Math.min(chunkTarget, preparedSize - 1)
+          const override = seed === undefined ? undefined : updatePrompt
+          const pinned = seed === undefined ? 0 : 1
+          last = yield* deliver(
+            trigger,
+            prepared,
+            chunkTarget,
+            (req, requestSize) => send(req, requestSize, override, isFinal),
+            {
+              fit,
+              history: request,
+              pinned,
+            },
+          )
+          seed = last.text
+        }
+        if (!last) return yield* Effect.fail(FOLD_UNAVAILABLE)
+        return last
+      })
+
     /**
      * History that has to change is sent as text rather than as edited messages: `[previous compaction][transcript]`,
      * the conversation since that compaction as one text message. A previous summary always stays in front, while
@@ -764,34 +990,20 @@ export const layer = Layer.effect(
      * detail is lost from the oldest history first and whole exchanges are omitted only as a last resort. The newest
      * exchange is never omitted; undefined when the transcript cannot fit even so.
      */
-    const flattenAndDropOldest = (request: LLMRequest, context: SessionContext.Loaded, target: number) => {
-      const previous = previousCompaction(context.messages)
-      const end =
-        request.messages.findLastIndex(
-          (message) =>
-            (previous !== undefined && message.id === previous.id) ||
-            message.content.some((part) => part.type === "compaction"),
-        ) + 1
-      const summary = previous !== undefined && !SessionHistory.isNativeCompaction(previous) ? previous : undefined
-      // TODO: Read the previous summary from the hooked request once it no longer merges summary and recent into one
-      // message. Until then it is rebuilt from storage, which drops a compaction hook's edits to that message.
-      const lead = summary
-        ? toLLMMessages([{ ...summary, metadata: { ...summary.metadata, recent: "" } }], context.model.ref)
-        : request.messages.slice(0, end)
-      const recent = summary ? SessionRecentText.kept(summary) : ""
+    const flattenAndDropOldest = (
+      request: LLMRequest,
+      context: SessionContext.Loaded,
+      target: number,
+      pinned = 0,
+    ): { readonly request: LLMRequest; readonly omitted: number } | undefined => {
+      const { lead, recent, groups } = transcriptParts(request, context, pinned)
 
       // A user message and everything after it, up to the next one, is one exchange. Each is rendered at every level
       // once, so shortening is running arithmetic over these sizes. The previous summary's recent part is already
       // shortened text: whole until it is omitted.
       const exchanges = [
         ...(recent ? [TRANSCRIPT_LEVELS.map((level) => (level === OMITTED ? "" : recent))] : []),
-        ...request.messages
-          .slice(end)
-          .reduce<Message[][]>((groups, message) => {
-            if (message.role === "user" || groups.length === 0) groups.push([message])
-            else groups[groups.length - 1].push(message)
-            return groups
-          }, [])
+        ...groups
           .map((group) =>
             TRANSCRIPT_LEVELS.map((level) =>
               group
@@ -831,7 +1043,7 @@ export const layer = Layer.effect(
         .map((renders, index) => renders[levels[index]])
         .filter(Boolean)
         .join("\n\n")
-      return { ...request, tools: [], messages: [...lead, Message.user(note(omitted) + text)] }
+      return { request: { ...request, tools: [], messages: [...lead, Message.user(note(omitted) + text)] }, omitted }
     }
 
     const stream = (
@@ -839,6 +1051,7 @@ export const layer = Layer.effect(
       request: LLMRequest,
       prepared: Pick<SessionModelRequest.Prepared, "options" | "context">,
       background?: Background,
+      emitDelta = true,
     ) => {
       const sessionID = context.session.id
       const unusable = (error: SessionError.Error) => Effect.fail<Failure>({ error })
@@ -850,7 +1063,7 @@ export const layer = Layer.effect(
           (streamed, event): Effect.Effect<Streamed, AIError | Failure> => {
             if (event.type === "text-delta") {
               const next = { ...streamed, text: streamed.text + event.text }
-              if (background) return Effect.succeed(next)
+              if (background || !emitDelta) return Effect.succeed(next)
               return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text }).pipe(Effect.as(next))
             }
 
@@ -1175,6 +1388,18 @@ const clip = (value: string) => {
   const half = TRANSCRIPT_CLIP / 2
   const omitted = chars.length - TRANSCRIPT_CLIP
   return `${chars.slice(0, half).join("")}\n[… ${omitted} characters omitted …]\n${chars.slice(-half).join("")}`
+}
+
+/** `value` cut to at most `chars` code points from its start and end, never splitting a surrogate pair. */
+const clipTo = (value: string, chars: number) => {
+  if (chars <= 0) return ""
+  const codepoints = Array.from(value)
+  if (codepoints.length <= chars) return value
+  if (chars === 1) return codepoints[0]
+  const half = Math.floor(chars / 2)
+  const omitted = codepoints.length - half * 2
+  const clipped = `${codepoints.slice(0, half).join("")}\n[… ${omitted} characters omitted …]\n${codepoints.slice(-half).join("")}`
+  return clipped.length < value.length ? clipped : value
 }
 
 /** Keep whole user messages and automation tasks within the token budget, excluding other synthetic context. */

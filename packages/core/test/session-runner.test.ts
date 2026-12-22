@@ -3962,7 +3962,7 @@ describe("SessionRunnerLLM", () => {
     expect(userTexts(s.requests[0])[0]).not.toMatch(/older exchanges? omitted/)
   })
 
-  scenario("fits serialized compaction history by omitting oldest exchanges", function* (s) {
+  scenario("folds serialized compaction history in chunks instead of omitting oldest exchanges", function* (s) {
     const service = yield* SessionCompaction.Service
     yield* service.transform((editor) => editor.configure({ buffer: 3_000 }))
     s.currentModel = testModel("large-history", { context: 1_000_000, output: 32_000 })
@@ -3973,16 +3973,18 @@ describe("SessionRunnerLLM", () => {
     )
     s.currentModel = testModel("smaller-history", { context: 7_000, output: 1_000 })
     s.requests.length = 0
-    yield* s.llm.push(TestLLM.text("## Objective\n- Recovered", "summary"))
+    yield* s.llm.push(
+      ...Array.from({ length: 16 }, (_, index) => TestLLM.text("## Objective\n- Recovered", `summary-${index}`)),
+    )
     const compaction = yield* s.session.compact({ sessionID })
     yield* s.resume
 
-    // Even cut to the user's text, the older exchanges do not all fit, so the oldest are omitted.
-    expect(s.requests).toHaveLength(1)
-    expect(userTexts(s.requests[0])[0]).toContain("older exchanges omitted")
-    expect(userTexts(s.requests[0])[0]).not.toContain("Request 0:")
-    // The newest exchanges are the retained tail, so shrinking drops only exchanges before them.
-    expect(userTexts(s.requests[0])[0]).not.toContain("Request 15:")
+    // Even cut to the user's text, the older exchanges do not all fit, so known-window compaction folds them in chunks.
+    expect(s.requests.length).toBeGreaterThan(1)
+    expect(s.requests.every((request) => !/older exchanges? omitted/.test(JSON.stringify(request.messages)))).toBe(true)
+    expect(userTexts(s.requests[0])[0]).toContain("Request 0:")
+    // The newest exchanges are the retained tail, so folding covers only exchanges before them.
+    expect(s.requests.every((request) => !JSON.stringify(request.messages).includes("Request 15:"))).toBe(true)
     expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({
       status: "completed",
       summary: "## Objective\n- Recovered",
