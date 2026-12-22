@@ -348,7 +348,8 @@ pub(super) fn list<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, key_prefix: &
                 let prefix = Rc::clone(&shared_prefix);
                 line.on_press(move |s: &mut S, tx: &mut Tx| {
                     tx.instant();
-                    let key = format!("{prefix}{n}");
+                    let mut digits = [0u8; 20];
+                    let key = [&*prefix, format_u64(n as u64, &mut digits)].concat();
                     let expanded = s.expanded_mut();
                     if !expanded.remove(&key) { expanded.insert(key); }
                 })
@@ -376,12 +377,12 @@ fn call_face(p: &Pal, n: usize, c: &NamedCall, open: bool) -> El {
         .px(PAD_X)
         .gap(6.0)
         .center_y();
-    line = line.child(text(c.tool.to_string()).key("name").font(UI.lh(20.0)).color(if c.failed { p.danger } else { p.text }));
+    line = line.child(text(&*c.tool).key("name").font(UI.lh(20.0)).color(if c.failed { p.danger } else { p.text }));
     if c.failed {
         line = line.child(el().key("warn").w(14.0).center().child(icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 14.0).color(p.danger).offset(0.0, 1.0)));
     }
     if !open && let Some(sum) = c.summary.as_deref() {
-        let args = text(sum.to_owned()).key("args").font(TOOL_CODE).color(p.muted).truncate_fade().shrink().min_w(0.0);
+        let args = text(sum).key("args").font(TOOL_CODE).color(p.muted).truncate_fade().shrink().min_w(0.0);
         line = line.child(if opens { args.group_color(p.text) } else { args });
     }
     if opens {
