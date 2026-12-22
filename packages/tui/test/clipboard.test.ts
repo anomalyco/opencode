@@ -183,6 +183,23 @@ test.each([
   expect(writes).toEqual([...input.writes])
 })
 
+test.each([
+  { rejected: "primary", rejects: false },
+  { rejected: "clipboard", rejects: true },
+] as const)("a rejected later selection does not fail the write: %o", async (input) => {
+  const failure = new Error("selection rejected")
+  const clipboard = createClipboardAdapter({
+    ...coreClipboard({}),
+    async writeText(_text, options) {
+      if (options.selection === input.rejected) throw failure
+      return { host: { status: "written" }, terminal: { status: "not-attempted", capability: "unknown" } }
+    },
+  })
+
+  const result = await clipboard.write("text", ["clipboard", "primary"]).then(undefined, (error) => error)
+  expect(result).toBe(input.rejects ? failure : undefined)
+})
+
 test("rejects reads when no clipboard route is supported", async () => {
   const clipboard = createClipboardAdapter(coreClipboard({ read: { status: "unsupported" } }))
 

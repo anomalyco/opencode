@@ -54,9 +54,11 @@ export function createClipboardAdapter(clipboard: CoreClipboardService): OwnedCl
     async write(text, selections = ["clipboard"]) {
       // OpenTUI rejects NUL before any destination; host clipboard text cannot contain it.
       const payload = text.replaceAll("\0", "")
-      const [result] = await Promise.all(
+      const [settled] = await Promise.allSettled(
         selections.map((selection) => clipboard.writeText(payload, { destination: "all-available", selection })),
       )
+      if (settled.status === "rejected") throw settled.reason
+      const result = settled.value
       if (result.host.status === "written" || result.terminal.status === "attempted") return
       if (result.host.status === "failed") throw result.host.error
       throw new Error(`Clipboard write failed (host: ${result.host.status}, terminal: ${result.terminal.status})`)
