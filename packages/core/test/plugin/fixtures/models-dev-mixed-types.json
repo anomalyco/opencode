@@ -1,0 +1,80 @@
+{
+  "subq": {
+    "id": "subq",
+    "name": "SubQ",
+    "env": [
+      "SUBQ_API_KEY"
+    ],
+    "models": {
+      "subq-snap-1.3": {
+        "id": "subq-snap-1.3",
+        "type": "decision",
+        "name": "SubQ Snap 1.3",
+        "release_date": "2026-12-07",
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "capabilities": {
+          "tools": {
+            "supported": true
+          },
+          "reasoning": {
+            "supported": false
+          }
+        },
+        "limit": {
+          "context": 393216
+        },
+        "recommended_api": "systemone",
+        "api": {
+          "systemone": {
+            "base_url": "https://api.subq.ai/v1",
+            "sdk": {
+              "opencodeai": "@opencode/ai/providers/typesafe-ai/decisions"
+            }
+          }
+        }
+      },
+      "subq-savant-1.4": {
+        "id": "subq-savant-1.4",
+        "type": "chat",
+        "name": "SubQ Savant 1.4",
+        "release_date": "2026-12-02",
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "capabilities": {
+          "tools": {
+            "supported": true
+          },
+          "reasoning": {
+            "supported": false
+          }
+        },
+        "limit": {
+          "context": 4194304,
+          "output": 4194304
+        },
+        "recommended_api": "responses",
+        "api": {
+          "responses": {
+            "base_url": "https://api.subq.ai/v1",
+            "sdk": {
+              "opencodeai": "@opencode/ai/providers/openai-compatible/responses"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -296,8 +296,11 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
     if (sources.length === 0) return []
     // v2 lists APIs per model, so the provider defaults are what most of its models use. A model that
     // builds its own URL would inherit a provider baseURL, so then every model carries its own instead.
+    // Models added in config are chat models, so the default package comes from the chat models when there are any:
+    // a tie with a decision or media model must not give them an API they cannot chat on.
     const packaged = sources.filter((source) => source.route.package !== undefined)
-    const packageName = mostCommon(packaged.map((source) => source.route.package))
+    const chat = packaged.filter((source) => source.model.type === "chat")
+    const packageName = mostCommon((chat.length > 0 ? chat : packaged).map((source) => source.route.package))
     if (!packageName) return []
     const urls = packaged.map((source) => source.route.baseURL)
     const baseURL = urls.every((url) => url !== undefined) ? mostCommon(urls) : undefined

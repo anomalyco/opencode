@@ -146,6 +146,16 @@ describe("ModelsDevPlugin", () => {
     }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev.json")))),
   )
 
+  isolated.effect("takes the provider package from its chat models, not a decision model it ties with", () =>
+    Effect.gen(function* () {
+      // Models added in config inherit the provider package, so it must be one they can chat on.
+      const modelsDev = yield* ModelsDev.Service
+      const snapshots = yield* modelsDev.get()
+      const subq = required(snapshots.find((snapshot) => snapshot.info.id === Provider.ID.make("subq")))
+      expect(subq.info.package).toBe("@opencode/ai/providers/openai-compatible/responses")
+    }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev-mixed-types.json")))),
+  )
+
   isolated.effect("shares definitions between Locations while provider and model edits own their copies", () =>
     Effect.gen(function* () {
       const { providerID, modelID, snapshot } = richSnapshot()
