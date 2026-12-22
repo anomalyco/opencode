@@ -10,7 +10,7 @@ use super::preview::Look;
 use super::*;
 use crate::session_menu::Target;
 use crate::shell::navigation::row::{AgeBucket, Design, LINE_GAP, Shown, TWO_LINE_H, slot_age_el, slot_age_width};
-use crate::shell::navigation::row_actions::{ACTION_BTN, ACTION_GAP, ActionRow, action_bar, actions_clear, visible_action_count};
+use crate::shell::navigation::row_actions::{ACTION_BTN, ACTION_GAP, ActionRow, ArchiveAction, action_bar, actions_clear, visible_action_count};
 use opencode_feature_settings::new_navigation::RowAction;
 use crate::tabs::sections::{self as sec, LIVE};
 use opencode_i18n::t;
@@ -266,11 +266,12 @@ fn tab_meta<'a>(
     let shortcut = nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1);
     let design = if draft { Design::Plain } else { Design::of(shown, grouped, false) };
     let wants_act = !draft && look != Look::Still && !actions.is_empty();
-    let activity = if design.shows_time() || wants_act {
-        session_facts(s, &t.server, &t.id).map_or(0, |(activity, _)| activity)
+    let facts = if design.shows_time() || wants_act {
+        session_facts(s, &t.server, &t.id)
     } else {
-        0
+        None
     };
+    let activity = facts.map_or(0, |(activity, _)| activity);
     let line2 = Line2 {
         design,
         project: if design.shows_project() { project_label(face.project, face.dir) } else { "" },
@@ -288,6 +289,7 @@ fn tab_meta<'a>(
             // Manual lists open tabs: hiding one would leave its tab open, so it has no Hide.
             hideable: false,
             unhide: false,
+            archive: if facts.is_some_and(|(_, archived)| !archived) { ArchiveAction::Archive } else { ArchiveAction::None },
         };
         (row, actions)
     });
