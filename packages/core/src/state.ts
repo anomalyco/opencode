@@ -77,7 +77,9 @@ function disable(group: RegistrationGroup, failure: Failure) {
 type Batch = {
   active: boolean
   readonly shutdown: boolean
+  readonly hold: boolean
   readonly notifications: Set<Effect.Effect<void>>
+  readonly held: Set<() => void>
 }
 
 const CurrentBatch = Context.Reference<Batch | undefined>("@opencode/State/CurrentBatch", {
@@ -85,22 +87,35 @@ const CurrentBatch = Context.Reference<Batch | undefined>("@opencode/State/Curre
 })
 /** Coalesces notifications until the effect completes. Reads inside stay fresh; nothing is rolled back. */
 export function batch<A, E, R>(effect: Effect.Effect<A, E, R>) {
-  return run(effect, false)
+  return run(effect, false, false)
+}
+
+/**
+ * Like `batch`, but readers outside this fiber keep the previous complete value until the effect
+ * finishes. Reads on the staging fiber stay fresh so setup can observe its own registrations.
+ */
+export function stage<A, E, R>(effect: Effect.Effect<A, E, R>) {
+  return run(effect, false, true)
 }
 
 /** Runs the effect as shutdown: States changed inside it close permanently and never notify again. */
 export function shutdown<A, E, R>(effect: Effect.Effect<A, E, R>) {
-  return run(effect, true)
+  return run(effect, true, false)
 }
 
-function run<A, E, R>(effect: Effect.Effect<A, E, R>, shutdown: boolean) {
+function currentBatch() {
+  return Fiber.getCurrent()?.getRef(CurrentBatch)
+}
+
+function run<A, E, R>(effect: Effect.Effect<A, E, R>, shutdown: boolean, hold: boolean) {
   return Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const current = yield* CurrentBatch
       if (current?.active && !shutdown) return yield* restore(effect)
-      const batch: Batch = { active: true, shutdown, notifications: new Set() }
+      const batch: Batch = { active: true, shutdown, hold, notifications: new Set(), held: new Set() }
       const exit = yield* restore(effect.pipe(Effect.provideService(CurrentBatch, batch))).pipe(Effect.exit)
       batch.active = false
+      for (const release of batch.held) release()
       // A shutdown batch never collects notifications: changed() closes the State instead.
       const notifications = yield* Effect.forEach(batch.notifications, (notify) => restore(notify).pipe(Effect.exit))
       // Aggregate ordinary failures across domains, while allowing cancellation to stop observer work.
@@ -182,13 +197,19 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
   let dirty = false
   let closed = false
   let version = 0
+  let published: { readonly value: State; readonly version: number } | undefined
 
   const invalidate = () => {
     dirty = true
     version++
   }
 
-  const get = () => {
+  const staging = () => {
+    const batch = currentBatch()
+    return batch?.active === true && batch.hold
+  }
+
+  const rebuild = () => {
     if (closed || !dirty) return state
     while (true) {
       const started = version
@@ -212,6 +233,20 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
     }
   }
 
+  const get = () => {
+    if (published && !staging()) return published.value
+    return rebuild()
+  }
+
+  const capture = () => {
+    const batch = currentBatch()
+    if (!batch?.active || !batch.hold || published) return
+    published = { value: rebuild(), version }
+    batch.held.add(() => {
+      published = undefined
+    })
+  }
+
   // One stable value per State, so a batch's notification Set holds it at most once.
   const notify: Effect.Effect<void> = Effect.gen(function* () {
     if (closed) return
@@ -222,11 +257,13 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
   const changed = Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       if (closed) return
+      capture()
       invalidate()
       const batch = yield* CurrentBatch
       if (batch?.active) {
         if (batch.shutdown) {
           closed = true
+          published = undefined
           return
         }
         batch.notifications.add(notify)
@@ -238,8 +275,11 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
 
   return {
     get,
-    invalidate,
-    revision: () => version,
+    invalidate: () => {
+      capture()
+      invalidate()
+    },
+    revision: () => (published && !staging() ? published.version : version),
     transform: Effect.fn("State.transform")(function* (update) {
       yield* Effect.annotateCurrentSpan("state", options.name ?? "anonymous")
       const scope = yield* Scope.Scope
@@ -250,6 +290,7 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
           const transform = { run: update, group }
           const registration: GroupedRegistration = {
             remove: () => {
+              capture()
               if (!transforms.delete(transform)) return false
               group?.registrations.delete(registration)
               invalidate()
@@ -258,6 +299,7 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
             notify: changed,
           }
           const dispose = Effect.uninterruptible(Effect.suspend(() => (registration.remove() ? changed : Effect.void)))
+          capture()
           transforms.add(transform)
           group?.registrations.add(registration)
           yield* Scope.addFinalizer(scope, dispose)
