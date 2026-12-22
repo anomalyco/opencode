@@ -6,7 +6,6 @@
 //! 404/405/501 cache `JobLoadPhase::Unsupported` until reconnect, and multi-server switches never
 //! bleed jobs or capability state across servers.
 
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use opencode_kit::model::{
@@ -175,29 +174,9 @@ struct CachedScriptCall {
     label: Option<String>,
 }
 
-rune::tls::thread_local! {
-    static SCRIPT_CALLS: RefCell<Option<crate::cache::TranscriptScanCache<CachedScriptCall>>> =
-        const { RefCell::new(None) };
-    static SCRIPT_CALLS_REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
-}
-
-fn clear_script_calls_on_rest() {
-    let dropped = SCRIPT_CALLS
-        .try_with(|c| c.try_borrow_mut().ok().and_then(|mut cache| cache.take()))
-        .ok()
-        .flatten();
-    drop(dropped);
-}
-
-#[inline]
-fn ensure_script_calls_rest_hook() {
-    SCRIPT_CALLS_REST_REGISTERED
-        .try_with(|registered| {
-            if !registered.replace(true) {
-                rune::register_thread_rest_hook(clear_script_calls_on_rest);
-            }
-        })
-        .ok();
+thread_local! {
+    static SCRIPT_CALLS: std::cell::RefCell<crate::cache::TranscriptScanCache<CachedScriptCall>> =
+        std::cell::RefCell::new(crate::cache::TranscriptScanCache::new());
 }
 
 fn scan_script_calls(messages: &[Message], from: usize, out: &mut Vec<CachedScriptCall>) {
@@ -222,11 +201,7 @@ fn scan_script_calls(messages: &[Message], from: usize, out: &mut Vec<CachedScri
 }
 
 fn script_calls_for(host: &dyn SubagentsHost, id: &str) -> Rc<[CachedScriptCall]> {
-    ensure_script_calls_rest_hook();
-    SCRIPT_CALLS.with_borrow_mut(|c| {
-        c.get_or_insert_with(crate::cache::TranscriptScanCache::new)
-            .scan(host, id, |c| c.mi, scan_script_calls)
-    })
+    SCRIPT_CALLS.with_borrow_mut(|c| c.scan(host, id, |c| c.mi, scan_script_calls))
 }
 
 /// The open session's own Code Mode scripts running in the background, oldest first
