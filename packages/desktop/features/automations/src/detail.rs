@@ -27,13 +27,15 @@ use super::inspector_bridge::{
 use super::parts::{BODY, BODY_MED, CODE, META, META_MED, TITLE, Body, Section, field, inline_token};
 #[cfg(not(target_arch = "wasm32"))]
 use super::parts::{copy_path_button, rule, selectable_text, session_link};
-use super::source::{self, Entry, MutatePhase, Operation};
+#[cfg(not(target_arch = "wasm32"))]
+use super::source;
+use super::source::{Entry, MutatePhase, Operation};
 
 /// The section that holds what a run does: its prompt, code or command.
 pub const DO_BODY: &str = "auto-do-body";
 
 #[derive(Clone, Copy)]
-enum EntryAction {
+pub(crate) enum EntryAction {
     Run,
     Pause,
     Resume,
@@ -44,7 +46,7 @@ enum EntryAction {
 
 fn run_mutate(s: &mut dyn AutomationsHost, target: &Entry, op: Operation, tx: &mut Tx) {
     #[cfg(target_arch = "wasm32")]
-    source::mutate_impl(s, target, op, tx);
+    super::inspector_bridge::run_mutate(s, target, op, tx);
     #[cfg(not(target_arch = "wasm32"))]
     source::mutate(s, target, op, tx);
 }
@@ -63,13 +65,16 @@ fn run_entry_action(s: &mut dyn AutomationsHost, target: &Entry, action: EntryAc
         }
         EntryAction::Delete => {
             tx.instant();
-            super::ask_delete(
-                s,
+            let (key, server, id, name) = (
                 target.key.clone(),
                 target.server.clone(),
                 target.row.id.clone(),
                 target.row.name.clone(),
             );
+            #[cfg(target_arch = "wasm32")]
+            super::inspector_bridge::ask_delete(s, key, server, id, name);
+            #[cfg(not(target_arch = "wasm32"))]
+            super::ask_delete(s, key, server, id, name);
         }
         EntryAction::Fix => super::fix_in_session(s, target, tx),
     }
@@ -97,7 +102,7 @@ trait DetailOps {
     fn render_section(&self, section: Section, p: &Pal, id: &str) -> El;
     fn scroll_pane(&self, key: &'static str, p: &Pal, viewport: El, content: El) -> El;
     fn scroll_failure(&self, p: &Pal, viewport: El, content: El) -> El;
-    fn wire_entry_button(&self, btn: Button, target: Rc<Entry>, action: EntryAction) -> Button;
+    fn wire_entry_button(&self, btn: Button, target: &Rc<Entry>, action: EntryAction) -> Button;
 }
 
 const _: Option<&dyn DetailOps> = None;
@@ -126,7 +131,8 @@ impl<H: AutomationsHost + 'static> DetailOps for H {
         session_view::scroller::scroller("auto-failure-output").build::<H>(p, viewport, content)
     }
 
-    fn wire_entry_button(&self, btn: Button, target: Rc<Entry>, action: EntryAction) -> Button {
+    fn wire_entry_button(&self, btn: Button, target: &Rc<Entry>, action: EntryAction) -> Button {
+        let target = Rc::clone(target);
         btn.on_press(move |s: &mut H, tx: &mut Tx| run_entry_action(s, &target, action, tx))
     }
 }
@@ -158,10 +164,8 @@ impl<H: 'static> DetailOps for HostDetail<'_, H> {
         session_view::scroller::scroller("auto-failure-output").build::<H>(p, viewport, content)
     }
 
-    fn wire_entry_button(&self, btn: Button, target: Rc<Entry>, action: EntryAction) -> Button {
-        btn.on_press(move |s: &mut H, tx: &mut Tx| {
-            super::inspector_bridge::with_host_mut(s, |h| run_entry_action(h, &target, action, tx));
-        })
+    fn wire_entry_button(&self, btn: Button, target: &Rc<Entry>, action: EntryAction) -> Button {
+        super::inspector_bridge::wire_entry_button(btn, target, action, run_entry_action)
     }
 }
 
@@ -330,7 +334,7 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
             let btn = button(t!("automations.action.runNow"), ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(busy);
-            actions = actions.child(ops.wire_entry_button(btn, Rc::clone(entry), EntryAction::Run).build(&kit(p)).key("auto-run-now"));
+            actions = actions.child(ops.wire_entry_button(btn, entry, EntryAction::Run).build(&kit(p)).key("auto-run-now"));
         }
     }
     if info.status != AutomationStatus::Done {
@@ -338,12 +342,12 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
         let label = if paused { t!("automations.action.resume") } else { t!("automations.action.pause") };
         let action = if paused { EntryAction::Resume } else { EntryAction::Pause };
         let btn = button(label, ButtonVariant::Neutral).control_size(ControlSize::Small).disabled(busy);
-        actions = actions.child(ops.wire_entry_button(btn, Rc::clone(entry), action).build(&kit(p)).key("auto-pause-resume"));
+        actions = actions.child(ops.wire_entry_button(btn, entry, action).build(&kit(p)).key("auto-pause-resume"));
     }
     let edit_btn = button(t!("common.edit"), ButtonVariant::Neutral).control_size(ControlSize::Small).disabled(busy);
-    actions = actions.child(ops.wire_entry_button(edit_btn, Rc::clone(entry), EntryAction::Edit).build(&kit(p)).key("auto-edit"));
+    actions = actions.child(ops.wire_entry_button(edit_btn, entry, EntryAction::Edit).build(&kit(p)).key("auto-edit"));
     let delete_btn = button(t!("automations.delete.button"), ButtonVariant::Danger).control_size(ControlSize::Small).disabled(busy);
-    actions = actions.child(ops.wire_entry_button(delete_btn, Rc::clone(entry), EntryAction::Delete).build(&kit(p)).key("auto-delete"));
+    actions = actions.child(ops.wire_entry_button(delete_btn, entry, EntryAction::Delete).build(&kit(p)).key("auto-delete"));
 
     let heading = col()
         .min_w(0.0)
@@ -387,14 +391,14 @@ fn failure_card(s: &dyn AutomationsHost, p: &Pal, entry: &Rc<Entry>, busy: bool,
 
     let fix_btn = button(t!("automations.action.fixInSession"), ButtonVariant::Neutral).control_size(ControlSize::Small);
     let mut btns = row().w_full().flex_wrap().gap(8.0).center_y().child(
-        ops.wire_entry_button(fix_btn, Rc::clone(entry), EntryAction::Fix).build(&kit(p)).key("auto-fix-in-session"),
+        ops.wire_entry_button(fix_btn, entry, EntryAction::Fix).build(&kit(p)).key("auto-fix-in-session"),
     );
     if info.status == AutomationStatus::Paused {
         let resume_btn = button(t!("automations.action.resume"), ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .disabled(busy);
         btns = btns.child(
-            ops.wire_entry_button(resume_btn, Rc::clone(entry), EntryAction::Resume)
+            ops.wire_entry_button(resume_btn, entry, EntryAction::Resume)
                 .build(&kit(p))
                 .key("auto-failure-resume"),
         );

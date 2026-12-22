@@ -33,6 +33,10 @@ use crate::jobs::{SettingsJob, SettingsRequest};
 
 #[cfg(not(target_arch = "wasm32"))] fn group_models_op<'a>(m: &'a [Model], q: &str) -> Vec<(String, Vec<&'a Model>)> { group_models(m, q) }
 #[cfg(target_arch = "wasm32")] fn group_models_op<'a>(m: &'a [Model], q: &str) -> Vec<(String, Vec<&'a Model>)> { split_bridge::group_models(m, q) }
+#[cfg(not(target_arch = "wasm32"))] fn roles_current_op(s: &dyn SettingsHost, id: &str) -> String { let p = s.settings_pages(); p.roles.current(&p.server.key, id).to_owned() }
+#[cfg(target_arch = "wasm32")] fn roles_current_op(s: &dyn SettingsHost, id: &str) -> String { split_bridge::roles_current(s, id) }
+#[cfg(not(target_arch = "wasm32"))] fn roles_subagents_op(s: &dyn SettingsHost) -> Vec<SubagentEntry> { let p = s.settings_pages(); p.roles.subagents(&p.server.key) }
+#[cfg(target_arch = "wasm32")] fn roles_subagents_op(s: &dyn SettingsHost) -> Vec<SubagentEntry> { split_bridge::roles_subagents(s) }
 #[cfg(not(target_arch = "wasm32"))] fn select_op(s: &mut dyn SettingsHost, id: String, v: String) { select(s, id, v); }
 #[cfg(target_arch = "wasm32")] fn select_op(s: &mut dyn SettingsHost, id: String, v: String) { split_bridge::roles_select(s, id, v); }
 #[cfg(not(target_arch = "wasm32"))] fn header_with_op(p: &Pal, t: &str, d: &str, a: Option<El>) -> El { header_with(p, t, d, a) }
@@ -402,8 +406,7 @@ fn capitalize(s: &str) -> String {
 }
 
 fn build_menu(s: &dyn SettingsHost, agent_id: &str, select_label: &str, default_label: &str) -> Menu {
-    let server = &s.settings_pages().server.key;
-    let current = s.settings_pages().roles.current(server, agent_id).to_owned();
+    let current = roles_current_op(s, agent_id);
     let mut menu = Menu::new(select_label.to_owned())
         .align(Align::End)
         .gap(4.0)
@@ -530,8 +533,7 @@ impl<H: 'static> RoleRowOps for WasmRoleRowOps<'_, H> {
 
 #[inline(never)]
 fn role_model_row_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal, spec: RoleRowSpec) -> El {
-    let server = &s.settings_pages().server.key;
-    let current = s.settings_pages().roles.current(server, &spec.agent_id).to_owned();
+    let current = roles_current_op(s, &spec.agent_id);
     let parsed = parse_agent_model_ref(&current);
     let selected = parsed.as_ref().and_then(|r| {
         s.models()
@@ -686,8 +688,7 @@ fn subagent_description(entry: &SubagentEntry) -> String {
 
 #[inline(never)]
 fn view_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal) -> El {
-    let server = &s.settings_pages().server.key;
-    let subagents = s.settings_pages().roles.subagents(server);
+    let subagents = roles_subagents_op(s);
     let mut body = col().key("settings-roles").w_full().gap(32.0);
     if !subagents.is_empty() {
         let rows: Vec<El> = subagents
