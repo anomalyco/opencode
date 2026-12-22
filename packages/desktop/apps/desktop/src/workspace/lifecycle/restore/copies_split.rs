@@ -297,8 +297,8 @@ mod imp {
                         }
                         had_copy_work = true;
                     }
-                    PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle }
-                    | PendingCopiesWork::PollUndo { window, tab_encoded, key, settle } => {
+                    PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle, .. }
+                    | PendingCopiesWork::PollUndo { window, tab_encoded, key, settle, .. } => {
                         if !s.persists() || !matches_window(s, &window) || !matches_shown_tab(s, &tab_encoded) { continue; }
                         if last_undo_tab.as_deref() == Some(tab_encoded.as_str()) { continue; }
                         let now = tx.clock();
@@ -344,11 +344,17 @@ mod imp {
         }
     }
 
+    fn lift_suppression(s: &App) {
+        if !copies_bridge::is_suppressed() { return; }
+        copies_bridge::set_suppressed(false);
+        if !copies_bridge::is_ready() { clear_preview_stamps(s); }
+    }
+
     /// Handles window visibility transitions (suppressing unloaded fetches while hidden and
     /// resuming cleanly after BFCache restore / unhide).
     pub(in super::super) fn on_visibility(s: &mut App, shown: bool, tx: &mut Tx) {
         if shown {
-            copies_bridge::set_suppressed(false);
+            lift_suppression(s);
             drain_cancel_wake(s, tx);
             return;
         }
@@ -369,7 +375,7 @@ mod imp {
     pub(in super::super) fn resume_if_visible(s: &App, tx: &mut Tx) {
         drain_cancel_wake(s, tx);
         if copies_bridge::is_suppressed() && !rune::quitting() && Tracked::untracked(&s.window).focused {
-            copies_bridge::set_suppressed(false);
+            lift_suppression(s);
         }
     }
 
