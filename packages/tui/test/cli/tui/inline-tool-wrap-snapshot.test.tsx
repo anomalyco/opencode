@@ -181,7 +181,11 @@ describe("TUI inline tool wrapping", () => {
       },
     ])
     expect(parseQuestions([{}, { question: 1 }, { question: "Continue?" }])).toEqual([{ question: "Continue?" }])
+    expect(parseQuestions([{ question: "Line\r\none\rtwo" }, { question: "\r\r" }])).toEqual([
+      { question: "Line\nonetwo" },
+    ])
     expect(parseQuestionAnswers([null, ["yes", 1], "no"])).toEqual([[], ["yes"], []])
+    expect(parseQuestionAnswers([["Yes\r\n", "No\r"]])).toEqual([["Yes\n", "No"]])
     expect(parseQuestionAnswers({})).toBeUndefined()
   })
 

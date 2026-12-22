@@ -50,6 +50,7 @@ import {
 } from "@opencode/client"
 import { useLocal } from "../../context/local"
 import { Locale } from "../../util/locale"
+import { sanitizeCarriageReturns } from "../../util/text"
 import { FilePath } from "../../ui/file-path"
 import {
   canonicalToolName,
@@ -4361,14 +4362,17 @@ export function parseQuestions(value: unknown) {
   if (!Array.isArray(value)) return []
   return value.flatMap((item) => {
     const question = stringValue(recordValue(item)?.question)
-    return question ? [{ question }] : []
+    const cleaned = question ? sanitizeCarriageReturns(question) : undefined
+    return cleaned ? [{ question: cleaned }] : []
   })
 }
 
 export function parseQuestionAnswers(value: unknown) {
   if (!Array.isArray(value)) return
   return value.map((answer) =>
-    Array.isArray(answer) ? answer.filter((item): item is string => typeof item === "string") : [],
+    Array.isArray(answer)
+      ? answer.filter((item): item is string => typeof item === "string").map((item) => sanitizeCarriageReturns(item))
+      : [],
   )
 }
 

@@ -38,10 +38,11 @@ export class CancelledError extends Schema.TaggedError<CancelledError>()("Questi
 
 export const toModelContent = (questions: ReadonlyArray<Question.Prompt>, answers: ReadonlyArray<Question.Answer>) => {
   const formatted = questions
-    .map(
-      (question, index) =>
-        `"${question.question}"="${answers[index]?.length ? answers[index].join(", ") : "Unanswered"}"`,
-    )
+    .map((question, index) => {
+      const answer = answers[index]
+      const reply = answer?.length ? answer.map((entry) => sanitizeCarriageReturns(entry)).join(", ") : "Unanswered"
+      return `"${sanitizeCarriageReturns(question.question)}"="${reply}"`
+    })
     .join(", ")
   return `User has answered your questions: ${formatted}. You can now continue with the user's answers in mind.`
 }
@@ -99,8 +100,9 @@ export const Plugin = {
                     answers: input.questions.map((_, index): Question.Answer => {
                       const value = state.answer[`q${index}`]
                       if (value === undefined) return []
-                      if (Array.isArray(value)) return Array.from(value)
-                      return [String(value)]
+                      if (Array.isArray(value))
+                        return Array.from(value, (entry) => sanitizeCarriageReturns(String(entry)))
+                      return [sanitizeCarriageReturns(String(value))]
                     }),
                   }
                   return Effect.succeed({
@@ -119,14 +121,17 @@ export const Plugin = {
 function toField(question: Question.Prompt, index: number): Form.Field {
   return {
     key: `q${index}`,
-    title: question.header,
-    description: question.question,
+    title: sanitizeCarriageReturns(question.header),
+    description: sanitizeCarriageReturns(question.question),
     type: question.multiple === true ? "multiselect" : "string",
-    options: question.options.map((option) => ({
-      value: option.label,
-      label: option.label,
-      description: option.description,
-    })),
+    options: question.options.map((option) => {
+      const label = sanitizeCarriageReturns(option.label)
+      return { value: label, label, description: sanitizeCarriageReturns(option.description) }
+    }),
     custom: true,
   }
+}
+
+function sanitizeCarriageReturns(text: string) {
+  return text.replace(/\r\n/g, "\n").replace(/\r/g, "")
 }
