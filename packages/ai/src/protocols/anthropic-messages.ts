@@ -30,7 +30,12 @@ import { classifyProviderFailure } from "../provider-error.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
 import { addsTools, toolsUpdate, type ToolUpdateEncoding } from "../tool-updates.js"
 import * as Cache from "./utils/cache.js"
-import { claudeVersion, supportsThinkingBlockBinding, THINKING_BINDING_BETA } from "./utils/claude-model.js"
+import {
+  claudeVersion,
+  supportsThinkingBlockBinding,
+  THINKING_BINDING_BETA,
+  THINKING_TITLES_BETA,
+} from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
 
@@ -225,7 +230,7 @@ const AnthropicThinkingBlockBinding = Schema.Struct({
 })
 
 const AnthropicThinkingFields = {
-  display: Schema.optional(knownString<"summarized" | "omitted">()),
+  display: Schema.optional(knownString<"summarized" | "omitted" | "titles" | "updates">()),
   block_binding: Schema.optional(AnthropicThinkingBlockBinding),
 }
 const AnthropicThinkingEnabled = Schema.Struct({
@@ -1565,7 +1570,10 @@ function requiredBetaHeaders(
   if (body.speed !== undefined) betas.push("fast-mode-2026-02-01")
 
   const thinking = body.thinking
-  if (thinking && !isThinkingOff(thinking) && thinking.block_binding) betas.push(THINKING_BINDING_BETA)
+  if (thinking && !isThinkingOff(thinking)) {
+    if (thinking.block_binding) betas.push(THINKING_BINDING_BETA)
+    if (thinking.display === "titles") betas.push(THINKING_TITLES_BETA)
+  }
   return betas
 }
 

@@ -55,6 +55,7 @@ const MIN_THINKING_BUDGET: u64 = 1_024;
 const DEFAULT_EFFORT: &str = "high";
 const ANTHROPIC_BREAKPOINT_CAP: usize = 4;
 pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+pub const THINKING_TITLES_BETA: &str = "thinking-display-titles-2026-12-01";
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 const SSE_EVENTS: &[&str] = &[
@@ -819,8 +820,13 @@ fn required_beta_headers(body: &Map<String, Value>) -> Vec<&'static str> {
             .get("type")
             .and_then(Value::as_str)
             .is_some_and(|t| matches!(t, "disabled" | "between_tools"));
-        if !is_off && thinking.get("block_binding").is_some_and(|v| !v.is_null()) {
-            betas.push(THINKING_BINDING_BETA);
+        if !is_off {
+            if thinking.get("block_binding").is_some_and(|v| !v.is_null()) {
+                betas.push(THINKING_BINDING_BETA);
+            }
+            if thinking.get("display").and_then(Value::as_str) == Some("titles") {
+                betas.push(THINKING_TITLES_BETA);
+            }
         }
     }
 
