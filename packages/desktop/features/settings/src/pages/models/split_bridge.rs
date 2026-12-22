@@ -81,6 +81,19 @@ struct ModelsHooks {
     poll: PollHook,
 }
 
+/// One-shot capture state for a `settings-title-model` highlight started while unloaded.
+///
+/// `search::reveal_of` exposes only `Some(true)` (`Lit`), `Some(false)` (`Fading`), or `None`
+/// (no monotonic id or start timestamp), so `saw_fading` distinguishes a brand-new `Lit` reveal
+/// from the same reveal while preventing `Cancelled` states from recapturing or overwriting.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum DeferredHighlight {
+    #[default]
+    None,
+    Pending { stamp: u64, saw_fading: bool },
+    Cancelled { saw_fading: bool },
+}
+
 thread_local! {
     static HOOKS: Cell<Option<ModelsHooks>> = const { Cell::new(None) };
     static CORE_OPS: Cell<Option<ModelsCoreOps>> = const { Cell::new(None) };
@@ -93,7 +106,14 @@ thread_local! {
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
     static NEEDS_DRIVER_RESET: Cell<bool> = const { Cell::new(false) };
-    static PENDING_TITLE_MODEL_HIGHLIGHT: Cell<Option<u64>> = const { Cell::new(None) };
+    static PENDING_TITLE_MODEL_HIGHLIGHT: Cell<DeferredHighlight> = const { Cell::new(DeferredHighlight::None) };
+}
+
+#[inline]
+fn cancel_pending_highlight() {
+    if let DeferredHighlight::Pending { saw_fading, .. } = PENDING_TITLE_MODEL_HIGHLIGHT.get() {
+        PENDING_TITLE_MODEL_HIGHLIGHT.set(DeferredHighlight::Cancelled { saw_fading });
+    }
 }
 
 #[inline]
@@ -130,7 +150,7 @@ pub fn set_state(next: LoadState) {
         return;
     }
     if matches!(next, LoadState::Failed { .. }) {
-        PENDING_TITLE_MODEL_HIGHLIGHT.set(None);
+        cancel_pending_highlight();
     }
     LOAD_STATE.set(next);
     touch_ready();
@@ -168,7 +188,7 @@ pub fn take_driver_reset() -> bool { NEEDS_DRIVER_RESET.replace(false) }
 /// Preserves terminal `Ready` and stale-build states.
 pub fn cancel_pending() {
     DEFERRED_RENDERED.set(false);
-    PENDING_TITLE_MODEL_HIGHLIGHT.set(None);
+    cancel_pending_highlight();
     let cleared_load = LOAD_REQ.replace(false);
     let cleared_retry = RETRY_REQ.replace(false);
     let cleared_req = cleared_load || cleared_retry;
@@ -344,23 +364,56 @@ fn title_model_highlight_stamp(s: &dyn SettingsHost) -> u64 {
 }
 
 fn note_pending_title_model_highlight(s: &dyn SettingsHost) {
+    let active = search::reveal_of(s, TITLE_MODEL_TARGET);
     if s.settings().model_roles() || search::revealed_target(s) != Some(TITLE_MODEL_TARGET) {
-        PENDING_TITLE_MODEL_HIGHLIGHT.set(None);
+        if active.is_none() {
+            PENDING_TITLE_MODEL_HIGHLIGHT.set(DeferredHighlight::None);
+        } else {
+            cancel_pending_highlight();
+        }
         return;
     }
     let stamp = title_model_highlight_stamp(s);
-    if search::reveal_of(s, TITLE_MODEL_TARGET).is_some() {
-        PENDING_TITLE_MODEL_HIGHLIGHT.set(Some(stamp));
-    } else if PENDING_TITLE_MODEL_HIGHLIGHT.get() != Some(stamp) {
-        PENDING_TITLE_MODEL_HIGHLIGHT.set(None);
-    }
+    let next = match (PENDING_TITLE_MODEL_HIGHLIGHT.get(), active) {
+        (DeferredHighlight::None, Some(lit)) => {
+            DeferredHighlight::Pending { stamp, saw_fading: !lit }
+        }
+        (DeferredHighlight::None, None) => DeferredHighlight::None,
+        (DeferredHighlight::Pending { stamp: saved, saw_fading }, Some(lit)) => {
+            // A single reveal only advances `Lit -> Fading -> None`, so `saw_fading && lit`
+            // indicates a brand-new reveal even before `reveal_of` returns `None`.
+            if saw_fading && lit {
+                DeferredHighlight::Pending { stamp, saw_fading: false }
+            } else if stamp != saved {
+                DeferredHighlight::Cancelled { saw_fading: saw_fading || !lit }
+            } else {
+                DeferredHighlight::Pending { stamp: saved, saw_fading: saw_fading || !lit }
+            }
+        }
+        (DeferredHighlight::Pending { stamp: saved, saw_fading }, None) => {
+            if stamp == saved {
+                DeferredHighlight::Pending { stamp: saved, saw_fading }
+            } else {
+                DeferredHighlight::None
+            }
+        }
+        (DeferredHighlight::Cancelled { saw_fading }, Some(lit)) => {
+            if saw_fading && lit {
+                DeferredHighlight::Pending { stamp, saw_fading: false }
+            } else {
+                DeferredHighlight::Cancelled { saw_fading: saw_fading || !lit }
+            }
+        }
+        (DeferredHighlight::Cancelled { .. }, None) => DeferredHighlight::None,
+    };
+    PENDING_TITLE_MODEL_HIGHLIGHT.set(next);
 }
 
 /// Replays a Settings search or command-palette highlight for `settings-title-model` once after
 /// `settings_models` finishes installing, if the highlight started while the placeholder was shown
 /// and the user stayed on the same Models page/server without starting another search or action.
 pub(super) fn replay_pending_title_model_highlight(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
-    let Some(stamp) = PENDING_TITLE_MODEL_HIGHLIGHT.take() else {
+    let DeferredHighlight::Pending { stamp, .. } = PENDING_TITLE_MODEL_HIGHLIGHT.take() else {
         return false;
     };
     if !s.settings_open()
@@ -406,10 +459,13 @@ pub(super) fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El 
         Some(hooks) => (hooks.view)(s, p),
         None => {
             DEFERRED_RENDERED.set(true);
-            note_pending_title_model_highlight(s);
             subscribe_ready();
             request_load();
-            fallback_view(s, p, LOAD_STATE.get())
+            let state = LOAD_STATE.get();
+            if matches!(state, LoadState::Idle | LoadState::Loading) {
+                note_pending_title_model_highlight(s);
+            }
+            fallback_view(s, p, state)
         }
     }
 }
