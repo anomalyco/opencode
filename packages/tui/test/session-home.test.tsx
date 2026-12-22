@@ -190,7 +190,7 @@ test.each([
     if (mode.startsWith("prepend")) {
       setup.mockInput.pressKey(mode === "prepend-navigation" ? "F9" : "F8")
       await waitForPage(() => pages.length === 2)
-      setup.mockInput.pressKey("HOME")
+      setup.mockInput.pressKey("HOME", { meta: true })
       await setup.waitForFrame((frame) => frame.includes("Loading session history"))
       prior.resolve()
       await waitForPage(() => pages.some((page) => page.end === 360 && page.limit === 200))
@@ -218,9 +218,9 @@ test.each([
       expect(pages).toHaveLength(5)
       return
     }
-    setup.mockInput.pressKey("HOME")
+    setup.mockInput.pressKey("HOME", { meta: true })
     await setup.waitForFrame((frame) => frame.includes("Loading session history…"))
-    setup.mockInput.pressKey("HOME")
+    setup.mockInput.pressKey("HOME", { meta: true })
     await waitForPage(() => pages.some((page) => page.end === 380 && page.limit === 200))
     await setup.waitForVisualIdle()
     expect(pages).toEqual([
@@ -268,7 +268,7 @@ test.each([
       await setup.waitForVisualIdle()
       expect(mounted().map((child) => child.id)).toEqual(messages.slice(0, 60).map((message) => message.id))
       expect(scroll.scrollTop).toBeGreaterThan(0)
-      setup.mockInput.pressKey("END")
+      setup.mockInput.pressKey("G", { ctrl: true, meta: true })
       await setup.waitForFrame((frame) => frame.includes("History message 0399") && !frame.includes("Jump to latest"))
       await setup.waitFor(() => scroll.scrollTop === maximum())
       if (mode === "settling-reveal") {
@@ -277,7 +277,7 @@ test.each([
         setup.mockInput.pressKey("F8")
       }
       navigated = false
-      setup.mockInput.pressKey("HOME")
+      setup.mockInput.pressKey("HOME", { meta: true })
       await setup.waitFor(() => navigated)
       await setup.waitForVisualIdle()
       expect(mounted().map((child) => child.id)).toEqual(messages.slice(0, 60).map((message) => message.id))
@@ -322,7 +322,7 @@ test.each([
       })
       await setup.waitForFrame((frame) => frame.includes("Live message after failure"))
       expect(mounted()).toHaveLength(21)
-      setup.mockInput.pressKey("HOME")
+      setup.mockInput.pressKey("HOME", { meta: true })
       await waitForPage(() => pages.filter((page) => page.end === 0).length === 2)
       await setup.waitForFrame(
         (frame) => frame.includes("History message 0000") && !frame.includes("Loading session history"),
@@ -347,7 +347,8 @@ test.each([
       return
     }
     if (mode.endsWith("cancel")) {
-      setup.mockInput.pressKey(mode === "cancel" ? "END" : "F7")
+      if (mode === "cancel") setup.mockInput.pressKey("G", { ctrl: true, meta: true })
+      else setup.mockInput.pressKey("F7")
       await setup.waitForFrame(
         (frame) =>
           frame.includes("History message 0399") &&
@@ -364,7 +365,7 @@ test.each([
       expect(pages).toHaveLength(2)
       expect(setup.captureCharFrame()).not.toContain("History message 0000")
       setup.renderer.off("frame", capture)
-      setup.mockInput.pressKey("HOME")
+      setup.mockInput.pressKey("HOME", { meta: true })
       await waitForPage(() => pages.some((page) => page.end === 0))
     }
     if (!mode.endsWith("cancel")) {
@@ -402,15 +403,15 @@ test.each([
       (frame) => frame.includes("History message 0059") && !frame.includes("History message 0060"),
     )
 
-    setup.mockInput.pressKey("END")
+    setup.mockInput.pressKey("G", { ctrl: true, meta: true })
     await setup.waitForFrame((frame) => frame.includes("History message 0399") && !frame.includes("Jump to latest"))
     await setup.waitFor(() => scroll.scrollTop === maximum())
     expect(scroll.scrollTop).toBe(maximum())
-    setup.mockInput.pressKey("HOME")
+    setup.mockInput.pressKey("HOME", { meta: true })
     await setup.waitForFrame(
       (frame) => frame.includes("History message 0000") && !frame.includes("Loading session history"),
     )
-    setup.mockInput.pressKey("HOME")
+    setup.mockInput.pressKey("HOME", { meta: true })
     await setup.waitForVisualIdle()
     expect(scroll.scrollTop).toBe(0)
     expect(mounted()).toHaveLength(60)

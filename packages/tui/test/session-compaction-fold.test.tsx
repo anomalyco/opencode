@@ -119,7 +119,7 @@ test("a summary that folds around its reader leaves them on its line", async () 
   await command(app, "Toggle compaction summary")
   await line()
 
-  // A running one never folds.
-  app.mockInput.pressKey("END")
+  // A running one never folds. With the composer focused End moves its cursor, so the jump uses the session.last default.
+  app.mockInput.pressKey("G", { ctrl: true, meta: true })
   await waitForHighlightedFrame(app, (frame) => frame.includes("live step 39"))
 })

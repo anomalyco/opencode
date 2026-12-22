@@ -213,14 +213,14 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
         await app.waitForFrame((frame) => frame.includes("OTHER SESSION MARKER"))
       }
       if (mode === "end" || mode === "streaming-bottom") {
-        app.mockInput.pressKey("END")
+        app.mockInput.pressKey("G", { ctrl: true, meta: true })
         await waitForHighlightedFrame(app, (frame) => frame.includes("History answer 59"))
         if (mode === "streaming-bottom") {
           stream()
           await waitForHighlightedFrame(app, (frame) => frame.includes("STREAM FOUR"))
         }
       }
-      if (mode === "home") app.mockInput.pressKey("HOME")
+      if (mode === "home") app.mockInput.pressKey("HOME", { meta: true })
       if (mode === "reconnect") {
         app.events.disconnect()
         await reconnected.promise
@@ -235,7 +235,8 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
           if (navigatedOnPublish) return
           navigatedOnPublish = true
           if (mode === "tab-publish") app.mockInput.pressKey("2", { ctrl: true })
-          if (mode !== "tab-publish") app.mockInput.pressKey(mode === "end-publish" ? "END" : "HOME")
+          if (mode === "end-publish") app.mockInput.pressKey("G", { ctrl: true, meta: true })
+          else app.mockInput.pressKey("HOME", { meta: true })
         }
       }
       release.resolve()
@@ -296,7 +297,7 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
       if (mode === "reconnect") {
         expect(initial).toBeGreaterThanOrEqual(2)
         expect(app.captureCharFrame()).not.toContain("Unable to connect")
-        app.mockInput.pressKey("END")
+        app.mockInput.pressKey("G", { ctrl: true, meta: true })
         await waitForHighlightedFrame(app, (frame) => frame.includes("History answer 59"))
       }
     } finally {

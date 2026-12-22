@@ -107,12 +107,13 @@ test("a resize away from the bottom unmounts rows far from the viewport", async 
   expect(mounted(119)).toBe(false)
   expect(transcript.getChildren().length).toBeLessThan(total / 2)
 
-  // Scrolling back up mounts the older rows again, and End returns to the latest turn.
+  // Scrolling back up mounts the older rows again, and session.last returns to the latest turn.
+  // With the composer focused End moves its cursor, so the key is the session.last default.
   for (let page = 0; page < 200 && !app.captureCharFrame().includes("Prompt 0\n"); page++) {
     app.mockInput.pressKey("k", { ctrl: true, shift: true })
     await app.renderOnce()
   }
   await waitForHighlightedFrame(app, (frame) => /Prompt 0\s/.test(frame))
-  app.mockInput.pressKey("END")
+  app.mockInput.pressKey("G", { ctrl: true, meta: true })
   await waitForHighlightedFrame(app, (frame) => frame.includes("Answer 119") && !frame.includes("Jump to latest"))
 })
