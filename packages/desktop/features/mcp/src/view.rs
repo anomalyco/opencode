@@ -132,7 +132,8 @@ fn list<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, open: &Dialog, tall: b
     let search_input = dlg::combobox_field(
         dlg::compact_search_field_colored(&open.search, p, "mcp-search", placeholder, p.faint).label_static(placeholder),
         active.as_deref().map(|n| format!("mcp-row-{n}")),
-    )
+    );
+    let search_input = if servers.is_empty() { search_input.described_by("mcp-empty") } else { search_input }
         .on_edit_opt(|s: &mut H| s.mcp_mut().search_mut())
         .on_input_change(|s: &mut H, tx: &mut Tx| crate::clear_active(s, tx))
         .on_input_key(|s: &mut H, ev, tx| crate::key(s, ev, tx));
@@ -275,13 +276,14 @@ fn sign_out_detail<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir
         .key("mcp-sign-out-confirm")
         .role("alertdialog")
         .label(title.clone())
+        .described_by("mcp-sign-out-desc")
         .child(
             col()
                 .w_full()
                 .padding(16.0)
                 .gap(4.0)
                 .child(text(title).font(TITLE).color(p.text).wrap().w_full())
-                .child(text(opencode_i18n::t!("dialog.mcp.signOut.description", name = name)).font(BODY).color(p.muted).wrap().w_full()),
+                .child(text(opencode_i18n::t!("dialog.mcp.signOut.description", name = name)).key("mcp-sign-out-desc").font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(confirm))
 }

@@ -209,11 +209,7 @@ impl App {
         if opened && was_open {
             tx.instant();
             self.close_settings();
-            if self.has_composer() && crate::auto_focus_composer(tx) {
-                self.composer.focused = true;
-            } else {
-                tx.blur();
-            }
+            crate::settings::focus_session_heading_or_composer(self, true, tx);
         }
         opened
     }

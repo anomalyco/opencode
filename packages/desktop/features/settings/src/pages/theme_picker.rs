@@ -371,7 +371,7 @@ fn popover_portals_inner(
         INPUT_KEY,
         query,
         t!("settings.appearance.theme.search"),
-    );
+    ).role("combobox").has_popup(rune::HasPopup::Listbox).auto_complete(rune::AutoComplete::List);
     if !active_id.is_empty() && filtered.iter().any(|t| t.id.as_str() == active_id.as_str()) {
         input = input.active_descendant(option_key(active_id));
     }

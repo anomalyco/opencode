@@ -136,7 +136,7 @@ fn view_impl<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     let version_button = row()
         .key("settings-about-version")
         .role("button")
-        .label(if copied { t!("common.copied") } else { t!("ui.message.copy") })
+        .label(if copied { t!("common.copied").to_owned() } else { format!("{label}, {}", t!("ui.message.copy")) })
         .help(if copied { t!("common.copied") } else { t!("ui.message.copy") })
         .help_above()
         .help_open(copied)
@@ -211,8 +211,14 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
     let brush = brush_native::icon().map(|ic| clipped("settings-about-anomaly-brush", ic.into(), 126.72, 48.384));
     #[cfg(target_arch = "wasm32")]
     let brush = brush_web::icon_for(s.waker()).map(|ic| clipped("settings-about-anomaly-brush", ic.into(), 126.72, 48.384));
+    let heading = el()
+        .key("settings-about-heading")
+        .absolute(0.0, 0.0).w(1.0).h(1.0).clip_soft(0.0)
+        .role("heading").level(1).label_static(t!("settings.tab.about"))
+        .child(text(t!("settings.tab.about")).color(rune::Color::TRANSPARENT).nowrap());
     let content = col()
         .key("settings-about-content")
+        .child(heading)
         .w_full()
         .max_w(560.0)
         .min_h(462.0)
