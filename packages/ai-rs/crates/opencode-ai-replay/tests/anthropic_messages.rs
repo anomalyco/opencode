@@ -1323,6 +1323,39 @@ async fn maps_finish_reasons_refusal_details_nullable_usage_and_streamed_tools()
         assert_eq!(r.finish.detail.as_deref(), expected_detail);
     }
 
+    // schema_enforcement_failed fails with retryable Provider(IncompleteStream) and never emits unclosed tool calls
+    let schema_fail_body = sse_events(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_open", "name": "lookup", "input": {} } }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "schema_enforcement_failed" }, "usage": { "output_tokens": 2 } }),
+        json!({ "type": "message_stop" }),
+    ]);
+    let (client, _) = client_with_sse(schema_fail_body);
+    let mut stream = client.stream(base_request()).await.unwrap();
+    let mut saw_tool_call = false;
+    let mut err = None;
+    while let Some(item) = futures_util::StreamExt::next(&mut stream).await {
+        match item {
+            Ok(StreamEvent::ToolCall(_) | StreamEvent::ToolInputError(_)) => saw_tool_call = true,
+            Ok(_) => {}
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+    }
+    let err = err.expect("expected schema_enforcement_failed error");
+    assert!(err.is_retryable());
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            ..
+        }
+    ));
+    assert_eq!(err.code(), Some("schema_enforcement_failed"));
+    assert!(!saw_tool_call);
+
     // model_context_window_exceeded -> Length, pause_turn -> Stop
     for (raw, expected) in [
         ("model_context_window_exceeded", FinishReason::Length),
