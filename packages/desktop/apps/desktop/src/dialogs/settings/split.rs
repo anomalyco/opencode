@@ -111,6 +111,12 @@ pub(crate) struct SettingsModule {
     pub(crate) reveal_of: fn(&App, &str) -> Option<bool>,
     pub(crate) reveal_stamp: fn(&App) -> Option<(&str, bool)>,
     pub(crate) revealed_target: fn(&App) -> Option<&str>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) finish_projects_install: fn(&mut App, &mut Tx) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) on_settings_closed_agent_models: fn(),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) clear_role_edit_gens: fn(),
 }
 
 /// Per-window loader slot and pending-action queue stored in [`SETTINGS_SPLIT`].
@@ -198,6 +204,12 @@ pub(crate) async fn load_settings_module() -> SettingsModule {
         reveal_of: |s, target| search::reveal_of(s, target),
         reveal_stamp: |s| search::reveal_stamp(s),
         revealed_target: |s| search::revealed_target(s),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        finish_projects_install: |s, tx| pages::project::split_bridge::finish_install(s, tx, false),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        on_settings_closed_agent_models: pages::project::split_bridge::on_settings_closed_agent_models,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        clear_role_edit_gens: pages::project::split_bridge::clear_role_edit_gens,
     }
 }
 
@@ -297,9 +309,22 @@ fn about_info_impl(s: &App) -> AboutInfo {
 
 fn spawn_job_impl(s: &mut App, job: SettingsJob) {
     let run = |s: &mut App, request| {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let guard = matches!(request, opencode_feature_settings::SettingsRequest::LoadAgentModels { .. })
+            .then(pages::project::split_bridge::begin_agent_models_load);
         s.job_async(move |srv| async move {
             let reply = execute_request(&srv, request).await;
-            Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
+            Box::new(move |s: &mut App, tx: &mut Tx| {
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                match reply {
+                    opencode_feature_settings::SettingsReply::AgentModelsLoaded { key, snapshot } => {
+                        pages::project::split_bridge::apply_agent_models_reply(s, key, snapshot, guard, tx);
+                    }
+                    other => apply_reply(s, other, tx),
+                }
+                #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+                apply_reply(s, reply, tx);
+            }) as Apply
         });
     };
     match job {
@@ -414,11 +439,19 @@ pub(crate) fn on_screen_opened_direct(s: &mut App) {
 /// silently without reopening Settings.
 pub(crate) fn on_screen_closed_direct(s: &mut App) {
     let Some(st) = s.kernel.slots.try_get_mut_untracked(&SETTINGS_SPLIT) else { return };
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = st.slot.value() { (m.on_settings_closed_agent_models)(); }
     let had_pending = !st.pending.is_empty();
     st.pending.clear();
     let was_requested = st.phase == LoadPhase::Requested;
     if was_requested { st.phase = LoadPhase::Idle; }
     if had_pending || was_requested { s.kernel.slots.touch(&SETTINGS_SPLIT); }
+}
+
+/// Drops per-server role-edit generation entries on window close once the `settings` chunk loaded.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn on_close(s: &mut App) {
+    if let Some(m) = ready_module(s) { (m.clear_role_edit_gens)(); }
 }
 
 /// Polls the split slot, starts a deferred load with a real `Tx`, and drains queued actions once ready.
@@ -444,6 +477,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if changed || became_ready { s.kernel.slots.touch(&SETTINGS_SPLIT); }
     let Some(m) = module else { return changed; };
     if became_ready {
+        // `finish_install` downcasts `&mut App` with a real `Tx` to enable `TRACK_ROLE_EDITS`.
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if (m.finish_projects_install)(s, tx) { tx.instant(); }
         (m.sync_appearance_fields)(s);
         if actions.is_empty() && s.settings_open() {
             let current = s.kernel.slots.get(&SETTINGS_PAGES).page.clone();

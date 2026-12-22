@@ -369,6 +369,7 @@ impl Feature<App> for SettingsFeature {
             }
             #[cfg(rune_wasm_split)]
             {
+                builder.add_close("settings.close", split::on_close);
                 builder.add_setup("theme_catalog.waker", theme_split::setup_waker);
                 builder.add_setup("search_unicode.waker", crate::workspace::search::unicode_split::setup_waker);
                 builder.add_close("search_unicode.close", crate::workspace::search::unicode_split::on_close);
