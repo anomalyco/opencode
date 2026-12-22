@@ -1,5 +1,7 @@
 //! Rail search input and result list views for Settings search (`settings/search.tsx`, `search.css`).
 
+use std::rc::Rc;
+
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
@@ -286,9 +288,11 @@ fn results_with_inner(
 
 /// A title with the query's first match in the accent (`SearchHighlight`).
 fn highlight(p: &Pal, fold: &rune_kit::search::Fold, title: &str, query: &str) -> El {
-    let t = text(title.to_owned()).font(ROW).color(p.text).truncate().shrink().min_w(0.0);
-    match fold.find(title, query).first() {
-        Some(r) => t.spans(vec![rune::Span::new(r.start, r.end).color(p.accent)]),
-        None => t,
+    let t = text(title).font(ROW).color(p.text).truncate().shrink().min_w(0.0);
+    let matches = fold.find(title, query);
+    let Some(r) = matches.first() else { return t };
+    if let (Ok(start), Ok(end)) = (u32::try_from(r.start), u32::try_from(r.end)) {
+        return t.color_spans_shared(Rc::from([rune::ColorSpan::new(start, end, p.accent)]));
     }
+    t
 }
