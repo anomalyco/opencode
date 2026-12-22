@@ -561,10 +561,14 @@ fn snapshot_store(ctx: &mut HostCtx<'_>, slot: &str, stamp: u64, built: Val) -> 
     match pinned {
         Some(pinned) => {
             ctx.with_user_data_or_default::<Snapshots, _>(|s| {
-                if s.0.len() >= 256 {
-                    s.0.clear();
+                if let Some(entry) = s.0.get_mut(slot) {
+                    *entry = (stamp, pinned);
+                } else {
+                    if s.0.len() >= 256 {
+                        s.0.clear();
+                    }
+                    s.0.insert(slot.to_owned(), (stamp, pinned));
                 }
-                s.0.insert(slot.to_owned(), (stamp, pinned));
             });
         }
         None => {
@@ -739,6 +743,14 @@ pub fn random_id() -> String {
     }
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(36);
+    for (i, b) in bytes.into_iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        out.push(HEX[usize::from(b >> 4)] as char);
+        out.push(HEX[usize::from(b & 0x0f)] as char);
+    }
+    out
 }
