@@ -286,13 +286,10 @@ fn take_modal_for_cancel(s: &mut App) -> Option<(Box<ModalOrigin>, bool)> {
     let (removed, need_reset) = {
         let st = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT)?;
         let removed = st.project.take_modal()?;
-        if st.project.phase.is_failed() { let _cleared = st.project.projects.clear(); }
-        let keep = st.project.projects.has_pending();
-        if !keep {
-            st.project.wake_gate.disarm();
-            st.project.restore_unstarted_phase();
-        }
-        (removed, !keep && st.project.is_active())
+        let _cleared = st.project.projects.clear();
+        st.project.wake_gate.disarm();
+        st.project.restore_unstarted_phase();
+        (removed, st.project.is_active())
     };
     s.kernel.slots.touch(&SWITCHER_SPLIT);
     AppOverlays::on_overlay_closed(s, PROJECT_OVERLAY_ID);

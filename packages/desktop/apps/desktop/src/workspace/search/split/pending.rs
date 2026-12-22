@@ -9,14 +9,14 @@ use std::collections::VecDeque;
 use opencode_feature_projects::remote_picker::{OnCancel, OnPick};
 use opencode_kit::servers::ServerKey;
 use rune::tracked::Paused;
-use rune::Tx;
+use rune::{Tracked, Tx};
 
 use super::origin::{ServerOrigin, UiOrigin, capture_picker_origin, surface_is_clear};
 use super::project_split::{self, ProjectSwitcherModule};
 use super::projects::ProjectsVtable;
 use super::remote_split::{RemotePickerModule, request_remote_picker};
 use super::{ProjectAction, SWITCHER_SPLIT};
-use crate::App;
+use crate::{App, Source};
 use crate::servers::runtime;
 use crate::surfaces::split::{LoadPhase, push_bounded, toast_load_failure};
 
@@ -100,10 +100,43 @@ pub(super) enum ProjectOpKind {
     OpenProjectSettings { id: String },
 }
 
+fn foreground_server(s: &App) -> ServerKey {
+    let _paused = Paused::new();
+    if matches!(Tracked::untracked(&s.source), Source::Live { .. }) {
+        runtime::desired(s)
+    } else {
+        s.checkout.active_untracked().clone()
+    }
+}
+
 struct PendingProjectOp {
     server_origin: ServerOrigin,
+    /// Permanent foreground server (`runtime::desired` when live), unaffected by temporary
+    /// `runtime::with_server` checkouts such as Home's parked-server project row menu.
+    foreground: ServerKey,
+    foreground_origin: Option<ServerOrigin>,
+    checkout_version: u64,
     kind: ProjectOpKind,
     ui: UiOrigin,
+}
+
+impl PendingProjectOp {
+    fn is_valid(&self, s: &App) -> bool {
+        if !self.server_origin.matches_shallow(s) || !self.ui.is_valid(s, false) {
+            return false;
+        }
+        let fg = foreground_server(s);
+        if fg != self.foreground || !runtime::same_peer_key(&fg, &self.foreground) {
+            return false;
+        }
+        if *s.checkout.active_untracked() != self.foreground && s.checkout.version() != self.checkout_version {
+            return false;
+        }
+        match &self.foreground_origin {
+            Some(origin) => origin.matches_shallow(s),
+            None => true,
+        }
+    }
 }
 
 pub(super) enum HomeFilterKind {
@@ -152,7 +185,7 @@ impl PendingProjects {
 
     fn prune(&mut self, s: &App) -> bool {
         let before = (self.ops.len(), self.filters.len());
-        self.ops.retain(|op| op.server_origin.matches_shallow(s) && op.ui.is_valid(s, false));
+        self.ops.retain(|op| op.is_valid(s));
         self.filters.retain(|f| f.ui.is_valid(s, false));
         (self.ops.len(), self.filters.len()) != before
     }
@@ -173,7 +206,7 @@ impl PendingProjects {
     }
 
     fn has_eligible(&self, s: &App) -> bool {
-        if let Some(op) = self.ops.iter().find(|op| op.server_origin.matches_shallow(s) && op.ui.is_valid(s, false)) {
+        if let Some(op) = self.ops.iter().find(|op| op.is_valid(s)) {
             return surface_is_clear(s, op.ui.settings_open);
         }
         self.filters
@@ -217,12 +250,22 @@ pub(super) fn enqueue_op(s: &mut App, server: &ServerKey, kind: ProjectOpKind, t
         return;
     }
     let Some(server_origin) = ServerOrigin::capture_for(s, server) else { return };
+    let foreground = foreground_server(s);
+    let foreground_origin = if foreground == *server {
+        Some(server_origin.clone())
+    } else {
+        ServerOrigin::capture_for(s, &foreground)
+    };
+    let checkout_version = s.checkout.version();
     let ui = {
         let _paused = Paused::new();
         UiOrigin::capture(s, false)
     };
     let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
-    let _evicted = push_bounded(&mut st.project.projects.ops, PendingProjectOp { server_origin, kind, ui });
+    let _evicted = push_bounded(
+        &mut st.project.projects.ops,
+        PendingProjectOp { server_origin, foreground, foreground_origin, checkout_version, kind, ui },
+    );
     project_split::request_load(s, Some(tx));
 }
 
@@ -282,7 +325,7 @@ fn replay_batch(s: &mut App, m: ProjectsVtable, batch: ReplayBatch, tx: &mut Tx)
 }
 
 fn replay_op(s: &mut App, m: ProjectsVtable, op: PendingProjectOp, tx: &mut Tx) -> bool {
-    if !op.ui.is_valid(s, false) || !surface_is_clear(s, op.ui.settings_open) || !op.server_origin.matches_server(s) {
+    if !op.is_valid(s) || !surface_is_clear(s, op.ui.settings_open) || !op.server_origin.matches_server(s) {
         return false;
     }
     let origin = op.server_origin;
