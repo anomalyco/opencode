@@ -517,7 +517,6 @@ fn build_session(app: &App, srv_id: &str, s: &BuiltSession<'_>) -> spec::Session
 fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let plugin = vmx.half.id.clone();
     let half = vmx.half.clone();
-    let window = half.kind == crate::plugin_host::plugin::Kind::Window;
     method(ctx, obj, server_binding::KEY_RESOURCE.as_str(), move |ctx, args| {
         let path = arg_str(ctx, args, 0)?;
         let version_val = arg_val(args, 1);
@@ -542,11 +541,10 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             // is named, matching `Server.RequestAsync`.
             let (target, path) = match explicit_server.as_deref() {
                 Some(srv) => (resolve_server_key(srv), path.strip_prefix("local:").map_or_else(|| path.clone(), str::to_owned)),
-                None if !window || path.starts_with("local:") => (
-                    opencode_kit::servers::ServerKey::sidecar(),
-                    path.strip_prefix("local:").map_or_else(|| path.clone(), str::to_owned),
-                ),
-                None => (crate::servers::runtime::active(app).clone(), path.clone()),
+                None => match path.strip_prefix("local:") {
+                    Some(local) => (opencode_kit::servers::ServerKey::sidecar(), local.to_owned()),
+                    None => (crate::servers::runtime::active(app).clone(), path.clone()),
+                },
             };
             let key = resource_key(&target, &path);
             cx::read(Dep::Resource(plugin.clone(), key.clone()));
@@ -610,6 +608,7 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             Ok(out)
         })
     });
+    let window = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
     server_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(ServerHost { vmx: vmx.clone(), window }))?;
     super::net::attach_server_asyncs(ctx, vmx, obj)?;
     lazy_signals(ctx, vmx, obj, server_binding::SERVICE, server_binding::SIGNALS)

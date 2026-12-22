@@ -39,7 +39,7 @@ pub(super) fn resolve_local_sidecar_blocking(fallback: Option<Server>) -> Result
         if !starting && let Some(published) = sidecar::current() {
             return Ok(published.with_scope(ServerKey::SIDECAR));
         }
-        if starting || sidecar::bundled_probe_version().is_some() {
+        if starting {
             let pub_ver = sidecar::published_version();
             match sidecar::connection() {
                 Ok(actual) => return Ok(actual.with_scope(ServerKey::SIDECAR)),
@@ -52,13 +52,7 @@ pub(super) fn resolve_local_sidecar_blocking(fallback: Option<Server>) -> Result
                             return Ok(published.with_scope(ServerKey::SIDECAR));
                         }
                         if sidecar::bundled_probe_version().is_none() {
-                            let mut plain = Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
-                            if let Some(pw) = std::env::var_os("OPENCODE_SERVER_PASSWORD")
-                                .and_then(|v| v.into_string().ok())
-                                .filter(|p| !p.is_empty())
-                            {
-                                plain = plain.with_password(&pw);
-                            }
+                            let plain = crate::servers::dev_fallback_server();
                             if plain.reachable() {
                                 return Ok(plain.with_scope(ServerKey::SIDECAR));
                             }
