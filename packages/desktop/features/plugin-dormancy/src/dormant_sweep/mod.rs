@@ -106,6 +106,9 @@ pub fn sleep_recorded(host: &mut dyn PluginDormancyHost, id: &str) -> bool {
 /// stay listed. Process-wide `app_half` VMs stay alive while another live window exists or while
 /// they hold active work (`app_half_busy`, including `pairing` holding `Power.KeepAwake`).
 pub fn sleep_unused(host: &mut dyn PluginDormancyHost) {
+    if host.query(HostQuery::EventsPendingUntracked) {
+        return;
+    }
     host.warmth_untracked().reset_sweep();
     let now = host.clock_secs(HostClock::Window);
     let count = host.scalar(HostU64::PluginCount(ReadMode::Tracked)) as usize;
