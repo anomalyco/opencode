@@ -18,10 +18,12 @@
 //! 5 s flush finishes on a busy cold launch. `dirs::cache()/gpu-archive-warm` therefore caps
 //! unconfirmed attempts at `MAX_ATTEMPTS` (3) per build (`"<tag> <1..=3>\n"`) and promotes to
 //! `"<tag> done\n"` only after the child exits with either a new/changed non-empty `mtl-*.metalar`
-//! archive or a clean `< 2.5 s` exit `0` when a non-empty archive already exists (dirty-gated
-//! 100%-warm hit path). Legacy bare `"<tag>"` sentinels count as attempt `1` so previously
-//! timed-out installs can retry. The sentinel is not an atomic cross-process lock; concurrent
-//! same-build promotion is monotonic.
+//! archive or a `< 2.5 s` exit `0` when a non-empty archive already exists (heuristic for
+//! Rune's dirty-gated 100%-warm hit path; fast failures in `stage_warm.rs:87-94` also exit `0`).
+//! Legacy bare `"<tag>"` sentinels count as attempt `1` so previously timed-out installs can
+//! retry. Each read-modify-write holds a non-blocking exclusive `File::try_lock()` (skipped
+//! fail-closed on contention and released before spawning) so concurrent updates cannot clobber
+//! a newer build's tag; same-build promotion is monotonic.
 
 #![forbid(unsafe_code)]
 
@@ -176,7 +178,8 @@ fn build_tag(exe: &Path) -> String {
 }
 
 fn is_valid_tag(tag: &str) -> bool {
-    tag.len() == TAG_HEX_LEN && tag.bytes().all(|byte| byte.is_ascii_hexdigit())
+    tag.len() == TAG_HEX_LEN
+        && tag.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 fn parse_sentinel(raw: &[u8], tag: &str) -> SentinelState {
@@ -230,6 +233,7 @@ fn write_sentinel(file: &mut File, content: &[u8]) -> bool {
 fn claim_sentinel(cache_dir: &Path, tag: &str) -> bool {
     if fs::create_dir_all(cache_dir).is_err() { return false; }
     let Some(mut file) = open_sentinel(cache_dir, true) else { return false; };
+    if file.try_lock().is_err() { return false; }
     let Some(existing) = read_sentinel(&file) else { return false; };
     let next_attempt = match parse_sentinel(&existing, tag) {
         SentinelState::Done | SentinelState::Attempt(MAX_ATTEMPTS..) => return false,
@@ -242,6 +246,7 @@ fn claim_sentinel(cache_dir: &Path, tag: &str) -> bool {
 
 fn promote_sentinel(cache_dir: &Path, tag: &str) {
     let Some(mut file) = open_sentinel(cache_dir, false) else { return; };
+    if file.try_lock().is_err() { return; }
     let Some(existing) = read_sentinel(&file) else { return; };
     if matches!(parse_sentinel(&existing, tag), SentinelState::Attempt(_)) {
         let payload = format!("{tag} done\n");
@@ -279,6 +284,8 @@ fn finish_attempt(attempt: &WarmAttempt, status: ExitStatus) {
     let updated = after
         .iter()
         .any(|(name, entry)| entry.0 > 0 && attempt.before.get(name) != Some(entry));
+    // `stage_warm.rs:87-94` also exits `0` on watchdog-spawn failure, missing Metal, or
+    // `warm_gpu_cache()` error, so an older non-empty archive can satisfy this heuristic.
     let confirmed = updated
         || (status.code() == Some(0)
             && attempt.spawned_at.elapsed() < WARM_HIT_MAX_ELAPSED
