@@ -585,21 +585,28 @@ fn unloaded_row_count(doc: &DiffDocState) -> usize {
 }
 
 fn unloaded_gap_rows(doc: &DiffDocState, file: usize, gap: usize, len: Option<u32>) -> usize {
-    let Some(n) = len else { return 0 };
-    let hidden = doc.state.hidden(file, gap).unwrap_or(n).min(n);
-    (n - hidden) as usize + usize::from(hidden > 0)
+    let hidden = doc.state.hidden(file, gap);
+    match len {
+        Some(n) => { let h = hidden.unwrap_or(n).min(n); (n - h) as usize + usize::from(h > 0) }
+        // Without stored or attached source text (`can_expand == false`), Rune keeps folds at
+        // `(0, 0)` (`Folded`/`Pending`), so any retained non-zero gap emits one `Row::Gap`.
+        None => usize::from(hidden.is_some_and(|h| h > 0)),
+    }
 }
 
 fn unloaded_file_rows(doc: &DiffDocState, f: usize, file: &FileDiff, mode: DiffMode) -> usize {
     if doc.state.collapsed(f) { return 1; }
     if file.hunks.is_empty() { return 2; }
-    let max_end = file.old_len().map(|n| u64::from(n) + 1);
+    let (max_end, attached) = (file.old_len().map(|n| u64::from(n) + 1), doc.state.attached_text(f));
+    let unbacked = max_end.is_none() && attached.is_none();
     let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
     let (mut rows, mut old, mut new) = (1usize, 1u64, 1u64);
     for (gap, h) in file.hunks.iter().enumerate() {
-        let first = h.first_u64(Side::Old);
-        let target = max_end.map_or(first, |limit| first.min(limit));
-        rows += unloaded_gap_rows(doc, f, gap, Some(clamp(target.saturating_sub(old))));
+        let gap_len = (!unbacked).then(|| {
+            let first = h.first_u64(Side::Old);
+            clamp(max_end.map_or(first, |limit| first.min(limit)).saturating_sub(old))
+        });
+        rows += unloaded_gap_rows(doc, f, gap, gap_len);
         rows += match mode {
             DiffMode::Unified => h.lines.len(),
             DiffMode::Split => {
@@ -611,10 +618,7 @@ fn unloaded_file_rows(doc: &DiffDocState, f: usize, file: &FileDiff, mode: DiffM
         new = h.end_u64(Side::New);
     }
     let tail = max_end.map(|limit| clamp(limit.saturating_sub(old))).or_else(|| {
-        doc.state.attached_text(f).map(|t| {
-            let n = text_line_count(t).min(u32::MAX as usize) as u32;
-            clamp((u64::from(n) + 1).saturating_sub(new))
-        })
+        attached.map(|t| clamp((u64::from(text_line_count(t).min(u32::MAX as usize) as u32) + 1).saturating_sub(new)))
     });
     rows + unloaded_gap_rows(doc, f, file.hunks.len(), tail)
 }
@@ -624,13 +628,17 @@ fn unloaded_row_base_height(doc: &DiffDocState, i: usize) -> f32 {
     let state_idx = i.saturating_add(unloaded_flat_offset(doc));
     if state_idx >= total { return LINE_H; }
     let (files, only, editing, mode) = (doc.files(), doc.state.only(), doc.state.editing(), doc.state.mode());
+    if let Some(f) = only {
+        let Some(file) = files.get(f) else { return LINE_H };
+        if state_idx == 0 { return HEADER_H; }
+        return if state_idx == 1 && !doc.state.collapsed(f) && editing != Some(f) && file.hunks.is_empty() { NOTE_H } else { LINE_H };
+    }
     let mut cursor = 0usize;
     for (f, file) in files.iter().enumerate() {
-        if only.is_some_and(|o| o != f) { continue; }
         if state_idx == cursor { return HEADER_H; }
         let (collapsed, is_edit) = (doc.state.collapsed(f), editing == Some(f));
         if !collapsed && !is_edit && file.hunks.is_empty() && state_idx == cursor + 1 { return NOTE_H; }
-        if only.is_some() || f + 1 == files.len() { return LINE_H; }
+        if f + 1 == files.len() { return LINE_H; }
         let len = if is_edit && !collapsed {
             let others: usize = files.iter().enumerate()
                 .filter(|&(j, _)| j != f)
