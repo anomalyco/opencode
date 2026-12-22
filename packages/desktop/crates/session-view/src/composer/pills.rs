@@ -1,15 +1,16 @@
 //! Copy/paste preservation for composer mention pills in Rune's plain (`!is_rich()`) editor.
 //!
-//! Clipboard HTML carries only an opaque per-process token (`oc:<nonce>:<seq>:<idx>`) rather than
-//! raw pill IDs, so internal identifiers, filesystem paths, and heap-derived attachment keys never
-//! leave the process.
+//! Clipboard HTML carries only an opaque per-instance tag (`oc:<tag>:<seq>:<idx>`, OS-seeded via
+//! `RandomState` on native targets and `0` on `wasm32` so no allocation address is hashed into
+//! clipboard HTML) rather than raw pill IDs, keeping internal identifiers, filesystem paths, and
+//! heap-derived attachment keys inside the process. The cross-source trust boundary is Rune's
+//! `has_own_pills()` check (clipboard revision on native, per-editor `pill_copy` match on
+//! `wasm32`), not tag secrecy.
 
 use std::borrow::Cow;
-use std::collections::hash_map::RandomState;
-use std::hash::BuildHasher;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use opencode_kit::prompt::{inline_attachment_key, path_attachment_key};
 use rune::{ClipboardContent, TextEdit, Tx};
@@ -23,9 +24,23 @@ struct CopiedPills {
     pills: Vec<(Range<usize>, String)>,
 }
 
-static NONCE: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0u8));
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
 static COPIED: Mutex<Option<CopiedPills>> = Mutex::new(None);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn instance_tag() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher;
+    use std::sync::LazyLock;
+
+    static TAG: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0u8));
+    *TAG
+}
+
+#[cfg(target_arch = "wasm32")]
+fn instance_tag() -> u64 {
+    0
+}
 
 fn store_copied(next: Option<CopiedPills>) {
     *COPIED.lock().unwrap_or_else(PoisonError::into_inner) = next;
@@ -67,7 +82,7 @@ fn copy_inner(s: &dyn ComposerOps) -> Option<ClipboardContent> {
         return None;
     }
     let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let opaque_html = build_opaque_html(&plain_norm, &rel_pills, *NONCE, seq);
+    let opaque_html = build_opaque_html(&plain_norm, &rel_pills, instance_tag(), seq);
     store_copied(Some(CopiedPills { seq, plain_norm, pills: rel_pills }));
     // Keep `selected` verbatim so Rune's `OwnPills` / `pill_copy` plain-text check matches.
     Some(ClipboardContent::new(selected).with_html(opaque_html))
@@ -78,13 +93,11 @@ fn copy_inner(s: &dyn ComposerOps) -> Option<ClipboardContent> {
 /// should fall back to normal paste.
 #[inline(never)]
 pub(super) fn paste_own_pills(s: &mut dyn ComposerOps, html: &str, plain: &str) -> bool {
-    if plain.is_empty()
-        || html.is_empty()
-        || !html.contains("data-pill=")
-        || s.composer_shell_mode()
-        || s.composer_edit().is_rich()
-        || s.composer_edit().is_secure()
-    {
+    if plain.is_empty() || html.is_empty() || !html.contains("data-pill=") || s.composer_shell_mode() {
+        return false;
+    }
+    let edit = s.composer_edit();
+    if edit.is_rich() || edit.is_secure() || edit.is_single_line() || edit.input_budget().is_some() {
         return false;
     }
     let clean_cow = normalize_crlf(plain);
@@ -127,13 +140,15 @@ pub(super) fn paste_own_pills(s: &mut dyn ComposerOps, html: &str, plain: &str) 
         let mut at = 0usize;
         for (r, id) in kept {
             if r.start > at {
-                edit.paste(&clean[at..r.start]);
+                // Use `insert_user` so already-normalized slices (e.g. `a\r\r\n` -> `a\r\n`) are
+                // not CRLF-normalized a second time by `paste`.
+                edit.insert_user(&clean[at..r.start]);
             }
             edit.insert_pill(id, &clean[r.clone()]);
             at = r.end;
         }
         if at < clean.len() {
-            edit.paste(&clean[at..]);
+            edit.insert_user(&clean[at..]);
         }
     });
     true
@@ -201,10 +216,10 @@ fn escape_html_text(s: &str, out: &mut String) {
 fn build_opaque_html(
     plain_norm: &str,
     pills: &[(Range<usize>, String)],
-    nonce: u64,
+    tag: u64,
     seq: u64,
 ) -> String {
-    let prefix = format!("<span data-pill=\"oc:{nonce:x}:{seq}:");
+    let prefix = format!("<span data-pill=\"oc:{tag:x}:{seq}:");
     let mut out = String::with_capacity(plain_norm.len() + pills.len() * (prefix.len() + 12) + 16);
     let mut pi = 0usize;
     let mut line_start = 0usize;
@@ -242,7 +257,7 @@ fn build_opaque_html(
 }
 
 fn matches_opaque_html(html: &str, seq: u64, expected_len: usize) -> bool {
-    let prefix = format!("oc:{:x}:{seq}:", *NONCE);
+    let prefix = format!("oc:{:x}:{seq}:", instance_tag());
     let frag = TextEdit::from_html(html);
     let mut count = 0usize;
     for (expected, (_, id)) in frag.pills().enumerate() {
