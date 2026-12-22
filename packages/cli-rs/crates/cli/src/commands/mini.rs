@@ -45,6 +45,7 @@ pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
     let mini = config.mini.clone().unwrap_or_default();
     // Worker panics go to the log; printing them over a split footer would scroll it out of place.
     crate::panic::install();
+    let reduced = opencode_util::reduced_motion::detect();
     // The TUI's tasks need a multi-threaded runtime: `App::runtime` uses the one it runs inside.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -80,6 +81,7 @@ pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
     let _status = crate::signals::on_shutdown("clear the program status", || {
         opencode_mini::shell::release_program_status();
     });
+    opencode_tui_ui::motion::set_reduced(reduced());
     let result = opencode_mini::run(input);
     drop(server);
     match result {

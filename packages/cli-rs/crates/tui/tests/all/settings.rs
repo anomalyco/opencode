@@ -190,6 +190,9 @@ fn left_and_right_cycle_values_and_numbers_step_within_bounds() {
     assert_eq!(footer(&app, "Animations"), "on");
     assert_eq!(tui.settings.info().animations, Some(true));
     app.press("return");
+    assert_eq!(footer(&app, "Animations"), "system");
+    assert_eq!(tui.settings.info().animations, None);
+    app.press("right");
     assert_eq!(footer(&app, "Animations"), "off");
 
     settings::show(&tui, Some("session.verbosity"));
@@ -537,7 +540,7 @@ fn a_settings_step_while_saving_is_ignored_after_a_theme_change() {
     assert_eq!(tui.settings.pending_writes(), 1, "the step after the theme change was written too");
     lock.release().unwrap();
     assert!(app.wait_until(WAIT, || tui.settings.pending_writes() == 0));
-    assert_eq!(footer(&app, "Animations"), "on");
+    assert_eq!(footer(&app, "Animations"), "off");
 }
 
 #[test]

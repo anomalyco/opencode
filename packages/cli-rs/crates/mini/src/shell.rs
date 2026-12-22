@@ -100,7 +100,7 @@ pub fn run(input: Input) -> error::Result<()> {
         status_row,
         spinner_slot,
         spinner: RefCell::new(None),
-        animations: input.config.animations != Some(false),
+        animations: opencode_tui_ui::motion::enabled(input.config.animations),
         providers: RefCell::new(None),
         variants: RefCell::new(Vec::new()),
         catalog_refresh: Cell::new(Refresh::Idle),

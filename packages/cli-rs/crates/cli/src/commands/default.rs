@@ -27,6 +27,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
     };
     let paths = Paths::from_env()?;
     crate::panic::install();
+    let reduced = opencode_util::reduced_motion::detect();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -114,6 +115,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
     let plugins = External { config_dir: paths.config.clone(), cwd: directory.clone() };
     // The TUI's tasks run on this runtime: `App::runtime` uses the multi-threaded runtime it starts in.
     let _guard = runtime.enter();
+    opencode_tui_ui::motion::set_reduced(reduced());
     opencode_tui::run(Launch {
         deps: Deps {
             client,

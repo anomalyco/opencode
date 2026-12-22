@@ -39,6 +39,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
 use windows_sys::core::BOOL;
 
 /// Whether process `pid` exists and has not exited. A process this user may not open exists, so it counts as alive.
@@ -52,6 +53,14 @@ pub fn process_alive(pid: u32) -> bool {
     let ok = unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) };
     // An exited process keeps its handle until the last one closes; its exit code tells it apart.
     ok == 0 || code == STILL_ACTIVE as u32
+}
+
+/// Whether "Animation effects" is on in Settings; on when Windows does not say.
+pub fn client_area_animation() -> bool {
+    let mut on: BOOL = 1;
+    // SAFETY: this query writes one `BOOL`, and `on` outlives the call.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+    ok == 0 || on != 0
 }
 
 /// Ends process `pid` with exit code 1 (`TerminateProcess`, what libuv does for every signal but 0).

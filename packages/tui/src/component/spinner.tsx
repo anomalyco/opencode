@@ -16,14 +16,14 @@ export function Spinner(props: { children?: JSX.Element; color?: RGBA; shimmer?:
   const [frame, setFrame] = createSignal(0)
   // The Solid hook is not bound to a node's draw: hidden with visible={false} it keeps ticking. Mount under <Show>.
   onAnimationTick(
-    () => ((config.animations ?? true) && props.shimmer ? 1000 / 80 : undefined),
+    () => (config.motion && props.shimmer ? 1000 / 80 : undefined),
     (_deltaTime, ticks) => setFrame((value) => (value + ticks) % SPINNER_FRAMES.length),
   )
   // A bare spinner beside a long sibling shrinks to a fractional width that rounds to 0, so the
   // glyph paints on top of the row gap. Only a labeled spinner may shrink (to wrap its text).
   return (
     <Show
-      when={config.animations ?? true}
+      when={config.motion}
       fallback={<text fg={color()}>{props.children ? <>⋯ {props.children}</> : "⋯"}</text>}
     >
       <Show

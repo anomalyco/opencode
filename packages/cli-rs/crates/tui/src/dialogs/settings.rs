@@ -15,6 +15,8 @@ use super::scroll_config;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Lit {
+    /// The key is left out of `cli.json`.
+    Unset,
     Bool(bool),
     Str(&'static str),
     Num(f64),
@@ -23,6 +25,7 @@ pub enum Lit {
 impl Lit {
     pub fn value(self) -> Value {
         match self {
+            Self::Unset => Value::Null,
             Self::Bool(flag) => Value::Bool(flag),
             Self::Str(text) => Value::String(text.to_owned()),
             Self::Num(number) => number_value(number),
@@ -156,13 +159,15 @@ pub const SETTINGS: &[Setting] = &[
         &[],
         &["dark mode", "light mode", "system theme"],
     ),
-    toggle(
+    choice(
         "Animations",
         "Appearance",
         &["animations"],
         "Whether spinners and transitions animate",
-        false,
-        &["motion", "effects"],
+        Lit::Unset,
+        &[Lit::Unset, Lit::Bool(false), Lit::Bool(true)],
+        &["system", "off", "on"],
+        &["reduced motion", "effects", "accessibility"],
     ),
     choice(
         "Sidebar",
@@ -644,6 +649,14 @@ pub fn set_path(root: &mut Value, path: &[&str], value: Value) {
     }
 }
 
+fn remove_path(root: &mut Value, path: &[&str]) {
+    let Some((last, parents)) = path.split_last() else { return };
+    let parent = parents.iter().try_fold(root, |node, key| node.get_mut(*key));
+    if let Some(map) = parent.and_then(Value::as_object_mut) {
+        map.shift_remove(*last);
+    }
+}
+
 fn apply(tui: &Tui, info: Info) {
     let next = tui.settings.resolve(info);
     if *tui.settings.config() == next {
@@ -756,7 +769,11 @@ fn change(tui: &Tui, saving: &Rc<Cell<bool>>, index: usize, direction: i32) {
     let path = setting.path;
     saving.set(true);
     let saving = saving.clone();
-    write(tui, move |draft| set_path(draft, path, next), move |_| saving.set(false));
+    let change = move |draft: &mut Value| match next {
+        Value::Null => remove_path(draft, path),
+        next => set_path(draft, path, next),
+    };
+    write(tui, change, move |_| saving.set(false));
 }
 
 fn options(tui: &Tui) -> Vec<SelectOption<usize>> {

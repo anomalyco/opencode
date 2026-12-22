@@ -191,7 +191,7 @@ export async function createRuntimeLifecycle(input: LifecycleInput): Promise<Lif
     exit: false,
   }
   const startup =
-    miniSettings.splash === "show" && !mono && tuiConfig.animations !== false
+    miniSettings.splash === "show" && !mono && tuiConfig.motion
       ? { version: input.host.version, detail: directoryLabel(input.getDirectory(), input.host.paths.home) }
       : undefined
   queueSplash(

@@ -10,7 +10,7 @@ console.log(
       category: setting.category,
       path: setting.path,
       description: setting.description,
-      default: setting.default,
+      default: setting.default ?? null,
       values: setting.values ?? [],
       labels: setting.labels ?? [],
       range:

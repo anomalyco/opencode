@@ -2607,7 +2607,7 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
               <text fg={labelColor()}>{expanded() ? "−" : "+"}</text>
             </Match>
             <Match when={status() === "running"}>
-              <Show when={ctx.config.animations ?? true} fallback={<text fg={color()}>⋯</text>}>
+              <Show when={ctx.config.motion} fallback={<text fg={color()}>⋯</text>}>
                 <spinner frames={SPINNER_FRAMES} interval={80} color={color()} />
               </Show>
             </Match>
@@ -3740,7 +3740,7 @@ function WebSearch(props: ToolProps) {
                 provider: value(),
                 running: props.part.state.status === "running",
               }}
-              enabled={ctx.config.animations ?? true}
+              enabled={ctx.config.motion}
             />
           </>
         )}
