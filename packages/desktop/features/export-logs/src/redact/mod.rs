@@ -9,6 +9,7 @@ mod network;
 mod paths;
 mod secrets;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -89,20 +90,46 @@ impl Redactor {
         self.redact_str(&path.to_string_lossy())
     }
 
-    /// Runs the full ordered scrubbing pipeline over arbitrary UTF-8 text.
-    pub(super) fn redact_str(&self, input: &str) -> String {
+    /// Runs the full ordered scrubbing pipeline over arbitrary UTF-8 text without allocating when
+    /// no pass modifies `input`.
+    pub(super) fn redact_cow<'a>(&self, input: &'a str) -> Cow<'a, str> {
         if input.is_empty() {
-            return String::new();
+            return Cow::Borrowed(input);
+        }
+        macro_rules! step {
+            ($cur:expr, $s:ident => $body:expr) => {
+                match $cur {
+                    Cow::Borrowed($s) => $body,
+                    Cow::Owned(owned) => {
+                        let next = match {
+                            let $s: &str = &owned;
+                            $body
+                        } {
+                            Cow::Owned(n) => Some(n),
+                            Cow::Borrowed(_) => None,
+                        };
+                        Cow::Owned(next.unwrap_or(owned))
+                    }
+                }
+            };
         }
         let s = secrets::scrub_pem_blocks(input);
-        let s = self.scrub_home_paths(&s);
-        let s = paths::scrub_generic_user_paths(&s);
-        let s = paths::scrub_urls_and_git(&s);
-        let s = paths::scrub_non_home_paths(&s);
-        let s = secrets::scrub_headers_and_kv(&s, |raw| self.pseudonymize_session(raw));
-        let s = secrets::scrub_bare_pids(&s);
-        let s = secrets::scrub_known_tokens(&s);
-        network::scrub_network_and_emails(&s)
+        let s = step!(s, t => self.scrub_home_paths(t));
+        let s = step!(s, t => paths::scrub_generic_user_paths(t));
+        let s = step!(s, t => paths::scrub_urls_and_git(t));
+        let s = step!(s, t => paths::scrub_non_home_paths(t));
+        let s = step!(
+            s,
+            t => secrets::scrub_headers_and_kv(t, |raw| self.pseudonymize_session(raw))
+        );
+        let s = step!(s, t => secrets::scrub_bare_pids(t));
+        let s = step!(s, t => secrets::scrub_known_tokens(t));
+        step!(s, t => network::scrub_network_and_emails(t))
+    }
+
+    /// Runs the full ordered scrubbing pipeline over arbitrary UTF-8 text.
+    pub(super) fn redact_str(&self, input: &str) -> String {
+        self.redact_cow(input).into_owned()
     }
 
     /// Recursively scrubs every string value, path/URL-like object key, and sensitive-key value
@@ -110,8 +137,7 @@ impl Redactor {
     pub(super) fn redact_json(&self, value: &mut Value) {
         match value {
             Value::String(s) => {
-                let cleaned = self.redact_str(s);
-                if cleaned != *s {
+                if let Cow::Owned(cleaned) = self.redact_cow(s) {
                     *s = cleaned;
                 }
             }
@@ -121,40 +147,57 @@ impl Redactor {
                 }
             }
             Value::Object(map) => {
-                let mut rebuilt = Map::with_capacity(map.len());
-                for (k, mut v) in std::mem::take(map) {
-                    let clean_key = if key_may_contain_pii(&k) { self.redact_str(&k) } else { k };
-                    if let Value::String(raw) = &mut v
-                        && is_session_id_words(&split_key_words(&clean_key))
-                    {
-                        let tag = self.pseudonymize_session(raw);
-                        if tag != *raw {
-                            *raw = tag;
-                        }
-                    } else if let Value::String(raw) = &v
-                        && matches!(clean_key.as_str(), "installedVersion" | "servedVersion")
-                        && is_four_part_engine_version(raw)
-                    {
-                        // Preserve 4-part CEF/engine versions (e.g. "158.0.7.64") from `match_ipv4`.
-                    } else if let Some(placeholder) = sensitive_key_placeholder(&clean_key, &v) {
-                        v = Value::String(placeholder.to_owned());
-                    } else if let Value::Array(items) = &mut v
-                        && is_argv_key(&clean_key)
-                    {
-                        logfmt::redact_argv_array(self, items);
-                    } else if let Value::String(raw) = &mut v
-                        && is_argv_key(&clean_key)
-                        && let Some(scrubbed) = logfmt::try_redact_argv_json(self, raw)
-                    {
-                        *raw = scrubbed;
-                    } else {
-                        self.redact_json(&mut v);
+                if !map.keys().any(|k| key_may_contain_pii(k)) {
+                    for (k, v) in map.iter_mut() {
+                        self.redact_json_entry(k, v);
                     }
-                    rebuilt.insert(clean_key, v);
+                } else {
+                    let mut rebuilt = Map::with_capacity(map.len());
+                    for (k, mut v) in std::mem::take(map) {
+                        let clean_key = if key_may_contain_pii(&k) {
+                            match self.redact_cow(&k) {
+                                Cow::Borrowed(_) => k,
+                                Cow::Owned(cleaned) => cleaned,
+                            }
+                        } else {
+                            k
+                        };
+                        self.redact_json_entry(&clean_key, &mut v);
+                        rebuilt.insert(clean_key, v);
+                    }
+                    *map = rebuilt;
                 }
-                *map = rebuilt;
             }
             Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+
+    fn redact_json_entry(&self, clean_key: &str, v: &mut Value) {
+        if let Value::String(raw) = v
+            && is_session_id_words(&split_key_words(clean_key))
+        {
+            let tag = self.pseudonymize_session(raw);
+            if tag != *raw {
+                *raw = tag;
+            }
+        } else if let Value::String(raw) = v
+            && matches!(clean_key, "installedVersion" | "servedVersion")
+            && is_four_part_engine_version(raw)
+        {
+            // Preserve 4-part CEF/engine versions (e.g. "158.0.7.64") from `match_ipv4`.
+        } else if let Some(placeholder) = sensitive_key_placeholder(clean_key, v) {
+            *v = Value::String(placeholder.to_owned());
+        } else if let Value::Array(items) = v
+            && is_argv_key(clean_key)
+        {
+            logfmt::redact_argv_array(self, items);
+        } else if let Value::String(raw) = v
+            && is_argv_key(clean_key)
+            && let Some(scrubbed) = logfmt::try_redact_argv_json(self, raw)
+        {
+            *raw = scrubbed;
+        } else {
+            self.redact_json(v);
         }
     }
 
@@ -234,12 +277,12 @@ impl Redactor {
         out
     }
 
-    fn scrub_home_paths(&self, input: &str) -> String {
+    fn scrub_home_paths<'a>(&self, input: &'a str) -> Cow<'a, str> {
         if self.home_variants.is_empty() {
-            return input.to_owned();
+            return Cow::Borrowed(input);
         }
         let bytes = input.as_bytes();
-        let mut out = String::with_capacity(input.len());
+        let mut out = None;
         let mut i = 0;
         let mut copy_from = 0;
         while i < bytes.len() {
@@ -255,16 +298,14 @@ impl Redactor {
                 }
             }
             if let Some(len) = matched {
-                out.push_str(&input[copy_from..i]);
-                out.push_str("<HOME>");
+                push_replacement(&mut out, input, copy_from, i, "<HOME>");
                 i += len;
                 copy_from = i;
             } else {
                 i += next_char_len(bytes, i);
             }
         }
-        out.push_str(&input[copy_from..]);
-        out
+        finish_cow(out, input, copy_from)
     }
 }
 
@@ -645,6 +686,30 @@ pub(super) fn split_key_words(key: &str) -> Vec<String> {
         words.push(cur);
     }
     words
+}
+
+#[inline]
+pub(super) fn push_replacement(
+    out: &mut Option<String>,
+    input: &str,
+    copy_from: usize,
+    to: usize,
+    rep: &str,
+) {
+    let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+    buf.push_str(&input[copy_from..to]);
+    buf.push_str(rep);
+}
+
+#[inline]
+pub(super) fn finish_cow(out: Option<String>, input: &str, copy_from: usize) -> Cow<'_, str> {
+    match out {
+        Some(mut s) => {
+            s.push_str(&input[copy_from..]);
+            Cow::Owned(s)
+        }
+        None => Cow::Borrowed(input),
+    }
 }
 
 #[inline]
