@@ -45,7 +45,7 @@ pub struct Change {
     pub at: i64,
 }
 
-/// A session in one of the sidebar's lists.
+/// A session or project in one of the sidebar's lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     /// The server as the app names it; never stored in the space.
@@ -54,15 +54,66 @@ pub struct Item {
     pub order: String,
 }
 
-/// The key of `fact` about session `id`.
-pub fn session_key(id: &str, fact: &str) -> String {
-    format!("session:{id}/{fact}")
+/// A fact there can be about every session, or about every project.
+#[derive(Clone, Copy, Debug)]
+pub struct Fact {
+    kind: &'static str,
+    name: &'static str,
 }
 
-/// The session ID in `key` when it holds `fact` about a session.
-fn session_id<'a>(key: &'a str, fact: &str) -> Option<&'a str> {
-    let (id, found) = key.strip_prefix("session:")?.rsplit_once('/')?;
-    (found == fact && !id.is_empty()).then_some(id)
+/// Pinned sessions, in order.
+pub const PIN: Fact = Fact { kind: "session", name: "pin" };
+/// The section a session is in, and its place there.
+pub const SECTION: Fact = Fact { kind: "session", name: "section" };
+/// Projects someone put in order. The others follow by name.
+pub const PROJECT_ORDER: Fact = Fact { kind: "project", name: "order" };
+/// Projects out of the list until they are used again.
+pub const PROJECT_CLOSED: Fact = Fact { kind: "project", name: "closed" };
+
+impl Fact {
+    pub fn key(self, id: &str) -> String {
+        format!("{}:{id}/{}", self.kind, self.name)
+    }
+
+    /// The session or project `key` holds this fact about.
+    fn id(self, key: &str) -> Option<&str> {
+        let (id, name) = key.strip_prefix(self.kind)?.strip_prefix(':')?.rsplit_once('/')?;
+        (name == self.name && !id.is_empty()).then_some(id)
+    }
+
+    /// Everything of `server` this holds for, unsorted: a list can span servers.
+    pub fn items(self, server: &str, entries: &Entries) -> Vec<Item> {
+        let mut found = Vec::new();
+        for (key, text) in entries {
+            let Some(id) = self.id(key) else { continue };
+            let Some(value) = parse(text) else { continue };
+            if is_off(&value) {
+                continue;
+            }
+            found.push(Item { server: server.to_owned(), id: id.to_owned(), order: order::of(&value, "order") });
+        }
+        found
+    }
+
+    pub fn set(self, entries: &Entries, id: &str, now: i64) -> Change {
+        let mut fields = Map::new();
+        fields.insert("off".to_owned(), false.into());
+        edit(entries, self.key(id), fields, now)
+    }
+
+    /// Puts `id` in the list at `order`.
+    pub fn put(self, entries: &Entries, id: &str, order: &str, now: i64) -> Change {
+        let mut fields = Map::new();
+        fields.insert("order".to_owned(), order.into());
+        fields.insert("off".to_owned(), false.into());
+        edit(entries, self.key(id), fields, now)
+    }
+
+    pub fn take_back(self, entries: &Entries, id: &str, now: i64) -> Change {
+        let mut fields = Map::new();
+        fields.insert("off".to_owned(), true.into());
+        edit(entries, self.key(id), fields, now)
+    }
 }
 
 fn parse(text: &str) -> Option<Map<String, Value>> {
@@ -80,20 +131,6 @@ fn is_off(value: &Map<String, Value>) -> bool {
     value.get("off") == Some(&Value::Bool(true))
 }
 
-/// Every session of `server` that has `fact`, unsorted: a list can span servers.
-pub fn items(server: &str, entries: &Entries, fact: &str) -> Vec<Item> {
-    let mut found = Vec::new();
-    for (key, text) in entries {
-        let Some(id) = session_id(key, fact) else { continue };
-        let Some(value) = parse(text) else { continue };
-        if is_off(&value) {
-            continue;
-        }
-        found.push(Item { server: server.to_owned(), id: id.to_owned(), order: order::of(&value, "order") });
-    }
-    found
-}
-
 /// Sorts a list the same way on every device.
 pub fn sort(items: &mut [Item]) {
     items.sort_by(|a, b| (&a.order, &a.id, &a.server).cmp(&(&b.order, &b.id, &b.server)));
@@ -104,21 +141,6 @@ pub fn sort(items: &mut [Item]) {
 fn edit(entries: &Entries, key: String, fields: Map<String, Value>, now: i64) -> Change {
     let last = entries.get(&key).and_then(|text| parse(text)).map_or(0, |value| time_of(&value));
     Change { key, fields: Some(fields), at: now.max(last.saturating_add(1)) }
-}
-
-/// Puts session `id` in `fact`'s list at `order`.
-pub fn put(entries: &Entries, id: &str, fact: &str, order: &str, now: i64) -> Change {
-    let mut fields = Map::new();
-    fields.insert("order".to_owned(), order.into());
-    fields.insert("off".to_owned(), false.into());
-    edit(entries, session_key(id, fact), fields, now)
-}
-
-/// Takes `fact` back from session `id`.
-pub fn take_back(entries: &Entries, id: &str, fact: &str, now: i64) -> Change {
-    let mut fields = Map::new();
-    fields.insert("off".to_owned(), true.into());
-    edit(entries, session_key(id, fact), fields, now)
 }
 
 /// Removes what was taken back, or was hidden until, over a month ago, or a key would stay for

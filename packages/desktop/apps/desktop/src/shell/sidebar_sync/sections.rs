@@ -3,14 +3,12 @@
 //! Folds stay this app's own, and so do drafts, which are only here.
 
 use opencode_kit::servers::ServerKey;
-use opencode_sidebar::{Wanted, session_key};
+use opencode_sidebar::{SECTION, Wanted};
 
 use super::{Shared, with_shared};
 use crate::App;
 use crate::tabs::sections::{self, Doc, Section, model};
 use crate::tabs::{session_uid, session_uid_eq};
-
-const FACT: &str = "section";
 
 impl Shared {
     /// The followed server and ID of the session that section member `uid` is. None for a draft
@@ -57,7 +55,7 @@ impl Shared {
                 if after.section_of(uid).is_none()
                     && let Some(entries) = copies.get(server.as_str())
                 {
-                    changes.push((server.as_str().to_owned(), opencode_sidebar::take_back(entries, id, FACT, now)));
+                    changes.push((server.as_str().to_owned(), SECTION.take_back(entries, id, now)));
                 }
             }
         }
@@ -96,7 +94,7 @@ pub(super) fn join(s: &App, server: &ServerKey, now: i64) {
             }
         }
         let missing = |uid: &str| {
-            shared.session_of(uid).is_some_and(|(of, id)| of == server && !copies.get(of.as_str()).is_some_and(|entries| entries.contains_key(&session_key(id, FACT))))
+            shared.session_of(uid).is_some_and(|(of, id)| of == server && !copies.get(of.as_str()).is_some_and(|entries| entries.contains_key(&SECTION.key(id))))
         };
         let wanted = shared.sections(&mine, missing);
         shared.edit_sections(&wanted, &wanted, None, now);

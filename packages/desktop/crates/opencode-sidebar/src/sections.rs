@@ -7,10 +7,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use crate::layout::VIEW;
-use crate::{Change, Entries, Item, arrange, is_off, order, parse, put, session_id, sort, time_of};
-
-/// What a session's section is stored under.
-const SECTION: &str = "section";
+use crate::{Change, Entries, Item, SECTION, arrange, is_off, order, parse, sort, time_of};
 
 const SECTIONS: &str = "section:";
 
@@ -77,7 +74,7 @@ fn members(copies: &Copies, id: &str) -> Vec<Item> {
     let mut found = Vec::new();
     for (server, entries) in copies {
         for (key, text) in entries {
-            let Some(session) = session_id(key, SECTION) else { continue };
+            let Some(session) = SECTION.id(key) else { continue };
             let Some(value) = parse(text) else { continue };
             if is_off(&value) || value.get("group").and_then(Value::as_str) != Some(id) {
                 continue;
@@ -156,7 +153,7 @@ impl Edits<'_> {
 }
 
 /// The edits that turn the shared sections into `wanted`. A session that is in none of them, and a
-/// section that isn't one of them, stay as they are: see [`crate::take_back`] and [`delete`].
+/// section that isn't one of them, stay as they are: see [`crate::Fact::take_back`] and [`delete`].
 pub fn arrange_sections(copies: &mut Copies, wanted: &[Wanted], now: i64) -> Vec<ServerChange> {
     let mut edits = Edits { copies, changes: Vec::new() };
     for section in wanted {
@@ -192,7 +189,7 @@ pub fn arrange_sections(copies: &mut Copies, wanted: &[Wanted], now: i64) -> Vec
         let list = members(edits.copies, section.id);
         for item in arrange(&list, &section.members) {
             let Some(entries) = edits.copies.get(&item.server) else { continue };
-            let mut change = put(entries, &item.id, SECTION, &item.order, now);
+            let mut change = SECTION.put(entries, &item.id, &item.order, now);
             if let Some(fields) = &mut change.fields {
                 fields.insert("group".to_owned(), section.id.into());
             }

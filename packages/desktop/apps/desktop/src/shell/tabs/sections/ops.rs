@@ -415,6 +415,7 @@ fn reorder_group(s: &mut App, id: &str, to: usize) {
         .collect();
     state_mut(s).group_order = model::merged_order(&state(s).group_order, &order);
     rearrange(s, |_| {});
+    crate::shell::sidebar_sync::projects_ordered(s);
 }
 
 /// Undo on a removed section's toast: the sections as they were, less tabs closed or pinned since.

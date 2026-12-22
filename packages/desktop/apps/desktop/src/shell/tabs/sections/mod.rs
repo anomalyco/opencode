@@ -31,7 +31,7 @@ pub use ops::{
 pub(crate) use ops::{land, torn_out};
 pub(crate) use ops::{shown_items, viewport_bounds_from_items_y};
 pub use shared::adopt;
-pub(crate) use shared::{follow, update};
+pub(crate) use shared::{follow, follow_group_order, update};
 
 use crate::App;
 use crate::tabs::Tab;
@@ -468,6 +468,7 @@ pub(crate) fn order_groups(s: &mut App, shown: &[String]) {
     if order != state(s).group_order {
         state_mut(s).group_order = order;
         save(s);
+        crate::shell::sidebar_sync::projects_ordered(s);
     }
 }
 

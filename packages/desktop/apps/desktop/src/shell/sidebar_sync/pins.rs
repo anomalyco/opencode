@@ -1,62 +1,24 @@
 //! Pinned sessions in the shared sidebar. The window's own list (`tabs::pins`) stays what rows and
 //! menus read; this carries its edits to the shared one, and the shared one's changes to it.
 
-use std::collections::BTreeMap;
-
 use opencode_kit::servers::ServerKey;
-use opencode_sidebar::{Change, Item};
+use opencode_sidebar::{Item, PIN};
 
-use super::{Shared, with_shared};
+use super::lists::merge;
+use super::with_shared;
 use crate::App;
 use crate::tabs::pins::{self, PinRef};
-
-const FACT: &str = "pin";
-
-impl Shared {
-    /// Every server's pinned sessions, in the sidebar's order.
-    fn pins(&self) -> Vec<Item> {
-        let mut list = Vec::new();
-        for (server, joined) in &self.servers {
-            list.extend(opencode_sidebar::items(server.as_str(), &joined.shown(), FACT));
-        }
-        opencode_sidebar::sort(&mut list);
-        list
-    }
-
-    /// Puts the sessions of followed servers in the order of `wanted`, pinning the new ones.
-    fn arrange_pins(&mut self, list: &[Item], wanted: &[PinRef], now: i64) {
-        let wanted: Vec<(&str, &str)> = wanted.iter().filter(|r| self.servers.contains_key(&r.server)).map(|r| (r.server.as_str(), r.session_id.as_str())).collect();
-        let mut changes: BTreeMap<String, Vec<Change>> = BTreeMap::new();
-        for item in opencode_sidebar::arrange(list, &wanted) {
-            let Some(joined) = self.servers.get(&ServerKey::new(&item.server)) else { continue };
-            let change = opencode_sidebar::put(&joined.shown(), &item.id, FACT, &item.order, now);
-            changes.entry(item.server).or_default().push(change);
-        }
-        for (server, changes) in changes {
-            self.edit(&ServerKey::new(&server), changes);
-        }
-    }
-}
 
 fn pinned(s: &App) -> Vec<PinRef> {
     pins::state(s).doc.refs().cloned().collect()
 }
 
-/// The shared pins as the window's, with `kept` ones it doesn't hold beside the pin they were
-/// beside in `mine`.
-fn merge(shared: &[Item], mine: &[PinRef], kept: impl Fn(&PinRef) -> bool) -> Vec<PinRef> {
-    let mut result: Vec<PinRef> = shared.iter().map(|item| PinRef::new(ServerKey::new(&item.server), item.id.as_str())).collect();
-    for (at, pin) in mine.iter().enumerate() {
-        if result.contains(pin) || !kept(pin) {
-            continue;
-        }
-        let place = |other: &PinRef| result.iter().position(|r| r == other);
-        let after = mine[..at].iter().rev().find_map(place).map(|i| i + 1);
-        let before = || mine[at + 1..].iter().find_map(place);
-        let index = after.or_else(before).unwrap_or(result.len());
-        result.insert(index, pin.clone());
-    }
-    result
+fn refs(list: &[Item]) -> Vec<PinRef> {
+    list.iter().map(|item| PinRef::new(ServerKey::new(&item.server), item.id.as_str())).collect()
+}
+
+fn pairs(pins: &[PinRef]) -> Vec<(&str, &str)> {
+    pins.iter().map(|pin| (pin.server.as_str(), pin.session_id.as_str())).collect()
 }
 
 /// The window is about to change its pins: the ones it has now, up to date. None when they don't
@@ -72,17 +34,17 @@ pub fn changed(s: &App, before: &[PinRef]) {
     let after = pinned(s);
     let now = *s.now_ms;
     with_shared(|shared| {
-        let mut list = shared.pins();
+        let mut list = shared.list(PIN);
         for pin in before {
             if after.contains(pin) {
                 continue;
             }
             let Some(joined) = shared.servers.get(&pin.server) else { continue };
-            let change = opencode_sidebar::take_back(&joined.shown(), &pin.session_id, FACT, now);
+            let change = PIN.take_back(&joined.shown(), &pin.session_id, now);
             shared.edit(&pin.server, vec![change]);
             list.retain(|item| item.server != pin.server.as_str() || item.id != pin.session_id);
         }
-        shared.arrange_pins(&list, &after, now);
+        shared.arrange(PIN, &list, &pairs(&after), now);
     });
 }
 
@@ -91,12 +53,9 @@ pub fn changed(s: &App, before: &[PinRef]) {
 pub(super) fn join(s: &App, server: &ServerKey, now: i64) {
     let mine = pinned(s);
     with_shared(|shared| {
-        let Some(joined) = shared.servers.get(server) else { return };
-        let unknown = |pin: &PinRef| pin.server == *server && !joined.copy.entries.contains_key(&opencode_sidebar::session_key(&pin.session_id, FACT));
-        let missing: Vec<PinRef> = mine.iter().filter(|pin| unknown(pin)).cloned().collect();
-        let list = shared.pins();
-        let wanted = merge(&list, &mine, |pin| missing.contains(pin));
-        shared.arrange_pins(&list, &wanted, now);
+        let list = shared.list(PIN);
+        let wanted = merge(refs(&list), &mine, |pin| pin.server == *server && !shared.knows(server, PIN, &pin.session_id));
+        shared.arrange(PIN, &list, &pairs(&wanted), now);
     });
 }
 
@@ -104,7 +63,7 @@ pub(super) fn join(s: &App, server: &ServerKey, now: i64) {
 /// Whether anything changed.
 pub(super) fn follow(s: &mut App) -> bool {
     let mine = pinned(s);
-    let next = with_shared(|shared| (!shared.servers.is_empty()).then(|| merge(&shared.pins(), &mine, |pin| !shared.servers.contains_key(&pin.server))));
+    let next = with_shared(|shared| (!shared.servers.is_empty()).then(|| merge(refs(&shared.list(PIN)), &mine, |pin| !shared.servers.contains_key(&pin.server))));
     let Some(Some(next)) = next else { return false };
     pins::follow(s, next)
 }

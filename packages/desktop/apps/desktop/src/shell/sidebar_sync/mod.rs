@@ -1,7 +1,7 @@
 //! Experimental › Sync sidebar: every app connected to a server shows the same sidebar. The server
 //! keeps it in one space (`opencode_sidebar` has the format and the rules), and this follows that
 //! space on every listed server. Pinned sessions (`pins`), sections (`sections`), hidden
-//! sessions (`hides`) and the List options (`layout`) sync so far.
+//! sessions (`hides`), projects (`projects`) and the List options (`layout`) sync so far.
 //!
 //! The first time a server is followed, what this app has and the shared sidebar lacks is added to
 //! it. From then on the shared one decides. Edits show at once, wait here until the server has
@@ -11,7 +11,9 @@
 
 mod hides;
 mod layout;
+mod lists;
 mod pins;
+mod projects;
 mod sections;
 
 use std::cell::RefCell;
@@ -32,6 +34,7 @@ use crate::windows::peer::ServerPeer;
 
 pub use hides::replied;
 pub use pins::{before, changed};
+pub use projects::{projects_closed, projects_ordered};
 pub use sections::changed as sections_changed;
 
 const GLOBAL: &str = "opencode.global.dat";
@@ -155,6 +158,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         with_shared(|shared| shared.add(&server));
         pins::join(s, &server, now);
         sections::join(s, &server, now);
+        projects::join(s, &server, now);
         hides::join(&server, now);
         layout::join(s);
     }
@@ -216,7 +220,16 @@ fn follow(s: &mut App) -> bool {
     // As in `poll`: what isn't read yet would be lost.
     s.hydrate_deferred_launch();
     let pins = pins::follow(s);
-    sections::follow(s) || pins
+    let sections = sections::follow(s);
+    projects::follow(s) || sections || pins
+}
+
+/// A server's projects were read, with the closed ones as this app last stored them: `follow`
+/// goes over them again.
+pub fn projects_loaded(s: &mut App) {
+    if on() {
+        *s.kernel.slots.get_mut(&SHOWN) = 0;
+    }
 }
 
 impl Shared {

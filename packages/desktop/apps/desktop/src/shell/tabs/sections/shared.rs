@@ -26,12 +26,17 @@ pub fn adopt(s: &mut App, doc: Doc) -> bool {
     }
     state_mut(s).doc = doc;
     prune_live_rects(s);
+    lay_tabs(s);
+    true
+}
+
+/// The window's tabs in the list's order, after its sections or project groups moved.
+fn lay_tabs(s: &mut App) {
     let mut order: Vec<String> = s.tabs.iter().filter(|t| crate::tabs::pins::holds(s, t)).map(Tab::uid).collect();
     let mut items = ops::canonical_items(s);
     model::sort_sections(&mut items, &state(s).doc);
     order.extend(model::split(items).1);
     arrange_tabs(s, &order, true);
-    true
 }
 
 /// Another app changed the sections. The steps ⌘Z had would take its change back, so they go.
@@ -41,6 +46,17 @@ pub(crate) fn follow(s: &mut App, doc: Doc) -> bool {
     }
     let st: &mut SectionsState = state_mut(s);
     st.history = Default::default();
+    save(s);
+    true
+}
+
+/// Another app put the project groups in `order`.
+pub(crate) fn follow_group_order(s: &mut App, order: Vec<String>) -> bool {
+    if state(s).group_order == order {
+        return false;
+    }
+    state_mut(s).group_order = order;
+    lay_tabs(s);
     save(s);
     true
 }
