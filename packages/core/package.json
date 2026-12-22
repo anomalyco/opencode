@@ -31,7 +31,6 @@
   },
   "exports": {
     "./integration/access": null,
-    "./model/inherit": null,
     "./*": "./src/*.ts"
   },
   "imports": {
