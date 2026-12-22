@@ -224,8 +224,8 @@ pub struct Launch {
     /// The restored session's newest page, read beside the first reads, until `connect` hands it
     /// to the session's reader.
     pub early_page: Option<crate::session_pages::Early>,
-    /// The session list the first frame drew from the saved state, until the server's lands.
-    pub saved_list: Option<saved_list::SavedList>,
+    /// Each server's session list drawn from the saved state, until the server's own lands.
+    pub saved_lists: std::collections::HashMap<ServerId, saved_list::SavedList>,
     /// What the saved state says of the tab the restored page was in, held until the page's
     /// family is loaded up to its root or the route leaves it (`saved::page_tab`).
     pub page_tab: saved::page_tab::PageTab,
@@ -254,7 +254,12 @@ struct Early {
 impl Launch {
     pub fn phase(&self, server: &str) -> Option<&Phase> { self.phases.get(server) }
     pub fn set_phase(&mut self, server: &str, phase: Phase) { self.phases.insert(server.to_owned(), phase); }
-    pub fn forget(&mut self, server: &str) { self.phases.remove(server); }
+    pub fn forget(&mut self, server: &str) {
+        self.phases.remove(server);
+        self.saved_lists.remove(server);
+    }
+    /// Whether `server`'s sessions on screen are its saved ones: it hasn't listed its own yet.
+    pub(crate) fn lists_saved(&self, server: &str) -> bool { self.saved_lists.contains_key(server) }
     pub(crate) fn has_waiting(&self) -> bool { self.phases.values().any(|p| matches!(p, Phase::Waiting { .. })) }
 
     /// Order-independent hash of which servers are currently in [`Phase::Connected`]
@@ -278,13 +283,6 @@ impl Launch {
 
 pub(super) fn wake_for(s: &App) -> Option<rune::Waker> {
     s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone())
-}
-
-/// Writes the saved first screen (session list, picker catalog, gutters) for the next launch.
-pub(crate) fn save_first_screen(s: &mut App) {
-    saved_list::save(s);
-    saved_catalog::save(s);
-    saved_gutters::save(s);
 }
 
 /// A story or `--scene no-server` window whose server didn't answer; `checking` while a Retry
@@ -471,7 +469,7 @@ pub(crate) fn clear_sidecar(s: &mut App) {
     if s.launch.early.as_ref().is_some_and(|e| e.server == opencode_kit::servers::ServerKey::SIDECAR) {
         s.launch.early = None;
     }
-    s.launch.saved_list = None;
+    s.launch.saved_lists.remove(opencode_kit::servers::ServerKey::SIDECAR);
     s.launch.set_phase(opencode_kit::servers::ServerKey::SIDECAR, Phase::Unlisted);
 }
 
@@ -623,7 +621,7 @@ fn saved_write(s: &mut App) {
     // The timer's wake may come a moment early.
     if *s.clock + 0.05 < at { return; }
     s.launch.saved_write = SavedWrite::Idle;
-    save_first_screen(s);
+    saved::save(s);
 }
 
 /// Applies any queued Desktop Beta tabs once Stage B storage reports its seed disposition,
@@ -674,7 +672,7 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         }
     }
     let slow = first_reads_slow(s, tx);
-    // A server that took the connection after the state was read: the saved list stands in from here.
+    // A server that took the connection after the state was read: its saved list stands in from here.
     let stood_in = matches!(window_phase(s), Some(Phase::Probing { .. })) && saved_list::restore(s);
     if stood_in { tx.instant(); }
     let slow = slow || stood_in;
