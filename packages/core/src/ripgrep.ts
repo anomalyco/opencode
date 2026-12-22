@@ -21,6 +21,10 @@ const ERROR_BYTES = 8 * 1024
 export const MAX_SUBMATCHES = 100
 export const MAX_LINE_CHARS = 2_000
 
+// rg reads .gitignore only inside a git repository, so a folder's results change the moment it gains a `.git`.
+// Reading the ignore files in the searched tree either way keeps a folder searching the same before and after.
+const IGNORE_FILE_ARGS = ["--no-require-git"]
+
 // rg reports data that is not valid UTF-8 as base64 `bytes` instead of `text`.
 const RawData = Schema.Union([Schema.Struct({ text: Schema.String }), Schema.Struct({ bytes: Schema.String })])
 
@@ -221,6 +225,7 @@ const layer = Layer.effect(
           signal: input.signal,
           args: [
             "--no-config",
+            ...IGNORE_FILE_ARGS,
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
@@ -250,6 +255,7 @@ const layer = Layer.effect(
           signal: input.signal,
           args: [
             "--no-config",
+            ...IGNORE_FILE_ARGS,
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
@@ -274,6 +280,7 @@ const layer = Layer.effect(
           ...input,
           args: [
             "--no-config",
+            ...IGNORE_FILE_ARGS,
             "--json",
             "--hidden",
             "--no-messages",
