@@ -423,11 +423,6 @@ impl Flight {
         let _ = (same, listing);
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn complete_ok(mut self) {
-        self.finish_state(true, None);
-    }
-
     pub(super) fn complete_err(mut self, err: &WireError) {
         let miss = MissKind::from_err(err);
         let same = self.finish_state(false, miss);
