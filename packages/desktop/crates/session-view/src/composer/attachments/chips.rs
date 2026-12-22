@@ -1,5 +1,7 @@
 //! Composer attachment chip strip, cards, progress ring, and file type labels.
 
+use std::borrow::Cow;
+
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Live, ScrollPos, SurfaceFit, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -161,13 +163,13 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
             }
             None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => (THUMB.0, thumb_flight(att_epoch, &id)),
             _ => {
-                let face = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
+                let face = card_frame(p, p.hover, &f.name, file_subtitle_text(p, rune::TextStr::from(type_label_cow(&f.name)))).help(f.name.clone()).help_above();
                 let face = if f.is_image() { face } else { queue_card(face, &att_key) };
                 (160.0, s.with_alt_mention(face, alt_held, &att_key, None))
             }
         };
         let remove = s.remove_btn(p, &f.name, w, ops::RemoveKind::Attachment(id.clone()));
-        r = r.child(attachment_chip(format!("chip-{id}"), active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove));
+        r = r.child(with_prefixed_key("chip-", &id, |k| attachment_chip(k, active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove)));
     }
     for f in paths {
         let att_key = opencode_kit::prompt::path_attachment_key(&f.path);
@@ -175,7 +177,7 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
         let remove = s.remove_btn(p, &f.name, 160.0, ops::RemoveKind::Path(f.path.clone()));
         // Official wraps composer file cards in `<Tooltip value={file.path} placement="top">` (`editor.tsx:848`).
         let body = s.with_alt_mention(queue_card(path_card(p, f), &att_key).help(f.path.clone()).help_above(), alt_held, &att_key, None);
-        r = r.child(attachment_chip(format!("path-{}", f.path), active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove));
+        r = r.child(with_prefixed_key("path-", &f.path, |k| attachment_chip(k, active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove)));
     }
     // An upload's card and its cancel (`editor.tsx:880-899`).
     for (id, name, percent) in uploading {
@@ -190,10 +192,10 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
     }
     // One row that scrolls sideways with no bar (`editor.tsx:758-910`), and a 24 pt bg-base
     // fade on each side that shows while chips hide under it (`attachments.css`).
-    let fade = |key: &str, side: &'static std::thread::LocalKey<Live<f32>>, angle: f32| {
+    let fade = |key: &'static str, side: &'static rune::tls::LocalKey<Live<f32>>, angle: f32| {
         let (left, right) = if angle > 0.0 { (Some(0.0), None) } else { (None, Some(0.0)) };
         side.with(|o| {
-            el().key(key.to_owned())
+            el().key(key)
                 .pin(left, Some(0.0), right, Some(0.0))
                 .w(24.0)
                 .linear_gradient(angle, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
@@ -232,7 +234,7 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
     )
 }
 
-thread_local! {
+rune::tls::thread_local! {
     /// Whether chips hide under the strip's left and right edges: one composer shows at a time.
     static FADE_LEFT: Live<f32> = Live::new(0.0);
     static FADE_RIGHT: Live<f32> = Live::new(0.0);
@@ -288,7 +290,7 @@ fn with_alt_mention<S: ComposerHost>(el: El, alt_held: bool, att_key: &str, reta
 }
 
 fn attachment_chip(
-    key: String,
+    key: &str,
     active: bool,
     dimmed: bool,
     chip_fade: rune::Spring,
@@ -320,11 +322,11 @@ pub(crate) fn card_slot() -> El {
 
 pub(crate) fn card_ink(p: &Pal, title: &str, subtitle: El, opacity: Option<&rune::Tween<f32>>) -> El {
     let ink = |el: El| match opacity { Some(a) => el.live_opacity(a), None => el };
-    let name = text(title.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full();
+    let name = text(title).font(CARD_TITLE).color(p.text).truncate_fade().w_full();
     card_slot().key("card").child(ink(name)).child(ink(subtitle))
 }
 
-fn card_icon_subtitle(p: &Pal, glyph: &'static rune::Icon, label: String) -> El {
+fn card_icon_subtitle(p: &Pal, glyph: &'static rune::Icon, label: &str) -> El {
     row().key("subtitle").w_full().min_h(16.0).gap(4.0).center_y()
         .child(icon(glyph, 12.0).color(p.muted))
         .child(text(label).font(CARD_SUBTITLE).color(p.muted).truncate_fade().shrink().min_w(0.0))
@@ -344,6 +346,10 @@ pub fn card(p: &Pal, title: &str, subtitle: String) -> El {
 }
 
 pub(crate) fn file_subtitle(p: &Pal, subtitle: String) -> El {
+    file_subtitle_text(p, rune::TextStr::from(subtitle))
+}
+
+fn file_subtitle_text(p: &Pal, subtitle: rune::TextStr) -> El {
     row().key("subtitle").w_full().min_h(16.0).center_y().child(text(subtitle).font(CARD_SUBTITLE).color(p.muted).truncate_fade())
 }
 
@@ -353,8 +359,8 @@ pub fn file_caption(p: &Pal, name: &str, folder: bool) -> El {
 }
 
 pub(crate) fn path_subtitle(p: &Pal, name: &str, folder: bool) -> El {
-    if !folder { return file_subtitle(p, type_label(name)); }
-    card_icon_subtitle(p, &ic::FOLDER, opencode_i18n::t!("deepLink.open.folder").to_owned())
+    if !folder { return file_subtitle_text(p, rune::TextStr::from(type_label_cow(name))); }
+    card_icon_subtitle(p, &ic::FOLDER, opencode_i18n::t!("deepLink.open.folder"))
 }
 
 /// An upload's card (`editor.tsx:880-890`): its file's name over the progress ring and the
@@ -381,12 +387,14 @@ pub fn progress_circle(p: &Pal, percent: u32) -> El {
     let r = SIZE / 2.0 - STROKE / 2.0;
     // Clockwise from twelve o'clock, `from` to `to` turns.
     let arc = |from: f32, to: f32| -> Vec<[f32; 2]> {
-        (0..=24).map(|i| {
+        let mut pts = Vec::with_capacity(25);
+        for i in 0..=24 {
             let t = std::f32::consts::TAU * (from + (to - from) * i as f32 / 24.0);
-            [SIZE / 2.0 + r * t.sin(), SIZE / 2.0 - r * t.cos()]
-        }).collect()
+            pts.push([SIZE / 2.0 + r * t.sin(), SIZE / 2.0 - r * t.cos()]);
+        }
+        pts
     };
-    let ring = |from: f32, to: f32, color: rune::Color| rune::Shape::new().view_box(SIZE, SIZE).stroke_with(arc(from, to), false, STROKE, rune::LineCap::Butt, color);
+    let ring = |from: f32, to: f32, color: rune::Color| rune::Shape::with_capacity(1).view_box(SIZE, SIZE).stroke_with(arc(from, to), false, STROKE, rune::LineCap::Butt, color);
     let done = (percent.min(100) as f32) / 100.0;
     // Settled software renderers paint the exact arc directly without rotated layers (`NeedsGpu::TurnedLayer`).
     if crate::style::settled_software() {
@@ -419,18 +427,22 @@ pub fn context_card(p: &Pal, title: &str, icon: El, label: String) -> El {
     card_frame(p, if p.dark { p.hover } else { p.bg_base }, title, sub)
 }
 
-/// Desktop's `typeLabel` (`message-file.ts`): a source file's language by its extension, any
-/// other extension in capitals, and File without one (a dotfile has none).
-pub fn type_label(name: &str) -> String {
+fn type_label_cow(name: &str) -> Cow<'static, str> {
     let base = opencode_kit::path::basename(name);
     let ext = match base.rfind('.') {
         Some(i) if i > 0 => &base[i + 1..],
-        _ => return opencode_i18n::t!("ui.common.file").into(),
+        _ => return Cow::Borrowed(opencode_i18n::t!("ui.common.file")),
     };
     if ext.eq_ignore_ascii_case("pdf") {
-        return "PDF".into();
+        return Cow::Borrowed("PDF");
     }
-    lookup_language(ext).map_or_else(|| ext.to_uppercase(), str::to_owned)
+    lookup_language(ext).map_or_else(|| Cow::Owned(ext.to_uppercase()), Cow::Borrowed)
+}
+
+/// Desktop's `typeLabel` (`message-file.ts`): a source file's language by its extension, any
+/// other extension in capitals, and File without one (a dotfile has none).
+pub fn type_label(name: &str) -> String {
+    type_label_cow(name).into_owned()
 }
 
 fn lookup_language(ext: &str) -> Option<&'static str> {
