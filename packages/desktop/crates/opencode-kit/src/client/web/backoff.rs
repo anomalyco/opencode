@@ -94,6 +94,7 @@ pub(super) async fn yield_main_thread() {
 // through directly without a wrapper object or `as_string()` check on the hot path.
 #[wasm_bindgen(inline_js = r#"
 const IDLE = Symbol('idle');
+const MICRO_TICK = Symbol('micro');
 const WATCHDOGS = new WeakMap();
 
 function clearMainTimer(wd) {
@@ -101,6 +102,7 @@ function clearMainTimer(wd) {
     clearTimeout(wd.timerId);
     wd.timerId = null;
     wd.timerDeadline = Infinity;
+    wd.timerSeq = null;
   }
 }
 
@@ -115,6 +117,12 @@ function isStale(wd, active) {
   return active.settled || wd.active !== active || wd.aborted;
 }
 
+function detachActive(active) {
+  active.settled = true;
+  active.controller = null;
+  active.promise = null;
+}
+
 function abortReason(signal) {
   try {
     if (signal && signal.reason !== undefined) return signal.reason;
@@ -127,13 +135,21 @@ function clampDelta(now, start) {
   return Number.isFinite(delta) && delta > 0 ? Math.floor(delta) : 0;
 }
 
+function raceMicro(promise, wd, active, onTimeout) {
+  Promise.race([promise, Promise.resolve(MICRO_TICK)]).then(
+    (winner) => {
+      if (winner === MICRO_TICK && !isStale(wd, active)) onTimeout();
+    },
+    () => {},
+  );
+}
+
 function finishIdle(wd, active) {
   if (isStale(wd, active)) return;
-  active.settled = true;
+  const controller = active.controller;
+  detachActive(active);
   wd.active = null;
   clearGraceTimer(wd);
-  const controller = active.controller;
-  active.controller = null;
   try {
     controller.abort();
   } catch {}
@@ -146,47 +162,70 @@ function onAbort(wd, signal) {
   clearGraceTimer(wd);
   const active = wd.active;
   if (!active || active.settled) return;
-  active.settled = true;
+  detachActive(active);
   wd.active = null;
-  active.controller = null;
   active.reject(abortReason(signal));
 }
 
 function onTick(wd) {
+  const firedSeq = wd.timerSeq;
   wd.timerId = null;
   wd.timerDeadline = Infinity;
+  wd.timerSeq = null;
   const active = wd.active;
   if (!active || active.settled || wd.aborted) return;
-  const nowMono = performance.now();
-  const monoMs = clampDelta(nowMono, active.monoStart);
-  if (monoMs < active.idleMs) {
-    const rem = Math.ceil(active.idleMs - monoMs);
-    wd.timerDeadline = nowMono + rem;
-    wd.timerId = setTimeout(wd.tick, rem);
-    return;
+  // When a timer armed for this exact read fires, enter timeout confirmation directly (even if
+  // `performance.now()` paused during sleep). Reused timers from an earlier read re-arm for the
+  // remaining monotonic window unless wall-clock time shows a sleep past `idleMs`.
+  if (firedSeq !== active.seq) {
+    const nowMono = performance.now();
+    const monoMs = clampDelta(nowMono, active.monoStart);
+    const wallMs = clampDelta(Date.now(), active.wallStart);
+    const sleptPastIdle = active.idleMs >= 5000 && wallMs - monoMs >= 2000 && wallMs >= active.idleMs;
+    if (monoMs < active.idleMs && !sleptPastIdle) {
+      const rem = Math.ceil(active.idleMs - monoMs);
+      wd.timerDeadline = nowMono + rem;
+      wd.timerSeq = active.seq;
+      wd.timerId = setTimeout(wd.tick, rem);
+      return;
+    }
   }
-  // Yield one microtask tick plus one resolution turn so a Fetch chunk already buffered on the
-  // same wake turn settles before declaring an idle timeout.
+  // Yield two microtask ticks (matching prior `Promise.race([promise, timer])` plus
+  // `Promise.resolve(undefined)`) then run an explicit `Promise.race([promise, MICRO_TICK])`
+  // so a Fetch chunk buffered or queued right after the timer callback wins the race.
   Promise.resolve().then(() => {
     if (isStale(wd, active)) return;
     Promise.resolve().then(() => {
       if (isStale(wd, active)) return;
-      const signal = active.controller && active.controller.signal;
-      if (active.idleMs >= 5000 && !(signal && signal.aborted)) {
-        const postMono = clampDelta(performance.now(), active.monoStart);
-        const postWall = clampDelta(Date.now(), active.wallStart);
-        const sleepJump = postWall - postMono;
-        const elapsed = postMono > postWall ? postMono : postWall;
-        if (sleepJump >= 2000 || elapsed >= active.idleMs + 2000) {
-          clearGraceTimer(wd);
-          wd.graceId = setTimeout(() => {
-            wd.graceId = null;
-            finishIdle(wd, active);
-          }, 0);
-          return;
+      const promise = active.promise;
+      raceMicro(promise, wd, active, () => {
+        const signal = active.controller && active.controller.signal;
+        if (active.idleMs >= 5000 && !(signal && signal.aborted)) {
+          const postMono = clampDelta(performance.now(), active.monoStart);
+          const postWall = clampDelta(Date.now(), active.wallStart);
+          const sleepJump = postWall - postMono;
+          const elapsed = postMono > postWall ? postMono : postWall;
+          if (sleepJump >= 2000 || elapsed >= active.idleMs + 2000) {
+            clearGraceTimer(wd);
+            const grace = new Promise((resolveGrace) => {
+              wd.graceId = setTimeout(() => {
+                wd.graceId = null;
+                resolveGrace(MICRO_TICK);
+              }, 0);
+            });
+            Promise.race([promise, grace]).then(
+              (graceWinner) => {
+                if (graceWinner === MICRO_TICK && !isStale(wd, active)) {
+                  raceMicro(promise, wd, active, () => finishIdle(wd, active));
+                }
+              },
+              () => {},
+            );
+            return;
+          }
         }
-      }
-      finishIdle(wd, active);
+        finishIdle(wd, active);
+      });
     });
   });
 }
@@ -199,6 +238,7 @@ export function raceReadWithIdle(promise, idleMs, controller, seq) {
       active: null,
       timerId: null,
       timerDeadline: Infinity,
+      timerSeq: null,
       graceId: null,
       aborted: Boolean(signal && signal.aborted),
       tick: null,
@@ -219,6 +259,7 @@ export function raceReadWithIdle(promise, idleMs, controller, seq) {
   return new Promise((resolve, reject) => {
     const active = {
       seq,
+      promise,
       monoStart,
       wallStart,
       idleMs: ms,
@@ -229,8 +270,7 @@ export function raceReadWithIdle(promise, idleMs, controller, seq) {
     promise.then(
       (value) => {
         if (active.settled) return;
-        active.settled = true;
-        active.controller = null;
+        detachActive(active);
         if (wd.active === active) {
           wd.active = null;
           clearGraceTimer(wd);
@@ -239,8 +279,7 @@ export function raceReadWithIdle(promise, idleMs, controller, seq) {
       },
       (err) => {
         if (active.settled) return;
-        active.settled = true;
-        active.controller = null;
+        detachActive(active);
         if (wd.active === active) {
           wd.active = null;
           clearGraceTimer(wd);
@@ -252,8 +291,7 @@ export function raceReadWithIdle(promise, idleMs, controller, seq) {
       wd.active = null;
       Promise.resolve().then(() => {
         if (active.settled) return;
-        active.settled = true;
-        active.controller = null;
+        detachActive(active);
         reject(abortReason(signal));
       });
       return;
@@ -263,6 +301,7 @@ export function raceReadWithIdle(promise, idleMs, controller, seq) {
     if (wd.timerId === null || wantDeadline < wd.timerDeadline) {
       clearMainTimer(wd);
       wd.timerDeadline = wantDeadline;
+      wd.timerSeq = seq;
       wd.timerId = setTimeout(wd.tick, ms);
     }
   });
@@ -271,8 +310,7 @@ export function raceReadWithIdle(promise, idleMs, controller, seq) {
 export function cancelReadIdle(controller, seq) {
   const wd = WATCHDOGS.get(controller);
   if (!wd || !wd.active || wd.active.seq !== seq) return;
-  wd.active.settled = true;
-  wd.active.controller = null;
+  detachActive(wd.active);
   wd.active = null;
   clearMainTimer(wd);
   clearGraceTimer(wd);
