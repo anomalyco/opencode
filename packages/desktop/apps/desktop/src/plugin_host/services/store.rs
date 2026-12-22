@@ -20,7 +20,7 @@ use super::{
     data_to_val, make_signal, method, spec_half, with_app,
 };
 use crate::plugin_host::cx::{self, Dep};
-use crate::plugin_host::plugin::Kind;
+use crate::plugin_host::plugin::{Half, Kind};
 use crate::plugin_host::{console, vm::Vmx};
 
 /// Version counters by plugin then key.
@@ -47,6 +47,10 @@ thread_local! {
 }
 
 const MAX_PARSED_ENTRIES: usize = 64;
+const MAX_STORE_DEFAULTS: usize = 256;
+const MAX_STORE_DEFAULT_KEY_LEN: usize = 256;
+const MAX_STORE_DEFAULT_BYTES: usize = 64 * 1024;
+const MAX_STORE_DEFAULT_NODES: usize = 1_024;
 
 struct ParsedEntry {
     version: u64,
@@ -235,6 +239,85 @@ pub fn store_changed(plugin: &str, key: &str) {
     }
 }
 
+/// Parses stored JSON text into [`Data`], falling back to `default` when absent or malformed.
+fn parse_store_value(text: Option<Arc<str>>, default: impl FnOnce() -> Data) -> Data {
+    text.and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .map_or_else(default, |j| super::json_to_data(&j))
+}
+
+fn default_within_cap(root: &Data) -> bool {
+    if matches!(root, Data::Nil | Data::Bool(_) | Data::Integer(_) | Data::Number(_)) {
+        return true;
+    }
+    let mut total = 0usize;
+    let mut visited = 0usize;
+    let mut stack = vec![root];
+    while let Some(v) = stack.pop() {
+        visited += 1;
+        if visited > MAX_STORE_DEFAULT_NODES {
+            return false;
+        }
+        let extra = match v {
+            Data::String(s) => s.len(),
+            Data::Bytes(b) => b.len(),
+            Data::List(items) => {
+                if visited.saturating_add(stack.len()).saturating_add(items.len()) > MAX_STORE_DEFAULT_NODES {
+                    return false;
+                }
+                stack.extend(items.iter());
+                items.len().saturating_mul(std::mem::size_of::<Data>())
+            }
+            Data::Map(map) => {
+                if visited.saturating_add(stack.len()).saturating_add(map.len()) > MAX_STORE_DEFAULT_NODES {
+                    return false;
+                }
+                let mut bytes = map.len().saturating_mul(std::mem::size_of::<(String, Data)>());
+                for (k, val) in map.iter() {
+                    bytes = bytes.saturating_add(k.len());
+                    stack.push(val);
+                }
+                bytes
+            }
+            Data::Nil | Data::Bool(_) | Data::Integer(_) | Data::Number(_) => 0,
+        };
+        total = total.saturating_add(extra);
+        if total > MAX_STORE_DEFAULT_BYTES {
+            return false;
+        }
+    }
+    true
+}
+
+fn record_store_default(half: &Half, vm: u64, name: &str, default: &Data) {
+    let keep = name.len() <= MAX_STORE_DEFAULT_KEY_LEN && default_within_cap(default);
+    let mut defaults = half.store_defaults.borrow_mut();
+    if keep {
+        let keys = defaults.entry(vm).or_default();
+        if let Some(slot) = keys.get_mut(name) {
+            *slot = default.clone();
+        } else if keys.len() < MAX_STORE_DEFAULTS {
+            keys.insert(name.to_owned(), default.clone());
+        }
+    } else if let Some(keys) = defaults.get_mut(&vm) {
+        keys.remove(name);
+        if keys.is_empty() {
+            defaults.remove(&vm);
+            if defaults.is_empty() {
+                defaults.shrink_to_fit();
+            }
+        }
+    }
+}
+
+/// Reads the current value of a persistent `Store.Value` entry for `watch.rs` signal payloads,
+/// falling back to the active VM's bounded default (or `Data::Nil` when absent).
+pub(super) fn store_value(half: &Half, vm: u64, plugin: &str, name: &str) -> Data {
+    let ns = opencode_storage::plugin_namespace(plugin);
+    parse_store_value(crate::plugin_host::stores::text(plugin, &ns, name), || {
+        half.store_defaults.borrow().get(&vm).and_then(|keys| keys.get(name)).cloned().unwrap_or(Data::Nil)
+    })
+}
+
 /// The version of ephemeral `Store.Memory` `name` for `plugin`.
 pub fn memory_version(plugin: &str, name: &str) -> u64 {
     version_in(&MEMORY_VERSIONS, plugin, name)
@@ -335,7 +418,12 @@ fn finish_value(
         cx::read(dep(p.clone(), n.clone()));
         Ok(Val::num(version(&p, &n) as f64))
     });
-    let sig = make_signal(ctx, vmx, &[signal, ".", &*name, ".Changed"].concat())?;
+    let full = [signal, ".", &*name, ".Changed"].concat();
+    let sig = make_signal(ctx, vmx, &full)?;
+    if signal == "Store" {
+        // What it follows now is its first value: a change from here on fires it.
+        cx::with_app(|app| super::watch::baseline(app, &vmx.half, &full));
+    }
     ctx.obj_set(o, store_val_keys::KEY_CHANGED, sig);
     Ok(o)
 }
@@ -347,6 +435,9 @@ fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_s
     let o = ctx.new_object(4);
     let name: Rc<str> = name.into();
     let ns: Rc<str> = opencode_storage::plugin_namespace(&plugin).into();
+    if !per_session {
+        record_store_default(&vmx.half, vmx.vm.get(), &name, &default);
+    }
     let read = {
         let (plugin, ns, name, default) = (plugin.clone(), ns.clone(), name.clone(), default);
         // Bounded LRU of each key's value as last parsed, by its version: cleared on window rest.
@@ -381,9 +472,7 @@ fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_s
             if per_session && text.is_some() {
                 stores::touch(&plugin, &ns, &name, &key);
             }
-            let data = text
-                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                .map_or_else(|| default.clone(), |j| super::json_to_data(&j));
+            let data = parse_store_value(text, || default.clone());
             parsed.borrow_mut().insert(key, version, data.clone());
             Ok(data_to_val(ctx, &data))
         }
@@ -418,7 +507,8 @@ fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_s
         method(ctx, o, "Get", move |ctx, _| read(ctx, ""));
         method(ctx, o, "Set", move |ctx, args| write(ctx, "", arg_val(args, 0)));
     }
-    finish_value(ctx, vmx, o, (plugin, name), Dep::Store, store_version, "Store")
+    let signal = if per_session { "SessionStore" } else { "Store" };
+    finish_value(ctx, vmx, o, (plugin, name), Dep::Store, store_version, signal)
 }
 
 /// Where session `session`'s values live (`SessionStateKey`): its server's scope (`local` for
