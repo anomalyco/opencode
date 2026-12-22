@@ -170,12 +170,9 @@ mod imp {
     #[inline(never)]
     fn install_hooks(s: &mut App, tx: &mut Tx) {
         split_bridge::install_for::<App>();
-        let missed_roles = split_bridge::take_missed_agent_models_parse();
         let deferred = split_bridge::take_deferred();
-        if missed_roles && roles_visible(s) {
-            split_bridge::reload_roles(s);
-        }
-        if deferred || projects_visible(s) {
+        let finished = split_bridge::finish_install(s, tx, roles_visible(s));
+        if deferred || finished || projects_visible(s) {
             touch_and_invalidate(s, tx);
         } else {
             tx.instant();
@@ -219,10 +216,17 @@ mod imp {
         SPEC.setup_waker(s, waker);
     }
 
-    /// Cancels any unsettled load once the user leaves Projects/Roles (or Models without Model
-    /// roles) and drives queued requests while visible.
+    /// Drops any unsettled waiter/driver once the user leaves Projects/Roles (or Models without
+    /// Model roles) and drives queued requests while visible (pinned Rune does not abort an
+    /// already-started browser fetch).
     pub(in super::super) fn poll_if_pending(s: &mut App, tx: &mut Tx) -> bool {
-        if split_bridge::is_ready() || !split_bridge::has_pending_view() {
+        if split_bridge::is_ready() {
+            return false;
+        }
+        if !split_bridge::has_pending_view() {
+            if split_bridge::has_stashed_agent_models() && !roles_visible(s) {
+                split_bridge::clear_stashed_agent_models();
+            }
             return false;
         }
         if !projects_visible(s) {
@@ -235,9 +239,14 @@ mod imp {
         false
     }
 
-    /// Cancels any unsettled load when Settings closes so the next visit starts with a fresh deadline.
+    /// Drops any unsettled waiter/driver and stashed config bytes when Settings closes so the next
+    /// visit starts with a fresh deadline (pinned Rune does not abort an in-flight browser fetch).
     pub(in super::super) fn on_settings_closed(s: &mut App) {
-        if split_bridge::is_ready() || !split_bridge::has_pending_view() {
+        if split_bridge::is_ready() {
+            return;
+        }
+        split_bridge::clear_stashed_agent_models();
+        if !split_bridge::has_pending_view() {
             return;
         }
         cancel_if_unsettled(s, None);
