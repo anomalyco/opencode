@@ -260,7 +260,7 @@ fn fallback_card<S: ToastHost>(
         .radius(8.0)
         .fill(p.layer1)
         .border(0.5, p.border_muted)
-        .on_press(|_: &mut S| {})
+        .on_background_press(|_: &mut S| {})
         .child(text(entry.title.clone()).font(BODY_MED).color(p.text).wrap_anywhere().w_full())
         .children(body.map(|line| {
             text(line.to_owned()).font(BODY).color(p.muted).wrap_anywhere().w_full()

@@ -122,11 +122,9 @@ fn view_inner(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &
     } else {
         dlg::compact_search_icon(p)
     };
-    let input = ops.wire_input(dlg::compact_search_field(
-        &host.project_switcher().search,
-        p,
-        "project-switcher-input",
-        placeholder,
+    let input = ops.wire_input(dlg::combobox_field(
+        dlg::compact_search_field(&host.project_switcher().search, p, "project-switcher-input", placeholder).label_static(placeholder),
+        lit.as_deref().map(|k| format!("psw-{k}")),
     ));
     let search = dlg::compact_search_row("project-switcher-field", dlg::COMPACT_SEARCH_ROW, leading, input, None);
 
@@ -194,7 +192,7 @@ fn view_inner(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &
         let tone = if is_active { KeycapTone::Selected } else { KeycapTone::Row };
         // The default first highlight isn't a keyboard choice.
         let keyboard = matches!(&open.active, Highlight::Chosen { key, by: Lit::Keys } if key == &r.key);
-        let line = draw_row(host, ops, p, ProjectRowSpec { r, active: is_active, q, w, reveal_on_hover: numbered && !keyboard })
+        let line = draw_row(host, ops, p, ProjectRowSpec { r, active: is_active, q, w, reveal_on_hover: numbered && !keyboard }).position_in_set(idx + 1, list_rows.len())
             .children(shortcut.map(|bind| keycap::chord(p, bind.keycaps(), KeycapSize::Md, tone)));
         children.push(line.children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
     }

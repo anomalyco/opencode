@@ -193,6 +193,12 @@ pub fn compact_search_field_colored(edit: &TextEdit, p: &Pal, key: &'static str,
         .placeholder(placeholder, placeholder_ink).caret(p.text, p.selection).selection_style(p.field_selection)
 }
 
+/// Marks a search field as a list-filtering combobox pointing at the highlighted row.
+pub fn combobox_field(input: El, active: Option<String>) -> El {
+    let input = input.role("combobox").has_popup(rune::HasPopup::Listbox).auto_complete(rune::AutoComplete::List);
+    match active { Some(id) => input.active_descendant(id), None => input }
+}
+
 /// Single-line transparent search input using `.command-palette-compact`'s half-strength base ink.
 pub fn compact_search_field(edit: &TextEdit, p: &Pal, key: &'static str, placeholder: &'static str) -> El {
     compact_search_field_colored(edit, p, key, placeholder, p.text.alpha(p.text.a * 0.5))
