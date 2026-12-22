@@ -128,35 +128,6 @@ impl super::MediaStore {
         self.sync_fixtures.borrow_mut().insert(hash.to_owned());
         self.media.bump_version(); self.media.landed.store(true, std::sync::atomic::Ordering::Release);
     }
-
-    /// A newly landed ref has no slot yet. Read its header before choosing the
-    /// decode bucket, so the first frame uses the real aspect rather than the placeholder.
-    pub(super) fn gallery_size(&self, f: &opencode_kit::model::Attachment) -> (f32, f32) {
-        let Some(hash) = &f.media else { return self.thumbnail_size(f) };
-        if self.slot.ref_sizes.borrow().contains_key(hash) || self.slot.refs.borrow().contains_key(hash) {
-            return self.thumbnail_size(f);
-        }
-        if let Some(Fetched::Ready(bytes)) = self.fetched(f)
-            && let Some(size) = dimensions(&bytes)
-        {
-            let mut sizes = self.slot.ref_sizes.borrow_mut();
-            cap_map(&mut sizes);
-            sizes.insert(hash.clone(), size);
-        }
-        self.thumbnail_size(f)
-    }
-}
-
-/// Cover the actual crop, not just the long side of the slot. Round up to
-/// 32-point steps so dragging a divider doesn't request a decode per pixel.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn tile_target([_, _, w, h]: super::bento::Tile, (sw, sh): (f32, f32), cap: f32) -> f32 {
-    let hi = if cap.is_finite() { cap.max(0.0) } else { 32.0 };
-    let lo = 32.0_f32.min(hi);
-    if !sw.is_finite() || !sh.is_finite() || sw <= 0.0 || sh <= 0.0 { return lo; }
-    let side = sw.max(sh) * (w / sw).max(h / sh);
-    if !side.is_finite() { return lo; }
-    ((side / 32.0).ceil() * 32.0).clamp(lo, hi)
 }
 
 /// Target device pixel side matching `rune_image::ImageCache::load_scaled`.
@@ -420,6 +391,14 @@ impl Upgrades {
         } else {
             self.0.borrow_mut().insert(key());
         }
+    }
+
+    /// Drops a settled synchronous-fixture ref from pending upgrade tracking so `poll` does not
+    /// bump `media.version()` on the following frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn forget_ref(&self, hash: &str) {
+        let mut keys = self.0.borrow_mut();
+        if !keys.is_empty() { keys.retain(|k| !matches!(k, TileKey::Ref(h) if h == hash)); }
     }
 
     pub(super) fn poll(&self, store: &super::MediaStore) -> bool {
