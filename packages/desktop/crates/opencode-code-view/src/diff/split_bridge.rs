@@ -30,8 +30,11 @@ use super::highlight::{
 };
 use super::overview::DiffOverview;
 use super::state::{DiffDocState, ExpandMode};
-use super::view::{DiffRowRenderer, DiffViewer, prefixed_row_key, row_base_height, row_key_into};
-use crate::{HEADER_H, HighlightChunk, LINE_H, drop_off_ui};
+use super::view::{
+    DiffRowRenderer, DiffViewer, prefixed_row_key, row_base_height_impl, row_count_impl,
+    row_key_into_impl,
+};
+use crate::{HEADER_H, HighlightChunk, LINE_H, NOTE_H, drop_off_ui};
 
 /// Load lifecycle mirrored from `opencode-desktop`'s `workspace_diff` split loader.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -45,6 +48,7 @@ pub enum WorkspaceDiffLoadState {
 
 type BuildDiffFn = fn(&mut dyn Any, &dyn Any, &Pal) -> El;
 type NarrowRowFn = fn(&dyn Any, &dyn Any, usize) -> El;
+type RowKeyIntoFn = for<'a, 'b> fn(&'a DiffDocState, usize, &'b mut [u8; 32]) -> Option<&'b str>;
 type FindMarksFn = fn(&DiffDocState, usize, LineRef) -> Vec<(Range<usize>, Mark)>;
 type AttachSharedTextFn = fn(&mut DiffDocState, usize, Arc<str>, Option<usize>) -> bool;
 type DataSourceTextFn = fn(&DiffSyntaxData, usize) -> Option<&Arc<str>>;
@@ -58,6 +62,9 @@ type ChunkOfFn = fn(&DiffSyntax, usize, Side, u32) -> Option<Arc<HighlightChunk>
 struct WorkspaceDiffHooks {
     build_diff: BuildDiffFn,
     narrow_row: NarrowRowFn,
+    row_count: fn(&DiffDocState) -> usize,
+    row_key_into: RowKeyIntoFn,
+    row_base_height: fn(&DiffDocState, usize) -> f32,
     overview_clear: fn(&mut DiffOverview),
     overview_estimated_bytes: fn(&DiffOverview) -> usize,
     find_estimated_bytes: fn(&DiffFind) -> usize,
@@ -97,6 +104,7 @@ thread_local! {
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_FIND: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED_NARROW: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wire_recovery_for<S: 'static>(btn: El, stale: bool) -> El {
@@ -135,6 +143,17 @@ pub fn has_deferred_rendered() -> bool { DEFERRED_RENDERED.get() }
 pub fn discard_on_close() { DEFERRED_RENDERED.set(false); }
 /// Drains and returns whether any `DiffDocState` skipped a `refind()` while unloaded.
 pub fn take_deferred_find() -> bool { DEFERRED_FIND.replace(false) }
+/// Drains and returns whether any narrow-review row helper or placeholder ran while unloaded.
+pub fn take_deferred_narrow() -> bool { DEFERRED_NARROW.replace(false) }
+
+/// Advances `doc`'s `keys_rev` once `workspace_diff` loads so narrow virtual lists drop cached
+/// placeholder row keys (`df-p{i}`) and height estimates without dropping attached text or folds.
+pub fn bump_narrow_keys_rev(doc: &mut DiffDocState) {
+    let Some(f) = doc.state.only().or_else(|| (!doc.files().is_empty()).then_some(0)) else { return };
+    if doc.state.collapsed(f) { return; }
+    doc.state.set_collapsed(f, true);
+    doc.state.set_collapsed(f, false);
+}
 
 /// Runs a deferred `refind()` on `doc` if one was skipped while `workspace_diff` was unloaded.
 pub fn flush_deferred_find(doc: &mut DiffDocState) -> bool {
@@ -151,6 +170,9 @@ pub fn install_hooks<S: 'static>() -> bool {
     HOOKS.set(Some(WorkspaceDiffHooks {
         build_diff: build_diff_hook::<S>,
         narrow_row: narrow_row_hook::<S>,
+        row_count: row_count_impl,
+        row_key_into: row_key_into_impl,
+        row_base_height: row_base_height_impl,
         overview_clear: DiffOverview::clear,
         overview_estimated_bytes: DiffOverview::estimated_bytes,
         find_estimated_bytes: DiffFind::estimated_bytes_impl,
@@ -554,13 +576,74 @@ pub(super) fn syntax_attached_matches(syntax: &DiffSyntax, other: &DiffSyntaxDat
     same(&d.pending_texts, &other.pending_texts) && same(&d.pending_deferred, &other.pending_deferred)
 }
 
+fn unloaded_row_count(doc: &DiffDocState) -> usize {
+    doc.row_count().saturating_sub(usize::from(doc.hide_file_headers && !doc.files().is_empty()))
+}
+
+fn unloaded_row_base_height(doc: &DiffDocState, i: usize) -> f32 {
+    let files = doc.files();
+    if i == 0 && !files.is_empty() {
+        if !doc.hide_file_headers { return HEADER_H; }
+        if files.len() == 1 && files[0].hunks.is_empty() { return NOTE_H; }
+    }
+    LINE_H
+}
+
+fn unloaded_rows_height(doc: &DiffDocState) -> f32 {
+    let total = doc.row_count();
+    if total == 0 { return 0.0; }
+    let files = doc.files();
+    if !doc.hide_file_headers && !files.is_empty() {
+        return HEADER_H + (total - 1) as f32 * LINE_H;
+    }
+    if doc.hide_file_headers && files.len() == 1 && files[0].hunks.is_empty() {
+        return NOTE_H;
+    }
+    unloaded_row_count(doc) as f32 * LINE_H
+}
+
+fn unloaded_row_key_into<'a>(doc: &DiffDocState, mut i: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> {
+    if i >= unloaded_row_count(doc) { return None; }
+    const PREFIX: &[u8] = b"df-p";
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (i % 10) as u8;
+        i /= 10;
+        if i == 0 { break; }
+    }
+    let digits = buf.len() - pos;
+    buf[..PREFIX.len()].copy_from_slice(PREFIX);
+    buf.copy_within(pos.., PREFIX.len());
+    std::str::from_utf8(&buf[..PREFIX.len() + digits]).ok()
+}
+
+pub(super) fn row_count(doc: &DiffDocState) -> usize {
+    if let Some(h) = HOOKS.get() { return (h.row_count)(doc); }
+    let count = unloaded_row_count(doc);
+    if count > 0 { DEFERRED_NARROW.set(true); subscribe_ready(); }
+    count
+}
+
+pub(super) fn row_key_into<'a>(doc: &DiffDocState, i: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> {
+    if let Some(h) = HOOKS.get() { return (h.row_key_into)(doc, i, buf); }
+    DEFERRED_NARROW.set(true);
+    unloaded_row_key_into(doc, i, buf)
+}
+
+pub(super) fn row_base_height(doc: &DiffDocState, i: usize) -> f32 {
+    if let Some(h) = HOOKS.get() { return (h.row_base_height)(doc, i); }
+    DEFERRED_NARROW.set(true);
+    unloaded_row_base_height(doc, i)
+}
+
 pub(super) fn build_diff<S: 'static>(viewer: DiffViewer<S>, s: &S, p: &Pal) -> El {
     if let Some(h) = HOOKS.get() {
         let mut slot = Some(viewer);
         return (h.build_diff)(&mut slot, s, p);
     }
     let whole = viewer.whole;
-    let min_h = if whole { (viewer.get)(s).rows_height().clamp(96.0, 480.0) } else { 0.0 };
+    let min_h = if whole { unloaded_rows_height((viewer.get)(s)).clamp(96.0, 480.0) } else { 0.0 };
     let key = viewer.key;
     defer_load();
     unloaded_diff_surface(p, &key, whole, min_h)
@@ -569,10 +652,11 @@ pub(super) fn build_diff<S: 'static>(viewer: DiffViewer<S>, s: &S, p: &Pal) -> E
 pub(super) fn narrow_row<S: 'static>(renderer: &DiffRowRenderer<S>, s: &S, i: usize) -> El {
     if let Some(h) = HOOKS.get() { return (h.narrow_row)(renderer, s, i); }
     let (doc, p, state) = ((renderer.get)(s), &renderer.pal, LOAD_STATE.get());
-    let (height, mut raw_buf, mut key_buf) = (row_base_height(doc, i), [0u8; 32], [0u8; 96]);
-    let raw = row_key_into(doc, i, &mut raw_buf).unwrap_or("df-stale");
+    let (height, mut raw_buf, mut key_buf) = (unloaded_row_base_height(doc, i), [0u8; 32], [0u8; 96]);
+    let raw = unloaded_row_key_into(doc, i, &mut raw_buf).unwrap_or("df-stale");
     let key = prefixed_row_key(renderer.key_prefix.as_deref(), raw, &mut key_buf);
     let key_str: &str = &key;
+    DEFERRED_NARROW.set(true);
     defer_load();
     if i > 0 {
         let inner = if matches!(state, WorkspaceDiffLoadState::Failed { .. }) || i >= 6 {
