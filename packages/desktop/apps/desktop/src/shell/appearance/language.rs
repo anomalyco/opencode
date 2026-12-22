@@ -33,6 +33,95 @@ pub(super) fn apply_host(host: &mut dyn AppearanceHost) {
     sync_runtime_locale(host);
 }
 
+/// Applies `settings.spellcheck_languages` to Rune's spellchecker without mutating or persisting
+/// the saved list.
+///
+/// When `configured` is empty, macOS, Linux, and web already resolve defaults inside `rune-spell`
+/// (macOS auto-detects via `NSSpellChecker`, Linux reads POSIX locale variables, and web reads
+/// `navigator.languages`). On Windows, `rune-spell`'s `preferred()` reads
+/// `GetUserPreferredUILanguages`, which omits non-UI languages added in Settings › Time & language
+/// (such as `ru` beside an `en-US` display language); resolve from `rune::system_languages()`
+/// (`HKCU\Control Panel\International\User Profile\Languages`, falling back to
+/// `GetUserPreferredUILanguages`) unless running headless.
+pub(crate) fn apply_spellcheck_languages(configured: &[String]) {
+    #[cfg(target_os = "windows")]
+    if configured.is_empty() && !rune::is_headless() {
+        let defaults = default_spellcheck_languages(&rune::system_languages());
+        rune::spell::set_languages(&defaults);
+        return;
+    }
+    rune::spell::set_languages(configured);
+}
+
+/// Builds Windows' automatic spellcheck language list from `preferred` (most preferred first),
+/// matching Electron's `defaultSpellcheckLanguages` without eagerly initializing Windows' COM
+/// `ISpellCheckerFactory` at startup:
+/// - Trims whitespace, normalizes `_` to `-`, and skips empty entries.
+/// - Maps bare `en` to `en-US` so `rune-spell`'s `match_tag` does not pick another regional tag
+///   (such as `en-029`) first when `en-US` is installed.
+/// - Keeps one tag per `(primary language, optional 4-letter script)` so regional aliases
+///   (`en-US` / `en-GB`, `ru-RU` / `ru`) collapse while distinct scripts (`zh-Hans` / `zh-Hant`,
+///   `sr-Latn` / `sr-Cyrl`) stay separate.
+/// - Appends `en-US` when `preferred` yields at least one tag and none is English, because
+///   prompts mix prose with English code terms.
+/// - Returns an empty list when `preferred` yields nothing so `rune-spell` keeps its own fallback.
+#[cfg(target_os = "windows")]
+fn default_spellcheck_languages(preferred: &[String]) -> Vec<String> {
+    if preferred.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::with_capacity(preferred.len().saturating_add(1));
+    let mut has_english = false;
+    for raw in preferred {
+        let trimmed = raw.trim();
+        let Some((base, script)) = spellcheck_language_key(trimmed) else {
+            continue;
+        };
+        if out.iter().any(|existing| {
+            spellcheck_language_key(existing)
+                .is_some_and(|other| same_language_key(other, (base, script)))
+        }) {
+            continue;
+        }
+        if base.eq_ignore_ascii_case("en") {
+            has_english = true;
+        }
+        let tag = if trimmed.eq_ignore_ascii_case("en") {
+            "en-US".to_owned()
+        } else {
+            trimmed.replace('_', "-")
+        };
+        out.push(tag);
+    }
+    if !out.is_empty() && !has_english {
+        out.push("en-US".to_owned());
+    }
+    out
+}
+
+/// Extracts `(primary_language, optional_script)` from a BCP 47 or POSIX tag (accepting `-` or `_`
+/// separators), returning `None` when the primary language subtag is empty.
+#[cfg(target_os = "windows")]
+fn spellcheck_language_key(tag: &str) -> Option<(&str, Option<&str>)> {
+    let mut parts = tag.split(['-', '_']);
+    let base = parts.next().filter(|part| !part.is_empty())?;
+    let script = parts
+        .next()
+        .filter(|part| part.len() == 4 && part.bytes().all(|b| b.is_ascii_alphabetic()));
+    Some((base, script))
+}
+
+/// Compares two `(primary_language, optional_script)` keys ASCII case-insensitively.
+#[cfg(target_os = "windows")]
+fn same_language_key(a: (&str, Option<&str>), b: (&str, Option<&str>)) -> bool {
+    a.0.eq_ignore_ascii_case(b.0)
+        && match (a.1, b.1) {
+            (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
 /// Settings' Language row: saves `id` and switches to it, the macOS menu bar included.
 pub(super) fn set_host(host: &mut dyn AppearanceHost, id: &str) {
     if opencode_i18n::locales().iter().all(|l| l.id() != id) {

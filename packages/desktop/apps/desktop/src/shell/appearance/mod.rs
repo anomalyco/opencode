@@ -506,7 +506,7 @@ pub(super) fn apply_appearance_host(host: &mut dyn AppearanceHost) {
     let terminal_font = host.settings().terminal_font;
     host.set_terminal_font_knob(terminal_font);
     host.set_terminal_custom_font(&host.settings().terminal_font_name);
-    rune::spell::set_languages(&host.settings().spellcheck_languages);
+    language::apply_spellcheck_languages(&host.settings().spellcheck_languages);
 }
 
 fn apply_terminal_font_with(host: &mut dyn AppearanceHost, i: usize, name: &str, tx: Option<&mut Tx>) {
