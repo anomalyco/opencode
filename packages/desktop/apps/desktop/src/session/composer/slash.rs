@@ -26,7 +26,7 @@ fn data_truthy(d: &rune_psychoscript::Data) -> bool {
 
 /// Whether `t` contains at least one `Message::User` visible before `boundary`, matching the only
 /// transcript-dependent built-in `/` command predicates (`/undo` via `can_undo_session` and
-/// `/fork` via `can_fork_session`).
+/// `/fork` via `can_fork_session`, which also checks `crate::fork::has_unloaded_history`).
 fn transcript_has_visible_user_message(t: &Transcript, boundary: Option<&str>) -> bool {
     let Some(b) = boundary else {
         return t.has_user_message();
@@ -202,10 +202,13 @@ impl SlashHost for App {
         let session = session_id.and_then(|id| self.session_untracked(id));
         let revert = session.and_then(SessionInfo::revert);
         let session_meta = session.map(|s| (s.parent.is_some(), revert, s.model.as_deref(), s.agent.as_str()));
-        let has_visible_user_message = session.is_none_or(|s| s.parent.is_none())
+        let is_root = session.is_none_or(|s| s.parent.is_none());
+        let has_visible_user_message = is_root
             && session_id
                 .and_then(|id| rune::Tracked::untracked(&self.transcripts).get(id))
                 .is_some_and(|t| transcript_has_visible_user_message(t, revert));
+        let can_fork = has_visible_user_message
+            || (is_root && session_id.is_some_and(|id| crate::fork::has_unloaded_history(self, id)));
         // Only `/undo` (`App::can_undo_session`) reads `self.inboxes` among built-in `/` commands,
         // checking solely the routed session before `revert` when no transcript user message is visible.
         // Live/dormant plugin `enabled` predicates are hashed below via `hash_plugin_slash_flags`.
@@ -239,6 +242,7 @@ impl SlashHost for App {
             picked_model,
             session_meta,
             has_visible_user_message,
+            can_fork,
             session_id.is_some_and(|id| self.exporting(active_server, id)),
             self.kernel.slots.version(&crate::session::meta::flags::FLAGS),
         )

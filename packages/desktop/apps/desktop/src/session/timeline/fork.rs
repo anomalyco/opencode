@@ -12,7 +12,7 @@ pub(crate) mod split;
 
 pub use opencode_feature_history::fork::{FORK_OVERLAY_ID, ForkState};
 
-use opencode_feature_history::fork::ForkHost;
+use opencode_feature_history::fork::{ForkHost, history};
 use opencode_feature_history::rewind::SavedDraft;
 use opencode_kit::client::Write;
 use opencode_kit::model::{SessionInfo, Transcript};
@@ -27,6 +27,12 @@ use crate::pickers::PickerHost as _;
 use crate::{App, Route, Source};
 
 pub(crate) static FORK: opencode_kernel::Slot<ForkState> = opencode_kernel::Slot::new();
+
+/// Whether `session` still has older unloaded messages behind its history cursor or boot preview.
+pub(crate) fn has_unloaded_history(s: &App, session: &str) -> bool {
+    rune::Tracked::untracked(&s.pages).more_above(session)
+        || rune::Tracked::untracked(&s.launch).cold_transcripts.get(session).copied().unwrap_or(false)
+}
 
 pub(crate) fn before_fork_open_app(s: &mut App) -> bool {
     // Replacing an open or dispatching palette inherits its focus-return origin
@@ -128,6 +134,38 @@ impl ForkHost for App {
         self.composer.focused = focused && self.has_composer();
     }
 
+    fn more_above(&self, session: &str) -> bool {
+        has_unloaded_history(self, session)
+    }
+
+    fn all_pages_loaded(&self, session: &str) -> bool {
+        self.pages.first_read_done(session)
+            && !has_unloaded_history(self, session)
+            && !self.transcripts.get(session).is_some_and(Transcript::has_cold)
+    }
+
+    fn active_server(&self) -> opencode_kit::servers::ServerKey {
+        crate::servers::runtime::active(self).clone()
+    }
+
+    fn spawn_history_load(&mut self, request: history::HistoryRequest) -> bool {
+        let Source::Live { server, .. } = &*self.source else { return false };
+        let server = server.clone();
+        let expected_server = request.server.clone();
+        let expected_base = server.base.clone();
+        let deliver = self.deliverer();
+        opencode_kit::async_task::spawn_async("fork-history", async move {
+            let reply = history::fetch(&server, &request).await;
+            deliver(Box::new(move |s: &mut App, _tx: &mut Tx| {
+                let same_source = matches!(&*s.source, Source::Live { server, .. } if server.base == expected_base);
+                if same_source && crate::servers::runtime::same_peer_key(crate::servers::runtime::active(s), &expected_server) {
+                    history::apply_reply(s, reply);
+                }
+            }));
+        })
+        .is_ok()
+    }
+
     fn handle_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut(ev, tx)
     }
@@ -143,6 +181,9 @@ impl App {
             let Some(id) = self.active_session_id() else { return false };
             if self.session(id).is_some_and(|i| i.parent.is_some()) {
                 return false;
+            }
+            if has_unloaded_history(self, id) {
+                return true;
             }
             let Some(t) = self.transcripts.get(id) else { return false };
             match self.session(id).and_then(SessionInfo::revert) {
