@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use opencode_kit::model::{FileComment, NoteComment, PromptComment, Quote};
 use opencode_ui::metrics_cache::StampCache;
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{format_u64, with_prefixed_key, with_stack_key_parts, with_u64_key};
 use rune::{Color, ColorSpan, El, col, el, icon, row, text};
 
 use crate::TimelineHost;
@@ -29,10 +29,6 @@ const ICON_GAP: f32 = 6.0;
 /// The bar and the room after it (`border-inline-start: 2px`, `padding-inline-start: 8px`).
 const BAR: f32 = 2.0;
 const BAR_GAP: f32 = 8.0;
-
-fn open_key(id: &str, i: usize) -> String {
-    format!("quote-open:{id}:{i}")
-}
 
 const QUOTE_BRACKET_KEPT: usize = 256;
 type TextDigest = (u64, u64, usize);
@@ -218,12 +214,12 @@ fn build_quotes(s: &dyn ops::QuotesOps, p: &Pal, ctx: &QuoteCtx<'_>, comments: &
     let mut out = col().gap(8.0).min_w(0.0);
     for (i, c) in comments.iter().enumerate() {
         let (quoted, comment) = match c {
-            PromptComment::Quote(q) => (quote(s, p, ctx, i, q), q.comment().map(str::to_owned)),
-            PromptComment::File(f) => (Some(behind_bar(p, ctx.pending, file(p, f), true)), Some(f.comment.clone())),
-            PromptComment::Note(n) => (Some(behind_bar(p, ctx.pending, note(p, n), true)), Some(n.comment.clone())),
+            PromptComment::Quote(q) => (quote(s, p, ctx, i, q), q.comment()),
+            PromptComment::File(f) => (Some(behind_bar(p, ctx.pending, file(p, f), true)), Some(f.comment.as_str())),
+            PromptComment::Note(n) => (Some(behind_bar(p, ctx.pending, note(p, n), true)), Some(n.comment.as_str())),
         };
-        let comment = comment.filter(|c| !c.trim().is_empty()).map(|c| remark(p, ctx.pending, c.trim()));
-        out = out.child(col().key(format!("quote-{i}")).gap(4.0).min_w(0.0).children(quoted).children(comment));
+        let comment = comment.map(str::trim).filter(|c| !c.is_empty()).map(|c| remark(p, ctx.pending, c));
+        out = out.child(with_u64_key("quote-", i as u64, |k| col().key(k)).gap(4.0).min_w(0.0).children(quoted).children(comment));
     }
     out
 }
@@ -288,11 +284,13 @@ fn quote(s: &dyn ops::QuotesOps, p: &Pal, ctx: &QuoteCtx<'_>, i: usize, q: &Quot
     if quoted.is_empty() {
         return None;
     }
-    let key = open_key(ctx.id, i);
+    let mut idx_buf = [0u8; 20];
+    let idx = format_u64(i as u64, &mut idx_buf);
     // Shutting, the words clamp at once: the row's height drops on the press frame so its fold
     // spring starts then, and the words stay painted under the row's clip.
-    let shutting = s.is_shutting(&key);
-    let open = s.is_expanded(&key);
+    let (shutting, open) = with_stack_key_parts(&["quote-open:", ctx.id, ":", idx], |key| {
+        (s.is_shutting(key), s.is_expanded(key))
+    });
     // A source's icon leads the quote, inline, so wrapped lines return to the bar
     // (`user-message-quotes.tsx:76`, `message-part.css:2058` `user-message-quote-icon`: 14 px in
     // icon-muted, 6 before the words). The clamp counts the lines with the icon's room taken.
@@ -305,7 +303,8 @@ fn quote(s: &dyn ops::QuotesOps, p: &Pal, ctx: &QuoteCtx<'_>, i: usize, q: &Quot
     if !expandable {
         return Some(built);
     }
-    let row_key = format!("u-{}", ctx.id);
+    let key = ["quote-open:", ctx.id, ":", idx].concat();
+    let row_key = ["u-", ctx.id].concat();
     let button = s.bind_fold(built, key, row_key);
     Some(behind_bar(p, ctx.pending, button, !open && tier == 0))
 }
@@ -324,7 +323,7 @@ fn quote_inner(
     expandable: bool,
 ) -> El {
     let ink = if pending { p.faint } else { p.muted };
-    let mut words = text(quoted.to_owned()).key("text").font(font).color(ink).wrap_anywhere();
+    let mut words = text(quoted).key("text").font(font).color(ink).wrap_anywhere();
     if let Some(glyph) = glyph {
         // The icon carries its source's name, for assistive technology and as its tooltip
         // (`user-message-quotes.tsx:76`: `title` and `aria-label` on the icon, `role="img"`).
@@ -398,7 +397,11 @@ fn measure_lines(text: &str, width: f32, icon: bool, font: rune::TextStyle, hard
         let raw_space = rune::text::measure("\u{a0}", &[], font, None).0;
         ok &= raw_space.is_finite();
         let space = raw_space.max(1.0);
-        led = format!("{}{text}", "\u{a0}".repeat(((ICON + ICON_GAP) / space).ceil() as usize));
+        let count = ((ICON + ICON_GAP) / space).ceil() as usize;
+        let mut buf = String::with_capacity(count.saturating_mul("\u{a0}".len()).saturating_add(text.len()));
+        buf.extend(std::iter::repeat_n('\u{a0}', count));
+        buf.push_str(text);
+        led = buf;
         led.as_str()
     } else {
         text
@@ -413,10 +416,30 @@ fn measure_lines(text: &str, width: f32, icon: bool, font: rune::TextStyle, hard
 /// `:42`, nothing for a whole file), left to right.
 fn file(p: &Pal, f: &FileComment) -> El {
     let lines = f.lines_label();
-    let shown = format!("{}{}", crate::user_parts::filename_truncated(&f.path, 40), lines);
-    let full = format!("{}{}", f.path, lines);
-    let pre_shortened = shown != full;
-    let label = text(shown)
+    let name = crate::user_parts::filename_truncated(&f.path, 40);
+    let pre_shortened = name != f.path;
+    let (label, full) = if pre_shortened {
+        let label = if lines.is_empty() {
+            text(name)
+        } else {
+            rune::el::text_fmt(format_args!("{name}{lines}"))
+        };
+        let full = if lines.is_empty() {
+            f.path.clone()
+        } else {
+            [f.path.as_str(), lines.as_str()].concat()
+        };
+        (label, full)
+    } else {
+        let full = if lines.is_empty() {
+            name
+        } else {
+            [f.path.as_str(), lines.as_str()].concat()
+        };
+        let label = text(full.as_str());
+        (label, full)
+    };
+    let label = label
         .font(bubble_font(p.dark))
         .color(p.muted)
         .dir(rune::Direction::Ltr)
