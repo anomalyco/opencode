@@ -496,7 +496,11 @@ function register(ctx: Context, id: string, gateway: Gateway) {
         if (known?.type !== undefined && known.type !== "chat" && !configured.models.has(item.id)) continue
         providers.models.update(providerID, item.id, (model) => {
           model.modelID = Model.ID.make(item.id)
-          model.name = known?.name ?? item.id
+          // The model picker searches the display name, so keep the proxy's alias alongside the catalog label.
+          model.name =
+            known && item.id !== known.id && item.id !== `${known.providerID}/${known.id}`
+              ? `${known.name} (${item.id})`
+              : (known?.name ?? item.id)
           // LiteLLM's tools and media win, and what it doesn't report comes from models.dev. Without anyone's word on
           // the model, tools stay off so a text-only model never receives an image. A model written in config keeps its
           // own when LiteLLM can't report any, as it did before LiteLLM was built in.
