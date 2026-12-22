@@ -176,10 +176,16 @@ impl binding::Service for DiffServiceHost {
             }
             cx::read(Dep::DiffTree(sid.to_owned()));
             cx::read(Dep::DiffTotals(sid.to_owned()));
-            ensure_loaded_for_summary(app, sid);
-            Ok(crate::files::split::ready_review_module(app)
-                .map_or_else(Vec::new, |m| (m.diff_files)(app, sid))
-                .into())
+            let ready = crate::files::split::ready_review_module(app);
+            let should_ensure = ready.is_some()
+                || (app.session(sid).is_some_and(|i| !opencode_kit::path::is_scratch(&i.directory))
+                    && (!self.vmx.half.is_builtin_or_override("file")
+                        || app.review_surface_visible()
+                        || state::bundled_review_running(app)));
+            if should_ensure {
+                ensure_loaded_for_summary(app, sid);
+            }
+            Ok(ready.map_or_else(Vec::new, |m| (m.diff_files)(app, sid)).into())
         })
     }
 

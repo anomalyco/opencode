@@ -168,7 +168,7 @@ impl PendingReviewAction {
         }
     }
     pub(super) fn is_foreground(&self) -> bool {
-        matches!(self, Self::ShowReview { .. } | Self::OpenReview { .. } | Self::OpenChange { .. } | Self::OpenFilterMatchReview { .. })
+        matches!(self, Self::ShowReview { .. } | Self::OpenReview { .. } | Self::OpenReviewForSession { .. } | Self::OpenChange { .. } | Self::OpenFilterMatchReview { .. })
     }
     pub(super) fn is_foreground_open(&self) -> bool {
         self.is_foreground() || matches!(self, Self::DiffFocus { .. })
@@ -177,7 +177,7 @@ impl PendingReviewAction {
         matches!(self, Self::ShowReview { .. } | Self::OpenReview { .. } | Self::OpenReviewForSession { .. } | Self::OpenChange { .. } | Self::DiffFocus { .. } | Self::OpenFilterMatchReview { .. })
     }
     pub(super) fn is_explicit_user(&self) -> bool {
-        matches!(self, Self::ShowReview { .. } | Self::OpenReview { .. } | Self::OpenChange { .. } | Self::OpenFilterMatchReview { .. } | Self::DiffRetry { .. })
+        matches!(self, Self::ShowReview { .. } | Self::OpenReview { .. } | Self::OpenReviewForSession { .. } | Self::OpenChange { .. } | Self::OpenFilterMatchReview { .. } | Self::DiffRetry { .. })
     }
 }
 
@@ -245,7 +245,7 @@ pub(super) fn replay_review(s: &mut App, m: WorkspaceReviewModule, action: Pendi
         A::EnsureSessionReview { origin, sid } if origin.matches_target_session(s, &sid) => (m.ensure_session_review)(s, &sid),
         A::RefreshReviewOnOpen { origin, sid } if origin.matches_target_session(s, &sid) => (m.refresh_review_on_open)(s, &sid),
         A::SetSessionChangeMode { origin, sid, mode, wait_for_listing } if origin.matches_target_session(s, &sid) => (m.set_session_change_mode)(s, &sid, mode, wait_for_listing),
-        A::OpenReviewForSession { origin, sid, mode, view, path, line } if origin.matches_target_session(s, &sid) => (m.open_review_for_session)(s, &sid, mode, view, path.as_deref(), line, tx),
+        A::OpenReviewForSession { origin, sid, mode, view, path, line } if origin.matches_foreground(s) && origin.matches_target_session(s, &sid) => (m.open_review_for_session)(s, &sid, mode, view, path.as_deref(), line, tx),
         A::OpenChange { origin, sid, path, anchor } if origin.matches_foreground(s) => {
             let still_open = s.workspace_panes.tool_open.as_ref().is_some_and(|o| o.session == sid)
                 || s.side_tab_visible(review::REVIEW_KEY);

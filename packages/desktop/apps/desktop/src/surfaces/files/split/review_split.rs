@@ -602,7 +602,7 @@ pub(super) fn prune_stale_pending(_s: &mut App) {}
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn fail_review(st: &mut super::WorkspaceCodeSplit, stale: bool, changed: bool) -> (bool, Option<(bool, bool, bool)>) {
-    if st.review.phase == LoadPhase::Failed { stale } && st.review.pending.is_empty() {
+    if st.review.phase == (LoadPhase::Failed { stale }) && st.review.pending.is_empty() {
         return (changed, None);
     }
     st.review.phase = LoadPhase::Failed { stale };

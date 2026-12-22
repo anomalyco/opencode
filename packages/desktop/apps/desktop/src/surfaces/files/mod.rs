@@ -54,7 +54,13 @@ impl FilesHost for App {
         fn open_in_path(&self, rel: &str) -> Option<String>;
         fn side_open(&self) -> bool;
         fn active_file_tab(&self) -> Option<(String, Option<String>)>;
-        fn ensure_session_review(&mut self, sid: &str);
+    }
+    fn ensure_session_review(&mut self, sid: &str) {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if split::ready_review_module(self).is_none() && !self.review_surface_visible() {
+            return;
+        }
+        App::ensure_session_review(self, sid);
     }
     crate::kernel::forward_self_to!(crate::open_in =>
         fn open_in_finder_label(&self) -> &'static str = finder_label;

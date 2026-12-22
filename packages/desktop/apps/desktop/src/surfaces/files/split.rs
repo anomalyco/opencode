@@ -147,15 +147,15 @@ pub(crate) struct WorkspaceCodeSplit {
     #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
     pub(crate) slot: SplitSlot<WorkspaceCodeModule>,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(super) review: review_split::WorkspaceReviewSplit,
-    pub(super) waker: Option<Waker>,
+    review: review_split::WorkspaceReviewSplit,
+    waker: Option<Waker>,
     pending: VecDeque<PendingWorkspaceAction>,
     pending_custom_diffs: PendingCustomDiffStore,
-    pub(super) pending_diff_mode: Option<DiffMode>,
-    pub(super) pending_expand_mode: Option<ExpandMode>,
+    pending_diff_mode: Option<DiffMode>,
+    pending_expand_mode: Option<ExpandMode>,
     needs_full_bump: Cell<bool>,
     failure_toast_shown: bool,
-    pub(super) phase: LoadPhase,
+    phase: LoadPhase,
 }
 
 impl Default for WorkspaceCodeSplit {
@@ -186,10 +186,14 @@ impl WorkspaceCodeSplit {
 
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     fn needs_poll(&self) -> bool {
-        self.slot.is_loading() || self.slot.is_waiting_retry() || self.phase.is_requested() || self.review.needs_poll()
+        self.slot.is_loading()
+            || self.slot.is_waiting_retry()
+            || self.phase.is_requested()
+            || (matches!(self.phase, LoadPhase::Idle | LoadPhase::Requested { .. }) && self.slot.value().is_some())
+            || self.review.needs_poll()
     }
 
-    pub(super) fn clear_requested_if_idle(&mut self) {
+    fn clear_requested_if_idle(&mut self) {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         if self.review.needs_code_chunk() { return; }
         if self.phase.is_requested()
@@ -262,12 +266,16 @@ pub(crate) fn split_needs_poll(s: &App) -> bool {
 pub(crate) fn split_version(s: &App) -> u64 { s.kernel.slots.version(&WORKSPACE_CODE_SPLIT) }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub(super) fn drain_with_opt_tx(s: &mut App, tx: Option<&mut Tx>) {
-    let _changed = match tx { Some(tx) => poll(s, tx), None => poll(s, &mut Tx::default()) };
+fn drain_with_opt_tx(s: &mut App, tx: Option<&mut Tx>) {
+    // Never drain against a disposable `Tx::default()` or deadline/retry wakes are dropped.
+    match tx {
+        Some(tx) => { let _changed = poll(s, tx); }
+        None => wake_app(s),
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub(super) fn ensure_code_requested(s: &mut App, allow_retry: bool, tx: Option<&mut Tx>) -> bool {
+fn ensure_code_requested(s: &mut App, allow_retry: bool, tx: Option<&mut Tx>) -> bool {
     let st = s.kernel.slots.get_or_default_mut_untracked(&WORKSPACE_CODE_SPLIT);
     let mut changed = false;
     match st.phase {
