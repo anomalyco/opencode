@@ -134,8 +134,8 @@ impl Redactor {
         self.redact_cow(input).into_owned()
     }
 
-    /// Recursively scrubs every string value, path/URL-like object key, and sensitive-key value
-    /// at any depth in a JSON tree.
+    /// Recursively scrubs every string value, object key, and sensitive-key value at any depth in
+    /// a JSON tree.
     pub(super) fn redact_json(&self, value: &mut Value) {
         match value {
             Value::String(s) => {
@@ -149,21 +149,33 @@ impl Redactor {
                 }
             }
             Value::Object(map) => {
-                if !map.keys().any(|k| key_may_contain_pii(k)) {
-                    for (k, v) in map.iter_mut() {
-                        self.redact_json_entry(k, v);
+                let mut split = None;
+                for (idx, (k, v)) in map.iter_mut().enumerate() {
+                    match self.redact_cow(k) {
+                        Cow::Borrowed(_) => self.redact_json_entry(k, v),
+                        Cow::Owned(first_clean_key) => {
+                            split = Some((idx, first_clean_key));
+                            break;
+                        }
                     }
-                } else {
-                    let mut rebuilt = Map::with_capacity(map.len());
-                    for (k, mut v) in std::mem::take(map) {
-                        let clean_key = if key_may_contain_pii(&k) {
-                            match self.redact_cow(&k) {
-                                Cow::Borrowed(_) => k,
-                                Cow::Owned(cleaned) => cleaned,
-                            }
-                        } else {
-                            k
+                }
+                if let Some((split_idx, first_clean_key)) = split {
+                    let old = std::mem::take(map);
+                    let mut rebuilt = Map::with_capacity(old.len());
+                    let mut iter = old.into_iter();
+                    for (k, v) in iter.by_ref().take(split_idx) {
+                        rebuilt.insert(k, v);
+                    }
+                    if let Some((_, mut v)) = iter.next() {
+                        self.redact_json_entry(&first_clean_key, &mut v);
+                        rebuilt.insert(first_clean_key, v);
+                    }
+                    for (k, mut v) in iter {
+                        let replaced = match self.redact_cow(&k) {
+                            Cow::Borrowed(_) => None,
+                            Cow::Owned(cleaned) => Some(cleaned),
                         };
+                        let clean_key = replaced.unwrap_or(k);
                         self.redact_json_entry(&clean_key, &mut v);
                         rebuilt.insert(clean_key, v);
                     }
@@ -427,10 +439,6 @@ fn scrub_tunnel_dedupe_key(key: &str) -> String {
         return format!("{head}:<redacted-host>:{port}");
     }
     key.to_owned()
-}
-
-fn key_may_contain_pii(k: &str) -> bool {
-    k.contains('/') || k.contains('\\') || k.contains("://") || k.contains('@')
 }
 
 fn is_argv_key(key: &str) -> bool {
