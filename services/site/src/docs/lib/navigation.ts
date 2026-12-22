@@ -176,6 +176,7 @@ export const docsSections: DocsSection[] = [
           { title: "Providers", slug: "console/providers" },
           { title: "Web search", slug: "console/websearch" },
           { title: "Go", slug: "console/go" },
+          { title: "Gateways", slug: "console/gateways" },
         ],
       },
       {

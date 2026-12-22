@@ -1,0 +1,170 @@
+---
+title: "Gateways"
+description: "Route OpenCode Console and Go models through LiteLLM, Bifrost, Portkey, or Kong AI Gateway."
+---
+
+Place an AI gateway in front of OpenCode Console to give your team one endpoint, key, and usage log across Console, Go,
+and your other providers. The gateway calls Console like any other client, so usage is billed to the workspace that owns
+the API key.
+
+Every text model works through the OpenAI Chat Completions API because Console translates the request to the model's
+native API when needed. The examples below use OpenAI-compatible providers.
+
+## Before you start
+
+Create a [personal API key](/console/harnesses#get-an-api-key) or [service account key](/console/api#service-accounts) in
+the Console and keep it on the gateway. Clients authenticate to the gateway with its own key.
+
+| Plan                           | OpenAI-compatible base URL                   | Anthropic Messages base URL                  |
+| ------------------------------ | -------------------------------------------- | -------------------------------------------- |
+| Console Models (pay-as-you-go) | `https://opencode.ai/inference/openai/v1`    | `https://opencode.ai/inference/anthropic`    |
+| Go                             | `https://opencode.ai/inference/go/openai/v1` | `https://opencode.ai/inference/go/anthropic` |
+
+Clients append `/chat/completions` or `/responses` to the OpenAI base URL and `/v1/messages` to the Anthropic base URL.
+The older `https://opencode.ai/zen` and `https://opencode.ai/zen/go` base paths remain compatible aliases. Use the
+`/inference` paths in new configurations.
+
+### Sessions
+
+Go requires a stable `x-opencode-session` header on inference requests. Console Models also use it for prompt caching.
+Send one stable ID per conversation, not a new ID on every request and not one shared ID across conversations. Decision
+and embedding requests don't need it.
+
+```text
+x-opencode-session: ses_...
+```
+
+Console also recognizes the native session headers sent by Claude Code, Codex, Hermes, and Pi.
+
+### Models and cost
+
+Fetch model IDs and metadata from `https://opencode.ai/inference/v1/models` for Console Models or
+`https://opencode.ai/inference/go/v1/models` for Go. Each entry includes `limit`, `cost`, `capabilities`, `modalities`,
+and an `api` object with the base URL for each supported protocol. See
+[Inference model lists](/console/api/models#inference-model-lists) for the response fields.
+
+```bash
+curl https://opencode.ai/inference/v1/models
+```
+
+Responses include `usage.cost`, the amount charged to your balance, and `usage.opencode.list_cost`, the model's list
+price. `usage.cost` is `0` for Go requests within your allowance, so use `usage.opencode.list_cost` for cost tracking
+on Go. See [Cost](/console/api/inference#cost).
+
+## LiteLLM
+
+LiteLLM has a built-in `opencode_go/` provider. It selects the upstream API from the model and forwards a supplied
+session ID as `x-opencode-session`. Use `openai/` or `anthropic/` with an `api_base` for Console Models.
+
+```yaml title="config.yaml"
+model_list:
+  - model_name: go-glm
+    litellm_params:
+      model: opencode_go/glm-5.3-flash
+      api_key: os.environ/OPENCODE_API_KEY
+  - model_name: console-glm
+    litellm_params:
+      model: openai/glm-5.3
+      api_base: https://opencode.ai/inference/openai/v1
+      api_key: os.environ/OPENCODE_API_KEY
+  - model_name: console-claude
+    litellm_params:
+      model: anthropic/claude-sonnet-5-5
+      api_base: https://opencode.ai/inference/anthropic
+      api_key: os.environ/OPENCODE_API_KEY
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+```
+
+Set both keys and start the proxy.
+
+```bash
+export OPENCODE_API_KEY="oc_sk_..."
+export LITELLM_MASTER_KEY="sk-..."
+litellm --config config.yaml --port 4000
+```
+
+Send a conversation's stable ID in `x-litellm-session-id`, or pass `litellm_session_id` with the SDK. LiteLLM forwards
+it as `x-opencode-session` for `opencode_go/` and for `openai/` or `anthropic/` entries pointed at Console. An explicit
+`x-opencode-session` header takes precedence, and LiteLLM does not invent a session ID when none is supplied.
+
+## Bifrost
+
+Bifrost includes `opencode-zen` for Console Models and `opencode-go` for Go. Override the default base URLs with
+`network_config.base_url`. Bifrost appends `/v1/chat/completions`, `/v1/responses`, and `/v1/models` to the value, so
+stop before `/v1`.
+
+```json title="config.json"
+{
+  "providers": {
+    "opencode-zen": {
+      "keys": [{ "name": "console", "value": "env.OPENCODE_API_KEY", "models": ["*"], "weight": 1.0 }],
+      "network_config": { "base_url": "https://opencode.ai/inference/openai" }
+    },
+    "opencode-go": {
+      "keys": [{ "name": "go", "value": "env.OPENCODE_API_KEY", "models": ["*"], "weight": 1.0 }],
+      "network_config": { "base_url": "https://opencode.ai/inference/go/openai" }
+    }
+  }
+}
+```
+
+Bifrost v2.6.0 and later resolves `x-opencode-session` for both providers from a client `x-opencode-session`,
+`x-bf-session-id`, or harness session header, and sends a per-request ID when none is present. Send a stable session
+header from clients so all requests in a conversation share one session ID.
+
+## Portkey
+
+Create a Portkey config with `provider` set to `openai` and `custom_host` set to the Console OpenAI-compatible base URL.
+Include `/v1` in `custom_host`; Portkey appends `/chat/completions` or `/responses`.
+
+```json title="portkey-console.json"
+{
+  "provider": "openai",
+  "api_key": "<OPENCODE_API_KEY>",
+  "custom_host": "https://opencode.ai/inference/openai/v1",
+  "forward_headers": ["x-opencode-session"]
+}
+```
+
+For Go, use the Go base URL and keep `forward_headers` so the client's session ID reaches Go.
+
+```json title="portkey-go.json"
+{
+  "provider": "openai",
+  "api_key": "<OPENCODE_API_KEY>",
+  "custom_host": "https://opencode.ai/inference/go/openai/v1",
+  "forward_headers": ["x-opencode-session"]
+}
+```
+
+Save each config in Portkey and pass its ID in `x-portkey-config`, or attach it as the default config on a Portkey API
+key. On Go routes, clients must send `x-opencode-session` or Go rejects the request.
+
+## Kong AI Gateway
+
+Use the [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) plugin with `provider` set to `openai` and
+`upstream_url` set to the full Console endpoint. Kong adds the `Authorization` header toward Console.
+
+```yaml title="kong.yaml"
+_format_version: "3.0"
+plugins:
+  - name: ai-proxy
+    config:
+      route_type: llm/v1/chat
+      auth:
+        header_name: Authorization
+        header_value: Bearer ${{ env "DECK_OPENCODE_API_KEY" }}
+      model:
+        provider: openai
+        name: glm-5.3
+        options:
+          upstream_url: https://opencode.ai/inference/openai/v1/chat/completions
+```
+
+For Go, set `upstream_url` to `https://opencode.ai/inference/go/openai/v1/chat/completions`. For the Responses API, use
+`route_type: llm/v1/responses` and `https://opencode.ai/inference/openai/v1/responses` or its `/inference/go` path on
+Kong 3.11 or later.
+
+Clients must send a stable `x-opencode-session` on Go routes so Kong forwards it to Console.
