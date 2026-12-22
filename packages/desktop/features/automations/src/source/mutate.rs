@@ -42,20 +42,37 @@ pub fn is_running(s: &dyn AutomationsHost, entry: &Entry) -> bool {
 }
 
 pub fn mutate(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mut Tx) {
-    let st = s.automations();
-    if !matches!(st.mutate, MutatePhase::Idle) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        super::super::inspector_bridge::mutate(s, entry, op, tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    mutate_impl(s, entry, op, tx);
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn mutate_impl(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mut Tx) {
+    let (idle, fixture_mode) = {
+        let st = s.automations();
+        (matches!(st.mutate, MutatePhase::Idle), st.fixture_mode)
+    };
+    if !idle {
         return;
     }
-    if st.fixture_mode {
+    if fixture_mode {
         apply_fixture_mutation(s, &entry.server, &entry.row.id, op);
         tx.instant();
         return;
     }
-    let Some((server, token)) = st
+    #[cfg(target_arch = "wasm32")]
+    let endpoint = super::super::inspector_bridge::server_endpoint(s, &entry.server);
+    #[cfg(not(target_arch = "wasm32"))]
+    let endpoint = s
+        .automations()
         .servers
         .get(&entry.server)
-        .and_then(|v| v.server.clone().map(|srv| (srv, v.endpoint_token.clone())))
-    else {
+        .and_then(|v| v.server.clone().map(|srv| (srv, v.endpoint_token.clone())));
+    let Some((server, token)) = endpoint else {
         return;
     };
     let (srv_key, id, key) = (
@@ -73,43 +90,42 @@ pub fn mutate(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mu
         };
         (Arc::clone(&st.results), Arc::clone(&st.has_results))
     };
-    if !spawn_bg(
-        "automation-mutate",
-        results,
-        has_results,
-        s.waker(),
-        Box::pin(async move {
-            let res = match op {
-                Operation::Pause => server
-                    .pause_automation(&id)
-                    .await
-                    .map(|o| o.map(Box::new))
-                    .map_err(|e| e.to_string()),
-                Operation::Resume => server
-                    .resume_automation(&id)
-                    .await
-                    .map(|o| o.map(Box::new))
-                    .map_err(|e| e.to_string()),
-                Operation::Run => server
-                    .run_automation(&id)
-                    .await
-                    .map(|o| o.map(Box::new))
-                    .map_err(|e| e.to_string()),
-                Operation::Delete => server
-                    .delete_automation(&id)
-                    .await
-                    .map(|()| None)
-                    .map_err(|e| e.to_string()),
-            };
-            BgResult::Mutated {
-                server: srv_key,
-                token,
-                id,
-                op,
-                res,
-            }
-        }),
-    ) {
+    let task: opencode_kit::async_task::BoxFuture<'static, BgResult> = Box::pin(async move {
+        let res = match op {
+            Operation::Pause => server
+                .pause_automation(&id)
+                .await
+                .map(|o| o.map(Box::new))
+                .map_err(|e| e.to_string()),
+            Operation::Resume => server
+                .resume_automation(&id)
+                .await
+                .map(|o| o.map(Box::new))
+                .map_err(|e| e.to_string()),
+            Operation::Run => server
+                .run_automation(&id)
+                .await
+                .map(|o| o.map(Box::new))
+                .map_err(|e| e.to_string()),
+            Operation::Delete => server
+                .delete_automation(&id)
+                .await
+                .map(|()| None)
+                .map_err(|e| e.to_string()),
+        };
+        BgResult::Mutated {
+            server: srv_key,
+            token,
+            id,
+            op,
+            res,
+        }
+    });
+    #[cfg(target_arch = "wasm32")]
+    let spawned = super::super::inspector_bridge::spawn_bg("automation-mutate", results, has_results, s.waker(), task);
+    #[cfg(not(target_arch = "wasm32"))]
+    let spawned = spawn_bg("automation-mutate", results, has_results, s.waker(), task);
+    if !spawned {
         s.automations_mut().mutate = MutatePhase::Idle;
     }
 }
@@ -227,24 +243,36 @@ pub fn fixture_edit(s: &dyn AutomationsHost, server: &ServerKey, id: &str, updat
 
 fn apply_fixture_mutation(s: &mut dyn AutomationsHost, server: &ServerKey, id: &str, op: Operation) {
     let now_ms = s.now_ms();
-    let st = s.automations_mut();
-    let Some(srv) = st.servers.get_mut(server) else {
-        return;
-    };
-    if op == Operation::Delete {
-        srv.rows.retain(|r| r.id != id);
-    } else if let Some(r) = srv.rows.iter_mut().find(|r| r.id == id) {
-        match op {
-            Operation::Pause => r.status = AutomationStatus::Paused,
-            Operation::Resume => r.status = AutomationStatus::Active,
-            Operation::Run => {
-                r.run_count += 1;
-                r.last_run_at = Some(now_ms);
+    let update = |rows: &mut Vec<AutomationInfo>| {
+        if op == Operation::Delete {
+            rows.retain(|r| r.id != id);
+        } else if let Some(r) = rows.iter_mut().find(|r| r.id == id) {
+            match op {
+                Operation::Pause => r.status = AutomationStatus::Paused,
+                Operation::Resume => r.status = AutomationStatus::Active,
+                Operation::Run => {
+                    r.run_count += 1;
+                    r.last_run_at = Some(now_ms);
+                }
+                Operation::Delete => unreachable!(),
             }
-            Operation::Delete => unreachable!(),
+            r.time.updated = now_ms;
         }
-        r.time.updated = now_ms;
+    };
+    #[cfg(target_arch = "wasm32")]
+    let found = super::super::inspector_bridge::with_server_rows_mut(s, server, update);
+    #[cfg(not(target_arch = "wasm32"))]
+    let found = match s.automations_mut().servers.get_mut(server) {
+        Some(srv) => {
+            update(&mut srv.rows);
+            true
+        }
+        None => false,
+    };
+    if !found {
+        return;
     }
+    let st = s.automations_mut();
     st.note_rows_changed();
     st.delete_modal = DeleteModal::Closed;
 }
