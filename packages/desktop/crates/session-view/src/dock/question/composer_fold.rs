@@ -421,6 +421,7 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &std::rc::Rc<
                 }
             })
             .on_press(move |s: &mut S, tx: &mut Tx| fold_from_header(s, &b_press, tx))
+            .role("group")
             .focusable(false)
             .no_focus_ring()
     } else {
