@@ -49,7 +49,7 @@ use tab_lifecycle::ExtTabLifecycle;
 pub(super) const WINDOW_ID: i32 = 1;
 pub(super) const WINDOW_ID_NONE: i32 = -1;
 pub(super) const WINDOW_ID_CURRENT: i32 = -2;
-const SHIM_TEMPLATE: &str = include_str!("shim.js");
+include!(concat!(env!("OUT_DIR"), "/shim_parts.rs"));
 
 /// Sliding-window per-extension rate limiter (blocks tab bombs and icon/resize floods).
 #[derive(Clone, Debug, Default)]
@@ -673,8 +673,19 @@ fn check_rate(rates: &mut HashMap<String, RateWindow>, ext_id: &str, secs: u64, 
 }
 
 pub(super) fn shim_source(is_popup: bool, declared_perms: &[String]) -> String {
-    let perms_json = serde_json::to_string(declared_perms).unwrap_or_else(|_| "[]".into());
-    SHIM_TEMPLATE
-        .replace("__IS_POPUP__", if is_popup { "true" } else { "false" })
-        .replace("__DECLARED_PERMS__", &perms_json)
+    let popup = if is_popup { "true" } else { "false" };
+    let perms_est: usize = 2 + declared_perms.iter().map(|p| p.len() + 3).sum::<usize>();
+    let mut buf = Vec::with_capacity(
+        SHIM_PART_0.len() + popup.len() + SHIM_PART_1.len() + perms_est + SHIM_PART_2.len(),
+    );
+    buf.extend_from_slice(SHIM_PART_0.as_bytes());
+    buf.extend_from_slice(popup.as_bytes());
+    buf.extend_from_slice(SHIM_PART_1.as_bytes());
+    let perms_start = buf.len();
+    if serde_json::to_writer(&mut buf, declared_perms).is_err() {
+        buf.truncate(perms_start);
+        buf.extend_from_slice(b"[]");
+    }
+    buf.extend_from_slice(SHIM_PART_2.as_bytes());
+    String::from_utf8(buf).unwrap_or_default()
 }
