@@ -225,7 +225,10 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | un
     {
       input: info.cost.input,
       output: info.cost.output,
-      cache: { read: info.cost.cache_read, write: info.cost.cache_write },
+      cache: {
+        read: info.cost.cache_read ?? info.cost.cache?.read,
+        write: info.cost.cache_write ?? info.cost.cache?.write,
+      },
     },
     ...(info.cost.context_over_200k
       ? [
@@ -233,7 +236,10 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | un
             tier: { type: "context" as const, size: 200_000 },
             input: info.cost.context_over_200k.input,
             output: info.cost.context_over_200k.output,
-            cache: { read: info.cost.context_over_200k.cache_read, write: info.cost.context_over_200k.cache_write },
+            cache: {
+              read: info.cost.context_over_200k.cache_read ?? info.cost.context_over_200k.cache?.read,
+              write: info.cost.context_over_200k.cache_write ?? info.cost.context_over_200k.cache?.write,
+            },
           },
         ]
       : []),
