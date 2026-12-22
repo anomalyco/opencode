@@ -1,19 +1,19 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("plugin_split_pane")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("psychoscript", symbol = "plugin_split_pane")]`) for
 //! `ui.splitPane` (`SplitLive` drag handles, `SplitDragState` transitions, pointer drag / keyboard
 //! resize handlers, and the repo's sole call to `rune_kit::headless::split_drag::step_key`).
 //!
 //! Under `all(target_arch = "wasm32", rune_wasm_split)`, `node_impl`, `dep_version_inner`,
 //! `clear_plugin_impl`, `SplitPaneRuntime` interaction methods, and `split_drag::step_key` live in
-//! the on-demand `plugin_split_pane` chunk driven by the shared `HookSplitDriver`
-//! (`HookMode::Retryable`, `StaleToast::Once`). When no plugin renders a `ui.splitPane` node, zero
-//! chunk fetches occur, `dep_version_impl` returns `0`, and `clear_plugin` is a no-op with zero
+//! the `psychoscript` chunk driven by the shared `HookSplitDriver` (`HookMode::Retryable`,
+//! `StaleToast::Once`), requesting the `plugin_split_pane` entrypoint only when a plugin renders
+//! `ui.splitPane`. Otherwise, `dep_version_impl` returns `0`, and `clear_plugin` is a no-op with zero
 //! static edges into `node_impl`, `dep_version_inner`, `clear_plugin_impl`, or `step_key`.
 //!
 //! The first unloaded `ui.splitPane` render queues a single `App::later` pass (with reactive
 //! tracking paused via `rune::tracked::Paused`) to drive `HookSplitSpec::poll` after `tick::setup`
 //! has populated `App::waker`, so `ensure_waker` lazily attaches its coalesced `App::deliverer()`
 //! waker with no scheduled poll system or edits to `plugin_host/feature.rs` or `engine.rs`
-//! (matching `ui/canvas/split.rs` and `ui/widgets/split.rs`). When `plugin_split_pane` finishes
+//! (matching `ui/canvas/split.rs` and `ui/widgets/split.rs`). When the `plugin_split_pane` entrypoint finishes
 //! loading or transitions failure state after a placeholder rendered, `invalidate_surfaces` bumps
 //! all plugin surface scopes, touches `App::plugins`, and invalidates cached memos so the real
 //! split pane (or retry/reload card) paints immediately. If all plugins stop or the engine is torn
@@ -87,7 +87,7 @@ mod imp {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum BridgeState { Idle, Loading, Failed { stale: bool }, Ready }
 
-    /// `Copy` vtable of plain function pointers installed when `plugin_split_pane` loads.
+    /// `Copy` vtable of plain function pointers installed when the `plugin_split_pane` entrypoint loads.
     #[derive(Clone, Copy)]
     struct SplitPaneModule {
         node: NodeFn,
@@ -135,7 +135,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("plugin_split_pane")]
+        #[rune::split("psychoscript", symbol = "plugin_split_pane")]
         pub(super) async fn load_plugin_split_pane_module() -> HookModule { HookModule(install_hooks) }
     }
 
