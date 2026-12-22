@@ -7,6 +7,8 @@ import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { ConfigNormalize } from "@opencode/core/config/normalize"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
+import { ModelsDev } from "@opencode/core/models-dev"
+import { ModelsDevPlugin } from "@opencode/core/plugin/models-dev"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
@@ -897,6 +899,94 @@ describe("ConfigProviderPlugin.Plugin", () => {
       expect(yield* ids(customID, "plain")).toEqual(expected)
       expect(yield* ids(customID, "same-package")).toEqual(expected)
       expect(yield* ids(perModelID, "only-model-package")).toEqual(expected)
+    }),
+  )
+
+  it.effect("rebuilds Gemini variants for the normalized package, including aliases and unlisted title models", () =>
+    Effect.gen(function* () {
+      const plugin = yield* Plugin.Service
+      const host = yield* PluginHost.make(plugin, "catalog")
+      const models = yield* Model.Service
+      const interactions = "@opencode/ai/providers/google/interactions"
+      const google = "@opencode/ai/providers/google"
+      const model = (id: string, controls: object) => ({
+        id,
+        name: id,
+        type: "chat",
+        release_date: "2026-01-01",
+        modalities: { input: ["text"], output: ["text"] },
+        capabilities: { tools: { supported: true }, reasoning: { supported: true, ...controls } },
+        api: { interactions: { sdk: { opencodeai: interactions } } },
+      })
+      const snapshot = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          google: {
+            id: "google",
+            name: "Google",
+            env: [],
+            models: {
+              main: model("main", { effort: ["high", "xhigh"] }),
+              title: model("title", { effort: ["minimal", "low"] }),
+              toggle: model("toggle", { toggle: true }),
+              budget: {
+                ...model("budget", { toggle: true, budget: { min: 512, max: 4096 } }),
+                limit: { context: 128000, output: 8192 },
+                api: { "generate-content": { sdk: { opencodeai: google } } },
+              },
+              layered: model("layered", { effort: ["high"] }),
+              disabled: model("disabled", { effort: ["high"] }),
+            },
+          },
+        }),
+      )
+      yield* ModelsDevPlugin.effect(host).pipe(
+        Effect.provideService(ModelsDev.Service, {
+          get: () => Effect.succeed(snapshot),
+          refresh: () => Effect.void,
+        }),
+      )
+      const doc = (providers: object) => new Document({ type: "document", info: decode({ providers }) })
+      const headers = { "x-test": "keep" }
+      yield* addPlugin([
+        doc({
+          google: {
+            package: "aisdk:@ai-sdk/google",
+            models: {
+              main: { variants: [{ id: "high", headers }] },
+              budget: { package: "@opencode/ai/providers/google-vertex" },
+              layered: { package: google, variants: [{ id: "high", headers }] },
+              disabled: { capabilities: { reasoning: { supported: false } } },
+            },
+          },
+          alias: { canonical: "google", models: { copy: { modelID: "main" } } },
+        }),
+        doc({ google: { models: { layered: { package: interactions }, disabled: { package: interactions } } } }),
+      ])
+      const get = (id: string, provider = "google") =>
+        models.get(Provider.ID.make(provider), Model.ID.make(id)).pipe(Effect.map(required))
+      const effort = (id: string) => ({
+        id: Model.VariantID.make(id),
+        settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: id } },
+      })
+      const main = yield* get("main")
+      expect(main.package).toBe(google)
+      expect(main.variants).toEqual([{ ...effort("high"), headers }, effort("xhigh")])
+      expect(main).not.toHaveProperty("reasoning")
+      expect((yield* get("copy", "alias")).variants).toEqual([effort("high"), effort("xhigh")])
+      expect((yield* get("title")).variants).toEqual([effort("minimal"), effort("low")])
+      expect((yield* get("toggle")).variants.map((v) => v.settings)).toEqual([
+        { thinkingConfig: { includeThoughts: false, thinkingBudget: 0 } },
+        { thinkingConfig: { includeThoughts: true, thinkingBudget: -1 } },
+      ])
+      expect((yield* get("budget")).variants.map((v) => v.settings)).toEqual([
+        { thinkingConfig: { includeThoughts: false, thinkingBudget: 0 } },
+        { thinkingConfig: { includeThoughts: true, thinkingBudget: 2048 } },
+        { thinkingConfig: { includeThoughts: true, thinkingBudget: 4096 } },
+      ])
+      expect((yield* get("layered")).variants).toEqual([
+        { id: Model.VariantID.make("high"), headers, settings: { thinkingLevel: "high", thinkingSummaries: "auto" } },
+      ])
+      expect((yield* get("disabled")).variants).toEqual([])
     }),
   )
 
