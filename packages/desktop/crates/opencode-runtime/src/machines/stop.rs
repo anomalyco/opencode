@@ -239,6 +239,16 @@ impl StopMachine {
         }
     }
 
+    /// Whether any tracked unpromoted idle prompt satisfies `pred(session_id, prompt_id)`.
+    pub fn any_idle_send(&self, mut pred: impl FnMut(&str, &str) -> bool) -> bool {
+        self.unpromoted_idle.iter().any(|(sid, pid)| pred(sid.as_str(), pid.as_str()))
+    }
+
+    /// Retains only unpromoted idle prompts matching `keep(session_id, prompt_id)`.
+    pub fn retain_idle_send(&mut self, mut keep: impl FnMut(&str, &str) -> bool) {
+        self.unpromoted_idle.retain(|sid, pid| keep(sid.as_str(), pid.as_str()));
+    }
+
     /// Confirmed this frame; a new execution may start immediately.
     pub fn confirmed(&self, sid: &str) -> bool {
         matches!(self.by.get(sid), Some(Stop::Confirmed { .. }))

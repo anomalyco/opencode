@@ -681,27 +681,27 @@ impl App {
         }
     }
 
-    /// Whether session `id` itself is busy: running on the server, starting a fresh session, or —
-    /// before `/api/session/active` has synced on a cold open/reconnect (or in fixture mode) —
-    /// holding an unsettled turn in its transcript.
+    /// Whether session `id` itself is busy: running on the server, starting a fresh session,
+    /// sending a prompt in flight, or — before `/api/session/active` has synced on a cold
+    /// open/reconnect (or in fixture mode) — holding an unsettled turn in its transcript.
     pub fn session_busy(&self, id: &str) -> bool {
         if self.stops.pending(id) { return false; }
         if self.running.contains(id) || self.queue.starts.has(id) { return true; }
         if self.stops.confirmed(id) { return false; }
+        if self.stops.idle_send(id).is_some_and(|pid| stop::is_pending_promotion(&self.unsent, pid)) {
+            return true;
+        }
         if self.active_unsynced() {
             return Tracked::untracked(&self.transcripts).get(id).is_some_and(|t| self.transcript_unsettled(t));
         }
-        self.prompt_in_flight(id)
+        matches!(self.last_settled_for(id), Some(Message::User { id, .. }) if stop::is_pending_promotion(&self.unsent, id))
     }
 
     /// Keep optimistic busy for a freshly submitted prompt before `session.execution.started`
     /// arrives, while never treating an idle server session's uncompleted assistant turn as busy.
     fn prompt_in_flight(&self, id: &str) -> bool {
-        let active = |pid: &str| {
-            matches!(self.unsent.state(pid), Some(send_failed::State::Sending | send_failed::State::Accepted))
-        };
-        self.stops.idle_send(id).is_some_and(active)
-            || matches!(self.last_settled_for(id), Some(Message::User { id, .. }) if active(id))
+        self.stops.idle_send(id).is_some_and(|pid| stop::is_pending_promotion(&self.unsent, pid))
+            || matches!(self.last_settled_for(id), Some(Message::User { id, .. }) if stop::is_pending_promotion(&self.unsent, id))
     }
 
     /// Whether `id` is about to run though the server hasn't said so yet: a new session still

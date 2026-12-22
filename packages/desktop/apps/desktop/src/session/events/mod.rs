@@ -507,10 +507,11 @@ impl App {
                 let was = rune::Tracked::untracked(&self.running).contains(sid) && self.running.remove(sid);
                 if was
                     && rune::Tracked::untracked(&self.stops).idle_send(sid).is_some_and(|pid| {
-                        !matches!(
-                            rune::Tracked::untracked(&self.unsent).state(pid),
-                            Some(crate::send_failed::State::Sending),
-                        )
+                        !match rune::Tracked::untracked(&self.unsent).state(pid) {
+                            Some(crate::send_failed::State::Sending | crate::send_failed::State::Waiting) => true,
+                            Some(crate::send_failed::State::Accepted) => ty != "session.execution.failed",
+                            _ => false,
+                        }
                     })
                 {
                     self.stops.clear_idle_send(sid, None);
