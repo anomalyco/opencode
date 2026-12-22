@@ -1,7 +1,9 @@
 //! Public & private IPv4/IPv6, private-domain, email, and `<user>@<box>` scrubbers for
 //! [`super::Redactor`]. Strictly linear `O(n)` worst-case runtime.
 
-use super::next_char_len;
+use std::borrow::Cow;
+
+use super::{finish_cow, next_char_len, push_replacement};
 
 #[inline]
 fn is_email_local_byte(b: u8) -> bool {
@@ -15,9 +17,9 @@ fn is_host_byte(b: u8) -> bool {
 
 /// Scrubs public & private IPv4/IPv6 addresses (preserving loopback/unspecified), private domains
 /// (`*.ts.net`, `*.local`, `*.internal`, ...), emails, and `<user>@<box>` identifiers.
-pub(super) fn scrub_network_and_emails(input: &str) -> String {
+pub(super) fn scrub_network_and_emails(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = None;
     let mut i = 0;
     let mut copy_from = 0;
     while i < bytes.len() {
@@ -25,8 +27,7 @@ pub(super) fn scrub_network_and_emails(input: &str) -> String {
             && (i == 0 || !matches!(bytes[i - 1], b'0'..=b'9' | b'.' | b'v' | b'V'))
             && let Some(end) = match_ipv4(bytes, i)
         {
-            out.push_str(&input[copy_from..i]);
-            out.push_str("<redacted-ip>");
+            push_replacement(&mut out, input, copy_from, i, "<redacted-ip>");
             i = end;
             copy_from = i;
             continue;
@@ -36,23 +37,20 @@ pub(super) fn scrub_network_and_emails(input: &str) -> String {
                 || !(bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b':' | b'_')))
             && let Some(end) = match_ipv6(bytes, i)
         {
-            out.push_str(&input[copy_from..i]);
-            out.push_str("<redacted-ip>");
+            push_replacement(&mut out, input, copy_from, i, "<redacted-ip>");
             i = end;
             copy_from = i;
             continue;
         }
         if bytes[i].is_ascii_alphanumeric() && (i == 0 || !is_email_local_byte(bytes[i - 1])) {
             if let Some(end) = match_email(bytes, i) {
-                out.push_str(&input[copy_from..i]);
-                out.push_str("<email>");
+                push_replacement(&mut out, input, copy_from, i, "<email>");
                 i = end;
                 copy_from = i;
                 continue;
             }
             if let Some(end) = match_user_at_host(bytes, i) {
-                out.push_str(&input[copy_from..i]);
-                out.push_str("<USER>@<redacted-host>");
+                push_replacement(&mut out, input, copy_from, i, "<USER>@<redacted-host>");
                 i = end;
                 copy_from = i;
                 continue;
@@ -62,16 +60,14 @@ pub(super) fn scrub_network_and_emails(input: &str) -> String {
             && (i == 0 || !is_host_byte(bytes[i - 1]))
             && let Some(end) = match_private_domain(bytes, i)
         {
-            out.push_str(&input[copy_from..i]);
-            out.push_str("<redacted-host>");
+            push_replacement(&mut out, input, copy_from, i, "<redacted-host>");
             i = end;
             copy_from = i;
             continue;
         }
         i += next_char_len(bytes, i);
     }
-    out.push_str(&input[copy_from..]);
-    out
+    finish_cow(out, input, copy_from)
 }
 
 /// Matches any public or private IPv4 address, preserving loopback (`127.*`) and unspecified (`0.*`).
