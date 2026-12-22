@@ -470,18 +470,8 @@ fn stat_confined(root: &str, rel: &str) -> spec::StatResult {
     else {
         return missing_stat();
     };
-    // `confine_path` already canonicalized existing paths inside `canon_root`; stat once via
-    // `symlink_metadata` and only re-canonicalize on symlinks or Windows reparse points (TOCTOU).
-    let Ok(link_meta) = std::fs::symlink_metadata(&target) else {
+    let Some(meta) = confined_meta(&canon_root, &target) else {
         return missing_stat();
-    };
-    let meta = if super::workspace_fs::is_symlink_or_reparse(&link_meta) {
-        let Some(meta) = confined_meta(&canon_root, &target) else {
-            return missing_stat();
-        };
-        meta
-    } else {
-        link_meta
     };
     let is_dir = meta.is_dir();
     spec::StatResult {
