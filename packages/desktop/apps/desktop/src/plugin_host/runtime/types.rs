@@ -90,16 +90,18 @@ pub fn from_args() -> bool {
     true
 }
 
-/// Compile-time RFC 1951 raw DEFLATE (fixed Huffman, `BTYPE = 01`) packer for embedded
-/// `opencode_plugin_spec::AUTHOR_FILES` in non-bundled release builds.
+/// Compile-time RFC 1951 raw DEFLATE (fixed Huffman, `BTYPE = 01`) packer for embedded release
+/// payloads (`opencode_plugin_spec::AUTHOR_FILES` when non-bundled, plus `status_traces`).
 ///
-/// Splits the concatenated payload into `64 KiB` sync-flushed blocks (`Block::<I>::DATA`), each
-/// evaluated under its own CTFE `long_running_const_eval` counter (`~160k` vs `2,000,000`) while
-/// warming the `32 KiB` lookback window across block boundaries so `AUTHOR_DEFLATE` decodes in one
+/// Splits each payload into `64 KiB` sync-flushed blocks (`Block::<I>::DATA`), each evaluated under
+/// its own CTFE `long_running_const_eval` counter (`~160k` vs `2,000,000`) while warming the
+/// `32 KiB` lookback window across block boundaries so the packed stream decodes in one
 /// `rune_deflate::decompress_raw_limit` call and no uncompressed bytes reach `.rdata`.
-#[cfg(all(not(bundle_assets), not(debug_assertions)))]
-mod packed {
+#[cfg(all(not(debug_assertions), any(not(bundle_assets), feature = "stories")))]
+pub(crate) mod packed {
+    #[cfg(not(bundle_assets))]
     const FILE_COUNT: usize = opencode_plugin_spec::AUTHOR_FILES.len();
+    #[cfg(not(bundle_assets))]
     const RAW_LEN: usize = {
         let mut total = 0;
         let mut i = 0;
@@ -112,6 +114,7 @@ mod packed {
 
     /// `(relative_path, raw_byte_len)` extracted at compile time so the uncompressed slices in
     /// `opencode_plugin_spec::AUTHOR_FILES` are never referenced at runtime.
+    #[cfg(not(bundle_assets))]
     pub(super) const FILE_META: [(&str, usize); FILE_COUNT] = {
         let mut meta = [("", 0); FILE_COUNT];
         let mut i = 0;
@@ -125,7 +128,8 @@ mod packed {
         meta
     };
 
-    const BLOCK_LEN: usize = 65_536;
+    pub(crate) const BLOCK_LEN: usize = 65_536;
+    #[cfg(not(bundle_assets))]
     const MAX_BLOCKS: usize = 32;
     // Worst case: 3-bit header + 9-bit literals + 7-bit EOB + 3-bit empty stored block + 7-bit pad + 4-byte LEN/NLEN.
     const MAX_BLOCK_OUT: usize = BLOCK_LEN * 9 / 8 + 16;
@@ -137,11 +141,13 @@ mod packed {
     const WAYS: usize = 4;
     const EMPTY: u32 = u32::MAX;
 
+    #[cfg(not(bundle_assets))]
     const _: () = assert!(
         RAW_LEN <= MAX_BLOCKS * BLOCK_LEN,
         "opencode_plugin_spec::AUTHOR_FILES exceeds MAX_BLOCKS * BLOCK_LEN; extend BLOCK_SLOTS",
     );
 
+    #[cfg(not(bundle_assets))]
     const NUM_BLOCKS: usize = if RAW_LEN == 0 { 1 } else { RAW_LEN.div_ceil(BLOCK_LEN) };
 
     const LEN_BASE: [u16; 29] = [
@@ -261,17 +267,20 @@ mod packed {
         lut
     };
 
-    struct BlockBuf {
-        bytes: [u8; MAX_BLOCK_OUT],
-        len: usize,
+    pub(crate) struct BlockBuf {
+        pub(crate) bytes: [u8; MAX_BLOCK_OUT],
+        pub(crate) len: usize,
     }
 
+    #[cfg(not(bundle_assets))]
     struct Block<const I: usize>;
 
+    #[cfg(not(bundle_assets))]
     impl<const I: usize> Block<I> {
         const DATA: BlockBuf = pack_block(I);
     }
 
+    #[cfg(not(bundle_assets))]
     const BLOCK_SLOTS: [&BlockBuf; MAX_BLOCKS] = [
         &Block::<0>::DATA,
         &Block::<1>::DATA,
@@ -307,6 +316,7 @@ mod packed {
         &Block::<31>::DATA,
     ];
 
+    #[cfg(not(bundle_assets))]
     const PACKED_LEN: usize = {
         let mut total = 0;
         let mut i = 0;
@@ -317,6 +327,7 @@ mod packed {
         total
     };
 
+    #[cfg(not(bundle_assets))]
     static AUTHOR_DEFLATE: [u8; PACKED_LEN] = {
         let mut out = [0; PACKED_LEN];
         let mut off = 0;
@@ -349,6 +360,7 @@ mod packed {
         }};
     }
 
+    #[cfg(not(bundle_assets))]
     const fn load_window(win_start: usize, win_end: usize, win: &mut [u8]) {
         let mut file_start = 0;
         let mut fi = 0;
@@ -370,20 +382,39 @@ mod packed {
         }
     }
 
+    #[cfg(not(bundle_assets))]
     const fn pack_block(index: usize) -> BlockBuf {
         if index >= NUM_BLOCKS {
             return BlockBuf { bytes: [0; MAX_BLOCK_OUT], len: 0 };
         }
-        let mut out = [0; MAX_BLOCK_OUT];
         let start = index * BLOCK_LEN;
         let end = if RAW_LEN - start < BLOCK_LEN { RAW_LEN } else { start + BLOCK_LEN };
-        let is_final = end == RAW_LEN;
         let win_start = start.saturating_sub(MAX_DIST);
-        let prefix_len = start - win_start;
-        let win_len = end - win_start;
-
         let mut win = [0; MAX_DIST + BLOCK_LEN];
         load_window(win_start, end, &mut win);
+        let (slice, _) = win.split_at(end - win_start);
+        pack_window(slice, start - win_start, end == RAW_LEN)
+    }
+
+    /// Packs one `64 KiB` sync-flushed chunk of `raw` with up to `32 KiB` of prior lookback.
+    #[cfg(feature = "stories")]
+    pub(crate) const fn pack_slice_block(raw: &[u8], index: usize) -> BlockBuf {
+        let raw_len = raw.len();
+        let num_blocks = if raw_len == 0 { 1 } else { raw_len.div_ceil(BLOCK_LEN) };
+        if index >= num_blocks {
+            return BlockBuf { bytes: [0; MAX_BLOCK_OUT], len: 0 };
+        }
+        let start = index * BLOCK_LEN;
+        let end = if raw_len - start < BLOCK_LEN { raw_len } else { start + BLOCK_LEN };
+        let win_start = start.saturating_sub(MAX_DIST);
+        let (_, tail) = raw.split_at(win_start);
+        let (slice, _) = tail.split_at(end - win_start);
+        pack_window(slice, start - win_start, end == raw_len)
+    }
+
+    const fn pack_window(win: &[u8], prefix_len: usize, is_final: bool) -> BlockBuf {
+        let mut out = [0; MAX_BLOCK_OUT];
+        let win_len = win.len();
 
         let mut tab = [[EMPTY; WAYS]; HASH_SIZE];
         let mut w = 0;
@@ -515,6 +546,7 @@ mod packed {
         BlockBuf { bytes: out, len: out_pos }
     }
 
+    #[cfg(not(bundle_assets))]
     #[cold]
     #[inline(never)]
     pub(super) fn decompress() -> Result<Vec<u8>, String> {
