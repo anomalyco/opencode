@@ -657,7 +657,11 @@ impl PluginLifecycleVmHost for App {
     }
     fn vm_run_ro(&self, action: VR<'_>) {
         match action {
-            VR::ReapMediaVm { id, keep_vm } => { let s = &self.plugins.shared; s.images.borrow_mut().reap_vm(id, keep_vm); s.videos.borrow_mut().reap_vm(id, keep_vm); s.audio.borrow_mut().reap_vm(id, keep_vm); }
+            VR::ReapMediaVm { id, keep_vm } => {
+                let s = &self.plugins.shared;
+                s.images.borrow_mut().reap_vm(id, keep_vm); s.videos.borrow_mut().reap_vm(id, keep_vm); s.audio.borrow_mut().reap_vm(id, keep_vm);
+                if id == ui::panel_scroll::PLUGIN_ID { ui::panel_scroll::forget_media_scroll(self); }
+            }
             VR::ForgetMedia(id) => { let s = &self.plugins.shared; s.images.borrow_mut().forget(id); s.videos.borrow_mut().forget(id); s.audio.borrow_mut().forget(id); }
             VR::WithdrawWindowStoreOwner { id, keep_vm } => services::store::withdraw_owner(id, plugin::Kind::Window, services::store::window_scope(self), keep_vm),
             VR::WithdrawWindowStoreVm { id, vm: vm_id } => services::store::withdraw_vm(id, plugin::Kind::Window, vm_id),

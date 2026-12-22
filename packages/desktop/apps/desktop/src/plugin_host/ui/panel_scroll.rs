@@ -5,12 +5,16 @@
 //! Without restoring the viewport offset on Frame 0, the fresh `0.0` scroller flashes the top
 //! spacer and fires `onScroll({ y: 0 })`, snapping the rendered window back to the top.
 //!
-//! Mirrors [`crate::view::EDITOR_SCROLL`] (`shell/view/composer/scroll.rs`): sampling runs once
-//! on transition via [`Tx::read_scroll_offset`] so idle rendering and scrolling stay zero-cost
-//! and preserve `PoseOnly` scrolling. Restoration uses [`Tx::scroll_to_instant`] both from
+//! Mirrors [`crate::view::EDITOR_SCROLL`] (`shell/view/composer/scroll.rs`): departure sampling
+//! runs once on transition via [`Tx::read_scroll_offset`], keeping idle scrolling free of extra
+//! listeners and preserving `PoseOnly` scrolling. Restoration uses [`Tx::scroll_to_instant`] from
 //! [`sync_media_scroll`] and from `panel-body`'s [`El::on_mount`] hook (which runs in
 //! `deliver_mounts` before `finish_scroll_requests` and `tell_scroll_offsets`), so the viewport
-//! lands at the saved offset on Frame 0 without firing a spurious `y: 0` scroll event.
+//! lands at the saved offset on Frame 0 when `"media-list"` mounts immediately. If the panel
+//! initially renders a loading or empty placeholder without `"media-list"`, [`Restore`] probes
+//! once per frame/commit via `read_scroll_offset` (without scheduling wakes or dirty commits) and
+//! emits `scroll_to_instant` while absent, clearing itself to `Restore::Idle` as soon as the
+//! scroller is observed mounted.
 //!
 //! Only one `(ServerKey, session_id)` offset is retained, matching `plugins/media/init.js`'s
 //! single-session `state`.
@@ -23,7 +27,7 @@ use rune::tracked::Paused;
 use rune::{El, Tracked, Tx};
 
 use crate::panels::tabs::session_tab_pane;
-use crate::panels::{PanelsHost, SessionPane, SessionTabs, shown_new_tab, side_mounted};
+use crate::panels::{PanelsHost, SessionPane, shown_new_tab, side_mounted};
 use crate::servers::runtime::same_peer_key;
 use crate::{App, Route};
 
@@ -117,6 +121,10 @@ impl Mount {
         }
     }
 
+    fn is_discarded_for(&self, session: &SessionKey) -> bool {
+        matches!(self, Self::Discarded(m) if m.session.same(session))
+    }
+
     fn into_parts(self) -> Option<(Mounted, bool)> {
         match self {
             Self::Unmounted => None,
@@ -126,13 +134,17 @@ impl Mount {
     }
 
     fn mark_live(&mut self) {
-        if let Self::Discarded(m) = std::mem::take(self) {
+        if matches!(self, Self::Discarded(_))
+            && let Self::Discarded(m) = std::mem::take(self)
+        {
             *self = Self::Live(m);
         }
     }
 
     fn mark_discarded(&mut self) {
-        if let Self::Live(m) = std::mem::take(self) {
+        if matches!(self, Self::Live(_))
+            && let Self::Live(m) = std::mem::take(self)
+        {
             *self = Self::Discarded(m);
         }
     }
@@ -142,14 +154,86 @@ impl Mount {
 enum Capture {
     #[default]
     Ready,
-    /// A pre-commit `read_scroll_offset` was already queued before the next `view::app()` run.
+    /// A pre-commit departure `read_scroll_offset` was already queued before the next `view::app()`.
     Queued,
+}
+
+#[derive(Default)]
+enum Restore {
+    #[default]
+    Idle,
+    /// Waiting for `"media-list"` to appear; eligible to probe on the next poll.
+    Pending { session: SessionKey, y: f32 },
+    /// Already armed or probed during `frame`; re-probe on a later frame or after `view::app()`.
+    Probed { session: SessionKey, y: f32, frame: u64 },
+}
+
+impl Restore {
+    fn arm(&mut self, session: SessionKey, y: f32, frame: u64) {
+        *self = if y > 0.0 { Self::Probed { session, y, frame } } else { Self::Idle };
+    }
+
+    fn target_for(&self, session: &SessionKey) -> Option<f32> {
+        match self {
+            Self::Pending { session: s, y } | Self::Probed { session: s, y, .. }
+                if s.same(session) =>
+            {
+                Some(*y)
+            }
+            _ => None,
+        }
+    }
+
+    fn targets(&self, session: &SessionKey) -> bool {
+        self.target_for(session).is_some()
+    }
+
+    fn matches_session(&self, server: &ServerKey, id: &str) -> bool {
+        match self {
+            Self::Pending { session, .. } | Self::Probed { session, .. } => {
+                session.matches(server, id)
+            }
+            Self::Idle => false,
+        }
+    }
+
+    fn mark_pending(&mut self) {
+        if matches!(self, Self::Probed { .. })
+            && let Self::Probed { session, y, .. } = std::mem::take(self)
+        {
+            *self = Self::Pending { session, y };
+        }
+    }
+
+    fn begin_probe(&mut self, session: &SessionKey, frame: u64) -> bool {
+        match self {
+            Self::Pending { session: s, .. } if s.same(session) => {}
+            Self::Probed { session: s, frame: f, .. } if s.same(session) => {
+                if *f == frame {
+                    return false;
+                }
+            }
+            Self::Idle => return false,
+            Self::Pending { .. } | Self::Probed { .. } => {
+                *self = Self::Idle;
+                return false;
+            }
+        }
+        match std::mem::take(self) {
+            Self::Pending { session: saved, y } | Self::Probed { session: saved, y, .. } => {
+                *self = Self::Probed { session: saved, y, frame };
+                true
+            }
+            Self::Idle => false,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct MediaScroll {
     mount: Mount,
     capture: Capture,
+    restore: Restore,
     saved: Option<(SessionKey, f32)>,
 }
 
@@ -211,7 +295,7 @@ fn current_mounted(s: &App) -> Option<MountedRef<'_>> {
     }
     let root = s.panel_root(id);
     let side = PanelsHost::side_untracked(s);
-    let stored = side.sessions.get(root).map_or_else(SessionTabs::empty, |st| &st.tab_state.tabs);
+    let stored = &side.sessions.get(root)?.tab_state.tabs;
     if !stored.all.iter().any(|k| k.as_str() == TAB_KEY) {
         return None;
     }
@@ -231,6 +315,42 @@ fn current_mounted(s: &App) -> Option<MountedRef<'_>> {
     Some(MountedRef { server, id: id.as_str(), placement: Placement::from_pane(pane) })
 }
 
+fn queue_restore_probe(mounted: &Mounted, tx: &mut Tx) {
+    let key = scroll_key(&mounted.session.id, mounted.placement.is_mobile());
+    let expected_session = mounted.session.clone();
+    let expected_placement = mounted.placement;
+    tx.read_scroll_offset(key, move |s: &mut App, pos, tx| {
+        tx.live_only();
+        let Some(slot) = s.kernel.slots.try_untracked(&MEDIA_SCROLL) else {
+            return;
+        };
+        let Ok(mut st) = slot.try_borrow_mut() else {
+            return;
+        };
+        let still_live = matches!(
+            &st.mount,
+            Mount::Live(cur)
+                if cur.placement == expected_placement && cur.session.same(&expected_session)
+        );
+        if !still_live {
+            return;
+        }
+        let Some(y) = st.restore.target_for(&expected_session) else {
+            return;
+        };
+        if pos.is_some() {
+            st.restore = Restore::Idle;
+            return;
+        }
+        drop(st);
+        tx.scroll_to_instant(
+            scroll_key(&expected_session.id, expected_placement.is_mobile()),
+            0.0,
+            y,
+        );
+    });
+}
+
 /// Captures the outgoing Media list scroll offset and restores (or resets) the incoming one.
 pub(crate) fn sync_media_scroll(s: &App, tx: &mut Tx) {
     let next_ref = current_mounted(s);
@@ -240,6 +360,7 @@ pub(crate) fn sync_media_scroll(s: &App, tx: &mut Tx) {
     let Ok(mut st) = slot.try_borrow_mut() else {
         return;
     };
+    let frame = tx.frame_id();
     let same = match (st.mount.mounted(), next_ref) {
         (Some(cur), Some(nxt)) => cur.matches(nxt),
         (None, None) => true,
@@ -247,12 +368,25 @@ pub(crate) fn sync_media_scroll(s: &App, tx: &mut Tx) {
     };
     if same {
         st.mount.mark_live();
+        let probe = {
+            let MediaScroll { mount, restore, .. } = &mut *st;
+            match mount.mounted() {
+                Some(cur) if restore.begin_probe(&cur.session, frame) => Some(cur.clone()),
+                _ => None,
+            }
+        };
+        drop(st);
+        if let Some(cur) = probe {
+            queue_restore_probe(&cur, tx);
+        }
         return;
     }
     let next = next_ref.map(Mounted::from_ref);
     let prev = std::mem::replace(&mut st.mount, next.clone().map_or(Mount::Unmounted, Mount::Live));
+    let was_unmounted = matches!(prev, Mount::Unmounted);
     let already_captured = st.capture == Capture::Queued;
     if !already_captured && let Some((prev_m, discard)) = prev.into_parts() {
+        st.restore = Restore::Idle;
         st.capture = Capture::Queued;
         drop(st);
         let read_key = scroll_key(&prev_m.session.id, prev_m.placement.is_mobile());
@@ -265,13 +399,20 @@ pub(crate) fn sync_media_scroll(s: &App, tx: &mut Tx) {
             let Ok(mut st) = slot.try_borrow_mut() else {
                 return;
             };
-            if let Some(prev_y) = sampled.filter(|_| !discard) {
+            if let Some(prev_y) =
+                sampled.filter(|_| !discard && !st.mount.is_discarded_for(&prev_m.session))
+            {
                 st.set_saved(prev_m.session, prev_y);
             }
             let Some(cur_m) = st.mount.mounted().cloned() else {
                 return;
             };
             let target_y = st.take_saved_for(&cur_m.session);
+            if matches!(st.mount, Mount::Live(_)) {
+                st.restore.arm(cur_m.session.clone(), target_y, tx.frame_id());
+            } else {
+                st.restore = Restore::Idle;
+            }
             drop(st);
             let prev_y = sampled.unwrap_or(0.0);
             if target_y > 0.0 || (prev_y > 0.0 && prev_m.placement == cur_m.placement) {
@@ -285,7 +426,16 @@ pub(crate) fn sync_media_scroll(s: &App, tx: &mut Tx) {
         return;
     }
     if let Some(next_m) = next {
+        if was_unmounted && st.restore.targets(&next_m.session) {
+            let should_probe = st.restore.begin_probe(&next_m.session, frame);
+            drop(st);
+            if should_probe {
+                queue_restore_probe(&next_m, tx);
+            }
+            return;
+        }
         let target_y = st.take_saved_for(&next_m.session);
+        st.restore.arm(next_m.session.clone(), target_y, frame);
         drop(st);
         if target_y > 0.0 || already_captured {
             tx.scroll_to_instant(
@@ -294,6 +444,8 @@ pub(crate) fn sync_media_scroll(s: &App, tx: &mut Tx) {
                 target_y,
             );
         }
+    } else {
+        st.restore = Restore::Idle;
     }
 }
 
@@ -304,25 +456,29 @@ pub(crate) fn on_panel_body_mount(el: El, mobile: bool) -> El {
         let Route::Session { server, id } = Tracked::untracked(&s.route) else {
             return;
         };
-        let target = s
-            .kernel
-            .slots
-            .try_untracked(&MEDIA_SCROLL)
-            .and_then(|slot| slot.try_borrow().ok())
-            .and_then(|st| st.saved_for(server, id))
-            .filter(|&y| y > 0.0);
-        if let Some(y) = target {
-            tx.scroll_to_instant(scroll_key(id, mobile), 0.0, y);
-        }
+        let Some(slot) = s.kernel.slots.try_untracked(&MEDIA_SCROLL) else {
+            return;
+        };
+        let Ok(mut st) = slot.try_borrow_mut() else {
+            return;
+        };
+        let Some(y) = st.saved_for(server, id).filter(|&y| y > 0.0) else {
+            return;
+        };
+        st.restore.arm(SessionKey { server: server.clone(), id: id.clone() }, y, tx.frame_id());
+        drop(st);
+        tx.scroll_to_instant(scroll_key(id, mobile), 0.0, y);
     })
 }
 
-/// Clears the once-per-commit capture latch when `view::app()` begins building a frame.
+/// Clears the once-per-commit capture latch and re-enables any pending restore probe when
+/// `view::app()` begins building a frame.
 pub(crate) fn note_media_scroll_commit(s: &App) {
     if let Some(slot) = s.kernel.slots.try_untracked(&MEDIA_SCROLL)
         && let Ok(mut st) = slot.try_borrow_mut()
     {
         st.capture = Capture::Ready;
+        st.restore.mark_pending();
     }
 }
 
@@ -331,14 +487,16 @@ pub(crate) fn note_media_scroll_commit(s: &App) {
 pub(crate) fn note_media_scroll_narrow_flip(s: &App) {
     if let Some(slot) = s.kernel.slots.try_untracked(&MEDIA_SCROLL)
         && let Ok(mut st) = slot.try_borrow_mut()
-        && st.mount.mounted().is_some()
     {
-        st.mount = Mount::Unmounted;
+        if st.mount.mounted().is_some() {
+            st.mount = Mount::Unmounted;
+        }
+        st.restore = Restore::Idle;
     }
 }
 
-/// Clears saved Media scroll state and snaps a live viewport to `0.0` on explicit JS resets
-/// (`Layout.ScrollSet("media-list", 0)`).
+/// Clears saved Media scroll state and snaps both wide and narrow viewports for the active session
+/// to `0.0` on explicit JS resets (`Layout.ScrollSet("media-list", 0)`).
 pub(crate) fn reset_media_scroll(s: &App, tx: &mut Tx) {
     let Some(slot) = s.kernel.slots.try_untracked(&MEDIA_SCROLL) else {
         return;
@@ -346,21 +504,28 @@ pub(crate) fn reset_media_scroll(s: &App, tx: &mut Tx) {
     let Ok(mut st) = slot.try_borrow_mut() else {
         return;
     };
-    st.saved = None;
-    let key = st.mount.mounted().map(|m| scroll_key(&m.session.id, m.placement.is_mobile()));
+    let mounted_id = st.mount.mounted().map(|m| m.session.id.clone());
+    let saved_id = st.saved.take().map(|(k, _)| k.id);
+    st.restore = Restore::Idle;
     st.mount.mark_discarded();
     drop(st);
-    if let Some(key) = key {
-        tx.scroll_to_instant(key, 0.0, 0.0);
+    let active_id = match Tracked::untracked(&s.route) {
+        Route::Session { id, .. } => Some(id.as_str()),
+        _ => None,
+    };
+    if let Some(id) = mounted_id.as_deref().or(active_id).or(saved_id.as_deref()) {
+        tx.scroll_to_instant(scroll_key(id, false), 0.0, 0.0);
+        tx.scroll_to_instant(scroll_key(id, true), 0.0, 0.0);
     }
 }
 
-/// Drops saved Media scroll state without snapping a closing viewport (tab close or VM stop).
+/// Drops saved Media scroll state without snapping a closing viewport (tab close, stop, or reload).
 pub(crate) fn forget_media_scroll(s: &App) {
     if let Some(slot) = s.kernel.slots.try_untracked(&MEDIA_SCROLL)
         && let Ok(mut st) = slot.try_borrow_mut()
     {
         st.saved = None;
+        st.restore = Restore::Idle;
         st.mount.mark_discarded();
     }
 }
@@ -375,6 +540,9 @@ pub(crate) fn forget_media_scroll_for(s: &App, server: &ServerKey, id: &str) {
     };
     if st.saved.as_ref().is_some_and(|(k, _)| k.matches(server, id)) {
         st.saved = None;
+    }
+    if st.restore.matches_session(server, id) {
+        st.restore = Restore::Idle;
     }
     if st.mount.mounted().is_some_and(|m| m.session.matches(server, id)) {
         st.mount.mark_discarded();
