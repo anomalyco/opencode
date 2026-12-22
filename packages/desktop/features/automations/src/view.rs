@@ -217,7 +217,7 @@ fn empty_state(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, has_draft: b
         .px(24.0)
         .gap(16.0)
         .items_center()
-        .child(col().w_full().gap(8.0).items_center().child(glyph).child(copy));
+        .child(col().w_full().gap(8.0).items_center().child(glyph.a11y_hidden()).child(copy));
 
     if has_draft && !loading && !failed {
         let cta = ops
