@@ -1,5 +1,5 @@
 // The web build's messages: each non-source locale packed as a schema-hashed dense JSON tuple
-// `["<fnv1a64_hex16>", <bootMap>, [<string|null|run>, ...]]`, with layers merged in `locales.json`'s
+// `["<fnv1a64_hex16>", <bootMap>, [<string|null>, ...]]`, with layers merged in `locales.json`'s
 // order (later layer winning, matching `rune_i18n::codegen`), written as `<out>/<id>.json` for
 // `boot.js` and `crates/opencode-i18n/src/web.rs`. The module carries the source locale alone.
 // Usage: node (or bun) scripts/web-i18n.mjs <out dir>
@@ -106,20 +106,16 @@ for (let i = 1; i < manifest.locales.length; i++) {
     if (key.startsWith("rune.web.") || SHARED.has(key)) boot[key] = merged[key]
   }
   const canDedupe = (locale.rtl === true) === sourceRtl && hasSourceParent(i)
-  const dense = []
-  let gap = 0
-  for (const key of keys) {
+  // Phase 1 emits full-length `string | null` arrays so older cached Wasm tabs stay compatible;
+  // integer run-length encoding and trailing elision wait for Phase 2 once the updated
+  // `web_dense.rs` decoder is deployed or locale JSONs move to a versioned pathname.
+  const dense = keys.map((key) => {
     // Keep plural category keys explicit so missing `base.<cat>` stays distinct from `base.other`.
     if (!Object.hasOwn(merged, key) || (canDedupe && !pluralKeys.has(key) && merged[key] === source[key])) {
-      gap++
-      continue
+      return null
     }
-    if (gap > 0) {
-      dense.push(gap)
-      gap = 0
-    }
-    dense.push(merged[key])
-  }
+    return merged[key]
+  })
   const text = JSON.stringify([keysHash, boot, dense])
   bytes += Buffer.byteLength(text, "utf8")
   writeFileSync(join(out, `${locale.id}.json`), text)
