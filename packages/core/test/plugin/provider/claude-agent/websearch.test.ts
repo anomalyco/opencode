@@ -19,13 +19,13 @@ import { Provider } from "@opencode/core/provider"
 import { WebSearch } from "@opencode/core/websearch"
 import { Global } from "@opencode/util/global"
 import { describe, expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Fiber } from "effect"
 import { TestClock } from "effect/testing"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import { FakeClaude } from "./lib/fake-claude"
 import { FakeIO } from "./lib/fake-io"
-import { eventually } from "../../../lib/eventually"
+import { eventually, waitUntil } from "../../../lib/eventually"
 import { testEffect } from "../../../lib/effect"
 import { PluginTestLayer } from "../../fixture"
 
@@ -71,18 +71,16 @@ const query = Effect.gen(function* () {
 })
 
 // Stands in for `claude mcp serve`. Records every start and answers searches with `reply`.
-const fakeServe = (reply: CallToolResult = found, properties: Record<string, {}> = { query: {}, mode: {} }) => {
+// The first `stuck` claudes never answer.
+const fakeServe = (reply: CallToolResult = found, stuck = 0) => {
   const starts: { readonly server: StdioServerParameters; readonly exit: () => Promise<void>; closed: boolean }[] = []
   const calls: unknown[] = []
   const transport = async (server: StdioServerParameters) => {
     const [client, transport] = InMemoryTransport.createLinkedPair()
     const claude = new McpServer({ name: "claude", version: "1" }, { capabilities: { tools: {} } })
-    claude.server.setRequestHandler("tools/list", () => ({
-      tools: [{ name: "WebSearch", inputSchema: { type: "object" as const, properties } }],
-    }))
     claude.server.setRequestHandler("tools/call", (request) => {
       calls.push(request.params)
-      return reply
+      return starts.indexOf(start) < stuck ? new Promise<CallToolResult>(() => {}) : reply
     })
     const start = { server, exit: () => claude.close(), closed: false }
     claude.server.onclose = () => (start.closed = true)
@@ -127,6 +125,8 @@ describe("Claude Agent web search", () => {
         },
       ])
       expect(claude.starts).toHaveLength(1)
+      // Older Claude Code versions reject any other argument
+      expect(claude.calls[0]).toEqual({ name: "WebSearch", arguments: { query: "Node.js release schedule" } })
       // Claude Code lists every file in its folder on startup, so a shared one like the temp folder makes searches slow
       const folder = path.join(Global.Path.cache, "claude-websearch")
       expect(existsSync(folder)).toBe(true)
@@ -158,18 +158,6 @@ describe("Claude Agent web search", () => {
     }),
   )
 
-  it.live("asks for the standard search only where Claude Code has one", () =>
-    Effect.gen(function* () {
-      const search = yield* ClaudeWebSearch.Service
-      const current = fakeServe()
-      const older = fakeServe(found, { query: {} })
-      yield* search.search({ executable: FakeIO.EXECUTABLE, io: current.io }, "first")
-      yield* search.search({ executable: FakeIO.EXECUTABLE, io: older.io }, "first")
-      expect(current.calls).toEqual([{ name: "WebSearch", arguments: { query: "first", mode: "standard" } }])
-      expect(older.calls).toEqual([{ name: "WebSearch", arguments: { query: "first" } }])
-    }),
-  )
-
   it.live("starts another claude after one exits", () =>
     Effect.gen(function* () {
       const search = yield* ClaudeWebSearch.Service
@@ -178,6 +166,27 @@ describe("Claude Agent web search", () => {
       yield* search.search(launch, "first")
       yield* Effect.promise(() => claude.starts[0]!.exit())
       yield* search.search(launch, "second")
+      expect(claude.starts).toHaveLength(2)
+    }),
+  )
+
+  it.effect("replaces a claude that stops answering, once", () =>
+    Effect.gen(function* () {
+      const search = yield* ClaudeWebSearch.Service
+      const claude = fakeServe(found, 1)
+      const launch = { executable: FakeIO.EXECUTABLE, io: claude.io }
+      const first = yield* search.search(launch, "first").pipe(Effect.flip, Effect.forkChild)
+      yield* waitUntil(Effect.sync(() => claude.calls.length === 1))
+      yield* TestClock.adjust("30 seconds")
+      const second = yield* search.search(launch, "second").pipe(Effect.flip, Effect.forkChild)
+      yield* waitUntil(Effect.sync(() => claude.calls.length === 2))
+      yield* TestClock.adjust("30 seconds")
+      yield* Fiber.join(first)
+      yield* search.search(launch, "third")
+      // Times out on the old claude, which must not drop the new one
+      yield* TestClock.adjust("30 seconds")
+      yield* Fiber.join(second)
+      yield* search.search(launch, "fourth")
       expect(claude.starts).toHaveLength(2)
     }),
   )

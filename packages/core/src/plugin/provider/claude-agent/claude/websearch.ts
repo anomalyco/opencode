@@ -30,6 +30,11 @@ interface Launch {
   readonly connection?: Readonly<Record<string, string>>
 }
 
+interface Shared {
+  readonly client: Client
+  readonly drop: Effect.Effect<void>
+}
+
 export interface Interface {
   readonly search: (launch: Launch, query: string) => Effect.Effect<WebSearch.Result[], unknown>
 }
@@ -40,48 +45,45 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Cl
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const clients: RcMap.RcMap<Launch, Client, Cause.UnknownError> = yield* RcMap.make({
+    const clients: RcMap.RcMap<Launch, Shared, Cause.UnknownError> = yield* RcMap.make({
       lookup: Effect.fnUntraced(function* (launch: Launch) {
         const { Client } = yield* Effect.promise(() => import("@modelcontextprotocol/client"))
         const client = new Client({ name: "opencode", version: "1" })
-        client.onclose = () => Effect.runFork(RcMap.invalidate(clients, launch))
+        // Runs once, because later the map may already hold the claude that replaced this one
+        const drop = yield* Effect.cached(RcMap.invalidate(clients, launch))
+        client.onclose = () => Effect.runFork(drop)
         yield* Effect.addFinalizer(() => Effect.promise(() => client.close()))
         // Interruptible, so opencode can quit while claude is still starting
         yield* Effect.tryPromise(async (signal) => client.connect(await transport(launch), { signal }))
-        return client
+        return { client, drop }
       }),
       idleTimeToLive: "5 minutes",
     })
 
     return Service.of({
-      search: Effect.fn("ClaudeWebSearch.search")(
-        function* (launch: Launch, query: string) {
-          const client = yield* RcMap.get(clients, launch)
-          const { tools } = yield* Effect.tryPromise((signal) => client.listTools(undefined, { signal }))
-          // Without a mode, Claude Code runs its extended search, at several times the cost. Older versions reject the field.
-          const mode = tools.find((tool) => tool.name === "WebSearch")?.inputSchema.properties?.mode
-          const reply = yield* Effect.tryPromise((signal) =>
-            client.callTool(
-              { name: "WebSearch", arguments: { query, ...(mode ? { mode: "standard" } : {}) } },
-              { signal },
-            ),
-          )
-          const text = reply.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n")
-          if (reply.isError)
-            return yield* new WebSearchMcp.ToolError({
-              message: text.includes("Please run /login")
-                ? ClaudeProbe.loginMessage(launch.connection?.CLAUDE_CONFIG_DIR)
-                : text,
-            })
-          return results(yield* decodeOutput(text))
-        },
-        Effect.scoped,
-        // opencode sets no limit on a search provider, so a stuck claude would hold the tool call forever
-        Effect.timeoutOrElse({
-          duration: "1 minute",
-          orElse: () => Effect.fail(new Error("Claude did not finish the web search within a minute")),
-        }),
-      ),
+      search: Effect.fn("ClaudeWebSearch.search")(function* (launch: Launch, query: string) {
+        const { client, drop } = yield* RcMap.get(clients, launch)
+        // Sent without a `mode`, which gets the extended search. The standard one is no faster and misses recent pages.
+        const reply = yield* Effect.tryPromise((signal) =>
+          client.callTool({ name: "WebSearch", arguments: { query } }, { signal }),
+        ).pipe(
+          // opencode sets no limit on a search provider, so a stuck claude would hold the tool call forever
+          Effect.timeoutOrElse({
+            duration: "1 minute",
+            orElse: () => Effect.fail(new Error("Claude did not finish the web search within a minute")),
+          }),
+          // The next search starts a new claude, in case this one is stuck. Searches still running on it can finish.
+          Effect.tapError(() => drop),
+        )
+        const text = reply.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n")
+        if (reply.isError)
+          return yield* new WebSearchMcp.ToolError({
+            message: text.includes("Please run /login")
+              ? ClaudeProbe.loginMessage(launch.connection?.CLAUDE_CONFIG_DIR)
+              : text,
+          })
+        return results(yield* decodeOutput(text))
+      }, Effect.scoped),
     })
   }),
 )
