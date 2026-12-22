@@ -190,10 +190,9 @@ function probeResponse(message: any, model: string | undefined) {
   return { ...reply, response: { ...reply.response, request_id: message.request_id } }
 }
 
-// One `claude` the SDK started: its flags, its folder, its environment and every message the SDK wrote to it
+// One `claude` the SDK started: its flags, its environment and every message the SDK wrote to it
 export interface Run {
   readonly args: readonly string[]
-  readonly cwd: string | undefined
   readonly env: Record<string, string | undefined>
   readonly received: any[]
   readonly closed: Promise<void>
@@ -219,7 +218,6 @@ export function make(script: readonly Step[], options?: { readonly probes?: bool
     process.once("exit", () => closed.resolve())
     const run: Run = {
       args: options.args,
-      cwd: options.cwd,
       env: options.env,
       received: [],
       closed: closed.promise,
