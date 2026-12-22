@@ -119,18 +119,18 @@ runtime package, endpoint, and first model together.
 
 The `providers` object is keyed by the provider ID used in model references, such as `acme/qwen3-coder`.
 
-| Field | Purpose |
-| --- | --- |
-| `name` | Display name. |
-| `env` | Ordered environment variable names that can provide the credential. |
-| `package` | Runtime provider package. |
-| `canonical` | Built-in provider ID whose catalog defaults this provider inherits. |
-| `compatibility` | API quirks shared by every model of this provider. See [Compatibility](/models#compatibility). |
-| `settings` | Typed OpenCode controls and JSON options passed to the runtime package. |
-| `headers` | String-valued HTTP headers added to requests. |
-| `body` | JSON fields merged into request bodies. |
-| `models` | Models to add or override, keyed by the OpenCode model ID. |
-| `discovery` | Read the models from the gateway's model list. See [Gateway model discovery](#gateway-model-discovery). |
+| Field           | Purpose                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------- |
+| `name`          | Display name.                                                                                           |
+| `env`           | Ordered environment variable names that can provide the credential.                                     |
+| `package`       | Runtime provider package. Defaults to `@opencode/ai/providers/openai-compatible`.                       |
+| `canonical`     | Built-in provider ID whose catalog defaults this provider inherits.                                     |
+| `compatibility` | API quirks shared by every model of this provider. See [Compatibility](/models#compatibility).          |
+| `settings`      | Typed OpenCode controls and JSON options passed to the runtime package.                                 |
+| `headers`       | String-valued HTTP headers added to requests.                                                           |
+| `body`          | JSON fields merged into request bodies.                                                                 |
+| `models`        | Models to add or override, keyed by the OpenCode model ID.                                              |
+| `discovery`     | Read the models from the gateway's model list. See [Gateway model discovery](#gateway-model-discovery). |
 
 ## Endpoint
 
@@ -325,24 +325,24 @@ ID sent to the provider.
 }
 ```
 
-| Field | Purpose |
-| --- | --- |
-| `modelID` | Model or deployment ID sent to the provider. |
-| `name` | Display name. |
-| `family` | Model family used for grouping related models. |
-| `type` | What the model produces: `chat`, `decision`, `image`, `video`, `realtime`, `embedding` or `transcription`. Defaults to `chat`; only chat models are offered for sessions. Realtime models that answer in speech are offered for voice, and set to `disabled: true` they aren't. |
-| `releaseDate` | Release date as `YYYY-MM-DD` or `YYYY-MM`. |
-| `package` | Runtime override for this model. A transcription model names its transcription protocol, such as `@opencode/ai/protocols/openai-transcription`; a realtime model takes none, since voice sessions start through its API. |
-| `realtime` | Voice protocol (`openai-realtime`, `openai-live`, `xai-realtime`, or `gemini-live`), optional supported `transports` (`webrtc`, `websocket`), and optional WebSocket `auth` mode (`ephemeral`, `none`, or `direct`) for custom gateway or local realtime models. |
-| `settings` | Model-level OpenCode controls and package-specific JSON settings. |
-| `headers` | Additional string-valued request headers. |
-| `body` | Additional JSON request body fields. |
-| `capabilities` | Tool support, accepted input and output media types, temperature support, and reasoning controls. |
-| `compatibility` | API quirks for this model, overriding the provider's. See [Compatibility](/models#compatibility). |
-| `variants` | Named variants with their own `settings`, `headers`, and `body`. |
-| `cost` | Input, output, and optional cache pricing per million tokens. |
-| `limit` | Context, input, and output token limits. |
-| `disabled` | Removes the model from selection when `true`. |
+| Field           | Purpose                                                                                                                                                                                                                                                                         |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `modelID`       | Model or deployment ID sent to the provider.                                                                                                                                                                                                                                    |
+| `name`          | Display name.                                                                                                                                                                                                                                                                   |
+| `family`        | Model family used for grouping related models.                                                                                                                                                                                                                                  |
+| `type`          | What the model produces: `chat`, `decision`, `image`, `video`, `realtime`, `embedding` or `transcription`. Defaults to `chat`; only chat models are offered for sessions. Realtime models that answer in speech are offered for voice, and set to `disabled: true` they aren't. |
+| `releaseDate`   | Release date as `YYYY-MM-DD` or `YYYY-MM`.                                                                                                                                                                                                                                      |
+| `package`       | Runtime override for this model. A transcription model names its transcription protocol, such as `@opencode/ai/protocols/openai-transcription`; a realtime model takes none, since voice sessions start through its API.                                                        |
+| `realtime`      | Voice protocol (`openai-realtime`, `openai-live`, `xai-realtime`, or `gemini-live`), optional supported `transports` (`webrtc`, `websocket`), and optional WebSocket `auth` mode (`ephemeral`, `none`, or `direct`) for custom gateway or local realtime models.                |
+| `settings`      | Model-level OpenCode controls and package-specific JSON settings.                                                                                                                                                                                                               |
+| `headers`       | Additional string-valued request headers.                                                                                                                                                                                                                                       |
+| `body`          | Additional JSON request body fields.                                                                                                                                                                                                                                            |
+| `capabilities`  | Tool support, accepted input and output media types, temperature support, and reasoning controls.                                                                                                                                                                               |
+| `compatibility` | API quirks for this model, overriding the provider's. See [Compatibility](/models#compatibility).                                                                                                                                                                               |
+| `variants`      | Named variants with their own `settings`, `headers`, and `body`.                                                                                                                                                                                                                |
+| `cost`          | Input, output, and optional cache pricing per million tokens.                                                                                                                                                                                                                   |
+| `limit`         | Context, input, and output token limits.                                                                                                                                                                                                                                        |
+| `disabled`      | Removes the model from selection when `true`.                                                                                                                                                                                                                                   |
 
 See [Models](/models) for selection, defaults, capabilities, limits, costs, and variants.
 
@@ -976,20 +976,20 @@ the gateway answers. Without `path`, the list is read next to the base URL, here
 }
 ```
 
-| `format` | Reads | Default `path` |
-| --- | --- | --- |
-| `openai` | Model IDs from an OpenAI-style list, following `has_more` and `last_id`. | The base URL's path and `/models` |
-| `openrouter` | Also context and output limits, input modalities, tool and reasoning support, and prices, as OpenRouter and Bifrost list them. | The base URL's path and `/models` |
-| `litellm` | LiteLLM's model info, or its plain list when the key can't read model info. | The base URL's path without `/v1`, and `/v1/model/info` |
+| `format`     | Reads                                                                                                                          | Default `path`                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `openai`     | Model IDs from an OpenAI-style list, following `has_more` and `last_id`.                                                       | The base URL's path and `/models`                       |
+| `openrouter` | Also context and output limits, input modalities, tool and reasoning support, and prices, as OpenRouter and Bifrost list them. | The base URL's path and `/models`                       |
+| `litellm`    | LiteLLM's model info, or its plain list when the key can't read model info.                                                    | The base URL's path without `/v1`, and `/v1/model/info` |
 
 `path` is the URL path on the base URL's host, not appended to the base URL. It can't point at another host. With
 `"baseURL": "https://gw.example.com/openai/v1"`:
 
-| `discovery` | Model list |
-| --- | --- |
-| `{ "format": "openai" }` | `https://gw.example.com/openai/v1/models` |
-| `{ "format": "litellm" }` | `https://gw.example.com/openai/v1/model/info` |
-| `{ "format": "openai", "path": "/models" }` | `https://gw.example.com/models` |
+| `discovery`                                           | Model list                                                         |
+| ----------------------------------------------------- | ------------------------------------------------------------------ |
+| `{ "format": "openai" }`                              | `https://gw.example.com/openai/v1/models`                          |
+| `{ "format": "litellm" }`                             | `https://gw.example.com/openai/v1/model/info`                      |
+| `{ "format": "openai", "path": "/models" }`           | `https://gw.example.com/models`                                    |
 | `{ "format": "openai", "path": "/openai/v1/models" }` | `https://gw.example.com/openai/v1/models`, the same as the default |
 
 Discovery authenticates as chat does: the [identity](/enterprise#company-sign-in)'s token, else the key saved in
@@ -1114,20 +1114,20 @@ for some image models, so disable one that shows up as a chat model:
 Provider and model errors usually identify the failed stage. Check the server process environment and the exact model
 ID before changing packages.
 
-| Error or symptom | Check |
-| --- | --- |
-| `No model is available for session ...` | No enabled model is currently selectable. Finish the provider-specific setup, then choose a model in `/models`. |
-| `Model unavailable: provider/model` | The provider is inactive, the model ID is absent or disabled, or dynamic discovery no longer returns it. For custom aliases, check the `models` map key rather than `modelID`. |
-| `Cannot initialize provider/model: NAME is required to resolve the provider endpoint` | A `${NAME}` placeholder remains in `baseURL`. Set that variable on the OpenCode server or replace the template with a complete endpoint. |
-| `Azure resource name is missing` | Set `providers.azure.settings.resourceName`, `AZURE_RESOURCE_NAME`, or a complete `settings.baseURL`. |
-| Vertex does not appear | Set a resolvable project in provider settings or a supported project variable. ADC alone does not activate the provider. |
-| Bedrock does not appear | Provide a profile or another supported AWS credential-chain input. `AWS_REGION` by itself only selects a region. |
-| Ollama has no models | Confirm the server exposes `/api/tags` and `/api/show` at the path derived from `baseURL`, and that `/api/show` reports the `completion` capability. |
-| `Your Google account doesn't have an eligible Google AI Ultra plan` | Sign in with the Google Account that has the plan, or check it at [ai.dev/ultra](https://ai.dev/ultra). |
-| Copilot has no models | Confirm the active OAuth account has Copilot Chat access. A failed model sync is logged as `failed to sync GitHub Copilot models`. |
-| `Claude Code is not installed` | Install Claude Code, or set `OPENCODE_CLAUDE_PATH` to its path. |
-| `Claude Code is not logged in` | Run `claude auth login`, then connect Claude Agent again. With `configDir`, run the command the error shows for that folder. |
-| `Claude Code ... is too old` | Run `claude update`. |
+| Error or symptom                                                                      | Check                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `No model is available for session ...`                                               | No enabled model is currently selectable. Finish the provider-specific setup, then choose a model in `/models`.                                                                |
+| `Model unavailable: provider/model`                                                   | The provider is inactive, the model ID is absent or disabled, or dynamic discovery no longer returns it. For custom aliases, check the `models` map key rather than `modelID`. |
+| `Cannot initialize provider/model: NAME is required to resolve the provider endpoint` | A `${NAME}` placeholder remains in `baseURL`. Set that variable on the OpenCode server or replace the template with a complete endpoint.                                       |
+| `Azure resource name is missing`                                                      | Set `providers.azure.settings.resourceName`, `AZURE_RESOURCE_NAME`, or a complete `settings.baseURL`.                                                                          |
+| Vertex does not appear                                                                | Set a resolvable project in provider settings or a supported project variable. ADC alone does not activate the provider.                                                       |
+| Bedrock does not appear                                                               | Provide a profile or another supported AWS credential-chain input. `AWS_REGION` by itself only selects a region.                                                               |
+| Ollama has no models                                                                  | Confirm the server exposes `/api/tags` and `/api/show` at the path derived from `baseURL`, and that `/api/show` reports the `completion` capability.                           |
+| `Your Google account doesn't have an eligible Google AI Ultra plan`                   | Sign in with the Google Account that has the plan, or check it at [ai.dev/ultra](https://ai.dev/ultra).                                                                        |
+| Copilot has no models                                                                 | Confirm the active OAuth account has Copilot Chat access. A failed model sync is logged as `failed to sync GitHub Copilot models`.                                             |
+| `Claude Code is not installed`                                                        | Install Claude Code, or set `OPENCODE_CLAUDE_PATH` to its path.                                                                                                                |
+| `Claude Code is not logged in`                                                        | Run `claude auth login`, then connect Claude Agent again. With `configDir`, run the command the error shows for that folder.                                                   |
+| `Claude Code ... is too old`                                                          | Run `claude update`.                                                                                                                                                           |
 
 V2 rejects the retired provider IDs with a direct replacement. Use `azure/<model>` instead of
 `azure-cognitive-services/<model>`, and `google-vertex/<model>` instead of `google-vertex-anthropic/<model>`.

@@ -88,3 +88,28 @@ export function oauthTokenKey(specifier: string): "authToken" | "accessToken" | 
   if (auth === "access-token") return "accessToken"
   return "apiKey"
 }
+
+export function comparePackage(owner: string | undefined, a: string, b: string, preferSet?: ReadonlySet<string>) {
+  if (preferSet) {
+    const prefDiff = Number(preferSet.has(b)) - Number(preferSet.has(a))
+    if (prefDiff !== 0) return prefDiff
+  }
+  if (owner) {
+    const ownDiff = Number(get(b)?.provider === owner) - Number(get(a)?.provider === owner)
+    if (ownDiff !== 0) return ownDiff
+  }
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+export function mostCommon(
+  values: readonly string[],
+  compare: (a: string, b: string) => number = (a, b) => (a < b ? -1 : a > b ? 1 : 0),
+) {
+  const counts = new Map<string, number>()
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
+  return [...counts].reduce<[string, number] | undefined>(
+    (best, entry) =>
+      !best || entry[1] > best[1] || (entry[1] === best[1] && compare(entry[0], best[0]) < 0) ? entry : best,
+    undefined,
+  )?.[0]
+}

@@ -260,7 +260,7 @@ const layer = Layer.effect(
               byType ??= new Map()
               const hit = byType.get(type)
               if (hit) return hit
-              const resolved = resolveTypeDefault(providerID, provider, models, type)
+              const resolved = resolveTypeDefault(providerID, provider, models.values(), type)
               byType.set(type, resolved)
               return resolved
             }
@@ -494,27 +494,10 @@ const EXPECTED_KIND: Partial<Record<Model.Type, PackageKind>> = {
   video: "video",
 }
 
-function mostCommonString(values: readonly string[], owner?: string) {
-  const counts = new Map<string, number>()
-  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
-  return [...counts].reduce<[string, number] | undefined>((best, entry) => {
-    if (!best || entry[1] > best[1]) return entry
-    if (entry[1] < best[1]) return best
-    if (owner) {
-      const ownDiff =
-        Number(ProviderPackages.get(entry[0])?.provider === owner) -
-        Number(ProviderPackages.get(best[0])?.provider === owner)
-      if (ownDiff > 0) return entry
-      if (ownDiff < 0) return best
-    }
-    return entry[0] < best[0] ? entry : best
-  }, undefined)?.[0]
-}
-
-function resolveTypeDefault(
+export function resolveTypeDefault(
   providerID: Provider.ID,
   provider: Provider.Info | undefined,
-  models: ReadonlyMap<ID, Info>,
+  models: Iterable<Info>,
   type: Model.Type,
 ): { readonly package?: string; readonly baseURL?: string } {
   if (type === "realtime") return {}
@@ -524,20 +507,21 @@ function resolveTypeDefault(
     const spec = ProviderPackages.get(Provider.packageName(providerPkg))
     if ((!spec && !Provider.isAISDK(providerPkg)) || spec?.kind === EXPECTED_KIND[type]) return { package: providerPkg }
   }
-  const siblings = Array.from(models.values()).filter(
+  const siblings = Array.from(models).filter(
     (item): item is Info & { readonly package: Provider.Package } =>
       item.enabled && item.type === type && item.package !== undefined && item.package !== "",
   )
   if (siblings.length > 0) {
-    const pkg = mostCommonString(
+    const owner = provider?.canonical ?? providerID
+    const pkg = ProviderPackages.mostCommon(
       siblings.map((item) => item.package),
-      provider?.canonical ?? providerID,
+      (a, b) => ProviderPackages.comparePackage(owner, a, b),
     )
     const matching = siblings.filter((item) => item.package === pkg)
     const urls = matching.map((item) => item.settings?.baseURL)
     const baseURL =
       urls.length > 0 && urls.every((url): url is string => typeof url === "string")
-        ? mostCommonString(urls)
+        ? ProviderPackages.mostCommon(urls)
         : undefined
     return { package: pkg, baseURL }
   }

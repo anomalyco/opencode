@@ -120,9 +120,18 @@ export const Plugin = define({
           const key = JSON.stringify([providerID, id])
           const inherit = !existing || (source?.inherit === true && configured.has(key))
           configured.add(key)
+          const providerInfo = models.provider.get(providerID)?.provider
+          const resolvePackage = (model: Model.Info) =>
+            model.package ??
+            Model.resolveTypeDefault(
+              Provider.ID.make(providerID),
+              providerInfo,
+              models.list(providerID),
+              model.type ?? "chat",
+            ).package
           overlay(
             models,
-            models.provider.get(providerID)?.provider.package,
+            resolvePackage,
             item,
             providerID,
             id,
@@ -136,7 +145,6 @@ export const Plugin = define({
             source.base.variants.length > 0 &&
             models.get(providerID, id)?.package !== source.base.package
           if (
-            (models.get(providerID, id)?.type ?? "chat") === "chat" &&
             config.variants === undefined &&
             config.capabilities?.reasoning === undefined &&
             // Custom models start without variants, so non-empty variants here came from an earlier transform.
@@ -146,7 +154,7 @@ export const Plugin = define({
               model.variants = [
                 ...Variant.resolve({
                   ...model,
-                  package: model.package ?? models.provider.get(providerID)?.provider.package,
+                  package: resolvePackage(model),
                 }),
               ]
             })
@@ -174,8 +182,20 @@ export function integrate(providers: ProviderEditor, document: ConfigIntegration
     const { source } = overlayProvider(providers, providerID, item, document.integrationID)
     // An integration lists the models it routes: each starts again from the catalog and takes the provider's
     // package and URL. Its models are complete here, so later model transforms and config apply on top.
+    const resolvePackage = (model: Model.Info) => {
+      const current = providers.get(providerID)
+      return (
+        model.package ??
+        Model.resolveTypeDefault(
+          Provider.ID.make(providerID),
+          current?.provider,
+          current?.models.values() ?? [],
+          model.type ?? "chat",
+        ).package
+      )
+    }
     for (const [id, config] of Object.entries(item.models ?? {})) {
-      overlay(providers.models, providers.get(providerID)?.provider.package, item, providerID, id, config, {
+      overlay(providers.models, resolvePackage, item, providerID, id, config, {
         base: source?.models.get(config.modelID ?? id) ?? source?.models.get(id),
       })
     }
@@ -223,7 +243,7 @@ function overlayProvider(
 /** Applies one configured model, first resetting it to `inherit.base` when it starts again from the catalog. */
 function overlay(
   models: Pick<ModelEditor, "update">,
-  providerPackage: string | undefined,
+  resolvePackage: (model: Model.Info) => string | undefined,
   item: ConfigProvider.Info,
   providerID: string,
   id: string,
@@ -260,15 +280,12 @@ function overlay(
   models.update(providerID, id, (model) => {
     // Configured reasoning replaces the base variants; configured variants still overlay them below.
     if (config.capabilities?.reasoning !== undefined)
-      model.variants =
-        (model.type ?? "chat") === "chat"
-          ? [
-              ...Variant.resolve(
-                { ...model, package: model.package ?? providerPackage },
-                Variant.supports(config.capabilities.reasoning),
-              ),
-            ]
-          : []
+      model.variants = [
+        ...Variant.resolve(
+          { ...model, package: resolvePackage(model) },
+          Variant.supports(config.capabilities.reasoning),
+        ),
+      ]
     if (config.variants !== undefined) {
       model.variants ??= []
       for (const variant of config.variants) {
