@@ -1,11 +1,12 @@
 //! Browser SSE timer guards, event-loop yield, idle race, `Retry-After` parsing, and
 //! interruptible retry sleeps for `wasm32` event streams.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 use wasm_bindgen::JsValue;
+use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen_futures::JsFuture;
 
 use super::lifecycle::{
@@ -27,7 +28,6 @@ pub(super) fn wait_until_resumed(control: &Rc<RefCell<PageControl>>) -> BoxFutur
         }
     })
 }
-use super::machine::ClockSample;
 use crate::async_task::BoxFuture;
 use crate::wire_error::{WireKind, parse_retry_after};
 
@@ -86,53 +86,244 @@ pub(super) async fn yield_main_thread() {
     JsFuture::from(timer).await.ok();
 }
 
-fn is_idle_sentinel(answer: &Result<JsValue, JsValue>) -> bool {
-    matches!(answer, Ok(v) if v.as_string().as_deref() == Some("idle"))
+// Per-`AbortController` lazy-deadline idle watchdog. Steady-state streaming reads whose
+// deadline does not move earlier than the already-armed `setTimeout` skip both `clearTimeout`
+// and `setTimeout`; when the single timer fires early it re-arms for the remaining window, and
+// when expired it runs the same microtask re-race and post-sleep `setTimeout(0)` grace turn.
+// Timeouts reject with a module-private `Symbol` so fulfilled values (including `"idle"`) pass
+// through directly without a wrapper object or `as_string()` check on the hot path.
+#[wasm_bindgen(inline_js = r#"
+const IDLE = Symbol('idle');
+const WATCHDOGS = new WeakMap();
+
+function clearMainTimer(wd) {
+  if (wd.timerId !== null) {
+    clearTimeout(wd.timerId);
+    wd.timerId = null;
+    wd.timerDeadline = Infinity;
+  }
 }
 
-/// Cold idle-timeout confirmation tail outlined behind `Pin<Box<dyn Future>>` (via [`BoxFuture`],
-/// `!Send` on `wasm32`) so [`with_idle`]'s non-timeout fast path keeps 1 `JsFuture` suspension
-/// point and skips boxing the confirmation tail unless the idle timer fires.
-///
-/// Preserves the microtask re-race, the post-sleep/throttled-tab `setTimeout(0)` grace turn, and
-/// [`ClearTimeout`] RAII disarming across `.await`.
+function clearGraceTimer(wd) {
+  if (wd.graceId !== null) {
+    clearTimeout(wd.graceId);
+    wd.graceId = null;
+  }
+}
+
+function isStale(wd, active) {
+  return active.settled || wd.active !== active || wd.aborted;
+}
+
+function abortReason(signal) {
+  try {
+    if (signal && signal.reason !== undefined) return signal.reason;
+  } catch {}
+  return new Error('aborted');
+}
+
+function clampDelta(now, start) {
+  const delta = now - start;
+  return Number.isFinite(delta) && delta > 0 ? Math.floor(delta) : 0;
+}
+
+function finishIdle(wd, active) {
+  if (isStale(wd, active)) return;
+  active.settled = true;
+  wd.active = null;
+  clearGraceTimer(wd);
+  const controller = active.controller;
+  active.controller = null;
+  try {
+    controller.abort();
+  } catch {}
+  active.reject(IDLE);
+}
+
+function onAbort(wd, signal) {
+  wd.aborted = true;
+  clearMainTimer(wd);
+  clearGraceTimer(wd);
+  const active = wd.active;
+  if (!active || active.settled) return;
+  active.settled = true;
+  wd.active = null;
+  active.controller = null;
+  active.reject(abortReason(signal));
+}
+
+function onTick(wd) {
+  wd.timerId = null;
+  wd.timerDeadline = Infinity;
+  const active = wd.active;
+  if (!active || active.settled || wd.aborted) return;
+  const nowMono = performance.now();
+  const monoMs = clampDelta(nowMono, active.monoStart);
+  if (monoMs < active.idleMs) {
+    const rem = Math.ceil(active.idleMs - monoMs);
+    wd.timerDeadline = nowMono + rem;
+    wd.timerId = setTimeout(wd.tick, rem);
+    return;
+  }
+  // Yield one microtask tick plus one resolution turn so a Fetch chunk already buffered on the
+  // same wake turn settles before declaring an idle timeout.
+  Promise.resolve().then(() => {
+    if (isStale(wd, active)) return;
+    Promise.resolve().then(() => {
+      if (isStale(wd, active)) return;
+      const signal = active.controller && active.controller.signal;
+      if (active.idleMs >= 5000 && !(signal && signal.aborted)) {
+        const postMono = clampDelta(performance.now(), active.monoStart);
+        const postWall = clampDelta(Date.now(), active.wallStart);
+        const sleepJump = postWall - postMono;
+        const elapsed = postMono > postWall ? postMono : postWall;
+        if (sleepJump >= 2000 || elapsed >= active.idleMs + 2000) {
+          clearGraceTimer(wd);
+          wd.graceId = setTimeout(() => {
+            wd.graceId = null;
+            finishIdle(wd, active);
+          }, 0);
+          return;
+        }
+      }
+      finishIdle(wd, active);
+    });
+  });
+}
+
+export function raceReadWithIdle(promise, idleMs, controller, seq) {
+  let wd = WATCHDOGS.get(controller);
+  const signal = controller.signal;
+  if (!wd) {
+    wd = {
+      active: null,
+      timerId: null,
+      timerDeadline: Infinity,
+      graceId: null,
+      aborted: Boolean(signal && signal.aborted),
+      tick: null,
+    };
+    wd.tick = () => onTick(wd);
+    WATCHDOGS.set(controller, wd);
+    if (!wd.aborted && signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', () => onAbort(wd, signal), { once: true });
+    }
+  } else if (!wd.aborted && signal && signal.aborted) {
+    wd.aborted = true;
+    clearMainTimer(wd);
+  }
+  clearGraceTimer(wd);
+  const ms = idleMs > 0 ? idleMs : 0;
+  const monoStart = performance.now();
+  const wallStart = Date.now();
+  return new Promise((resolve, reject) => {
+    const active = {
+      seq,
+      monoStart,
+      wallStart,
+      idleMs: ms,
+      settled: false,
+      controller,
+      reject,
+    };
+    promise.then(
+      (value) => {
+        if (active.settled) return;
+        active.settled = true;
+        active.controller = null;
+        if (wd.active === active) {
+          wd.active = null;
+          clearGraceTimer(wd);
+        }
+        resolve(value);
+      },
+      (err) => {
+        if (active.settled) return;
+        active.settled = true;
+        active.controller = null;
+        if (wd.active === active) {
+          wd.active = null;
+          clearGraceTimer(wd);
+        }
+        reject(err);
+      },
+    );
+    if (wd.aborted) {
+      wd.active = null;
+      Promise.resolve().then(() => {
+        if (active.settled) return;
+        active.settled = true;
+        active.controller = null;
+        reject(abortReason(signal));
+      });
+      return;
+    }
+    wd.active = active;
+    const wantDeadline = monoStart + ms;
+    if (wd.timerId === null || wantDeadline < wd.timerDeadline) {
+      clearMainTimer(wd);
+      wd.timerDeadline = wantDeadline;
+      wd.timerId = setTimeout(wd.tick, ms);
+    }
+  });
+}
+
+export function cancelReadIdle(controller, seq) {
+  const wd = WATCHDOGS.get(controller);
+  if (!wd || !wd.active || wd.active.seq !== seq) return;
+  wd.active.settled = true;
+  wd.active.controller = null;
+  wd.active = null;
+  clearMainTimer(wd);
+  clearGraceTimer(wd);
+}
+
+export function isIdleSentinel(value) {
+  return value === IDLE;
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = raceReadWithIdle)]
+    fn race_read_with_idle(
+        promise: &js_sys::Promise,
+        idle_ms: u32,
+        controller: &web_sys::AbortController,
+        seq: u32,
+    ) -> js_sys::Promise;
+
+    #[wasm_bindgen(js_name = cancelReadIdle)]
+    fn cancel_read_idle(controller: &web_sys::AbortController, seq: u32);
+
+    #[wasm_bindgen(js_name = isIdleSentinel)]
+    fn is_idle_sentinel(value: &JsValue) -> bool;
+}
+
+thread_local! {
+    static NEXT_IDLE_SEQ: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Disarms the active JS watchdog slot if a caller drops [`with_idle`] before settlement without
+/// aborting `abort`. Left disarmed (`seq = None`) on normal settlement so subsequent reads on the
+/// same `AbortController` reuse the armed timer without crossing back into JS.
+struct CancelIdle<'a> {
+    abort: &'a web_sys::AbortController,
+    seq: Option<u32>,
+}
+
+impl Drop for CancelIdle<'_> {
+    fn drop(&mut self) {
+        if let Some(seq) = self.seq {
+            cancel_read_idle(self.abort, seq);
+        }
+    }
+}
+
 #[cold]
 #[inline(never)]
-fn confirm_idle_timeout(
-    promise: js_sys::Promise,
-    idle: Duration,
-    started: ClockSample,
-    abort: &web_sys::AbortController,
-) -> BoxFuture<'_, Result<JsValue, JsValue>> {
-    Box::pin(async move {
-        // Yield one microtask tick before declaring an idle abort so a Fetch chunk already
-        // buffered on the same wake turn wins the race instead of killing a healthy stream.
-        JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await.ok();
-        let check = js_sys::Promise::resolve(&JsValue::from_str("idle"));
-        let mut answer = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&promise, &check))).await;
-        // On a sleeping laptop or throttled background tab (`Date.now()` jumped past
-        // `performance.now()`, or a long idle timer overshot by >= 2 s), yield one macrotask turn
-        // (`setTimeout(0)`) so queued Fetch IPC chunks and wake lifecycle events land first.
-        if is_idle_sentinel(&answer) && idle >= Duration::from_secs(5) && !abort.signal().aborted() {
-            let now = ClockSample::now();
-            let idle_ms = idle.as_millis().min(u64::MAX as u128) as u64;
-            let woke_from_sleep = now.sleep_jump_ms(started) >= 2_000 || now.elapsed_ms_since(started) >= idle_ms.saturating_add(2_000);
-            if woke_from_sleep {
-                let mut grace_handle = None;
-                let grace = js_sys::Promise::new(&mut |resolve, _| {
-                    grace_handle = web_sys::window().and_then(|w| {
-                        w.set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, 0, &JsValue::from_str("idle")).ok()
-                    });
-                    if grace_handle.is_none() {
-                        resolve.call1(&JsValue::NULL, &JsValue::from_str("idle")).ok();
-                    }
-                });
-                let _clear_grace = ClearTimeout(grace_handle);
-                answer = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&promise, &grace))).await;
-            }
-        }
-        answer
-    })
+fn format_js_error(err: &JsValue) -> String {
+    err.as_string()
+        .or_else(|| js_sys::Reflect::get(err, &"message".into()).ok().and_then(|m| m.as_string()))
+        .unwrap_or_else(|| "connection failed".into())
 }
 
 /// `promise`, or a timeout (aborting the request) after `idle` without an answer: `Ok(TimedOut)`;
@@ -144,33 +335,23 @@ pub(super) fn with_idle(
     abort: &web_sys::AbortController,
 ) -> BoxFuture<'_, Result<JsValue, Result<WireKind, String>>> {
     Box::pin(async move {
-        let started = ClockSample::now();
-        let mut handle = None;
-        let ms = idle.as_millis().min(i32::MAX as u128) as i32;
-        let timer = js_sys::Promise::new(&mut |resolve, _| {
-            handle = web_sys::window().and_then(|w| w.set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, ms, &JsValue::from_str("idle")).ok());
-            if handle.is_none() {
-                resolve.call1(&JsValue::NULL, &JsValue::from_str("idle")).ok();
-            }
+        let seq = NEXT_IDLE_SEQ.with(|next| {
+            let seq = next.get().wrapping_add(1);
+            next.set(seq);
+            seq
         });
-        let _clear = ClearTimeout(handle);
-        let raced = js_sys::Promise::race(&js_sys::Array::of2(&promise, &timer));
-        let mut answer = JsFuture::from(raced).await;
-        if is_idle_sentinel(&answer) {
-            answer = confirm_idle_timeout(promise, idle, started, abort).await;
-        }
+        let ms = idle.as_millis().min(i32::MAX as u128) as u32;
+        let mut cancel = CancelIdle { abort, seq: Some(seq) };
+        let raced = race_read_with_idle(&promise, ms, abort, seq);
+        drop(promise);
+        let answer = JsFuture::from(raced).await;
+        cancel.seq = None;
         match answer {
-            Ok(v) if v.as_string().as_deref() == Some("idle") => {
-                abort.abort();
-                Err(Ok(WireKind::TimedOut))
-            }
             Ok(v) => Ok(v),
+            Err(e) if is_idle_sentinel(&e) => Err(Ok(WireKind::TimedOut)),
             Err(e) => {
                 abort.abort();
-                Err(Err(e
-                    .as_string()
-                    .or_else(|| js_sys::Reflect::get(&e, &"message".into()).ok().and_then(|m| m.as_string()))
-                    .unwrap_or_else(|| "connection failed".into())))
+                Err(Err(format_js_error(&e)))
             }
         }
     })
