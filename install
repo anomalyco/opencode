@@ -126,7 +126,9 @@ else
       fi
 
       if command -v ldd >/dev/null 2>&1; then
-        if ldd --version 2>&1 | grep -qi musl; then
+        # musl's ldd exits 1 for --version, which would fail the pipeline under pipefail.
+        ldd_version=$(ldd --version 2>&1 || true)
+        if grep -qi musl <<<"$ldd_version"; then
           is_musl=true
         fi
       fi
