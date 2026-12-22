@@ -12,9 +12,7 @@ use serde_json::{Value, json};
 
 use crate::host::SettingsHost;
 use crate::jobs::SettingsRequest;
-use crate::pages::projects;
-
-use super::{Field, active_project_id, patch, patch_request, project_by_id, save_failed};
+use super::{Field, ProjectHost, active_project_id, patch, patch_request, project_by_id, project_name_op, save_failed};
 
 const MAX_ICON_BYTES: usize = 8 << 20;
 
@@ -70,7 +68,7 @@ pub(super) fn view(s: &dyn SettingsHost, p: &Pal, x: &Project) -> El {
     if x.icon.source(&x.id).is_some() {
         return s.project_avatar_image(p, x, 32.0);
     }
-    let name = projects::name(x);
+    let name = project_name_op(x);
     tile(p, name.chars().next().map(String::from).as_deref().unwrap_or(""), variant(&x.icon.color), 32.0, 16.0)
 }
 
@@ -82,7 +80,7 @@ fn drop_icon_files(s: &mut dyn SettingsHost, files: &[rune::FileHandle], _tx: &m
     queue_icon(s, server, &id, &color, handle);
 }
 
-pub(super) fn icon_button<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
+pub(super) fn icon_button<H: ProjectHost>(s: &dyn SettingsHost, p: &Pal, x: &Project) -> El {
     let custom = !x.icon.override_url.is_empty();
     let veil = el()
         .key("project-settings-icon-overlay")
@@ -110,16 +108,20 @@ pub(super) fn icon_button<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project
         .hover_group_focus()
         .hover_motion(opencode_ui::style::HOVER_FADE, opencode_ui::style::HOVER_FADE)
         .on_press(move |s: &mut H, tx: &mut Tx| {
-            tx.instant();
-            let server = s.active_server_key();
-            let color = project_by_id(s, &id).map(|p| p.icon.color.clone()).unwrap_or_default();
-            if custom {
-                set_icon(s, server, &id, &color, None);
-            } else {
-                choose_icon::<H>(server, &id, color.into(), tx);
-            }
+            <H as ProjectHost>::with_host_mut(s, |h| {
+                tx.instant();
+                let server = h.active_server_key();
+                let color = project_by_id(h, &id).map(|p| p.icon.color.clone()).unwrap_or_default();
+                if custom {
+                    set_icon(h, server, &id, &color, None);
+                } else {
+                    choose_icon::<H>(server, &id, color, tx);
+                }
+            });
         })
-        .on_drop_file_handles(|s: &mut H, files: &[rune::FileHandle], tx: &mut Tx| drop_icon_files(s, files, tx))
+        .on_drop_file_handles(|s: &mut H, files: &[rune::FileHandle], tx: &mut Tx| {
+            <H as ProjectHost>::with_host_mut(s, |h| drop_icon_files(h, files, tx));
+        })
         .child(inner);
     let button = if failed { button.box_shadow(Pal::ring_out(p.danger)) } else { button };
     col().items_end().gap(6.0).child(button).children(failed.then(|| save_failed::<H>(p, Field::Icon)))
@@ -133,7 +135,7 @@ fn pick_color(s: &mut dyn SettingsHost, id: &str, color_idx: usize, selected: bo
     patch(s, server, &x.id, Field::Icon, icon_patch(color, &x.icon.override_url));
 }
 
-pub(super) fn colors<H: SettingsHost + 'static>(p: &Pal, x: &Project) -> El {
+pub(super) fn colors<H: ProjectHost>(p: &Pal, x: &Project) -> El {
     let chosen = if !x.icon.color.is_empty() { variant(&x.icon.color) } else { 8 };
     COLORS.iter().enumerate().fold(row().key("settings-project-color-list").gap(8.0).justify_end().wrap(), |r, (i, name)| {
         let selected = i == chosen;
@@ -146,7 +148,7 @@ pub(super) fn colors<H: SettingsHost + 'static>(p: &Pal, x: &Project) -> El {
             .size(20.0, 20.0)
             .radius(6.0)
             .focus_default(p)
-            .on_press(move |s: &mut H, tx: &mut Tx| pick_color(s, &id, i, selected, tx));
+            .on_press(move |s: &mut H, tx: &mut Tx| <H as ProjectHost>::with_host_mut(s, |h| pick_color(h, &id, i, selected, tx)));
         // Selection is a neutral ring and focus the shared outline, so the two stay apart (`project.css`, opencode#64909);
         // unselected swatches fade in the `border-strong` double ring on hover over 120 ms (`project.css:341-346`).
         let swatch = if selected {
@@ -165,17 +167,19 @@ pub(super) fn colors<H: SettingsHost + 'static>(p: &Pal, x: &Project) -> El {
     })
 }
 
-fn choose_icon<H: SettingsHost + 'static>(server: ServerKey, id: &str, color: String, tx: &mut Tx) {
+fn choose_icon<H: ProjectHost>(server: ServerKey, id: &str, color: String, tx: &mut Tx) {
     let id = id.to_owned();
     let options = rune::FileDialogOptions { title: t!("dialog.project.edit.icon.alt").into(), ..Default::default() }
         .filter(t!("rune.dialog.images"), &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
-    tx.pick_file(options, move |s: &mut H, result, _tx: &mut Tx| match result {
-        Ok(Some(handle)) => queue_icon(s, server, &id, &color, handle),
-        Ok(None) => {}
-        Err(e) => {
-            mark_icon_failed(s, &server, &id);
-            s.toast_fail(t!("rune.status.filePickerFailed").into(), e.to_string());
-        }
+    tx.pick_file(options, move |s: &mut H, result, _tx: &mut Tx| {
+        <H as ProjectHost>::with_host_mut(s, |h| match result {
+            Ok(Some(handle)) => queue_icon(h, server, &id, &color, handle),
+            Ok(None) => {}
+            Err(e) => {
+                mark_icon_failed(h, &server, &id);
+                h.toast_fail(t!("rune.status.filePickerFailed").into(), e.to_string());
+            }
+        });
     });
 }
 
@@ -228,7 +232,7 @@ fn queue_icon(s: &mut dyn SettingsHost, server: ServerKey, id: &str, color: &str
     patch_request(s, server, id, Field::Icon, request);
 }
 
-pub(crate) async fn read_icon_patch(color: &str, mime: &'static str, handle: &rune::FileHandle) -> Option<Value> {
+pub(super) async fn read_icon_patch_impl(color: &str, mime: &'static str, handle: &rune::FileHandle) -> Option<Value> {
     let bytes = handle.read_range(0, MAX_ICON_BYTES + 1).await.ok()?;
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
         return None;

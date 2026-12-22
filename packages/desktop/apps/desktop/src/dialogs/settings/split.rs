@@ -270,9 +270,30 @@ fn about_info_impl(s: &App) -> AboutInfo {
 
 fn spawn_job_impl(s: &mut App, job: SettingsJob) {
     let run = |s: &mut App, request| {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let guard = matches!(request, opencode_feature_settings::SettingsRequest::LoadAgentModels { .. })
+            .then(pages::project::split_bridge::begin_agent_models_load);
         s.job_async(move |srv| async move {
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            let reply = match request {
+                opencode_feature_settings::SettingsRequest::LoadAgentModels { key } if !pages::project::split_bridge::is_ready() => {
+                    let start_gen = guard.as_ref().map_or(0, pages::project::split_bridge::AgentModelsLoadGuard::start_gen);
+                    let snapshot = srv.get_json_with("/api/config", |b| pages::project::split_bridge::parse_or_stash_agent_models(&key, start_gen, b)).await.ok().flatten();
+                    opencode_feature_settings::SettingsReply::AgentModelsLoaded { key, snapshot }
+                }
+                other => execute_request(&srv, other).await,
+            };
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             let reply = execute_request(&srv, request).await;
-            Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
+            Box::new(move |s: &mut App, tx: &mut Tx| {
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                match reply {
+                    opencode_feature_settings::SettingsReply::AgentModelsLoaded { key, snapshot } => pages::project::split_bridge::apply_agent_models_reply(s, key, snapshot, guard, tx),
+                    other => apply_reply(s, other, tx),
+                }
+                #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+                apply_reply(s, reply, tx);
+            }) as Apply
         });
     };
     match job {

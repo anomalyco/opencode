@@ -4,7 +4,9 @@
 //! subagents) and background tasks (`title`), plus the fallback Title generation model card on
 //! Settings > Models while the Model roles experiment is switched off.
 
+#[cfg(target_arch = "wasm32")] use std::any::Any;
 use std::collections::HashMap;
+#[cfg(target_arch = "wasm32")] use std::marker::PhantomData;
 
 use opencode_i18n::t;
 use opencode_kit::json::__serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -12,18 +14,45 @@ use opencode_kit::json::lenient::{
     KeyStr, StrictIgnored, StrictLenientBool, StrictLenientStr, StrictLenientString, lenient_arms,
     strict_drain_map, strict_drain_seq, strict_map,
 };
+use opencode_kit::model::Model;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
+#[cfg(not(target_arch = "wasm32"))] use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
+#[cfg(target_arch = "wasm32")] use opencode_ui::popup::{Item, Menu, PopupHost};
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Align, Color, El, TextStyle, Tx, col, icon, row, text};
+#[cfg(not(target_arch = "wasm32"))] use rune::{Align, Color, El, TextStyle, Tx, col, icon, row, text};
+#[cfg(target_arch = "wasm32")] use rune::{Align, Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{header_with, page_with, revealable, section};
+#[cfg(target_arch = "wasm32")] use super::project::split_bridge;
+#[cfg(not(target_arch = "wasm32"))] use super::{header_with, page_with, revealable, section};
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
-use crate::pages::models::group_models;
+#[cfg(not(target_arch = "wasm32"))] use crate::pages::models::group_models;
+
+#[cfg(not(target_arch = "wasm32"))] fn group_models_op<'a>(m: &'a [Model], q: &str) -> Vec<(String, Vec<&'a Model>)> { group_models(m, q) }
+#[cfg(target_arch = "wasm32")] fn group_models_op<'a>(m: &'a [Model], q: &str) -> Vec<(String, Vec<&'a Model>)> { split_bridge::group_models(m, q) }
+#[cfg(not(target_arch = "wasm32"))] fn select_op(s: &mut dyn SettingsHost, id: String, v: String) { select(s, id, v); }
+#[cfg(target_arch = "wasm32")] fn select_op(s: &mut dyn SettingsHost, id: String, v: String) { split_bridge::roles_select(s, id, v); }
+#[cfg(not(target_arch = "wasm32"))] fn header_with_op(p: &Pal, t: &str, d: &str, a: Option<El>) -> El { header_with(p, t, d, a) }
+#[cfg(target_arch = "wasm32")] fn header_with_op(p: &Pal, t: &str, d: &str, a: Option<El>) -> El { split_bridge::header_with_ops(p, t, d, a) }
+#[cfg(not(target_arch = "wasm32"))] fn page_with_op(p: &Pal, k: &str, h: El, b: El, s: bool) -> El { page_with(p, k, h, b, s) }
+#[cfg(target_arch = "wasm32")] fn page_with_op(p: &Pal, k: &str, h: El, b: El, s: bool) -> El { split_bridge::page_with_ops(p, k, h, b, s) }
+#[cfg(not(target_arch = "wasm32"))] fn section_op(p: &Pal, k: &str, t: Option<&str>, c: El) -> El { section(p, k, t, c) }
+#[cfg(target_arch = "wasm32")] fn section_op(p: &Pal, k: &str, t: Option<&str>, c: El) -> El { split_bridge::section_ops(p, k, t, c) }
+#[cfg(not(target_arch = "wasm32"))] fn revealable_op(s: &dyn SettingsHost, p: &Pal, t: &str, i: f32, r: El) -> El { revealable(s, p, t, i, r) }
+#[cfg(target_arch = "wasm32")] fn revealable_op(s: &dyn SettingsHost, p: &Pal, t: &str, i: f32, r: El) -> El { split_bridge::revealable(s, p, t, i, r) }
+#[cfg(not(target_arch = "wasm32"))] fn rows_wrap_op() -> bool { crate::rows_wrap() }
+#[cfg(target_arch = "wasm32")] fn rows_wrap_op() -> bool { split_bridge::rows_wrap() }
+#[cfg(not(target_arch = "wasm32"))] fn list_op(p: &Pal, k: &str, r: Vec<El>) -> El { crate::list(p, k, r) }
+#[cfg(target_arch = "wasm32")] fn list_op(p: &Pal, k: &str, r: Vec<El>) -> El { split_bridge::list(p, k, r) }
+#[cfg(not(target_arch = "wasm32"))] fn setting_op(p: &Pal, k: &str, t: &str, d: &str, c: El) -> El { crate::setting(p, k, t, d, c) }
+#[cfg(target_arch = "wasm32")] fn setting_op(p: &Pal, k: &str, t: &str, d: &str, c: El) -> El { split_bridge::setting(p, k, t, d, c) }
+#[cfg(not(target_arch = "wasm32"))] fn setting_with_op(p: &Pal, k: &str, t: &str, a: El, c: El, m: bool) -> El { crate::setting_with(p, k, t, a, c, m) }
+#[cfg(target_arch = "wasm32")] fn setting_with_op(p: &Pal, k: &str, t: &str, a: El, c: El, m: bool) -> El { split_bridge::setting_with(p, k, t, a, c, m) }
+#[cfg(not(target_arch = "wasm32"))] fn about_op(p: &Pal, w: &str) -> El { crate::about(p, w) }
+#[cfg(target_arch = "wasm32")] fn about_op(p: &Pal, w: &str) -> El { split_bridge::about(p, w) }
 
 const CTRL: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
 
@@ -88,6 +117,7 @@ impl Default for Snapshot {
     }
 }
 
+#[inline]
 fn default_subagents() -> Vec<SubagentEntry> {
     BuiltinSubagent::ALL
         .into_iter()
@@ -314,9 +344,11 @@ impl<'de> Deserialize<'de> for WireGlobalAgentModels {
 /// Streams `GET /api/config` JSON bytes directly into a global agent models [`Snapshot`] without
 /// building a `serde_json::Value` DOM (returning `None` for non-array roots).
 pub fn parse_global_agent_models_bytes(bytes: &[u8]) -> Result<Option<Snapshot>, String> {
-    opencode_kit::json::from_slice::<WireGlobalAgentModels>(bytes)
-        .map(|r| r.0)
-        .map_err(|e| e.to_string())
+    #[cfg(target_arch = "wasm32")] { split_bridge::parse_global_agent_models_bytes(bytes) }
+    #[cfg(not(target_arch = "wasm32"))] { parse_global_agent_models_bytes_impl(bytes) }
+}
+pub(super) fn parse_global_agent_models_bytes_impl(bytes: &[u8]) -> Result<Option<Snapshot>, String> {
+    opencode_kit::json::from_slice::<WireGlobalAgentModels>(bytes).map(|r| r.0).map_err(|e| e.to_string())
 }
 
 /// Per-server cached global agent models and visible subagents for Settings > Roles and Models.
@@ -378,7 +410,7 @@ fn build_menu(s: &dyn SettingsHost, agent_id: &str, select_label: &str, default_
         .item(Item::new("", default_label.to_owned()).checked(current.is_empty()));
 
     // Allow picking any connected model for title generation or subagents, even ones hidden from the primary coding picker.
-    let groups = group_models(s.models(), "");
+    let groups = group_models_op(s.models(), "");
     if groups.is_empty() {
         return menu;
     }
@@ -437,15 +469,16 @@ const _: Option<&dyn RoleRowOps> = None;
 fn on_role_pick(s: &mut dyn SettingsHost, agent_id: &str, picked: Option<&str>, tx: &mut Tx) {
     if let Some(val) = picked {
         tx.instant();
-        select(s, agent_id.to_owned(), val.to_owned());
+        select_op(s, agent_id.to_owned(), val.to_owned());
     }
 }
 
 fn on_role_reset(s: &mut dyn SettingsHost, agent_id: &str, tx: &mut Tx) {
     tx.instant();
-    select(s, agent_id.to_owned(), String::new());
+    select_op(s, agent_id.to_owned(), String::new());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<H: SettingsHost + PopupHost + 'static> RoleRowOps for H {
     fn menu_open(&self, anchor: &str) -> bool {
         self.popup().open_at(anchor)
@@ -469,6 +502,29 @@ impl<H: SettingsHost + PopupHost + 'static> RoleRowOps for H {
 
     fn wire_reset(&self, reset: El, agent_id: String) -> El {
         reset.on_press(move |s: &mut H, tx: &mut Tx| on_role_reset(s, &agent_id, tx))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+struct WasmRoleRowOps<'a, H> { host: &'a dyn Any, _marker: PhantomData<fn() -> H> }
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> RoleRowOps for WasmRoleRowOps<'_, H> {
+    fn menu_open(&self, anchor: &str) -> bool { split_bridge::menu_open(self.host, anchor) }
+    fn switcher(&self, p: &Pal) -> Option<El> { split_bridge::servers_switcher(self.host, p) }
+    fn wire_trigger(&self, trigger: El, args: RoleTriggerArgs) -> El {
+        let RoleTriggerArgs { anchor, agent_id, select_label, default_label } = args;
+        let anchor_open = anchor.clone();
+        split_bridge::wire_menu_button(trigger, anchor, Box::new(move |s: &mut dyn Any, tx: &mut Tx| {
+            let Some(h) = split_bridge::as_settings_host(s) else { return };
+            let menu = build_menu(h, &agent_id, &select_label, &default_label);
+            let agent_id = agent_id.clone();
+            split_bridge::popup_open(s, menu, anchor_open.clone(), tx, Box::new(move |s: &mut dyn Any, picked: Option<&str>, tx: &mut Tx| {
+                split_bridge::with_settings_host_mut(s, |h| on_role_pick(h, &agent_id, picked, tx));
+            }));
+        }))
+    }
+    fn wire_reset(&self, reset: El, agent_id: String) -> El {
+        reset.on_press(move |s: &mut H, tx: &mut Tx| split_bridge::with_settings_host_mut(s, |h| on_role_reset(h, &agent_id, tx)))
     }
 }
 
@@ -557,23 +613,16 @@ fn role_model_row_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal, spe
         .gap(8.0)
         .children(reset)
         .child(trigger);
-    if !crate::rows_wrap() {
+    if !rows_wrap_op() {
         control = control.max_w(400.0);
     }
 
     let row_el = if spec.clamp_description {
-        crate::setting_with(
-            p,
-            &spec.target,
-            &spec.title,
-            crate::about(p, &spec.description).wrap().max_lines(2),
-            control,
-            true,
-        )
+        setting_with_op(p, &spec.target, &spec.title, about_op(p, &spec.description).wrap().max_lines(2), control, true)
     } else {
-        crate::setting(p, &spec.target, &spec.title, &spec.description, control)
+        setting_op(p, &spec.target, &spec.title, &spec.description, control)
     };
-    revealable(s, p, &spec.target, 20.0, row_el)
+    revealable_op(s, p, &spec.target, 20.0, row_el)
 }
 
 #[inline(never)]
@@ -601,14 +650,21 @@ fn title_model_section_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal
         .key("settings-models-preferences")
         .w_full()
         .mb(12.0)
-        .child(crate::list(p, "settings-models-title-model-list", vec![title_model_row(s, ops, p)]))
+        .child(list_op(p, "settings-models-title-model-list", vec![title_model_row(s, ops, p)]))
 }
 
 /// Fallback title generation card on Settings > Models while the Model roles experiment is off
 /// (`TitleModelPreference`, `roles.tsx`).
 #[inline]
 pub fn title_model_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    title_model_section_inner(s, s, p)
+    #[cfg(target_arch = "wasm32")] { split_bridge::title_model_section(s, p) }
+    #[cfg(not(target_arch = "wasm32"))] { title_model_section_inner(s, s, p) }
+}
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(super) fn title_model_section_any<H: 'static>(host: &dyn Any, p: &Pal) -> El {
+    let Some(s) = split_bridge::as_settings_host(host) else { return el() };
+    title_model_section_inner(s, &WasmRoleRowOps::<H> { host, _marker: PhantomData }, p)
 }
 
 fn subagent_title(entry: &SubagentEntry) -> String {
@@ -658,30 +714,22 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal) -> El {
                 )
             })
             .collect();
-        body = body.child(section(
-            p,
-            "settings-roles-subagents",
-            Some(t!("settings.roles.section.subagents")),
-            crate::list(p, "settings-roles-subagents-list", rows),
-        ));
+        body = body.child(section_op(p, "settings-roles-subagents", Some(t!("settings.roles.section.subagents")), list_op(p, "settings-roles-subagents-list", rows)));
     }
-    body = body.child(section(
-        p,
-        "settings-roles-background",
-        Some(t!("settings.roles.section.background")),
-        crate::list(p, "settings-roles-background-list", vec![title_model_row(s, ops, p)]),
-    ));
-    let header = header_with(
-        p,
-        t!("settings.roles.title"),
-        t!("settings.roles.description"),
-        ops.switcher(p),
-    );
-    page_with(p, "settings-roles-page", header, body, true)
+    body = body.child(section_op(p, "settings-roles-background", Some(t!("settings.roles.section.background")), list_op(p, "settings-roles-background-list", vec![title_model_row(s, ops, p)])));
+    let header = header_with_op(p, t!("settings.roles.title"), t!("settings.roles.description"), ops.switcher(p));
+    page_with_op(p, "settings-roles-page", header, body, true)
 }
 
 /// Settings > Roles (`SettingsRoles`, `roles.tsx`): subagents section + background tasks section.
 #[inline]
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    view_inner(s, s, p)
+    #[cfg(target_arch = "wasm32")] { split_bridge::roles_view(s, p) }
+    #[cfg(not(target_arch = "wasm32"))] { view_inner(s, s, p) }
+}
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(super) fn view_any<H: 'static>(host: &dyn Any, p: &Pal) -> El {
+    let Some(s) = split_bridge::as_settings_host(host) else { return el() };
+    view_inner(s, &WasmRoleRowOps::<H> { host, _marker: PhantomData }, p)
 }

@@ -409,11 +409,40 @@ fn note_pending_title_model_highlight(s: &dyn SettingsHost) {
     PENDING_TITLE_MODEL_HIGHLIGHT.set(next);
 }
 
+/// Clears a deferred `settings-title-model` highlight once `settings_projects` has replayed it.
+pub(crate) fn clear_pending_title_model_highlight() {
+    PENDING_TITLE_MODEL_HIGHLIGHT.set(DeferredHighlight::None);
+}
+
+/// Returns `true` when `settings_models` already cancelled the currently active
+/// `settings-title-model` highlight (clearing `Cancelled` on a brand-new `Lit` reveal).
+pub(crate) fn is_title_model_highlight_cancelled(lit: bool) -> bool {
+    match PENDING_TITLE_MODEL_HIGHLIGHT.get() {
+        DeferredHighlight::Cancelled { saw_fading } if !(saw_fading && lit) => {
+            if !lit && !saw_fading {
+                PENDING_TITLE_MODEL_HIGHLIGHT.set(DeferredHighlight::Cancelled { saw_fading: true });
+            }
+            true
+        }
+        DeferredHighlight::Cancelled { .. } => {
+            PENDING_TITLE_MODEL_HIGHLIGHT.set(DeferredHighlight::None);
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Replays a Settings search or command-palette highlight for `settings-title-model` once after
-/// `settings_models` finishes installing, if the highlight started while the placeholder was shown
-/// and the user stayed on the same Models page/server without starting another search or action.
-pub(super) fn replay_pending_title_model_highlight(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
-    let DeferredHighlight::Pending { stamp, .. } = PENDING_TITLE_MODEL_HIGHLIGHT.take() else {
+/// both `settings_models` and `settings_projects` finish installing, if the highlight started
+/// while the placeholder was shown and the user stayed on the same Models page/server without
+/// starting another search or action.
+pub(crate) fn replay_pending_title_model_highlight(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
+    let DeferredHighlight::Pending { stamp, .. } = PENDING_TITLE_MODEL_HIGHLIGHT.get() else {
+        if matches!(PENDING_TITLE_MODEL_HIGHLIGHT.get(), DeferredHighlight::Cancelled { .. })
+            && search::reveal_of(s, TITLE_MODEL_TARGET).is_none()
+        {
+            PENDING_TITLE_MODEL_HIGHLIGHT.set(DeferredHighlight::None);
+        }
         return false;
     };
     if !s.settings_open()
@@ -422,8 +451,13 @@ pub(super) fn replay_pending_title_model_highlight(s: &mut dyn SettingsHost, tx:
         || title_model_highlight_stamp(s) != stamp
         || search::revealed_target(s) != Some(TITLE_MODEL_TARGET)
     {
+        PENDING_TITLE_MODEL_HIGHLIGHT.set(DeferredHighlight::None);
         return false;
     }
+    if !crate::pages::project::split_bridge::is_ready() {
+        return false;
+    }
+    PENDING_TITLE_MODEL_HIGHLIGHT.set(DeferredHighlight::None);
     let Some(entry) = search::find_by_id(s, TITLE_MODEL_ENTRY_ID) else {
         return false;
     };
