@@ -272,6 +272,8 @@ const layer = Layer.effect(
         const options = {
           ...(yield* NpmConfig.load(input.config ?? input.dir)),
           ...(input.update ? { preferOnline: true, noGitRevCache: true } : {}),
+          // Arborist builds the tree with full metadata. Reuse that packument when it resolves a dist-tag.
+          fullMetadata: true,
           // Audit reports are unused here, but Arborist waits for them before completing an install.
           audit: false,
           windowsHide: true,
