@@ -358,24 +358,16 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         });
     // Only attach root magnify when pinch-to-zoom is enabled so Ctrl + scroll (e.g. a Ctrl+Opt
     // push-to-talk hotkey) is not routed into pinch_wheel and swallowed before scrolling.
-    let root = if s.settings.pinch_zoom {
-        root.on_magnify(|s: &mut App, ev, tx| s.pinch(ev, tx))
-    } else {
-        root
-    };
+    let root = if s.settings.pinch_zoom { root.on_magnify(|s: &mut App, ev, tx| s.pinch(ev, tx)) } else { root };
     let zoomed = if root_document_active(s) {
         let doc = if crate::servers::connect_screen::should_show(s) { el().key("app-document").w_full().h_full().child(inner) } else { inner }.role("root_web_area").label_static(opencode_i18n::t!("desktop.menu.app"));
         el().key("zoomed").role("pane").w_full().h_full().child(doc)
     } else { el().key("zoomed").w_full().h_full().child(inner) };
     root
-        // A text field's menu shows and flips Settings › General › Spellcheck, as Desktop's
-        // context menu does (`spellcheck.ts`).
+        // A text field's menu shows and flips Settings › General › Spellcheck (`spellcheck.ts`), and picks dictionaries off macOS.
         .on_spellcheck(s.settings.spellcheck, |s: &mut App, on, _| s.change_settings(|x| x.spellcheck = on))
-        // Off macOS it also picks the dictionaries (Spellcheck Languages).
         .on_spellcheck_languages(|s: &mut App, tags, _| s.change_settings(|x| x.spellcheck_languages = tags))
-        .w_full()
-        .h_full()
-        .center()
+        .w_full().h_full().center()
         // Hovers land and leave at once, like Desktop.
         .hover_motion_within(INSTANT, INSTANT)
         .child(crate::glitch::wrap(s, zoomed))
