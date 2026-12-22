@@ -163,6 +163,7 @@ thread_local! {
     static ROLE_EDIT_GENS: RefCell<ServerEditGens> = RefCell::new(HashMap::new());
     static IN_FLIGHT_AGENT_MODEL_LOADS: Cell<usize> = const { Cell::new(0) };
     static CLEAR_EDIT_GENS_WHEN_IDLE: Cell<bool> = const { Cell::new(false) };
+    static TRACK_ROLE_EDITS: Cell<bool> = const { Cell::new(false) };
     static PENDING_REVEAL: RefCell<DeferredReveal> = const { RefCell::new(DeferredReveal::None) };
 }
 
@@ -301,7 +302,7 @@ fn apply_or_merge_agent_models(s: &mut dyn SettingsHost, key: ServerKey, start_g
         let map = c.borrow();
         match map.get(&key) {
             Some((last_gen, roles_map)) if *last_gen > start_gen => {
-                roles_map.iter().filter_map(|(id, &g)| (g > start_gen).then(|| id.clone())).collect()
+                roles_map.iter().filter(|(_, g)| **g > start_gen).map(|(id, _)| id.clone()).collect()
             }
             _ => Vec::new(),
         }
@@ -479,12 +480,12 @@ fn note_pending_reveal(s: &dyn SettingsHost, scope: RevealScope) {
 
 fn find_entry_for_reveal(s: &dyn SettingsHost, page: &Page, target: &str) -> Option<search::Entry> {
     let matches = |e: &search::Entry| e.page == *page && e.target.as_deref() == Some(target);
-    if let Some(id) = s.settings_pages().find.selected.as_deref() && let Some(e) = search::find_by_id(s, id).filter(|e| matches(e)) { return Some(e); }
+    if let Some(id) = s.settings_pages().find.selected.as_deref() && let Some(e) = search::find_by_id(s, id).filter(matches) { return Some(e); }
     let candidate = match page {
         Page::Projects => target.strip_prefix("project-").map(|dir| format!("project:{}:{dir}", s.settings_pages().server.key)),
         _ => Some(format!("{}:{target}", page.id())),
     };
-    if let Some(id) = candidate && let Some(e) = search::find_by_id(s, &id).filter(|e| matches(e)) { return Some(e); }
+    if let Some(id) = candidate && let Some(e) = search::find_by_id(s, &id).filter(matches) { return Some(e); }
     search::index(s).into_iter().find(matches)
 }
 
@@ -656,7 +657,7 @@ mod core_ops {
 
     use super::{
         GhostPressFn, MenuOpenCb, MenuPickCb, PENDING_REVEAL, ProjectsCoreOps, SelectPickFn,
-        apply_stashed_agent_models, clear_stashed_agent_models, record_role_edit, replay_pending_reveal,
+        TRACK_ROLE_EDITS, apply_stashed_agent_models, clear_stashed_agent_models, record_role_edit, replay_pending_reveal,
     };
     use crate::host::SettingsHost;
     use crate::pages::{self, models, project, projects, roles, servers};
@@ -680,6 +681,7 @@ mod core_ops {
         pages::ghost_button::<H>(p, key, label, glyph, muted, enabled, press)
     }
     fn roles_select(s: &mut dyn SettingsHost, agent_id: String, value: String) {
+        if !TRACK_ROLE_EDITS.get() { roles::select(s, agent_id, value); return; }
         let key = s.settings_pages().server.key.clone();
         let edit_id = (s.settings_pages().roles.current(&key, &agent_id) != value).then(|| agent_id.clone());
         roles::select(s, agent_id, value);
@@ -691,6 +693,7 @@ mod core_ops {
             PENDING_REVEAL.with(|c| { let _prev = RefCell::take(c); });
             return false;
         };
+        TRACK_ROLE_EDITS.set(true);
         apply_stashed_agent_models(s, roles_visible) | replay_pending_reveal(s, tx)
     }
 
