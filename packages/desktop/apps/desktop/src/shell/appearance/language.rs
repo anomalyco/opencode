@@ -54,8 +54,11 @@ pub(crate) fn apply_spellcheck_languages(configured: &[String]) {
 }
 
 /// Builds Windows' automatic spellcheck language list from `preferred` (most preferred first),
-/// matching Electron's `defaultSpellcheckLanguages` without eagerly initializing Windows' COM
-/// `ISpellCheckerFactory` at startup:
+/// adapting Electron 2.5.1's `defaultSpellcheckLanguages` to run before querying installed
+/// dictionaries so Windows' COM `ISpellCheckerFactory` stays lazily initialized at startup.
+/// Electron deduplicated by primary language after matching installed dictionaries and did not
+/// normalize bare `en` or preserve distinct scripts; the `en` -> `en-US` mapping and
+/// script-preserving deduplication below are deliberate adaptations:
 /// - Trims whitespace, normalizes `_` to `-`, and skips empty entries.
 /// - Maps bare `en` to `en-US` so `rune-spell`'s `match_tag` does not pick another regional tag
 ///   (such as `en-029`) first when `en-US` is installed.
