@@ -358,16 +358,16 @@ impl crate::BrowserHost {
 
     pub(crate) fn push_context_menu(&mut self, tab_id: u64, menu: crate::protocol::PageContextMenu) {
         if self.context_menus.len() >= 16 {
-            self.context_menus.remove(0);
+            self.context_menus.pop_front();
         }
-        self.context_menus.push((tab_id, menu));
+        self.context_menus.push_back((tab_id, menu));
     }
 
     pub(crate) fn push_diagnostic(&mut self, tab_id: u64, level: String, event: String, fields: serde_json::Value) {
         if self.diagnostics.len() >= 128 {
-            self.diagnostics.remove(0);
+            self.diagnostics.pop_front();
         }
-        self.diagnostics.push(crate::find::PageDiagnostic { tab_id, level, event, fields });
+        self.diagnostics.push_back(crate::find::PageDiagnostic { tab_id, level, event, fields });
     }
 
     pub fn take_agent_passkey_refused(&mut self, tab_id: u64) -> Option<String> {
@@ -484,7 +484,7 @@ impl crate::BrowserHost {
             }
             EngineMsg::PopupOpen { tab_id, url, background } => {
                 if self.popup_opens.len() < 32 {
-                    self.popup_opens.push(PopupRequest { opener_tab_id: tab_id, url, background });
+                    self.popup_opens.push_back(PopupRequest { opener_tab_id: tab_id, url, background });
                 }
                 true
             }
@@ -499,9 +499,9 @@ impl crate::BrowserHost {
             EngineMsg::AppLinkBlocked { tab_id, url } => {
                 if self.tabs.iter().any(|t| t.id == tab_id) {
                     if self.app_links.len() >= 64 {
-                        self.app_links.remove(0);
+                        self.app_links.pop_front();
                     }
-                    self.app_links.push((tab_id, url));
+                    self.app_links.push_back((tab_id, url));
                     true
                 } else {
                     false
@@ -540,13 +540,13 @@ impl crate::BrowserHost {
             EngineMsg::CopiedImage { tab_id, png_b64 } => {
                 // Only for a tab this app opened; at most a few waiting (each is one person's click).
                 if self.tabs.iter().any(|t| t.id == tab_id) && self.copied_images.len() < 4 {
-                    self.copied_images.push(Ok(png_b64));
+                    self.copied_images.push_back(Ok(png_b64));
                 }
                 true
             }
             EngineMsg::CopyImageFailed { tab_id, reason } => {
                 if self.tabs.iter().any(|t| t.id == tab_id) && self.copied_images.len() < 4 {
-                    self.copied_images.push(Err(reason));
+                    self.copied_images.push_back(Err(reason));
                 }
                 true
             }
@@ -565,17 +565,18 @@ impl crate::BrowserHost {
                         .iter()
                         .position(|c| c.cut_token.is_none())
                         .unwrap_or(0);
-                    let dropped = self.copied_texts.remove(drop_idx);
-                    if let Some(token) = dropped.write_token {
+                    if let Some(dropped) = self.copied_texts.remove(drop_idx)
+                        && let Some(token) = dropped.write_token
+                    {
                         self.confirm_clipboard_write(dropped.tab_id, token, false);
                     }
                 }
-                self.copied_texts.push(CopiedText { tab_id, text, cut_token, write_token });
+                self.copied_texts.push_back(CopiedText { tab_id, text, cut_token, write_token });
                 true
             }
             EngineMsg::DownloadOnlyTab { tab_id } => {
                 if self.tabs.iter().any(|t| t.id == tab_id) && !self.download_only_tabs.contains(&tab_id) {
-                    self.download_only_tabs.push(tab_id);
+                    self.download_only_tabs.push_back(tab_id);
                 }
                 true
             }

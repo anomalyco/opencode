@@ -8,7 +8,7 @@ use std::time::Duration;
 use browser_pane::PreviewSpec;
 use browser_pane::policy::local_file_path;
 use browser_pane::policy::preview::relative_to_root;
-use opencode_kit::browser_rpc::{Command, Outcome, failure_code};
+use opencode_kit::browser_rpc::{Command, Outcome, Tab, failure_code};
 use rune::Tx;
 use rune::time::Instant;
 use serde_json::Value;
@@ -163,12 +163,12 @@ impl WaitLoadState {
 
 fn ok_wire_tab(att: &SessionAttachment, app: &dyn BrowserRpcHost, host_id: u64, missing: &str) -> Result<StepOutcome, Outcome> {
     let tab = att.wire_tab(app, host_id).ok_or_else(|| op_fail(missing))?;
-    Ok(StepOutcome::Done(Outcome::ok(tab.into_value(), Vec::new())))
+    Ok(StepOutcome::Done(Outcome::ok(serde_json::to_value(tab).unwrap_or(Value::Null), Vec::new())))
 }
 
 fn ok_tabs_state(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost) -> Result<StepOutcome, Outcome> {
     let (state, _) = att.sync_tabs(app);
-    Ok(StepOutcome::Done(Outcome::ok(state.into_value(), Vec::new())))
+    Ok(StepOutcome::Done(Outcome::ok(serde_json::to_value(state).unwrap_or(Value::Null), Vec::new())))
 }
 
 fn require_preview_path(cmd: &Command) -> Result<&str, Outcome> {
@@ -197,15 +197,19 @@ fn tab_or_preview_outcome(
     let Some(wire) = att.wire_tab(app, host_id) else {
         return Outcome::fail(missing_code, missing_msg);
     };
+    #[derive(serde::Serialize)]
+    struct PreviewOutcome<'a> {
+        path: &'a str,
+        #[serde(rename = "tabID")]
+        tab_id: &'a str,
+        url: &'a str,
+        tab: &'a Tab,
+    }
     if let Some(path) = preview_path {
-        let mut map = serde_json::Map::with_capacity(4);
-        map.insert("path".to_owned(), Value::String(path.to_owned()));
-        map.insert("tabID".to_owned(), Value::String(wire_tab_id.to_owned()));
-        map.insert("url".to_owned(), Value::String(wire.url.clone()));
-        map.insert("tab".to_owned(), wire.into_value());
-        Outcome::ok(Value::Object(map), Vec::new())
+        let payload = PreviewOutcome { path, tab_id: wire_tab_id, url: &wire.url, tab: &wire };
+        Outcome::ok(serde_json::to_value(&payload).unwrap_or(Value::Null), Vec::new())
     } else {
-        Outcome::ok(wire.into_value(), Vec::new())
+        Outcome::ok(serde_json::to_value(wire).unwrap_or(Value::Null), Vec::new())
     }
 }
 

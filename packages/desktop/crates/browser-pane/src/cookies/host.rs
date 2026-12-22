@@ -89,7 +89,7 @@ impl BrowserHost {
     /// whoever asked for them (a cookie import must not swallow another caller's answer).
     pub fn take_profile_events_matching(&mut self, mut wanted: impl FnMut(&ProfileEvent) -> bool) -> Vec<ProfileEvent> {
         let (taken, kept): (Vec<_>, Vec<_>) = self.profile_events.drain(..).partition(|ev| wanted(ev));
-        self.profile_events = kept;
+        self.profile_events.extend(kept);
         taken
     }
 }
