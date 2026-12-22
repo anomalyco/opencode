@@ -4,7 +4,7 @@
 //! `Request::Pending` reads once shared index resync completes, and reconciles alerts to at most
 //! one notification per newly actionable unread session and one audio clip per tick.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use opencode_kit::model::{OptTimestamp, Pending, Project, SessionInfo};
@@ -14,7 +14,6 @@ use opencode_runtime::machines::resync::{
     self as machine, Effect, LockMask, Obstruction, PowerKind, ResumeProbe,
 };
 use rune::{Tracked, Tx, WakeKey};
-use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::batch::{STREAM_BACKLOG, phase_stats, take_phase};
 use crate::{App, Route, windows};
@@ -35,8 +34,8 @@ struct SessionSnap {
 
 #[derive(Default)]
 pub(super) struct GapBaseline {
-    sessions: FxHashMap<String, SessionSnap>,
-    request_ids: FxHashSet<String>,
+    sessions: HashMap<String, SessionSnap>,
+    request_ids: HashSet<String>,
     /// True when more than `MAX_BASELINE` pending requests existed at gap entry so omitted
     /// pre-existing requests never falsely alert as newly arrived.
     requests_truncated: bool,
@@ -429,7 +428,7 @@ fn reconcile_alerts(s: &mut App, server: &ServerKey, mut baseline: GapBaseline, 
                 })
                 .collect()
         };
-        let mut notified: FxHashSet<String> = FxHashSet::default();
+        let mut notified: HashSet<String> = HashSet::new();
         for p in &new_reqs {
             let target = s.root_of(p.session()).to_owned();
             if !notified.contains(&target) && crate::notifications::notify_resync_request(s, p) {
