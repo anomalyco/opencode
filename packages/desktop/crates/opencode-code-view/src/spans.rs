@@ -5,7 +5,21 @@ use std::ops::Range;
 use rune::{Color, Span};
 
 /// Combines syntax foreground colors with background highlights (word diffs or search matches).
+#[inline]
 pub fn layer_spans(
+    len: usize,
+    syntax: &[(Range<usize>, Color)],
+    bgs: &[(Range<usize>, Color)],
+) -> Vec<Span> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::core_ops::layer_spans(len, syntax, bgs);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    layer_spans_impl(len, syntax, bgs)
+}
+
+pub(crate) fn layer_spans_impl(
     len: usize,
     syntax: &[(Range<usize>, Color)],
     bgs: &[(Range<usize>, Color)],

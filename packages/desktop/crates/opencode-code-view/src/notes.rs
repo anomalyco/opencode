@@ -151,8 +151,18 @@ pub fn observe<S: 'static>(
     })
 }
 
-#[inline(never)]
+#[inline]
 fn decode_selection(change: &rune::SelectionChange) -> Option<(usize, LineRange, bool)> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::core_ops::notes_decode_selection(change);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    decode_selection_impl(change)
+}
+
+#[inline(never)]
+pub(crate) fn decode_selection_impl(change: &rune::SelectionChange) -> Option<(usize, LineRange, bool)> {
     let sel = change.selection().filter(|_| !change.dragging())?;
     let mut texts = sel.texts().iter().filter(|t| t.is_selected());
     let first = texts.next()?;
@@ -165,7 +175,17 @@ fn decode_selection(change: &rune::SelectionChange) -> Option<(usize, LineRange,
     Some((f, LineRange { start, end, side, end_side: end_side.filter(|_| side != end_side) }, sel.backward()))
 }
 
+#[inline]
 pub fn text_key(file: usize, side: Option<Side>, line: u32) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::core_ops::notes_text_key(file, side, line);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    text_key_impl(file, side, line)
+}
+
+pub(crate) fn text_key_impl(file: usize, side: Option<Side>, line: u32) -> String {
     let side = match side {
         None => "file",
         Some(Side::Old) => "old",
@@ -188,24 +208,54 @@ fn decode(key: &str) -> Option<(usize, Option<Side>, u32)> {
 
 /// `--diffs-comment-bg`: `background-bg-accent` at 6% over the code's background, laid as CSS
 /// lays it.
+#[inline]
 pub fn comment_bg(p: &Pal) -> rune::Color {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::core_ops::notes_comment_bg(p);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    comment_bg_impl(p)
+}
+
+pub(crate) fn comment_bg_impl(p: &Pal) -> rune::Color {
     opencode_ui::palette::over(p.code_bg, p.bg_accent, 0.06)
 }
 
 /// A line's annotation row: the number column's width of comment background, then the
 /// annotations, each 12 in (`[data-line-annotation]`, `[data-gutter-buffer='annotation']`).
+#[inline]
 pub fn annotation_row(p: &Pal, gutter_w: f32, items: Vec<El>) -> El {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::core_ops::notes_annotation_row(p, gutter_w, items);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    annotation_row_impl(p, gutter_w, items)
+}
+
+pub(crate) fn annotation_row_impl(p: &Pal, gutter_w: f32, items: Vec<El>) -> El {
     row()
         .key("annotation")
         .w_full()
         .items_stretch()
-        .fill(comment_bg(p))
+        .fill(comment_bg_impl(p))
         .child(el().key("buffer").w(gutter_w).self_stretch())
-        .child(annotation_slots(items))
+        .child(annotation_slots_impl(items))
 }
 
 /// The annotations of one line, one under another, each in its 12-point slot.
+#[inline]
 pub fn annotation_slots(items: Vec<El>) -> El {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::core_ops::notes_annotation_slots(items);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    annotation_slots_impl(items)
+}
+
+pub(crate) fn annotation_slots_impl(items: Vec<El>) -> El {
     col()
         .key("slots")
         .grow(1.0)
@@ -220,7 +270,17 @@ static PLUS: Icon = Icon {
     body: r#"<path d="M6 2V10M2 6H10" stroke="currentColor" stroke-width="1.5"/>"#,
 };
 
+#[inline]
 fn plus_button_shell(p: &Pal, cell_w: f32, label: &str) -> El {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::core_ops::notes_plus_button_shell(p, cell_w, label);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    plus_button_shell_impl(p, cell_w, label)
+}
+
+pub(crate) fn plus_button_shell_impl(p: &Pal, cell_w: f32, label: &str) -> El {
     // Out of the Tab order: the keyboard comments from the line itself (Return or C).
     let button = el()
         .key("comment-plus")

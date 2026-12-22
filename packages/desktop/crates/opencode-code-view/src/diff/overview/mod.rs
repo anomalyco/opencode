@@ -19,7 +19,7 @@ use rune_kit::diff::{DiffRowKind, DiffState, LineRef, Side};
 use index::{CommentedLines, OverviewIndex, SavedCommentsVersion, build_index, compute_key};
 pub(crate) use view::build_rail;
 
-use super::state::DiffDocState;
+use super::state::{DiffDocState, state_ops};
 use crate::notes::LineNotes;
 
 /// Width of the overview navigator rail along the right edge of wide Review.
@@ -388,11 +388,11 @@ impl DiffOverview {
             return;
         }
         let rail_h = self.viewport.rail_h.get();
-        let total = st.row_count();
+        let total = state_ops::row_count(st);
         if rail_h <= 1.0 || total == 0 {
             return;
         }
-        let vis = st.visible_rows();
+        let vis = state_ops::visible_rows(st);
         let (start, end) = if vis.is_empty() {
             (
                 0,
@@ -408,11 +408,11 @@ impl DiffOverview {
     /// Immediately positions the live viewport lens around `row` during click/drag scrubbing.
     fn preview_viewport_at(&self, st: &DiffState, row: usize) {
         let rail_h = self.viewport.rail_h.get();
-        let total = st.row_count();
+        let total = state_ops::row_count(st);
         if rail_h <= 1.0 || total == 0 {
             return;
         }
-        let vis = st.visible_rows();
+        let vis = state_ops::visible_rows(st);
         let span = if vis.is_empty() {
             ((rail_h / crate::LINE_H).ceil() as usize).clamp(1, total)
         } else {
@@ -474,11 +474,11 @@ impl DiffOverview {
             let rect = scroll_viewport_rect(off_y, max_y, view_y, rail_h);
             return (rect[1], rect[3], (rail_h - rect[3]) > 0.5);
         }
-        let total = st.row_count();
+        let total = state_ops::row_count(st);
         if total <= 1 {
             return (0.0, rail_h, false);
         }
-        let vis = st.visible_rows();
+        let vis = state_ops::visible_rows(st);
         let (start, end) = if vis.is_empty() {
             (
                 0,
@@ -496,7 +496,7 @@ impl DiffOverview {
 
     /// Snaps `frac` (`0.0..=1.0`) to a nearby comment tick, Find tick, or narrow hunk band.
     pub(super) fn resolve_marker_row(&self, doc: &DiffDocState, frac: f32) -> Option<usize> {
-        let total = doc.row_count();
+        let total = state_ops::row_count(&doc.state);
         if total <= 1 || !frac.is_finite() {
             return None;
         }
@@ -529,7 +529,7 @@ impl DiffOverview {
         scrub_frac: f32,
     ) -> usize {
         self.resolve_marker_row(doc, marker_frac)
-            .unwrap_or_else(|| resolve_scrub_row(doc.row_count(), scrub_frac))
+            .unwrap_or_else(|| resolve_scrub_row(state_ops::row_count(&doc.state), scrub_frac))
     }
 }
 
@@ -644,33 +644,31 @@ pub(super) fn nearest_band(bands: &[OverviewBand], target: u8) -> Option<&Overvi
 /// Jumps `doc` to logical displayed `row`, honoring sticky file headers without expanding
 /// collapsed files or folded context gaps.
 pub fn jump_to_row(doc: &mut DiffDocState, row: usize, tx: &mut Tx) {
-    let total = doc.row_count();
+    let total = state_ops::row_count(&doc.state);
     if total == 0 {
         return;
     }
     let target = row.min(total - 1);
-    let Some(meta) = doc.row_meta(target) else {
+    let Some(meta) = state_ops::row_meta(&doc.state, target) else {
         return;
     };
     tx.instant();
     match meta.kind {
-        DiffRowKind::FileHeader => doc.state.scroll_to_file(meta.file, tx),
+        DiffRowKind::FileHeader => state_ops::scroll_to_file(&mut doc.state, meta.file, tx),
         DiffRowKind::Line => {
             if let Some(n) = meta.new_line {
-                doc.state
-                    .scroll_to_line(meta.file, LineRef::new(Side::New, n), tx);
+                state_ops::scroll_to_line(&mut doc.state, meta.file, LineRef::new(Side::New, n), tx);
             } else if let Some(o) = meta.old_line {
-                doc.state
-                    .scroll_to_line(meta.file, LineRef::new(Side::Old, o), tx);
+                state_ops::scroll_to_line(&mut doc.state, meta.file, LineRef::new(Side::Old, o), tx);
             } else {
-                doc.state.scroll_to_file(meta.file, tx);
+                state_ops::scroll_to_file(&mut doc.state, meta.file, tx);
             }
         }
         DiffRowKind::Gap(_) | DiffRowKind::FileNote => {
             if let Some(lr) = nearest_visible_line(doc, target, meta.file) {
-                doc.state.scroll_to_line(meta.file, lr, tx);
+                state_ops::scroll_to_line(&mut doc.state, meta.file, lr, tx);
             } else {
-                doc.state.scroll_to_file(meta.file, tx);
+                state_ops::scroll_to_file(&mut doc.state, meta.file, tx);
             }
         }
     }
@@ -678,14 +676,14 @@ pub fn jump_to_row(doc: &mut DiffDocState, row: usize, tx: &mut Tx) {
 }
 
 fn nearest_visible_line(doc: &DiffDocState, from: usize, file: usize) -> Option<LineRef> {
-    let total = doc.row_count();
+    let total = state_ops::row_count(&doc.state);
     for d in 1..=32usize {
         for cand in [
             from.checked_add(d).filter(|&r| r < total),
             from.checked_sub(d),
         ] {
             if let Some(r) = cand
-                && let Some(m) = doc.row_meta(r)
+                && let Some(m) = state_ops::row_meta(&doc.state, r)
                 && m.file == file
                 && m.kind == DiffRowKind::Line
             {
