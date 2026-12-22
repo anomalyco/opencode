@@ -445,19 +445,8 @@ fn fallback_modal<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>, stat
     sized_modal("auto-edit-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()), card)
 }
 
-/// Date/time pickers now load with `automations_edit`; keep inline shims for `dialog.rs`.
 #[inline]
-pub(super) fn is_picker_ready() -> bool { true }
-#[inline]
-pub(super) fn begin_picker_render() {}
-#[inline]
-pub(super) fn clear_picker_demand_silent() {}
-#[inline]
-pub(super) fn end_picker_render() {}
-
-#[inline]
-pub(super) fn date_time_field<H: 'static>(
-    _p: &Pal,
+pub(super) fn date_time_field(
     k: &Kit,
     state: &DateTimeFieldState,
     spec: DateTimeFieldSpec,
@@ -471,8 +460,7 @@ pub(super) fn date_time_field<H: 'static>(
 }
 
 #[inline]
-pub(super) fn time_field<H: 'static>(
-    _p: &Pal,
+pub(super) fn time_field(
     k: &Kit,
     state: &TimeFieldState,
     saving: bool,
@@ -541,26 +529,18 @@ mod cold {
     use std::any::Any;
 
     use opencode_ui::palette::Pal;
-    use rune::{Cx, El, Tx};
+    use rune::{Cx, El};
     use rune_kit::{DateTimeFieldState, Kit, TimeFieldState};
 
     use super::{AutomationsStateMut, EditHooks};
-    use crate::AutomationsHost;
     use crate::edit::schedule_view::{self, DateTimeFieldSpec, EditPickerAccess, PickerBind};
-    use crate::edit::{Event, close_impl, dialog, dispatch_impl, open_impl};
+    use crate::edit::{close_impl, dialog, dispatch_impl, open_impl};
 
     fn view_hook<H: 'static>(host: &dyn Any, p: &Pal, cx: &dyn Any) -> Vec<El> {
         let Some(cx) = cx.downcast_ref::<Cx<H>>() else {
             return Vec::new();
         };
         dialog::view_any::<H>(host, p, cx)
-    }
-
-    fn dispatch_hook(s: &mut dyn AutomationsHost, event: Event, tx: &mut Tx) {
-        if matches!(event, Event::Submit(_)) && dialog::picker_blocks_submit(s) {
-            return;
-        }
-        dispatch_impl(s, event, tx);
     }
 
     fn bind<H: AutomationsStateMut>(access: EditPickerAccess) -> PickerBind<H> {
@@ -594,7 +574,7 @@ mod cold {
         EditHooks {
             view: view_hook::<H>,
             open: open_impl,
-            dispatch: dispatch_hook,
+            dispatch: dispatch_impl,
             close: close_impl,
             date_time: date_time_hook::<H>,
             time: time_hook::<H>,
