@@ -4244,7 +4244,7 @@ A page in the app's browser, for `ui.browserSurface`.
 | `.SetZoom` | `(direction: BrowserZoom) => void` | Zooms the page in or out a step, or back to 100%. The site keeps its zoom. |
 | `.Inspect` | `(enabled?: boolean) => void` | Starts or stops the element picker; without an argument, toggles it. A pick fires `Browser.Picked`. |
 | `.Viewport` | `() => BrowserViewport \| null` | The fixed CSS viewport, or `null \| undefined` when the page follows the pane. |
-| `.SetViewport` | `(viewport?: BrowserViewport) => void` | Apply a device viewport in a local or dev build, or `null \| undefined` to restore the page. Channels: `local`, `dev`. |
+| `.SetViewport` | `(viewport?: BrowserViewport) => void` | Apply a device viewport, or `null \| undefined` to restore the page. |
 | `.Highlight` | `(nodeId?: number) => void` | Outlines the DevTools backend node `nodeId` in the page, or clears the outline. |
 | `.Show` | `(options?: BrowserShowOptions) => void` | Selects its tab in a session's side region, opening the region and adding the tab when it isn't there. |
 | `.Close` | `() => void` | Closes the page and its tab. |

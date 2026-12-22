@@ -295,12 +295,8 @@ module.exports = plugin.defineWindow((ctx) => {
         stored.Set({ visits: [] });
     }
 
-    const deviceEnabled = App.Channel === "local" || App.Channel === "dev";
     let _device = null;
     function getDevice() {
-        if (!deviceEnabled) {
-            return null;
-        }
         return _device || (_device = require("./device.js")(ctx, I18n, Popover, refresh));
     }
 
@@ -360,7 +356,6 @@ module.exports = plugin.defineWindow((ctx) => {
             Menu,
             Workspace,
             editor,
-            deviceEnabled,
             getDevice,
             pageUrl,
             isServerFile,
@@ -393,7 +388,6 @@ module.exports = plugin.defineWindow((ctx) => {
             findEditor,
             stored,
             extensionsStore,
-            deviceEnabled,
             getDevice,
             hasDevice: () => _device != null,
             getExtensions,
@@ -703,18 +697,16 @@ module.exports = plugin.defineWindow((ctx) => {
         act("find.previous", tab);
         return true;
     });
-    if (deviceEnabled) {
-        scoped("toggleToolbar", "mod+shift+m", false, I18n.T("command.toggleToolbar"), (tab) => {
-            if (pageUrl(tab) === "" || tab.LoadError() != null) {
-                return false;
-            }
-            getDevice().toggle(tab);
-            // The toggle is an item of the Options menu, so the shortcut leaves the keyboard where choosing that item
-            // does: on the menu's button (`panel.tsx` `toggleToolbar`).
-            Layout.Focus("browser-options");
-            return true;
-        });
-    }
+    scoped("toggleToolbar", "mod+shift+m", false, I18n.T("command.toggleToolbar"), (tab) => {
+        if (pageUrl(tab) === "" || tab.LoadError() != null) {
+            return false;
+        }
+        getDevice().toggle(tab);
+        // The toggle is an item of the Options menu, so the shortcut leaves the keyboard where choosing that item
+        // does: on the menu's button (`panel.tsx` `toggleToolbar`).
+        Layout.Focus("browser-options");
+        return true;
+    });
     scoped("address", "mod+l", false, I18n.T("command.address"), (tab) => {
         edit(tab);
         return true;

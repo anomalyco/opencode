@@ -99,7 +99,6 @@ function create(deps) {
         Menu,
         Workspace,
         editor,
-        deviceEnabled,
         getDevice,
         pageUrl,
         isServerFile,
@@ -163,7 +162,7 @@ function create(deps) {
         if (tab == null) {
             return;
         }
-        if (what === "device" && deviceEnabled) {
+        if (what === "device") {
             Popover.Close();
             getDevice().toggle(tab);
         } else if (what === "edit") {
@@ -307,7 +306,7 @@ function create(deps) {
                 // Always, as official's desktop (`historyClearable`): the app's history can hold
                 // pages this window's list does not, those imported from another browser.
                 canClearHistory: App.Platform !== "web" || visits().length > 0,
-                canToggleToolbar: deviceEnabled,
+                canToggleToolbar: true,
             };
             if (typeof arg === "number") {
                 menuData.paneWidth = arg;
