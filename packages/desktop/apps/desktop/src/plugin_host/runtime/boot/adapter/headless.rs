@@ -53,9 +53,11 @@ fn has_interactive_arg_or_env() -> bool {
 
 /// Finalizes a native first-screen plugin plan: extends headless launches with loaded-transcript
 /// `CodeBlock` built-ins and removes `"browser"` from `plan.full` on multi-frame runs (live
-/// windows, `--realtime`, or `--frames` > 1 without static capture flags) so it remains in
-/// `boot.later()` until after frame 0. Static `--snap`/`--tree`/`--plan`/`--html` captures and
-/// `--plugins-eager` keep `"browser"` synchronous.
+/// windows, `--realtime`, or `--frames <N>` with `N > 1` and no static capture flags) so it
+/// remains in `boot.later()` until after frame 0. Static `--snap`/`--tree`/`--plan`/`--html`
+/// captures and `--plugins-eager` keep `"browser"` synchronous; `--strip`/`--video`/`--out`
+/// alone do not trigger deferral, and `--realtime` currently stays eager because
+/// `can_plan_headless` skips first-screen planning.
 pub(super) fn finalize_plan(
     app: &App,
     builtins: &[Found],
@@ -91,10 +93,6 @@ fn should_defer_browser() -> bool {
                 .is_some_and(|s| s.parse::<u64>().is_ok_and(|n| n > 1))
         {
             let _ = args.next();
-            has_multi_frames = true;
-        } else if let Some(val) = flag.strip_prefix("--frames=")
-            && val.parse::<u64>().is_ok_and(|n| n > 1)
-        {
             has_multi_frames = true;
         } else if matches!(flag, "--snap" | "--tree" | "--plan" | "--html")
             || flag.starts_with("--snap=")

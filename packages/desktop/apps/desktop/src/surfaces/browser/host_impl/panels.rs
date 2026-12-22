@@ -130,7 +130,8 @@ impl App {
     }
 
     /// Builds `PanelTabDesc` entries directly from `BrowserHost` while `"browser"` has not yet
-    /// finished booting, matching `plugins/browser/tabs.js` titles and icon.
+    /// finished booting, using the globe icon and `BrowserTab::label()` (which may briefly show
+    /// the full bare URL until `"browser"` boots and applies `tabs.js` display-host formatting).
     pub(crate) fn browser_fallback_panel_list(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> {
         let host = &self.workspace_panes.browser.host;
         ctx.open_ids

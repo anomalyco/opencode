@@ -79,17 +79,32 @@ pub(super) fn launchers(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLaunch
 
 pub(super) fn closed(app: &mut App, plugin: &str, session: &str, tab: &str, tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
-    if plugin == crate::surfaces::mcp_apps::PLUGIN {
-        crate::surfaces::mcp_apps::panel_closed(app, session, tab, tx);
-        return;
+    {
+        if plugin == crate::surfaces::mcp_apps::PLUGIN {
+            crate::surfaces::mcp_apps::panel_closed(app, session, tab, tx);
+            return;
+        }
+        if plugin == crate::surfaces::browser::PLUGIN && app.browser_panel_fallback_active() {
+            if crate::plugin_host::ensure_plugin_running(app, crate::surfaces::browser::PLUGIN) {
+                crate::plugin_host::panels::closed(app, plugin, session, tab, tx);
+            } else if let Ok(id) = tab.parse::<u64>() {
+                app.forget_browser_tab(id);
+            }
+            return;
+        }
     }
     crate::plugin_host::panels::closed(app, plugin, session, tab, tx);
 }
 
 pub(super) fn closed_info(app: &App, plugin: &str, session: &str, tab: &PanelTabDesc) -> ClosedTabInfo {
     #[cfg(not(target_arch = "wasm32"))]
-    if plugin == crate::surfaces::mcp_apps::PLUGIN {
-        return ClosedTabInfo::Deny;
+    {
+        if plugin == crate::surfaces::mcp_apps::PLUGIN {
+            return ClosedTabInfo::Deny;
+        }
+        if plugin == crate::surfaces::browser::PLUGIN && app.browser_panel_fallback_active() {
+            return ClosedTabInfo::Deny;
+        }
     }
     crate::plugin_host::panels::closed_info(app, plugin, session, tab)
 }
