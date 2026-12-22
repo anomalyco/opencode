@@ -446,7 +446,7 @@ mod overview_imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("diff_overview")]
+        #[rune::split("workspace_diff", symbol = "diff_overview")]
         pub(super) async fn load_diff_overview_module() -> HookModule {
             HookModule(install_hooks)
         }
