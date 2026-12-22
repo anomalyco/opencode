@@ -114,9 +114,10 @@ impl Contribs {
     /// Takes contribution `kind`/`id` out (`Contribution.Withdraw`). True when it was there.
     pub fn withdraw(&mut self, kind: ContributionKind, id: &str) -> bool {
         use ContributionKind as K;
+        #[inline(never)]
         fn drop_id<S>(list: &mut Vec<Contrib<S>>, id: &str, of: impl Fn(&S) -> &str) -> bool {
             let before = list.len();
-            list.retain(|c| of(&c.spec) != id);
+            list.retain(|c| str_ne(of(&c.spec), id));
             list.len() != before
         }
         match kind {
@@ -144,28 +145,53 @@ impl Contribs {
     }
 }
 
-/// Decodes `obj` as `S` (calling `warn` per unknown key), keeps its functions, and replaces any
-/// earlier contribution with the same key.
-fn push<S: DeserializeOwned + Record>(
-    ctx: &mut HostCtx<'_>,
-    list: &mut Vec<Contrib<S>>,
+#[inline(never)]
+fn str_ne(a: &str, b: &str) -> bool {
+    a != b
+}
+
+/// Decodes a contribution spec via `&serde_json::Value` so `contribs::push` and
+/// `dormant::contribs_of` share one non-inlined `Deserialize` monomorphization per spec type.
+#[inline(never)]
+pub(crate) fn decode_spec<S: DeserializeOwned>(
+    value: &serde_json::Value,
+) -> Result<S, serde_json::Error> {
+    S::deserialize(value)
+}
+
+#[cold]
+#[inline(never)]
+fn warn_unknown_key(type_name: &str, name: &str, warn: &dyn Fn(&str)) {
+    warn(&format!("{type_name}: unknown key {name:?}"));
+}
+
+#[inline(never)]
+fn prepare_spec_json(
+    ctx: &HostCtx<'_>,
     obj: Val,
-    key: &'static str,
+    type_name: &'static str,
+    knows: fn(&str) -> bool,
     warn: &dyn Fn(&str),
-) -> JsResult<()> {
+) -> serde_json::Value {
     let data = Data::from_val(ctx, obj);
     if let Data::Map(fields) = &data {
-        for name in fields.keys().filter(|k| !S::knows(k)) {
-            warn(&format!("{}: unknown key {name:?}", S::NAME));
+        for name in fields.keys().filter(|k| !knows(k)) {
+            warn_unknown_key(type_name, name, warn);
         }
     }
-    let json = data.to_json();
-    let spec: S = S::deserialize(&json)
-        .map_err(|e| JsError::runtime(format!("{}: {e}", S::NAME)))?;
+    data.to_json()
+}
+
+#[inline(never)]
+fn pin_callbacks(
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
+    callbacks: &[&'static str],
+) -> BTreeMap<&'static str, JsFn> {
     let mut fns = BTreeMap::new();
     // A key that takes a value or a function (`enabled`) keeps only a function here; its value
     // decoded into the spec.
-    for &name in S::CALLBACKS {
+    for &name in callbacks {
         let k = ctx.key(name);
         if let Some(v) = ctx.obj_get(obj, k)
             && let Some(f) = JsFn::pin(ctx, v)
@@ -173,7 +199,26 @@ fn push<S: DeserializeOwned + Record>(
             fns.insert(name, f);
         }
     }
-    list.retain(|c| c.key != key);
+    fns
+}
+
+/// Decodes `obj` as `S` (calling `warn` per unknown key), keeps its functions, and replaces any
+/// earlier contribution with the same key.
+#[inline(never)]
+fn push<S: DeserializeOwned + Record>(
+    ctx: &mut HostCtx<'_>,
+    list: &mut Vec<Contrib<S>>,
+    obj: Val,
+    key: &'static str,
+    warn: &dyn Fn(&str),
+) -> JsResult<()> {
+    let decoded = {
+        let json = prepare_spec_json(ctx, obj, S::NAME, S::knows, warn);
+        decode_spec::<S>(&json)
+    };
+    let spec = decoded.map_err(|e| crate::js::decode_err(S::NAME, e))?;
+    let fns = pin_callbacks(ctx, obj, S::CALLBACKS);
+    list.retain(|c| str_ne(c.key, key));
     list.push(Contrib { spec, fns, key });
     Ok(())
 }

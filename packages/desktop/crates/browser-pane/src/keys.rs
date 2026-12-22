@@ -1,6 +1,6 @@
 //! Which keys stay with the app, and the engine's names for the rest.
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, RwLock};
 
 use rune::{Key, KeyEvent, Keybind, Tx};
 
@@ -12,8 +12,20 @@ static ZOOM_IN_KEYS: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+=, m
 static ZOOM_OUT_KEYS: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+-, mod+shift+-, mod+_"));
 static ZOOM_RESET_KEYS: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+0"));
 
+static PAGE_ZOOM_RESOLVER: RwLock<Option<fn(&KeyEvent) -> Option<i32>>> = RwLock::new(None);
+
+/// Registers the host hook resolving page zoom direction (`1` in, `-1` out, `0` reset) from live
+/// keymap bindings instead of the default `ZOOM_*_KEYS` tables.
+pub fn set_page_zoom_resolver(resolver: fn(&KeyEvent) -> Option<i32>) {
+    *PAGE_ZOOM_RESOLVER.write().unwrap_or_else(|e| e.into_inner()) = Some(resolver);
+}
+
 /// Page zoom direction requested by `ev` (`packages/gui-plugins/src/browser/chromium.ts:124-130`).
 pub(crate) fn page_zoom_dir(ev: &KeyEvent) -> Option<i32> {
+    let resolver = *PAGE_ZOOM_RESOLVER.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(resolve) = resolver {
+        return resolve(ev);
+    }
     if ZOOM_IN_KEYS.matches(ev) {
         Some(1)
     } else if ZOOM_OUT_KEYS.matches(ev) {
@@ -23,6 +35,68 @@ pub(crate) fn page_zoom_dir(ev: &KeyEvent) -> Option<i32> {
     } else {
         None
     }
+}
+
+/// Kind of in-page reload requested by a browser key event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageReload {
+    Normal,
+    IgnoreCache,
+}
+
+static PAGE_RELOAD_RESOLVER: RwLock<Option<fn(&KeyEvent, &Tx) -> Option<PageReload>>> =
+    RwLock::new(None);
+
+/// Registers the host hook resolving in-page reload requests from live keymap bindings instead of
+/// the default `Mod+R` / `Mod+Shift+R` / `Ctrl+F5` shortcuts.
+pub fn set_page_reload_resolver(resolver: fn(&KeyEvent, &Tx) -> Option<PageReload>) {
+    *PAGE_RELOAD_RESOLVER.write().unwrap_or_else(|e| e.into_inner()) = Some(resolver);
+}
+
+/// In-page reload action requested by `ev`, or `None` when the key should reach the page.
+pub(crate) fn page_reload_kind(ev: &KeyEvent, tx: &Tx) -> Option<PageReload> {
+    let resolver = *PAGE_RELOAD_RESOLVER.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(resolve) = resolver {
+        return resolve(ev, tx);
+    }
+    let no_extra_mods =
+        !ev.mods.alt && if cfg!(target_os = "macos") { !ev.mods.ctrl } else { !ev.mods.logo };
+    if let Key::Command(c) = ev.key
+        && no_extra_mods
+        && c.eq_ignore_ascii_case(&'r')
+    {
+        return Some(if ev.mods.shift { PageReload::IgnoreCache } else { PageReload::Normal });
+    }
+    if !cfg!(target_os = "macos")
+        && ev.mods.ctrl
+        && !ev.mods.alt
+        && !ev.mods.cmd
+        && ev.key == Key::Function(5)
+    {
+        return Some(PageReload::IgnoreCache);
+    }
+    None
+}
+
+static PAGE_EDIT_KEYS: LazyLock<Keybind> = LazyLock::new(|| {
+    #[cfg(target_os = "macos")]
+    {
+        Keybind::new("mod+a, mod+c, mod+v, mod+x, mod+z, mod+shift+z")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Keybind::new("mod+a, mod+c, mod+v, mod+x, mod+z, mod+shift+z, ctrl+y")
+    }
+});
+
+/// Standard web-page editing chords that in-page zoom and reload resolvers must never hijack.
+pub(crate) fn is_page_edit_shortcut(ev: &KeyEvent) -> bool {
+    PAGE_EDIT_KEYS.matches(ev)
+}
+
+/// Layout-aware variant of [`is_page_edit_shortcut`].
+pub(crate) fn is_page_edit_shortcut_tx(ev: &KeyEvent, tx: &Tx) -> bool {
+    PAGE_EDIT_KEYS.matches_tx(ev, tx)
 }
 
 pub(crate) fn is_shell_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {

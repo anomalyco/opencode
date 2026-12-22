@@ -25,7 +25,7 @@ use std::fs::OpenOptions;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 
-use rune_deflate::{Decoder, Format};
+use rune_deflate::{Crc32, Decoder, Format, crc32};
 
 pub use directory::read_zip;
 
@@ -231,7 +231,7 @@ pub fn unpack_zip(zip: &[u8], dest_dir: &Path) -> Result<(), String> {
                 if body.len() as u64 != entry.size {
                     return Err("The extension package size did not match its header.".into());
                 }
-                if crc32fast::hash(body) != entry.crc32 {
+                if crc32(body) != entry.crc32 {
                     return Err("The extension package failed CRC-32 verification.".into());
                 }
                 // Atomic exclusive creation (`O_CREAT | O_EXCL | O_NOFOLLOW` on Unix, `CREATE_NEW` on
@@ -275,7 +275,7 @@ fn inflate_to_file(
     buf: &mut [u8],
 ) -> Result<(), String> {
     let mut reader = Decoder::new(body, Format::Raw).take(expected_size.saturating_add(1));
-    let mut hasher = crc32fast::Hasher::new();
+    let mut hasher = Crc32::new();
     let mut written: u64 = 0;
     loop {
         let n = match reader.read(buf) {

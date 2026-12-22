@@ -12,7 +12,7 @@ fn fail(args: std::fmt::Arguments<'_>) -> String {
 }
 
 /// The surface this endpoint declares: it draws pixels, so coordinates and sizes are logical points
-/// and its frame is `ui.captureImage`. It serves none of the terminal surface (`ui.capture`, recording).
+/// and its frame is `ui.captureImage`. It records video through `ui.recording.finish`.
 pub(crate) const SURFACE: &str = "image";
 
 /// What this endpoint offers: the core capabilities, then the image surface's, in protocol order.
@@ -30,6 +30,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "ui.state",
     "ui.snapshot",
     "ui.captureImage",
+    "ui.recording.finish",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,6 +89,7 @@ pub(crate) enum Request {
     State,
     Snapshot,
     CaptureImage,
+    FinishRecording,
 }
 
 /// A request and its id; `None` for a notification, which is answered only when it fails.
@@ -137,6 +139,7 @@ pub(crate) fn decode(input: &str) -> Result<Envelope, String> {
         "ui.state" => Request::State,
         "ui.snapshot" => Request::Snapshot,
         "ui.captureImage" => Request::CaptureImage,
+        "ui.recording.finish" => Request::FinishRecording,
         other => return Err(fail(format_args!("method: unknown simulation UI method {other:?}"))),
     };
     Ok(Envelope { id, request })
@@ -226,3 +229,4 @@ pub(crate) fn handshake(params: &Value, version: &str) -> Result<Value, String> 
         "surface": SURFACE,
     }))
 }
+

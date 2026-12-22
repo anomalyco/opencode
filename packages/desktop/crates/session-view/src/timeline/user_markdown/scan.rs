@@ -3,7 +3,7 @@
 //! Keyed by `(ProseText::content_hash(), text.len())` so settled compressed `ProseText`
 //! (`>= 512 B`) answers Markdown detection, fold viewport eligibility, code-block, tick,
 //! media, Mermaid, math, and newline predicates in O(1) with zero `ColdStr` decompression
-//! on cache hits, and shares entries with `&str` callers via the identical FNV-1a 64-bit hash.
+//! on cache hits, and shares entries with `&str` callers via [`opencode_kit::model::content_hash_bytes`].
 
 use std::cell::RefCell;
 
@@ -15,10 +15,8 @@ use crate::timeline::lru::{SessionLru, ensure_rest_hook};
 
 const USER_MD_SCAN_KEPT: usize = 512;
 
-// Matches `opencode_kit::model::prose::fnv1a64` bit-for-bit so `scan_prose` and `scan_str`
-// share cache entries with zero decompression for settled `ProseText`.
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+/// Byte cap above which user prompts bypass Markdown scanning and stay on the bounded plain path.
+pub(crate) const MAX_USER_MARKDOWN_BYTES: usize = 64 * 1024;
 
 const HAS_MARKDOWN: u16 = 1 << 0;
 const HAS_FENCE: u16 = 1 << 1;
@@ -31,6 +29,7 @@ const HAS_NEWLINE: u16 = 1 << 7;
 const PLAIN_NEEDS_VIEWPORT: u16 = 1 << 8;
 const HAS_PIPE: u16 = 1 << 9;
 const HAS_BLOCK: u16 = 1 << 10;
+const HAS_OVER_LINES: u16 = 1 << 11;
 
 /// Cached content-independent flags for a user prompt body.
 #[derive(Clone, Copy, Default)]
@@ -40,6 +39,7 @@ pub(crate) struct UserMarkdownScan {
 
 impl UserMarkdownScan {
     pub(crate) const EMPTY: Self = Self { flags: 0 };
+    pub(crate) const OVERSIZED: Self = Self { flags: HAS_NEWLINE | HAS_OVER_LINES };
 
     #[inline]
     fn has(self, bit: u16) -> bool {
@@ -102,6 +102,11 @@ impl UserMarkdownScan {
     }
 
     #[inline]
+    pub(crate) fn has_over_lines(self) -> bool {
+        self.has(HAS_OVER_LINES)
+    }
+
+    #[inline]
     pub(crate) fn needs_block_width(self) -> bool {
         self.is_active()
             && self.has(HAS_BLOCK)
@@ -109,15 +114,10 @@ impl UserMarkdownScan {
     }
 }
 
-/// Stable FNV-1a 64-bit hash matching [`ProseText::content_hash`] bit-for-bit.
+/// Process-stable hash matching [`ProseText::content_hash`] bit-for-bit.
 #[inline]
 pub(crate) fn content_hash(src: &str) -> u64 {
-    let mut h = FNV_OFFSET;
-    for &b in src.as_bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME);
-    }
-    h
+    opencode_kit::model::content_hash_bytes(src.as_bytes())
 }
 
 thread_local! {
@@ -143,6 +143,9 @@ fn blocks_have_code(blocks: &[Block], rem: usize) -> bool {
 fn compute_scan(src: &str) -> UserMarkdownScan {
     if src.is_empty() {
         return UserMarkdownScan::EMPTY;
+    }
+    if src.len() > MAX_USER_MARKDOWN_BYTES {
+        return UserMarkdownScan::OVERSIZED;
     }
     let trimmed = src.trim_end();
     let trimmed_len = trimmed.len();
@@ -340,7 +343,9 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
     {
         flags |= HAS_MERMAID;
     }
-    if len > 30 * crate::fold::OVER && trimmed_newlines < crate::fold::OVER {
+    if trimmed_newlines >= crate::fold::OVER {
+        flags |= HAS_OVER_LINES;
+    } else if len > 30 * crate::fold::OVER {
         flags |= PLAIN_NEEDS_VIEWPORT;
     }
     if may_md && !trimmed.is_empty() {
@@ -391,6 +396,9 @@ pub(crate) fn scan_prose_cached(text: &ProseText) -> Option<UserMarkdownScan> {
     if len == 0 {
         return Some(UserMarkdownScan::EMPTY);
     }
+    if len > MAX_USER_MARKDOWN_BYTES {
+        return Some(UserMarkdownScan::OVERSIZED);
+    }
     let key = (text.content_hash(), len);
     USER_MD_SCANS.with_borrow_mut(|m| m.get_mut(&key).copied())
 }
@@ -400,6 +408,9 @@ pub(crate) fn scan_prose(text: &ProseText) -> UserMarkdownScan {
     let len = text.len();
     if len == 0 {
         return UserMarkdownScan::EMPTY;
+    }
+    if len > MAX_USER_MARKDOWN_BYTES {
+        return UserMarkdownScan::OVERSIZED;
     }
     let key = (text.content_hash(), len);
     if let Some(hit) = USER_MD_SCANS.with_borrow_mut(|m| m.get_mut(&key).copied()) {
@@ -418,6 +429,9 @@ pub(crate) fn scan_str_with_hash(src: &str, hash: u64) -> UserMarkdownScan {
     if src.is_empty() {
         return UserMarkdownScan::EMPTY;
     }
+    if src.len() > MAX_USER_MARKDOWN_BYTES {
+        return UserMarkdownScan::OVERSIZED;
+    }
     let key = (hash, src.len());
     if let Some(hit) = USER_MD_SCANS.with_borrow_mut(|m| m.get_mut(&key).copied()) {
         return hit;
@@ -434,6 +448,9 @@ pub(crate) fn scan_str_with_hash(src: &str, hash: u64) -> UserMarkdownScan {
 pub(crate) fn scan_str(src: &str) -> UserMarkdownScan {
     if src.is_empty() {
         return UserMarkdownScan::EMPTY;
+    }
+    if src.len() > MAX_USER_MARKDOWN_BYTES {
+        return UserMarkdownScan::OVERSIZED;
     }
     scan_str_with_hash(src, content_hash(src))
 }

@@ -16,7 +16,31 @@ pub(super) fn notice_at(t: &Transcript, j: u32) -> Option<&model::Notice> {
     }
 }
 
-pub(super) fn notice_memo_ver<S: TimelineHost>(s: &S, t: &Transcript, ctx: &TimelineRowCtx, base: BaseStamp<'_>, n: &model::Notice, meta: (Option<u32>, Option<u32>, crate::compaction::Run, f32)) -> Option<u64> {
+mod ops {
+    use opencode_kit::model::ModelRef;
+
+    use crate::TimelineHost;
+    use crate::disclosure::Disclosures;
+
+    pub(super) trait NoticeHashOps: 'static {
+        fn expanded(&self) -> &Disclosures;
+        fn model_speed_switch(&self, model: &ModelRef, previous: &ModelRef) -> Option<Option<String>>;
+        fn model_name(&self, model: &ModelRef) -> String;
+    }
+
+    const _: Option<&dyn NoticeHashOps> = None;
+
+    impl<S: TimelineHost> NoticeHashOps for S {
+        fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+        fn model_speed_switch(&self, model: &ModelRef, previous: &ModelRef) -> Option<Option<String>> {
+            <S as TimelineHost>::model_speed_switch(self, model, previous)
+        }
+        fn model_name(&self, model: &ModelRef) -> String { <S as TimelineHost>::model_name(self, model) }
+    }
+}
+
+#[inline(never)]
+fn notice_memo_ver_ops(s: &dyn ops::NoticeHashOps, t: &Transcript, ctx: &TimelineRowCtx, base: BaseStamp<'_>, n: &model::Notice, meta: (Option<u32>, Option<u32>, crate::compaction::Run, f32)) -> Option<u64> {
     use model::NoticeKind;
     if s.expanded().get_prefixed("ev-", &n.id).is_some() { return None; }
     let (alongside, from, run, pt) = meta;
@@ -43,4 +67,9 @@ pub(super) fn notice_memo_ver<S: TimelineHost>(s: &S, t: &Transcript, ctx: &Time
         NoticeKind::Finished(_) | NoticeKind::Job { script: Some(_), .. } => return None,
     }
     Some(stamp_cache::hash_content_ver(TAG_NOTICE, h.finish()))
+}
+
+#[inline]
+pub(super) fn notice_memo_ver<S: TimelineHost>(s: &S, t: &Transcript, ctx: &TimelineRowCtx, base: BaseStamp<'_>, n: &model::Notice, meta: (Option<u32>, Option<u32>, crate::compaction::Run, f32)) -> Option<u64> {
+    notice_memo_ver_ops(s, t, ctx, base, n, meta)
 }

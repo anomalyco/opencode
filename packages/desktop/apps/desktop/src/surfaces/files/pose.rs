@@ -7,44 +7,35 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use session_view::palette::Pal;
-
 use super::{FILES, data};
 use crate::App;
 
-/// Resolves the certified `RetainedLayerId` when `(sid, path)` is this window's single designated
-/// `PoseOnly` Files HTML scroll owner (`None` for non-HTML, tables, Find bar open, custom plugin
-/// `FileViewer` overrides, active resizes/flights/drags, or secondary `ui.codeView` surfaces).
-pub(super) fn html_pose_layer_id(
-    app: &App,
-    p: &Pal,
-    sid: &str,
-    path: &str,
-) -> Option<rune::present::RetainedLayerId> {
-    let (owner_slot, doc_rev, page) = designated_html_pose_slot(app, sid, path)?;
+/// Returns whether `(sid, path)` is this window's single designated `PoseOnly` Files HTML scroll
+/// owner (`false` for non-HTML, tables, Find bar open, custom plugin `FileViewer` overrides,
+/// active resizes/flights/drags, or secondary `ui.codeView` surfaces).
+pub(super) fn html_owns_pose(app: &App, sid: &str, path: &str) -> bool {
+    let Some((owner_slot, _, _)) = designated_html_pose_slot(app, sid, path) else {
+        return false;
+    };
     if let Some(plugin) = crate::plugin_host::cx::rendering() {
         if plugin.as_ref() != "file" || app.narrow() {
-            return None;
+            return false;
         }
         let pane_name = match owner_slot {
             4 => "side",
             5 => "split",
             6 => "bottom",
-            _ => return None,
+            _ => return false,
         };
         // Matches `panel:main:{sid}:{pane_name}` piecewise instead of `format!`-ing the expected
         // key on every Files render.
         let surface = crate::plugin_host::ui::tooltip::current_surface();
         let pane = surface.strip_prefix("panel:main:").and_then(|r| r.strip_prefix(sid)).and_then(|r| r.strip_prefix(':'));
         if pane != Some(pane_name) {
-            return None;
+            return false;
         }
     }
-    let window_id = app.kernel.slots.untracked(&crate::panels::SIDE).window_id();
-    let scale = opencode_ui::scroller::device_scale();
-    Some(crate::files::html::pose_layer_id(
-        window_id, owner_slot, sid, path, doc_rev, &page, p, scale,
-    ))
+    true
 }
 
 fn is_html_path(path: &str) -> bool {
@@ -234,11 +225,11 @@ fn designated_html_pose_slot(
     else {
         return None;
     };
-    let empty_tabs = crate::panels::SessionTabs::default();
-    let stored = side
-        .sessions
-        .get(&reg.session_id)
-        .map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = side.sessions.get(&reg.session_id) {
+        &st.tab_state.tabs
+    } else {
+        crate::panels::SessionTabs::empty()
+    };
     let active_key = reg.pane_active(owner_pane, stored)?;
     let active_path = active_key
         .strip_prefix("file:")
@@ -307,60 +298,9 @@ fn certified_narrow_code(app: &App, sid: &str, path: &str) -> Option<u64> {
     .then(|| doc.pose_scroll_key())
 }
 
-/// Resolves the slot 7 `RetainedLayerId` for the narrow Files view's source file `(sid, path)`
-/// (`C9-2` Phase 1), only inside the built-in `file` plugin's narrow (`:mobile`) panel render:
-/// docked tabs and other plugins' `ui.codeView` surfaces stay on the baseline path.
-pub(super) fn code_pose_layer_id(
-    app: &App,
-    p: &Pal,
-    sid: &str,
-    path: &str,
-) -> Option<rune::present::RetainedLayerId> {
-    let plugin = crate::plugin_host::cx::rendering()?;
-    if plugin.as_ref() != "file"
-        || !rune::Tracked::untracked(&app.plugins).is_builtin_plugin("file")
-    {
-        return None;
-    }
-    let surface = crate::plugin_host::ui::tooltip::current_surface();
-    let narrow_surface = surface
-        .strip_prefix("panel:main:")
-        .and_then(|r| r.strip_prefix(sid))
-        .and_then(|r| r.strip_prefix(':'))
-        .is_some_and(|r| r.ends_with(":mobile"));
-    if !narrow_surface {
-        return None;
-    }
-    if narrow_files_selected(app, sid)? != path {
-        return None;
-    }
-    let key = certified_narrow_code(app, sid, path)?;
-    let window_id = app.kernel.slots.untracked(&crate::panels::SIDE).window_id();
-    let scale = opencode_ui::scroller::device_scale();
-    let mut h = DefaultHasher::new();
-    (
-        "code",
-        sid,
-        path,
-        key,
-        (p.theme, p.generation, p.dark),
-        opencode_i18n::locale().id(),
-        scale.to_bits(),
-    )
-        .hash(&mut h);
-    let raw = h.finish();
-    // The same `(owner32 << 32) | gen32` layout as `crate::files::html::pose_layer_id`, on slot 7.
-    let gen32 = ((raw as u32) ^ ((raw >> 32) as u32)).max(1);
-    let owner32 = ((window_id.max(1) & 0x1FFF_FFFF) << 3) | 7;
-    Some(rune::present::RetainedLayerId(
-        (u64::from(owner32) << 32) | u64::from(gen32),
-    ))
-}
-
-/// Whether the narrow Files view currently owns this window's slot 7 `PoseOnly` scroll layer.
-/// Narrow Files renders inside the built-in `file` plugin (where `html_pose_layer_id` declines
-/// narrow plugin renders), so only the wrapped source-code pilot (`code_pose_layer_id`) can own
-/// slot 7.
+/// Whether the narrow Files view currently owns this window's slot 7 `PoseOnly` scroll slot.
+/// Narrow Files renders inside the built-in `file` plugin (where `html_owns_pose` declines narrow
+/// plugin renders), so only the wrapped source-code pilot can own slot 7.
 pub(crate) fn narrow_owns_pose(app: &App) -> bool {
     super::split::ready_module(app).is_some_and(|m| (m.pose_narrow_owns)(app))
 }
@@ -393,7 +333,7 @@ pub(crate) fn code_pose_stamp(app: &App, sid: &str) -> u64 {
     let Some(key) = certified_narrow_code(app, sid, &path) else {
         return 0;
     };
-    // DPI and locale rotate the layer's `gen32` too (`code_pose_layer_id`).
+    // Include DPI and locale in the narrow Files pose stamp.
     let mut h = DefaultHasher::new();
     (
         key,

@@ -471,10 +471,26 @@ pub const SETTINGS: &[Setting] = &[
         "Terminal",
         &["terminal", "copy"],
         "Whether selecting text copies it",
-        if cfg!(windows) { S("manual") } else { S("select") },
-        &[S("manual"), S("select")],
+        if cfg!(windows) {
+            S("manual")
+        } else if cfg!(target_os = "linux") {
+            S("both")
+        } else {
+            S("select")
+        },
+        &[S("manual"), S("select"), S("primary"), S("both")],
         &[],
-        &["selection", "clipboard"],
+        &["selection", "clipboard", "primary selection", "middle click"],
+    ),
+    choice(
+        "Spinner",
+        "Terminal",
+        &["terminal", "spinner"],
+        "Spinner style: graphic 3×3 where supported, or braille",
+        S("auto"),
+        &[S("auto"), S("braille")],
+        &[],
+        &["braille", "indicator", "kitty", "graphics", "dots"],
     ),
     toggle(
         "Developer tools",
@@ -655,6 +671,7 @@ fn apply(tui: &Tui, info: Info) {
         tui.theme_changed();
     }
     opencode_tui_ui::motion::set_running(&tui.app, opencode_tui_ui::motion::enabled(info.animations));
+    crate::frame::ring::sync_spinner(tui, &before.info);
     tui.dialogs.set_scroll(scroll_config(&info));
     let leader = tui.settings.config().leader_timeout;
     tui.keymap.set_leader_timeout(leader);

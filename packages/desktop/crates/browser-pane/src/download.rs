@@ -22,7 +22,7 @@ use net_trust::sidecar::{
     get_from_checked, local_file_url_path, sidecar_checked_body_agent,
 };
 use rune::time::Instant;
-use sha2::{Digest, Sha256};
+use rune_sha::Sha256;
 
 use crate::installer::{Distrust, Fault, Net, err_write};
 use crate::source::{Artifact, Trust};
@@ -163,7 +163,7 @@ impl<'a> Body<'a> {
             return Err(Cut::Rejected(Fault::Corrupt));
         }
         (self.progress)(self.have, self.total);
-        Ok(format!("{:x}", self.hasher.finalize()))
+        Ok(rune_sha::hex_lower(&self.hasher.finalize()))
     }
 
     fn interrupted(&self) -> Fault {

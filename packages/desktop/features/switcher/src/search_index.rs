@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use opencode_kit::model::SessionInfo;
 use rune::time::Instant;
-use rune::{Latest, Tx, Waker};
+use rune::{Latest, Tx, WakeKey, Waker};
 
-use crate::{SwitcherHost, SwitcherMode};
+use crate::{OpenFrame, SwitcherHost, SwitcherMode};
 
 mod built;
 mod snapshot;
@@ -47,6 +47,25 @@ const IDLE: Duration = Duration::from_secs(10);
 /// and the sibling rebuilds on its next poll or query (matching `Event::Rest`'s `IDLE` contract).
 const IDLE_POLL: Duration = Duration::from_secs(30);
 
+/// Delay (s) armed when deferring an empty-query opening-frame `session_snapshot`.
+const OPEN_DEFER_DELAY: f64 = 0.016;
+/// Maximum seconds from the first poll after open to keep deferring `session_snapshot` if
+/// `view_runs()` does not advance (for example on an occluded or viewless host).
+const OPEN_DEFER_MAX_WAIT: f64 = 0.05;
+/// Replaceable, cancellable per-window wake key for deferred opening-frame snapshots (`"sw_idxdf"`).
+pub(crate) const OPEN_DEFER_WAKE_KEY: WakeKey = WakeKey::new(0x7377_5f69_6478_6466);
+
+fn clear_open_frame(host: &mut dyn SwitcherHost, tx: &mut Tx) {
+    let was = host.switcher().open_frame;
+    if matches!(was, OpenFrame::Ready) {
+        return;
+    }
+    if matches!(was, OpenFrame::PendingArmed { .. }) {
+        tx.cancel_wake(OPEN_DEFER_WAKE_KEY);
+    }
+    host.switcher_mut().open_frame = OpenFrame::Ready;
+}
+
 /// The sessions' and projects' cells and versions, and SessionSearch::invalidate's count.
 type Version = (u64, u64, u64, u64, u64);
 
@@ -72,12 +91,15 @@ pub enum Scope {
     /// A typed session search: its sessions, the archived ones among them
     /// (`session-search.tsx:30` `includeArchived`).
     Sessions,
+    /// A session tab narrowed to a project (`scope.rs`): its sessions, archived or not as
+    /// `archived` says (None: both).
+    Project { project: String, archived: Option<bool> },
     /// Home: unarchived roots, in the project picked (none: all).
     Home { project: Option<String> },
 }
 
 pub(crate) type CachedHit = (i32, i64, Box<str>);
-type CachedAnswer = (Scope, String, Arc<[CachedHit]>);
+type CachedAnswer = (Scope, String, Version, Arc<[CachedHit]>);
 
 #[derive(Default)]
 pub struct SessionSearch {
@@ -129,8 +151,8 @@ impl SessionSearch {
     pub fn estimated_bytes(&self) -> usize {
         let built = self.state.try_borrow().ok().and_then(|s| s.built().map(Built::estimated_bytes)).unwrap_or(0);
         let last = self.last.try_borrow().map_or(0, |answers| {
-            answers.iter().fold(answers.capacity().saturating_mul(std::mem::size_of::<CachedAnswer>()), |a, (scope, q, rows)| {
-                let scope_b = match scope { Scope::Home { project: Some(p) } => p.capacity(), _ => 0 };
+            answers.iter().fold(answers.capacity().saturating_mul(std::mem::size_of::<CachedAnswer>()), |a, (scope, q, _, rows)| {
+                let scope_b = match scope { Scope::Home { project: Some(p) } | Scope::Project { project: p, .. } => p.capacity(), _ => 0 };
                 let rows_b = rows.iter().fold(rows.len().saturating_mul(std::mem::size_of::<CachedHit>()), |r, (_, _, id)| r.saturating_add(id.len()));
                 a.saturating_add(scope_b).saturating_add(q.capacity()).saturating_add(rows_b)
             })
@@ -168,6 +190,7 @@ fn clear_cached_answers(last: &mut Vec<CachedAnswer>) {
 fn same_surface(a: &Scope, b: &Scope) -> bool {
     match (a, b) {
         (Scope::Home { .. }, Scope::Home { .. }) => true,
+        (Scope::Project { archived: a, .. }, Scope::Project { archived: b, .. }) => a == b,
         _ => a == b,
     }
 }
@@ -176,13 +199,21 @@ fn same_surface(a: &Scope, b: &Scope) -> bool {
 /// for `IDLE`; the next surface that searches builds it again.
 pub fn rest(host: &mut dyn SwitcherHost) {
     let event = Event::Rest { wall: Instant::now(), open: is_wanted(host) };
-    let ss = host.session_search_mut();
-    if let Some(Effect::Cancel(retired)) = ss.state.get_mut().step(event) {
-        ss.worker.cancel();
-        clear_cached_answers(ss.last.get_mut());
-        if let Some(old) = retired {
-            retire_built(old);
+    let canceled = {
+        let ss = host.session_search_mut();
+        if let Some(Effect::Cancel(retired)) = ss.state.get_mut().step(event) {
+            ss.worker.cancel();
+            clear_cached_answers(ss.last.get_mut());
+            if let Some(old) = retired {
+                retire_built(old);
+            }
+            true
+        } else {
+            false
         }
+    };
+    if canceled {
+        host.switcher().index_wake_due.set(None);
     }
 }
 
@@ -202,13 +233,41 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     // After the first frame, only for lists large enough to need it, while a surface searches.
     let demand = if !is_wanted(host) {
         Demand::Closed
-    } else if host.view_runs() > 1 && host.sessions().len() >= EAGER {
-        Demand::Eager
     } else {
-        Demand::Open
+        let view_run = host.view_runs();
+        if view_run > 1 && host.sessions().len() >= EAGER {
+            let sw = host.switcher();
+            let defer_open = sw.is_open()
+                && sw.mode != SwitcherMode::Commands
+                && sw.query().is_empty()
+                && !host.home_search_active()
+                && now.is_finite()
+                && match sw.open_frame {
+                    OpenFrame::Ready => false,
+                    OpenFrame::PendingUnarmed { view_run: opened } => view_run == opened,
+                    OpenFrame::PendingArmed { view_run: opened, due, .. } => {
+                        view_run == opened && due.is_finite() && now + 1e-9 < due
+                    }
+                };
+            if defer_open { Demand::DeferOpen } else { Demand::Eager }
+        } else {
+            Demand::Open
+        }
     };
+    if demand != Demand::DeferOpen {
+        clear_open_frame(host, tx);
+    }
+    // `State::Empty` ignores closed polls; skip version reads and `Instant::now()`.
+    if !changed && demand == Demand::Closed && host.session_search().is_empty() {
+        host.switcher().set_index_wake(None, tx);
+        return false;
+    }
     let version = session_version(host);
     let effect = host.session_search_mut().state.get_mut().step(Event::Poll { version, now, wall: Instant::now(), demand });
+    if !matches!(effect, Some(Effect::WakeNext)) {
+        clear_open_frame(host, tx);
+    }
+    let mut settle_due = None;
     match effect {
         Some(Effect::Build) => {
             let snapshot = session_snapshot(host);
@@ -220,7 +279,21 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
             }
             ss.worker.request(snapshot, |s| Built::from(s, true));
         }
-        Some(Effect::WakeAt(due)) => tx.wake_at(due),
+        Some(Effect::WakeAt(due)) => settle_due = Some(due),
+        Some(Effect::WakeNext) => match host.switcher().open_frame {
+            OpenFrame::PendingUnarmed { view_run: opened } => {
+                let due = now + OPEN_DEFER_MAX_WAIT;
+                let wake_at = (now + OPEN_DEFER_DELAY).min(due);
+                tx.wake_at_key(OPEN_DEFER_WAKE_KEY, wake_at);
+                host.switcher_mut().open_frame = OpenFrame::PendingArmed { view_run: opened, due, wake_at };
+            }
+            OpenFrame::PendingArmed { view_run: opened, due, wake_at } if now + 1e-9 >= wake_at => {
+                let next_wake = (now + OPEN_DEFER_DELAY).min(due);
+                tx.wake_at_key(OPEN_DEFER_WAKE_KEY, next_wake);
+                host.switcher_mut().open_frame = OpenFrame::PendingArmed { view_run: opened, due, wake_at: next_wake };
+            }
+            OpenFrame::Ready | OpenFrame::PendingArmed { .. } => {}
+        },
         Some(Effect::Cancel(retired)) => {
             let ss = host.session_search_mut();
             ss.worker.cancel();
@@ -232,6 +305,14 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
         Some(Effect::Retire(old)) => retire_built(old),
         None => {}
     }
+    if settle_due.is_none()
+        && matches!(demand, Demand::Eager | Demand::DeferOpen)
+        && let State::Settling { due, .. } = &*host.session_search().state.borrow()
+        && now < *due
+    {
+        settle_due = Some(*due);
+    }
+    host.switcher().set_index_wake(settle_due, tx);
     changed
 }
 
@@ -241,8 +322,10 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
 pub(crate) fn find_sessions_cached(host: &dyn SwitcherHost, scope: Scope, q: &str, limit: usize) -> Arc<[CachedHit]> {
     let ss = host.session_search();
     let version = session_version(host);
+    let empty = q.trim().is_empty();
+    let small = host.sessions().len() < EAGER;
     let stale = ss.state.borrow().built().is_none_or(|b| b.version != version);
-    if stale && host.sessions().len() < EAGER {
+    if stale && !empty && small {
         let built = Built::from(session_snapshot(host), false);
         let retired = ss.state.borrow_mut().step(Event::BuiltHere { built, now: host.clock(), wall: Instant::now() });
         ss.last.borrow_mut().clear();
@@ -251,21 +334,30 @@ pub(crate) fn find_sessions_cached(host: &dyn SwitcherHost, scope: Scope, q: &st
         }
     }
     ss.state.borrow_mut().step(Event::Asked { wall: Instant::now() });
-    let cached = ss.last.borrow().iter().find(|(s, query, _)| *s == scope && query == q).map(|(_, _, hits)| Arc::clone(hits));
+    // Skip reading a stale `Built` on empty queries for small lists so we never rebuild
+    // `session_snapshot` on the open frame and still return fresh `recent_sessions`.
+    let use_built = !(empty && stale && small);
+    let answer_version = if use_built { ss.state.borrow().built().map_or(version, |b| b.version) } else { version };
+    let cached = ss
+        .last
+        .borrow()
+        .iter()
+        .find(|(s, query, ver, _)| *s == scope && query == q && *ver == answer_version)
+        .map(|(_, _, _, hits)| Arc::clone(hits));
     if let Some(hits) = cached {
         return hits;
     }
     // The index borrow ends with this statement, so it never spans `recent_sessions`.
-    let indexed = ss.state.borrow().built().map(|b| b.query(&scope, q, limit));
+    let indexed = if use_built { ss.state.borrow().built().map(|b| b.query(&scope, q, limit)) } else { None };
     let hits: Arc<[CachedHit]> = Arc::from(match (indexed, &scope) {
         (Some(hits), _) => hits,
-        (None, Scope::Palette { archived }) if q.trim().is_empty() => recent_sessions(host, *archived, limit),
-        (None, Scope::CommandTitles | Scope::Sessions) if q.trim().is_empty() => recent_sessions(host, false, limit),
+        (None, Scope::Palette { archived }) if empty => recent_sessions(host, *archived, limit),
+        (None, Scope::CommandTitles | Scope::Sessions) if empty => recent_sessions(host, false, limit),
         (None, _) => Vec::new(),
     });
     let mut last = ss.last.borrow_mut();
-    last.retain(|(s, _, _)| !same_surface(s, &scope));
-    last.push((scope, q.to_owned(), Arc::clone(&hits)));
+    last.retain(|(s, _, _, _)| !same_surface(s, &scope));
+    last.push((scope, q.to_owned(), answer_version, Arc::clone(&hits)));
     hits
 }
 

@@ -9,22 +9,15 @@ use opencode_kit::model::SessionInfo;
 use rune::Tracked;
 use rustc_hash::{FxHashMap, FxHasher};
 
+mod index;
+
+use index::{ChildrenIndex, EMPTY_SLOT, RowIndex};
+
 /// Minimum session count that builds the indexed snapshot (below the 500-row root index page).
 pub const THRESHOLD: usize = 128;
 
 /// Maximum per-server snapshots retained in LRU order (most recently used at the tail).
 const MAX_SERVERS: usize = 8;
-
-/// Sentinel session index marking an unoccupied slot in [`RowIndex`].
-const EMPTY_SLOT: u32 = u32::MAX;
-
-#[inline]
-fn hash_id(id: &str) -> u32 {
-    let mut h = FxHasher::default();
-    h.write(id.as_bytes());
-    let v = h.finish();
-    (v as u32) ^ ((v >> 32) as u32)
-}
 
 #[inline]
 fn splitmix64(mut x: u64) -> u64 {
@@ -109,88 +102,6 @@ impl CostsState {
     #[inline]
     fn has_key(self, cost_key: (u64, u64)) -> bool {
         matches!(self, Self::AllRoots { key } | Self::Warm { key, .. } if key == cost_key)
-    }
-}
-
-/// Compact open-addressed `(hash32, session_idx)` table (`8 B/slot`, zero `Arc` clones).
-/// Collisions are resolved by verifying `sessions[session_idx as usize].id.as_str() == id`.
-#[derive(Default)]
-struct RowIndex {
-    slots: Vec<(u32, u32)>,
-    len: usize,
-}
-
-impl RowIndex {
-    #[inline]
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    fn rebuild(&mut self, sessions: &[SessionInfo]) {
-        let cap = sessions
-            .len()
-            .saturating_add(sessions.len() / 2)
-            .saturating_add(1)
-            .max(16)
-            .next_power_of_two();
-        self.slots.clear();
-        if self.slots.capacity() > cap.saturating_mul(2).saturating_add(64) {
-            self.slots.shrink_to(cap);
-        }
-        self.slots.resize(cap, (0, EMPTY_SLOT));
-        self.len = 0;
-        let mask = cap - 1;
-        for (i, s) in sessions.iter().enumerate() {
-            let Ok(idx) = u32::try_from(i) else { break };
-            if idx == EMPTY_SLOT {
-                break;
-            }
-            let id = s.id.as_str();
-            let h = hash_id(id);
-            let mut pos = (h as usize) & mask;
-            for _ in 0..cap {
-                let (sh, si) = self.slots[pos];
-                if si == EMPTY_SLOT {
-                    self.slots[pos] = (h, idx);
-                    self.len += 1;
-                    break;
-                }
-                if sh == h && sessions[si as usize].id.as_str() == id {
-                    break;
-                }
-                pos = (pos + 1) & mask;
-            }
-        }
-    }
-
-    #[inline]
-    fn get(&self, sessions: &[SessionInfo], id: &str) -> Option<u32> {
-        let cap = self.slots.len();
-        if cap == 0 {
-            return None;
-        }
-        let mask = cap - 1;
-        let h = hash_id(id);
-        let mut pos = (h as usize) & mask;
-        for _ in 0..cap {
-            let (sh, si) = self.slots[pos];
-            if si == EMPTY_SLOT {
-                return None;
-            }
-            if sh == h
-                && let Some(row) = sessions.get(si as usize)
-                && row.id.as_str() == id
-            {
-                return Some(si);
-            }
-            pos = (pos + 1) & mask;
-        }
-        None
-    }
-
-    #[inline]
-    fn heap_bytes(&self) -> usize {
-        self.slots.capacity().saturating_mul(size_of::<(u32, u32)>())
     }
 }
 
@@ -340,6 +251,16 @@ pub struct CostDelta {
     pub after_epochs: CatalogEpochs,
 }
 
+/// Describes one or more rows appended at `start_idx..sessions.len()` (with unchanged `id` and
+/// `parent` across `0..start_idx`) for [`Catalog::note_push`].
+#[derive(Clone, Copy, Debug)]
+pub struct RowPush {
+    pub start_idx: usize,
+    pub before_ver: u64,
+    pub before_lineage_epoch: (u64, u64),
+    pub after_epochs: CatalogEpochs,
+}
+
 #[derive(Default)]
 pub struct Catalog(RefCell<VecDeque<Snapshot>>);
 
@@ -350,6 +271,7 @@ struct Snapshot {
     lineage_key: Option<(u64, u64)>,
     costs_state: CostsState,
     row: RowIndex,
+    children: Option<Box<ChildrenIndex>>,
     levels: FxHashMap<u32, LevelAcc>,
     /// Only families with children need a sum, kept in the scalar path's depth/row order.
     total: FxHashMap<u32, f64>,
@@ -408,6 +330,7 @@ impl Snapshot {
         } else {
             self.costs_state = CostsState::Cold;
         }
+        self.children = None;
         self.key = key;
         self.row_len = sessions.len();
         self.lineage_key = lineage;
@@ -512,13 +435,15 @@ impl Snapshot {
 
     #[inline]
     fn has_costs(&self) -> bool {
-        !self.levels.is_empty()
+        self.children.is_some()
+            || !self.levels.is_empty()
             || self.levels.capacity() > 0
             || !self.total.is_empty()
             || self.total.capacity() > 0
     }
 
     fn clear_costs(&mut self) {
+        self.children = None;
         self.levels.clear();
         self.levels.shrink_to_fit();
         self.total.clear();
@@ -533,7 +458,7 @@ impl Catalog {
         sessions: &Tracked<Vec<SessionInfo>>,
         epochs: CatalogEpochs,
         with_costs: bool,
-        f: impl FnOnce(&[SessionInfo], &Snapshot) -> Option<R>,
+        f: impl FnOnce(&[SessionInfo], &mut Snapshot) -> Option<R>,
     ) -> Option<R> {
         let raw = Tracked::untracked(sessions);
         let cell_id = Tracked::id(sessions);
@@ -579,6 +504,80 @@ impl Catalog {
         self.with_snapshot_raw(sessions, epochs, false, |raw, snap| {
             snap.row.get(raw, id).map(|i| i as usize)
         })
+    }
+
+    /// Fills `out` with the sorted row indices of every strict descendant of `ancestor_id` within
+    /// 31 parent hops (matching `ancestors(id).take(32)`) using a lazily built parent-to-children
+    /// adjacency index. Returns `true` when answered from the index, or `false` below
+    /// [`THRESHOLD`], when uninitialized `(0, 0)`, or when `sessions` contains duplicate IDs (in
+    /// which case `out` is cleared so the caller can fall back to a linear scan).
+    pub fn descendants_into(
+        &self,
+        sessions: &Tracked<Vec<SessionInfo>>,
+        ancestor_id: &str,
+        epochs: CatalogEpochs,
+        out: &mut Vec<usize>,
+    ) -> bool {
+        out.clear();
+        if (Tracked::id(sessions), Tracked::version(sessions)) == (0, 0) {
+            return false;
+        }
+        self.with_snapshot_raw(sessions, epochs, false, |raw, snap| {
+            if snap.row.len() != raw.len() {
+                snap.children = None;
+                return None;
+            }
+            let row = &snap.row;
+            let children = snap
+                .children
+                .get_or_insert_with(|| Box::new(ChildrenIndex::build(raw, row)));
+            children.collect_descendants(raw, row, ancestor_id, out);
+            Some(())
+        })
+        .is_some()
+    }
+
+    /// Incrementally extends a warm snapshot after appending rows at
+    /// `change.start_idx..sessions.len()` with unchanged `id` and `parent` across
+    /// `0..change.start_idx`, keeping `RowIndex` and a warm `ChildrenIndex` current without an
+    /// `O(N)` rebuild. Falls back to a lazy rebuild on the next read when the snapshot is cold or
+    /// mismatched, and always marks family cost sums `Cold`.
+    pub fn note_push(&self, sessions: &Tracked<Vec<SessionInfo>>, change: RowPush) {
+        let raw = Tracked::untracked(sessions);
+        if raw.len() < THRESHOLD || change.start_idx >= raw.len() {
+            return;
+        }
+        let cell_id = Tracked::id(sessions);
+        let after_ver = Tracked::version(sessions);
+        if (cell_id, after_ver) == (0, 0) {
+            return;
+        }
+        let mut slots = self.0.borrow_mut();
+        let Some(snap) = slots.iter_mut().rev().find(|s| s.key.0 == cell_id && s.key != (0, 0))
+        else {
+            return;
+        };
+        let rows_warm = snap.row_len == change.start_idx
+            && (snap.key == (cell_id, change.before_ver)
+                || (change.before_lineage_epoch.0 == cell_id
+                    && snap.lineage_key == Some(change.before_lineage_epoch)));
+        if !rows_warm {
+            return;
+        }
+        snap.row.push_range(raw, change.start_idx);
+        let keep_children = snap.row.len() == raw.len()
+            && snap
+                .children
+                .as_mut()
+                .is_none_or(|c| c.push_range(raw, &snap.row, change.start_idx));
+        if !keep_children {
+            snap.children = None;
+        }
+        snap.costs_state = CostsState::Cold;
+        snap.key = (cell_id, after_ver);
+        snap.row_len = raw.len();
+        snap.lineage_key = (change.after_epochs.lineage.0 == cell_id)
+            .then_some(change.after_epochs.lineage);
     }
 
     /// Untracked read-only lookup when the row index for `(id, version)` or `(lineage, len)` is
@@ -697,17 +696,17 @@ impl Catalog {
         before.saturating_sub(len)
     }
 
-    /// Untracked pre-check whether any parked (non-`active_cell`) snapshot still holds
-    /// family-cost maps (`levels` / `total`) or their table capacity.
+    /// Untracked pre-check whether any parked (non-`active_cell`) snapshot still holds derived
+    /// caches (family-cost maps `levels` / `total` or the lazy `children` adjacency index).
     pub fn has_parked_costs(&self, active_cell: u64) -> bool {
         let Ok(slots) = self.0.try_borrow() else { return false };
         slots.iter().any(|s| s.key.0 != active_cell && s.has_costs())
     }
 
-    /// Clears and shrinks family-cost maps (`levels`, `total`) on every non-`active_cell`
-    /// snapshot while keeping `row` (`RowIndex`) warm for O(1) lookups without requiring
-    /// `&mut self` (so callers holding an untracked `Slot<Catalog>` never bump `Tracked`
-    /// versions). Returns the number of trimmed snapshots.
+    /// Clears and shrinks derived caches (`levels`, `total`, and the lazy `children` adjacency
+    /// index) on every non-`active_cell` snapshot while keeping `row` (`RowIndex`) warm for O(1)
+    /// lookups without requiring `&mut self` (so callers holding an untracked `Slot<Catalog>` never
+    /// bump `Tracked` versions). Returns the number of trimmed snapshots.
     pub fn trim_parked_costs(&self, active_cell: u64) -> usize {
         let Ok(mut slots) = self.0.try_borrow_mut() else { return 0 };
         let mut trimmed = 0usize;
@@ -725,8 +724,13 @@ impl Catalog {
         let Ok(slots) = self.0.try_borrow() else { return 0 };
         let mut total = slots.capacity().saturating_mul(size_of::<Snapshot>());
         for snap in slots.iter() {
+            let children_bytes = snap
+                .children
+                .as_deref()
+                .map_or(0, |c| size_of::<ChildrenIndex>().saturating_add(c.heap_bytes()));
             total = total
                 .saturating_add(snap.row.heap_bytes())
+                .saturating_add(children_bytes)
                 .saturating_add(hashbrown_table_bytes::<u32, LevelAcc>(snap.levels.capacity()))
                 .saturating_add(hashbrown_table_bytes::<u32, f64>(snap.total.capacity()));
             for v in snap.levels.values() {

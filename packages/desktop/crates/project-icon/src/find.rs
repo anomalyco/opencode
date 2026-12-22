@@ -213,7 +213,9 @@ mod repo {
         if std::fs::metadata(p).ok()?.len() > 1 << 20 {
             return None;
         }
-        serde_json::from_slice(&std::fs::read(p).ok()?).ok()
+        let bytes = std::fs::read(p).ok()?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        serde_json::from_str(text).ok()
     }
 
     /// A manifest's layers, top first: image name, scale and translation in points.
@@ -446,8 +448,9 @@ pub(crate) fn data_url(u: &str) -> Option<Data> {
 }
 
 /// The raster types the server's icon finder sends (`packages/core/src/project/icon.ts`: png,
-/// jpeg, webp, and `.ico` as `image/x-icon`), and `.ico`'s registered name.
-const RASTER: &[&str] = &["image/png", "image/jpeg", "image/jpg", "image/webp", "image/x-icon", "image/vnd.microsoft.icon"];
+/// jpeg, webp, and `.ico` as `image/x-icon`), `.ico`'s registered name, and gif/bmp accepted by
+/// the project icon uploader.
+const RASTER: &[&str] = &["image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon"];
 
 pub(crate) fn is_data_image(u: &str) -> bool {
     u.strip_prefix("data:").and_then(|r| r.split([';', ',']).next()).is_some_and(|m| m.eq_ignore_ascii_case("image/svg+xml") || RASTER.iter().any(|r| m.eq_ignore_ascii_case(r)))

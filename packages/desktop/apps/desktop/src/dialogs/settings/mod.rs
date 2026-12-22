@@ -23,9 +23,9 @@ use opencode_kit::servers::ServerKey;
 use opencode_servers::ServerConn;
 use opencode_servers::plugin_server::{PluginStage, PluginStatus};
 use opencode_kit::wire_error::WireError;
+use opencode_pickers::Model;
 use rune::{El, Tx};
 use session_view::palette::Pal;
-use session_view::pickers::Model;
 
 use crate::App;
 use crate::pickers::PickerHost as _;
@@ -145,6 +145,7 @@ impl SettingsHost for App {
         fn set_settings_open(&mut self, open: bool);
         fn set_zoom_level(&mut self, level: f32);
         fn sync_tab_layout(&mut self, tx: &mut Tx);
+        fn sync_draft_worktree(&mut self);
         fn set_auto_accept(&mut self, on: bool);
         fn set_project_auto_accept(&mut self, project_id: &str, value: Option<bool>);
         fn set_pinch_zoom(&mut self, on: bool, tx: &mut Tx);
@@ -189,10 +190,6 @@ impl SettingsHost for App {
 
     fn server_directory(&self) -> Option<&str> {
         crate::start_location::server_directory(self)
-    }
-
-    fn env_secrets_flag(&self, server: &ServerKey) -> Option<bool> {
-        crate::session::meta::flags::server_flag_state(self, server, "env_secrets")
     }
 
     fn mcp_apps_flag(&self, server: &ServerKey) -> Option<bool> {
@@ -294,6 +291,10 @@ impl SettingsHost for App {
         crate::sounds::play(id);
     }
 
+    fn request_notification_permission(&mut self) {
+        crate::notifications::request_permission();
+    }
+
     fn developer_section(&self, p: &Pal) -> Option<El> {
         split::developer_section(self, p)
     }
@@ -389,8 +390,10 @@ impl SettingsHost for App {
                 title: c.title.to_owned(),
                 section: c.section,
                 chord: c.chord,
+                keybind: c.keybind,
                 has_keys: c.keys.is_some(),
                 follows: c.follows,
+                slash_only: c.slash_only,
             })
             .collect()
     }
@@ -510,7 +513,7 @@ impl SettingsHost for App {
     }
 
     fn is_server_listed(&self, key: &ServerKey) -> bool {
-        crate::servers::runtime::listed().iter().any(|l| l.key == *key)
+        crate::servers::runtime::with_runtime_listed(|l, _| l.iter().any(|e| e.key == *key))
     }
 
     fn retry_server_health(&mut self, tx: &mut Tx) -> Option<u64> {
@@ -654,6 +657,12 @@ pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
         && focus != "prompt"
     {
         tx.return_focus(focus, tx.focus_visible());
+    } else if let crate::Route::Session { id, .. } = &*rune::Tracked::untracked(&s.route)
+        && crate::speech::system_screen_reader_active(s, tx)
+    {
+        let heading = if s.session_untracked(id).is_some_and(|info| info.parent.is_some()) { "title" } else { "title-heading" };
+        s.composer.focused = false;
+        tx.focus_when_shown(heading, false);
     } else if s.has_composer() && crate::auto_focus_composer(tx) {
         s.composer.focused = true;
     } else {
@@ -661,6 +670,9 @@ pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
     }
 }
 
-pub(super) fn on_toggle_settings_opened_app(_s: &mut App, tx: &mut Tx) {
-    tx.focus_when_shown("settings", tx.focus_visible());
+pub(super) fn on_toggle_settings_opened_app(s: &mut App, tx: &mut Tx) {
+    // Under assistive tech, focusing the full `settings` scroller triggers NVDA to read the entire
+    // Preferences page in one blocking utterance; land on `settings-back` instead.
+    let target = if !s.window.is_settings() && tx.assistive_technology() { "settings-back" } else { "settings" };
+    tx.focus_when_shown(target, tx.focus_visible());
 }

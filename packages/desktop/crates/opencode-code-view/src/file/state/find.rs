@@ -67,7 +67,16 @@ impl CodeDocState {
             self.find_input = TextEdit::new("");
             self.recompute_matches();
         }
+        #[cfg(target_arch = "wasm32")]
+        if !open {
+            self.deferred_refind = false;
+        }
         self.find_input.focused = open;
+    }
+
+    /// Whether [`Self::sync_find_query`] would update the open query and recompute matches.
+    pub fn needs_find_sync(&self) -> bool {
+        matches!(&self.find, DocFind::Open { query, .. } if query.as_str() != self.find_input.text.as_str())
     }
 
     pub fn sync_find_query(&mut self) -> bool {
@@ -87,6 +96,20 @@ impl CodeDocState {
     }
 
     pub(super) fn recompute_matches(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::super::split_bridge::find_recompute(self);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.recompute_matches_impl();
+    }
+
+    pub(in super::super) fn recompute_matches_impl(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.deferred_refind = false;
+        }
         let query = self.find.query();
         if !query.is_empty() && !self.source.is_empty() {
             let slab = self.slab.ready(&self.source);
@@ -103,6 +126,20 @@ impl CodeDocState {
     pub fn active_match_index(&self) -> usize { self.find.active() }
 
     pub fn step_match(&mut self, scroll_key: &str, forward: bool, tx: &mut Tx) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::super::split_bridge::find_step(self, scroll_key, forward, tx);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.step_match_impl(scroll_key, forward, tx);
+    }
+
+    pub(in super::super) fn step_match_impl(&mut self, scroll_key: &str, forward: bool, tx: &mut Tx) {
+        #[cfg(target_arch = "wasm32")]
+        if self.deferred_refind {
+            self.recompute_matches_impl();
+        }
         if !self.find.step(DocFindEvent::Step { forward, count: self.matches.len() }) {
             return;
         }

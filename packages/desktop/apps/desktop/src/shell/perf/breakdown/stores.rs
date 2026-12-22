@@ -1,7 +1,7 @@
 //! Export-time heap byte attribution for desktop stores, HTTP/TLS pools, and rewind recording
 //! (`app.diag.rewind`, `app.restore`, `app.inbox.queue`, `app.catalog`, `app.switcher`, `app.mentions`,
 //! `app.search`, `app.add_menu`, `app.subagents.shells`, `app.todos.plan_cache`, `app.panels.side`,
-//! `app.panels.root_cache`, `app.browser.rpc_reconcile_scratch`, `app.net_trust.pools`,
+//! `app.panels.root_cache`, `app.browser.rpc_reconcile_scratch`, `app.browser.rx_buf`, `app.net_trust.pools`,
 //! `app.servers.http_agents`, `app.servers.snaps`, `app.session.flags`, `app.session.meta`,
 //! `app.timeline.fx`, `app.timeline.agent_rows`, `app.session.menus_and_toasts`,
 //! `app.ui.keymap_and_popups`, and `app.composer.attachments`).
@@ -26,11 +26,12 @@ use crate::App;
 
 /// Appends disjoint, non-zero byte rows for unattributed desktop stores, HTTP/TLS pools, and
 /// rewind recording.
+#[inline(never)]
 pub(super) fn collect(
     app: &App,
     has_rune_rewind: bool,
     seen_bytes: &mut HashSet<usize>,
-    push: &mut impl FnMut(&'static str, usize),
+    push: &mut dyn FnMut(&'static str, usize),
 ) {
     if !has_rune_rewind {
         push("app.diag.rewind", Tracked::untracked(&app.diag.glitch).estimated_bytes());
@@ -68,9 +69,17 @@ pub(super) fn collect(
     if let Some(rpc) = app.kernel.slots.try_untracked(&crate::browser::rpc::BROWSER_RPC) {
         push("app.browser.rpc_reconcile_scratch", rpc.reconcile_scratch_bytes());
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    push(
+        "app.browser.rx_buf",
+        Tracked::untracked(&app.workspace_panes.browser)
+            .host
+            .rx_buf_bytes(),
+    );
     push("app.net_trust.pools", net_trust::estimated_pool_bytes());
     push("app.servers.http_agents", server_http_agents_bytes(app, seen_bytes));
     push("app.servers.sse_reactor", opencode_kit::client::sse_reactor_estimated_bytes());
+    push("app.servers.fs_cache", opencode_kit::servers::fs::estimated_bytes());
     push("app.servers.snaps", checkout_snaps_bytes(app, seen_bytes));
     #[cfg(not(target_arch = "wasm32"))]
     push(
@@ -202,7 +211,18 @@ fn composer_attachments_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usi
         .saturating_add(vec_bytes(&queue.paths))
         .saturating_add(vec_bytes(&queue.context))
         .saturating_add(vec_bytes(&queue.echoes));
-    for p in &queue.paths {
+    let removed = app.kernel.slots.untracked(&crate::attachments::undo::REMOVALS);
+    total += vec_bytes(removed);
+    for r in removed {
+        total += r.key.capacity();
+        if let crate::attachments::undo::File::Inline(f) = &r.file {
+            total += attachment_heap_bytes(f, seen_bytes);
+        }
+    }
+    for p in queue.paths.iter().chain(removed.iter().filter_map(|r| match &r.file {
+        crate::attachments::undo::File::Path(p) => Some(p),
+        _ => None,
+    })) {
         total = total
             .saturating_add(p.name.capacity())
             .saturating_add(p.mime.capacity())
@@ -315,6 +335,9 @@ fn mcp_hub_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
             total = total
                 .saturating_add(sign_in.name().len())
                 .saturating_add(sign_in.attempt().len());
+        }
+        if let Some(sign_out) = &mcp.sign_out {
+            total = total.saturating_add(sign_out.dir.capacity()).saturating_add(sign_out.name.capacity());
         }
         for (server, dir, list) in mcp.iter_servers() {
             total = total.saturating_add(server.as_str().len());

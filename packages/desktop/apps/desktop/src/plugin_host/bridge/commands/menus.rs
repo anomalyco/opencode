@@ -4,8 +4,9 @@
 use opencode_plugin_runtime::js::{Data, JsFn, map};
 use rune::Tx;
 
-use super::{cx, dormant, eval_bool, intern, panels, spawn, wake_and_find_fn};
+use super::{Life, Tier, cx, dormant, eval_bool, intern, panels, spawn, wake_and_find_fn};
 use crate::App;
+use crate::plugin_host::bridge::command_flags;
 
 pub type MenuItem = (&'static str, String, Option<String>, Option<String>, i64);
 
@@ -39,15 +40,24 @@ pub fn menu_items(app: &App, menu: &str) -> Vec<MenuItem> {
 /// `opened` and with its `detail` as that session answers them.
 pub fn panel_menu_items(app: &App, i: usize, session: &str) -> Vec<crate::panels::PanelLauncherDesc> {
     let p = &rune::Tracked::untracked(&app.plugins).list[i];
-    // A dormant plugin's item that answers `when` waits for it to start; the rest show from its record.
-    let asleep = |key: &str| dormant::recorded_fn(app, &p.manifest.id, "menu_items", key, "when");
+    let plugin_id = p.manifest.id.as_str();
+    let dormant_bundled = p.tier == Tier::Bundled && matches!(p.life, Life::Dormant);
+    // A dormant plugin's item that answers `when` waits for it to start unless a native bundled
+    // predicate handles it; the rest show from its record.
+    let asleep_fn = |key: &str, name: &str| dormant::recorded_fn(app, plugin_id, "menu_items", key, name);
     let items: Vec<_> = p
         .half
         .contribs
         .borrow()
         .menu_items
         .iter()
-        .filter(|c| c.spec.menu == opencode_plugin_spec::MenuName::SessionPanel && !asleep(c.key))
+        .filter(|c| {
+            c.spec.menu == opencode_plugin_spec::MenuName::SessionPanel
+                && (!asleep_fn(c.key, "when")
+                    || (dormant_bundled
+                        && command_flags::evaluate_panel_menu(app, plugin_id, c.key, "when", session)
+                            == Some(true)))
+        })
         .map(|c| (c.key, c.spec.clone(), c.f("when").cloned(), c.f("opened").cloned(), c.f("detail").cloned()))
         .collect();
     let session_arg = [Data::String(session.to_owned())];
@@ -60,16 +70,22 @@ pub fn panel_menu_items(app: &App, i: usize, session: &str) -> Vec<crate::panels
         })
         .map(|(key, s, _, opened, detail)| {
             let ask = |what: &str, f: &JsFn| panels::answer(app, i, &format!("{what}:{key}:{session}"), f, &session_arg);
-            let opened = opened.as_ref().and_then(|f| ask("opened", f));
+            let opened = match opened.as_ref() {
+                Some(f) => ask("opened", f) == Some(Data::Bool(true)),
+                None if dormant_bundled && asleep_fn(key, "opened") => {
+                    command_flags::evaluate_panel_menu(app, plugin_id, key, "opened", session) == Some(true)
+                }
+                None => false,
+            };
             let detail = match detail.as_ref().and_then(|f| ask("detail", f)) {
                 Some(Data::String(d)) => Some(d),
                 _ => s.description.clone(),
             };
-            let icon = crate::plugin_host::icons::resolve(&p.manifest.id, s.icon.as_deref().unwrap_or("plus"));
+            let icon = crate::plugin_host::icons::resolve(plugin_id, s.icon.as_deref().unwrap_or("plus"));
             crate::panels::PanelLauncherDesc::new(intern(&s.id), s.title, icon, s.order.unwrap_or(0) as i32)
                 .description(detail)
                 .command(s.keybind.as_deref().map(intern))
-                .opened(opened == Some(Data::Bool(true)))
+                .opened(opened)
         })
         .collect()
 }
@@ -212,6 +228,12 @@ pub fn run_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) -> boo
 
 /// Runs menu item `key`'s `hover`, when it has one, for `target`.
 pub fn hover_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) {
+    if let Some((owner, _)) = key.split_once('.')
+        && rune::Tracked::untracked(&app.plugins).dormant.asleep.contains_key(owner)
+        && !dormant::recorded_fn(app, owner, "menu_items", key, "hover")
+    {
+        return;
+    }
     if let Some((i, f)) = find_menu_fn(app, key, "hover") {
         spawn(app, i, &f, &[Data::String(target.to_owned())], tx);
     }

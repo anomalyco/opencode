@@ -8,13 +8,13 @@ pub(crate) use markdown::markdown_view_find_in;
 pub(super) use markdown::markdown_view_top;
 
 use opencode_kit::model::{self, InboxItem, Message, Part, Transcript};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, TextHighlight, TextStyle, Tx, row, text};
 
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::fold::Fold;
 use crate::palette::Pal;
-use crate::style::INSTANT;
 use crate::working::{COPY, COPY_GLYPH};
 pub use crate::style::{
     BUBBLE_MAX, markdown_style, markdown_tinted, markdown_with_highlights, readable,
@@ -73,18 +73,49 @@ pub fn user_action_button(p: &Pal, key: String, label: &str) -> El {
         .focus_inset(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
 }
 
-/// A prompt's Copy in its hover footer, with the same copied tick as a reply's.
-fn copy_prompt_button<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str) -> El {
+enum CopyPromptSource {
+    Transcript { session: String, id: String },
+    Inline(String),
+}
+
+/// A prompt's Copy in its hover footer, resolving live transcript messages lazily on press so
+/// multi-MB prompts do not retain a duplicate heap copy inside the button closure.
+fn copy_prompt_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, body: &str, turn: Option<usize>) -> El {
     let copy_key = copy_key(id);
-    let copied = body.to_owned();
+    let in_transcript = !session.is_empty()
+        && s.with_transcript(session, |t| {
+            matches!(t.hot_index_of(id).and_then(|i| t.messages.get(i)), Some(Message::User { .. }))
+        }) == Some(true);
+    let source = if in_transcript {
+        CopyPromptSource::Transcript { session: session.to_owned(), id: id.to_owned() }
+    } else {
+        CopyPromptSource::Inline(body.to_owned())
+    };
     let glyph = crate::copied::glyph(s, &copy_key, COPY_GLYPH, p.icon_muted);
-    user_action_button(p, format!("copy-{id}"), opencode_i18n::t!("ui.message.copyMessage"))
+    let base = opencode_i18n::t!("ui.message.copyMessage");
+    let button = user_action_button(p, format!("copy-{id}"), base);
+    let button = match turn {
+        Some(n) => button.label(format!("{base} ({n})")),
+        None => button,
+    };
+    button
         .on_press(move |s: &mut S, tx: &mut Tx| {
-            tx.copy(copied.clone());
-            crate::copied::mark_copied(s, copy_key.clone(), tx);
+            let text = match &source {
+                CopyPromptSource::Transcript { session, id } => s
+                    .with_transcript(session, |t| {
+                        let i = t.hot_index_of(id)?;
+                        let Message::User { text, .. } = t.messages.get(i)? else { return None };
+                        Some(text.as_cow().into_owned())
+                    })
+                    .flatten(),
+                CopyPromptSource::Inline(copied) => Some(copied.clone()),
+            };
+            if let Some(copied) = text {
+                tx.copy(copied);
+                crate::copied::mark_copied(s, copy_key.clone(), tx);
+            }
         })
         .child(glyph)
 }
@@ -183,25 +214,181 @@ fn build_plain_bubble_words(
 ///
 /// `quotes` are the prompt's comment cards: inside the bubble under its words (`message-content.tsx:697-699`,
 /// `message-part.css:1931-1967`), or in its place when it has none.
+struct UserBubbleArgs<'a> {
+    session: &'a str, id: &'a str, body: &'a str, place: Place, glow: f32,
+    position: PromptPosition, quotes: Option<El>,
+}
+
+struct MdBubbleArgs<'a> {
+    session: &'a str, id: &'a str, body: &'a str, pending: bool, ink: Color,
+    wrap_w: f32, scan: crate::user_markdown::UserMarkdownScan, find_limit: Option<usize>,
+}
+
+struct FoldViewArgs<'a> {
+    session: &'a str, id: &'a str, fold_src: &'a str, words: El, fold: Fold,
+    quotes_below: bool, surface: Color, bottom_pad: f32, force_overflow: bool,
+}
+
+#[inline(never)]
+fn on_bubble_link(s: &mut dyn ops::BubbleLinkOps, link: &str, tx: &mut Tx) {
+    if let Some(sid) = crate::user_parts::session_of_link(link) {
+        if tx.button() != rune::PointerButton::Middle {
+            s.dismiss_chip_preview(tx);
+            s.open_session(sid, tx);
+        }
+    } else {
+        tx.instant();
+        s.open_link(link, tx);
+    }
+}
+
+#[inline(never)]
+fn on_bubble_link_secondary(
+    s: &mut dyn ops::BubbleLinkOps,
+    link: &str,
+    press: rune::PointerPress,
+    msg_session: Option<&str>,
+    msg_id: &str,
+    tx: &mut Tx,
+) {
+    if let Some(sid) = crate::user_parts::session_of_link(link) {
+        s.dismiss_chip_preview(tx);
+        s.session_chip_menu(sid, press, tx);
+    } else if !s.reply_link_menu(link, press, tx) {
+        let at = crate::images::menu::MenuAt {
+            session: msg_session.map(str::to_owned).or_else(|| s.active_session_id().map(str::to_owned)),
+            message: Some(msg_id.to_owned()),
+            image: None,
+        };
+        s.context_menu(at, press, tx);
+    }
+}
+
+mod ops {
+    use rune::{Color, El, PointerPress, TextHighlight, Tx};
+    use super::{
+        Fold, FoldViewArgs, MdBubbleArgs, copy_prompt_button, on_bubble_link,
+        on_bubble_link_secondary, prompt_hover, prompt_run, resolve_fold, resolve_fold_scan,
+    };
+    use crate::TimelineHost;
+    use crate::disclosure::Disclosures;
+    use crate::images::menu::MenuAt;
+    use crate::palette::Pal;
+    use crate::user_markdown::UserMarkdownScan;
+    use crate::user_parts::BubbleBadges;
+
+    pub(super) trait BubbleLinkOps: 'static {
+        fn dismiss_chip_preview(&mut self, tx: &mut Tx);
+        fn open_session(&mut self, sid: &str, tx: &mut Tx);
+        fn open_link(&mut self, link: &str, tx: &mut Tx);
+        fn session_chip_menu(&mut self, sid: &str, press: PointerPress, tx: &mut Tx);
+        fn reply_link_menu(&mut self, link: &str, press: PointerPress, tx: &mut Tx) -> bool;
+        fn active_session_id(&self) -> Option<&str>;
+        fn context_menu(&mut self, at: MenuAt, press: PointerPress, tx: &mut Tx);
+    }
+
+    pub(super) trait BubbleOps: 'static {
+        fn user_menu_open_on(&self, id: &str) -> bool;
+        fn inline_quotes(&self) -> bool;
+        fn fold_user_messages(&self) -> bool;
+        fn resolve_fold_scan(&self, session: &str, fold: Fold, body: &str, scan: UserMarkdownScan) -> Fold;
+        fn resolve_fold(&self, session: &str, fold: Fold, shown: &str) -> Fold;
+        fn block_viewport(&self, session: &str) -> f32;
+        fn view_scanned(&self, p: &Pal, a: MdBubbleArgs<'_>) -> El;
+        fn large_user_words(&self, p: &Pal, id: &str, body: &str, pending: bool, ink: Color, find: (u64, Vec<TextHighlight>)) -> El;
+        fn bubble_badges(&self, p: &Pal, id: &str, body: &str, ink: Color) -> BubbleBadges;
+        fn find_row_version(&self, key: &str) -> u64;
+        fn find_text_highlights(&self, p: &Pal, key: &str) -> Vec<TextHighlight>;
+        fn attach_link_handlers(&self, words: El, session: &str, id: &str) -> El;
+        fn fold_view(&self, p: &Pal, a: FoldViewArgs<'_>) -> (El, bool);
+        fn expanded(&self) -> &Disclosures;
+        fn on_message(&self, face: El, session: &str, id: &str) -> El;
+        fn user_status(&self, p: &Pal, id: &str) -> Option<El>;
+        fn assistive(&self) -> bool;
+        fn prompt_run_info(&self, session: &str, id: &str, assistive: bool) -> (String, bool, Option<usize>);
+        fn copy_prompt_button(&self, p: &Pal, session: &str, id: &str, body: &str, turn: Option<usize>) -> El;
+        fn user_actions(&self, p: &Pal, session: &str, id: &str) -> Option<El>;
+        fn now_minute_ms(&self) -> i64;
+    }
+
+    const _: Option<&dyn BubbleLinkOps> = None;
+    const _: Option<&dyn BubbleOps> = None;
+
+    impl<S: TimelineHost> BubbleLinkOps for S {
+        fn dismiss_chip_preview(&mut self, tx: &mut Tx) { crate::session_chips::preview::dismiss(self, tx); }
+        fn open_session(&mut self, sid: &str, tx: &mut Tx) { <S as TimelineHost>::open_session(self, sid, tx); }
+        fn open_link(&mut self, link: &str, tx: &mut Tx) { <S as TimelineHost>::open_link(self, link, tx); }
+        fn session_chip_menu(&mut self, sid: &str, press: PointerPress, tx: &mut Tx) { <S as TimelineHost>::session_chip_menu(self, sid, press, tx); }
+        fn reply_link_menu(&mut self, link: &str, press: PointerPress, tx: &mut Tx) -> bool { <S as TimelineHost>::reply_link_menu(self, link, press, tx) }
+        fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
+        fn context_menu(&mut self, at: MenuAt, press: PointerPress, tx: &mut Tx) { <S as TimelineHost>::context_menu(self, at, press, tx); }
+    }
+
+    impl<S: TimelineHost> BubbleOps for S {
+        fn user_menu_open_on(&self, id: &str) -> bool { <S as TimelineHost>::user_menu_open_on(self, id) }
+        fn inline_quotes(&self) -> bool { <S as TimelineHost>::inline_quotes(self) }
+        fn fold_user_messages(&self) -> bool { <S as TimelineHost>::fold_user_messages(self) }
+        fn resolve_fold_scan(&self, session: &str, fold: Fold, body: &str, scan: UserMarkdownScan) -> Fold { resolve_fold_scan(self, session, fold, body, scan) }
+        fn resolve_fold(&self, session: &str, fold: Fold, shown: &str) -> Fold { resolve_fold(self, session, fold, shown) }
+        fn block_viewport(&self, session: &str) -> f32 { crate::user_markdown::block_viewport(self, session) }
+        fn view_scanned(&self, p: &Pal, a: MdBubbleArgs<'_>) -> El {
+            crate::user_markdown::view_scanned::<S>(self, p, a.session, a.id, a.body, a.pending, a.ink, a.wrap_w, a.scan, a.find_limit)
+        }
+        fn large_user_words(&self, p: &Pal, id: &str, body: &str, pending: bool, ink: Color, find: (u64, Vec<TextHighlight>)) -> El {
+            super::super::user_large::view::<S>(p, id, body, pending, ink, find)
+        }
+        fn bubble_badges(&self, p: &Pal, id: &str, body: &str, ink: Color) -> BubbleBadges { crate::user_parts::bubble_badges(self, p, id, body, ink) }
+        fn find_row_version(&self, key: &str) -> u64 { <S as TimelineHost>::find_row_version(self, key) }
+        fn find_text_highlights(&self, p: &Pal, key: &str) -> Vec<TextHighlight> { <S as TimelineHost>::find_text_highlights(self, p, key) }
+        fn attach_link_handlers(&self, words: El, session: &str, id: &str) -> El {
+            let msg_session = (!session.is_empty()).then(|| session.to_owned());
+            let msg_id = id.to_owned();
+            let words = words
+                .on_link(|s: &mut S, link: &str, tx: &mut Tx| on_bubble_link(s, link, tx))
+                .on_link_secondary(move |s: &mut S, link: &str, press, tx: &mut Tx| {
+                    on_bubble_link_secondary(s, link, press, msg_session.as_deref(), &msg_id, tx);
+                });
+            if S::HAS_CHIP_PREVIEW {
+                words.on_link_hover(crate::session_chips::preview::on_link_hover::<S>)
+            } else {
+                words
+            }
+        }
+        fn fold_view(&self, p: &Pal, a: FoldViewArgs<'_>) -> (El, bool) {
+            crate::fold::view_or_force(self, p, a.session, a.id, a.fold_src, a.words, a.fold, a.quotes_below, a.surface, a.bottom_pad, a.force_overflow)
+        }
+        fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+        fn on_message(&self, face: El, session: &str, id: &str) -> El { crate::images::menu::on_message::<S>(face, session, id) }
+        fn user_status(&self, p: &Pal, id: &str) -> Option<El> { <S as TimelineHost>::user_status(self, p, id) }
+        fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
+        fn prompt_run_info(&self, session: &str, id: &str, assistive: bool) -> (String, bool, Option<usize>) {
+            <S as TimelineHost>::with_transcript(self, session, |t| {
+                let (end, compact) = prompt_run(t, id).unwrap_or((id, false));
+                let turn = assistive.then(|| t.hot_index_of(id).map(|i| super::super::turn_of::message_turn(t, i))).flatten();
+                (prompt_hover(end), compact, turn)
+            })
+            .unwrap_or_else(|| (prompt_hover(id), false, None))
+        }
+        fn copy_prompt_button(&self, p: &Pal, session: &str, id: &str, body: &str, turn: Option<usize>) -> El { copy_prompt_button(self, p, session, id, body, turn) }
+        fn user_actions(&self, p: &Pal, session: &str, id: &str) -> Option<El> { <S as TimelineHost>::user_actions(self, p, session, id) }
+        fn now_minute_ms(&self) -> i64 { <S as TimelineHost>::now_minute_ms(self) }
+    }
+}
+
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn user_bubble<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
-    id: &str,
-    body: &str,
-    place: Place,
-    glow: f32,
-    position: PromptPosition,
-    quotes: Option<El>,
+    s: &S, p: &Pal, session: &str, id: &str, body: &str, place: Place, glow: f32,
+    position: PromptPosition, quotes: Option<El>,
 ) -> El {
+    user_bubble_inner(s, p, UserBubbleArgs { session, id, body, place, glow, position, quotes })
+}
+
+#[inline(never)]
+fn user_bubble_inner(s: &dyn ops::BubbleOps, p: &Pal, a: UserBubbleArgs<'_>) -> El {
+    let UserBubbleArgs { session, id, body, place, glow, position, quotes } = a;
     let pending = position != PromptPosition::Delivered;
-    let Place {
-        above,
-        below,
-        top: over,
-        fold,
-    } = place;
+    let Place { above, below, top: over, fold } = place;
     let open = s.user_menu_open_on(id);
     let chrome = ui::user_bubble_shell(p, pending, above, below, glow);
     let ink = if pending { p.muted } else { p.text };
@@ -209,134 +396,95 @@ pub fn user_bubble<S: TimelineHost>(
     let has_body = !body.trim().is_empty();
     let quotes_beside = !inline && quotes.is_some() && has_body;
     let scan = crate::user_markdown::scan_str(body);
-    let (words, plain_shown, fold) = if scan.is_active() {
-        let resolved_fold = resolve_fold_scan(s, session, fold, body, scan);
-        let md_vp = if scan.needs_block_width() {
-            crate::user_markdown::block_viewport(s, session)
-        } else {
-            resolved_fold.viewport
-        };
-        let wrap_w = crate::fold::text_width(md_vp, quotes_beside);
-        let md = crate::user_markdown::view_scanned::<S>(s, p, session, id, body, pending, ink, wrap_w, scan);
-        (md, None, resolved_fold)
+    let prompt_state = s.expanded().get_prefixed(crate::fold::KEY_PREFIX, id);
+    let fold_open = prompt_state.as_ref().is_some_and(crate::disclosure::Disclosure::open);
+    let (display, truncated) = if s.fold_user_messages() && !fold_open {
+        super::user_large::folded_prefix(body)
     } else {
-        // Mentions read as badges (copying as their text); plain http(s) URLs become clickable links
-        // (`packages/session-ui/src/message/message-content.tsx` `CurrentHighlightedText`,
-        // `packages/session-ui/src/components/message-part.css:195-213`).
-        let parts = crate::user_parts::bubble_badges(s, p, id, body, ink);
+        (body, false)
+    };
+    let virtualized = !truncated && crate::user_markdown::skips_bubble_badges(body.len(), scan.is_active());
+    let default_fold = || if fold.viewport != 0.0 { fold } else { Fold { viewport: crate::fold::default_viewport() } };
+    let (words, plain_shown, fold) = if scan.is_active() {
+        let resolved_fold = if truncated { default_fold() } else { s.resolve_fold_scan(session, fold, body, scan) };
+        let md_vp = if scan.needs_block_width() { s.block_viewport(session) } else { resolved_fold.viewport };
+        let wrap_w = crate::fold::text_width(md_vp, quotes_beside);
+        let md = s.view_scanned(p, MdBubbleArgs { session, id, body: display, pending, ink, wrap_w, scan, find_limit: truncated.then_some(display.len()) });
+        (md, None, resolved_fold)
+    } else if virtualized {
+        let find = if !pending {
+            with_prefixed_key("u-", id, |key| (s.find_row_version(key), s.find_text_highlights(p, key)))
+        } else {
+            (0, Vec::new())
+        };
+        (s.large_user_words(p, id, body, pending, ink, find), None, default_fold())
+    } else {
+        let parts = if crate::user_markdown::skips_bubble_badges(body.len(), false) {
+            (display.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        } else {
+            s.bubble_badges(p, id, display, ink)
+        };
         let highlights = if !pending {
-            s.find_text_highlights(p, &format!("u-{id}"))
+            let mut hits = with_prefixed_key("u-", id, |key| s.find_text_highlights(p, key));
+            if truncated {
+                let shown = &parts.0;
+                hits.retain(|h| {
+                    let (hs, he) = (h.start as usize, h.end as usize);
+                    hs < he && he <= shown.len() && shown.is_char_boundary(hs) && shown.is_char_boundary(he)
+                });
+            }
+            hits
         } else {
             Vec::new()
         };
         let (mut words, shown, has_links) = build_plain_bubble_words(p, id, ink, parts, highlights);
         if has_links {
-            let msg_session = (!session.is_empty()).then(|| session.to_owned());
-            let msg_id = id.to_owned();
-            words = words
-                .on_link(|s: &mut S, link: &str, tx: &mut Tx| {
-                    if let Some(sid) = crate::user_parts::session_of_link(link) {
-                        // A chip, not an address: a middle click on it does nothing.
-                        if tx.button() != rune::PointerButton::Middle {
-                            crate::session_chips::preview::dismiss(s, tx);
-                            s.open_session(sid, tx);
-                        }
-                    } else {
-                        tx.instant();
-                        s.open_link(link, tx);
-                    }
-                })
-                .on_link_secondary(move |s: &mut S, link: &str, press, tx: &mut Tx| {
-                    if let Some(sid) = crate::user_parts::session_of_link(link) {
-                        crate::session_chips::preview::dismiss(s, tx);
-                        s.session_chip_menu(sid, press, tx);
-                    } else if !s.reply_link_menu(link, press, tx) {
-                        let at = crate::images::menu::MenuAt {
-                            session: msg_session
-                                .clone()
-                                .or_else(|| s.active_session_id().map(str::to_owned)),
-                            message: Some(msg_id.clone()),
-                            image: None,
-                        };
-                        s.context_menu(at, press, tx);
-                    }
-                });
-            if S::HAS_CHIP_PREVIEW {
-                words = words.on_link_hover(|s: &mut S, url, rect, tx| {
-                    crate::session_chips::preview::on_link_hover(s, url, rect, tx);
-                });
-            }
+            words = s.attach_link_handlers(words, session, id);
         }
-        // Each line reads in the direction of its own words, inside the bubble's
-        // (`message-part.css:176`, `:224`: `unicode-bidi: plaintext`).
-        let words = readable(p, words).dir_by_paragraph();
-        // A `0.0` sentinel requests exact boolean threshold evaluation against badge-expanded `shown`.
-        let resolved_fold = resolve_fold(s, session, fold, &shown);
+        let words = readable(p, words);
+        let words = if has_rtl(&shown) && plain_bubble_dir(&shown) == Some(rune::Direction::Rtl) {
+            words.dir(rune::Direction::Rtl)
+        } else {
+            words.dir_by_paragraph()
+        };
+        let resolved_fold = if truncated { default_fold() } else { s.resolve_fold(session, fold, &shown) };
         (words, Some(shown), resolved_fold)
     };
     let (words, quotes) = ui::wrap_inline_quotes(words, quotes, inline, has_body);
-    let fold_src = plain_shown.as_deref().unwrap_or(body);
-    let rtl = fold_src.lines().next().and_then(rune::Direction::of) == Some(rune::Direction::Rtl);
+    let fold_src = plain_shown.as_deref().unwrap_or(display);
+    let rtl = super::user_large::folded_prefix(fold_src).0
+        .lines()
+        .find_map(rune_kit::markdown::prose_dir)
+        == Some(rune::Direction::Rtl);
     let quotes_below = quotes.is_some() && has_body;
-    let words = if has_body {
-        ui::match_pending_el(words, pending, session, id, rtl)
-    } else {
-        words
-    };
-    let (words, folded) = crate::fold::view(
-        s,
-        p,
-        session,
-        id,
-        fold_src,
-        words,
-        fold,
-        quotes_below,
-        chrome.surface,
-        if quotes_below { 0.0 } else { 8.0 },
-    );
-    // One presented edge for the surface, its corners and the riding footer.
-    // The final layout may be hundreds of points taller or shorter mid-fold.
-    let moving_fold = folded
-        && s.expanded()
-            .get_prefixed(crate::fold::KEY_PREFIX, id)
-            .is_some();
-    let face = ui::build_bubble_face(
+    let words = if has_body { ui::match_pending_el(words, pending, session, id, rtl) } else { words };
+    let force_overflow = truncated || body.len() > crate::user_markdown::MAX_USER_MARKDOWN_BYTES;
+    let (words, folded) = s.fold_view(p, FoldViewArgs {
+        session, id, fold_src, words, fold, quotes_below, surface: chrome.surface,
+        bottom_pad: if quotes_below { 0.0 } else { 8.0 },
+        force_overflow,
+    });
+    let moving_fold = folded && prompt_state.is_some();
+    let mut face = ui::build_bubble_face(
         chrome.bubble,
         words,
         quotes,
-        ui::BubbleFinish {
-            session,
-            id,
-            surface: chrome.surface,
-            pending,
-            rtl,
-            inline,
-            has_body,
-            folded,
-            moving_fold,
-        },
+        ui::BubbleFinish { session, id, surface: chrome.surface, pending, rtl, inline, has_body, folded, moving_fold },
     );
-    // A right-click anywhere on the bubble opens its menu (when it was sent, Copy, Fork, Revert),
-    // at the pointer.
-    let face = crate::images::menu::on_message::<S>(face, session, id);
-    let status = if position == PromptPosition::PendingTail {
-        None
-    } else {
-        s.user_status(p, id)
-    };
-    let definite_width = scan.is_active() && scan.has_block();
+    if virtualized && !quotes_below {
+        face = face.w_full();
+    }
+    let face = s.on_message(face, session, id);
+    let status = if position == PromptPosition::PendingTail { None } else { s.user_status(p, id) };
+    let definite_width = (scan.is_active() && scan.has_block()) || virtualized;
     if pending {
         return ui::wrap_bubble_row(face, status, None, over, moving_fold, definite_width);
     }
-    // A run's bubbles share one footer, under its last one, shown while any of them is hovered.
-    let (hover, compact) = s.with_transcript(session, |t| {
-        let (end, compact) = prompt_run(t, id).unwrap_or((id, false));
-        (prompt_hover(end), compact)
-    }).unwrap_or_else(|| (prompt_hover(id), false));
+    let assistive = s.assistive();
+    let (hover, compact, turn) = s.prompt_run_info(session, id, assistive);
     let face = face.hover_group_shared(hover.clone());
     let footer = (!below).then(|| {
-        let copy = has_body.then(|| copy_prompt_button(s, p, id, body));
+        let copy = has_body.then(|| s.copy_prompt_button(p, session, id, body, turn));
         let actions = s.user_actions(p, session, id);
         ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), hover, open, compact)
     });
@@ -410,7 +558,7 @@ pub fn pending_footer_row<S: TimelineHost>(s: &S, p: &Pal, id: Option<&str>) -> 
 /// Whether `s` contains any right-to-left script character or bidi override/isolate mark
 /// (UAX #9 R / AL / RLE / RLO / RLI). Pure-LTR messages already resolve at bidi level 0 under
 /// `dir_by_paragraph`, so isolating ASCII `ltr_units` only splits shaping runs unnecessarily.
-fn has_rtl(s: &str) -> bool {
+pub(super) fn has_rtl(s: &str) -> bool {
     !s.is_ascii()
         && s.chars().any(|c| {
             matches!(
@@ -426,6 +574,24 @@ fn has_rtl(s: &str) -> bool {
                     | 0x1E800..=0x1EFFF
             )
         })
+}
+
+/// Shared prose direction across all non-neutral lines of a plain-text user bubble, or `None`
+/// when no line has a resolved direction or lines disagree (keeping `dir_by_paragraph` for mixed
+/// multi-line prompts).
+fn plain_bubble_dir(s: &str) -> Option<rune::Direction> {
+    let mut unified = None;
+    for line in s.lines() {
+        let Some(dir) = rune_kit::markdown::prose_dir(line) else {
+            continue;
+        };
+        match unified {
+            None => unified = Some(dir),
+            Some(prev) if prev == dir => {}
+            Some(_) => return None,
+        }
+    }
+    unified
 }
 
 /// The hover group a reply's footer shares with the reply text above it (separate virtual
@@ -514,10 +680,14 @@ pub fn latest_copy_message<S: TimelineHost>(s: &S, t: &Transcript) -> Option<usi
 
 pub(super) fn rest_trim() {
     ui::rest_trim();
+    super::rhythm::rest_trim();
+    super::user_large::rest_trim();
 }
 
 pub(super) fn cache_bytes() -> usize {
     ui::cache_bytes()
+        .saturating_add(super::rhythm::cache_bytes())
+        .saturating_add(super::user_large::cache_bytes())
 }
 
 /// Lightweight memo stamp for [`reply_meta`]: avoids formatting duration, tokens/sec, and
@@ -584,13 +754,12 @@ pub(super) fn footer_top(t: &Transcript, reply: Option<usize>, sources: bool) ->
     let Some((pi, text)) = last_reply_part(&t.messages[mi]) else {
         return gap;
     };
-    let epoch = t.text_append_proof(mi, pi).map(|p| p.epoch.get());
-    text.with_str(|body| {
-        let facts = super::row_height::reply_facts(body, epoch);
-        if facts.code {
-            gap.max(COPY_AT.1 + 16.0)
-        } else {
-            gap + facts.trim.round()
-        }
-    })
+    let (code, trim) = super::rhythm::reply_tail_prose(text, || {
+        t.text_append_proof(mi, pi).map(|p| p.epoch.get())
+    });
+    if code {
+        gap.max(COPY_AT.1 + 16.0)
+    } else {
+        gap + trim.round()
+    }
 }

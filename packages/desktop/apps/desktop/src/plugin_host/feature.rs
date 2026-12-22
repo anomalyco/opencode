@@ -11,8 +11,8 @@ use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::plugin_host::Overlay;
 use crate::plugin_host::{
-    bump, dialog_view_in, dormant, memory, popover_view, requests, runtime, services,
-    trust_dialog, ui, window_overlay_slots,
+    bump, dialog_view_in, dormant, has_running_slot, has_slot, memory, popover_view, requests,
+    runtime, services, trust_dialog, ui, window_overlay_slots,
 };
 
 /// Esc closes the open plugin popover (stepping back from Site settings view 2 to view 1 first).
@@ -217,14 +217,27 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         });
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.window_overlay")
+                .with_is_open(|s| {
+                    runtime::engine::ready(s).is_some()
+                        && has_slot(s, opencode_plugin_spec::SlotName::WindowOverlay)
+                })
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
-                    let (w, h) = cx.window_size();
-                    window_overlay_slots(s, p, [w, h])
+                    // Read `cx.window_size()` only while a `window.overlay` plugin is running so
+                    // vertical window resizes stay isolated on dormant/empty hosts; dormant plugins
+                    // still run `window_overlay_slots` to trigger `dormant::want_now`.
+                    let dims = if has_running_slot(s, opencode_plugin_spec::SlotName::WindowOverlay) {
+                        let (w, h) = cx.window_size();
+                        [w, h]
+                    } else {
+                        [0.0, 0.0]
+                    };
+                    window_overlay_slots(s, p, dims)
                 }),
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.popover")
+                .with_is_open(|s| runtime::engine::ready(s).is_some() && s.plugins.overlay.is_open())
                 .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     popover_view(s, p)
@@ -234,6 +247,8 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.tooltip")
+                // Gate only on engine readiness so `ui::tooltip::overlay_impl` still clears pending state when closed.
+                .with_is_open(|s| runtime::engine::ready(s).is_some())
                 .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     ui::tooltip::overlay(s, p)
@@ -243,6 +258,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.dnd")
+                .with_is_open(|s| runtime::engine::ready(s).is_some())
                 .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     ui::dnd::overlay(s, p)
@@ -252,6 +268,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.dialog.standard")
+                .with_is_open(|s| runtime::engine::ready(s).is_some() && s.plugins.dialog.is_some())
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     dialog_view_in(s, p, cx, opencode_plugin_spec::DialogLayer::Standard)
@@ -262,6 +279,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new(ui::inspector::OVERLAY_ID)
+                .with_is_open(|s| runtime::engine::ready(s).is_some() && matches!(s.kernel.slots.get(&ui::inspector::PLUGIN_INSPECTOR).state, ui::inspector::InspectorState::Open(_)))
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     ui::inspector::view(s, p, cx)
@@ -272,6 +290,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.dialog")
+                .with_is_open(|s| runtime::engine::ready(s).is_some() && s.plugins.dialog.is_some())
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     dialog_view_in(s, p, cx, opencode_plugin_spec::DialogLayer::Elevated)
@@ -283,6 +302,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new(ui::prompt_dialog::OVERLAY_ID)
+                .with_is_open(|s| runtime::engine::ready(s).is_some() && ui::prompt_dialog::is_open(s))
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     ui::prompt_dialog::view(s, p, cx)

@@ -245,4 +245,13 @@ impl Sizing {
             _ => None,
         }
     }
+
+    /// Most recently measured pane size, preferring an unsettled debounced sample.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn latest_size(&self) -> Option<Size> {
+        match *self {
+            Sizing::Unmeasured => None,
+            Sizing::Sized { size, pending } => Some(pending.map_or(size, |(p, _)| p)),
+        }
+    }
 }

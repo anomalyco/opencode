@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use oxc_allocator::Vec as ArenaVec;
-use oxc_ast::ast::{ChainElement, Expression, Program, Statement};
+use oxc_ast::ast::{ChainElement, Expression, Program, SimpleAssignmentTarget, Statement};
 use oxc_ast_visit::{Visit, walk};
 
 /// `code`, parsed as `program`, with `;` before each statement that starts with a call of what it imports.
@@ -55,12 +55,13 @@ struct Guard<'s> {
 impl Guard<'_> {
     /// Whether `it`, read from its first token, calls or tags an imported name.
     fn calls_import(&self, it: &Expression) -> bool {
-        let named = |callee: &Expression| matches!(callee, Expression::Identifier(name) if self.imported.contains(name.name.as_str()));
-        match it {
+        let named = |callee: &Expression| matches!(erased(callee), Expression::Identifier(name) if self.imported.contains(name.name.as_str()));
+        match erased(it) {
             Expression::CallExpression(call) => named(&call.callee) || self.calls_import(&call.callee),
             Expression::TaggedTemplateExpression(tagged) => named(&tagged.tag) || self.calls_import(&tagged.tag),
             Expression::ChainExpression(chain) => match &chain.expression {
                 ChainElement::CallExpression(call) => named(&call.callee) || self.calls_import(&call.callee),
+                ChainElement::TSNonNullExpression(ts) => self.calls_import(&ts.expression),
                 element => element.as_member_expression().is_some_and(|member| self.calls_import(member.object())),
             },
             Expression::BinaryExpression(binary) => self.calls_import(&binary.left),
@@ -70,14 +71,34 @@ impl Guard<'_> {
                 sequence.expressions.first().is_some_and(|first| self.calls_import(first))
             }
             Expression::AssignmentExpression(assignment) => {
-                assignment.left.as_member_expression().is_some_and(|member| self.calls_import(member.object()))
+                assignment.left.as_simple_assignment_target().is_some_and(|target| self.assigns_import(target))
             }
-            Expression::UpdateExpression(update) => {
-                !update.prefix
-                    && update.argument.as_member_expression().is_some_and(|member| self.calls_import(member.object()))
-            }
-            _ => it.as_member_expression().is_some_and(|member| self.calls_import(member.object())),
+            Expression::UpdateExpression(update) => !update.prefix && self.assigns_import(&update.argument),
+            it => it.as_member_expression().is_some_and(|member| self.calls_import(member.object())),
         }
+    }
+
+    /// [`Guard::calls_import`] for an assignment's target: `f().a = 1`, `f().a! += 1`, `f().a!++`.
+    fn assigns_import(&self, it: &SimpleAssignmentTarget) -> bool {
+        match it {
+            SimpleAssignmentTarget::TSNonNullExpression(ts) => self.calls_import(&ts.expression),
+            SimpleAssignmentTarget::TSAsExpression(ts) => self.calls_import(&ts.expression),
+            SimpleAssignmentTarget::TSSatisfiesExpression(ts) => self.calls_import(&ts.expression),
+            it => it.as_member_expression().is_some_and(|member| self.calls_import(member.object())),
+        }
+    }
+}
+
+/// `it` out of the TypeScript it starts with and the lowering sees through: `f!`, `f<T>`, `f as T`, `f satisfies T`.
+fn erased<'e, 'a>(mut it: &'e Expression<'a>) -> &'e Expression<'a> {
+    loop {
+        it = match it {
+            Expression::TSAsExpression(ts) => &ts.expression,
+            Expression::TSSatisfiesExpression(ts) => &ts.expression,
+            Expression::TSNonNullExpression(ts) => &ts.expression,
+            Expression::TSInstantiationExpression(ts) => &ts.expression,
+            _ => return it,
+        };
     }
 }
 

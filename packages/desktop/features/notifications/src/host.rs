@@ -48,6 +48,28 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
         let _ = window_id;
         false
     }
+    /// Best live main window id to handle or open a notification for `session_id` on `server`,
+    /// using `fallback_root` when `session_id` is a child session whose parent is not yet loaded.
+    fn preferred_window_for_session(
+        &self,
+        server: &ServerKey,
+        session_id: &str,
+        fallback_root: Option<&str>,
+        posting_window: Option<&str>,
+    ) -> Option<String> {
+        let _ = (server, session_id, fallback_root, posting_window);
+        None
+    }
+    /// Whether this window currently routes or holds an open tab for `(server, session_id)`.
+    fn shows_session_on(&self, server: &ServerKey, session_id: &str) -> bool {
+        let _ = (server, session_id);
+        false
+    }
+    /// Schedules an immediate notification poll on `window_id`; returns `true` if it is alive.
+    fn wake_window_for_notifications(&self, window_id: &str) -> bool {
+        let _ = window_id;
+        false
+    }
 
     /// Server key the window is currently checked out on.
     fn active_server_key(&self) -> ServerKey {

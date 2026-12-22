@@ -11,7 +11,7 @@
 //! 1. **Zero writes to Official Desktop's folder:** `drafts.sqlite` is read `immutable` in place
 //!    when quiet, overlaid in memory via `image` when WAL-active, or copied into an isolated
 //!    scratch dir inside OUR profile (rejecting active rollback journals and oversized files).
-//!    Renderer `Local Storage/leveldb` is read into an in-memory `MemEnv` without touching `LOCK`.
+//!    Renderer `Local Storage/leveldb` is read into memory without touching `LOCK`.
 //!    Legacy `*.dat` files are read-only and never deleted.
 //! 2. **Strict channel isolation:** [`snapshot::pick_dir`] uses deterministic channel priority
 //!    from `dirs::official()`. A present-but-unreadable preferred source fails and retries rather

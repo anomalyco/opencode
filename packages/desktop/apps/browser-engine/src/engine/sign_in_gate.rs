@@ -181,6 +181,21 @@ impl SignInGates {
         matches!(self.partitions.get(partition), Some(GateState::Copying { .. }))
     }
 
+    pub(crate) fn has_copying(&self) -> bool {
+        self.partitions.values().any(|state| matches!(state, GateState::Copying { .. }))
+    }
+
+    /// Earliest fail-open timeout deadline across partitions currently copying initial sign-ins.
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        self.partitions
+            .values()
+            .filter_map(|state| match state {
+                GateState::Copying { deadline, .. } => Some(*deadline),
+                GateState::Ready => None,
+            })
+            .min()
+    }
+
     pub(crate) fn is_tab_held(&self, tab_id: u64) -> bool {
         self.partitions.values().any(|state| {
             matches!(

@@ -36,18 +36,18 @@ use crate::palette::{Pal, pal};
 /// The native nodes, for the script's `ui`.
 pub fn nodes() -> Vec<HostNode> {
     vec![
-        ui_nodes::node("diffView", diff::view),
-        ui_nodes::node("codeView", files::view),
-        ui_nodes::node("fileTree", tree::view),
-        ui_nodes::node("panelSidebar", sidebar::view),
-        ui_nodes::node("openInButton", open_in::view),
-        ui_nodes::node("terminalSurface", terminal::view),
-        ui_nodes::node("terminalTabLabel", terminal::label),
+        ui_nodes::node_fn("diffView", diff::view),
+        ui_nodes::node_fn("codeView", files::view),
+        ui_nodes::node_fn("fileTree", tree::view),
+        ui_nodes::node_fn("panelSidebar", sidebar::view),
+        ui_nodes::node_fn("openInButton", open_in::view),
+        ui_nodes::node_fn("terminalSurface", terminal::view),
+        ui_nodes::node_fn("terminalTabLabel", terminal::label),
         #[cfg(not(target_arch = "wasm32"))]
-        ui_nodes::node("browserSurface", browser::view),
+        ui_nodes::node_fn("browserSurface", browser::view),
         #[cfg(not(target_arch = "wasm32"))]
-        ui_nodes::node("embed", embeds::view),
-        ui_nodes::node("perfChart", perf::view),
+        ui_nodes::node_fn("embed", embeds::view),
+        ui_nodes::node_fn("perfChart", perf::view),
     ]
 }
 
@@ -74,7 +74,10 @@ pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
 /// Keys for the native views on screen: the terminal that has the keyboard, the panel sidebar's
 /// toggle, then the review's diff and the open file.
 pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    terminal::key(app, ev, tx) || sidebar::key(app, ev, tx) || diff::key(app, ev, tx) || files::key(app, ev, tx)
+    terminal::key(app, ev, tx)
+        || (!crate::keys::is_bare_escape(ev, tx) && sidebar::key(app, ev, tx))
+        || diff::key(app, ev, tx)
+        || files::key(app, ev, tx)
 }
 
 /// Order-independent multiset accumulator combining count, XOR, and `wrapping_add` over

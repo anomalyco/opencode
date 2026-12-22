@@ -214,6 +214,7 @@ impl App {
     pub(crate) fn review_width_flight_active(&self) -> bool {
         let side = self.kernel.slots.untracked(&crate::panels::SIDE);
         crate::view::sidebar::docked_flight(self)
+            || side.is_side_flying()
             || side.chat_resize.dragging()
             || matches!(
                 rune::Tracked::untracked(&self.gestures.sidebar_drag),

@@ -1,17 +1,18 @@
 //! A new turn can seal a footer before its reply has landed. The footer
 //! takes its own live binding with it. The next turn gets fresh ink.
+use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU64;
 
 use rustc_hash::FxHashMap;
 
 use super::{Fades, Handoff, LandingOwner, Working, fade, handoff::STALL};
-use crate::TimelineHost;
+use super::ops::WorkingOps;
 
 #[derive(Default)]
 pub(super) struct Landings {
     current: Option<Turn>,
-    sealed: Vec<Sealed>,
+    sealed: VecDeque<Sealed>,
 }
 
 pub(super) struct Turn {
@@ -106,11 +107,11 @@ impl Landings {
 }
 
 /// Whole-point rows: subpixel spring corrections don't restart the stall timer.
-pub(super) fn progress<S: TimelineHost>(s: &S, owner: &LandingOwner) -> Option<f32> {
+pub(super) fn progress(s: &dyn WorkingOps, owner: &LandingOwner) -> Option<f32> {
     s.ends().recall.marks(&owner.session).height(&owner.row_key).map(f32::round)
 }
 
-fn follows_session<S: TimelineHost>(s: &S, id: &str) -> bool {
+fn follows_session(s: &dyn WorkingOps, id: &str) -> bool {
     !(s.reduced_motion() || s.software_decorative_reduced())
         && s.active_session_id() == Some(id)
         && s.ends().at_end(id)
@@ -150,7 +151,7 @@ impl Working {
         Change::Replace { current, seal }
     }
 
-    pub(super) fn landings_due<S: TimelineHost>(&self, s: &S, now: f64) -> bool {
+    pub(super) fn landings_due(&self, s: &dyn WorkingOps, now: f64) -> bool {
         self.landings.sealed.iter().any(|item| {
             if !follows_session(s, &item.turn.session) || item.fades.due(now) { return true; }
             match item.phase {
@@ -166,7 +167,7 @@ impl Working {
         })
     }
 
-    pub(super) fn advance_landings<S: TimelineHost>(&mut self, s: &S, now: f64, change: Change) -> bool {
+    pub(super) fn advance_landings(&mut self, s: &dyn WorkingOps, now: f64, change: Change) -> bool {
         let pending = &mut self.landings;
         let transitions = &mut self.session_transitions;
         let mut changed = false;
@@ -238,12 +239,13 @@ impl Working {
                 let item = Sealed { turn, key, fades, phase };
                 // Only the recent tail can still be visible. Bound pending
                 // effects even when replaying a burst of queued prompts.
-                if pending.sealed.len() == 16 {
-                    let evicted = pending.sealed.remove(0);
+                if pending.sealed.len() == 16
+                    && let Some(evicted) = pending.sealed.pop_front()
+                {
                     bump_map(transitions, &evicted.turn.session);
                 }
                 bump_map(transitions, &item.turn.session);
-                pending.sealed.push(item);
+                pending.sealed.push_back(item);
                 return true;
             }
         }
@@ -274,7 +276,7 @@ impl Working {
         true
     }
 
-    pub(super) fn release_resting_sealed<S: TimelineHost>(&mut self, s: &S, now: f64) -> bool {
+    pub(super) fn release_resting_sealed(&mut self, s: &dyn WorkingOps, now: f64) -> bool {
         let transitions = &mut self.session_transitions;
         let mut any = false;
         for item in &mut self.landings.sealed {
@@ -313,6 +315,21 @@ impl Working {
 
     pub fn settling_row_key(&self, session: &str) -> Option<&str> {
         self.waiting().find(|o| o.session == session).map(|o| o.row_key.as_str())
+    }
+
+    /// Order-independent stamp of row keys currently waiting to land for `session` (`0` in O(1)
+    /// when nothing is settling, avoiding flips on active-stream `last_activity` updates).
+    pub fn settling_row_keys_stamp(&self, session: &str) -> u64 {
+        let (mut sum, mut any) = (0u64, false);
+        for owner in self.waiting() {
+            if owner.session == session {
+                let mut h = DefaultHasher::new();
+                owner.row_key.hash(&mut h);
+                sum = sum.wrapping_add(h.finish());
+                any = true;
+            }
+        }
+        if any { sum.max(1) } else { 0 }
     }
 
     fn landing(&self, session: &str, row_key: &str, reply_id: &str, part: usize) -> Option<&LandingOwner> {

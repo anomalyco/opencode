@@ -188,6 +188,12 @@ fn apply_side_effects_effect(s: &mut App, effect: SideEffectsEffect, tx: &mut Tx
     }
 }
 
+/// Whether the open page came from a held key's repeats (`OpenMode::RapidRepeat`) that haven't
+/// settled yet.
+pub(crate) fn repeating(s: &App) -> bool {
+    matches!(s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS), PendingRouteSideEffects::Armed { .. })
+}
+
 /// Whether background route side effects are currently deferred for `(server, session)`.
 pub(crate) fn is_side_effects_armed(
     s: &App,
@@ -321,9 +327,19 @@ impl App {
         self.open_mode(id, OpenMode::Immediate, tx);
     }
 
+    /// Like [`Self::open`] from a `tablist` tab, preserving keyboard roving focus (`tx.by_keys()`).
+    pub(crate) fn open_from_tablist(&mut self, id: &str, tx: &mut Tx) {
+        self.open_mode_with_focus(id, OpenMode::Immediate, tx.by_keys(), tx);
+    }
+
     /// Opens a session with explicit [`OpenMode`]: held-key repeats switch the visible route and
     /// timeline immediately while coalescing invisible background HTTP/RPC side effects.
     pub(crate) fn open_mode(&mut self, id: &str, mode: OpenMode, tx: &mut Tx) {
+        self.open_mode_with_focus(id, mode, false, tx);
+    }
+
+    pub(crate) fn open_mode_with_focus(&mut self, id: &str, mode: OpenMode, keep_tablist_focus: bool, tx: &mut Tx) {
+        crate::start_location::cancel_pending_new_session(self);
         crate::tabs::strip_motion::cancel_user_close(
             self,
             &crate::tabs::session_uid(crate::servers::runtime::active(self), self.root_of(id)),
@@ -347,13 +363,14 @@ impl App {
                     && !self.pages.has_pending_or_ready(id))
             {
                 let page = if defer_page { PageLoad::Deferred } else { PageLoad::Done };
-                self.open_with_mode(id, OpenCommit::Settle, mode, page, left_settings, tx);
+                self.open_with_mode(id, OpenCommit::Settle, mode, page, left_settings, keep_tablist_focus, tx);
                 if !defer_page {
                     self.open_page(id, tx);
                     self.poll_open(tx);
                 }
             } else {
                 let root = crate::launch::saved::page_tab::root_of(self, id).to_owned();
+                self.focus_opened_entry(root == id, keep_tablist_focus, tx);
                 if mode == OpenMode::Immediate {
                     crate::notifications::seen(self, &root);
                 } else {
@@ -370,32 +387,36 @@ impl App {
             && !on_target_route && !self.queue.starts.has(id);
         if !on_target_route { crate::telemetry::open_begin(id, held); }
         if held && !defer_page {
-            self.begin_open_mode(id, mode, tx);
+            self.begin_open_mode_with_focus(id, mode, keep_tablist_focus, tx);
         } else if held {
             let from = self.opening.as_ref().filter(|o| !o.loading()).map_or_else(|| (*self.route).clone(), |o| o.from.clone());
             let has_outgoing_session = matches!(from, Route::Session { .. });
             let has_ready_page = self.pages.has_loaded(id);
             if has_outgoing_session && !has_ready_page {
                 *self.opening = Some(crate::session_pages::Opening::new(id, from, false, *self.clock));
-                self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Deferred, left_settings, tx);
+                self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Deferred, left_settings, keep_tablist_focus, tx);
             } else if has_ready_page {
-                *self.opening = None;
-                self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Done, left_settings, tx);
+                if rune::Tracked::untracked(&self.opening).is_some() { *self.opening = None; }
+                self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Done, left_settings, keep_tablist_focus, tx);
                 self.open_page(id, tx);
-                self.land_place(id, tx);
+                if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) {
+                    self.land_place(id, tx);
+                }
             } else {
-                *self.opening = None;
-                self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Deferred, left_settings, tx);
+                if rune::Tracked::untracked(&self.opening).is_some() { *self.opening = None; }
+                self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Deferred, left_settings, keep_tablist_focus, tx);
             }
         } else {
-            *self.opening = None;
+            if rune::Tracked::untracked(&self.opening).is_some() { *self.opening = None; }
             let page = if defer_page { PageLoad::Deferred } else { PageLoad::Done };
-            self.open_with_mode(id, OpenCommit::Settle, mode, page, left_settings, tx);
+            self.open_with_mode(id, OpenCommit::Settle, mode, page, left_settings, keep_tablist_focus, tx);
             if !defer_page {
                 self.open_page(id, tx);
             }
             // Its place comes back now if its row is here, else when a page brings it.
-            self.land_place(id, tx);
+            if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) {
+                self.land_place(id, tx);
+            }
         }
     }
 
@@ -435,19 +456,20 @@ impl App {
 
     /// Commits the input destination immediately, settling incoming layout and flights.
     pub(crate) fn open_now(&mut self, id: &str, tx: &mut Tx) {
-        self.open_with_mode(id, OpenCommit::Settle, OpenMode::Immediate, PageLoad::Done, false, tx);
+        self.open_with_mode(id, OpenCommit::Settle, OpenMode::Immediate, PageLoad::Done, false, false, tx);
     }
 
-    pub(crate) fn open_now_mode(&mut self, id: &str, mode: OpenMode, tx: &mut Tx) {
-        self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Done, false, tx);
+    pub(crate) fn open_now_mode_with_focus(&mut self, id: &str, mode: OpenMode, keep_tablist_focus: bool, tx: &mut Tx) {
+        self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Done, false, keep_tablist_focus, tx);
     }
 
     /// Like [`Self::open_now`], choosing whether to settle (`Settle`, for tab/session switches) or
     /// preserve the caller's launch/send motion (`KeepMotion`, for `Route::Draft` first-message sends).
     pub(crate) fn open_with(&mut self, id: &str, commit: OpenCommit, tx: &mut Tx) {
-        self.open_with_mode(id, commit, OpenMode::Immediate, PageLoad::Done, false, tx);
+        self.open_with_mode(id, commit, OpenMode::Immediate, PageLoad::Done, false, false, tx);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_with_mode(
         &mut self,
         id: &str,
@@ -455,6 +477,7 @@ impl App {
         mode: OpenMode,
         page: PageLoad,
         left_settings: bool,
+        keep_tablist_focus: bool,
         tx: &mut Tx,
     ) {
         let target_route = Route::here(id.to_owned());
@@ -471,7 +494,9 @@ impl App {
         crate::pill_menu::dismiss(self);
         if route_changed {
             // Read scrolled up, it comes back where it was read; otherwise on its end.
-            self.timeline_fx.ends.reopen(id);
+            if !rune::Tracked::untracked(&self.timeline_fx.ends).try_reopen_at_end(id) {
+                self.timeline_fx.ends.reopen(id);
+            }
             *self.route = target_route;
             crate::surfaces::split::on_navigation(self);
             let side = self.kernel.slots.untracked(&crate::panels::SIDE);
@@ -494,29 +519,10 @@ impl App {
         // Use `page_tab::root_of` so a restored subagent route keeps its held root tab before its
         // `SessionInfo` lands from `Request::Lookup`, rather than spawning a tab for the child id.
         let root = crate::launch::saved::page_tab::root_of(self, id).to_owned();
-        // As in Desktop, you can type straight away, handing focus on from whatever control held it
-        // when the session opened (including a titlebar button or side panel via a tab shortcut,
-        // `session/composer/focus.tsx` #64418/#64504). A subagent's page has no composer
-        // (`SubagentBar` replaces it), so clear any prior composer focus so page keys (like Esc to
-        // return to the parent) stay with the page; a story's keys stay with the storybook.
-        if !crate::auto_focus_composer(tx) || root != id || !self.has_composer() {
-            if rune::Tracked::untracked(&self.composer).focused { self.composer.focused = false; }
-            if tx.focused() == Some("prompt") { tx.blur(); }
-        } else if self.fixture_run.stage.is_none() && !self.dock_shown() {
-            if rune::Tracked::untracked(&self.search).focused { self.search.focused = false; }
-            if self.kernel.slots.untracked(&crate::find::FIND).input.focused {
-                self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
-            }
-            let side = self.kernel.slots.untracked(&crate::panels::SIDE);
-            if side.focus.is_focused() || side.active_pane_focus != crate::panels::SessionPane::Side {
-                let side = self.kernel.slots.get_mut(&crate::panels::SIDE);
-                side.focus.blur();
-                side.active_pane_focus = crate::panels::SessionPane::Side;
-            }
-            crate::plugin_host::blur_fields(self);
-            if !rune::Tracked::untracked(&self.composer).focused { self.composer.focused = true; }
-            if tx.focused() != Some("prompt") { tx.focus("prompt", tx.focus_visible()); }
-        }
+        // As in Desktop, you can answer an active dock or type straight away, handing focus on from
+        // whatever control held it (`session/composer/focus.tsx` #64418/#64504), while keeping
+        // roving keyboard focus on a `tablist` tab and leaving story keys with the storybook.
+        self.focus_opened_entry(root == id, keep_tablist_focus, tx);
         // Reading it, and reporting it read, waits for a focused window (`session_viewed::poll`).
         if mode == OpenMode::Immediate {
             crate::notifications::seen(self, &root);
@@ -549,7 +555,15 @@ impl App {
             if rune::Tracked::untracked(&self.queue.starts).has_launches() {
                 self.queue.starts.clear_launches();
             }
-            session_view::jump::settle(self, tx);
+            // When the displayed session's saved place is due, `land_place` / `poll_places` emits
+            // the single authoritative `tx.scroll_key_to`; keep `tx.instant()` so it isn't pinned.
+            if rune::Tracked::untracked(&self.timeline_fx.ends).due(id)
+                && session_view::TimelineHost::displayed_session_id(self) == Some(id)
+            {
+                tx.instant();
+            } else {
+                session_view::jump::settle(self, tx);
+            }
         }
         let diff = if prepare_diff_now { DiffPrefetch::AlreadyPrepared } else { DiffPrefetch::Deferred };
         if self.live() {
@@ -558,6 +572,7 @@ impl App {
                 if !self.pages.has_pool()
                     && let Source::Live { requests: Some(r), .. } = &*self.source
                 {
+                    crate::windows::peer::watch_session(self, id);
                     r.send(Request::Session(id.to_owned())).ok();
                 }
                 self.fetch_missing_lineage(id);
@@ -623,7 +638,7 @@ impl App {
                 if self.opening.is_some() {
                     tx.wake_after(std::time::Duration::from_millis(150));
                 }
-            } else {
+            } else if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) {
                 self.land_place(id, tx);
             }
         }
@@ -666,10 +681,12 @@ impl App {
         crate::inbox_model::reset_archived(self);
         crate::reconnect::request_active(self, true);
         crate::reconnect::request_shared(self);
-        let need_default_dir = crate::start_location::server_directory(self).is_none()
-            || !matches!(*self.route, Route::Session { .. });
-        if need_default_dir && let Source::Live { requests: Some(r), .. } = &*self.source {
-            r.send(Request::DefaultDirectory).ok();
+        crate::start_location::cancel_pending_new_session_for_current(self);
+        let need_default_dir = (crate::start_location::server_directory(self).is_none()
+            || !matches!(*self.route, Route::Session { .. }))
+            && crate::start_location::should_ask_on_connect(self);
+        if need_default_dir {
+            crate::start_location::ask(self);
         }
     }
 

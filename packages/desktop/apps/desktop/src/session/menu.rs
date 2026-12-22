@@ -1,35 +1,151 @@
 //! Desktop host adapter for `opencode-feature-session-menu` (`features/session-menu`).
+//!
+//! `MENUS` and `DELETED_TABS` stay registered eagerly in `StateSlots` so unmodified callers keep
+//! reading and invalidating them directly. Context menus, inline/dialog rename, delete
+//! confirmation, AI title generation, export, `<App as SessionMenuHost>` vtable construction, and
+//! the optimistic delete-tabs stash/restore/bulk-delete pipeline sit behind
+//! `#[rune::split("session_menu")]` in [`split`].
+
+// `deny` instead of `forbid`: `split` expands `#[rune::split]` with `#[allow(unsafe_code)]` under
+// `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
 
 mod delete_tabs;
+mod split;
 
-pub use opencode_feature_session_menu::*;
 pub(crate) use delete_tabs::{DeletedEntry, DeletedTab, tabs_with_pending_deletes};
 use delete_tabs::DELETED_TABS;
-
+pub use opencode_feature_session_menu::{
+    Line, Menus, RENAME_OVERLAY_ID, SessionMenuHost, Spot, Target, menu,
+};
+use opencode_feature_session_menu::{
+    DELETE_OVERLAY_ID, HostAction, HostDeliverer, MenuPick, Offered, SaveFileDone, SessionMarks,
+    TabSummary,
+};
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::client::Write;
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
-use opencode_ui::popup::{Menu, PopupAnchor};
-use rune::{El, FileDialogOptions, Tx};
+use opencode_ui::popup::{self, Menu, PopupAnchor};
+use rune::{El, FileDialogOptions, PointerPress, Tx};
 use serde_json::Value;
 use session_view::palette::Pal;
 
-use crate::keymap::Bind;
 use crate::App;
+use crate::keymap::Bind;
+
+pub use split::facades::{copy, export, generate_title, preferences, rename_dialog, unread, view};
+
+/// Ensures manual unread marks and per-session preferences are hydrated from the boot packet or
+/// full storage without constructing `<App as SessionMenuHost>`.
+pub fn hydrate(s: &mut App) -> bool {
+    unread::poll(s) | preferences::poll(s)
+}
+
+/// Opens `t`'s menu at `at`, marking its row until it closes.
+pub fn open(s: &mut App, t: Target, at: impl Into<PopupAnchor>, tx: &mut Tx) {
+    split::open(s, t, at.into(), tx);
+}
+
+/// [`open`], its Rename opening the Rename dialog where Desktop's does.
+pub fn open_dialog(s: &mut App, t: Target, at: impl Into<PopupAnchor>, tx: &mut Tx) {
+    split::open_dialog(s, t, at.into(), tx);
+}
 
 /// A right-click on `e` opens `t`'s menu (specialized to [`App`]).
 pub fn on(e: El, t: Target) -> El {
-    opencode_feature_session_menu::on::<App>(e, t)
+    e.on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| {
+        split::open(s, t.clone(), press.into(), tx);
+    })
 }
 
 /// [`on`] for a Home row: Open and Open in background lead its menu.
 pub fn on_home(e: El, t: Target) -> El {
-    opencode_feature_session_menu::on_home::<App>(e, t)
+    e.on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| {
+        split::open_home(s, t.clone(), press.into(), tx);
+    })
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+pub fn lines(s: &App, t: &Target) -> Vec<Line> {
+    split::lines(s, t)
+}
+
+pub fn open_lines(s: &mut App, t: &Target) -> Vec<Line> {
+    split::open_lines(s, t)
+}
+
+pub fn read_toggle_line(s: &App, t: &Target) -> Option<Line> {
+    split::read_toggle_line(s, t)
+}
+
+pub fn plugin_items(s: &App, session_id: &str) -> Vec<popup::Item> {
+    split::plugin_items(s, session_id)
+}
+
+pub fn plugin_lines(s: &App, session_id: &str) -> Vec<Line> {
+    split::plugin_lines(s, session_id)
+}
+
+pub fn run(s: &mut App, t: &Target, id: &str, tx: &mut Tx) {
+    split::run(s, t, id, tx);
 }
 
 pub(crate) static MENUS: Slot<Menus> = Slot::new();
+
+pub(super) fn session_lookup<'a>(s: &'a App, id: &str) -> Option<&'a SessionInfo> {
+    App::session(s, id)
+        .or_else(|| s.inbox_archived().iter().find(|a| a.id == id))
+        .or_else(|| s.kernel.slots.get(&crate::home_search::HOME_SEARCH).project_sessions.session(id))
+}
+
+pub(super) fn strip_tabs(s: &App) -> Vec<TabSummary> {
+    if s.narrow() {
+        return s.tab_summaries();
+    }
+    s.tabs
+        .iter()
+        .filter(|t| !crate::tabs::pins::holds(s, t))
+        .map(crate::tabs::Tab::summary)
+        .collect()
+}
+
+pub(super) fn session_copy_info(s: &App, server: &ServerKey, id: &str) -> Option<(String, String)> {
+    if *server == *crate::servers::runtime::active(s) {
+        return session_lookup(s, id).map(|i| (i.title.to_string(), i.project.as_str().to_owned()));
+    }
+    if !s.checkout.known(server, id) {
+        return None;
+    }
+    let title = s
+        .tabs
+        .iter()
+        .find(|t| !t.is_draft() && t.server == *server && t.id == id)
+        .map(|t| t.title.clone())
+        .unwrap_or_default();
+    let project = s.checkout.project(server, id).map(|p| p.id.clone()).unwrap_or_default();
+    Some((title, project))
+}
+
+pub(super) fn pin_menu_extra(s: &App, server: &ServerKey, id: &str) -> Vec<Line> {
+    crate::tabs::pins::menu_lines(s, server, id)
+}
+
+pub(super) fn tab_menu_extra(s: &App, uid: &str) -> Vec<Line> {
+    // Experimental › Snooze tabs adds its submenu after the others.
+    let snooze = crate::tabs::snooze::menu_lines(s, uid);
+    let mut out = crate::view::sidebar::sections::tab_menu_lines(s, uid);
+    if let Some(t) = s.tab(uid)
+        && !t.is_draft()
+    {
+        let mut lead = crate::tabs::pins::menu_lines(s, &t.server, &t.id);
+        lead.extend(out);
+        out = lead;
+    }
+    out.extend(snooze);
+    out
+}
 
 impl SessionMenuHost for App {
     crate::kernel::impl_app_slot_methods!(MENUS => get: menus, mut: menus_mut -> Menus);
@@ -44,9 +160,7 @@ impl SessionMenuHost for App {
     }
 
     fn session(&self, id: &str) -> Option<&SessionInfo> {
-        App::session(self, id)
-            .or_else(|| self.inbox_archived().iter().find(|a| a.id == id))
-            .or_else(|| self.kernel.slots.get(&crate::home_search::HOME_SEARCH).project_sessions.session(id))
+        session_lookup(self, id)
     }
 
     fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
@@ -73,10 +187,7 @@ impl SessionMenuHost for App {
     /// Tabs' strip leaves out the tabs its pinned area holds (`tab-strip.tsx:715-719`). A narrow
     /// window's drawer shows every tab (`titlebar.tsx:840-855`).
     fn strip_tabs(&self) -> Vec<TabSummary> {
-        if self.narrow() {
-            return self.tab_summaries();
-        }
-        self.tabs.iter().filter(|t| !crate::tabs::pins::holds(self, t)).map(crate::tabs::Tab::summary).collect()
+        strip_tabs(self)
     }
 
     fn layout_has_sidebar(&self) -> bool {
@@ -100,20 +211,7 @@ impl SessionMenuHost for App {
     }
 
     fn session_copy_info(&self, server: &ServerKey, id: &str) -> Option<(String, String)> {
-        if *server == self.active_server() {
-            return self.session(id).map(|i| (i.title.to_string(), i.project.as_str().to_owned()));
-        }
-        if !self.checkout.known(server, id) {
-            return None;
-        }
-        let title = self
-            .tabs
-            .iter()
-            .find(|t| !t.is_draft() && t.server == *server && t.id == id)
-            .map(|t| t.title.clone())
-            .unwrap_or_default();
-        let project = self.checkout.project(server, id).map(|p| p.id.clone()).unwrap_or_default();
-        Some((title, project))
+        session_copy_info(self, server, id)
     }
 
     fn with_server(&mut self, server: &ServerKey, f: &mut dyn FnMut(&mut dyn SessionMenuHost)) -> bool {
@@ -166,6 +264,10 @@ impl SessionMenuHost for App {
         crate::windows::peer::touch(self);
     }
 
+    fn is_narrow(&self) -> bool {
+        self.narrow()
+    }
+
     fn on_rename_focus_taken(&mut self) {
         self.composer.focused = false;
         self.search.focused = false;
@@ -195,23 +297,16 @@ impl SessionMenuHost for App {
         crate::servers::runtime::with_server(self, server, |s| s.open_in_background(id));
     }
 
+    fn pin_menu_extra(&self, server: &ServerKey, id: &str) -> Vec<Line> {
+        pin_menu_extra(self, server, id)
+    }
+
     fn run_pin_menu_extra(&mut self, server: &ServerKey, id: &str, menu_id: &str, tx: &mut Tx) -> bool {
         crate::tabs::pins::run_menu(self, server, id, menu_id, tx)
     }
 
-    fn tab_menu_extra(&self, uid: &str) -> Vec<crate::session_menu::Line> {
-        // Experimental › Snooze tabs adds its submenu after the others.
-        let snooze = crate::tabs::snooze::menu_lines(self, uid);
-        let mut out = crate::view::sidebar::sections::tab_menu_lines(self, uid);
-        if let Some(t) = self.tab(uid)
-            && !t.is_draft()
-        {
-            let mut lead = crate::tabs::pins::menu_lines(self, &t.server, &t.id);
-            lead.extend(out);
-            out = lead;
-        }
-        out.extend(snooze);
-        out
+    fn tab_menu_extra(&self, uid: &str) -> Vec<Line> {
+        tab_menu_extra(self, uid)
     }
 
     fn run_tab_menu_extra(&mut self, uid: &str, menu_id: &str, tx: &mut Tx) -> bool {
@@ -286,45 +381,46 @@ impl SessionMenuHost for App {
             on_done(s, answer.map_err(|e| e.0), tx);
         });
         #[cfg(target_arch = "wasm32")]
-        let _ = (options, tx, on_done);
+        drop((options, tx, on_done));
     }
 }
 
 impl App {
     pub fn begin_rename(&mut self, t: &Target) {
-        begin_rename(self, t);
+        split::begin_rename(self, t, None);
     }
 
     pub fn finish_rename(&mut self, save: bool) {
-        finish_rename(self, save);
+        split::finish_rename(self, save);
     }
 
     pub fn open_rename_dialog(&mut self, t: &Target) {
-        open_rename_dialog(self, t);
+        split::open_rename_dialog(self, t, None);
     }
 
     pub(crate) fn session_write_replied(&mut self, data: &Value, error: Option<WireError>, tx: &mut Tx) {
-        session_write_replied(self, data, error, tx);
+        split::session_write_replied(self, data, error, tx);
     }
 
     pub fn ask_delete(&mut self, id: &str) {
-        ask_delete(self, id);
+        let server = crate::servers::runtime::active(self).clone();
+        split::ask_delete_on(self, &server, id, None);
     }
 
     pub fn ask_delete_on(&mut self, server: &ServerKey, id: &str) {
-        ask_delete_on(self, server, id);
+        split::ask_delete_on(self, server, id, None);
     }
 
     pub fn cancel_delete(&mut self, tx: &mut Tx) {
-        cancel_delete(self, tx);
+        split::cancel_delete(self, tx);
     }
 
     pub(crate) fn exporting(&self, server: &ServerKey, id: &str) -> bool {
-        exporting(self, server, id)
+        self.kernel.slots.get(&MENUS).exporting(server, id)
     }
 
     pub(crate) fn export_session_on(&mut self, server: &ServerKey, id: &str) {
-        export_session_on(self, server, id);
+        split::export_session_on(self, server, id, None);
     }
 }
 
@@ -357,6 +453,7 @@ impl Feature<App> for SessionMenuFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
+        builder.register_slot(&split::SESSION_MENU_SPLIT);
         builder.register_slot(&MENUS);
         builder.register_slot(&DELETED_TABS);
         builder.add_command(
@@ -367,21 +464,30 @@ impl Feature<App> for SessionMenuFeature {
                 |s, tx| {
                     let Some(id) = s.open_root_session() else { return };
                     tx.instant();
-                    s.begin_rename(&Target::active(s, &id, Spot::Header));
+                    let target = Target::on(crate::servers::runtime::active(s), &id, Spot::Header);
+                    if s.narrow() {
+                        split::open_rename_dialog(s, &target, Some(tx));
+                    } else {
+                        split::begin_rename(s, &target, Some(tx));
+                    }
                 },
             )
             // As in the TUI, `/rename <title>` renames and a bare `/rename` asks the server to
             // generate a new title (`message-timeline.tsx:300-310`).
             .describe(opencode_i18n::key!("command.session.rename.description"))
             .slash("rename")
-            .slash_words(|s, words, _| {
+            .slash_words(|s, words, tx| {
                 let Some(id) = s.open_root_session() else { return };
-                generate_title::set_title(s, &id, words);
+                split::set_title(s, &id, words, Some(tx));
             })
             .bind_id(Bind::Rename.id())
             .when(|s| {
                 let menus = s.kernel.slots.get(&MENUS);
-                s.open_root_session().is_some_and(|id| menus.renaming().is_none() && !menus.generating(crate::servers::runtime::active(s), &id))
+                s.open_root_session().is_some_and(|id| {
+                    menus.renaming().is_none()
+                        && !menus.rename_dialog_open()
+                        && !menus.generating(crate::servers::runtime::active(s), &id)
+                })
             }),
         );
         builder.add_command(
@@ -389,9 +495,9 @@ impl Feature<App> for SessionMenuFeature {
                 "session.title.generate",
                 opencode_i18n::key!("command.session.title.generate"),
                 crate::commands::order::TITLE_GENERATE,
-                |s, _| {
+                |s, tx| {
                     let Some(id) = s.open_root_session() else { return };
-                    generate_title::set_title(s, &id, "");
+                    split::set_title(s, &id, "", Some(tx));
                 },
             )
             .describe(opencode_i18n::key!("command.session.title.generate.description"))
@@ -399,7 +505,9 @@ impl Feature<App> for SessionMenuFeature {
             // Not while the title is edited or one is on its way (`message-timeline.tsx:317`).
             .when(|s| {
                 let menus = s.kernel.slots.get(&MENUS);
-                s.open_root_session().is_some_and(|id| menus.renaming().is_none() && !menus.generating(crate::servers::runtime::active(s), &id))
+                s.open_root_session().is_some_and(|id| {
+                    menus.renaming().is_none() && !menus.generating(crate::servers::runtime::active(s), &id)
+                })
             }),
         );
         builder.add_command(
@@ -407,13 +515,33 @@ impl Feature<App> for SessionMenuFeature {
                 "session.export",
                 opencode_i18n::key!("command.session.export"),
                 crate::commands::order::EXPORT,
-                |s, _| {
+                |s, tx| {
                     let Some(id) = s.open_root_session() else { return };
-                    s.export_session_on(&crate::servers::runtime::current(), &id);
+                    split::export_session_on(s, &crate::servers::runtime::current(), &id, Some(tx));
                 },
             )
             .describe(opencode_i18n::key!("command.session.export.description"))
             .slash("export")
+            .section("session")
+            .when(|s| s.open_root_session().is_some_and(|id| !s.exporting(crate::servers::runtime::active(s), &id))),
+        );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "session.exportMarkdown",
+                opencode_i18n::key!("rune.command.session.exportMarkdown"),
+                crate::commands::order::EXPORT_MARKDOWN,
+                |s, tx| {
+                    let Some(id) = s.open_root_session() else { return };
+                    split::export_session_as(
+                        s,
+                        &crate::servers::runtime::current(),
+                        &id,
+                        split::ExportFormat::Markdown,
+                        Some(tx),
+                    );
+                },
+            )
+            .describe(opencode_i18n::key!("rune.command.session.exportMarkdown.description"))
             .section("session")
             .when(|s| s.open_root_session().is_some_and(|id| !s.exporting(crate::servers::runtime::active(s), &id))),
         );
@@ -426,7 +554,7 @@ impl Feature<App> for SessionMenuFeature {
                 "session.cd",
                 opencode_i18n::key!("command.session.cd"),
                 crate::commands::order::SESSION_CD,
-                |_, _| {},
+                |s, tx| change_directory(s, "", tx),
             )
             .describe(opencode_i18n::key!("command.session.cd.description"))
             .slash("cd")
@@ -491,37 +619,35 @@ impl Feature<App> for SessionMenuFeature {
                 |s, tx| {
                     let Some(id) = s.open_root_session() else { return };
                     tx.instant();
-                    s.ask_delete(&id);
+                    let server = crate::servers::runtime::active(s).clone();
+                    split::ask_delete_on(s, &server, &id, Some(tx));
                 },
             )
             .when(App::in_root_session),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(DELETE_OVERLAY_ID)
-                .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    view::confirm(s, p, cx)
-                })
-                .with_key(|s, ev, tx| key(s, ev, tx))
+                .with_is_open(split::delete_is_open)
+                .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| split::render_delete(s, cx))
+                .with_key(split::key)
                 // Runs after `history.jump` (and `history.fork` visually above it) because
                 // `session_menu::key` also handles global `Bind::Rename` (`Ctrl+R`).
                 .after_key(crate::message_nav::JUMP_OVERLAY_ID)
-                .with_dismiss(|s, tx| cancel_delete(s, tx)),
+                .with_dismiss(App::cancel_delete),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(RENAME_OVERLAY_ID)
-                .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    rename_dialog::view(s, p, cx)
-                })
+                .with_is_open(split::rename_is_open)
+                .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| split::render_rename(s, cx))
                 .above(DELETE_OVERLAY_ID)
-                .with_dismiss(|s, tx| close_rename_dialog(s, tx)),
+                .with_dismiss(split::close_rename_dialog),
         );
+        builder.add_setup("session_menu.waker", split::setup_waker);
         // Hydrate manual unread and per-session preferences from the in-memory boot packet (or
         // already-ready storage in a new window) before Frame 1 so the first context menu includes
         // Mark as unread/read and accurate Mute/Hide state immediately.
         builder.add_setup("session_menu.hydrate", |s, _| {
-            hydrate(s);
+            let _changed = hydrate(s);
         });
         builder.schedule(
             crate::tick::stage::INGEST_HYDRATE,
@@ -542,7 +668,7 @@ impl Feature<App> for SessionMenuFeature {
             .schedule(
                 crate::tick::stage::DERIVE_COMPOSER,
                 "session_menu.poll_rename",
-                |s, now, tx| poll_rename(s, now, tx),
+                split::poll_rename,
             )
             .after("mentions.poll");
         // Known/precaution: shares `menus` and `sessions` with `session_menu.poll_rename`.
@@ -550,7 +676,7 @@ impl Feature<App> for SessionMenuFeature {
             .schedule(
                 crate::tick::stage::DERIVE_COMPOSER,
                 "session_menu.poll_delete",
-                |s, now, tx| poll_delete(s, now, tx),
+                split::poll_delete,
             )
             .after("session_menu.poll_rename");
     }

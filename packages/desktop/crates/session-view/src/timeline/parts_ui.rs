@@ -34,10 +34,9 @@ pub(super) fn user_bubble_shell(
         .pt(8.0)
         .corners([10.0, top, end, 10.0])
         .fill(fill)
-        .hover_group_focus()
+        .hover_group_focus();
         // The bubble stays in the timeline's direction, so its tightened corners always face the
         // timeline's outer wall; its lines read their own way inside it (`dir_by_paragraph`).
-        .hover_motion(INSTANT, INSTANT);
     if glow > 0.0 {
         // A quiet surface lift under the text, with no glow rim.
         let lift = p.lift;
@@ -163,8 +162,8 @@ pub(super) fn wrap_bubble_row(
         .items_end()
         .child(bubble);
     // Use the existing space before the reply. The footer must not size the bubble or its row.
-    if let Some(footer) = footer.filter(|_| status.is_none() && !moving_fold) {
-        lane = lane.child(footer);
+    if let Some(footer) = footer.filter(|_| status.is_none()) {
+        lane = lane.child(if moving_fold { footer.ride_bottom(0.0) } else { footer });
     }
     let c = col().w_full().pt(over).child(lane);
     match status {
@@ -231,7 +230,6 @@ pub(super) fn prompt_footer(
             .clip_y()
             .center_y()
             .hover_group_shared(hover)
-            .hover_motion(INSTANT, INSTANT)
             .child(items),
     )
 }
@@ -285,11 +283,11 @@ fn relative_age(at_ms: i64, now_ms: i64) -> String {
 }
 
 thread_local! {
-    static ABS_CACHE: std::cell::RefCell<(i64, String, std::collections::HashMap<i64, String>)> =
-        std::cell::RefCell::new((i64::MIN, String::new(), std::collections::HashMap::new()));
+    static ABS_CACHE: std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<i64, String>)> =
+        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default()));
     /// [`sent_label`]'s labels by sent minute, for one `now` minute and locale (as `ABS_CACHE`).
-    static SENT_CACHE: std::cell::RefCell<(i64, String, std::collections::HashMap<i64, String>)> =
-        std::cell::RefCell::new((i64::MIN, String::new(), std::collections::HashMap::new()));
+    static SENT_CACHE: std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<i64, String>)> =
+        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default()));
 }
 
 pub(super) fn rest_trim() {

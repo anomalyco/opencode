@@ -222,6 +222,9 @@ pub struct ViewInput {
     pub collapsed: Rc<HashSet<String>>,
     pub subagents: Rc<HashMap<String, SubagentView>>,
     pub user_sections: Rc<[UserSection]>,
+    /// Group by Project's groups in the order they were dragged to (`tabs::sections`
+    /// `group_order`, shared with Manual's Group by Project).
+    pub group_order: Rc<[String]>,
 }
 
 #[inline]
@@ -243,6 +246,7 @@ impl ViewInput {
             && rc_eq(&self.collapsed, &other.collapsed)
             && rc_eq(&self.subagents, &other.subagents)
             && (Rc::ptr_eq(&self.user_sections, &other.user_sections) || self.user_sections == other.user_sections)
+            && (Rc::ptr_eq(&self.group_order, &other.group_order) || self.group_order == other.group_order)
             && (self.sessions.ptr_eq(&other.sessions)
                 || self.sessions.iter().zip(other.sessions.iter()).all(|(a, b)| Rc::ptr_eq(a, b)))
     }
@@ -257,7 +261,8 @@ pub enum SectionKind {
     Group,
     Main,
     Working,
-    Archived,
+    /// Every hidden session, folded at the bottom of Sort: Recent.
+    Hidden,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,7 +308,7 @@ pub enum SectionHeading {
     /// A person's own section (`tabs::sections`), drawn with side tabs' header.
     User { id: String, name: String },
     Running,
-    Archived,
+    Hidden,
 }
 
 /// When all of a project's rows moved to Running, its heading links there instead of folding.
@@ -383,9 +388,13 @@ pub struct SessionRow {
     pub depth: usize,
     pub subagents: Option<SubagentView>,
     pub pinned: bool,
+    /// Listed in the Hidden section.
     pub archived: bool,
     pub hidden_until_reply: bool,
     pub more: Vec<SubagentMore>,
+    /// How many times the row jumped within its section while shown (`view_model::carry_epochs`):
+    /// each jump mounts it under a new key, so it fades out of its old slot and into its new one.
+    pub epoch: u32,
 }
 
 impl SessionRow {
@@ -395,7 +404,10 @@ impl SessionRow {
 
     /// Scoped virtual row key preserving TopAnchor scroll position across section moves (`opencode-rune#3825`).
     pub fn vkey(&self, sec_id: &str) -> String {
-        format!("nav-vrow-{sec_id}\0{}", self.uid())
+        if self.epoch == 0 {
+            return format!("nav-vrow-{sec_id}\0{}", self.uid());
+        }
+        format!("nav-vrow-{sec_id}\0{}\0{}", self.uid(), self.epoch)
     }
 
     /// Whether this row supports archive/restore actions: root sessions always do; subagents only
@@ -446,6 +458,7 @@ impl Row {
     pub fn emit_vkey(&self, sec_id: &str, emit: &mut dyn FnMut(&str)) {
         match self {
             Self::Draft(d) => emit(&d.vkey),
+            Self::Session(s) if s.epoch != 0 => emit(&s.vkey(sec_id)),
             Self::Session(s) => {
                 let parts = ["nav-vrow-", sec_id, "\0", s.uid()];
                 let (mut buf, mut len) = ([0u8; 256], 0usize);
@@ -518,8 +531,8 @@ pub struct ListView {
     pub lines_shelf: (Rc<[NavLine]>, u64),
     /// Index of the `SectionKind::Working` section in `sections`, if present.
     pub shelf_idx: Option<usize>,
-    /// Rows that changed list section since the previous view (`view_model::relocated`).
-    pub relocated: HashSet<String>,
+    /// Pinned sessions placed in `Zone::Hidden` (including subagents hidden via a hidden ancestor).
+    pub hidden_pins: Rc<[(ServerKey, SharedStr)]>,
 }
 
 impl ListView {

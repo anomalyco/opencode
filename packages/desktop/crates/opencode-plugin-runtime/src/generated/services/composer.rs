@@ -104,7 +104,7 @@ pub trait Service: 'static {
     fn detach_attachment(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool>;
     /// Sends a single composer attachment immediately using the active delivery mode without clearing the draft.
     fn send_attachment(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool>;
-    /// True when the composer has neither text nor any file/quote/note attachment.
+    /// True when the active draft has no text, files, quotes, or notes. Files still loading or uploading count as attachments.
     fn is_empty(&self, ctx: &mut HostCtx<'_>) -> JsResult<bool>;
     /// The currently selected composer agent name, if any.
     fn agent(&self, ctx: &mut HostCtx<'_>) -> JsResult<Option<String>>;

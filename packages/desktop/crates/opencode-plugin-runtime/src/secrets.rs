@@ -22,15 +22,19 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt;
 use std::ops::Deref;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub use rune::credentials::Credentials;
 use rune::edit::Wiped;
 
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_PLUGIN_ID_LEN: usize = 128;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_KEY_LEN: usize = 128;
 /// Uniform cross-platform maximum secret value size in bytes: matches Windows Credential Manager's
 /// 2560-byte `CRED_MAX_CREDENTIAL_BLOB_SIZE`.
@@ -90,6 +94,7 @@ pub fn default_store() -> Credentials {
 
 /// Validates an identifier strictly to `[A-Za-z0-9._-]` (1..=`max_len` bytes, no leading `-`,
 /// no `..`). In particular, `/` is forbidden so `opencode.plugin.<id>/<key>` is injective.
+#[cfg(not(target_arch = "wasm32"))]
 fn valid_ident(s: &str, max_len: usize) -> bool {
     !s.is_empty()
         && s.len() <= max_len
@@ -101,12 +106,15 @@ fn valid_ident(s: &str, max_len: usize) -> bool {
 /// Per-service mutation locks (`opencode.plugin.<id>/<key>` -> lock) that serialize `set_in` and
 /// `delete_in` on the same credential without blocking unrelated plugins or keys. Entries are
 /// removed as soon as the last in-flight caller for a service exits (including on unwind).
+#[cfg(not(target_arch = "wasm32"))]
 static SERVICE_LOCKS: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
 
+#[cfg(not(target_arch = "wasm32"))]
 struct ServiceLockCleanup {
     service: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for ServiceLockCleanup {
     fn drop(&mut self) {
         let mut map = SERVICE_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -119,6 +127,7 @@ impl Drop for ServiceLockCleanup {
 }
 
 /// Runs `op` while holding the exclusive per-service lock for `service`.
+#[cfg(not(target_arch = "wasm32"))]
 fn with_service_lock<R>(service: String, op: impl FnOnce(&str) -> R) -> R {
     // Declaration order guarantees reverse drop order on both normal return and unwind:
     // `_guard` releases the per-service mutex, `entry` decrements the `Arc` count, and
@@ -134,6 +143,7 @@ fn with_service_lock<R>(service: String, op: impl FnOnce(&str) -> R) -> R {
 
 /// Validates `plugin_id` and `key` and builds the isolated keyring service name
 /// `opencode.plugin.<plugin_id>/<key>`.
+#[cfg(not(target_arch = "wasm32"))]
 fn entry_service(plugin_id: &str, key: &str) -> Option<String> {
     if !valid_ident(plugin_id, MAX_PLUGIN_ID_LEN) || !valid_ident(key, MAX_KEY_LEN) {
         return None;
@@ -154,6 +164,7 @@ fn has_session_bus() -> bool {
 
 /// True when `store` can serve secrets on this platform (always true for ephemeral in-memory
 /// stores used in headless runs).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn available_in(store: &Credentials) -> bool {
     if !store.is_persistent() {
         return true;
@@ -174,12 +185,14 @@ pub fn available_in(store: &Credentials) -> bool {
 
 /// True when an OS keyring backend (or Rune's headless in-memory store) is available on this
 /// platform.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn available() -> bool {
     available_in(&default_store())
 }
 
 /// Reads a secret in `plugin_id`'s isolated namespace from `store`. Fail-closed on invalid input,
 /// non-UTF-8 payload, or backend error.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn get_in(store: &Credentials, plugin_id: &str, key: &str) -> Option<SecretValue> {
     let service = entry_service(plugin_id, key)?;
     if !available_in(store) {
@@ -191,12 +204,14 @@ pub fn get_in(store: &Credentials, plugin_id: &str, key: &str) -> Option<SecretV
 
 /// Reads a secret in `plugin_id`'s isolated namespace. Fail-closed on invalid input or backend
 /// error.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn get(plugin_id: &str, key: &str) -> Option<SecretValue> {
     get_in(&default_store(), plugin_id, key)
 }
 
 /// Stores a secret in `plugin_id`'s isolated namespace inside `store`. Fail-closed on invalid
 /// input, oversized value, or backend error.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn set_in(store: &Credentials, plugin_id: &str, key: &str, value: &str) -> bool {
     if value.len() > MAX_SECRET_BYTES {
         return false;
@@ -212,6 +227,7 @@ pub fn set_in(store: &Credentials, plugin_id: &str, key: &str, value: &str) -> b
 
 /// Stores a secret in `plugin_id`'s isolated namespace. Fail-closed on invalid input or backend
 /// error.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn set(plugin_id: &str, key: &str, value: &str) -> bool {
     set_in(&default_store(), plugin_id, key, value)
 }
@@ -221,6 +237,7 @@ pub fn set(plugin_id: &str, key: &str, value: &str) -> bool {
 ///
 /// Uses atomic `Credentials::delete -> Result<bool, CredentialError>` without reading secret bytes
 /// while keeping per-service serialization with `set_in`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn delete_in(store: &Credentials, plugin_id: &str, key: &str) -> bool {
     let Some(service) = entry_service(plugin_id, key) else {
         return false;
@@ -233,6 +250,55 @@ pub fn delete_in(store: &Credentials, plugin_id: &str, key: &str) -> bool {
 
 /// Deletes a secret in `plugin_id`'s isolated namespace. Returns `false` if absent, invalid, or
 /// the backend is unavailable.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn delete(plugin_id: &str, key: &str) -> bool {
     delete_in(&default_store(), plugin_id, key)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn available_in(_store: &Credentials) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn available() -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn get_in(_store: &Credentials, _plugin_id: &str, _key: &str) -> Option<SecretValue> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn get(_plugin_id: &str, _key: &str) -> Option<SecretValue> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn set_in(_store: &Credentials, _plugin_id: &str, _key: &str, _value: &str) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn set(_plugin_id: &str, _key: &str, _value: &str) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn delete_in(_store: &Credentials, _plugin_id: &str, _key: &str) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn delete(_plugin_id: &str, _key: &str) -> bool {
+    false
 }

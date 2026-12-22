@@ -285,7 +285,7 @@ fn enqueue(s: &mut App, action: Option<PendingWorkspaceAction>, allow_retry: boo
     {
         let settled = s.kernel.slots.try_untracked(&WORKSPACE_CODE_SPLIT)
             .is_some_and(|st| st.slot.value().is_some() || st.slot.is_failed());
-        if settled { drain_with_opt_tx(s, tx); } else { wake_app(s); }
+        if settled { drain_with_opt_tx(s, tx); } else if changed { wake_app(s); }
     }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     let _ = tx;

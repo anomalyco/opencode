@@ -3,7 +3,7 @@
 //! and bounded server-event buffering while a plugin stays in `Life::Loading`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use opencode_kit::client_mcp::{McpCall, McpResult};
@@ -313,12 +313,41 @@ pub(super) fn loading_commands_from_record(entries: &[Entry]) -> Vec<LoadingComm
         .collect()
 }
 
+/// Returns `(order, default_first_chord)` for the first recorded command matching `id` across
+/// currently `Life::Loading` plugins, matching [`extend_loading_commands`] without building `Cmd`
+/// entries or interning strings; parsing the single matched keybind string still allocates a short
+/// chord `Vec` inside Rune.
+pub(crate) fn loading_command_chord(app: &App, id: &str) -> Option<(i64, Option<rune::Chord>)> {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    for (plugin_id, queue) in &plugins.pending_wakes.queues {
+        if queue.commands.is_empty() {
+            continue;
+        }
+        let Some(p) = plugins.find(plugin_id).map(|i| &plugins.list[i]) else { continue };
+        if !matches!(p.life, Life::Loading) {
+            continue;
+        }
+        if let Some(cmd) = queue.commands.iter().find(|cmd| cmd.key == id) {
+            let order = cmd.spec.order.unwrap_or(i64::MAX);
+            let chord = cmd
+                .spec
+                .bind
+                .as_deref()
+                .and_then(|b| b.parse::<Keybind>().ok())
+                .and_then(|k| k.chords().first().copied());
+            return Some((order, chord));
+        }
+    }
+    None
+}
+
 /// Appends recorded commands belonging to currently `Life::Loading` plugins to `out`, using the
 /// same native bundled flag predicates as `bridge::commands::flag`.
 pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {
     use crate::plugin_host::bridge::command_flags;
     use crate::plugin_host::icons::intern;
     let plugins = rune::Tracked::untracked(&app.plugins);
+    let mut seen_ids: Option<HashSet<&'static str>> = None;
     for (plugin_id, queue) in &plugins.pending_wakes.queues {
         if queue.commands.is_empty() {
             continue;
@@ -329,7 +358,17 @@ pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {
         }
         let bundled = p.tier == Tier::Bundled;
         for cmd in &queue.commands {
-            if out.iter().any(|existing| existing.id == cmd.key) {
+            let duplicate = match &mut seen_ids {
+                Some(set) => !set.insert(cmd.key),
+                None if out.len() > 8 => {
+                    let mut set: HashSet<&'static str> = out.iter().map(|existing| existing.id).collect();
+                    let inserted = set.insert(cmd.key);
+                    seen_ids = Some(set);
+                    !inserted
+                }
+                None => out.iter().any(|existing| existing.id == cmd.key),
+            };
+            if duplicate {
                 continue;
             }
             let s = &cmd.spec;
@@ -355,6 +394,7 @@ pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {
                 order: s.order,
                 section: s.section.map(command_flags::section),
                 hidden: eval_flag("hidden", cmd.has_hidden_fn, s.hidden, false),
+                slash_only: crate::plugin_host::commands::is_slash_only_spec(s, cmd.has_hidden_fn),
                 follows: s.follows.as_deref().map(intern),
                 featured: s.featured == Some(true),
                 editable: s.editable == Some(true),

@@ -1,5 +1,6 @@
 //! The floating Quote button over a settled timeline selection, and the bar a terminal shares.
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Cx, El, TextStyle, Transition, Tx, icon, row, text};
 use session_view::composer::composer_fill;
 use session_view::palette::{Elevate as _, Pal};
@@ -98,7 +99,7 @@ pub fn toolbar<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option
     // they arrive.
     let rects = cx.selection_rects();
     let view = match &offer.origin {
-        super::Origin::Timeline => cx.window_layout(&format!("scroll-{}", offer.session))?,
+        super::Origin::Timeline => with_prefixed_key("scroll-", &offer.session, |k| cx.window_layout(k))?,
         super::Origin::MarkdownFile { scroll_key, .. } => cx.window_layout(scroll_key)?,
     };
     // Its own size, from the last layout. Unmeasured, it lays out unseen in the same pass the

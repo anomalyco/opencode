@@ -11,7 +11,7 @@ use crate::plugin_host::cx::{self, Dep};
 use crate::plugin_host::sources::builtin_message;
 
 pub fn all() -> Vec<HostNode> {
-    vec![ui_nodes::node("officePages", pages), ui_nodes::node("officeSheet", sheet)]
+    vec![ui_nodes::node_fn("officePages", pages), ui_nodes::node_fn("officeSheet", sheet)]
 }
 
 fn pages(a: &mut NodeArgs) -> Result<El, String> {

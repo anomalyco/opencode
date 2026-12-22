@@ -6,12 +6,8 @@
 //! draft leaves its section, and a section left empty goes. A closed session stays in its section,
 //! which the Recent sidebar lists too (`sessions`).
 
-pub mod drag;
-pub mod model;
-pub mod naming;
 mod old_groups;
 mod ops;
-pub mod select;
 pub mod sessions;
 
 use std::cell::{Cell, RefCell};
@@ -21,19 +17,26 @@ use std::time::Duration;
 
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayKind, OverlayRegistration, Slot};
 use rune::{KeyEvent, Live as RuneLive, ScrollPos, Tx};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use model::{Doc, Drop, Entry, Laid, Section};
+pub use opencode_runtime::sections::{drag, model, naming, select};
 pub use ops::{
-    clear_selection, close_tabs, closed_membership, delete, header_drag, header_press, hide,
+    clear_selection, close_tabs, closed_membership, delete, header_drag, header_press,
     move_to, on_tab_closed, press, put_back, remove_section, reopen_tab_index,
     reorder_section, restore_closed, run_undo, session_count, tab_drag, toggle, undo_at, ungroup,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use ops::{land, torn_out};
 pub(crate) use ops::{shown_items, viewport_bounds_from_items_y};
 
 use crate::App;
 use crate::tabs::Tab;
 use crate::tabs::pins::{self, PinItem, PinsDoc};
+
+const _: () = assert!(model::HEAD_H.to_bits() == crate::view::sidebar::section_head::H.to_bits());
+const _: () =
+    assert!(model::TWO_LINE_H.to_bits() == crate::shell::navigation::row::TWO_LINE_H.to_bits());
 
 /// A window's sections, its selection, the name being edited and the drag.
 #[derive(Default)]
@@ -59,7 +62,7 @@ pub static SECTIONS: Slot<SectionsState> = Slot::new();
 /// What the rows and scroll viewport report without redrawing: laid-out rects and scroll viewport
 /// rect + offset for drag auto-scroll and floating overlay placement.
 pub struct Live {
-    pub rects: RefCell<HashMap<String, [f32; 4]>>,
+    pub rects: RefCell<FxHashMap<String, [f32; 4]>>,
     /// `scroll_pos.offset[1]` when `"content"` (`sidebar-sections-items`) last reported `on_layout_tx`.
     pub content_scroll_y: Cell<f32>,
     /// Last `tx.clock()` timestamp when `auto_scroll` stepped, keeping velocity uniform at 60/120 Hz.
@@ -72,6 +75,10 @@ pub struct Live {
     /// Whether `sections::list` is currently viewport-banded (so focus changes only bump
     /// `BAND_FOCUS` and trigger neighbor-window rebuilds when banding is active).
     pub banded: Cell<bool>,
+    /// Each drawn tab's place when the list last drew, by uid: its section's id, or empty when
+    /// it's in no section. A tab whose place changed outside a drag fades out and in rather than
+    /// flying (`sections::list`).
+    pub places: RefCell<HashMap<String, Box<str>>>,
     /// Whether the dragged tab is out past the horizontal tear-out threshold.
     tearing: Cell<bool>,
     rename_arm_deadline: Cell<Option<rune::time::Instant>>,
@@ -80,13 +87,14 @@ pub struct Live {
 impl Default for Live {
     fn default() -> Self {
         Self {
-            rects: RefCell::new(HashMap::new()),
+            rects: RefCell::new(FxHashMap::default()),
             content_scroll_y: Cell::new(0.0),
             last_auto_scroll_at: Cell::new(None),
             scroll_rect: RuneLive::new([0.0; 4]),
             scroll_pos: Rc::new(Cell::new(ScrollPos::default())),
             focused_key: RefCell::new(None),
             banded: Cell::new(false),
+            places: RefCell::new(HashMap::new()),
             tearing: Cell::new(false),
             rename_arm_deadline: Cell::new(None),
         }
@@ -137,10 +145,11 @@ impl Feature<App> for SidebarSectionsFeature {
         builder.register_escape_layer(EscapeLayer::<App>::new(
             "escape.sidebar_sections_drag",
             crate::overlays::escape_band::CHROME,
-            |s| state(s).drag.is_gesture(),
+            |s| state(s).drag.is_gesture() || ops::torn_out(s),
             |s, _, tx| {
                 let now = tx.clock();
                 let reduced_motion = *s.appearance_state.reduced_motion;
+                ops::cancel_tab_tear(s);
                 s.kernel.slots.untracked(&LIVE).last_auto_scroll_at.set(None);
                 if drag::step(&mut state_mut(s).drag, drag::Event::Cancel { now, reduced_motion }) == drag::Effect::Redraw {
                     tx.animated();
@@ -326,6 +335,79 @@ pub fn shown(s: &App) -> Vec<(usize, String)> {
     s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !pinned.holds(s, t)).map(|(i, t)| (i, t.uid())).collect()
 }
 
+/// Zero-allocation check matching
+/// `laid(s).visible().any(|i| s.tabs.get(i).is_some_and(|t| t.uid_eq(uid)))`.
+///
+/// Preserves tracked subscriptions on `s.tabs`, `STRIP_MOTION`, `pins::PINS`, `SECTIONS` (`doc`
+/// and `folded`), and `s.settings` alongside server/owner visibility checks. Skips `s.projects`
+/// on the common path (Group by Project off, user section, draft tab, or no matching folded
+/// project group) and keeps the single-tab project lookup tracked when a matching folded project
+/// group exists so visibility changes cannot go stale.
+pub fn is_tab_visible(s: &App, uid: &str) -> bool {
+    let tabs = &*s.tabs;
+    let Some((tab_idx, tab)) = tabs.iter().enumerate().find(|(_, t)| t.uid_eq(uid)) else {
+        return false;
+    };
+    if !s.tab_in_strip(tab) || pins::holds(s, tab) {
+        return false;
+    }
+    let st = state(s);
+    let grouped = on(s)
+        && s.settings.new_navigation.manual_group_by
+            == crate::settings::new_navigation::ManualGroupBy::Project;
+    if let Some(sec) = st.doc.section_of(uid) {
+        // `model::{items, lay}` emit only the first encountered section per `id` in `shown` order.
+        let emitted = if st.doc.sections.iter().filter(|other| other.id == sec.id).count() > 1 {
+            let winner = tabs[..tab_idx]
+                .iter()
+                .find_map(|other| {
+                    let owner = st.doc.section_of(other.uid_str())?;
+                    (owner.id == sec.id && s.tab_in_strip(other) && !pins::holds(s, other))
+                        .then_some(owner)
+                })
+                .unwrap_or(sec);
+            if !std::ptr::eq(winner, sec) && !winner.members.iter().any(|m| m == uid) {
+                return false;
+            }
+            winner
+        } else {
+            sec
+        };
+        if !grouped || !model::is_group(&emitted.id) {
+            return !emitted.collapsed;
+        }
+    }
+    if !grouped || st.folded.is_empty() {
+        return true;
+    }
+    let server = tab.server.as_str();
+    let matches_folded = |project_id: Option<&str>| {
+        st.folded.iter().any(|f| {
+            let Some(rest) = f.strip_prefix(model::GROUP) else {
+                return false;
+            };
+            match project_id {
+                Some(pid) => {
+                    rest.strip_prefix(server)
+                        .and_then(|tail| tail.strip_prefix('\0'))
+                        == Some(pid)
+                }
+                None => rest.is_empty(),
+            }
+        })
+    };
+    let maybe_folded = st.folded.iter().any(|f| {
+        f.strip_prefix(model::GROUP).is_some_and(|rest| {
+            rest.is_empty() || rest.strip_prefix(server).is_some_and(|tail| tail.starts_with('\0'))
+        })
+    });
+    if !maybe_folded {
+        return true;
+    }
+    let project_id = crate::view::tab_strip::project_of(s, tab).map(|p| p.id.as_str());
+    !matches_folded(project_id)
+}
+
 pub fn laid(s: &App) -> Laid {
     lay_in(s, &shown(s))
 }
@@ -342,6 +424,14 @@ fn lay_in(s: &App, shown: &[(usize, String)]) -> Laid {
     model::lay_items(items, shown)
 }
 
+/// Group-by-Project `(id, name)` for `tab` in `s`.
+pub(crate) fn project_group(s: &App, tab: &Tab) -> (String, String) {
+    match crate::view::tab_strip::project_of(s, tab) {
+        Some(pr) => (format!("{}{}\0{}", model::GROUP, tab.server.as_str(), pr.id), pr.name.clone()),
+        None => (model::GROUP.to_owned(), opencode_i18n::t!("navigation.section.noProject").to_owned()),
+    }
+}
+
 /// The Sidebar sorted by Manual's Group by Project, from each open tab's project; empty when off.
 pub(crate) fn grouping(s: &App) -> model::Grouping {
     use crate::settings::new_navigation::ManualGroupBy;
@@ -350,10 +440,7 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
     }
     let mut g = model::Grouping { folded: state(s).folded.clone(), ..model::Grouping::default() };
     for t in s.tabs.iter() {
-        let (id, name) = match crate::view::tab_strip::face(s, t).project {
-            Some(pr) => (format!("{}{}\0{}", model::GROUP, t.server.as_str(), pr.id), pr.name.clone()),
-            None => (model::GROUP.to_owned(), opencode_i18n::t!("navigation.section.noProject").to_owned()),
-        };
+        let (id, name) = project_group(s, t);
         if !g.groups.iter().any(|(known, _)| *known == id) {
             g.groups.push((id.clone(), name));
         }
@@ -369,6 +456,16 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
             .then_with(|| a.0.cmp(&b.0))
     });
     g
+}
+
+/// Group by Project's groups in `shown`'s order, in either sort: the groups not shown stay
+/// just above the shown group they were above in `group_order`. Saved.
+pub(crate) fn order_groups(s: &mut App, shown: &[String]) {
+    let order = model::merged_order(&state(s).group_order, shown);
+    if order != state(s).group_order {
+        state_mut(s).group_order = order;
+        save(s);
+    }
 }
 
 /// The tabs as listed, a folded section's hidden (⌘1–9 and ⇧-click run through these).
@@ -403,9 +500,9 @@ pub(crate) fn listed_uids(s: &App) -> Vec<String> {
 
 /// Reads the shared sections and the window's own row (from the boot packet at launch). With no
 /// shared sections yet, the first window to open adopts the ones it kept for itself before
-/// sections were shared. The old sidebar's groups become sections once (`old_groups`). Pre-`v: 2`
-/// rows are upgraded in place without hoisting sections above loose tabs. Another window's drafts
-/// stay in their sections: this one only lists its own.
+/// sections were shared. The old sidebar's groups and legacy `tabs.groups` become sections once
+/// (`old_groups`). Pre-`v: 2` rows are upgraded in place without hoisting sections above loose
+/// tabs. Another window's drafts stay in their sections: this one only lists its own.
 pub fn restore(s: &mut App) {
     let ns = opencode_storage::window_namespace(&s.window.id);
     let own = crate::storage::json(&ns, ROW);
@@ -414,11 +511,20 @@ pub fn restore(s: &mut App) {
     let saved = if adopted { own.as_ref() } else { shared.as_ref() };
     let mut doc = saved.map(Doc::from_json).unwrap_or_default();
     let old_groups = old_groups::convert(&mut doc);
+    let old_tab_groups = (!s.window.id.is_empty())
+        .then(|| old_groups::convert_tab_groups(&mut doc, &ns, &s.tabs))
+        .flatten();
+    let tab_groups_added = old_tab_groups.as_ref().is_some_and(|(_, added)| *added);
     let legacy = saved.is_some_and(|v| v["v"].as_u64() != Some(2));
-    if (adopted || legacy || old_groups.is_some()) && crate::attended() {
-        crate::storage::set_json(GLOBAL, ROW, &doc.to_json());
+    if crate::attended() {
+        if adopted || legacy || old_groups.is_some() || tab_groups_added {
+            crate::storage::set_json(GLOBAL, ROW, &doc.to_json());
+        }
         if let Some(old) = old_groups {
             old_groups::mark(old);
+        }
+        if let Some((old, _)) = old_tab_groups {
+            old_groups::mark_tab_groups(&ns, old);
         }
     }
     let uids: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
@@ -433,6 +539,9 @@ pub fn restore(s: &mut App) {
     st.group_order = group_order;
     st.seen = uids;
     st.seen_tabs_ver.set(Some(tabs_ver));
+    if tab_groups_added && crate::attended() {
+        crate::windows::sync_sections(&s.window.id, &state(s).doc);
+    }
 }
 
 /// The window's tabs in `order` (uids); saved when `save` and anything moved.
@@ -540,6 +649,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             naming_step(s, naming::Event::Commit, tx);
             changed = true;
         }
+        ops::cancel_tab_tear(s);
         if has_drag {
             state_mut(s).drag = drag::DragState::Idle;
             changed = true;

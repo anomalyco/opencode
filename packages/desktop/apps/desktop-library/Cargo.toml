@@ -13,8 +13,10 @@ test = false
 doctest = false
 
 # Windows alone packages the app this way; elsewhere the library is empty and links nothing.
+# Omit `opencode-desktop`'s default `stories` feature so the shipped DLL excludes the storybook
+# modules while keeping every shipped feature enabled (`apps/desktop/Cargo.toml`).
 [target.'cfg(target_os = "windows")'.dependencies]
-opencode-desktop = { path = "../desktop" }
+opencode-desktop = { path = "../desktop", default-features = false, features = ["embed-plugins", "knobs", "office", "perf-monitor"] }
 procwatch.workspace = true
 
 [build-dependencies]

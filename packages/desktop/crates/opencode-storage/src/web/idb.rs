@@ -1,6 +1,8 @@
 //! IndexedDB connection lifecycle, zero-leak request/transaction wiring, isolated batch writes,
 //! and single-transaction `Readwrite` atomic `DraftGc` collection for the `wasm32` storage backend.
 
+mod wire;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -21,7 +23,9 @@ use super::coalesce::{
     DocValue, close_idb_buffers, handle_batch_failure, settle_closed_caches, settle_closed_docs,
     settle_closed_previews, write_caches_batch, write_docs_batch, write_previews_batch,
 };
-use super::{Web, gc_event, idb_cmd, later, lock_cache, now_ms, offline};
+use super::{Web, gc_event, idb_cmd, lock_cache, now_ms, offline};
+
+pub(crate) use self::wire::TxErrTrack;
 
 const DB: &str = "opencode-rune-storage";
 const STORES: [&str; 5] = ["documents", "blobs", "outbox", "previews", "caches"];
@@ -153,153 +157,27 @@ fn mark_docs_index_ready(web: &Rc<RefCell<Web>>) {
     }
 }
 
-type TxDone = Box<dyn FnOnce(Result<(), (String, bool)>)>;
-type TxClosures = Vec<Closure<dyn FnMut(JsValue)>>;
-type TxState = (Option<TxDone>, TxClosures);
-
-/// Tracks the first request/transaction error and retains attached request-error closures so
-/// `wire_tx` detaches and drops every closure on transaction settlement with zero leaks.
-#[derive(Clone, Default)]
-pub(crate) struct TxErrTrack {
-    first: Rc<RefCell<Option<(String, bool)>>>,
-    reqs: Rc<RefCell<Vec<(IdbRequest, Closure<dyn FnMut(JsValue)>)>>>,
-}
-
-impl TxErrTrack {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn set_if_empty(&self, err: (String, bool)) {
-        let mut g = self.first.borrow_mut();
-        if g.is_none() {
-            *g = Some(err);
-        }
-    }
-
-    pub(crate) fn take(&self) -> Option<(String, bool)> {
-        self.first.borrow_mut().take()
-    }
-
-    pub(crate) fn watch_req(&self, req: &IdbRequest, fallback: &'static str) {
-        let req_c = req.clone();
-        let first = self.first.clone();
-        let cb = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-            req_c.set_onerror(None);
-            let mut g = first.borrow_mut();
-            if g.is_none() {
-                *g = Some(js_error_prop(req_c.as_ref(), fallback));
-            }
-        });
-        req.set_onerror(Some(cb.as_ref().unchecked_ref()));
-        self.reqs.borrow_mut().push((req.clone(), cb));
-    }
-
-    fn drain_reqs(&self) -> TxClosures {
-        let pairs = std::mem::take(&mut *self.reqs.borrow_mut());
-        pairs
-            .into_iter()
-            .map(|(r, c)| {
-                r.set_onerror(None);
-                c
-            })
-            .collect()
-    }
-}
-
-fn settle_tx(tx: &IdbTransaction, state: &Rc<RefCell<TxState>>, track: &TxErrTrack, res: Result<(), (String, bool)>) {
-    tx.set_oncomplete(None);
-    tx.set_onerror(None);
-    tx.set_onabort(None);
-    let mut closures = track.drain_reqs();
-    let cb = {
-        let mut g = state.borrow_mut();
-        closures.extend(std::mem::take(&mut g.1));
-        g.0.take()
-    };
-    if let Some(cb) = cb {
-        cb(res);
-    }
-    if !closures.is_empty() {
-        later(0, move || drop(closures));
-    }
-}
-
 /// Wires `oncomplete`, `onerror`, and `onabort` on `tx` without leaking unfired closures.
 /// Captures the first error from `track` or `tx.error` and settles `on_done` exactly once.
+#[inline]
 pub(crate) fn wire_tx(
     tx: &IdbTransaction,
     track: TxErrTrack,
     fallback_msg: &'static str,
     on_done: impl FnOnce(Result<(), (String, bool)>) + 'static,
 ) {
-    let state: Rc<RefCell<TxState>> = Rc::new(RefCell::new((Some(Box::new(on_done)), Vec::with_capacity(3))));
-    let (ok_tx, ok_state, ok_track) = (tx.clone(), state.clone(), track.clone());
-    let on_complete = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        settle_tx(&ok_tx, &ok_state, &ok_track, Ok(()));
-    });
-    let (err_tx, err_track) = (tx.clone(), track.clone());
-    let on_error = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        err_track.set_if_empty(js_error_prop(err_tx.as_ref(), fallback_msg));
-    });
-    let (ab_tx, ab_state, ab_track) = (tx.clone(), state.clone(), track);
-    let on_abort = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        let err = ab_track.take().unwrap_or_else(|| js_error_prop(ab_tx.as_ref(), fallback_msg));
-        settle_tx(&ab_tx, &ab_state, &ab_track, Err(err));
-    });
-    tx.set_oncomplete(Some(on_complete.as_ref().unchecked_ref()));
-    tx.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-    tx.set_onabort(Some(on_abort.as_ref().unchecked_ref()));
-    state.borrow_mut().1.extend([on_complete, on_error, on_abort]);
+    wire::wire_tx_boxed(tx, track, fallback_msg, Box::new(on_done));
 }
 
 /// Wires a request's `onsuccess` and `onerror` without leaking closures.
+#[inline]
 pub(crate) fn wire_req(req: &IdbRequest, on_ok: impl FnOnce(JsValue) + 'static, on_err: impl FnOnce((String, bool)) + 'static) {
-    type ReqState = (Option<Box<dyn FnOnce(JsValue)>>, Option<Box<dyn FnOnce((String, bool))>>, Vec<Closure<dyn FnMut(JsValue)>>);
-    let state: Rc<RefCell<ReqState>> = Rc::new(RefCell::new((Some(Box::new(on_ok)), Some(Box::new(on_err)), Vec::with_capacity(2))));
-    let ok_req = req.clone();
-    let ok_state = state.clone();
-    let cb_ok = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        ok_req.set_onsuccess(None);
-        ok_req.set_onerror(None);
-        let val = ok_req.result().unwrap_or(JsValue::UNDEFINED);
-        let (cb, closures) = {
-            let mut g = ok_state.borrow_mut();
-            g.1 = None;
-            (g.0.take(), std::mem::take(&mut g.2))
-        };
-        if let Some(cb) = cb {
-            cb(val);
-        }
-        if !closures.is_empty() {
-            later(0, move || drop(closures));
-        }
-    });
-    let err_req = req.clone();
-    let err_state = state.clone();
-    let cb_err = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        err_req.set_onsuccess(None);
-        err_req.set_onerror(None);
-        let err = js_error_prop(err_req.as_ref(), "IndexedDB request failed");
-        let (cb, closures) = {
-            let mut g = err_state.borrow_mut();
-            g.0 = None;
-            (g.1.take(), std::mem::take(&mut g.2))
-        };
-        if let Some(cb) = cb {
-            cb(err);
-        }
-        if !closures.is_empty() {
-            later(0, move || drop(closures));
-        }
-    });
-    req.set_onsuccess(Some(cb_ok.as_ref().unchecked_ref()));
-    req.set_onerror(Some(cb_err.as_ref().unchecked_ref()));
-    state.borrow_mut().2.extend([cb_ok, cb_err]);
+    wire::wire_req_boxed(req, Box::new(on_ok), Some(Box::new(on_err)));
 }
 
+#[inline]
 pub(crate) fn on_success(req: &IdbRequest, f: impl FnOnce(JsValue) + 'static) {
-    wire_req(req, f, |_| {});
+    wire::wire_req_boxed(req, Box::new(f), None);
 }
 
 fn attach_db_lifecycle(web: &Rc<RefCell<Web>>) {
@@ -308,7 +186,7 @@ fn attach_db_lifecycle(web: &Rc<RefCell<Web>>) {
         let Idb::Open(db) = &w.idb else { return };
         db.clone()
     };
-    let closures: Rc<RefCell<Vec<Closure<dyn FnMut(JsValue)>>>> = Rc::new(RefCell::new(Vec::with_capacity(2)));
+    let closures: Rc<RefCell<wire::TxClosures>> = Rc::new(RefCell::new(Vec::with_capacity(2)));
     let vc_db = db.clone();
     let vc_web = web.clone();
     let vc_cl = closures.clone();
@@ -317,9 +195,7 @@ fn attach_db_lifecycle(web: &Rc<RefCell<Web>>) {
         vc_db.set_onclose(None);
         let owned = std::mem::take(&mut *vc_cl.borrow_mut());
         dispatch_idb(&vc_web, IdbEvent::VersionChange);
-        if !owned.is_empty() {
-            later(0, move || drop(owned));
-        }
+        wire::drop_closures_later(owned);
     });
     let cl_db = db.clone();
     let cl_web = web.clone();
@@ -329,9 +205,7 @@ fn attach_db_lifecycle(web: &Rc<RefCell<Web>>) {
         cl_db.set_onclose(None);
         let owned = std::mem::take(&mut *cl_cl.borrow_mut());
         dispatch_idb(&cl_web, IdbEvent::Closed);
-        if !owned.is_empty() {
-            later(0, move || drop(owned));
-        }
+        wire::drop_closures_later(owned);
     });
     db.set_onversionchange(Some(on_vc.as_ref().unchecked_ref()));
     db.set_onclose(Some(on_close.as_ref().unchecked_ref()));
@@ -346,16 +220,14 @@ pub(super) fn open_idb(web: &Rc<RefCell<Web>>) {
         dispatch_idb(web, IdbEvent::OpenFailed);
         return;
     };
-    let closures: Rc<RefCell<TxClosures>> = Rc::new(RefCell::new(Vec::with_capacity(4)));
-    fn cleanup(req: &web_sys::IdbOpenDbRequest, closures: &Rc<RefCell<TxClosures>>) {
+    let closures: Rc<RefCell<wire::TxClosures>> = Rc::new(RefCell::new(Vec::with_capacity(4)));
+    fn cleanup(req: &web_sys::IdbOpenDbRequest, closures: &Rc<RefCell<wire::TxClosures>>) {
         req.set_onupgradeneeded(None);
         req.set_onblocked(None);
         req.set_onerror(None);
         req.set_onsuccess(None);
         let owned = std::mem::take(&mut *closures.borrow_mut());
-        if !owned.is_empty() {
-            later(0, move || drop(owned));
-        }
+        wire::drop_closures_later(owned);
     }
     let up_req = req.clone();
     let on_upgrade = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
@@ -458,13 +330,6 @@ pub(crate) fn classify_js_error(err: &JsValue) -> (String, bool) {
     (raw, is_quota)
 }
 
-fn js_error_prop(target: &JsValue, fallback: &str) -> (String, bool) {
-    match js_sys::Reflect::get(target, &JsValue::from_str("error")) {
-        Ok(err) if !err.is_null() && !err.is_undefined() => classify_js_error(&err),
-        _ => (fallback.to_owned(), false),
-    }
-}
-
 pub(crate) fn blob_meta_key(id: &str) -> String {
     [BLOB_META_PREFIX, id].concat()
 }
@@ -517,40 +382,24 @@ pub(super) enum BatchOutcome {
 /// Writes `entries` to `store_name` in one `Readwrite` transaction (deletes first). Captures
 /// synchronous enqueue errors and the first failing request error so `QuotaExceededError` is
 /// isolated per key without looping `WriteBehind`.
+#[inline]
 pub(super) fn write_batch_isolated(
     web: &Rc<RefCell<Web>>,
     store_name: &'static str,
     mut entries: Vec<(String, Option<JsValue>)>,
     on_done: impl FnOnce(BatchOutcome) + 'static,
 ) {
-    entries.sort_by_key(|(_, v)| u8::from(v.is_some()));
-    let Some(tx) = transaction(web, &[store_name], IdbTransactionMode::Readwrite) else {
-        on_done(BatchOutcome::Failed("IndexedDB is unavailable".into()));
-        return;
-    };
-    let Ok(s) = tx.object_store(store_name) else {
-        let _ = tx.abort();
-        on_done(BatchOutcome::Failed("IndexedDB store unavailable".into()));
-        return;
-    };
-    let track = TxErrTrack::new();
-    for (k, v) in &entries {
-        let key = JsValue::from_str(k);
-        let req = match v {
-            Some(val) => s.put_with_key(val, &key),
-            None => s.delete(&key),
-        };
-        match req {
-            Ok(req) => track.watch_req(&req, "IndexedDB batch item failed"),
-            Err(e) => {
-                let err = classify_js_error(&e);
-                let _ = tx.abort();
-                drop(track.drain_reqs());
-                handle_batch_failure(web, store_name, err, entries, on_done);
-                return;
-            }
+    let (tx, track) = match wire::start_batch(web, store_name, &mut entries) {
+        wire::BatchStart::Ready(tx, track) => (tx, track),
+        wire::BatchStart::Failed(msg) => {
+            on_done(BatchOutcome::Failed(msg.into()));
+            return;
         }
-    }
+        wire::BatchStart::EnqueueErr(err) => {
+            handle_batch_failure(web, store_name, err, entries, on_done);
+            return;
+        }
+    };
     let done_web = web.clone();
     wire_tx(&tx, track, "IndexedDB batch write failed", move |res| match res {
         Ok(()) => {
@@ -561,6 +410,7 @@ pub(super) fn write_batch_isolated(
     });
 }
 
+#[inline]
 pub(super) fn put(
     web: &Rc<RefCell<Web>>,
     name: &str,
@@ -568,53 +418,19 @@ pub(super) fn put(
     value: Option<&JsValue>,
     done: impl FnOnce(Result<(), StorageError>) + 'static,
 ) {
-    let Some(tx) = transaction(web, &[name], IdbTransactionMode::Readwrite) else {
-        done(Err(StorageError("IndexedDB is unavailable".into())));
-        return;
-    };
-    let Ok(s) = tx.object_store(name) else {
-        let _ = tx.abort();
-        done(Err(StorageError("IndexedDB store unavailable".into())));
-        return;
-    };
-    let req = match value {
-        Some(v) => s.put_with_key(v, &JsValue::from_str(key)),
-        None => s.delete(&JsValue::from_str(key)),
-    };
-    let req = match req {
-        Ok(r) => r,
-        Err(e) => {
-            let (msg, _) = classify_js_error(&e);
-            let _ = tx.abort();
-            done(Err(StorageError(msg)));
-            return;
-        }
-    };
-    let track = TxErrTrack::new();
-    track.watch_req(&req, "IndexedDB write failed");
-    wire_tx(&tx, track, "IndexedDB write failed", move |res| {
-        done(res.map_err(|(msg, _)| StorageError(msg)));
-    });
+    match wire::start_put(web, name, key, value) {
+        Ok((tx, track)) => wire_tx(&tx, track, "IndexedDB write failed", move |res| done(res.map_err(|(msg, _)| StorageError(msg)))),
+        Err(err) => done(Err(err)),
+    }
 }
 
+#[inline]
 pub(super) fn get(web: &Rc<RefCell<Web>>, name: &str, key: &str, f: impl FnOnce(JsValue) + 'static) {
-    let tx = transaction(web, &[name], IdbTransactionMode::Readonly);
-    let req = tx
-        .as_ref()
-        .and_then(|tx| tx.object_store(name).ok())
-        .and_then(|s| s.get(&JsValue::from_str(key)).ok());
-    let (Some(tx), Some(req)) = (tx, req) else {
+    let Some((tx, track, val)) = wire::start_get(web, name, key) else {
         f(JsValue::UNDEFINED);
         return;
     };
-    let val: Rc<RefCell<JsValue>> = Rc::new(RefCell::new(JsValue::UNDEFINED));
-    let val_ok = val.clone();
-    let track = TxErrTrack::new();
-    let err_track = track.clone();
-    wire_req(&req, move |v| *val_ok.borrow_mut() = v, move |err| err_track.set_if_empty(err));
-    wire_tx(&tx, track, "IndexedDB get failed", move |res| {
-        f(if res.is_ok() { std::mem::replace(&mut *val.borrow_mut(), JsValue::UNDEFINED) } else { JsValue::UNDEFINED });
-    });
+    wire_tx(&tx, track, "IndexedDB get failed", move |res| f(wire::take_get_result(res.is_ok(), &val)));
 }
 
 #[derive(Default)]

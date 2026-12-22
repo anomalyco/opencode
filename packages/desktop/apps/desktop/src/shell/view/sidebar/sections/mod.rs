@@ -1,5 +1,5 @@
 //! Side tab sections, drawn: one list of side tabs, some under section headers (the sidebar's
-//! one header look, `section_head`) anywhere in it, set 12 pt clear of neighbouring sections
+//! one header look, `section_head`) anywhere in it, set 18 pt clear of neighbouring sections
 //! and ungrouped tabs. With no sections it draws as the vertical `TabStrip` does (28 pt rows, 3 pt
 //! apart). Selected tabs wear a quiet neutral surface and inset ring, and while any are selected a
 //! small bar along the sidebar's foot counts them and offers Group (⌘G) and Clear.
@@ -13,7 +13,9 @@ mod row;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story;
 
-pub(crate) use header::recent as recent_header;
+pub(crate) use header::{end_slot as head_end_slot, project_end_slot, recent as recent_header};
+pub(crate) use row::session_facts;
+pub(super) use row::touch_action_buckets;
 pub(crate) use menu::{run_session_menu, run_tab_menu, session_add_to, tab_menu_lines};
 
 use super::*;
@@ -29,32 +31,85 @@ const GUTTER: f32 = 8.0;
 /// Shared list geometry from `tabs::sections::model` so drawn rows and drag hit-testing stay locked.
 pub(super) use crate::tabs::sections::model::{HEAD_H, REACH, ROW_H, SLOT_H};
 
-/// What the list moves on: a tab gliding to its new slot (into a section, back out, past a
-/// fold) and the rows a fold or a header pushes. Critical, never bouncy.
-pub(super) const GLIDE: Spring = Spring::new(0.26, 0.0);
+/// What the list moves on: the rows a slot folding, a fold or a header pushes, and the rows a
+/// drag passes. Shared with Recent's list (`row_motion`).
+pub(super) use super::row_motion::GLIDE;
 
 /// A fold opening or shutting: pops out of layout immediately on collapse so sibling blocks glide
-/// on `GLIDE` without a held phantom box.
-pub(super) fn fold(reduced_motion: bool) -> rune::Transition {
-    if reduced_motion {
-        return rune::Transition::none();
-    }
-    let mut t = rune::Transition::reveal(rune::Edge::Top).springs(rune::SpringPair::new(GLIDE, Spring::new(0.22, 0.0)));
-    let wipe = Some(rune::Reveal { edge: rune::Edge::Top, feather: 10.0 });
-    (t.insertion.reveal, t.removal.reveal) = (wipe, wipe);
-    t.combined(rune::Transition::opacity())
+/// on `GLIDE` without a held phantom box. Recent's rows fold on it too.
+use super::row_motion::fold;
+
+/// Side tab arriving (⇧⌘T reopen, a pin, a section) or leaving: fades in or out where it is
+/// (`row_motion::fade`) while its slot folds in lockstep with siblings gliding, or instant under
+/// Reduce Motion.
+fn tab_transition(reduced_motion: bool) -> rune::Transition {
+    super::row_motion::fade(reduced_motion).hold_layout()
 }
 
-/// Side tab entering (⇧⌘T reopen) or closing: smoothly collapses height in lockstep with siblings
-/// gliding up (0 bounce, quick fade + subtle 0.96 scale), or instant under Reduce Motion.
-fn tab_transition(reduced_motion: bool) -> rune::Transition {
-    if reduced_motion {
-        rune::Transition::none()
+/// Applies a row's presence transition. Inside a scroll-virtualized band (`virtual_band`), mounts
+/// its subtree whole and retires immediately without holding flex layout, matching `TabStrip`.
+fn apply_row_transition(row: El, reduced_motion: bool, virtual_band: bool) -> El {
+    if virtual_band {
+        row.mount_whole().transition(rune::Transition::none())
     } else {
-        rune::Transition::scale(0.96)
-            .springs(rune::SpringPair::new(Spring::new(0.22, 0.0), Spring::new(0.20, 0.0)))
-            .hold_layout()
+        row.transition(tab_transition(reduced_motion))
     }
+}
+
+/// A row in a section, in either sort: glides on `GLIDE` and fades in or out where it is
+/// (or mounts whole and retires immediately when `virtual_band` is active).
+pub(crate) fn row_slot(s: &App, row: El, virtual_band: bool) -> El {
+    apply_row_transition(row.motion(GLIDE), *s.appearance_state.reduced_motion, virtual_band)
+}
+
+/// A section's block, in either sort: its header over its rows' group, gliding on `GLIDE`.
+/// `rows` is `None` while folded, so the group wipes shut as one and the blocks below glide up.
+/// When `rail` is `Some(color)`, rows indent to the leading-icon header's text spine with a 1 pt
+/// vertical guide rail centered under the 16 pt icon. When `virtual_band` is active, the block
+/// mounts whole and retires immediately without holding flex layout, while user-toggled folds on a
+/// mounted block keep `fold`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn section_block(
+    s: &App,
+    id: &str,
+    above: f32,
+    header: Option<El>,
+    rows: Option<Vec<El>>,
+    created: bool,
+    rows_top: f32,
+    rail: Option<Color>,
+    virtual_band: bool,
+) -> El {
+    let reduced_motion = *s.appearance_state.reduced_motion;
+    let block = col().key(format!("sec-block-{id}")).w_full().mt(above).radius(6.0).motion(GLIDE);
+    let block = if virtual_band {
+        block.mount_whole().transition(rune::Transition::none())
+    } else {
+        block.transition(block_transition(reduced_motion))
+    }
+    .children(header);
+    let Some(rows) = rows else { return block };
+    block.child(
+        rows_column(rows_top, rail)
+            .key(format!("sec-rows-{id}"))
+            .children(rows)
+            .motion(GLIDE)
+            .transition(if created { rune::Transition::none() } else { fold(reduced_motion) }),
+    )
+}
+
+/// The column a section's rows stand in, `rows_top` under its header; with a `rail`, indented
+/// beside it.
+fn rows_column(rows_top: f32, rail: Option<Color>) -> El {
+    let rows = col().w_full().pt(rows_top);
+    let Some(color) = rail else { return rows };
+    rows.pl(super::section_head::GROUP_INDENT).child(
+        el().key("group-rail")
+            .pin(Some(super::section_head::PAD_START + 7.5), Some(4.0), None, Some(5.0 + rows_top))
+            .w(1.0)
+            .fill(color)
+            .a11y_hidden(),
+    )
 }
 
 /// Section block mounting or dissolving: holds flex layout height while collapsing so sibling rows
@@ -73,9 +128,10 @@ fn block_transition(reduced_motion: bool) -> rune::Transition {
 pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     let laid = sec::laid(s);
     let st = sec::state(s);
-    let nav_order = s.nav_order();
     let show_hints = crate::tab_hints::shown(s);
-    let row_ctx = row::RowCtx::new(s, p, show_hints);
+    // Shortcut numbers (1..=9) are only visible while Mod hints are active; skip `s.nav_order()`
+    // and its `Vec` allocation/clones whenever `!show_hints`.
+    let nav_order = if show_hints { s.nav_order() } else { Vec::new() };
     let style = look::section_style(s);
     let preview_on = st.drag.shows_preview() && preview::surface_open(s);
     let settling = st.drag.settling().is_some();
@@ -87,12 +143,20 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     } else {
         None
     };
-    let tab_hidden = |uid: &str| match &settle_view {
-        Some((current, viewport)) => {
-            st.drag.hides_tab(uid)
-                && current.tab(uid).is_some_and(|pos| preview::in_viewport(pos.pill, *viewport))
+    #[cfg(not(target_arch = "wasm32"))]
+    let torn_uid = (st.drag.is_gesture() || sec::torn_out(s)).then(|| s.window.tear.dragging_uid()).flatten();
+    let tab_hidden = |uid: &str| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if torn_uid == Some(uid) {
+            return true;
         }
-        None => preview_frame.is_some() && st.drag.hides_tab(uid),
+        match &settle_view {
+            Some((current, viewport)) => {
+                st.drag.hides_tab(uid)
+                    && current.tab(uid).is_some_and(|pos| preview::in_viewport(pos.pill, *viewport))
+            }
+            None => preview_frame.is_some() && st.drag.hides_tab(uid),
+        }
     };
     let sec_hidden = |id: &str| match &settle_view {
         Some((current, viewport)) => {
@@ -117,8 +181,10 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         && (laid.entries.len() > rune_kit::shell::BAND_PAST
             || total_visible_tabs > rune_kit::shell::BAND_PAST))
         .then(|| visible_band(live));
-    live.banded.set(band.is_some());
-    if band.is_some() {
+    let virtual_band = band.is_some();
+    live.banded.set(virtual_band);
+    let row_ctx = row::RowCtx::new(s, p, show_hints, virtual_band);
+    if virtual_band {
         let _ = s.kernel.slots.get(&sec::BAND_FOCUS);
     }
     let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
@@ -139,23 +205,17 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
             || menus.renaming().is_some_and(|r| r.id == t.id && r.server == t.server)
             || st.drag.hides_tab(uid)
     };
-    let place = |uid: &str, over: bool| look::Place { over, hidden: tab_hidden(uid), bare: false };
-    // List options sit on the first header below the pins; with none, under a plain Sessions
-    // header in the same look.
-    let options_at = laid.entries.iter().position(|e| matches!(e, Entry::Section(..)));
-    let options_row = options_at.is_none().then(|| {
-        row()
-            .key("sections-options")
-            .w_full()
-            .h(HEAD_H)
-            .pl(super::section_head::PAD_START)
-            // 2 pt centres the 24 pt options button on the rows' status column, as on Recent's headers.
-            .pr(2.0)
-            .center_y()
-            .child(super::section_head::label(t!("navigation.view.sessions").to_owned(), p.muted, false))
-            .child(el().grow(1.0))
-            .child(crate::shell::navigation::customize::button(s, p))
-    });
+    // A tab drawn in another place than last time moved there outside a drag (a menu, a pin's
+    // undo): it fades out and in rather than flying (`look::Place::moved`).
+    let dragging = st.drag.is_active() || settling;
+    let was_placed = live.places.take();
+    let placed = std::cell::RefCell::new(std::collections::HashMap::with_capacity(was_placed.len()));
+    let place = |uid: &str, over: bool, at: &str| {
+        placed.borrow_mut().insert(uid.to_owned(), Box::<str>::from(at));
+        let moved = !dragging && was_placed.get(uid).is_some_and(|was| &**was != at);
+        look::Place { over, hidden: tab_hidden(uid), bare: false, moved }
+    };
+    let list_header = super::section_head::list_header(s, p);
     let mut items = col().key(sec::ITEMS_KEY).w_full().mt(-REACH).motion(GLIDE).on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
         tx.live_only();
         let live = s.kernel.slots.untracked(&LIVE);
@@ -182,7 +242,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     if in_band || n == 0 || n + 1 == entry_count || keep_tab(t, *i) {
                         items = flush_top(items, &mut top_run);
                         let uid = t.uid_str();
-                        items = items.child(row::tab_row(s, p, t, *i, &nav_order, row_ctx, place(uid, false)));
+                        items = items.child(row::tab_row(s, p, t, *i, &nav_order, row_ctx, place(uid, false, "")));
                     } else {
                         let (from, h) = top_run.unwrap_or((n, 0.0));
                         top_run = Some((from, h + slot_h));
@@ -226,14 +286,8 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     continue;
                 }
                 items = flush_top(items, &mut top_run);
-                let mut block = col()
-                    .key(format!("sec-block-{}", section.id))
-                    .w_full()
-                    .mt(above)
-                    .radius(6.0)
-                    .motion(GLIDE)
-                    .transition(block_transition(*s.appearance_state.reduced_motion))
-                    .child(header::header(s, p, section, tabs, hidden_sec, options_at == Some(n)));
+                let header = header::header(s, p, section, tabs, hidden_sec);
+                let mut rows = None;
                 if !section.collapsed {
                     let mut rows_out: Vec<El> = Vec::new();
                     let mut row_y = block_top + HEAD_H + REACH;
@@ -252,7 +306,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                         if row_in_band || keep_tab(t, i) {
                             flush_rows(&mut rows_out, &mut row_run);
                             let uid = t.uid_str();
-                            rows_out.push(row::tab_row(s, p, t, i, &nav_order, row_ctx, look::Place { bare: grouped, ..place(uid, created) }));
+                            rows_out.push(row::tab_row(s, p, t, i, &nav_order, row_ctx, look::Place { bare: grouped, ..place(uid, created, &section.id) }));
                         } else {
                             let (from, h) = row_run.unwrap_or((j, 0.0));
                             row_run = Some((from, h + slot_h));
@@ -260,15 +314,10 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                         row_y += slot_h;
                     }
                     flush_rows(&mut rows_out, &mut row_run);
-                    let group = col()
-                        .key(format!("sec-rows-{}", section.id))
-                        .w_full()
-                        .pt(REACH)
-                        .children(rows_out)
-                        .motion(GLIDE)
-                        .transition(if created { rune::Transition::none() } else { fold(*s.appearance_state.reduced_motion) });
-                    block = block.child(group);
+                    rows = Some(rows_out);
                 }
+                let rail = grouped.then_some(p.border_muted);
+                let mut block = section_block(s, &section.id, above, Some(header), rows, created, REACH, rail, virtual_band);
                 // Vertical spacing matches `model::measure` so overlay drag stays locked.
                 if after > 0.0 {
                     block = block.mb(after);
@@ -285,12 +334,16 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         }
     }
     items = flush_top(items, &mut top_run);
+    live.places.replace(placed.into_inner());
     if let Some(shifts) = st.drag.shifts()
         && let Some(ey) = shifts.end_line
     {
+        // Grouped by project, a tab at the end lands in a group, among its indented rows.
+        let grouped = laid.entries.iter().any(|e| matches!(e, Entry::Section(sec, _) if sec::model::is_group(&sec.id)));
+        let start = if grouped { 8.0 + super::section_head::GROUP_INDENT } else { 8.0 };
         items = items.child(
             el().key("sections-end-drop")
-                .pin(Some(8.0), Some(ey - 1.0), Some(8.0), None)
+                .pin(Some(start), Some(ey - 1.0), Some(8.0), None)
                 .h(2.0)
                 .radius(1.0)
                 .fill(p.accent.alpha(0.8))
@@ -304,16 +357,13 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .role("tablist")
         .label_static(t!("settings.general.row.interfaceMode.side"))
         .focus_group()
+        .landmark_entry()
         .w_full()
         .pb(if picked { BAR_ROOM } else { FADE })
         .motion(Spring::NONE)
         .children(lead)
-        .children(options_row)
-        .child(items)
-        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-            tx.live_only();
-            s.strip_laid_out(r);
-        });
+        .child(list_header)
+        .child(items);
     let scroll_pos = live.scroll_pos.clone();
     let [top_fade, bot_fade] = scroll_fades(std::rc::Rc::as_ptr(&scroll_pos).addr());
     let (top_cb, bot_cb) = (top_fade.clone(), bot_fade.clone());
@@ -325,6 +375,10 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .focus_inset(p)
         .scroll_margin(FADE)
         .drawn_rect_into(&live.scroll_rect)
+        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+            tx.live_only();
+            s.strip_laid_out(r);
+        })
         .on_wheel(|s: &mut App, _, tx: &mut Tx| {
             s.preview_scroll_wheel(tx);
             false
@@ -480,7 +534,23 @@ fn visible_band(live: &sec::Live) -> (f32, f32) {
     ((band_start - OVERSCAN).max(0.0), band_start + STEP + vp_h + OVERSCAN)
 }
 
-fn band_spacer(key: String, h: f32) -> El {
+/// [`visible_band`] for another scroller: the quantized span `[lo, hi)` of `items_key`'s points
+/// that `scroll_key` shows, plus overscan. Recent's list skips rows outside it as side tabs do.
+pub(crate) fn scroll_band(scroll_key: &'static str, items_key: &'static str) -> (f32, f32) {
+    const STEP: f32 = SLOT_H * 6.0;
+    const OVERSCAN: f32 = SLOT_H * 6.0;
+    let band = rune::memo::window_layout_with(scroll_key, |r| r[1].round() as i32)
+        .and_then(|top| {
+            let top_f = top as f32;
+            rune::memo::window_layout_with(items_key, move |r| ((top_f - r[1]).max(0.0) / STEP).floor() as i32)
+        })
+        .unwrap_or(0);
+    let vp_h = rune::memo::layout_with(scroll_key, |r| (r[3] / STEP).ceil() as i32).map_or(1200.0, |steps| steps.max(1) as f32 * STEP);
+    let band_start = (band.max(0) as f32) * STEP;
+    ((band_start - OVERSCAN).max(0.0), band_start + STEP + vp_h + OVERSCAN)
+}
+
+pub(crate) fn band_spacer(key: String, h: f32) -> El {
     el().key(key)
         .w_full()
         .h(h)

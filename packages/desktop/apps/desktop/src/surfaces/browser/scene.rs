@@ -22,8 +22,7 @@ fn scene(s: &mut App) {
 /// "Browser annotation").
 fn browser_note_cards(s: &mut App) {
     use opencode_kit::model::{Message, NoteComment, PromptComment};
-    crate::open_scene(s);
-    s.finish_stream();
+    crate::scenes::open_settled(s);
     let commented = NoteComment {
         origin: "browser".into(),
         label: "Browser annotation".into(),

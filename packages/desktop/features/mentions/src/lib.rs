@@ -32,7 +32,7 @@ pub mod search;
 mod search_runtime;
 pub mod wire;
 
-pub use attachment::{AttachedItem, active_mention_range, attachment_mention_labels, demote_attachment_pills, insert_attachment_mention};
+pub use attachment::{AttachedItem, active_mention_range, attachment_mention_labels, insert_attachment_mention, remove_attachment_pills};
 pub use badge::{bubble, bubble_text, echo, echo_mentions, echo_wire_mentions, kind_of, mention_title, open_mentioned};
 pub use index::{SessionsStamp, mention_items, mention_items_shared, mention_sessions, merged_roots, shown_mention};
 pub use popover::view;
@@ -102,6 +102,8 @@ pub type ContextMenuPick = Box<dyn FnOnce(&mut dyn MentionsHost, Option<&str>, &
 type Catalog = (ServerKey, String, Attempt, Option<Vec<(String, String)>>, Option<Vec<Skill>>, Option<Vec<Reference>>);
 type FilesReply = (ServerKey, String, Attempt, Option<Vec<String>>);
 type SessionsReply = (ServerKey, String, Attempt, Option<Vec<SessionInfo>>);
+type SamePeer<'a> = dyn Fn(&ServerKey, &ServerKey) -> bool + 'a;
+fn exact_peer(a: &ServerKey, b: &ServerKey) -> bool { a == b }
 
 /// Object-safe host boundary for the `@` mentions popover, search polling, mention badges, and
 /// session chips.
@@ -251,33 +253,35 @@ impl Mentions {
     }
 
     /// Cached subagents for `server` scoped to `directory` so subagents never bleed across projects.
-    pub fn agents_for(&self, server: &ServerKey, directory: &str) -> &[(String, String)] { self.agents_for_matching(server, directory, |a, b| a == b) }
+    pub fn agents_for(&self, server: &ServerKey, directory: &str) -> &[(String, String)] { self.agents_for_matching_dyn(server, directory, &exact_peer) }
     /// Cached skills for `server` scoped to `directory` so skills never bleed across projects.
-    pub fn skills_for(&self, server: &ServerKey, directory: &str) -> &[Skill] { self.skills_for_matching(server, directory, |a, b| a == b) }
+    pub fn skills_for(&self, server: &ServerKey, directory: &str) -> &[Skill] { self.skills_for_matching_dyn(server, directory, &exact_peer) }
     /// Cached references for `server` scoped to `directory` so references never bleed across projects.
-    pub fn references_for(&self, server: &ServerKey, directory: &str) -> &[Reference] { self.references_for_matching(server, directory, |a, b| a == b) }
+    pub fn references_for(&self, server: &ServerKey, directory: &str) -> &[Reference] { self.references_for_matching_dyn(server, directory, &exact_peer) }
 
-    pub(crate) fn agents_for_matching(&self, server: &ServerKey, directory: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> &[(String, String)] {
-        lookup_peer(&self.by_server, server, same_peer, |s| (s.agents_directory.as_deref() == Some(directory)).then_some(s.agents.as_slice()))
+    #[inline] pub(crate) fn agents_for_matching(&self, server: &ServerKey, directory: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> &[(String, String)] { self.agents_for_matching_dyn(server, directory, &same_peer) }
+    #[inline(never)] fn agents_for_matching_dyn(&self, server: &ServerKey, directory: &str, same_peer: &SamePeer<'_>) -> &[(String, String)] {
+        find_peer(&self.by_server, server, same_peer, &|s: &ServerMentions| s.agents_directory.as_deref() == Some(directory)).map_or(&[], |s| s.agents.as_slice())
     }
-
-    pub(crate) fn skills_for_matching(&self, server: &ServerKey, directory: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> &[Skill] {
-        lookup_peer(&self.by_server, server, same_peer, |s| (s.skills_directory.as_deref() == Some(directory)).then_some(s.skills.as_slice()))
+    #[inline] pub fn skills_for_matching(&self, server: &ServerKey, directory: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> &[Skill] { self.skills_for_matching_dyn(server, directory, &same_peer) }
+    #[inline(never)] fn skills_for_matching_dyn(&self, server: &ServerKey, directory: &str, same_peer: &SamePeer<'_>) -> &[Skill] {
+        find_peer(&self.by_server, server, same_peer, &|s: &ServerMentions| s.skills_directory.as_deref() == Some(directory)).map_or(&[], |s| s.skills.as_slice())
     }
-
-    pub(crate) fn references_for_matching(&self, server: &ServerKey, directory: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> &[Reference] {
-        lookup_peer(&self.by_server, server, same_peer, |s| (s.references_directory.as_deref() == Some(directory)).then_some(s.references.as_slice()))
+    #[inline] pub(crate) fn references_for_matching(&self, server: &ServerKey, directory: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> &[Reference] { self.references_for_matching_dyn(server, directory, &same_peer) }
+    #[inline(never)] fn references_for_matching_dyn(&self, server: &ServerKey, directory: &str, same_peer: &SamePeer<'_>) -> &[Reference] {
+        find_peer(&self.by_server, server, same_peer, &|s: &ServerMentions| s.references_directory.as_deref() == Some(directory)).map_or(&[], |s| s.references.as_slice())
     }
 
     pub(crate) fn fixture_agents(&self, server: &ServerKey) -> &[(String, String)] { self.by_server.get(server).filter(|s| s.agents_directory.is_none()).map_or(&[], |s| &s.agents) }
-    pub(crate) fn fixture_skills(&self, server: &ServerKey) -> &[Skill] { self.by_server.get(server).filter(|s| s.skills_directory.is_none()).map_or(&[], |s| &s.skills) }
+    pub fn fixture_skills(&self, server: &ServerKey) -> &[Skill] { self.by_server.get(server).filter(|s| s.skills_directory.is_none()).map_or(&[], |s| &s.skills) }
     pub(crate) fn fixture_references(&self, server: &ServerKey) -> &[Reference] { self.by_server.get(server).filter(|s| s.references_directory.is_none()).map_or(&[], |s| &s.references) }
 
     /// A session the `@` search found on `server`.
-    pub fn found_session(&self, server: &ServerKey, id: &str) -> Option<&SessionInfo> { self.found_session_matching(server, id, |a, b| a == b) }
+    pub fn found_session(&self, server: &ServerKey, id: &str) -> Option<&SessionInfo> { self.found_session_matching_dyn(server, id, &exact_peer) }
 
     /// Like [`Self::found_session`], matching equivalent peer keys via `same_peer`.
-    pub fn found_session_matching(&self, server: &ServerKey, id: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> Option<&SessionInfo> {
+    #[inline] pub fn found_session_matching(&self, server: &ServerKey, id: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> Option<&SessionInfo> { self.found_session_matching_dyn(server, id, &same_peer) }
+    #[inline(never)] fn found_session_matching_dyn(&self, server: &ServerKey, id: &str, same_peer: &SamePeer<'_>) -> Option<&SessionInfo> {
         self.by_server
             .get(server)
             .and_then(|s| s.found.iter().find(|info| info.id == id))
@@ -287,11 +291,13 @@ impl Mentions {
     /// All sessions found by `@` session searches on `server`.
     pub fn found_sessions(&self, server: &ServerKey) -> &[SessionInfo] { self.by_server.get(server).map_or(&[], |s| &s.found) }
 
-    pub(crate) fn found_sessions_matching(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> &[SessionInfo] {
-        lookup_peer(&self.by_server, server, same_peer, |s| (!s.found.is_empty()).then_some(s.found.as_slice()))
+    #[inline] pub(crate) fn found_sessions_matching(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> &[SessionInfo] { self.found_sessions_matching_dyn(server, &same_peer) }
+    #[inline(never)] fn found_sessions_matching_dyn(&self, server: &ServerKey, same_peer: &SamePeer<'_>) -> &[SessionInfo] {
+        find_peer(&self.by_server, server, same_peer, &|s: &ServerMentions| !s.found.is_empty()).map_or(&[], |s| s.found.as_slice())
     }
 
-    pub(crate) fn catalog_needs_read(&self, server: &ServerKey, directory: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+    #[inline] pub(crate) fn catalog_needs_read(&self, server: &ServerKey, directory: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool { self.catalog_needs_read_dyn(server, directory, &same_peer) }
+    #[inline(never)] fn catalog_needs_read_dyn(&self, server: &ServerKey, directory: &str, same_peer: &SamePeer<'_>) -> bool {
         !self.by_server.iter().any(|(k, s)| {
             same_peer(k, server)
                 && matches!(&s.catalog, search::Catalog::Reading { directory: d, .. } | search::Catalog::Read { directory: d } | search::Catalog::Failed { directory: d } if d == directory)
@@ -346,7 +352,8 @@ impl Mentions {
     /// Marks `server`'s (and any equivalent peer's) cached `/api/agent` + `/api/skill` +
     /// `/api/reference` catalog stale when `agent.updated`, `skill.updated`, `reference.updated`,
     /// or `Incoming::Reconnected` arrives (`packages/client/src/solid/data.ts:1522-1540, 1569-1571, 2541-2544`).
-    pub fn invalidate_catalog(&mut self, server: &ServerKey, dir: Option<&str>, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
+    #[inline] pub fn invalidate_catalog(&mut self, server: &ServerKey, dir: Option<&str>, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) { self.invalidate_catalog_dyn(server, dir, &same_peer) }
+    #[inline(never)] fn invalidate_catalog_dyn(&mut self, server: &ServerKey, dir: Option<&str>, same_peer: &SamePeer<'_>) {
         let mut cancel_fetch = false;
         for (k, entry) in &mut self.by_server {
             if !same_peer(k, server) { continue; }
@@ -364,18 +371,20 @@ impl Mentions {
 
     /// True when any cached catalog, projection cache entry, search, directory search, or in-flight
     /// catalog fetch belongs to `server` (or an equivalent peer per `same_peer`).
-    pub fn has_server(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+    #[inline] pub fn has_server(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool { self.has_server_dyn(server, &same_peer) }
+    #[inline(never)] fn has_server_dyn(&self, server: &ServerKey, same_peer: &SamePeer<'_>) -> bool {
         self.by_server.keys().any(|k| same_peer(k, server))
             || self.catalog_server.as_ref().is_some_and(|k| same_peer(k, server))
             || self.search_server.as_ref().is_some_and(|k| same_peer(k, server))
-            || self.cache.try_borrow().is_ok_and(|c| c.has_server(server, &same_peer))
+            || self.cache.try_borrow().is_ok_and(|c| c.has_server(server, same_peer))
             || self.directory.has_server(server, same_peer)
     }
 
     /// Drops all cached mention catalogs and session search matches for `server` (and any alias
     /// matching `same_peer`) when its connection is removed or replaced, cancelling its in-flight
     /// catalog fetch and closing active searches scoped to it.
-    pub fn forget_server(&mut self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
+    #[inline] pub fn forget_server(&mut self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) { self.forget_server_dyn(server, &same_peer) }
+    #[inline(never)] fn forget_server_dyn(&mut self, server: &ServerKey, same_peer: &SamePeer<'_>) {
         let mut had_reading = false;
         self.by_server.retain(|k, e| {
             if same_peer(k, server) {
@@ -490,8 +499,9 @@ impl Mentions {
     }
 }
 
-fn lookup_peer<'a, T>(by_server: &'a HashMap<ServerKey, ServerMentions>, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool, pick: impl Fn(&'a ServerMentions) -> Option<&'a [T]>) -> &'a [T] {
-    by_server.get(server).and_then(&pick).or_else(|| by_server.iter().filter(|(k, _)| *k != server && same_peer(k, server)).find_map(|(_, e)| pick(e))).unwrap_or(&[])
+#[inline(never)]
+fn find_peer<'a>(by_server: &'a HashMap<ServerKey, ServerMentions>, server: &ServerKey, same_peer: &SamePeer<'_>, matches: &dyn Fn(&ServerMentions) -> bool) -> Option<&'a ServerMentions> {
+    by_server.get(server).filter(|s| matches(s)).or_else(|| by_server.iter().find_map(|(k, e)| (k != server && same_peer(k, server) && matches(e)).then_some(e)))
 }
 
 /// Bounds `found` toward `max` entries, preserving 100% of `protect` entries (the active

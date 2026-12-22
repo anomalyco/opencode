@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
+use opencode_ui::virtual_key::format_index_key;
 use rune::{Color, Direction, El, GrowthSpec, Span, Tx, col, el, row, text};
 
 use super::super::diff::{Side, expand_tabs, syntax};
@@ -251,6 +252,20 @@ impl PreparedLines {
         self.row_count
     }
 
+    /// Approximate heap bytes retained by this zone, skipping `self.raw` when it aliases
+    /// `shared_raw` and reading `self.paint` via `OnceCell::get` without triggering lexing.
+    /// `Side`'s `Rc<[Highlight]>` may be shared with `Highlighter::builtin()`, whose internal
+    /// cache has no separate `rune.*` breakdown row, so it is counted here once populated.
+    pub(super) fn heap_bytes(&self, shared_raw: Option<&Rc<str>>) -> usize {
+        let raw = if shared_raw.is_some_and(|other| Rc::ptr_eq(&self.raw, other)) { 0 } else { self.raw.len() };
+        let vrows = self.vrows.as_ref().map_or(0, |vr| vr.len().saturating_mul(std::mem::size_of::<VisualRow>()));
+        let paint = self
+            .paint
+            .get()
+            .map_or(0, |side| side.0.len().saturating_mul(std::mem::size_of::<rune_kit::syntax::Highlight>()));
+        raw.saturating_add(vrows).saturating_add(paint)
+    }
+
     fn paint_for(&self, lang: &'static str, limit: usize) -> (Side, usize) {
         let side = self.paint.get_or_init(|| highlight_prefix(&self.raw, lang, limit));
         (side.clone(), limit)
@@ -262,14 +277,67 @@ fn highlight_prefix(raw: &str, lang: &'static str, limit: usize) -> Side {
     Side(rune_kit::syntax::Highlighter::builtin().highlight(Some(lang), prefix))
 }
 
-pub(super) fn build_lines<S: TimelineHost>(
-    p: &Pal,
-    raw: &str,
+struct BuildLinesArgs<'a> {
+    raw: &'a str,
     lang: Option<(&'static str, usize)>,
     ink: Option<Color>,
     layout: LineLayout,
-    cached: Option<&PreparedLines>,
-) -> (El, f32) {
+    cached: Option<&'a PreparedLines>,
+    a11y_label: Option<&'static str>,
+}
+
+struct VirtualLinesSpec {
+    count: usize,
+    pal: Pal,
+    raw: Rc<str>,
+    vrows: Rc<[VisualRow]>,
+    paint: Option<(Side, usize)>,
+    theme: Option<rune_kit::syntax::SyntaxTheme>,
+    ink: Option<Color>,
+    layout: LineLayout,
+}
+
+#[inline(never)]
+fn render_virtual_row(v: &VirtualLinesSpec, idx: usize) -> El {
+    let paint_ref = v.paint.as_ref().zip(v.theme.as_ref()).map(|((side, limit), t)| (side, t, *limit));
+    shape_visual_row(&v.pal, &v.raw, v.vrows[idx], paint_ref, v.ink, v.layout)
+}
+
+mod ops {
+    use std::marker::PhantomData;
+
+    use rune::El;
+
+    use super::{LINE_H, VirtualLinesSpec, render_virtual_row};
+    use crate::TimelineHost;
+
+    pub(super) struct Wire<S>(PhantomData<fn(&S)>);
+
+    pub(super) const fn wire<S: TimelineHost>() -> Wire<S> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait LinesOps: 'static {
+        fn attach_virtual_rows(&self, list: El, spec: VirtualLinesSpec) -> El;
+    }
+
+    const _: Option<&dyn LinesOps> = None;
+
+    impl<S: TimelineHost> LinesOps for Wire<S> {
+        fn attach_virtual_rows(&self, list: El, spec: VirtualLinesSpec) -> El {
+            list.virtual_rows_key_with(
+                spec.count,
+                LINE_H,
+                |_: &S, idx, emit| opencode_ui::virtual_key::emit_index_key("l-", idx, emit),
+                move |_: &S, idx| render_virtual_row(&spec, idx),
+            )
+        }
+    }
+}
+
+#[inline(never)]
+fn build_lines_inner(wire: &dyn ops::LinesOps, p: &Pal, a: BuildLinesArgs<'_>) -> (El, f32) {
+    let BuildLinesArgs { raw, lang, ink, layout, cached, a11y_label } = a;
     let cached = cached.filter(|c| c.wrap == layout.wrap_cols);
     let theme = lang.is_some().then(|| syntax(p));
     let paint = lang.map(|(l, limit)| match cached {
@@ -292,7 +360,8 @@ pub(super) fn build_lines<S: TimelineHost>(
     };
     let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + layout.ch * max_cols as f32 + CODE_PR);
     let layout = LineLayout { sticky_gutter: !ascii || min_w - layout.dialog_w > 0.5, ..layout };
-    let list = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
+    let mut list = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
+    if let Some(label) = a11y_label { list = list.caret_browsing(true).tab_index(-1).no_focus_ring().label_static(label); }
 
     if rows.len() <= VIRTUAL_LINES {
         let paint_ref = paint.as_ref().zip(theme.as_ref()).map(|((side, limit), t)| (side, t, *limit));
@@ -305,22 +374,23 @@ pub(super) fn build_lines<S: TimelineHost>(
         (None, Cow::Owned(v)) => Rc::from(v),
         (None, Cow::Borrowed(s)) => Rc::from(s),
     };
-    let pal = *p;
-    let el = list
-        .growth(GrowthSpec::default())
-        .virtual_rows_key_with(
-            count,
-            LINE_H,
-            |_: &S, idx, emit| opencode_ui::virtual_key::emit_index_key("l-", idx, emit),
-            move |_: &S, idx| {
-                let paint_ref = paint.as_ref().zip(theme.as_ref()).map(|((side, limit), t)| (side, t, *limit));
-                shape_visual_row(&pal, &raw_rc, vrows[idx], paint_ref, ink, layout)
-            },
+    let el = wire
+        .attach_virtual_rows(
+            list.growth(GrowthSpec::default()),
+            VirtualLinesSpec { count, pal: *p, raw: raw_rc, vrows, paint, theme, ink, layout },
         )
         .virtual_rows_version(())
         .virtual_rows_append_only()
         .virtual_overscan(0.5, 0.25);
     (el, min_w)
+}
+
+#[inline]
+pub(super) fn build_lines<S: TimelineHost>(
+    p: &Pal, raw: &str, lang: Option<(&'static str, usize)>, ink: Option<Color>,
+    layout: LineLayout, cached: Option<&PreparedLines>, a11y_label: Option<&'static str>,
+) -> (El, f32) {
+    build_lines_inner(&ops::wire::<S>(), p, BuildLinesArgs { raw, lang, ink, layout, cached, a11y_label })
 }
 
 #[inline(never)]
@@ -333,7 +403,11 @@ fn static_rows(
     layout: LineLayout,
     list: El,
 ) -> El {
-    vrows.iter().enumerate().fold(list, |list, (idx, &vrow)| list.child(shape_visual_row(p, raw, vrow, paint, ink, layout).key(format!("l-{idx}"))))
+    let mut key_buf = [0u8; 32];
+    vrows.iter().enumerate().fold(list, |list, (idx, &vrow)| {
+        let key = format_index_key(b"l-", idx, &mut key_buf);
+        list.child(shape_visual_row(p, raw, vrow, paint, ink, layout).key(&*key))
+    })
 }
 
 pub(super) fn oversized_banner<S: TimelineHost>(p: &Pal, session: &str, call_id: &str, bytes: usize, layout: LineLayout) -> El {
@@ -360,7 +434,7 @@ fn oversized_banner_frame(p: &Pal, bytes: usize, layout: LineLayout, save: El) -
         .child(text(notice).font(UI).color(p.muted))
         .child(save)
 }
-pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: LineLayout) -> (El, f32) {
+pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: LineLayout, a11y_label: Option<&'static str>) -> (El, f32) {
     let (first_rows, c1) = expand_visual_rows(first, layout.wrap_cols);
     let (mut last_rows, c2) = expand_visual_rows(last, layout.wrap_cols);
     for (i, r) in last_rows.iter_mut().enumerate() {
@@ -370,11 +444,15 @@ pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: 
     let ascii = first.len() + last.len() <= 65_536 && first.is_ascii() && last.is_ascii();
     let layout = LineLayout { sticky_gutter: !ascii || min_w - layout.dialog_w > 0.5, ..layout };
     let mut rows = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
+    if let Some(label) = a11y_label { rows = rows.caret_browsing(true).tab_index(-1).no_focus_ring().label_static(label); }
     let mut idx = 0usize;
+    let mut key_buf = [0u8; 32];
     for r in first_rows {
-        rows = rows.child(shape_visual_row(p, first, r, None, None, layout).key(format!("l-{idx}")));
+        let key = format_index_key(b"l-", idx, &mut key_buf);
+        rows = rows.child(shape_visual_row(p, first, r, None, None, layout).key(&*key));
         idx += 1;
     }
+    let key = format_index_key(b"l-", idx, &mut key_buf);
     rows = rows.child(
         shape_visual_row(
             p,
@@ -384,11 +462,12 @@ pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: 
             Some(p.faint),
             layout,
         )
-        .key(format!("l-{idx}")),
+        .key(&*key),
     );
     idx += 1;
     for r in last_rows {
-        rows = rows.child(shape_visual_row(p, last, r, None, None, layout).key(format!("l-{idx}")));
+        let key = format_index_key(b"l-", idx, &mut key_buf);
+        rows = rows.child(shape_visual_row(p, last, r, None, None, layout).key(&*key));
         idx += 1;
     }
     (rows, min_w)

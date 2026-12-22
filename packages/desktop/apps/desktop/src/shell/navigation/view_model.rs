@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use super::nav_key_in;
 pub use super::model::*;
@@ -19,8 +19,14 @@ use dates::date_sectioner;
 use family::{family_requests, resolve_ancestors};
 use sections::finish;
 
+/// Group by Project's group of sessions in no project.
+pub(crate) const NO_PROJECT: &str = "project:none";
+
+/// The Hidden section's id. It starts folded, so in `ViewInput::collapsed` it means opened.
+pub(crate) const HIDDEN: &str = "hidden";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Zone { Pinned, Archived, Active }
+enum Zone { Pinned, Hidden, Active }
 
 #[derive(Clone)]
 struct SessionEntry {
@@ -124,7 +130,9 @@ impl FlattenCtx<'_> {
     }
 }
 
-pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
+/// Projects `input` into the list, carrying each row's `epoch` over from `prev`, the list shown
+/// before it. `dropped`: a pinned row was just let go after a drag, and lands where it was dropped.
+pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&ListView>, dropped: bool) -> ListView {
     let n = input.sessions.len();
     let requests = family_requests(&input.sessions, settings.subagents);
     let needs_you = |idx: usize| requests.contains_key(&idx);
@@ -179,21 +187,24 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         let is_active = active(idx, s);
         let is_sel = selected_key == Some(s.key.as_ref());
         let orphan_subagent = settings.subagents && s.parent_id.is_some() && ancestors[idx].missing;
-        if is_listed && !orphan_subagent && (is_active || settings.archived) {
+        // Hidden for any while (an hour to forever, or until reply): listed only in Hidden, at the
+        // bottom. Server-archived sessions aren't read into the list, so they stay out.
+        let in_hidden = !is_active && !orphan_subagent && eff_hidden(idx, s) && !eff_archived(idx, s);
+        if is_listed && !orphan_subagent && (is_active || in_hidden) {
             base_count += 1;
         }
         if !is_listed || (orphan_subagent && !is_sel && !needs_you(idx)) {
             zones.push(None);
             continue;
         }
-        if !is_sel && !is_active && !settings.archived {
+        if !is_sel && !is_active && !in_hidden {
             zones.push(None);
             continue;
         }
-        let z = if pin_set.contains(&*s.key) && (is_active || is_sel) {
+        let z = if in_hidden {
+            Zone::Hidden
+        } else if pin_set.contains(&*s.key) && (is_active || is_sel) {
             Zone::Pinned
-        } else if !is_active && settings.archived && !orphan_subagent {
-            Zone::Archived
         } else {
             Zone::Active
         };
@@ -212,7 +223,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             let Some(pid) = s.parent_id.as_deref() else { continue };
             let Some(&pidx) = by_key.get(nav_key_in(&mut pkey, &s.server, pid)) else { continue };
             let Some(pz) = zones[pidx] else { continue };
-            if (pz == Zone::Archived) == (oz == Zone::Archived) {
+            if (pz == Zone::Hidden) == (oz == Zone::Hidden) {
                 parent_idx[idx] = Some(pidx);
                 children.entry(pidx).or_default().push(idx);
             }
@@ -241,7 +252,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     };
 
     let mut placed: Vec<usize> = Vec::new();
-    let mut archived_list: Vec<usize> = Vec::new();
+    let mut hidden_list: Vec<usize> = Vec::new();
     for idx in 0..n {
         if parent_idx[idx].is_some() {
             continue;
@@ -260,29 +271,29 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
         match zones[idx] {
             Some(Zone::Active) => placed.push(idx),
-            Some(Zone::Archived) => archived_list.push(idx),
+            Some(Zone::Hidden) => hidden_list.push(idx),
             _ => {}
         }
     }
 
-    let pinned_roots: Vec<usize> = input
-        .pins
-        .iter()
-        .filter_map(|k| by_key.get(k.as_str()).copied().filter(|&idx| zones[idx] == Some(Zone::Pinned)))
-        .collect();
+    let mut pinned_roots: Vec<usize> = Vec::new();
+    let mut hidden_pins = Vec::new();
+    for k in &input.pins {
+        if let Some(&idx) = by_key.get(k.as_str()) {
+            match zones[idx] {
+                Some(Zone::Pinned) => pinned_roots.push(idx),
+                Some(Zone::Hidden) => {
+                    let s = &input.sessions[idx];
+                    hidden_pins.push((s.server.clone(), s.id.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
     let pinned_entries = flatten.flatten_roots(pinned_roots);
-    let archived_entries = build_entries(archived_list, &cmp_recent);
+    let hidden_entries = build_entries(hidden_list, &cmp_recent);
 
-    let mut drafts_sorted: Vec<&NavDraft> = input.drafts.iter().collect();
-    drafts_sorted.sort_unstable_by_key(|&d| (std::cmp::Reverse(d.updated), std::ptr::from_ref(d).addr()));
-    let draft_rows: Vec<DraftRow> = drafts_sorted
-        .into_iter()
-        .map(|d| DraftRow {
-            uid: d.uid.to_string(),
-            vkey: format!("nav-vdraft-{}", d.id),
-            draft: d.clone(),
-        })
-        .collect();
+    let draft_rows = build_draft_rows(&input.drafts);
 
     let mut body_sessions: Vec<usize> = Vec::with_capacity(placed.len());
     let mut shelf_list: Vec<usize> = Vec::new();
@@ -336,9 +347,13 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
                     Status::Idle => idle.push(idx),
                 }
             }
-            // Blocked on you first, oldest request first; then failed and unread, newest first.
+            // Questions, then approvals, then failed and unread, each newest first.
+            let tier = |k: Status| if k == Status::Question { 0 } else { 1 };
             needs.sort_unstable_by(|&a, &b| match (requests.get(&a), requests.get(&b)) {
-                (Some(ra), Some(rb)) => ra.since.cmp(&rb.since).then_with(|| input.sessions[a].key.cmp(&input.sessions[b].key)),
+                (Some(ra), Some(rb)) => tier(ra.kind)
+                    .cmp(&tier(rb.kind))
+                    .then(rb.since.cmp(&ra.since))
+                    .then_with(|| input.sessions[a].key.cmp(&input.sessions[b].key)),
                 (Some(_), None) => Ordering::Less,
                 (None, Some(_)) => Ordering::Greater,
                 (None, None) => cmp_recent(&a, &b),
@@ -387,12 +402,26 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
                 .map(|(key, bucket)| {
                     let id = match key {
                         Some((server, pid)) => format!("project:{server}\0{pid}"),
-                        None => "project:none".to_owned(),
+                        None => NO_PROJECT.to_owned(),
                     };
                     (id, bucket)
                 })
                 .collect();
-            ordered.sort_unstable_by(|a, b| a.1.rank.cmp(&b.1.rank).then_with(|| rune::text::compare_names(&a.1.name, &b.1.name)).then_with(|| a.0.cmp(&b.0)));
+            // Where they were dragged to (`group_drag`), then by name, no project last: a group
+            // keeps its place as its sessions update. Manual's groups share the order, and its
+            // no-project group is `GROUP` alone.
+            let dragged: FxHashMap<&str, usize> = input.group_order.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
+            let at = |id: &str| {
+                let id = if id == NO_PROJECT { crate::tabs::sections::model::GROUP } else { id };
+                dragged.get(id).copied().unwrap_or(usize::MAX)
+            };
+            ordered.sort_unstable_by(|a, b| {
+                at(&a.0)
+                    .cmp(&at(&b.0))
+                    .then_with(|| a.1.rank.cmp(&b.1.rank))
+                    .then_with(|| rune::text::compare_names(&a.1.name, &b.1.name))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
             for (id, b) in ordered {
                 let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
                 specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
@@ -433,7 +462,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
     }
 
-    specs.push(Spec::sessions("archived", SectionKind::Archived, Some(SectionHeading::Archived), archived_entries));
+    specs.push(Spec::sessions(HIDDEN, SectionKind::Hidden, Some(SectionHeading::Hidden), hidden_entries));
     specs.push(Spec::sessions("working", SectionKind::Working, Some(SectionHeading::Running), shelf_entries));
 
     let make_session_row = |entry: SessionEntry| -> Row {
@@ -445,13 +474,14 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             depth: entry.depth,
             subagents: entry.subagents,
             pinned: pin_set.contains(&*s.key),
-            archived: zones[idx] == Some(Zone::Archived),
+            archived: zones[idx] == Some(Zone::Hidden),
             hidden_until_reply: !eff_archived(idx, s) && super::hide::is_hidden_until_reply(s, s.hidden_at),
             more: entry.more,
+            epoch: 0,
         })
     };
 
-    let sections: Vec<Rc<Section>> = specs
+    let mut sections: Vec<Rc<Section>> = specs
         .into_iter()
         .filter_map(|item| {
             let empty = item.entries.is_empty();
@@ -466,6 +496,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             Some(Rc::new(sec))
         })
         .collect();
+    if let Some(prev) = prev {
+        carry_epochs(prev, &mut sections, dropped);
+    }
     let total_rows: usize = sections.iter().map(|sec| sec.rows.len()).sum();
     let mut order = Vec::with_capacity(total_rows);
     for sec in &sections {
@@ -483,28 +516,53 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         let shelf = if shelf_idx.is_some() { build_lines(&sections, true) } else { (Rc::clone(&inline.0), inline.1) };
         (inline, shelf)
     };
-    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx, relocated: Default::default() }
+    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx, hidden_pins: Rc::from(hidden_pins) }
 }
 
-/// Rows in `next` that sat in another section of `prev`'s list, leaving out moves to or from the
-/// pinned block.
-pub(super) fn relocated(prev: &ListView, next: &ListView) -> std::collections::HashSet<String> {
-    fn listed(view: &ListView) -> impl Iterator<Item = (&str, &str)> {
-        view.sections.iter().filter(|sec| sec.kind != SectionKind::Pinned).flat_map(|sec| sec.rows.iter().map(|r| (r.uid(), sec.id.as_str())))
+/// Carries each session row's `epoch` over from `prev` and bumps it on the rows that jumped
+/// within their section (`row_motion::jumped`), as a row does when a reply sends it to the top.
+/// A row changing section already mounts under a new key; a row that jumps gets one too, so
+/// every move fades out of its old slot and into its new one while the rows it passed glide on
+/// their slots. A pinned row let go after a drag (`dropped`) lands where it was dropped.
+fn carry_epochs(prev: &ListView, sections: &mut [Rc<Section>], dropped: bool) {
+    for sec in sections.iter_mut() {
+        let Some(was) = prev.sections.iter().find(|p| p.id == sec.id) else { continue };
+        // UIDs are unique per section, so an unchanged sequence has no jumps.
+        if was.rows.len() == sec.rows.len() && was.rows.iter().zip(&sec.rows).all(|(a, b)| a.uid() == b.uid()) {
+            if was.rows.iter().any(|r| matches!(r, Row::Session(sr) if sr.epoch != 0)) && let Some(sec) = Rc::get_mut(sec) {
+                for (old, row) in was.rows.iter().zip(&mut sec.rows) {
+                    let Row::Session(sr) = row else { continue };
+                    let epoch = match old { Row::Session(o) => o.epoch, Row::Draft(_) => 0 };
+                    if sr.epoch != epoch { sr.epoch = epoch; }
+                }
+            }
+            continue;
+        }
+        let epochs: FxHashMap<&str, u32> =
+            was.rows.iter().filter_map(|r| match r { Row::Session(sr) if sr.epoch != 0 => Some((sr.uid(), sr.epoch)), _ => None }).collect();
+        let jumped: FxHashSet<&str> = if dropped && sec.kind == SectionKind::Pinned {
+            FxHashSet::default()
+        } else {
+            let before: Vec<&str> = was.rows.iter().map(Row::uid).collect();
+            let after: Vec<&str> = sec.rows.iter().map(Row::uid).collect();
+            crate::view::sidebar::row_motion::jumped(&before, &after).into_iter().collect()
+        };
+        if epochs.is_empty() && jumped.is_empty() { continue; }
+        let Some(sec) = Rc::get_mut(sec) else { continue };
+        for row in &mut sec.rows {
+            let Row::Session(sr) = row else { continue };
+            let epoch = epochs.get(sr.uid()).copied().unwrap_or(0);
+            sr.epoch = if jumped.contains(sr.uid()) { epoch.wrapping_add(1).max(1) } else { epoch };
+        }
     }
-    let before: FxHashMap<&str, &str> = listed(prev).collect();
-    listed(next).filter(|(uid, sec)| before.get(uid).is_some_and(|was| was != sec)).map(|(uid, _)| uid.to_owned()).collect()
 }
 
 fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, u64) {
-    let mut lines = Vec::new();
+    let cap: usize = sections.iter().filter(|s| !(skip_working && s.kind == SectionKind::Working)).map(|s| usize::from(s.heading.is_some()) + s.rows.len()).sum();
+    let mut lines = Vec::with_capacity(cap);
     for (sec_idx, sec) in sections.iter().enumerate() {
-        if skip_working && sec.kind == SectionKind::Working {
-            continue;
-        }
-        if sec.heading.is_some() {
-            lines.push(NavLine::Header { sec: sec_idx as u32 });
-        }
+        if skip_working && sec.kind == SectionKind::Working { continue; }
+        if sec.heading.is_some() { lines.push(NavLine::Header { sec: sec_idx as u32 }); }
         let size = sec.rows.len() as u32;
         lines.extend((0..size).map(|row| NavLine::Row { sec: sec_idx as u32, row, pos: row + 1, size }));
     }
@@ -514,7 +572,7 @@ fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, 
 
 fn compute_lines_version(sections: &[Rc<Section>], lines: &[NavLine]) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = std::hash::DefaultHasher::new();
+    let mut h = FxHasher::default();
     lines.len().hash(&mut h);
     for &line in lines {
         match line {
@@ -581,7 +639,93 @@ pub(super) fn try_patch_selection(
         lines_inline: (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
         lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
         shelf_idx: prev_list.shelf_idx,
-        relocated: Default::default(),
+        hidden_pins: Rc::clone(&prev_list.hidden_pins),
+    })
+}
+
+fn build_draft_rows(drafts: &[NavDraft]) -> Vec<DraftRow> {
+    let mut drafts_sorted: Vec<&NavDraft> = drafts.iter().collect();
+    drafts_sorted.sort_unstable_by_key(|&d| (std::cmp::Reverse(d.updated), std::ptr::from_ref(d).addr()));
+    drafts_sorted
+        .into_iter()
+        .map(|d| DraftRow {
+            uid: d.uid.to_string(),
+            vkey: format!("nav-vdraft-{}", d.id),
+            draft: d.clone(),
+        })
+        .collect()
+}
+
+/// Fast-path draft update for [`ListView`] when only `ViewInput.drafts` changed. Replaces section 0
+/// (`SectionKind::Drafts`) while sharing `sections[1..]`, and reuses `order`, `lines_inline`, and
+/// `lines_shelf` in O(1) whenever draft row UIDs and virtual keys stay identical (e.g. typing on
+/// line 1 of an active draft). Returns `None` when the `Drafts` section appears, disappears, or
+/// breaks layout invariants so callers fall back cleanly to full [`project`].
+pub(super) fn try_patch_drafts(prev_list: &ListView, next_drafts: &[NavDraft]) -> Option<ListView> {
+    if prev_list.empty || next_drafts.is_empty() {
+        return None;
+    }
+    let prev_sec = prev_list.sections.first()?;
+    if prev_sec.kind != SectionKind::Drafts
+        || prev_sec.id != "drafts"
+        || prev_sec.heading.is_some()
+        || prev_sec.collapsed
+        || prev_sec.rows.is_empty()
+        || !prev_sec.hidden_sessions.is_empty()
+        || !prev_sec.unread.is_empty()
+        || !prev_sec.read.is_empty()
+    {
+        return None;
+    }
+    let next_rows = build_draft_rows(next_drafts);
+    let same_slots = prev_sec.rows.len() == next_rows.len()
+        && prev_sec
+            .rows
+            .iter()
+            .zip(&next_rows)
+            .all(|(old, new)| matches!(old, Row::Draft(d) if d.uid == new.uid && d.vkey == new.vkey));
+    let tail = if same_slots { None } else { Some(prev_list.order.get(prev_sec.rows.len()..)?) };
+    let mut sections = prev_list.sections.clone();
+    sections[0] = Rc::new(Section {
+        id: prev_sec.id.clone(),
+        vhdr_key: prev_sec.vhdr_key.clone(),
+        kind: SectionKind::Drafts,
+        heading: None,
+        collapsible: false,
+        collapsed: false,
+        rows: next_rows.into_iter().map(Row::Draft).collect(),
+        hidden_mark: None,
+        hidden_sessions: Rc::clone(&prev_sec.hidden_sessions),
+        unread: Rc::clone(&prev_sec.unread),
+        read: Rc::clone(&prev_sec.read),
+        running: 0,
+    });
+    let (order, lines_inline, lines_shelf) = if let Some(tail) = tail {
+        let mut next_order = Vec::with_capacity(sections[0].rows.len() + tail.len());
+        next_order.extend(sections[0].rows.iter().map(|r| r.uid().to_owned()));
+        next_order.extend(tail.iter().cloned());
+        let inline = build_lines(&sections, false);
+        let shelf = if prev_list.shelf_idx.is_some() {
+            build_lines(&sections, true)
+        } else {
+            (Rc::clone(&inline.0), inline.1)
+        };
+        (Rc::from(next_order), inline, shelf)
+    } else {
+        (
+            Rc::clone(&prev_list.order),
+            (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
+            (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
+        )
+    };
+    Some(ListView {
+        sections,
+        order,
+        empty: false,
+        lines_inline,
+        lines_shelf,
+        shelf_idx: prev_list.shelf_idx,
+        hidden_pins: Rc::clone(&prev_list.hidden_pins),
     })
 }
 

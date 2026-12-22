@@ -9,6 +9,8 @@
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Weak};
 
 use js_sys::{ArrayBuffer, Function, Object, Promise, Reflect, Uint8Array, WebAssembly};
@@ -90,11 +92,16 @@ fn notify_waiters() {
     }
 }
 
+#[inline(never)]
+fn spawn_boxed(fut: Pin<Box<dyn Future<Output = ()> + 'static>>) {
+    spawn_local(fut);
+}
+
 fn run_effect(effect: ModuleEffect) {
     match effect {
         ModuleEffect::StartFetch { attempt } => {
             let url = resolve_wasm_url();
-            spawn_local(async move {
+            spawn_boxed(Box::pin(async move {
                 let outcome = match url {
                     Some(url) => fetch_and_compile(url).await,
                     None => None,
@@ -107,7 +114,7 @@ fn run_effect(effect: ModuleEffect) {
                 if let Some(next) = next {
                     run_effect(next);
                 }
-            });
+            }));
         }
         ModuleEffect::NotifyWaiters => notify_waiters(),
     }
@@ -198,9 +205,9 @@ fn validate_compiled_module(module: &WebAssembly::Module) -> bool {
 }
 
 fn ignore_rejection(promise: Promise<JsValue>) {
-    spawn_local(async move {
+    spawn_boxed(Box::pin(async move {
         drop(JsFuture::from(promise).await);
-    });
+    }));
 }
 
 fn cancel_body(response: &Response) {
@@ -249,6 +256,8 @@ async fn read_response_bounded(
         return Some(out);
     };
     let reader: ReadableStreamDefaultReader = body.get_reader().dyn_into().ok()?;
+    let done_key = JsValue::from_str("done");
+    let value_key = JsValue::from_str("value");
     let mut out = Vec::new();
     loop {
         if signal.as_ref().is_some_and(AbortSignal::aborted) {
@@ -259,11 +268,11 @@ async fn read_response_bounded(
             cancel_reader(&reader);
             return None;
         };
-        if Reflect::get(&chunk_val, &JsValue::from_str("done")).ok().and_then(|v| v.as_bool()).unwrap_or(false) {
+        if Reflect::get(&chunk_val, &done_key).ok().and_then(|v| v.as_bool()).unwrap_or(false) {
             reader.release_lock();
             return Some(out);
         }
-        let Ok(val) = Reflect::get(&chunk_val, &JsValue::from_str("value")) else {
+        let Ok(val) = Reflect::get(&chunk_val, &value_key) else {
             cancel_reader(&reader);
             return None;
         };

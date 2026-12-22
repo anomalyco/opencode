@@ -49,8 +49,8 @@ const MAX_DEFERRED_BYTES: usize = 1 << 20;
 const MAX_DEFERRED_BYTES: usize = 512 << 10;
 /// The copies, most recently written first (`[server, session]` pairs).
 const INDEX: (&str, &str) = ("rune.copies", "index");
-/// Replaceable keyed wake for deferred copy cooldowns and preview route settle (`"rst_copy"`).
-const COPIES_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_745f_636f_7079);
+/// Replaceable keyed wake for deferred copy cooldowns and preview route settle (`"rst_cpy0"`).
+const COPIES_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_745f_6370_7930);
 
 type CopyKey = (ServerKey, String);
 type PayloadSig = (usize, u64);
@@ -516,7 +516,7 @@ fn consolidate_aliases(host: &mut dyn RestoreHost, only_id: Option<&str>) {
 
 /// Encodes `messages` and its payload signature on a background worker thread, queuing them for
 /// [`flush_encoded`].
-pub(crate) fn queue_encode(host: &mut dyn RestoreHost, server: ServerKey, id: String, stamp: u64, messages: Vec<Message>) {
+pub(crate) fn queue_encode(host: &mut dyn RestoreHost, server: ServerKey, id: String, stamp: u64, messages: Arc<[Message]>) {
     consolidate_aliases(host, Some(&id));
     let server = host.normalize_peer_key(&server);
     let wake = host.waker();

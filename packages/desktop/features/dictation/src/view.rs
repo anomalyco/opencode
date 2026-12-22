@@ -1,16 +1,16 @@
-//! Composer mic, live transcript above the editor and toolbar notices.
+//! Composer mic, live transcript above the editor and dictation notices above the mic.
 //!
-//! Element construction stays non-generic (`&dyn DictationHost`); only [`toolbar`] and [`status`]
+//! Element construction stays non-generic (`&dyn DictationHost`); only [`toolbar`] and [`overlay`]
 //! are generic over `H: DictationHost + 'static` to bind 1-line `rune::El` press callbacks.
 
-use opencode_ui::focus::FocusExt;
 use hex_client::Fix;
-use rune::{El, Icon, MotionIntent, Spring, Transition, Tx, el, icon, row, spacer, text};
-use opencode_ui::palette::Pal;
+use opencode_ui::focus::FocusExt;
+use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::{UI_SMALL, activity_ring_sized, bubble_font};
+use rune::{Align, El, Icon, MotionIntent, Side, Spring, Transition, Tx, col, el, icon, row, text};
 
-use crate::machine::{Phase, Words};
-use crate::{DictationHost, apply_fix, dismiss_error, resolve_backend, toggle};
+use crate::machine::{Notice, Phase, Words};
+use crate::{DictationHost, resolve_backend, toggle};
 
 pub(crate) use opencode_ui::style::DICTATION_HEARD as HEARD_KEY;
 
@@ -20,16 +20,20 @@ const MIC: Icon = Icon {
     body: r#"<path d="M8 1.5C6.89543 1.5 6 2.39543 6 3.5V8C6 9.10457 6.89543 10 8 10C9.10457 10 10 9.10457 10 8V3.5C10 2.39543 9.10457 1.5 8 1.5Z" stroke="currentColor"/><path d="M3.5 7.5V8C3.5 10.4853 5.51472 12.5 8 12.5C10.4853 12.5 12.5 10.4853 12.5 8V7.5" stroke="currentColor" stroke-linecap="square"/><path d="M8 12.5V14.5" stroke="currentColor" stroke-linecap="square"/>"#,
 };
 
+/// The notice stays inside the window on narrow composers and wraps long messages.
+const NOTICE_MAX_W: f32 = 360.0;
+const NOTICE_GAP: f32 = 8.0;
+const NOTICE_PAD_X: f32 = 10.0;
+
 fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
     let d = host.dictation();
     let backend = resolve_backend(host);
-    // The first toolbar starts the presence watcher so the mic stays hidden without Hex.
-    // Its waker comes with the window's first frame (`on_ready`).
-    if !d.watching.get()
+    // The first toolbar joins Hex presence tracking, deferring the watcher thread while Hex is
+    // absent. Its waker comes with the window's first frame (`on_ready`).
+    if d.watching.get().is_none()
         && let Some(wake) = host.dictation_waker()
     {
-        backend.watch(Some(&wake));
-        d.watching.set(true);
+        drop(d.watching.set(backend.join(&wake)));
     }
     if !d.shows_mic(backend) {
         return None;
@@ -56,11 +60,20 @@ fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
     b = match &d.phase {
         // The finished take waits behind a cover, with no spinner to keep the window awake.
         Phase::Ready { .. } => return None,
-        Phase::Idle | Phase::Failed { .. } => b
+        Phase::Idle => b
             .label_static(opencode_i18n::t!("rune.command.prompt.dictate"))
             .help(opencode_i18n::t!("rune.command.prompt.dictate"))
             .help_keys(host.dictate_keycaps())
             .child(icon(&MIC, 16.0).color(p.icon_muted).motion(still)),
+        Phase::Failed { problem, notice, .. } => {
+            // The mic keeps the failure visible after the notice is dismissed.
+            let b = b.label(problem.says.clone()).child(icon(&MIC, 16.0).color(p.danger).motion(still));
+            if matches!(notice, Notice::Hidden) {
+                b.help(problem.says.clone())
+            } else {
+                b
+            }
+        }
         Phase::Finishing { .. } => b
             .label_static(opencode_i18n::t!("rune.dictation.finishing"))
             .fill(p.layer2)
@@ -87,44 +100,121 @@ pub fn toolbar<H: DictationHost + 'static>(host: &H, p: &Pal) -> Option<El> {
     Some(el().key("mic-slot").size(28.0, 28.0).transition(Transition::none()).child(b))
 }
 
-struct StatusView {
-    line: El,
-    fix: Option<(El, Fix)>,
-    dismiss: Option<El>,
+mod overlay_ops {
+    use std::marker::PhantomData;
+
+    use hex_client::Fix;
+    use rune::{El, Tx};
+
+    use crate::{DictationHost, apply_fix, dismiss_error, dismiss_notice};
+
+    pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
+
+    pub(super) const fn wire<H: DictationHost + 'static>() -> Wire<H> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait OverlayOps: 'static {
+        fn wire_fix(&self, btn: El, fix: Fix) -> El;
+        fn wire_fix_card(&self, card: El) -> El;
+        fn wire_error_tip(&self, tip: El) -> El;
+    }
+
+    const _: Option<&dyn OverlayOps> = None;
+
+    impl<H: DictationHost + 'static> OverlayOps for Wire<H> {
+        fn wire_fix(&self, btn: El, fix: Fix) -> El {
+            btn.on_press(move |s: &mut H, tx: &mut Tx| apply_fix(s, fix, tx))
+        }
+
+        fn wire_fix_card(&self, card: El) -> El {
+            card.on_background_press(|_: &mut H| {})
+                // A press outside the card hides it without consuming the click; presses
+                // inside reach the fix button normally. Escape is handled by `escape_error`.
+                .on_any_press(|s: &mut H, _, ev, _| {
+                    if ev.x < 0.0 || ev.y < 0.0 || ev.x > ev.w || ev.y > ev.h {
+                        dismiss_notice(s);
+                    }
+                })
+        }
+
+        fn wire_error_tip(&self, tip: El) -> El {
+            tip.on_background_press(|_: &mut H| {})
+                // Any press clears a transient no-fix tooltip without consuming the click.
+                .on_any_press(|s: &mut H, _, _, _| {
+                    dismiss_error(s);
+                })
+        }
+    }
 }
 
-fn status_view(host: &dyn DictationHost, p: &Pal) -> Option<StatusView> {
-    // The status line collapses into the composer's shrinking edge as it lands; it must not fade
-    // in place for 180 ms under Reduce Motion and overlap the toolbar beneath it.
-    let line = row()
-        .key("dictation-status")
-        .transition(Transition::none())
-        // Phase swaps cut over: no exit ghosts, and None -> Some mounts whole under Reduce Motion.
-        .child_exit(Transition::none())
-        .instant_entrances()
-        .px(16.0)
-        .pb(12.0)
-        .gap(8.0)
-        .center_y();
+#[inline(never)]
+fn overlay_inner(host: &dyn DictationHost, p: &Pal, ops: &dyn overlay_ops::OverlayOps) -> Vec<El> {
+    let max_w = notice_max_w();
+    let anchor = host.dictation_notice_anchor();
     match &host.dictation().phase {
-        Phase::Starting { slow: true, .. } => Some(StatusView {
-            line: line
+        Phase::Starting { slow: true, .. } => {
+            let tip = notice_surface(p, "dictation-preparing", max_w)
+                .role("status")
+                .label_static(opencode_i18n::t!("rune.dictation.preparing"))
                 .child(activity_ring_sized(p, 12.0))
-                .child(text(opencode_i18n::t!("rune.dictation.preparing")).font(UI_SMALL).color(p.muted)),
-            fix: None,
-            dismiss: None,
-        }),
-        Phase::Failed { problem: why, .. } => {
-            // In a narrow composer the reason gives way, so its fix and dismiss button stay whole.
-            let line = line.child(text(why.says.clone()).font(UI_SMALL).color(p.danger).truncate());
-            Some(StatusView {
-                line,
-                fix: why.fix.map(|fix| (fix_button_el(p, fix), fix)),
-                dismiss: Some(dismiss_button_el(p)),
-            })
+                .child(text(opencode_i18n::t!("rune.dictation.preparing")).font(UI_SMALL).color(p.muted));
+            vec![anchored_notice(tip, anchor)]
         }
-        _ => None,
+        Phase::Failed { problem, notice: Notice::Shown, .. } => match problem.fix {
+            Some(fix) => {
+                let fix_w = rune::text::measure(fix.label(), &[], UI_SMALL, None).0 + 8.0;
+                // The message takes the full top width; the fix sits at the bottom center.
+                let inner_w = (max_w - NOTICE_PAD_X * 2.0).max(0.0);
+                let text_w = rune::text::measure(&problem.says, &[], UI_SMALL, None).0.ceil();
+                let content_w = text_w.min(inner_w).max(fix_w).min(inner_w);
+                let message = text(problem.says.clone())
+                    .key("dictation-error-text")
+                    .role("alert")
+                    .font(UI_SMALL)
+                    .color(p.danger)
+                    .wrap_anywhere()
+                    .w(content_w)
+                    .align(Align::Center);
+                let fix_button = ops.wire_fix(fix_button_el(p, fix), fix);
+                let card = ops
+                    .wire_fix_card(
+                        notice_stack(p, "dictation-error", max_w)
+                            .role("dialog")
+                            .label(problem.says.clone())
+                            .focus_return(anchor),
+                    )
+                    .child(message)
+                    .child(row().w(content_w).justify_center().center_y().child(fix_button));
+                vec![anchored_notice(card, anchor)]
+            }
+            None => {
+                let tip = ops
+                    .wire_error_tip(
+                        notice_surface(p, "dictation-error", max_w)
+                            .role("status")
+                            .label(problem.says.clone()),
+                    )
+                    .child(
+                        text(problem.says.clone())
+                            .key("dictation-error-text")
+                            .font(UI_SMALL)
+                            .color(p.danger)
+                            .wrap_anywhere()
+                            .align(Align::Center)
+                            .max_w((max_w - 20.0).max(0.0)),
+                    );
+                vec![anchored_notice(tip, anchor)]
+            }
+        },
+        _ => Vec::new(),
     }
+}
+
+/// Dictation preparation and failures float above the mic without changing the composer height.
+#[inline]
+pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
+    overlay_inner(host, p, &overlay_ops::wire::<H>())
 }
 
 /// Heard words rise out of the top of the composer. The editor and toolbar
@@ -145,23 +235,35 @@ pub fn preview(host: &dyn DictationHost, p: &Pal) -> Option<El> {
     Some(heard_line(line, p, words, &rec.preview))
 }
 
-/// Preparation and actionable errors stay next to the microphone.
-pub fn status<H: DictationHost + 'static>(host: &H, p: &Pal) -> Option<El> {
-    let view = status_view(host, p)?;
-    let mut line = view.line;
-    if let Some((button, fix)) = view.fix {
-        line = line.child(button.on_press(move |s: &mut H, tx: &mut Tx| apply_fix(s, fix, tx)));
-    }
-    if let Some(dismiss) = view.dismiss {
-        line = line
-            .child(spacer().min_w(0.0))
-            .child(dismiss.on_press(|s: &mut H, tx: &mut Tx| {
-                if dismiss_error(s) {
-                    tx.follow_edge();
-                }
-            }));
-    }
-    Some(line)
+fn notice_max_w() -> f32 {
+    rune::memo::layout_size("zoom").map_or(NOTICE_MAX_W, |[w, _]| (w - 16.0).clamp(0.0, NOTICE_MAX_W))
+}
+
+fn notice_frame(el: El, p: &Pal, key: &str, max_w: f32) -> El {
+    el.key(key)
+        .transition(Transition::none())
+        .motion(Spring::NONE)
+        .instant_changes()
+        .preserve_focus_on_press(true)
+        .radius(8.0)
+        .fill(p.layer1)
+        .elevate(p.floating)
+        .px(NOTICE_PAD_X)
+        .py(8.0)
+        .max_w(max_w)
+}
+
+fn notice_surface(p: &Pal, key: &str, max_w: f32) -> El {
+    notice_frame(row(), p, key, max_w).gap(NOTICE_GAP).center_y()
+}
+
+/// Gives the message the full top width and tucks the action at the bottom center.
+fn notice_stack(p: &Pal, key: &str, max_w: f32) -> El {
+    notice_frame(col(), p, key, max_w).gap(NOTICE_GAP).items_start()
+}
+
+fn anchored_notice(el: El, anchor: &str) -> El {
+    el.anchored_fit(anchor.to_owned(), Side::Top, Align::Center, NOTICE_GAP).anchored_round()
 }
 
 /// The words so far: the settled text, cut at its start when the line is full, then the faint
@@ -197,22 +299,6 @@ fn fix_button_el(p: &Pal, fix: Fix) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .preserve_focus_on_press(true)
-        .child(text(fix.label()).font(UI_SMALL).color(p.text))
-}
-
-/// Dismisses a failed dictation status line back to idle.
-fn dismiss_button_el(p: &Pal) -> El {
-    el().key("dictation-dismiss")
-        .role("button")
-        .label_static(opencode_i18n::t!("common.dismiss"))
-        .help(opencode_i18n::t!("common.dismiss"))
-        .size(20.0, 20.0)
-        .radius(4.0)
-        .center()
-        .hover(p.hover)
-        .press(p.pressed)
-        .preserve_focus_on_press(true)
         .tab_index(-1)
-        .focus_inset(p)
-        .child(icon(&opencode_ui::widgets::DIALOG_CLOSE, 14.0).color(p.icon_muted))
+        .child(text(fix.label()).font(UI_SMALL).color(p.text))
 }

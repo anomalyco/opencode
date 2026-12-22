@@ -2,6 +2,7 @@
 
 use opencode_kit::model::{Assistant, Message, NoticeKind, Part, TextPhase, Transcript};
 
+use super::ops::{WorkingOps, with_transcript};
 use crate::TimelineHost;
 use crate::detail::{Category, Detail, Placement};
 use crate::run_state::LiveActivity;
@@ -39,6 +40,7 @@ pub enum Handoff {
 }
 
 pub(super) type TurnInfo = (String, Option<LandingOwner>, String);
+pub(super) type TurnInfoRef<'a> = (&'a str, Option<&'a LandingOwner>, &'a str);
 type BusyInputs = (bool, bool, bool, bool);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -282,7 +284,7 @@ fn is_interrupted(a: &Assistant) -> bool {
     a.failure().is_some_and(|f| crate::timeline::interrupted(&f.kind))
 }
 
-fn busy_inputs<S: TimelineHost>(s: &S, session: &str, revert: Option<&str>) -> BusyInputs {
+fn busy_inputs(s: &dyn WorkingOps, session: &str, revert: Option<&str>) -> BusyInputs {
     let run = s.run_state(session);
     let base = run.is_running()
         && revert.is_none()
@@ -368,15 +370,15 @@ fn resolve_turn_reply<'a>(
 
 /// Active turn's `(run_key, reply)` for synchronizing `Handoff` in `working::sync`. Only claims a
 /// text part that projects as a top-level `TurnText` row (`turns::last_separate_text`).
-fn active_turn_info<S: TimelineHost>(
-    s: &S,
+fn active_turn_info(
+    s: &dyn WorkingOps,
     session: &str,
     revert: Option<&str>,
     detail: &Detail,
     turn_diffs: bool,
     busy: BusyInputs,
 ) -> ActiveTurnScan {
-    s.with_transcript(session, |t| {
+    with_transcript(s, session, |t| {
         let vis = &t.messages[..t.visible_len(revert)];
         let Some((last_anchor, run_start, has_changed_prefix)) = resolve_anchor(t, vis, turn_diffs) else {
             return ActiveTurnScan { vis_len: vis.len(), ..Default::default() };
@@ -398,15 +400,15 @@ fn active_turn_info<S: TimelineHost>(
 }
 
 /// Unversioned host lookup, delegating directly to `turns::last_separate_text` with no cache.
-fn uncached_turn_info<S: TimelineHost>(
-    s: &S,
+fn uncached_turn_info(
+    s: &dyn WorkingOps,
     session: &str,
     revert: Option<&str>,
     detail: &Detail,
     turn_diffs: bool,
     busy: BusyInputs,
 ) -> Option<TurnInfo> {
-    s.with_transcript(session, |t| {
+    with_transcript(s, session, |t| {
         let vis = &t.messages[..t.visible_len(revert)];
         let (last_anchor, run_start, has_changed_prefix) = resolve_anchor(t, vis, turn_diffs)?;
         let cfg = FoldCfg::new(detail, turn_diffs, busy.2);
@@ -432,8 +434,8 @@ fn uncached_turn_info<S: TimelineHost>(
 /// Updates `TurnInfoCache` in place on streaming deltas strictly after `last_anchor`, resuming
 /// from the nearest cached [`TurnFold`] checkpoint at or before `changed_from` and falling back
 /// to a full scan on shrinks or edits at/before `last_anchor`.
-fn try_update_turn_cache_incremental<S: TimelineHost>(
-    s: &S,
+fn try_update_turn_cache_incremental(
+    s: &dyn WorkingOps,
     session: &str,
     version: u64,
     revert: Option<&str>,
@@ -443,7 +445,7 @@ fn try_update_turn_cache_incremental<S: TimelineHost>(
     if c.info.is_none() { return false; }
     let Some(changed_from) = s.transcript_changed_from(session, c.version) else { return false };
     if changed_from <= last_anchor { return false; }
-    s.with_transcript(session, |t| {
+    with_transcript(s, session, |t| {
         let vis = &t.messages[..t.visible_len(revert)];
         if vis.len() < c.vis_len
             || !matches!(vis.get(last_anchor), Some(Message::User { .. } | Message::Note { .. }))
@@ -493,11 +495,12 @@ fn try_update_turn_cache_incremental<S: TimelineHost>(
 
 /// Reads `active_turn_info` from `Working::turn_cache` when all projection inputs match, updating
 /// incrementally on streaming deltas after `last_anchor`. Unversioned hosts scan directly.
-pub(super) fn read_turn_info<S: TimelineHost, R>(
-    s: &S,
+#[inline(never)]
+pub(super) fn read_turn_info(
+    s: &dyn WorkingOps,
     session: &str,
-    f: impl FnOnce(Option<(&str, Option<&LandingOwner>, &str)>) -> R,
-) -> R {
+    f: &mut dyn FnMut(Option<TurnInfoRef<'_>>),
+) {
     let (source_id, revert) = (s.transcript_source_id(), s.session_revert(session));
     let (detail, turn_diffs, busy) = (s.timeline_detail(), s.turn_diffs(), busy_inputs(s, session, revert));
     if let Some(version) = s.transcript_version(session) {
@@ -533,18 +536,28 @@ pub(super) fn read_turn_info<S: TimelineHost, R>(
         }
         drop(guard);
         let guard = cache.borrow();
-        return f(guard.as_ref().and_then(|c| c.info.as_ref()).map(|(rk, r, turn)| (rk.as_str(), r.as_ref(), turn.as_str())));
+        f(guard.as_ref().and_then(|c| c.info.as_ref()).map(|(rk, r, turn)| (rk.as_str(), r.as_ref(), turn.as_str())));
+        return;
     }
     let info = uncached_turn_info(s, session, revert, &detail, turn_diffs, busy);
-    f(info.as_ref().map(|(rk, r, turn)| (rk.as_str(), r.as_ref(), turn.as_str())))
+    f(info.as_ref().map(|(rk, r, turn)| (rk.as_str(), r.as_ref(), turn.as_str())));
+}
+
+#[inline(never)]
+fn row_owner_impl(s: &dyn WorkingOps, session: &str, row_key: &str, message_id: &str, part: usize) -> Option<LandingOwner> {
+    let mut out = None;
+    read_turn_info(s, session, &mut |info| {
+        out = info.and_then(|(_, owner, _)| {
+            let owner = owner?;
+            (owner.reply_id == message_id && owner.part == part && owner.row_key == row_key).then(|| owner.clone())
+        });
+    });
+    out
 }
 
 /// The owner of reply text row `row_key` (`message_id`'s `part`) when it is the turn's last
 /// top-level `TurnText` row. `None` for every other row.
+#[inline]
 pub fn row_owner<S: TimelineHost>(s: &S, session: &str, row_key: &str, message_id: &str, part: usize) -> Option<LandingOwner> {
-    read_turn_info(s, session, |info| {
-        let (_, owner, _) = info?;
-        let owner = owner?;
-        (owner.reply_id == message_id && owner.part == part && owner.row_key == row_key).then(|| owner.clone())
-    })
+    row_owner_impl(s, session, row_key, message_id, part)
 }

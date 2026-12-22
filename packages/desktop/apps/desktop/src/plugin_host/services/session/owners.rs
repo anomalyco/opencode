@@ -70,6 +70,13 @@ pub fn set_owner(app: &mut App, plugin: &str, vm: Option<u64>, session_id: Strin
             return;
         }
     }
+    if spec.is_none()
+        && app.kernel.slots.try_untracked(&SESSION_OWNERS).is_none_or(|slot| {
+            slot.by_session.get(&session_id).is_none_or(|owners| !owners.contains_key(plugin))
+        })
+    {
+        return;
+    }
     let slot = app.kernel.slots.get_mut(&SESSION_OWNERS);
     let changed = match spec {
         None => {

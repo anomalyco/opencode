@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use opencode_plugin_spec as spec;
+use rune_psychoscript::JsFn;
 use serde::{Deserialize, Serialize};
 
-use crate::contribs::{Contrib, Contribs};
+use crate::contribs::{Contrib, Contribs, decode_spec};
 use crate::icons;
 
 /// One recorded contribution: its key (`<plugin>.<id>`), its spec and the names of the functions it
@@ -337,31 +338,75 @@ macro_rules! kinds {
     };
 }
 
+struct RawEntry<'a> {
+    key: &'static str,
+    spec: Result<serde_json::Value, serde_json::Error>,
+    fns: &'a BTreeMap<&'static str, JsFn>,
+}
+
+#[inline(never)]
+fn insert_entries<'a>(
+    out: &mut BTreeMap<String, Vec<Entry>>,
+    only: &[&str],
+    kind: &'static str,
+    len: usize,
+    next: &mut dyn FnMut() -> Option<RawEntry<'a>>,
+) {
+    if len == 0 || (!only.is_empty() && !only.contains(&kind)) {
+        return;
+    }
+    let mut items = Vec::with_capacity(len);
+    while let Some(raw) = next() {
+        let Ok(mut spec) = raw.spec else {
+            continue;
+        };
+        strip_nulls(&mut spec);
+        items.push(Entry {
+            key: raw.key.to_owned(),
+            spec,
+            fns: raw.fns.keys().map(|k| (*k).to_owned()).collect(),
+        });
+    }
+    out.insert(kind.to_owned(), items);
+}
+
+#[inline(never)]
+fn for_each_entry(
+    kinds: &BTreeMap<String, Vec<Entry>>,
+    kind: &str,
+    visit: &mut dyn FnMut(&Entry),
+) {
+    let Some(entries) = kinds.get(kind) else {
+        return;
+    };
+    for e in entries {
+        visit(e);
+    }
+}
+
+#[inline(never)]
+fn intern_key(key: &str) -> &'static str {
+    icons::intern(key)
+}
+
 /// `contribs`' kinds as record entries (`only`: just those kinds; empty: all).
 pub fn record_kinds(contribs: &Contribs, only: &[&str]) -> BTreeMap<String, Vec<Entry>> {
-    fn entries<S: Serialize>(list: &[Contrib<S>]) -> Vec<Entry> {
-        let mut out = Vec::with_capacity(list.len());
-        for c in list {
-            let Ok(mut spec) = serde_json::to_value(&c.spec) else {
-                continue;
-            };
-            strip_nulls(&mut spec);
-            out.push(Entry {
-                key: c.key.to_owned(),
-                spec,
-                fns: c.fns.keys().map(|k| (*k).to_owned()).collect(),
-            });
-        }
-        out
+    #[inline(never)]
+    fn entries<S: Serialize>(
+        out: &mut BTreeMap<String, Vec<Entry>>,
+        only: &[&str],
+        kind: &'static str,
+        list: &[Contrib<S>],
+    ) {
+        let mut iter = list.iter();
+        insert_entries(out, only, kind, list.len(), &mut || {
+            iter.next().map(|c| RawEntry { key: c.key, spec: serde_json::to_value(&c.spec), fns: &c.fns })
+        });
     }
     let mut out = BTreeMap::new();
     macro_rules! put {
         ($($field:ident: $ty:ident,)*) => {
-            $(
-                if (only.is_empty() || only.contains(&stringify!($field))) && !contribs.$field.is_empty() {
-                    out.insert(stringify!($field).to_owned(), entries(&contribs.$field));
-                }
-            )*
+            $( entries(&mut out, only, stringify!($field), &contribs.$field); )*
         };
     }
     kinds!(put);
@@ -370,19 +415,15 @@ pub fn record_kinds(contribs: &Contribs, only: &[&str]) -> BTreeMap<String, Vec<
 
 /// Contributions as a record lists them: their specs and keys, no functions.
 pub fn contribs_of(kinds: &BTreeMap<String, Vec<Entry>>) -> Contribs {
+    #[inline(never)]
     fn list<S: serde::de::DeserializeOwned>(kinds: &BTreeMap<String, Vec<Entry>>, kind: &str) -> Vec<Contrib<S>> {
-        kinds
-            .get(kind)
-            .into_iter()
-            .flatten()
-            .filter_map(|e| {
-                Some(Contrib {
-                    spec: S::deserialize(&e.spec).ok()?,
-                    fns: Default::default(),
-                    key: icons::intern(&e.key),
-                })
-            })
-            .collect()
+        let mut out = Vec::new();
+        for_each_entry(kinds, kind, &mut |e| {
+            if let Ok(spec) = decode_spec::<S>(&e.spec) {
+                out.push(Contrib { spec, fns: Default::default(), key: intern_key(&e.key) });
+            }
+        });
+        out
     }
     let mut c = Contribs::default();
     macro_rules! take {
