@@ -93,7 +93,8 @@ pub const ZIG_COMMUNITY_MIRRORS: &[&str] = &[
     "https://pkg.alexrp.com/zig",
 ];
 
-/// The official URL first, then every community mirror in a random order (so builds spread their load).
+/// Every community mirror in a random order (matching the Zig Software Foundation CI mirror policy
+/// and `setup-linux-zig-cc.sh`), with the official URL as the final fallback.
 pub fn zig_sources(dist: &ZigDist) -> Vec<String> {
     use std::hash::{BuildHasher, Hasher};
     let name = dist.url.rsplit('/').next().unwrap_or_default();
@@ -108,9 +109,8 @@ pub fn zig_sources(dist: &ZigDist) -> Vec<String> {
         state ^= state << 17;
         mirrors.swap(i, (state % (i as u64 + 1)) as usize);
     }
-    let mut sources = vec![dist.url.to_owned()];
-    sources.extend(mirrors);
-    sources
+    mirrors.push(dist.url.to_owned());
+    mirrors
 }
 
 pub struct FetchPolicy {
@@ -130,7 +130,7 @@ impl FetchPolicy {
             max_attempts: 5,
             total_budget: Duration::from_secs(480),
             connect_timeout: Duration::from_secs(10),
-            per_read_timeout: Duration::from_secs(20),
+            per_read_timeout: Duration::from_secs(10),
             per_attempt_timeout: Duration::from_secs(150),
             base_backoff: Duration::from_secs(1),
             max_backoff: Duration::from_secs(8),
@@ -139,10 +139,11 @@ impl FetchPolicy {
     }
 
     /// The Zig toolchain (about 50 MB for macOS and Linux, 100 MB for Windows): each attempt moves to the next
-    /// source and resumes the same partial file, so a slow official server costs one attempt, not the build.
+    /// source and resumes the same partial file, so a slow mirror costs one attempt and every community mirror
+    /// can be tried before reaching the official `ziglang.org` fallback.
     pub fn for_zig(max_bytes: u64) -> Self {
         Self {
-            max_attempts: 10,
+            max_attempts: ZIG_COMMUNITY_MIRRORS.len() + 1,
             total_budget: Duration::from_secs(900),
             ..Self::for_archive(max_bytes)
         }
@@ -199,7 +200,14 @@ fn run_single_attempt(
 
     let attempt_timeout = policy.per_attempt_timeout.min(remaining);
     let connect_secs = policy.connect_timeout.min(attempt_timeout).as_secs().max(1);
-    let speed_secs = policy.per_read_timeout.min(attempt_timeout).as_secs().max(1);
+    // Match `setup-linux-zig-cc.sh`: fail over quickly from stalled mirrors (256 KiB/s for 10s),
+    // while keeping a wider window (64 KiB/s for 15s) when `ziglang.org` runs as the final fallback.
+    let (speed_limit, read_timeout) = if url.starts_with("https://ziglang.org/") {
+        ("65536", Duration::from_secs(15))
+    } else {
+        ("262144", policy.per_read_timeout)
+    };
+    let speed_secs = read_timeout.min(attempt_timeout).as_secs().max(1);
     let max_secs = attempt_timeout.as_secs().max(1);
 
     let mut cmd = Command::new(curl_program());
@@ -214,7 +222,7 @@ fn run_single_attempt(
         "-fLsS",
     ])
     .args(["--connect-timeout", &connect_secs.to_string()])
-    .args(["--speed-limit", "1", "--speed-time", &speed_secs.to_string()])
+    .args(["--speed-limit", speed_limit, "--speed-time", &speed_secs.to_string()])
     .args(["--max-time", &max_secs.to_string()])
     .args(["--max-filesize", &policy.max_bytes.to_string()])
     .args(["-w", "%{http_code}"]);
