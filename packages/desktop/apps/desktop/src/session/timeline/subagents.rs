@@ -157,21 +157,21 @@ pub(crate) fn fallback_visual_tag(s: &App, id: &str) -> u8 {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { let _unused = (s, id); 0 }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if split::ready_module(s).is_some() { shells_split::visual_tag(s, id) } else { split::lazy::fallback_visual_tag(s, id) }
+    if split::ready_module(s).is_some() { shells_split::visual_tag(s, id) | u8::from(split::lazy::has_panel_stale_modal_for(s, id)) } else { split::lazy::fallback_visual_tag(s, id) }
 }
 
 pub fn counts(s: &App, id: &str) -> (usize, usize, usize) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (split::eager_module().counts)(s, id) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = split::ready_module(s) { let c = (m.counts)(s, id); if c == (0, 0, 0) && shells_split::has_pending_for(s, id) { shells_split::ANCHOR_SENTINEL } else { c } } else { split::lazy::fallback_counts(s, id) }
+    if let Some(m) = split::ready_module(s) { let c = (m.counts)(s, id); if c == (0, 0, 0) && (shells_split::has_pending_for(s, id) || split::lazy::has_panel_stale_modal_for(s, id)) { shells_split::ANCHOR_SENTINEL } else { c } } else { split::lazy::fallback_counts(s, id) }
 }
 
 pub fn has_capsule(s: &App, id: &str) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (split::eager_module().has_capsule)(s, id) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = split::ready_module(s) { (m.has_capsule)(s, id) || shells_split::has_pending_for(s, id) }
+    if let Some(m) = split::ready_module(s) { (m.has_capsule)(s, id) || shells_split::has_pending_for(s, id) || split::lazy::has_panel_stale_modal_for(s, id) }
     else { split::lazy::fallback_counts(s, id) != (0, 0, 0) }
 }
 
@@ -179,7 +179,7 @@ pub fn capsule(s: &App, p: &Pal, id: &str) -> Option<El> {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (split::eager_module().capsule)(s, p, id) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = split::ready_module(s) { (m.capsule)(s, p, id).or_else(|| shells_split::anchor_capsule(s, p, id)) } else { split::lazy::fallback_capsule(s, p, id) }
+    if let Some(m) = split::ready_module(s) { (m.capsule)(s, p, id).or_else(|| shells_split::anchor_capsule(s, p, id)).or_else(|| split::lazy::panel_stale_anchor_capsule(s, p, id)) } else { split::lazy::fallback_capsule(s, p, id) }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

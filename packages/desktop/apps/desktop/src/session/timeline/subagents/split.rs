@@ -152,6 +152,9 @@ pub(super) fn on_activity_open_changed(s: &mut App, open: bool) {
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn dismiss_for_shells(s: &mut App, restore: bool, tx: Option<&mut Tx>) -> bool { panel_split::dismiss_for_shells(s, restore, tx) }
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) fn on_close(s: &mut App) { panel_split::on_close(s); }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -229,6 +232,7 @@ pub(super) mod lazy {
             matches!(&*s.source, Source::Live { .. }) == self.origin.server.is_some()
                 && self.origin.server.as_ref().is_none_or(|k| crate::servers::runtime::same_peer_key(k, crate::servers::runtime::active(s)))
         }
+        pub(super) fn has_restore_target(&self) -> bool { self.restore_composer || self.restore_focus.is_some() }
         pub(super) fn restore(self, s: &mut App, tx: Option<&mut Tx>) {
             if !self.origin_valid(s, false) { return; }
             if self.restore_composer && s.has_composer() && !crate::location_missing::replaces_composer(s) && s.fixture_run.stage.is_none() { s.composer.focused = true; }
@@ -305,6 +309,16 @@ pub(super) mod lazy {
     pub(super) fn is_detail_open(s: &App) -> bool { s.kernel.slots.get(&super::super::SHELLS).activity.is_detail() }
     pub(super) fn has_pending_open(s: &App) -> bool { s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT).and_then(|st| st.lazy.pending_open.as_ref()).is_some_and(|p| p.ctx.origin_valid(s, false)) }
     pub(super) fn has_panel_stale_modal(s: &App) -> bool { s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT).is_some_and(|st| st.lazy.panel_stale_modal.is_some()) }
+    pub(in super::super) fn has_panel_stale_modal_for(s: &App, id: &str) -> bool {
+        s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT).and_then(|st| st.lazy.panel_stale_modal.as_ref())
+            .is_some_and(|m| m.ctx.origin.session.as_deref() == Some(id) && m.ctx.origin_valid(s, false))
+    }
+    pub(in super::super) fn panel_stale_anchor_capsule(s: &App, p: &Pal, id: &str) -> Option<El> {
+        if !has_panel_stale_modal_for(s, id) { return None; }
+        Some(super::super::chip(s, p, &format!("activity-chip-{id}"), "Background activity".to_owned(), true)
+            .pl(8.0).gap(6.0).child(activity_ring_static(p, 16.0)).child(text("Background activity").font(UI).color(p.text))
+            .on_press(|app: &mut App, tx: &mut Tx| { tx.instant(); dismiss(app, true, tx); }))
+    }
     pub(super) fn take_panel_stale_modal(s: &mut App) -> Option<Box<ModalOrigin>> { s.kernel.slots.try_get_mut_untracked(&SUBAGENTS_SPLIT).and_then(|st| st.lazy.panel_stale_modal.take()).map(|m| m.ctx) }
 
     pub(super) fn setup_waker(s: &mut App) {

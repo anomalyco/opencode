@@ -15,7 +15,7 @@ pub(super) fn install_eager() {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) use imp::{
-    cancel_for_server, cancel_pending, dismiss_open, is_origin_invalid, is_ready, is_stale,
+    cancel_for_server, cancel_pending, dismiss_for_shells, dismiss_open, is_origin_invalid, is_ready, is_stale,
     note_origin, on_activity_open_changed, on_close, poll_if_pending, render_pending_overlay,
     request_open, setup_waker,
 };
@@ -231,6 +231,18 @@ mod imp {
             return;
         }
         capture_origin(s, split_bridge::take_pending_focus());
+    }
+
+    pub(in super::super) fn dismiss_for_shells(s: &mut App, restore: bool, mut tx: Option<&mut Tx>) -> bool {
+        if CLOSED.get() || split_bridge::is_ready() { return false; }
+        let origin = PENDING_ORIGIN.with(|c| c.borrow_mut().take()).filter(|c| c.origin_valid(s, false));
+        let _cleared = split_bridge::clear_pending();
+        cancel_reset(s, tx.as_deref_mut());
+        if restore && let Some(ctx) = origin && ctx.has_restore_target() {
+            ctx.restore(s, tx);
+            return true;
+        }
+        false
     }
 
     pub(in super::super) fn dismiss_open(s: &mut App, set_open: fn(&mut App, bool), restore: bool, tx: &mut Tx) {
