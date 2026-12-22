@@ -5,7 +5,6 @@
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) mod split_bridge;
 
-use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -447,18 +446,10 @@ fn rows_shared_impl<S: TimelineHost>(
     height: f32,
 ) -> El {
     render::<S>(p, raw, shared, height, move |p, line| {
-        let line = if linked {
-            super::plain::clean(line)
-        } else {
-            Cow::Borrowed(line)
-        };
         let el = if linked {
-            super::plain::linked::<S>(p, &line, font, ink)
+            super::plain::linked::<S>(p, &super::plain::clean(line), font, ink)
         } else {
-            text(line.into_owned())
-                .font(font)
-                .color(ink)
-                .wrap_anywhere()
+            text(line).font(font).color(ink).wrap_anywhere()
         };
         readable(p, el).w_full().min_h(height)
     })

@@ -143,7 +143,7 @@ mod ops {
         fn genui_width(&self) -> f32;
         fn wire_open_link(&self, btn: El, target: String) -> El;
         fn render_gallery(&self, p: &Pal, a: ToolGalleryArgs<'_>) -> Option<El>;
-        fn loaded_item(&self, p: &Pal, label: &str, values: &[(String, bool)]) -> El;
+        fn loaded_item(&self, p: &Pal, label: &str, values: &[(&str, bool)]) -> El;
     }
 
     const _: Option<&dyn MediaToolOps> = None;
@@ -179,7 +179,7 @@ mod ops {
                 a.width, false, crate::media::turn::Origin::Tool(a.call_id),
             )
         }
-        fn loaded_item(&self, p: &Pal, label: &str, values: &[(String, bool)]) -> El {
+        fn loaded_item(&self, p: &Pal, label: &str, values: &[(&str, bool)]) -> El {
             loaded_item(self, p, label, values, None)
         }
     }
@@ -483,7 +483,7 @@ fn preview_button_face(p: &Pal, url: &str) -> El {
         .focusable(true)
         .focus_default(p)
         .label_static(label)
-        .help(url.to_owned())
+        .help(url)
         .child(text_static(label).font(UI_SMALL).color(p.text))
 }
 
@@ -747,7 +747,7 @@ fn finished_body(
         )
     })
         .unwrap_or_else(|| {
-            let names: Vec<_> = paths.iter().map(|path| (opencode_kit::path::basename(path).to_owned(), false)).collect();
+            let names: Vec<_> = paths.iter().map(|path| (opencode_kit::path::basename(path), false)).collect();
             s.loaded_item(p, opencode_i18n::t!("rune.mediaTool.saved"), &names).w_full()
         });
     Some(body(content, true, 8.0))
