@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use opencode_kit::model::ShellFinished;
-use opencode_ui::virtual_key::format_index_key;
+use opencode_ui::virtual_key::{format_index_key, format_u64};
 use rune::{El, Transition, Tx, col, el, row, text};
 
 use super::event_row;
@@ -25,10 +25,12 @@ fn non_empty_shell(e: &Event) -> Option<&str> {
 }
 
 fn sub_disclosure_key(key: &str, k: usize, shell_id: Option<&str>, nested: bool) -> String {
+    let mut buf = [0u8; 20];
+    let k = format_u64(k as u64, &mut buf);
     match (shell_id, nested) {
-        (Some(id), true) => format!("{key}:item-{k}:g:sh:{id}"),
-        (Some(id), false) => format!("{key}:item-{k}:sh:{id}"),
-        (None, _) => format!("{key}:item-{k}"),
+        (Some(id), true) => [key, ":item-", k, ":g:sh:", id].concat(),
+        (Some(id), false) => [key, ":item-", k, ":sh:", id].concat(),
+        (None, _) => [key, ":item-", k].concat(),
     }
 }
 
@@ -199,10 +201,10 @@ fn single_tile_inner<S: TimelineHost>(
     // Use `:solo:sh:{id}` when a shell id exists so single-shell tiles are distinct from bare
     // `c-ev-{id}` multi-shell list headers (which must not trigger live streaming on expand).
     if let Some(shell_id) = non_empty_shell(e) {
-        let disc_key = format!("{key}:solo:sh:{shell_id}");
+        let disc_key = [key, ":solo:sh:", shell_id].concat();
         let open = s.expanded().contains(&disc_key);
         let shutting = crate::disclosure::is_shutting(s, &disc_key);
-        let hold = format!("{row_key}/trigger");
+        let hold = [row_key, "/trigger"].concat();
         let (press_key, press_hold, body_keys) = if open || shutting {
             (disc_key.clone(), hold.clone(), Some((disc_key, hold)))
         } else {
@@ -262,7 +264,7 @@ fn expandable_item_inner<S: TimelineHost>(
     let sub_key = sub_disclosure_key(key, k, non_empty_shell(e), nested);
     let open = s.expanded().contains(&sub_key);
     let shutting = crate::disclosure::is_shutting(s, &sub_key);
-    let hold = format!("{row_key}/trigger");
+    let hold = [row_key, "/trigger"].concat();
     let (press_key, press_hold, body_keys) = if open || shutting {
         (sub_key.clone(), hold.clone(), Some((sub_key, hold)))
     } else {
