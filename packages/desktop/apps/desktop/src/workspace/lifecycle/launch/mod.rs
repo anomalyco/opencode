@@ -641,6 +641,7 @@ fn queue_beta_tabs(s: &mut App, tabs: Vec<crate::tabs::Tab>, tx: &mut Tx) {
 /// The first reads land at once (nothing animates in on the first load), then connect.
 fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
     if s.launch.network_change.as_ref().is_some_and(|n| n.take()) { network_available(s, tx); }
+    #[cfg(not(target_arch = "wasm32"))]
     wake::harness_network_change(s, tx);
     last_exit::poll_debug_drill();
     let now = *s.clock;

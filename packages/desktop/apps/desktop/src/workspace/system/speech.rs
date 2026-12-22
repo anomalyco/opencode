@@ -433,6 +433,7 @@ fn event_body(app: &mut App, ty: &str, data: &Value, sid: &str) {
         { let now = *app.clock; app.kernel.slots.get_mut(&SPEECH).say(s.words, s.how, now); }
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
     if crate::flag("--log-speech") && (ty.starts_with("session.") || ty.ends_with(".asked") || ty.starts_with("form.")) {
         eprintln!("speech: {ty} session {sid:?} open {:?}", open_session(app));
     }
@@ -649,6 +650,7 @@ fn poll_active(app: &mut App, tx: &mut Tx, now: f64) {
     if !queued.is_empty() {
         let how = if queued.iter().any(|s| s.how == LiveRegion::Assertive) { LiveRegion::Assertive } else { LiveRegion::Polite };
         let words = split::join_queued(queued);
+        #[cfg(not(target_arch = "wasm32"))]
         if crate::flag("--log-speech") {
             eprintln!("speech: say {how:?} {words:?}");
         }
