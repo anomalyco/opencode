@@ -132,7 +132,7 @@ thread_local! {
     static LOAD_STATE: Cell<HookLoadState> = const { Cell::new(HookLoadState::Idle) };
     static REQUEST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
     static LOAD_WAKE_SENT: Cell<bool> = const { Cell::new(false) };
-    static LAST_QUERY_HASH: Cell<Option<u64>> = const { Cell::new(None) };
+    static LAST_ATTEMPTED_HASH: Cell<Option<u64>> = const { Cell::new(None) };
     static PENDING_QUERY_HASH: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
@@ -155,6 +155,16 @@ pub fn register_wake(wake: fn()) {
     REQUEST_WAKE.with(|c| c.set(Some(wake)));
 }
 
+/// Records the query hash associated with the currently attempted `session_search` load.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn set_attempted_query_hash(hash: Option<u64>) {
+    LAST_ATTEMPTED_HASH.with(|c| c.set(hash));
+    if hash.is_some() && PENDING_QUERY_HASH.with(Cell::get) == hash {
+        PENDING_QUERY_HASH.with(|c| c.set(None));
+    }
+}
+
 /// Mirrors the host's `session_search` chunk load phase into the switcher hook cell.
 #[cfg(target_arch = "wasm32")]
 #[inline]
@@ -163,10 +173,16 @@ pub fn set_load_state(state: HookLoadState) {
     if prev != state {
         LOAD_WAKE_SENT.with(|c| c.set(false));
     }
-    if matches!(state, HookLoadState::Idle | HookLoadState::Ready) {
-        LAST_QUERY_HASH.with(|c| c.set(None));
-        PENDING_QUERY_HASH.with(|c| c.set(None));
-        LOAD_WAKE_SENT.with(|c| c.set(false));
+    match state {
+        HookLoadState::Idle | HookLoadState::Ready => {
+            LAST_ATTEMPTED_HASH.with(|c| c.set(None));
+            PENDING_QUERY_HASH.with(|c| c.set(None));
+            LOAD_WAKE_SENT.with(|c| c.set(false));
+        }
+        HookLoadState::Failed { stale: true } => {
+            PENDING_QUERY_HASH.with(|c| c.set(None));
+        }
+        HookLoadState::Loading | HookLoadState::Failed { stale: false } => {}
     }
 }
 
@@ -174,7 +190,7 @@ pub fn set_load_state(state: HookLoadState) {
 #[cfg(target_arch = "wasm32")]
 #[inline]
 pub fn clear_requested_query() {
-    LAST_QUERY_HASH.with(|c| c.set(None));
+    LAST_ATTEMPTED_HASH.with(|c| c.set(None));
     PENDING_QUERY_HASH.with(|c| c.set(None));
     LOAD_WAKE_SENT.with(|c| c.set(false));
 }
@@ -200,7 +216,7 @@ pub fn take_requested_query_hash() -> Option<u64> {
 pub fn install_hooks() {
     HOOKS.with(|c| c.set(Some(SearchIndexHooks { find_cached: find_sessions_cached_inner, is_building })));
     LOAD_STATE.with(|c| c.set(HookLoadState::Ready));
-    LAST_QUERY_HASH.with(|c| c.set(None));
+    LAST_ATTEMPTED_HASH.with(|c| c.set(None));
     PENDING_QUERY_HASH.with(|c| c.set(None));
     LOAD_WAKE_SENT.with(|c| c.set(false));
 }
@@ -208,15 +224,30 @@ pub fn install_hooks() {
 #[cfg(target_arch = "wasm32")]
 fn request_load_for_query(trimmed: &str) {
     let hash = hash_query(trimmed);
-    let state = LOAD_STATE.with(Cell::get);
-    let changed = LAST_QUERY_HASH.with(|c| c.replace(Some(hash))) != Some(hash);
-    let wake_idle = state == HookLoadState::Idle && !LOAD_WAKE_SENT.with(|c| c.replace(true));
-    let wake_retry = matches!(state, HookLoadState::Failed { stale: false }) && changed;
-    if wake_idle || wake_retry {
-        PENDING_QUERY_HASH.with(|c| c.set(Some(hash)));
-        if let Some(wake) = REQUEST_WAKE.with(Cell::get) {
-            wake();
+    match LOAD_STATE.with(Cell::get) {
+        HookLoadState::Idle => {
+            PENDING_QUERY_HASH.with(|c| c.set(Some(hash)));
+            if !LOAD_WAKE_SENT.with(|c| c.replace(true))
+                && let Some(wake) = REQUEST_WAKE.with(Cell::get)
+            {
+                wake();
+            }
         }
+        HookLoadState::Loading => {
+            // Keep `LAST_ATTEMPTED_HASH` untouched so a query typed mid-load gets one retry
+            // if the in-flight load settles transiently failed.
+            let next = (LAST_ATTEMPTED_HASH.with(Cell::get) != Some(hash)).then_some(hash);
+            PENDING_QUERY_HASH.with(|c| c.set(next));
+        }
+        HookLoadState::Failed { stale: false }
+            if LAST_ATTEMPTED_HASH.with(Cell::get) != Some(hash)
+                && PENDING_QUERY_HASH.with(|c| c.replace(Some(hash))) != Some(hash) =>
+        {
+            if let Some(wake) = REQUEST_WAKE.with(Cell::get) {
+                wake();
+            }
+        }
+        HookLoadState::Failed { .. } | HookLoadState::Ready => {}
     }
 }
 
@@ -554,6 +585,9 @@ pub(crate) fn find_sessions_cached(host: &dyn SwitcherHost, scope: Scope, q: &st
         }
         let trimmed = q.trim();
         if trimmed.is_empty() {
+            if LOAD_STATE.with(Cell::get) == HookLoadState::Loading {
+                PENDING_QUERY_HASH.with(|c| c.set(None));
+            }
             let rows = match scope {
                 Scope::Palette { archived } => recent_sessions(&adapter, archived, limit),
                 Scope::CommandTitles | Scope::Sessions => recent_sessions(&adapter, false, limit),

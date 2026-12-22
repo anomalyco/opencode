@@ -33,7 +33,7 @@ impl SessionSearchHost for App {
     }
     fn projects_version(&self) -> (u64, u64) { (Tracked::id(&self.projects), Tracked::version(&self.projects)) }
     fn home_search_active(&self) -> bool {
-        matches!(*self.route, Route::Home) && (self.search.focused || !self.search.text.is_empty())
+        matches!(*self.route, Route::Home) && !self.search.text.trim().is_empty()
     }
     fn clock(&self) -> f64 { *self.clock }
     fn peer_waker(&self) -> Option<Waker> { crate::windows::peer::waker(self) }
@@ -162,11 +162,13 @@ mod imp {
                     let retry = self.slot.is_failed();
                     if retry { self.wake_gate.disarm(); }
                     if let Some(h) = hash { self.last_query_hash = Some(h); }
+                    search_index::set_attempted_query_hash(self.last_query_hash);
                     self.phase = LoadPhase::Requested { retry };
                 }
                 LoadPhase::Failed { stale: false } if allow_retry => {
                     self.wake_gate.disarm();
                     if let Some(h) = hash { self.last_query_hash = Some(h); }
+                    search_index::set_attempted_query_hash(self.last_query_hash);
                     self.phase = LoadPhase::Requested { retry: true };
                 }
                 LoadPhase::Requested { .. } | LoadPhase::Initialized | LoadPhase::Failed { .. } => {}
@@ -205,9 +207,11 @@ mod imp {
     pub(in super::super) fn is_ready(s: &App) -> bool { ready_module(s).is_some() }
 
     fn wants_load(s: &App) -> bool {
-        crate::workspace::search::switcher::is_search_open(s)
-            || s.session_search.has_pending_work()
-            || lazy::pending_wants_session_search(s)
+        let palette = s.kernel.slots.try_untracked(&SWITCHER)
+            .is_some_and(|sw| sw.is_open() && sw.mode != SwitcherMode::Commands);
+        let home = matches!(Tracked::untracked(&s.route), Route::Home)
+            && !Tracked::untracked(&s.search).text.trim().is_empty();
+        palette || home || s.session_search.has_pending_work() || lazy::pending_wants_session_search(s)
     }
 
     fn active_query_hash(s: &App) -> Option<u64> {
@@ -307,7 +311,13 @@ mod imp {
                     idx.last_query_hash = Some(query_hash); Some(true)
                 }
                 LoadPhase::Idle => { idx.last_query_hash = Some(query_hash); Some(false) }
-                LoadPhase::Requested { .. } => { idx.last_query_hash = Some(query_hash); None }
+                LoadPhase::Requested { .. } => {
+                    if idx.last_query_hash.is_none() {
+                        idx.last_query_hash = Some(query_hash);
+                        search_index::set_attempted_query_hash(Some(query_hash));
+                    }
+                    None
+                }
                 LoadPhase::Initialized | LoadPhase::Failed { .. } => None,
             };
             (cleared, retry)
@@ -318,6 +328,7 @@ mod imp {
 
     pub(in super::super) fn request_load(s: &mut App, allow_retry: bool, mut tx: Option<&mut Tx>) {
         if ready_module(s).is_some() { return; }
+        if !wants_load(s) { cancel_if_unwanted(s, tx); return; }
         let eligible = s.kernel.slots.try_untracked(&SWITCHER_SPLIT)
             .is_none_or(|st| !st.index.is_settled_terminal() && (allow_retry || !st.index.phase.is_failed()));
         if !eligible { return; }
@@ -444,7 +455,10 @@ mod imp {
     fn poll_slot(s: &mut App, tx: &mut Tx) -> bool {
         if LOADED_MODULE.get().is_some() { return sync_loaded_local(s, tx); }
         let wants = wants_load(s);
-        let req_hash = search_index::take_requested_query_hash();
+        let can_take_req = !wants
+            || s.kernel.slots.try_untracked(&SWITCHER_SPLIT)
+                .is_none_or(|st| !st.index.is_active() && !st.index.phase.is_requested());
+        let req_hash = if can_take_req { search_index::take_requested_query_hash() } else { None };
         let (needs_step, need_start, clear_hashes) = match s.kernel.slots.try_untracked(&SWITCHER_SPLIT) {
             Some(st) => {
                 let idx = &st.index;
@@ -481,7 +495,11 @@ mod imp {
             }
             Outcome::Failed { transitioned } => {
                 sync_wake(s, tx, None);
-                if transitioned { s.session_search.invalidate(); wake_app(s); }
+                if transitioned {
+                    s.session_search.invalidate();
+                    wake_app(s);
+                    if wants && search_index::has_requested_query() { schedule_poll_now(s); }
+                }
                 step.changed
             }
             Outcome::Ready { became_ready } => {
