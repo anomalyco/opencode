@@ -511,6 +511,10 @@ impl App {
             launch::saved_catalog::restore(self);
             launch::saved_gutters::restore(self);
         }
+        // And what its other servers last listed.
+        if deferred {
+            servers::runtime::list_saved(self);
+        }
         model_prefs::hydrate_or_defer_launch(self, deferred, is_settings, boot_previews_deferred);
         if let Route::Session { server: ref srv, ref id } = *self.route
             && !srv.is_sidecar()

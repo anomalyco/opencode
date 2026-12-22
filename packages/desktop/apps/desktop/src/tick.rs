@@ -783,9 +783,7 @@ pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
         s.poll_restore(true);
         s.poll_preview(false);
         if hide_snapshot_due(s, *s.clock) {
-            launch::saved_list::save(s);
-            launch::saved_catalog::save(s);
-            launch::saved_gutters::save(s);
+            launch::saved::save(s);
         }
         storage::flush(opencode_storage::FlushReason::Hide, false);
     }
