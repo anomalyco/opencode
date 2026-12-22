@@ -4,6 +4,8 @@
 //! the tagline, the MIT and globe marks and the copyright over Anomaly's brush mark, centred in
 //! a 560 pt column.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod brush_native;
 pub mod notices;
 #[cfg(target_arch = "wasm32")]
 pub mod split_bridge;
@@ -49,8 +51,6 @@ const WRITERS: [&str; 16] = [
 const ILLUSTRATORS: [&str; 4] = ["usrnk1", "ludvigrask_", "arvsrn", "iamdavidhill"];
 
 static LEGAL: Icon = Icon { name: "about-legal", view: 91.0, body: include_str!("../../assets/legal.svg.body") };
-#[cfg(not(target_arch = "wasm32"))]
-static BRUSH: Icon = Icon { name: "about-anomaly-brush", view: 110.0, body: include_str!("../../assets/anomaly-brush.svg.body") };
 
 fn copy_version(host: &mut dyn SettingsHost, value: &str, tx: &mut Tx) {
     tx.copy(value.to_owned());
@@ -180,7 +180,7 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
     let wordmark = wordmark(&s.settings_pages().wordmark.letters, 178.0 / 234.0, stem, weak).key("settings-about-wordmark");
     let clipped = |key: &str, glyph: rune::IconSource, w: f32, h: f32| el().key(key.to_owned()).size(w, h).clip_soft(0.0).child(icon(glyph, w));
     #[cfg(not(target_arch = "wasm32"))]
-    let brush = Some(clipped("settings-about-anomaly-brush", (&BRUSH).into(), 126.72, 48.384));
+    let brush = brush_native::icon().map(|ic| clipped("settings-about-anomaly-brush", ic.into(), 126.72, 48.384));
     #[cfg(target_arch = "wasm32")]
     let brush = brush_web::icon_for(s.waker()).map(|ic| clipped("settings-about-anomaly-brush", ic.into(), 126.72, 48.384));
     let content = col()
