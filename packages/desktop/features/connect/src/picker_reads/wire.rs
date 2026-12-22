@@ -17,7 +17,6 @@ use serde_json::{Number, Value};
 
 use self::catalogs::{decode_integrations_only, decode_picker_bytes};
 use super::PickerList;
-use crate::ConnectReply;
 use crate::catalog::ProviderInfo;
 use crate::list_intern::StoredList;
 
@@ -179,14 +178,14 @@ fn is_retryable_catalog_error(err: &opencode_kit::wire_error::WireError) -> bool
     }
 }
 
-pub(crate) async fn execute(server: &Server, generation: Attempt, list: PickerList, dir: Option<String>, read: PickerRead) -> ConnectReply {
+pub(crate) async fn execute(server: &Server, generation: Attempt, list: PickerList, dir: Option<String>, read: PickerRead) -> PickerReadReply {
     let path = list.path(dir.as_deref());
     let (value, client_error) = match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)).await {
         Ok(Some(preparsed)) => (Some(stash_preparsed(list, preparsed)), false),
         Ok(None) => (None, false),
         Err(e) => (None, !is_retryable_catalog_error(&e)),
     };
-    ConnectReply::PickerRead { generation, list, dir, read, value, client_error }
+    PickerReadReply { generation, list, dir, read, value, client_error }
 }
 
 /// Streams a single boot-time default-location catalog (`/api/{provider,config,model,agent}`) off

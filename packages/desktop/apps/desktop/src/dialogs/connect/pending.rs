@@ -55,6 +55,11 @@ impl SplitOverlay {
         matches!(self, Self::Welcome | Self::UsageLimit | Self::Mcp | Self::McpSignIn | Self::McpSignOut)
     }
 
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(super) fn is_accounts(self) -> bool {
+        matches!(self, Self::Unpaid)
+    }
+
     pub(super) fn dialog_size(self) -> DialogSize {
         match self {
             Self::Connect | Self::Unpaid | Self::Mcp => DialogSize::Large,
@@ -438,16 +443,21 @@ pub(super) fn replay_actions(s: &mut App, m: ConnectDialogsModule, actions: Vec<
             PendingConnectAction::OpenConnect { ctx, provider, from_settings, accounts } => {
                 if !ctx.matches_dialog(s, SplitOverlay::Connect, from_settings) { continue; }
                 if accounts && let Some(id) = provider.as_deref() {
+                    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
                     (m.open_connect_accounts)(s, id, from_settings, tx);
+                    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                    super::split::replay_open_connect_accounts(s, id, from_settings, tx);
                 } else {
                     (m.open_connect)(s, provider.as_deref(), from_settings, tx);
                 }
             }
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             PendingConnectAction::OpenUnpaid { ctx } => {
                 if ctx.matches_dialog(s, SplitOverlay::Unpaid, false) {
                     (m.open_unpaid)(s, tx);
                 }
             }
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             PendingConnectAction::ActivateAccount { ctx, provider_name, account_id, account_label } => {
                 if ctx.matches_account_switch(s) {
                     (m.activate_account)(s, &provider_name, &account_id, &account_label);
@@ -465,6 +475,8 @@ pub(super) fn replay_actions(s: &mut App, m: ConnectDialogsModule, actions: Vec<
             other => replay_aux_action(s, m.aux, other, tx),
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             PendingConnectAction::OpenUsageLimit { .. }
+            | PendingConnectAction::OpenUnpaid { .. }
+            | PendingConnectAction::ActivateAccount { .. }
             | PendingConnectAction::OpenMcp { .. }
             | PendingConnectAction::McpJob { .. }
             | PendingConnectAction::McpReply { .. }

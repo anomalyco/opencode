@@ -523,6 +523,10 @@ impl Feature<App> for ConnectFeature {
         builder.add_setup("connect.split_waker", |s, w| {
             s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT).set_waker(w);
         });
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        builder.add_setup("connect_accounts.eager", |_, _| {
+            accounts_split::install_eager::<App>();
+        });
         builder.schedule(crate::tick::stage::INGEST_LOCAL, "connect.split", |s, _, tx| split::poll(s, tx));
         builder.add_command(
             CommandEntry::<App>::from_key(
