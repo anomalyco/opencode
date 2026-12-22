@@ -7,10 +7,25 @@ use rune::Tx;
 
 use crate::App;
 use crate::session_menu::preferences::{self, Kind};
+use crate::session_menu::{Spot, Target};
 use crate::tabs::pins;
 
 use super::model::{HideAction, PinTarget};
 use super::{BULK_DELETE_OVERLAY_ID, SIDEBAR_SELECTION, clear, summary};
+
+/// Takes the selected sessions to the server's archive (`inbox.archive`): the TUI list and
+/// `--continue` skip them, and the toast offers them back (⌘Z).
+pub(crate) fn archive_selected(s: &mut App, tx: &mut Tx) {
+    let targets = summary(s).archivable;
+    if targets.is_empty() {
+        return;
+    }
+    clear(s, tx);
+    for target in targets {
+        let picked = Target::on(&target.server, &target.session_id, Spot::Row);
+        crate::session_menu::run(s, &picked, "archive", tx);
+    }
+}
 
 pub(crate) fn unarchive_selected(s: &mut App, tx: &mut Tx) {
     let targets = summary(s).unarchivable;
