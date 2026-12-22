@@ -18,6 +18,8 @@
   "rune.a11y.terminal.output": "{{count}} lines. Last: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} of {{turns}}: {{text}}",
   "rune.a11y.turnFromEnd": "Prompt {{turn}} of {{turns}} loaded: {{text}}",
+  "rune.a11y.turnHeading": "Prompt {{turn}} of {{turns}}",
+  "rune.a11y.turnHeadingFromEnd": "Prompt {{turn}} of {{turns}} loaded",
   "rune.a11y.working": "Working",
   "rune.attach.failed": "Couldn't attach a file",
   "rune.attach.folder": "{{name}} is a folder. Only files can be attached.",

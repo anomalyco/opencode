@@ -238,13 +238,24 @@ pub(crate) fn entries_for<'a>(
         .collect()
 }
 
-/// A turn heading's words take at most this many characters of the prompt.
+/// A turn announcement's words take at most this many characters of the prompt.
 const TURN_WORDS: usize = 80;
 
-/// What a reader hears of a turn: "Prompt 3 of 12: " and the prompt's first line, cut to
-/// [`TURN_WORDS`] characters. Its heading's name, and what Previous and Next message say. While
-/// older messages aren't loaded (`more`), the total from the start isn't known, so the place is
-/// counted forward across the currently loaded prompts ("Prompt 3 of 12 loaded: ").
+/// Position-only text for a turn's assistive `h2` heading: "Prompt 3 of 12". While older messages
+/// aren't loaded (`more`), the total from the start isn't known, so the place is counted forward
+/// across the currently loaded prompts ("Prompt 3 of 12 loaded"). Separate from [`turn_words`] so
+/// screen readers do not repeat the prompt text on the heading and again in the message body.
+pub(crate) fn turn_heading_words((turn, turns): (usize, usize), more: bool) -> String {
+    if more {
+        return opencode_i18n::t!("rune.a11y.turnHeadingFromEnd", turn = turn, turns = turns);
+    }
+    opencode_i18n::t!("rune.a11y.turnHeading", turn = turn, turns = turns)
+}
+
+/// What Previous and Next message say of a turn: "Prompt 3 of 12: " and the prompt's first line,
+/// cut to [`TURN_WORDS`] characters. While older messages aren't loaded (`more`), the total from
+/// the start isn't known, so the place is counted forward across the currently loaded prompts
+/// ("Prompt 3 of 12 loaded: ").
 pub fn turn_words((turn, turns): (usize, usize), more: bool, text: &str) -> String {
     let first: String = text
         .lines()

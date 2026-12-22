@@ -523,7 +523,7 @@ mod ops {
         fn footer_stamp(&self, t: &Transcript, id: &str) -> u64 { parts::footer_stamp(self, t, id) }
         fn store_cache(&self, a: StoreRowArgs<'_>) { stamp_cache::store(self, a.t, a.r, a.proj, a.ctx, a.write, a.ver_hash, a.dep_end, a.hold_math, false, None, Box::new([])); }
         fn build_wrapped_user(&self, p: &Pal, a: WrappedUserArgs<'_>) -> El {
-            a.spec.wrap_turn(self, a.turn, a.more, a.text, super::super::user_bubble(self, p, a.session, a.id, a.text, a.run, 0.0, PromptPosition::Delivered, None))
+            a.spec.wrap_turn(self, a.turn, a.more, super::super::user_bubble(self, p, a.session, a.id, a.text, a.run, 0.0, PromptPosition::Delivered, None))
         }
         fn gap_height(&self, height: f32, divider: Option<Beside>) -> f32 { RowSpec::gap_height(self, height, divider) }
         fn gap_el(&self, height: f32, divider: Option<Beside>) -> El { RowSpec::gap_el(self, height, divider) }

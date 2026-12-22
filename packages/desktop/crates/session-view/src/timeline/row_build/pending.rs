@@ -91,7 +91,7 @@ mod ops {
         fn quotes_on_message(&self, p: &Pal, session: &str, id: &str, text: &str, pending: bool) -> Option<El>;
         fn user_bubble(&self, p: &Pal, a: BubbleCall<'_>, cards: Option<El>) -> El;
         fn wrap(&self, spec: &RowSpec, el: El) -> El;
-        fn wrap_turn(&self, spec: &RowSpec, turn: (usize, usize), more: bool, text: &str, bubble: El) -> El;
+        fn wrap_turn(&self, spec: &RowSpec, turn: (usize, usize), more: bool, bubble: El) -> El;
     }
 
     const _: Option<&dyn PendingOps> = None;
@@ -137,8 +137,8 @@ mod ops {
             user_bubble(self, p, a.session, a.id, a.text, a.run, a.glow, a.position, cards)
         }
         fn wrap(&self, spec: &RowSpec, el: El) -> El { spec.wrap(self, el) }
-        fn wrap_turn(&self, spec: &RowSpec, turn: (usize, usize), more: bool, text: &str, bubble: El) -> El {
-            spec.wrap_turn(self, turn, more, text, bubble)
+        fn wrap_turn(&self, spec: &RowSpec, turn: (usize, usize), more: bool, bubble: El) -> El {
+            spec.wrap_turn(self, turn, more, bubble)
         }
     }
 }
@@ -293,7 +293,7 @@ fn memo_user_row_inner(
             },
             None,
         );
-        s.wrap_turn(c.spec, turn, more, &text_cow, bubble)
+        s.wrap_turn(c.spec, turn, more, bubble)
     }))
 }
 
@@ -380,7 +380,7 @@ fn build_user_unmemoized_inner(
     if !s.assistive() {
         return s.wrap(spec, bubble);
     }
-    s.wrap_turn(spec, turn_of(t, message), s.more_above(&t.session), &text_cow, bubble)
+    s.wrap_turn(spec, turn_of(t, message), s.more_above(&t.session), bubble)
 }
 
 #[inline(never)]
