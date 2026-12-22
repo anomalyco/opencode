@@ -86,8 +86,8 @@ fn session_link_inner(p: &Pal, key: &str, server: ServerKey, id: &str, title: St
         .hover(p.hover)
         .press(p.pressed);
     wire(base, server, id.to_owned())
-        .child(name.truncate().dir(Direction::Auto))
-        .child(icon(&ic::OUTLINE_ARROW_UP_RIGHT, 14.0).color(p.icon_muted).group_color(p.icon))
+        .child(name.truncate().dir(Direction::Auto).a11y_hidden())
+        .child(icon(&ic::OUTLINE_ARROW_UP_RIGHT, 14.0).color(p.icon_muted).group_color(p.icon).a11y_hidden())
 }
 
 /// A session link (`view.tsx:118-127`): medium text with subtle arrow on hover.
@@ -126,8 +126,8 @@ fn copy_path_button_inner(s: &dyn AutomationsHost, p: &Pal, id: &str, shown: Str
         .hover_group()
         .hover(p.hover);
     wire(base, path_copy, copy_key)
-        .child(text(shown).font(CODE).color(p.muted).group_color(p.text).dir(Direction::Ltr).truncate_head().shrink().min_w(0.0))
-        .child(row().size(16.0, 16.0).center().child(glyph))
+        .child(text(shown).font(CODE).color(p.muted).group_color(p.text).dir(Direction::Ltr).truncate_head().shrink().min_w(0.0).a11y_hidden())
+        .child(row().size(16.0, 16.0).center().a11y_hidden().child(glyph))
 }
 
 /// Clickable monospace directory path with hover copy glyph (`CopyPathButton`, `code-block.tsx:100-128`).
@@ -231,7 +231,7 @@ fn build_content(p: &Pal, spec: BodySpec<'_>, ops: &dyn SectionRenderOps) -> (El
 
 fn section_header(p: &Pal, glyph: &'static rune::Icon, title: &'static str, copy: El) -> El {
     row().w_full().center_y().gap(8.0)
-        .child(icon(glyph, 16.0).color(p.icon_muted))
+        .child(icon(glyph, 16.0).color(p.icon_muted).a11y_hidden())
         .child(text(title).font(BODY_MED).color(p.text).grow(1.0).shrink().truncate())
         .child(copy)
 }
@@ -419,8 +419,8 @@ fn fold_toggle(p: &Pal, fold_key: String, open: bool, ops: &dyn SectionRenderOps
         .hover_group_focus()
         .instant_changes();
     ops.wire_fold(base, fold_key)
-        .child(text(label).font(BODY_MED).color(p.muted).group_color(p.text))
-        .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE))
+        .child(text(label).font(BODY_MED).color(p.muted).group_color(p.text).a11y_hidden())
+        .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE).a11y_hidden())
 }
 
 #[inline(never)]
@@ -444,5 +444,5 @@ fn copy_button(p: &Pal, copy_key: String, body: Rc<str>, done: bool, ops: &dyn S
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed);
-    ops.wire_copy(base, copy_key, body).child(glyph)
+    ops.wire_copy(base, copy_key, body).child(glyph.a11y_hidden())
 }

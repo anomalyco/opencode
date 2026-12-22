@@ -31,7 +31,7 @@ mod view_impl;
 pub use split_bridge::{apply_reply, dispatch, list, poll, set_open, sync_capsule, view, work};
 mod wake;
 mod wire;
-pub use wire::{JobListReply, StopTarget, SubagentJob, SubagentReply, SubagentRequest, execute_request};
+pub use wire::{JobListReply, StopTarget, SubagentJob, SubagentReply, SubagentRequest, execute_request, execute_shell_request};
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};

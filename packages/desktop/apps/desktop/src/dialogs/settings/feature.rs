@@ -350,16 +350,10 @@ impl Feature<App> for SettingsFeature {
         use crate::tick::stage;
         builder.schedule(stage::INGEST_LOCAL, "settings.split", |s, _, tx| {
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-            {
-                crate::workspace::search::unicode_split::request_when_chunk_loaded("settings");
-                models_split::install_core_when_loaded();
-            }
+            crate::workspace::search::unicode_split::request_when_chunk_loaded("settings");
             let changed = split::poll(s, tx);
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-            {
-                crate::workspace::search::unicode_split::request_when_chunk_loaded("settings");
-                models_split::install_core_when_loaded();
-            }
+            crate::workspace::search::unicode_split::request_when_chunk_loaded("settings");
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             let changed = changed
                 | shortcuts_split::poll_if_pending(s, tx)
