@@ -25,7 +25,6 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Fi
 
 const REFRESH_INTERVAL = Duration.toMillis("10 seconds")
 const MAX_REFRESH_INTERVAL = Duration.toMillis("5 minutes")
-const SCAN_TIMEOUT = Duration.toMillis("30 seconds")
 type Prepared = ReturnType<typeof fuzzysort.prepare>
 
 function emptyIndex() {
@@ -89,13 +88,7 @@ const ripgrepLayer = Layer.effect(
                 next.directories.set(directory, previous.directories.get(directory) ?? fuzzysort.prepare(directory))
             })
           }),
-      }).pipe(
-        Effect.mapError((error) => new UnavailableError({ message: error.message })),
-        Effect.timeoutOrElse({
-          duration: SCAN_TIMEOUT,
-          orElse: () => Effect.fail(new UnavailableError({ message: "Filesystem search timed out" })),
-        }),
-      )
+      }).pipe(Effect.mapError((error) => new UnavailableError({ message: error.message })))
       index = next
       initialized = true
       lastError = undefined

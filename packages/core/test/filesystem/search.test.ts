@@ -529,52 +529,6 @@ describe("FileSystemSearch", () => {
     }),
   )
 
-  it.effect("times out scans after 30 seconds and cools down for 5 minutes", () =>
-    Effect.gen(function* () {
-      let scans = 0
-      const started = yield* Deferred.make<void>()
-      const timeout = new FileSystem.UnavailableError({ message: "Filesystem search timed out" })
-      const layer = ripgrepSearchLayer((input) =>
-        Effect.gen(function* () {
-          scans++
-          if (scans === 1) {
-            const partial = FileSystem.Entry.make({ path: RelativePath.make("src/partial.ts"), type: "file" })
-            if (input.onEntry) yield* input.onEntry(partial)
-            yield* Deferred.succeed(started, undefined)
-            yield* Effect.sleep("40 seconds")
-            return [partial]
-          }
-          const entry = FileSystem.Entry.make({ path: RelativePath.make("src/good.ts"), type: "file" })
-          if (input.onEntry) yield* input.onEntry(entry)
-          return [entry]
-        }),
-      )
-
-      yield* Effect.gen(function* () {
-        const search = yield* FileSystemSearch.Service
-        const pending = yield* Effect.forkChild(search.find({ query: "partial", type: "file" }).pipe(Effect.flip))
-        yield* Deferred.await(started)
-        yield* Effect.yieldNow
-        yield* TestClock.adjust("30 seconds")
-        yield* Effect.yieldNow
-        expect(pending.pollUnsafe()).toBeDefined()
-        expect(yield* Fiber.join(pending)).toEqual(timeout)
-        expect(scans).toBe(1)
-
-        expect(yield* search.find({ query: "partial", type: "file" }).pipe(Effect.flip)).toEqual(timeout)
-        expect(scans).toBe(1)
-
-        yield* TestClock.adjust("299 seconds")
-        expect(yield* search.find({ query: "partial", type: "file" }).pipe(Effect.flip)).toEqual(timeout)
-        expect(scans).toBe(1)
-
-        yield* TestClock.adjust("1 second")
-        expect(yield* findFiles(search)).toEqual([RelativePath.make("src/good.ts")])
-        expect(scans).toBe(2)
-      }).pipe(Effect.provide(layer))
-    }),
-  )
-
   it.effect("reuses location-owned fuzzy targets across index refreshes", () =>
     Effect.gen(function* () {
       let scans = 0
