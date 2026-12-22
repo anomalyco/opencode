@@ -1,7 +1,8 @@
 //! Lazy Wasm split boundary (`#[rune::split("composer_input", symbol = "mentions")]`) for `opencode-feature-mentions`
-//! (`@` context popover, bare-`@` empty-query rows, wire/badge encoding, and session chip context
-//! menu). Live search, the session index, `fuzzysort`/`query`, `/cd` directory completion, and
-//! `search_unicode` live behind `#[rune::split("mentions_search")]` in [`search_split`].
+//! (`@` context popover, wire/badge encoding, and session chip context menu). All `@` row
+//! indexing (including bare-`@` empty-query rows), live search, the session index,
+//! `fuzzysort`/`query`, `/cd` directory completion, and `search_unicode` live behind
+//! `#[rune::split("mentions_search")]` in [`search_split`].
 //!
 //! Lightweight state slots (`MENTIONS`, `SESSION_REFS`), `query`/`active`, `mention_title`,
 //! `bubble_text`, `session_ref_of`, `open_mentioned`, `echo_wire_mentions`, and the unloaded
@@ -129,13 +130,13 @@ fn build_module() -> MentionsModule {
         resolve_skill_id_for: resolve_skill_id_for_impl,
         mention_items_shared: |s| match search_split::ready_module(s) {
             Some(sm) => (sm.mention_items_shared)(s),
-            None => opencode_feature_mentions::index::empty_items_shared(s),
+            None => Rc::<[Item]>::from([]),
         },
         mention_items: |s| match search_split::ready_module(s) {
             Some(sm) => (sm.mention_items)(s),
-            None => opencode_feature_mentions::index::empty_items_shared(s).to_vec(),
+            None => Vec::new(),
         },
-        pick: |s, key| match search_split::ready_module(s) { Some(sm) => (sm.pick)(s, key), None => search_split::pick_empty(s, key) },
+        pick: |s, key| if let Some(sm) = search_split::ready_module(s) { (sm.pick)(s, key); },
         sync_search: |s, tx| match search_split::ready_module(s) { Some(sm) => (sm.sync_search)(s, tx), None => search_split::sync_unloaded(s, tx) },
         poll: |s, tx| match search_split::ready_module(s) { Some(sm) => (sm.poll)(s, tx), None => false },
         mention_wire: |s| opencode_feature_mentions::mention_wire(s),
@@ -203,7 +204,7 @@ pub(super) fn render_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
     { render_ready_overlay(s, cx, eager_module()) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     match lazy::ready_tracked(s) {
-        Some(_) if search_split::ready_tracked(s).is_none() && (search_split::context_query_non_empty(s, true) || search_split::directory_open(s, true)) => {
+        Some(_) if search_split::ready_tracked(s).is_none() && (search_split::context_open_tracked(s) || search_split::directory_open(s, true)) => {
             search_split::render_pending_overlay(s, cx)
         }
         Some(m) => render_ready_overlay(s, cx, m),

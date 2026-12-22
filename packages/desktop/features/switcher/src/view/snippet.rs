@@ -1,12 +1,13 @@
 //! A palette row's line of context: which full text row a session shows, and how the line draws.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use opencode_i18n::t;
 use opencode_search::fulltext::{Kind as FullTextKind, Snippet};
 use opencode_ui::palette::Pal;
 use opencode_ui::style::UI_SMALL;
-use rune::{Direction, El, Span, row, text};
+use rune::{ColorSpan, Direction, El, row, text};
 
 use super::META;
 use crate::FullTextRow;
@@ -76,14 +77,19 @@ pub fn snippet_line(p: &Pal, r: &FullTextRow) -> El {
 /// Home search) can draw snippets without converting row wrappers.
 pub fn snippet_line_parts(p: &Pal, kind: FullTextKind, snippet: &Snippet, more: usize) -> El {
     let (body, spans) = context_text(snippet);
-    let spans: Vec<Span> = spans.into_iter().map(|(start, end)| Span::new(start, end).color(p.accent)).collect();
+    let spans: Vec<ColorSpan> = spans
+        .into_iter()
+        .filter_map(|(start, end)| Some(ColorSpan::new(u32::try_from(start).ok()?, u32::try_from(end).ok()?, p.accent)))
+        .collect();
     let mut line = row().key("snippet").w_full().min_w(0.0).h(LINE_H).gap(6.0).center_y();
     if kind == FullTextKind::Draft {
         line = line.child(text(t!("rune.search.draft")).key("kind").font(UI_SMALL).color(p.muted));
     }
-    line = line.child(text(body).key("context").font(UI_SMALL).color(p.faint).spans(spans).truncate_fade().grow(1.0).shrink().min_w(0.0).dir(Direction::Auto));
+    let context = text(body).key("context").font(UI_SMALL).color(p.faint);
+    let context = if spans.is_empty() { context } else { context.color_spans_shared(Rc::from(spans)) };
+    line = line.child(context.truncate_fade().grow(1.0).shrink().min_w(0.0).dir(Direction::Auto));
     if more > 0 {
-        line = line.child(text(format!("+{more}")).key("more").ml(2.0).font(META).color(p.muted));
+        line = line.child(rune::el::text_fmt(format_args!("+{more}")).key("more").ml(2.0).font(META).color(p.muted));
     }
     line
 }

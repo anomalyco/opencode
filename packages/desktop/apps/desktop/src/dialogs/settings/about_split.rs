@@ -1,16 +1,15 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("settings_about")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("settings", symbol = "settings_about")]`) for
 //! `opencode-feature-settings`' About page (`pages::about` view, credits, `legal.svg.body`,
 //! web brush SVG fetch/sanitizer, wordmark scramble poll, and third-party notices dialog).
 //!
 //! `opencode-feature-settings` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `pages::about::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32`
 //! builds install both `AboutCoreOps` and hooks synchronously via [`install_eager`] before
-//! Frame 0; split `wasm32` builds install `AboutCoreOps` from the `settings` chunk
-//! (`settings_about_core_ops`, synchronously when already loaded or awaited concurrently with
-//! `settings_about` in either arrival order), wire [`setup_waker`] and [`on_close`] through
-//! `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`) with `0` new `App` fields and only fetch the
-//! chunk when the user visits Settings › About. `WRITERS_COUNT`, `FALLBACK_OTHERS`, `Wordmark`,
-//! and `NoticesState` stay eager.
+//! Frame 0; split `wasm32` builds wire [`setup_waker`] and [`on_close`] through `HookSplitSpec`
+//! (`HookMode::Retryable`, `StaleToast::Once`) with `0` new `App` fields, wait until `settings` is
+//! loaded, and install `AboutCoreOps` and hooks together from `settings` once the user visits
+//! Settings › About. `WRITERS_COUNT`, `FALLBACK_OTHERS`, `Wordmark`, and `NoticesState` stay
+//! eager.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -35,10 +34,6 @@ pub(super) use imp::{on_close, on_settings_closed, poll_if_pending, setup_waker}
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
-    use std::future::poll_fn;
-    use std::pin::pin;
-    use std::task::Poll;
-
     use opencode_feature_settings::pages::Page;
     use opencode_feature_settings::pages::about::split_bridge::{self, LoadState};
     use opencode_kernel::{AppEnv, Slot};
@@ -48,8 +43,8 @@ mod imp {
     use crate::App;
     use crate::dialogs::settings::{SETTINGS_PAGES, SETTINGS_SCREEN};
     use crate::surfaces::split::hook_driver::{
-        HookFuture, HookMode, HookModule, HookSplitDriver, HookSplitLocal, HookSplitSpec,
-        StaleToast, invalidate_instant, reload_or_toast,
+        HookFuture, HookMode, HookSplitDriver, HookSplitLocal, HookSplitSpec, StaleToast,
+        invalidate_instant, reload_or_toast,
     };
 
     /// Unique even ASCII `WakeKey` (`b"set_abt0"`, LSB `0`, disjoint from all other split keys).
@@ -58,42 +53,6 @@ mod imp {
 
     static DRIVER: Slot<HookSplitDriver> = Slot::new_untracked_mut();
     thread_local! { static LOCAL: HookSplitLocal = const { HookSplitLocal::new() }; }
-
-    mod core_ops_split {
-        use opencode_feature_settings::pages::about::split_bridge::{self, AboutCoreOps};
-        use rune::split::SplitError;
-
-        #[allow(unused_braces)]
-        mod loader {
-            use opencode_feature_settings::pages::about::split_bridge::{
-                AboutCoreOps, build_core_ops,
-            };
-
-            use crate::App;
-
-            #[rune::split("settings", symbol = "settings_about_core_ops")]
-            pub(super) async fn load_settings_about_core_ops() -> AboutCoreOps {
-                build_core_ops::<App>()
-            }
-        }
-
-        /// Awaits `settings`-resident About helpers when not yet installed synchronously.
-        pub(super) async fn load() -> Result<AboutCoreOps, SplitError> {
-            loader::load_settings_about_core_ops().await
-        }
-
-        /// Installs `settings`-resident About helpers synchronously once `settings` is loaded.
-        pub(super) fn install_when_loaded() {
-            if !split_bridge::has_core_ops()
-                && rune::split::is_chunk_loaded("settings")
-                && let Some(Ok(ops)) = opencode_kit::async_task::try_block_on_ready(
-                    loader::load_settings_about_core_ops(),
-                )
-            {
-                split_bridge::install_core_ops(ops);
-            }
-        }
-    }
 
     static SPEC: HookSplitSpec = HookSplitSpec {
         slot: &DRIVER,
@@ -170,6 +129,9 @@ mod imp {
 
     #[inline(never)]
     fn install_hooks(s: &mut App, tx: &mut Tx) {
+        if !split_bridge::has_core_ops() {
+            split_bridge::install_core_ops(split_bridge::build_core_ops::<App>());
+        }
         split_bridge::install_for::<App>();
         let deferred = split_bridge::take_deferred();
         let visible = about_visible(s);
@@ -191,49 +153,14 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("settings_about")]
+        #[rune::split("settings", symbol = "settings_about")]
         pub(super) async fn load_settings_about_module() -> HookModule {
             HookModule(install_hooks)
         }
     }
 
     fn load_boxed() -> HookFuture {
-        Box::pin(async {
-            if split_bridge::has_core_ops() {
-                return loader::load_settings_about_module().await;
-            }
-            let mut core_fut = pin!(core_ops_split::load());
-            let mut module_fut = pin!(loader::load_settings_about_module());
-            let mut core_done = false;
-            let mut module_out: Option<HookModule> = None;
-            poll_fn(|cx| {
-                if !core_done && split_bridge::has_core_ops() {
-                    core_done = true;
-                }
-                if !core_done {
-                    match core_fut.as_mut().poll(cx) {
-                        Poll::Ready(Ok(ops)) => {
-                            split_bridge::install_core_ops(ops);
-                            core_done = true;
-                        }
-                        Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                        Poll::Pending => {}
-                    }
-                }
-                if module_out.is_none() {
-                    match module_fut.as_mut().poll(cx) {
-                        Poll::Ready(Ok(module)) => module_out = Some(module),
-                        Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                        Poll::Pending => {}
-                    }
-                }
-                match (core_done, module_out) {
-                    (true, Some(module)) => Poll::Ready(Ok(module)),
-                    _ => Poll::Pending,
-                }
-            })
-            .await
-        })
+        Box::pin(loader::load_settings_about_module())
     }
 
     fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -247,7 +174,9 @@ mod imp {
             cancel_if_unsettled(s, Some(tx));
             return false;
         }
-        core_ops_split::install_when_loaded();
+        if !rune::split::is_chunk_loaded("settings") {
+            return false;
+        }
         SPEC.poll(s, tx)
     }
 

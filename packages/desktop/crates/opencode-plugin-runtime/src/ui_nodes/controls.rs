@@ -4,12 +4,18 @@ use opencode_ui::palette::{Pal, kit};
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, Spring, TextStyle, el, icon as rune_icon, row, text};
 use rune_kit::{Collapsible, ControlSize, Slider};
-use rune_psychoscript::{Data, NodeArgs};
+use rune_psychoscript::{Data, NodeArgs, Press, Prop};
 
 use super::data_display::badge_widget;
 use super::{named_icon, p};
 
 const MAX_TAB_ITEMS: usize = 64;
+
+/// Resolves a press handler once without calling `NodeArgs::press_later` (which allocates `key`
+/// as `Rc<str>`) when the prop is absent or not a JS function.
+fn press_if_present(a: &NodeArgs, name: &str) -> Option<Press> {
+    if matches!(a.get(name), Some(Prop::Function(_))) { a.press_later(name) } else { None }
+}
 
 fn control_size(raw: Option<&str>) -> ControlSize {
     match raw {
@@ -26,7 +32,7 @@ pub(super) fn segmented(a: &mut NodeArgs) -> Result<El, String> {
     let Some(Data::List(items)) = a.data("items") else {
         return Err("ui.segmented needs items".into());
     };
-    let on_change = a.press_later("onChange");
+    let on_change = press_if_present(a, "onChange");
     let mut track = row()
         .h(28.0)
         .center_y()
@@ -90,7 +96,7 @@ pub(super) fn tabs(a: &mut NodeArgs) -> Result<El, String> {
     let Some(Data::List(items)) = a.data("items") else {
         return Err("ui.tabs needs items".into());
     };
-    let on_change = a.press_later("onChange");
+    let on_change = press_if_present(a, "onChange");
     let mut bar = row().role("tablist").center_y().gap(if underline { 4.0 } else { 2.0 });
     if underline {
         bar = bar.border_sides([0.0, 0.0, 1.0, 0.0], pal.border_muted).border_layout();
@@ -290,7 +296,7 @@ fn collapsible_inner(wire: &dyn wire_ops::NodeWireOps, a: &mut NodeArgs) -> Resu
     for child in std::mem::take(&mut a.children) {
         c = c.child(child);
     }
-    if let Some(cb) = a.press_later("onToggle") {
+    if let Some(cb) = press_if_present(a, "onToggle") {
         c = wire.toggle(c, cb, !open);
     }
     Ok(c.build(&k))
@@ -334,17 +340,17 @@ fn slider_inner(wire: &dyn wire_ops::NodeWireOps, a: &mut NodeArgs) -> Result<El
     } else if !show_value {
         s = s.hide_label();
     }
-    if let Some(cb) = a.press_later("onChange") {
+    if let Some(cb) = press_if_present(a, "onChange") {
         s = wire.slider_change(s, cb);
     }
     let built = s.build(&k);
     if !show_value {
         return Ok(built);
     }
-    let formatted = if step.is_some_and(|st| st.fract() == 0.0) {
-        format!("{}", value.round() as i64)
+    let readout = if step.is_some_and(|st| st.fract() == 0.0) {
+        rune::el::text_fmt(format_args!("{}", value.round() as i64))
     } else {
-        format!("{value:.2}")
+        rune::el::text_fmt(format_args!("{value:.2}"))
     };
     Ok(row()
         .w_full()
@@ -352,7 +358,7 @@ fn slider_inner(wire: &dyn wire_ops::NodeWireOps, a: &mut NodeArgs) -> Result<El
         .center_y()
         .child(built.grow(1.0).shrink().min_w(0.0))
         .child(
-            text(formatted)
+            readout
                 .font(TextStyle::new(12.0, 440.0).lh(16.0).features("\"tnum\""))
                 .color(pal.muted),
         ))
