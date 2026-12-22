@@ -59,6 +59,25 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
     if !s.transcript_media() {
         return gallery(s, p, key, files, false, 0.0, None);
     }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { gallery_for_tool_inner(s, p, key, files, named) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        match super::split_bridge::gallery_for_tool(s, p, key, files, named) {
+            super::split_bridge::ToolGallery::Rendered(el) => el,
+            super::split_bridge::ToolGallery::Fallback => gallery(s, p, key, files, false, 0.0, None),
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn gallery_for_tool_impl<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    key: &str,
+    files: &[Attachment],
+    named: &[String],
+) -> Option<El> {
     gallery_for_tool_inner(s, p, key, files, named)
 }
 
