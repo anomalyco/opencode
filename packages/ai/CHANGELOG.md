@@ -58,6 +58,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Media limits:** HTTP 400 errors with code `media_count_exceeded` or wording such as "more images than the limit of 12" now classify as `AIError.MediaLimit`, so callers can drop media and retry.
 - **Anthropic Messages:** `stop_reason: "schema_enforcement_failed"` now maps to `"error"` and fails the stream with a retryable `AIError.Provider` (`incomplete-stream`, code `schema_enforcement_failed`) instead of completing with `"unknown"`.
 - **OpenAI Chat:** models that need an assistant turn after a tool (Mistral's templates) get the `Done.` bridge before a system update sent as a user message, and consecutive user messages merge into one, as strict templates reject both. A parallel call that reuses another's stream `index` with a new `id` (Ollama) stays a separate call instead of joining the first one's arguments.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.

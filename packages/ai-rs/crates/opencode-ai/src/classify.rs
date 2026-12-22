@@ -130,6 +130,10 @@ static MEDIA_LIMIT_PATTERNS: LazyLock<Vec<(Regex, MediaFollowExclusion)>> = Lazy
             r"(?i)\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b",
             MediaFollowExclusion::None,
         ),
+        (
+            r"(?i)\bmore (?:images?|pdfs?|videos?|audios?|media files?) than the (?:max(?:imum)?|limit)\b",
+            MediaFollowExclusion::None,
+        ),
     ];
     specs
         .iter()
@@ -178,6 +182,7 @@ const MEDIA_LIMIT_CODES: &[&str] = &[
     "too_many_videos",
     "too_many_pdfs",
     "too_many_audios",
+    "media_count_exceeded",
 ];
 const QUOTA_CODES: &[&str] = &[
     "insufficient_quota",
@@ -867,7 +872,7 @@ mod tests {
         assert!(OVERFLOW_NO_BODY.is_some());
         assert!(OVERFLOW_EXCLUSIONS.is_some());
         assert!(PAYLOAD_TOO_LARGE_PATTERNS.is_some());
-        assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 9);
+        assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 10);
         assert!(MEDIA_NON_COUNT_FOLLOW.is_some());
         assert!(MEDIA_NON_COUNT_OR_SIZE_FOLLOW.is_some());
         assert!(GATEWAY_CODE_LABEL.is_some());
@@ -879,6 +884,30 @@ mod tests {
         assert!(CONTENT_POLICY_TEXT.is_some());
         assert!(THINKING_SIGNATURE_TEXT.is_some());
         assert!(SERVER_ERROR_TEXT.is_some());
+    }
+
+    #[test]
+    fn classifies_media_count_exceeded_as_media_limit() {
+        let by_message = classify(
+            Some(400),
+            r#"{"error":{"code":"media_count_exceeded","message":"This request has more images than the limit of 12. Send fewer images and try again.","type":"media_error"}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(by_message.reason(), AiErrorReason::MediaLimit));
+
+        let by_text = classify(
+            Some(400),
+            r#"{"error":{"message":"This request has more images than the limit of 12."}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(by_text.reason(), AiErrorReason::MediaLimit));
+
+        let by_code = classify(
+            Some(400),
+            r#"{"error":{"code":"media_count_exceeded","message":"Bad request"}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(by_code.reason(), AiErrorReason::MediaLimit));
     }
 
     #[test]
