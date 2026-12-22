@@ -1,6 +1,6 @@
 import { TestAI } from "@opencode/ai/testing"
 import { expect, test } from "bun:test"
-import { AIError, StreamEvent, Message, ToolDefinition, type LLMRequest } from "@opencode/ai/effect"
+import { AIError, HttpContext, StreamEvent, Message, ToolDefinition, type LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Google } from "@opencode/ai/providers/google"
 import { Database } from "@opencode/core/database/database"
@@ -52,6 +52,7 @@ let requests: LLMRequest[] = []
 /** Runs before a request's response streams; tests hold it back to keep a background summary in flight. */
 let beforeResponse: Effect.Effect<void> = Effect.void
 let reject: ((request: LLMRequest) => boolean) | undefined
+let fail: ((request: LLMRequest) => AIError | undefined) | undefined
 const model = languageModel({
   id: "summary-model",
   provider: "test",
@@ -70,6 +71,8 @@ const cost = [
 const client = TestAI.layer({
   stream: (request: LLMRequest) => {
     requests.push(request)
+    const failure = fail?.(request)
+    if (failure) return Stream.fail(failure)
     if (reject?.(request)) {
       return Stream.fail(
         new AIError({
@@ -1991,5 +1994,202 @@ flagged.effect("a fork drops the subagents and background jobs its parent's chec
     expect(forked).toMatchObject({ type: "compaction", metadata: { recent: "[User]: Kept question" } })
     expect(forked?.metadata).not.toHaveProperty("subagents")
     expect(forked?.metadata).not.toHaveProperty("background")
+  }),
+)
+
+/** A 128k-window model, as when a session switches down from a larger context window. */
+const foldModel = SessionRunnerModel.resolved(model, {
+  capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+  cost,
+  limit: { context: 128_000, output: 32_000 },
+})
+
+const shortAssistant = (text: string) =>
+  Schema.decodeUnknownSync(SessionMessage.Assistant)({
+    id: SessionMessage.ID.create(),
+    type: "assistant",
+    agent: Agent.defaultID,
+    model: { id: "summary-model", providerID: "test" },
+    content: [{ type: "text", text }],
+    time: { created: 0, completed: 1 },
+  })
+
+/** Distinct ~1k-token exchanges plus a small final exchange so `splitConversation` yields a `keepID`. */
+const foldHistory = (count: number) =>
+  [
+    ...Array.from({ length: count }, (_, index) => [
+      textUser(`exchange-${index}-${"x".repeat(3_996)}`),
+      shortAssistant(`Reply ${index}`),
+    ]).flat(),
+    textUser("Latest question"),
+    shortAssistant("Latest answer"),
+  ] as readonly SessionMessage.Info[]
+
+const foldFixture = Effect.fnUntraced(function* (
+  messages: readonly SessionMessage.Info[],
+  windowModel = foldModel,
+) {
+  requests = []
+  fail = undefined
+  reject = undefined
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      fail = undefined
+      reject = undefined
+    }),
+  )
+  const compaction = yield* SessionCompaction.Service
+  const session = yield* insertSession(Session.ID.create())
+  const context = { ...loaded(session, messages), model: windowModel }
+  return {
+    session,
+    context,
+    run: () => compaction.compact({ reason: "manual", context, inputID: SessionMessage.ID.create() }),
+  }
+})
+
+/** The `compaction.failed` events a session published, if any. */
+const failedEvents = (sessionID: Session.ID) =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const events = yield* db
+      .select({ type: EventTable.type })
+      .from(EventTable)
+      .where(eq(EventTable.aggregate_id, sessionID))
+      .orderBy(asc(EventTable.seq))
+      .all()
+      .pipe(Effect.orDie)
+    return events.filter((event) => event.type === Bus.versionedType(SessionEvent.Compaction.Failed.type, 1))
+  })
+
+it.effect("large history on a smaller known-window model folds in chunks after overflow retries exhaust", () =>
+  Effect.gen(function* () {
+    const fixture = yield* foldFixture(foldHistory(250))
+    let calls = 0
+    reject = () => ++calls <= 5
+    expect(yield* fixture.run()).toEqual({ status: "completed" })
+    expect(yield* failedEvents(fixture.session.id)).toEqual([])
+    expect(requests.length).toBeGreaterThan(6)
+    expect(requests.some((request) => JSON.stringify(request.messages).includes("Update the existing checkpoint"))).toBe(
+      true,
+    )
+    const stored = yield* (yield* SessionStore.Service).context(fixture.session.id)
+    const keepID = stored.find((message) => message.type === "compaction")?.metadata?.keepID
+    expect(typeof keepID).toBe("string")
+    expect(fixture.context.messages.some((message) => message.id === keepID)).toBe(true)
+  }),
+)
+
+it.effect("single-pass compaction that still fits by omitting older exchanges does not fold", () =>
+  Effect.gen(function* () {
+    const fixture = yield* foldFixture(foldHistory(400), resolved)
+    expect(yield* fixture.run()).toEqual({ status: "completed" })
+    expect(yield* failedEvents(fixture.session.id)).toEqual([])
+    expect(requests).toHaveLength(1)
+    expect(JSON.stringify(requests[0].messages)).toContain("older exchanges omitted")
+    expect(JSON.stringify(requests[0].messages)).not.toContain("Update the existing checkpoint")
+  }),
+)
+
+it.effect("unknown-window model does not trigger chunked folding", () =>
+  Effect.gen(function* () {
+    const unknown = SessionRunnerModel.resolved(model, {
+      capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+      cost,
+      limit: { context: 0, output: 0 },
+    })
+    const fixture = yield* foldFixture(foldHistory(400), unknown)
+    expect(yield* fixture.run()).toEqual({ status: "completed" })
+    expect(requests).toHaveLength(1)
+    expect(JSON.stringify(requests[0].messages)).toContain("older exchanges omitted")
+    expect(JSON.stringify(requests[0].messages)).not.toContain("Update the existing checkpoint")
+  }),
+)
+
+it.effect("503 provider error stays on the retry policy and is not swallowed by recover", () =>
+  Effect.gen(function* () {
+    const fixture = yield* foldFixture(
+      [
+        ...Array.from({ length: 4 }, (_, index) => textUser(`oversized-${index}-${"x".repeat(239_984)}`)),
+        textUser("Latest question"),
+        shortAssistant("Latest answer"),
+      ],
+      resolved,
+    )
+    fail = () =>
+      new AIError({
+        reason: new AIError.Provider({
+          problem: "internal",
+          message: "Service unavailable",
+          http: new HttpContext({
+            url: "https://api.openai.com/v1/chat/completions",
+            status: 503,
+            headers: {},
+          }),
+        }),
+      })
+    const hooks = yield* PluginHooks.Service
+    const decisions: unknown[] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        decisions.push(event.error)
+        event.decision = { retry: false }
+      }),
+    )
+
+    expect(yield* fixture.run()).toEqual({
+      status: "failed",
+      error: { type: "provider.internal", message: "Service unavailable", status: 503 },
+    })
+    expect(decisions).toEqual([{ type: "provider.internal", message: "Service unavailable", status: 503 }])
+    expect(requests).toHaveLength(1)
+    expect(yield* failedEvents(fixture.session.id)).toHaveLength(1)
+  }),
+)
+
+it.effect("chunked folding keeps tool calls with their results, degrades oversized outputs, and never recurses", () =>
+  Effect.gen(function* () {
+    const tool = Schema.decodeUnknownSync(SessionMessage.Assistant)({
+      id: SessionMessage.ID.create(),
+      type: "assistant",
+      agent: Agent.defaultID,
+      model: { id: "summary-model", providerID: "test" },
+      content: [
+        {
+          type: "tool",
+          id: "call_big",
+          name: "read",
+          state: {
+            status: "completed",
+            input: { path: "/project/huge.log" },
+            content: [{ type: "text", text: `OUTPUTMARKER${"x".repeat(600_000)}` }],
+          },
+          time: { created: 0 },
+        },
+      ],
+      time: { created: 0, completed: 1 },
+    })
+    const history = foldHistory(250)
+    const at = 200
+    const messages = [...history.slice(0, at), textUser("Read the huge log"), tool, ...history.slice(at)]
+    const fixture = yield* foldFixture(messages)
+    let calls = 0
+    reject = () => ++calls <= 5
+
+    expect(yield* fixture.run()).toEqual({ status: "completed" })
+    expect(yield* failedEvents(fixture.session.id)).toEqual([])
+    expect(requests.length).toBeGreaterThan(6)
+    expect(requests.slice(5).every((request) => request.tools.length === 0 && request.messages.length <= 3)).toBe(true)
+
+    const toolMessage = requests
+      .slice(5)
+      .flatMap((request) => request.messages)
+      .find((message) => JSON.stringify(message).includes("[Assistant tool call]: read("))
+    expect(toolMessage).toBeDefined()
+    const rendered = JSON.stringify(toolMessage)
+    expect(rendered).toContain("[Tool result]:")
+    expect(rendered).toContain("OUTPUTMARKER")
+    expect(rendered).toContain("characters omitted")
+    expect(JSON.stringify(requests.slice(5))).not.toContain("x".repeat(10_000))
   }),
 )
