@@ -54,6 +54,13 @@ export function uniqueComparisonPairs(pairs: ComparisonPair[]) {
   ).pairs
 }
 
+/** Localizes the comparison `detail` labels, which callers build from model page / lab page data. */
+function localizeDetail(i18n: ReturnType<typeof useI18n>, detail: string) {
+  if (detail === "Usage peer") return i18n.t("model.comparisonUsagePeer")
+  if (detail === "Same lab pair") return i18n.t("model.comparisonSameLab")
+  return detail
+}
+
 export function ComparisonCardsSection(props: {
   pairs: ComparisonPair[]
   title?: string
@@ -76,14 +83,14 @@ export function ComparisonCardsSection(props: {
       >
         <div data-slot="section-heading-row">
           <h2 data-slot="section-title">
-            <strong>{props.title ?? "Model Comparisons"}.</strong>{" "}
-            <span>{props.description ?? "Compare usage, cost, limits, and features."}</span>
+            <strong>{props.title ?? i18n.t("model.comparisonsSectionTitle")}.</strong>{" "}
+            <span>{props.description ?? i18n.t("model.comparisonsSectionDescription")}</span>
           </h2>
           <Show when={props.share}>
             {(share) => (
               <div data-slot="section-actions">
                 <ShareButton
-                  label={i18n.t("share.openSection", { title: props.title ?? "Model Comparisons" })}
+                  label={i18n.t("share.openSection", { title: props.title ?? i18n.t("model.comparisonsSectionTitle") })}
                   card={share()}
                 />
               </div>
@@ -106,7 +113,7 @@ function FeaturedComparisonCard(props: { pair: ComparisonPair }) {
     <a data-component="compare-home-card" href={canonicalComparisonHref(props.pair.first, props.pair.second)}>
       <span data-slot="compare-home-card-head">
         <span>
-          <strong>{props.pair.detail}</strong>
+          <strong>{localizeDetail(i18n, props.pair.detail)}</strong>
           <em>
             {props.pair.description ??
               `${props.pair.first.name} ${i18n.t("share.card.versus")} ${props.pair.second.name}`}
@@ -142,12 +149,13 @@ function ComparisonCardIcon() {
 }
 
 function ComparisonPanelCard(props: { pair: ComparisonPair }) {
+  const i18n = useI18n()
   const firstLabName = () => props.pair.first.labName
   const secondLabName = () => props.pair.second.labName
 
   return (
     <a data-component="comparison-card" href={canonicalComparisonHref(props.pair.first, props.pair.second)}>
-      <span>{props.pair.detail}</span>
+      <span>{localizeDetail(i18n, props.pair.detail)}</span>
       <strong>
         {props.pair.first.name} <em>vs</em> {props.pair.second.name}
       </strong>

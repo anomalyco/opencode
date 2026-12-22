@@ -230,8 +230,8 @@ export default function StatsModel() {
                     catalogEntry() ?? null,
                     stats() ?? null,
                   )}
-                  title="Compare This Model"
-                  description="Other models to compare with this one."
+                  title={i18n.t("model.comparisonTitle")}
+                  description={i18n.t("model.comparisonDescription")}
                   variant="featured"
                 />
               </>
@@ -242,7 +242,7 @@ export default function StatsModel() {
           themePreference={themePreference()}
           onThemePreferenceChange={updateThemePreference}
           links={modelFooterLinks()}
-          bridge={{ href: "#model-comparison", label: "MODEL COMPARISONS" }}
+          bridge={{ href: "#model-comparison", label: i18n.t("model.comparisonsBridge") }}
         />
       </div>
     </main>
@@ -321,7 +321,7 @@ function ModelHero(props: {
     props.catalogData?.labModels ?? (props.catalog ? [{ ...props.catalog, path: catalogModelPath(props.catalog) }] : [])
   return (
     <section id="overview" data-section="model-hero">
-      <nav data-component="model-hero-breadcrumb" aria-label="Data breadcrumb">
+      <nav data-component="model-hero-breadcrumb" aria-label={i18n.t("model.breadcrumbAria")}>
         <a data-slot="model-hero-crumb" href={language.route(import.meta.env.BASE_URL)}>
           Data
         </a>
@@ -329,7 +329,7 @@ function ModelHero(props: {
           <span data-slot="model-hero-separator">/</span>
           <Show when={labs().length > 0} fallback={<span data-slot="model-hero-crumb">{props.labName}</span>}>
             <BreadcrumbSelect
-              ariaLabel="Choose a lab"
+              ariaLabel={i18n.t("model.chooseLabAria")}
               label={props.labName ?? ""}
               options={labs().map((lab) => ({
                 href: language.route(`${import.meta.env.BASE_URL}${lab.id}`),
@@ -351,7 +351,7 @@ function ModelHero(props: {
           }
         >
           <BreadcrumbSelect
-            ariaLabel="Choose a model"
+            ariaLabel={i18n.t("model.chooseModelAria")}
             current
             label={modelName()}
             options={labModels().map((model) => ({
@@ -376,7 +376,7 @@ function ModelHero(props: {
             {(weight) => (
               <a data-slot="model-hero-action" href={weight().url} target="_blank" rel="noopener noreferrer">
                 <ModelHeroActionIcon kind="weights" />
-                <span>Model weights</span>
+                <span>{i18n.t("model.weightsLabel")}</span>
               </a>
             )}
           </Show>
@@ -387,27 +387,27 @@ function ModelHero(props: {
         when={props.data}
         fallback={
           <p data-slot="model-hero-state">
-            <Show when={props.formerName}>{(name) => <span>{`Formerly ${name()}.`}</span>}</Show>
-            <span>Listed</span>
-            <span>across the shared model catalog.</span>
+            <Show when={props.formerName}>{(name) => <span>{i18n.t("model.formerly", { name: name() })}</span>}</Show>
+            <span>{i18n.t("model.listed")}</span>
+            <span>{i18n.t("model.listedSuffix")}</span>
           </p>
         }
       >
         {(data) => (
           <p data-slot="model-hero-rankline">
-            <Show when={props.formerName}>{(name) => <span>{`Formerly ${name()}.`}</span>}</Show>
-            <span>Ranked</span>
+            <Show when={props.formerName}>{(name) => <span>{i18n.t("model.formerly", { name: name() })}</span>}</Show>
+            <span>{i18n.t("model.heroRanked")}</span>
             <span data-slot="model-hero-rank-group">
               <span data-slot="model-hero-pill">{formatHeroRank(data().rank)}</span>
               <ModelHeroSparkline data={data()} />
             </span>
-            <span>across last week's</span>
+            <span>{i18n.t("model.heroRankedMid")}</span>
             <span data-slot="model-hero-pill">OpenCode</span>
-            <span>usage with</span>
+            <span>{i18n.t("model.heroUsageWith")}</span>
             <span data-slot="model-hero-pill">{formatPercent(data().tokenShare)}</span>
-            <span>of observed</span>
+            <span>{i18n.t("model.heroOfObserved")}</span>
             <span data-slot="model-hero-pill">2-month</span>
-            <span>volume.</span>
+            <span>{i18n.t("model.heroVolume")}</span>
           </p>
         )}
       </Show>
@@ -515,9 +515,12 @@ function ModelMomentumSection(props: { data: StatsModelPageData | null }) {
                 value={formatInteger(data().totals.sessions)}
               />
               <MomentumMetric label={i18n.t("model.tokenShare")} value={formatPercent(data().tokenShare)} />
-              <MomentumMetric label="Weekly Retention" value={formatModelRetention(data())} />
               <MomentumMetric
-                label="Rank"
+                label={i18n.t("model.weeklyRetention")}
+                value={formatModelRetention(data(), i18n.t("model.pending"))}
+              />
+              <MomentumMetric
+                label={i18n.t("model.rank")}
                 value={formatRankLabel(data().rank)}
                 watermark={formatRankLabel(data().rank)}
               />
@@ -530,10 +533,11 @@ function ModelMomentumSection(props: { data: StatsModelPageData | null }) {
 }
 
 function MomentumChart(props: { data: StatsModelPageData; locale: string }) {
+  const i18n = useI18n()
   const chart = createMemo(() => momentumChart(props.data.usage, props.data.updatedAt))
   const changeState = createMemo(() => (props.data.tokenChange < 0 ? "negative" : "positive"))
   return (
-    <div data-component="model-momentum-chart" role="img" aria-label="Recent model token momentum">
+    <div data-component="model-momentum-chart" role="img" aria-label={i18n.t("model.momentumAria")}>
       <div data-slot="model-momentum-summary">
         <div data-slot="model-momentum-total">
           <strong>{formatTokens(props.data.totals.tokens)} tokens</strong>
@@ -586,8 +590,8 @@ function MomentumMetric(props: { label: string; value: string; watermark?: strin
   )
 }
 
-function formatModelRetention(data: StatsModelPageData) {
-  if (!data.weeklyRetention || data.weeklyRetention.eligibleUserWeeks < 100) return "Pending"
+function formatModelRetention(data: StatsModelPageData, pending: string) {
+  if (!data.weeklyRetention || data.weeklyRetention.eligibleUserWeeks < 100) return pending
   return formatPercent(data.weeklyRetention.rate)
 }
 
