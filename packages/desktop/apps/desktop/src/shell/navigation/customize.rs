@@ -59,6 +59,7 @@ fn reopen(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
         }
     });
     let section = format!("project:{}\0{id}", server.as_str());
+    crate::tabs::sections::sessions::unfold_group(s, &section);
     super::state_mut(s).collapsed.remove(&section);
     tx.scroll_into_view_in(super::list::SCROLL_KEY, format!("nav-vhdr-{section}"));
 }

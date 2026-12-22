@@ -3,9 +3,7 @@
 
 mod branches;
 
-use std::collections::{BTreeSet, HashMap};
-#[cfg(feature = "perf-monitor")]
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use opencode_kit::model::{Inbox, InternedDir, OptInternedStr, Pending, Project, SessionInfo, SharedStr};
@@ -765,6 +763,32 @@ pub fn collect_input(s: &App) -> ViewInput {
             Rc::make_mut(row).title = next.into_boxed_str();
         }
     }
+    // Project groups and a person's own sections fold in the persisted sections state
+    // shared with Manual (`folded`, `Section::collapsed`), so a fold made here is
+    // still folded after a relaunch (opencode#72347); the in-memory set carries only
+    // the automatic sections and must not resurrect a persisted unfold, so project
+    // and own-section ids are read from the persisted state alone.
+    let sections = crate::tabs::sections::state(s);
+    let mut collapsed: HashSet<String> = nav_state
+        .collapsed
+        .share()
+        .iter()
+        .filter(|id| !id.starts_with(crate::tabs::sections::model::GROUP) && !id.starts_with("section:"))
+        .cloned()
+        .collect();
+    for folded in &sections.folded {
+        collapsed.insert(if folded == crate::tabs::sections::model::GROUP {
+            super::view_model::NO_PROJECT.to_owned()
+        } else {
+            folded.clone()
+        });
+    }
+    for section in &sections.doc.sections {
+        if section.collapsed {
+            collapsed.insert(crate::tabs::sections::sessions::list_id(&section.id));
+        }
+    }
+
     ViewInput {
         sessions: SharedSlice::from(sessions),
         drafts: SharedSlice::from(drafts),
@@ -773,7 +797,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         now,
         servers: SharedSlice::from(servers),
         projects,
-        collapsed: nav_state.collapsed.share(),
+        collapsed: Rc::new(collapsed),
         subagents,
         user_sections: crate::tabs::sections::state(s)
             .doc
