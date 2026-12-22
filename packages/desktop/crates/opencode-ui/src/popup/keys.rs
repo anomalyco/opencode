@@ -55,12 +55,14 @@ fn key_ops(s: &mut dyn PopupOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let opens_lit = lit.is_some_and(|n| s.menu_at(level).is_some_and(|m| m.sub_at(n).is_some()));
     // Submenus open toward the end of the line: to the left in a right-to-left window, where Left
     // opens one and Right goes back.
+    const LEFT: Key = Key::Left;
+    const RIGHT: Key = Key::Right;
     let key = match (&ev.key, opencode_i18n::direction() == opencode_i18n::Direction::Rtl) {
-        (Key::Left, true) => Key::Right,
-        (Key::Right, true) => Key::Left,
-        (k, _) => k.clone(),
+        (Key::Left, true) => &RIGHT,
+        (Key::Right, true) => &LEFT,
+        (k, _) => k,
     };
-    match &key {
+    match key {
         Key::Escape | Key::Tab => {
             s.close(None, focus::Reason::Keys, tx);
             return true;

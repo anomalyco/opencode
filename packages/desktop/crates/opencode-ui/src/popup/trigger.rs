@@ -70,7 +70,7 @@ pub fn dots_menu_button_face(p: &Pal, anchor: &str, label: impl Into<String>, si
 #[inline(never)]
 fn dots_menu_button_face_inner(p: &Pal, anchor: &str, label: String, size: f32, open: bool) -> El {
     el()
-        .key(anchor.to_owned())
+        .key(anchor)
         .role("button")
         .label(label)
         .expanded(open)

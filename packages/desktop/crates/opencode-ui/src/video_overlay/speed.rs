@@ -1,6 +1,6 @@
 //! Playback rates shared by timeline movies and the file viewer. The player owns the
 //! rate; this transient control only decides which row of buttons to show.
-use rune::{Color, El, TextStyle, Tx, el, row, text};
+use rune::{Color, El, TextStyle, Tx, el, row, text_static};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum State {
@@ -39,11 +39,11 @@ const RATES: [(f32, &str, &str); 5] = [
 
 fn button(caption: &'static str, selected: bool) -> El {
     let title = opencode_i18n::t!("rune.video.speed");
-    el().role("button").label(format!("{title}: {caption}")).focusable(true)
+    el().role("button").label([title, ": ", caption].concat()).focusable(true)
         .focus_ring(1.0, -2.0, Color::WHITE).radius(8.0).center().h(36.0)
         .fill(if selected { Color::WHITE.alpha(0.22) } else { Color::TRANSPARENT })
         .hover(Color::WHITE.alpha(0.15)).press(Color::WHITE.alpha(0.25))
-        .child(text(caption).font(TextStyle::new(12.0, 560.0).lh(16.0)).color(Color::WHITE))
+        .child(text_static(caption).font(TextStyle::new(12.0, 560.0).lh(16.0)).color(Color::WHITE))
 }
 
 /// The choices take the transport's place, so even a portrait clip can show all five.

@@ -227,6 +227,7 @@ impl List {
         self.header_inner(p, key.into(), label);
     }
 
+    #[inline(never)]
     fn header_inner(&mut self, p: &Pal, key: String, label: &str) {
         let top = if self.logical_count == 0 { (self.look.head - self.top).max(0.0) } else { self.look.head };
         let mut h = DefaultHasher::new();
@@ -242,7 +243,7 @@ impl List {
             .hash(&mut h);
         // `rune::memo` assigns its ID as the root element's key, preserving `key` verbatim.
         let e = rune::memo(key, h.finish(), || {
-            let content = text(label.to_owned()).font(HEADER).color(p.faint).shrink().truncate();
+            let content = text(label).font(HEADER).color(p.faint).shrink().truncate();
             self.build_header_el(None, content, HEADER_H, top)
         });
         self.push(e, top + HEADER_H);
