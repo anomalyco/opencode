@@ -456,6 +456,7 @@ impl App {
         crate::location_missing::forget_server(self, key);
         crate::start_location::forget_server(self, key);
         crate::line_comments::forget_server(self, key, permanent, tx);
+        crate::plugin_host::clear_server_resources(self, key, false);
         if permanent {
             crate::session_viewed::forget_server(self, key);
             if rune::Tracked::untracked(&self.turn_diffs).has_server(key) {

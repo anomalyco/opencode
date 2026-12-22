@@ -594,13 +594,7 @@ pub(super) fn spawn_probe_waking(s: &App, beta_tabs: bool, fallback_fixture: boo
                 Some(Ok(actual)) => (actual, true, None),
                 Some(Err(err)) => {
                     if crate::servers::sidecar::bundled_probe_version().is_none() {
-                        let mut plain = Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
-                        if let Some(pw) = std::env::var_os("OPENCODE_SERVER_PASSWORD")
-                            .and_then(|v| v.into_string().ok())
-                            .filter(|p| !p.is_empty())
-                        {
-                            plain = plain.with_password(&pw);
-                        }
+                        let plain = crate::servers::dev_fallback_server();
                         let (actual, reached) = probe(&plain, false, Duration::ZERO, None);
                         (actual, reached, Some(err))
                     } else {

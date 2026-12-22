@@ -24,6 +24,56 @@ use crate::plugin_host::cx;
 use crate::plugin_host::plugin::{Half, Kind};
 use crate::plugin_host::vm::Vmx;
 
+const NO_LOCAL_SERVER: &str = "This app has no local server";
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn resolve_local_sidecar_blocking(fallback: Option<Server>) -> Result<Server, String> {
+    use crate::servers::sidecar;
+    use opencode_kit::servers::ServerKey;
+
+    if crate::servers::local_server_disabled() {
+        return Err(NO_LOCAL_SERVER.into());
+    }
+    if sidecar::managed() {
+        let starting = sidecar::is_starting();
+        if !starting && let Some(published) = sidecar::current() {
+            return Ok(published.with_scope(ServerKey::SIDECAR));
+        }
+        if starting {
+            let pub_ver = sidecar::published_version();
+            match sidecar::connection() {
+                Ok(actual) => return Ok(actual.with_scope(ServerKey::SIDECAR)),
+                Err(err) => {
+                    if !crate::servers::local_server_disabled() {
+                        if sidecar::published_version() != pub_ver
+                            && !sidecar::is_starting()
+                            && let Some(published) = sidecar::current()
+                        {
+                            return Ok(published.with_scope(ServerKey::SIDECAR));
+                        }
+                        if sidecar::bundled_probe_version().is_none() {
+                            let plain = crate::servers::dev_fallback_server();
+                            if plain.reachable() {
+                                return Ok(plain.with_scope(ServerKey::SIDECAR));
+                            }
+                        }
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        if !crate::servers::local_server_disabled() && let Some(published) = sidecar::current() {
+            return Ok(published.with_scope(ServerKey::SIDECAR));
+        }
+    }
+    fallback.ok_or_else(|| NO_LOCAL_SERVER.into())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn resolve_local_sidecar_blocking(fallback: Option<Server>) -> Result<Server, String> {
+    fallback.ok_or_else(|| NO_LOCAL_SERVER.into())
+}
+
 #[inline]
 pub(super) fn fs_net_env() -> PluginFsNetEnv {
     PluginFsNetEnv {
@@ -31,6 +81,7 @@ pub(super) fn fs_net_env() -> PluginFsNetEnv {
         downloads_dir: crate::dirs::downloads,
         relative_path: crate::tool_open::relative,
         own_server: crate::servers::runtime::own_server,
+        resolve_own_server: resolve_local_sidecar_blocking,
     }
 }
 
@@ -118,6 +169,10 @@ impl PluginFsNetHost for App {
     fn live_server_for_target(&self, target: &str) -> Option<Server> {
         let key = super::session::resolve_server_key(target);
         super::session::live_server(self, &key)
+    }
+
+    fn active_is_own_server(&self) -> bool {
+        crate::servers::runtime::active(self).is_sidecar()
     }
 
     fn active_server_id(&self) -> String {
