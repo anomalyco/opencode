@@ -49,28 +49,38 @@ const layer = Layer.effect(
       lookup: Effect.fnUntraced(function* (launch: Launch) {
         const { Client } = yield* Effect.promise(() => import("@modelcontextprotocol/client"))
         const client = new Client({ name: "opencode", version: "1" })
-        const closing = { value: false }
+        const dropped = { value: false }
         // Runs once while this entry is still live, so a delayed close never drops a replacement
-        const drop = yield* Effect.cached(
-          Effect.suspend(() => (closing.value ? Effect.void : RcMap.invalidate(clients, launch))),
-        )
+        const drop = Effect.suspend(() => {
+          if (dropped.value) return Effect.void
+          dropped.value = true
+          return RcMap.invalidate(clients, launch)
+        })
         client.onclose = () => {
-          if (!closing.value) Effect.runFork(drop)
+          if (!dropped.value) Effect.runFork(drop)
         }
         yield* Effect.addFinalizer(() =>
           Effect.suspend(() => {
-            closing.value = true
+            dropped.value = true
             client.onclose = undefined
             return Effect.tryPromise(() => client.close()).pipe(Effect.ignore)
           }),
         )
-        // Interruptible so opencode can quit while starting; drop on error so failures are not cached
-        yield* Effect.tryPromise(async (signal) => client.connect(await transport(launch), { signal })).pipe(
+        // Interruptible so opencode can quit while starting; drop in a detached fiber so invalidation
+        // cannot deadlock waiting for this lookup fiber when all waiters have already canceled.
+        yield* Effect.tryPromise(async (signal) => {
+          const connection = await transport(launch)
+          if (signal.aborted) {
+            await connection.close().catch(() => {})
+            throw signal.reason ?? new Error("Claude startup aborted")
+          }
+          await client.connect(connection, { signal })
+        }).pipe(
           Effect.timeoutOrElse({
             duration: "1 minute",
             orElse: () => Effect.fail(new Error("Claude did not start within a minute")),
           }),
-          Effect.onError(() => drop),
+          Effect.onError(() => Effect.forkDetach(drop, { startImmediately: true })),
         )
         return { client, drop }
       }),
