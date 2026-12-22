@@ -596,6 +596,7 @@ export const layer = Layer.effect(
           measured,
           // The provider just rejected this conversation, so sending it unchanged again would be rejected too.
           text: trigger.reason === "overflow",
+          proactiveFold: fold,
           recover: fold
             ? (error) =>
                 fold().pipe(
@@ -680,9 +681,11 @@ export const layer = Layer.effect(
      * resend the same request under the session's retry policy. A `Failure` from `send` is a reply that cannot be
      * used, and is never retried.
      *
-     * On a model with a known window, `shrink.recover` falls back to iterative chunked folding when an oversized
-     * request cannot be reduced any further. It does not run on retryable provider errors: those stay on the retry
-     * policy.
+     * On a model with a known window, `shrink.proactiveFold` replaces a single-pass transcript that would omit older
+     * exchanges with iterative chunked folding, and `shrink.recover` falls back to the same folding when an oversized
+     * request cannot be reduced any further. `shrink.pinned` protects leading messages (such as a running fold seed)
+     * from ever being shortened or omitted during overflow retries. Neither runs on retryable provider errors: those
+     * stay on the retry policy.
      */
     const deliver = Effect.fnUntraced(function* (
       trigger: Trigger,
@@ -694,6 +697,8 @@ export const layer = Layer.effect(
         readonly history: LLMRequest
         readonly measured?: Estimate
         readonly text?: boolean
+        readonly pinned?: number
+        readonly proactiveFold?: () => Effect.Effect<Result, Failure>
         readonly recover?: (error: SessionError.Error) => Effect.Effect<Result, Failure>
       } = {
         fit: target,
@@ -722,13 +727,32 @@ export const layer = Layer.effect(
             : estimateRequest(shrink.history) <= target
               ? shrink.history
               : undefined
+        const flattened = unchanged
+          ? undefined
+          : flattenAndDropOldest(shrink.history, context, target, shrink.pinned)
+        // Option B: fold before silently dropping older exchanges from a single-pass transcript. Only a pre-flight
+        // `FOLD_UNAVAILABLE` falls through to the single-pass request; real mid-fold failures propagate directly.
+        if (
+          unchanged === undefined &&
+          rejections === 0 &&
+          !foldAttempted &&
+          foldable &&
+          shrink.proactiveFold &&
+          flattened &&
+          flattened.omitted > 0
+        ) {
+          foldAttempted = true
+          const folded = yield* Effect.result(shrink.proactiveFold())
+          if (Result.isSuccess(folded)) return folded.success
+          if (folded.failure.error !== FOLD_UNAVAILABLE.error) return yield* Effect.fail(folded.failure)
+        }
         const request =
           unchanged ??
-          flattenAndDropOldest(shrink.history, context, target)?.request ??
+          flattened?.request ??
           (rejections > 0
             ? undefined
             : asText
-              ? flattenAndDropOldest(shrink.history, context, Number.POSITIVE_INFINITY)?.request
+              ? flattenAndDropOldest(shrink.history, context, Number.POSITIVE_INFINITY, shrink.pinned)?.request
               : shrink.history)
         if (!request) {
           const error: SessionError.Error = {
@@ -794,7 +818,7 @@ export const layer = Layer.effect(
     })
 
     /** Shared prefix and exchange-grouping helper for `flattenAndDropOldest` and `foldChunks`. */
-    const transcriptParts = (request: LLMRequest, context: SessionContext.Loaded) => {
+    const transcriptParts = (request: LLMRequest, context: SessionContext.Loaded, pinned = 0) => {
       const previous = previousCompaction(context.messages)
       const end =
         request.messages.findLastIndex(
@@ -805,11 +829,16 @@ export const layer = Layer.effect(
       const summary = previous !== undefined && !SessionHistory.isNativeCompaction(previous) ? previous : undefined
       // TODO: Read the previous summary from the hooked request once it no longer merges summary and recent into one
       // message. Until then it is rebuilt from storage, which drops a compaction hook's edits to that message.
-      const lead = summary
-        ? toLLMMessages([{ ...summary, metadata: { ...summary.metadata, recent: "" } }], context.model.ref)
-        : request.messages.slice(0, end)
-      const recent = summary ? SessionRecentText.kept(summary) : ""
-      const groups = request.messages.slice(end).reduce<Message[][]>((acc, message) => {
+      // `pinned > 0` means the running fold seed already subsumed any prior text checkpoint, so do not replay it.
+      const baseLead =
+        summary && pinned === 0
+          ? toLLMMessages([{ ...summary, metadata: { ...summary.metadata, recent: "" } }], context.model.ref)
+          : request.messages.slice(0, end)
+      // `pinned` protects leading non-compaction messages (such as a running fold seed) from being shortened or omitted.
+      const pinnedLead = pinned > 0 ? request.messages.slice(end, end + pinned) : []
+      const lead = pinnedLead.length > 0 ? [...baseLead, ...pinnedLead] : baseLead
+      const recent = summary && pinned === 0 ? SessionRecentText.kept(summary) : ""
+      const groups = request.messages.slice(end + pinned).reduce<Message[][]>((acc, message) => {
         if (message.role === "user" || acc.length === 0) acc.push([message])
         else acc[acc.length - 1].push(message)
         return acc
@@ -819,10 +848,11 @@ export const layer = Layer.effect(
 
     /**
      * Summarizes a history too large for one request by folding it in order: `[chunk 1] -> seed 1`,
-     * `[seed 1, chunk 2] -> seed 2`, ... Exchanges follow `flattenAndDropOldest`'s grouping so a tool call and its
-     * result always stay together; one that exceeds `chunkRoom` degrades and clips rather than being dropped, and the
-     * newest exchange is never omitted. Every chunk runs through `deliver` without `recover`, which
-     * prevents recursion and inherits the retry policy, output fitting, template check, and usage accounting.
+     * `[seed 1, chunk 2] -> seed 2`, ... Each chunk is sized dynamically from the actual remaining room after the
+     * previous chunk's summary seed, and the seed is pinned inside `deliver` so overflow retries can shrink only the
+     * current chunk and never silently drop prior summaries. Every chunk runs through `deliver` without `recover` or
+     * `proactiveFold`, preventing recursion and inheriting the retry policy, output fitting, template check, and usage
+     * accounting.
      */
     const foldChunks = (
       trigger: Trigger,
@@ -845,9 +875,7 @@ export const layer = Layer.effect(
         const base = estimateRequest({ system: history.system, tools: [], messages: lead })
         const systemTokens = estimateRequest({ system: history.system, tools: [], messages: [] })
         const room = Math.min(budget, summaryRoom(context.model.limit, prepared.request.maxTokens)) - overhead
-        const seedReserve = Math.min(RESERVE_MIN, Math.floor(Math.max(0, room) / 4))
-        const chunkRoom = room - base - seedReserve
-        if (chunkRoom <= 0) return yield* Effect.fail(FOLD_UNAVAILABLE)
+        if (room <= base) return yield* Effect.fail(FOLD_UNAVAILABLE)
 
         const entries: Array<{ readonly recent?: string; readonly messages?: ReadonlyArray<Message> }> = [
           ...(recent ? [{ recent }] : []),
@@ -868,8 +896,8 @@ export const layer = Layer.effect(
           }
           return clipTo(text, 1)
         }
-        const render = (entry: (typeof entries)[number]) => {
-          if (entry.recent !== undefined) return fitClip(entry.recent, chunkRoom)
+        const render = (entry: (typeof entries)[number], limit: number) => {
+          if (entry.recent !== undefined) return fitClip(entry.recent, limit)
           const messages = entry.messages ?? []
           let fallback = ""
           for (const level of TRANSCRIPT_LEVELS.slice(0, OMITTED)) {
@@ -878,46 +906,55 @@ export const layer = Layer.effect(
               .filter(Boolean)
               .join("\n")
             if (!text) continue
-            if (size(text) <= chunkRoom) return text
+            if (size(text) <= limit) return text
             fallback = text
           }
-          return fallback ? fitClip(fallback, chunkRoom) : ""
+          return fallback ? fitClip(fallback, limit) : ""
         }
 
-        const chunks: string[] = []
-        let current = ""
-        for (const entry of entries) {
-          const text = render(entry)
-          if (!text) continue
-          const next = current ? `${current}\n\n${text}` : text
-          if (current && size(next) > chunkRoom) {
-            chunks.push(current)
-            current = text
-          } else {
-            current = next
-          }
-        }
-        if (current) chunks.push(current)
-        if (chunks.length <= 1) return yield* Effect.fail(FOLD_UNAVAILABLE)
-
+        const preparedSize = estimateRequest(prepared.request)
+        let cursor = 0
         let seed: string | undefined
         let last: Result | undefined
-        for (let index = 0; index < chunks.length; index++) {
-          const chunk = chunks[index]
-          const isFinal = index === chunks.length - 1
+        while (cursor < entries.length) {
           // Once chunk 1 has absorbed a prior text checkpoint into `seed`, stop replaying the stale `lead`.
           const prefix = seed !== undefined && summary !== undefined ? [] : lead
           const prefixTokens = seed !== undefined && summary !== undefined ? systemTokens : base
-          if (seed !== undefined && prefixTokens + size(seed) + size(chunk) > room) {
+          const seedTokens = seed === undefined ? 0 : size(seed)
+          const available = room - prefixTokens - seedTokens
+          if (available <= 0) return yield* Effect.fail(FOLD_UNAVAILABLE)
+
+          // Reserve room for the summary seed only on the first chunk; later chunks adapt to the actual seed length.
+          const chunkRoom =
+            seed === undefined ? Math.max(1, available - Math.min(RESERVE_MIN, Math.floor(available / 4))) : available
+          let chunk = ""
+          while (cursor < entries.length) {
+            const text = render(entries[cursor], chunkRoom)
+            if (!text) {
+              cursor++
+              continue
+            }
+            const next = chunk ? `${chunk}\n\n${text}` : text
+            if (chunk && size(next) > chunkRoom) break
+            chunk = next
+            cursor++
+          }
+          if (!chunk) {
+            if (cursor >= entries.length) break
             return yield* Effect.fail(FOLD_UNAVAILABLE)
           }
+          // Everything fit inside a single chunk before any fold call; let the caller stay on the single-pass path.
+          if (seed === undefined && cursor >= entries.length) return yield* Effect.fail(FOLD_UNAVAILABLE)
+
+          const isFinal = cursor >= entries.length
           const messages =
             seed === undefined ? [...prefix, Message.user(chunk)] : [...prefix, Message.user(seed), Message.user(chunk)]
           const request: LLMRequest = { ...history, tools: [], messages }
           const chunkTarget = Math.min(room, Math.max(0, estimateRequest(request)))
           // Keep `prepared.request` out of `deliver`'s unchanged check so the fold never sends the whole history.
-          const fit = Math.min(chunkTarget, estimateRequest(prepared.request) - 1)
+          const fit = Math.min(chunkTarget, preparedSize - 1)
           const override = seed === undefined ? undefined : updatePrompt
+          const pinned = seed === undefined ? 0 : 1
           last = yield* deliver(
             trigger,
             prepared,
@@ -926,11 +963,13 @@ export const layer = Layer.effect(
             {
               fit,
               history: request,
+              pinned,
             },
           )
           seed = last.text
         }
-        return last!
+        if (!last) return yield* Effect.fail(FOLD_UNAVAILABLE)
+        return last
       })
 
     /**
@@ -949,8 +988,9 @@ export const layer = Layer.effect(
       request: LLMRequest,
       context: SessionContext.Loaded,
       target: number,
+      pinned = 0,
     ): { readonly request: LLMRequest; readonly omitted: number } | undefined => {
-      const { lead, recent, groups } = transcriptParts(request, context)
+      const { lead, recent, groups } = transcriptParts(request, context, pinned)
 
       // A user message and everything after it, up to the next one, is one exchange. Each is rendered at every level
       // once, so shortening is running arithmetic over these sizes. The previous summary's recent part is already

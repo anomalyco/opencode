@@ -53,6 +53,7 @@ let requests: LLMRequest[] = []
 let beforeResponse: Effect.Effect<void> = Effect.void
 let reject: ((request: LLMRequest) => boolean) | undefined
 let fail: ((request: LLMRequest) => AIError | undefined) | undefined
+let respond: ((request: LLMRequest) => string) | undefined
 const model = languageModel({
   id: "summary-model",
   provider: "test",
@@ -84,7 +85,7 @@ const client = TestAI.layer({
       Stream.drain,
       Stream.concat(
         Stream.make(
-          StreamEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
+          StreamEvent.textDelta({ id: "summary", text: respond?.(request) ?? "## Objective\n- manual summary" }),
           StreamEvent.finish({
             reason: "stop",
             usage: {
@@ -2032,10 +2033,12 @@ const foldFixture = Effect.fnUntraced(function* (
   requests = []
   fail = undefined
   reject = undefined
+  respond = undefined
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       fail = undefined
       reject = undefined
+      respond = undefined
     }),
   )
   const compaction = yield* SessionCompaction.Service
@@ -2191,5 +2194,81 @@ it.effect("chunked folding keeps tool calls with their results, degrades oversiz
     expect(rendered).toContain("OUTPUTMARKER")
     expect(rendered).toContain("characters omitted")
     expect(JSON.stringify(requests.slice(5))).not.toContain("x".repeat(10_000))
+  }),
+)
+
+it.effect("chunked folding pins the running seed during overflow retry on a later chunk", () =>
+  Effect.gen(function* () {
+    const fixture = yield* foldFixture(foldHistory(250))
+    const seedMarker = "SEED_MARKER_CHUNK_1"
+    let chunkCalls = 0
+    let rejectedSecond = false
+    reject = (request) => {
+      const hasUpdate = JSON.stringify(request.messages).includes("Update the existing checkpoint")
+      if (hasUpdate && !rejectedSecond) {
+        rejectedSecond = true
+        return true
+      }
+      return false
+    }
+    respond = (request) => {
+      chunkCalls++
+      if (chunkCalls === 1) return `## Objective\n- ${seedMarker}`
+      const kept = JSON.stringify(request.messages).includes(seedMarker)
+      return `## Objective\n- RELAYED_${chunkCalls} ${kept ? "KEPT_SEED" : "LOST_SEED"}`
+    }
+
+    expect(yield* fixture.run()).toEqual({ status: "completed" })
+    expect(rejectedSecond).toBe(true)
+    const updateRequests = requests.filter((request) =>
+      JSON.stringify(request.messages).includes("Update the existing checkpoint"),
+    )
+    expect(updateRequests.length).toBeGreaterThanOrEqual(2)
+    // After chunk 2 hits overflow and shrinks, the running seed from chunk 1 must remain pinned intact.
+    const retried = updateRequests[1]
+    expect(JSON.stringify(retried.messages)).toContain(seedMarker)
+    expect(JSON.stringify(retried.messages)).not.toContain("older exchange omitted")
+    const stored = yield* (yield* SessionStore.Service).context(fixture.session.id)
+    const summary = stored.find((message) => message.type === "compaction")?.summary
+    expect(summary).toContain("KEPT_SEED")
+    expect(summary).not.toContain("LOST_SEED")
+  }),
+)
+
+it.effect("chunked folding adapts chunk size dynamically when the running seed exceeds the initial reserve", () =>
+  Effect.gen(function* () {
+    const fixture = yield* foldFixture(foldHistory(250))
+    const longSeed = `## Objective\n- LONG_SEED ${"s".repeat(72_000)}`
+    let chunkCalls = 0
+    respond = () => {
+      chunkCalls++
+      return chunkCalls === 1 ? longSeed : "## Objective\n- CONTINUED_AFTER_LONG_SEED"
+    }
+    expect(yield* fixture.run()).toEqual({ status: "completed" })
+    expect(yield* failedEvents(fixture.session.id)).toEqual([])
+    expect(requests.length).toBeGreaterThan(2)
+    expect(requests.some((request) => JSON.stringify(request.messages).includes("LONG_SEED"))).toBe(true)
+    expect(requests.some((request) => JSON.stringify(request.messages).includes("exchange-120-"))).toBe(true)
+  }),
+)
+
+it.effect("chunked folding drops a stale prior checkpoint after chunk 1 absorbs it into the seed", () =>
+  Effect.gen(function* () {
+    const prior = Schema.decodeUnknownSync(SessionMessage.CompactionCompleted)({
+      id: SessionMessage.ID.create(),
+      type: "compaction",
+      status: "completed",
+      reason: "manual",
+      model: { id: "summary-model", providerID: "test" },
+      summary: "## Objective\n- STALE_PRIOR_CHECKPOINT",
+      metadata: { recent: "[User]: Earlier kept question" },
+      time: { created: 0, completed: 1 },
+    })
+    const fixture = yield* foldFixture([prior, ...foldHistory(250)])
+    expect(yield* fixture.run()).toEqual({ status: "completed" })
+    expect(requests.length).toBeGreaterThan(1)
+    expect(JSON.stringify(requests[0].messages)).toContain("STALE_PRIOR_CHECKPOINT")
+    const later = requests.slice(1)
+    expect(later.every((request) => !JSON.stringify(request.messages).includes("STALE_PRIOR_CHECKPOINT"))).toBe(true)
   }),
 )
