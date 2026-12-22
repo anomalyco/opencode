@@ -405,6 +405,10 @@ const importPackage = Effect.fn("Provider.importPackage")(function* (
       if (existing) return existing
       const loaded = load()
       packages.set(entrypoint, loaded)
+      // Forget a failed load so a later call retries instead of reusing the rejection.
+      loaded.catch(() => {
+        if (packages.get(entrypoint) === loaded) packages.delete(entrypoint)
+      })
       return loaded
     },
     catch: (cause) => new LoadError({ package: specifier, cause }),
