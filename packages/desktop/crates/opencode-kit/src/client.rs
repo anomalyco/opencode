@@ -42,6 +42,7 @@ mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 pub use preview::{PreviewAbort, PreviewHttpHead};
 pub mod rewrite;
+mod spaces;
 mod sse;
 #[cfg(not(target_arch = "wasm32"))]
 mod sse_reactor;
@@ -69,6 +70,7 @@ pub use streams::verify as verify_streams;
 /// In a browser the page's own connection is the stream: nothing to verify.
 #[cfg(target_arch = "wasm32")]
 pub fn verify_streams() {}
+pub use spaces::{Space, SpaceCopy, SpaceWrite, SpaceWritten};
 pub use transcription::{
     TranscriptionModel, TranscriptionRequest, TranscriptionResult, encode_wav_pcm16_mono,
     parse_transcription_models, parse_transcription_result,

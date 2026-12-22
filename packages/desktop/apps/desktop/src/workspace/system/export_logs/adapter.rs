@@ -468,6 +468,7 @@ mod imp {
             st.mobile_titlebar.name().into(),
         );
         s.insert("snoozeTabs".into(), st.snooze_tabs().into());
+        s.insert("syncSidebar".into(), st.sync_sidebar().into());
         s.insert(
             "newNavigation".into(),
             json!({

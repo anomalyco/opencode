@@ -49,9 +49,23 @@ fn save(s: &App) {
 }
 
 pub fn update(s: &mut App, f: impl FnOnce(&mut PinsDoc) -> bool) {
+    let before = crate::shell::sidebar_sync::before(s);
     if f(&mut state_mut(s).doc) {
         save(s);
+        if let Some(before) = before {
+            crate::shell::sidebar_sync::changed(s, &before);
+        }
     }
+}
+
+/// Shows `pins`, as the shared sidebar has them. Whether anything changed.
+pub(crate) fn follow(s: &mut App, pins: Vec<PinRef>) -> bool {
+    if state(s).doc.refs().eq(pins.iter()) {
+        return false;
+    }
+    state_mut(s).doc.items = pins.into_iter().map(PinItem::Session).collect();
+    save(s);
+    true
 }
 
 pub fn is_current(s: &App, r: &PinRef) -> bool {

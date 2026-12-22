@@ -1,0 +1,14 @@
+[package]
+name = "opencode-sidebar"
+version = "0.0.1"
+description = "The shared sidebar's format and rules, free of network, storage and UI"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+getrandom = "0.4"
+serde_json.workspace = true
+
+[lints]
+workspace = true

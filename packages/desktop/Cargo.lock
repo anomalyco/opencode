@@ -1056,6 +1056,7 @@ dependencies = [
  "opencode-runtime",
  "opencode-search",
  "opencode-servers",
+ "opencode-sidebar",
  "opencode-storage",
  "opencode-ui",
  "procwatch",
@@ -1892,6 +1893,14 @@ version = "0.0.1"
 dependencies = [
  "opencode-kit",
  "rune-core",
+ "serde_json",
+]
+
+[[package]]
+name = "opencode-sidebar"
+version = "0.0.1"
+dependencies = [
+ "getrandom 0.4.3",
  "serde_json",
 ]
 

@@ -1,0 +1,313 @@
+//! Experimental › Sync sidebar: every app connected to a server shows the same sidebar. The server
+//! keeps it in one space (`opencode_sidebar` has the format and the rules), and this follows that
+//! space on every listed server. Pinned sessions are the first part of it (`pins`).
+//!
+//! The first time a server is followed, what this app has and the shared sidebar lacks is added to
+//! it. From then on the shared one decides. Edits show at once, wait here until the server has
+//! them, and are kept across restarts. Off, nothing here runs and the sidebar is this app's alone.
+
+#![forbid(unsafe_code)]
+
+mod pins;
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::{Rc, Weak};
+
+use opencode_kernel::{Feature, KernelBuilder, Slot};
+use opencode_kit::client::{Space, SpaceCopy, SpaceWritten};
+use opencode_kit::servers::ServerKey;
+use opencode_sidebar::{Change, Entries, SPACE};
+use serde_json::{Value, json};
+
+use crate::App;
+use crate::servers::runtime;
+use crate::windows::peer::ServerPeer;
+
+pub use pins::{before, changed};
+
+const GLOBAL: &str = "opencode.global.dat";
+/// What each followed server last held, and the edits it doesn't have yet.
+const ROW: &str = "sidebar.shared";
+
+/// The version of the shared sidebar the window shows.
+static SHOWN: Slot<u64> = Slot::new();
+
+/// A server's shared sidebar, kept across restarts.
+#[derive(Default)]
+struct Joined {
+    copy: SpaceCopy,
+    /// Edits the server doesn't have yet, oldest first.
+    waiting: Vec<Change>,
+}
+
+impl Joined {
+    /// The server's copy with the waiting edits on top.
+    fn shown(&self) -> Entries {
+        let mut entries = self.copy.entries.clone();
+        for change in &self.waiting {
+            opencode_sidebar::apply(&mut entries, change);
+        }
+        entries
+    }
+}
+
+/// Whether edits can go to a server.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Not caught up with the server, so nothing is sent.
+    Behind,
+    Ready,
+    /// A write went missing: the next one waits for a new edit or connection.
+    Held,
+}
+
+/// The connection to one server's space.
+struct Link {
+    key: ServerKey,
+    peer: Weak<ServerPeer>,
+    space: Space,
+    phase: Phase,
+    /// How many of the waiting edits the write on its way covers.
+    sent: usize,
+}
+
+struct Shared {
+    /// By server. A server is here once this app's own sidebar went into its space.
+    servers: BTreeMap<ServerKey, Joined>,
+    links: Vec<Link>,
+    /// The listed servers `links` were made for, once each had a stream.
+    linked: Option<u64>,
+    /// Changes whenever `servers` does.
+    version: u64,
+    /// The version in storage.
+    saved: u64,
+}
+
+enum Sync {
+    Off,
+    On(Box<Shared>),
+}
+
+thread_local! {
+    static SYNC: RefCell<Sync> = const { RefCell::new(Sync::Off) };
+}
+
+/// Runs `f` on the shared sidebar, when it syncs.
+fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
+    SYNC.with_borrow_mut(|sync| match sync {
+        Sync::On(shared) => Some(f(shared)),
+        Sync::Off => None,
+    })
+}
+
+pub struct SidebarSyncFeature;
+
+impl Feature<App> for SidebarSyncFeature {
+    fn id(&self) -> &'static str {
+        "feature.sidebar-sync"
+    }
+
+    fn register(&self, builder: &mut KernelBuilder<App>) {
+        builder.register_slot(&SHOWN);
+        builder.schedule(crate::tick::stage::REACT_SHELL, "sidebar-sync.poll", |s, _, _| poll(s));
+    }
+}
+
+/// Follows the listed servers while the switch is on. True when the window's sidebar changed.
+fn poll(s: &mut App) -> bool {
+    if !s.live() || !crate::storage::is_ready() {
+        return false;
+    }
+    switch(s);
+    let now = *s.now_ms;
+    let new = with_shared(|shared| {
+        shared.link();
+        shared.hear(now)
+    });
+    let Some(new) = new else { return false };
+    for server in new {
+        pins::join(s, server, now);
+    }
+    with_shared(Shared::send);
+    follow(s)
+}
+
+/// Turns syncing on or off with the setting.
+fn switch(s: &mut App) {
+    let on = s.settings.sync_sidebar();
+    SYNC.with_borrow_mut(|sync| match (std::mem::replace(sync, Sync::Off), on) {
+        (Sync::Off, false) => {}
+        (Sync::On(shared), true) => *sync = Sync::On(shared),
+        (Sync::Off, true) => *sync = Sync::On(Box::new(Shared::load())),
+        (Sync::On(shared), false) => {
+            for link in shared.links {
+                link.space.close();
+            }
+            // What changes here while it's off counts as this app's own the next time it's on.
+            if s.persists() {
+                crate::storage::delete(GLOBAL, ROW);
+            }
+        }
+    });
+}
+
+/// Shows the shared sidebar's newest version in the window. Whether anything changed.
+fn follow(s: &mut App) -> bool {
+    let Some(version) = with_shared(|shared| shared.version) else { return false };
+    if *s.kernel.slots.untracked(&SHOWN) == version {
+        return false;
+    }
+    *s.kernel.slots.get_mut(&SHOWN) = version;
+    if s.persists() {
+        with_shared(Shared::save);
+    }
+    pins::follow(s)
+}
+
+impl Shared {
+    fn load() -> Shared {
+        let mut servers = BTreeMap::new();
+        let row = crate::storage::json(GLOBAL, ROW).unwrap_or_default();
+        for (key, saved) in row.as_object().into_iter().flatten() {
+            servers.insert(ServerKey::new(key), from_json(saved));
+        }
+        // Versions start above what a window that never followed shows.
+        Shared { servers, links: Vec::new(), linked: None, version: 1, saved: 1 }
+    }
+
+    fn save(&mut self) {
+        if self.saved == self.version {
+            return;
+        }
+        self.saved = self.version;
+        let row: serde_json::Map<String, Value> = self.servers.iter().map(|(key, joined)| (key.as_str().to_owned(), to_json(joined))).collect();
+        crate::storage::set_json(GLOBAL, ROW, &Value::Object(row));
+    }
+
+    /// Keeps one link for each listed server's stream.
+    fn link(&mut self) {
+        let version = runtime::version();
+        if self.linked == Some(version) && self.links.iter().all(|l| l.peer.strong_count() > 0) {
+            return;
+        }
+        self.linked = Some(version);
+        let mut old = std::mem::take(&mut self.links);
+        for listed in runtime::listed() {
+            if listed.signed_out {
+                continue;
+            }
+            let Some(peer) = runtime::peer(&listed.key) else {
+                // No window has joined it yet: look again next time.
+                self.linked = None;
+                continue;
+            };
+            let same = |l: &Link| l.peer.upgrade().is_some_and(|p| Rc::ptr_eq(&p, &peer));
+            // Another name of a server already followed.
+            if self.links.iter().any(same) {
+                continue;
+            }
+            if let Some(at) = old.iter().position(|l| l.key == listed.key && same(l)) {
+                self.links.push(old.swap_remove(at));
+                continue;
+            }
+            let copy = self.servers.get(&listed.key).map(|joined| joined.copy.clone());
+            let space = peer.space(listed.server.clone(), SPACE, copy);
+            self.links.push(Link { key: listed.key, peer: Rc::downgrade(&peer), space, phase: Phase::Behind, sent: 0 });
+        }
+        for link in old {
+            link.space.close();
+        }
+    }
+
+    /// Takes what the servers said. Returns the ones caught up with for the first time.
+    fn hear(&mut self, now: i64) -> Vec<ServerKey> {
+        let mut new = Vec::new();
+        for link in &mut self.links {
+            let (heard, written) = link.space.poll();
+            if !heard {
+                continue;
+            }
+            let joined = self.servers.get_mut(&link.key);
+            let Some(joined) = joined else {
+                if link.space.live() {
+                    new.push(link.key.clone());
+                    link.phase = Phase::Ready;
+                }
+                continue;
+            };
+            if let Some(copy) = link.space.copy()
+                && joined.copy != *copy
+            {
+                joined.copy = copy.clone();
+                self.version += 1;
+            }
+            if let Some(written) = written {
+                let sent = std::mem::take(&mut link.sent);
+                match written {
+                    SpaceWritten::Done | SpaceWritten::Refused => {
+                        joined.waiting.drain(..sent);
+                        self.version += 1;
+                    }
+                    SpaceWritten::Lost => link.phase = Phase::Held,
+                }
+            }
+            if !link.space.live() {
+                link.phase = Phase::Behind;
+            } else if link.phase == Phase::Behind {
+                link.phase = Phase::Ready;
+                joined.waiting.extend(opencode_sidebar::expired(&joined.copy.entries, now));
+            }
+        }
+        new
+    }
+
+    /// Adds edits of `server`'s sidebar.
+    fn edit(&mut self, server: &ServerKey, changes: Vec<Change>) {
+        let Some(joined) = self.servers.get_mut(server) else { return };
+        joined.waiting.extend(changes);
+        self.version += 1;
+        if let Some(link) = self.links.iter_mut().find(|l| l.key == *server && l.phase == Phase::Held) {
+            link.phase = Phase::Ready;
+        }
+    }
+
+    /// Sends each server the edits that wait for it, one write at a time.
+    fn send(&mut self) {
+        for link in &mut self.links {
+            let Some(joined) = self.servers.get_mut(&link.key) else { continue };
+            while link.phase == Phase::Ready && !link.space.writing() && !joined.waiting.is_empty() {
+                let (writes, covered) = opencode_sidebar::next_write(&joined.copy.entries, &joined.waiting);
+                if writes.is_empty() {
+                    // The server already has these, or something newer.
+                    joined.waiting.drain(..covered);
+                    self.version += 1;
+                    continue;
+                }
+                link.sent = covered;
+                link.space.write(writes);
+            }
+        }
+    }
+}
+
+fn to_json(joined: &Joined) -> Value {
+    let waiting: Vec<Value> = joined.waiting.iter().map(|c| json!({ "key": c.key, "fields": c.fields, "at": c.at })).collect();
+    json!({ "cursor": joined.copy.cursor, "entries": joined.copy.entries, "waiting": waiting })
+}
+
+fn from_json(v: &Value) -> Joined {
+    let mut joined = Joined::default();
+    joined.copy.cursor = v["cursor"].as_str().unwrap_or_default().to_owned();
+    for (key, value) in v["entries"].as_object().into_iter().flatten() {
+        if let Some(value) = value.as_str() {
+            joined.copy.entries.insert(key.clone(), value.to_owned());
+        }
+    }
+    for change in v["waiting"].as_array().into_iter().flatten() {
+        if let (Some(key), Some(at)) = (change["key"].as_str(), change["at"].as_i64()) {
+            joined.waiting.push(Change { key: key.to_owned(), fields: change["fields"].as_object().cloned(), at });
+        }
+    }
+    joined
+}
