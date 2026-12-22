@@ -115,7 +115,7 @@ impl FindSplit {
 #[rune::split("find")]
 pub(crate) async fn load_find_module() -> FindModule {
     #[cfg(target_arch = "wasm32")]
-    opencode_search::install_unicode_ops(opencode_search::default_unicode_ops());
+    crate::workspace::search::unicode_split::request_unicode_ops();
     build_module()
 }
 
@@ -313,6 +313,7 @@ fn request_load_inner(s: &mut App, pending: Option<PendingOpen>, tx: &mut Tx) {
             LoadPhase::Requested { .. } | LoadPhase::Initialized => {}
         }
         if let LoadPhase::Requested { retry } = st.phase {
+            crate::workspace::search::unicode_split::request_unicode_ops();
             if st.slot.is_idle() {
                 changed |= st.slot.load(tx);
             } else if retry && st.slot.is_failed() {
@@ -443,7 +444,7 @@ pub(crate) fn poll_load(s: &mut App, tx: &mut Tx) -> bool {
             }
         }
         changed |= st.slot.poll(tx);
-        if let Some(module) = st.slot.value().copied() {
+        if let Some(module) = st.slot.value().copied() && crate::workspace::search::unicode_split::wait_settled(wake_app) {
             let became_ready = st.phase != LoadPhase::Initialized;
             if became_ready {
                 st.phase = LoadPhase::Initialized;
