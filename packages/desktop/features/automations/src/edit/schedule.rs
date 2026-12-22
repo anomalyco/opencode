@@ -7,7 +7,11 @@ use opencode_kit::model::{AutomationInfo, AutomationTrigger};
 use rune::TextEdit;
 use rune_kit::{DateTimeFieldState, DateTimeValue, DateValue, NumberFieldState, TimeFieldState, TimeValue};
 
-use super::super::format::{at_trigger_instant, instant_input, parse_cron_field, parse_iso_instant};
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::format::{at_trigger_instant, parse_cron_field, parse_iso_instant};
+use super::super::format::instant_input;
+#[cfg(target_arch = "wasm32")]
+use super::split_bridge::{at_trigger_instant, parse_cron_field, parse_iso_instant};
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
