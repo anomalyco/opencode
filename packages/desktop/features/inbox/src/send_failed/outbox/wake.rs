@@ -13,7 +13,6 @@ const OUTBOX_TOKEN_MASK: u64 = 0x007f_ffff_ffff_ffff;
 /// Even fallback `WakeKey` (`0x0500_0000_0000_0000`, unused `token == 0` slot, LSB `0`) when a
 /// host has not joined a peer token yet or has no window waker attached.
 const OUTBOX_FALLBACK_WAKE_KEY: WakeKey = WakeKey::new(OUTBOX_WAKE_PREFIX);
-const FALLBACK_STALE_SECS: f64 = 5.0;
 
 struct FallbackWindow { key: Box<str>, entries: Vec<(Box<str>, f64)>, armed: Option<u64> }
 enum FallbackOp { None, Arm(f64), Cancel }
@@ -26,7 +25,7 @@ fn server_id(host: &dyn SendFailedHost) -> String {
     host.unsent_untracked().store.server().map(str::to_owned).or_else(|| host.outbox_server()).unwrap_or_default()
 }
 
-fn sync_fallback(host: &dyn SendFailedHost, due: Option<f64>, now: f64, tx: &mut Tx) {
+fn sync_fallback(host: &dyn SendFailedHost, due: Option<f64>, tx: &mut Tx) {
     let win_present = {
         let win = tx.window_key().unwrap_or_else(|| host.window_id());
         FALLBACK.with_borrow(|ws| ws.iter().any(|w| w.key.as_ref() == win))
@@ -52,13 +51,18 @@ fn sync_fallback(host: &dyn SendFailedHost, due: Option<f64>, now: f64, tx: &mut
                 },
                 None => w.entries.retain(|(k, _)| k.as_ref() != srv.as_str()),
             }
-            if now.is_finite() {
-                w.entries.retain(|(k, d)| k.as_ref() == srv.as_str() || *d + FALLBACK_STALE_SECS >= now);
+            // Drop expired entries from other servers once `clock` reaches their deadline so a
+            // removed server cannot spin the next frame; live parked servers re-poll in
+            // `servers.background` (or via `BG_SRV_WAKE_KEY` when throttled) and re-register any
+            // new deadline, while all future deadlines (`*d > clock`, even `> 5 s` away) remain.
+            if clock.is_finite() {
+                w.entries.retain(|(k, d)| k.as_ref() == srv.as_str() || *d > clock);
             }
             let op = match w.entries.iter().map(|(_, d)| *d).reduce(f64::min) {
+                Some(_) if !clock.is_finite() => FallbackOp::None,
                 Some(at) => {
                     let bits = at.to_bits();
-                    if w.armed == Some(bits) && clock.is_finite() && clock < at {
+                    if w.armed == Some(bits) && clock < at {
                         FallbackOp::None
                     } else {
                         w.armed = Some(bits);
@@ -111,10 +115,10 @@ pub(super) fn sync(host: &dyn SendFailedHost, now: f64, slow_at: Option<f64>, wa
     if due.is_none() && !was_active && !has_fallback { return; }
     let masked = host.peer_token() & OUTBOX_TOKEN_MASK;
     if masked == 0 || host.waker().is_none() {
-        sync_fallback(host, due, now, tx);
+        sync_fallback(host, due, tx);
         return;
     }
-    if has_fallback { sync_fallback(host, None, now, tx); }
+    if has_fallback { sync_fallback(host, None, tx); }
     if due.is_none() && !was_active { return; }
     let key = WakeKey::new(OUTBOX_WAKE_PREFIX | (masked << 1));
     if let Some(at) = due { tx.wake_at_key(key, at); } else { tx.cancel_wake(key); }
