@@ -1410,33 +1410,59 @@ async fn maps_finish_reasons_refusal_details_nullable_usage_and_streamed_tools()
     assert_eq!(nat["output_tokens_details"]["start_detail"], "preserved");
     assert_eq!(nat["output_tokens_details"]["terminal_detail"], "preserved");
 
-    // Streamed tool call with partial JSON delta previews + orphaned delta ignored + settled at message_stop
-    let tools_body = sse_events(&[
-        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
-        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_1", "name": "lookup" } }),
-        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"query\"" } }),
-        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": ":\"weather\"}" } }),
-        json!({ "type": "content_block_delta", "index": 9, "delta": { "type": "input_json_delta", "partial_json": "{\"orphan\":1}" } }),
-        json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 1 } }),
-        json!({ "type": "message_stop" }),
-    ]);
-    let (client, _) = client_with_sse(tools_body);
-    let mut stream = client.stream(base_request()).await.unwrap();
-    let mut events = Vec::new();
-    while let Some(ev) = stream.next().await {
-        events.push(ev.unwrap());
+    // Streamed tool call with partial JSON delta previews + orphaned delta ignored + unclosed tool discarded at message_stop
+    for (stop_reason, expected_reason, second_delta) in [
+        ("tool_use", FinishReason::ToolCalls, Some(":\"weather\"}")),
+        ("max_tokens", FinishReason::Length, None),
+        ("refusal", FinishReason::ContentFilter, None),
+    ] {
+        let mut frames = vec![
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_1", "name": "lookup" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"query\"" } }),
+        ];
+        if let Some(delta) = second_delta {
+            frames.push(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": delta } }));
+        }
+        frames.extend([
+            json!({ "type": "content_block_delta", "index": 9, "delta": { "type": "input_json_delta", "partial_json": "{\"orphan\":1}" } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason }, "usage": { "output_tokens": 1 } }),
+            json!({ "type": "message_stop" }),
+        ]);
+        let (client, _) = client_with_sse(sse_events(&frames));
+        let mut stream = client.stream(base_request()).await.unwrap();
+        let mut events = Vec::new();
+        while let Some(ev) = stream.next().await {
+            events.push(ev.unwrap());
+        }
+        let deltas: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ToolInputDelta(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        if second_delta.is_some() {
+            assert_eq!(deltas.len(), 2);
+            assert_eq!(deltas[0].input, Some(json!({})));
+            assert_eq!(deltas[1].input, Some(json!({ "query": "weather" })));
+        } else {
+            assert_eq!(deltas.len(), 1);
+            assert_eq!(deltas[0].input, Some(json!({})));
+        }
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolInputEnd(_)
+                | StreamEvent::ToolCall(_)
+                | StreamEvent::ToolInputError(_)
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Finish(f)
+                if f.finish.reason == expected_reason
+                    && f.finish.raw.as_deref() == Some(stop_reason)
+        )));
     }
-    let deltas: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            StreamEvent::ToolInputDelta(d) => Some(d),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(deltas.len(), 2);
-    assert_eq!(deltas[0].input, Some(json!({})));
-    assert_eq!(deltas[1].input, Some(json!({ "query": "weather" })));
-    assert!(events.iter().any(|e| matches!(e, StreamEvent::ToolCall(c) if c.id == "call_1" && c.input["query"] == "weather")));
 
     // Malformed server tool input is terminal InvalidOutput
     let bad_server_tool = sse_events(&[

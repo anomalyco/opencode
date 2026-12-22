@@ -2157,32 +2157,47 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
-  it.effect("settles pending tool calls at message_stop", () =>
+  it.effect("discards unclosed tool calls at message_stop", () =>
     Effect.gen(function* () {
-      const response = yield* generateResponse(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { type: "message_start", message: { usage: { input_tokens: 5 } } },
-              {
-                type: "content_block_start",
-                index: 0,
-                content_block: { type: "tool_use", id: "call_1", name: "lookup" },
-              },
-              {
-                type: "content_block_delta",
-                index: 0,
-                delta: { type: "input_json_delta", partial_json: '{"query":"weather"}' },
-              },
-              { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 1 } },
-              { type: "message_stop" },
+      for (const [stopReason, reason, partialJson] of [
+        ["tool_use", "tool-calls", '{"query":"weather"}'],
+        ["max_tokens", "length", '{"query":"wea'],
+        ["refusal", "content-filter", ""],
+      ] as const) {
+        const response = yield* generateResponse(request).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "message_start", message: { usage: { input_tokens: 5 } } },
+                {
+                  type: "content_block_start",
+                  index: 0,
+                  content_block: { type: "tool_use", id: "call_1", name: "lookup" },
+                },
+                ...(partialJson
+                  ? [
+                      {
+                        type: "content_block_delta",
+                        index: 0,
+                        delta: { type: "input_json_delta", partial_json: partialJson },
+                      },
+                    ]
+                  : []),
+                { type: "message_delta", delta: { stop_reason: stopReason }, usage: { output_tokens: 1 } },
+                { type: "message_stop" },
+              ),
             ),
           ),
-        ),
-      )
+        )
 
-      expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: { query: "weather" } }])
-      expect(response.finish).toEqual({ reason: "tool-calls", raw: "tool_use" })
+        expect(response.toolCalls).toEqual([])
+        expect(
+          response.events.some(
+            (event) => event.type === "tool-input-end" || event.type === "tool-call" || event.type === "tool-input-error",
+          ),
+        ).toBe(false)
+        expect(response.finish).toEqual({ reason, raw: stopReason })
+      }
     }),
   )
 
