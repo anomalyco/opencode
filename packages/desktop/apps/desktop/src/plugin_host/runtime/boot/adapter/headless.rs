@@ -1,16 +1,21 @@
 //! Native headless first-screen plugin-boot gating and loaded-transcript code-block planning.
 //!
 //! Non-realtime headless runs drop `on_ready` (so `plugin_host::first_frame` never runs). Restrict
-//! synchronous built-in startup to `first_screen::plan` only for static native captures, and also
-//! include `CodeBlock` built-ins referenced by already-loaded non-cold session transcripts (such as
-//! `--scene genui` and `--live --snap`, which populate `app.transcripts` rather than
-//! `app.launch.cold_transcripts`).
+//! synchronous built-in startup to `first_screen::plan` for static native captures and queued
+//! fixture playback scenes, and also include `CodeBlock` built-ins referenced by already-loaded
+//! non-cold session transcripts (such as `--scene genui` and `--live --snap`, which populate
+//! `app.transcripts` rather than `app.launch.cold_transcripts`) or queued active-session playback
+//! events (such as `--scene genui-stream`).
 
 #![forbid(unsafe_code)]
 
+use std::collections::{BTreeMap, VecDeque};
+
 use opencode_feature_plugin_boot::host::FirstScreenPlan;
+use opencode_kit::model::{Message, Part, ProseText};
 use opencode_plugin_runtime::sources::Found;
 use rune::Tracked;
+use serde_json::Value;
 
 use crate::App;
 use crate::plugin_host::runtime::{dormant, first_screen, sources};
@@ -19,17 +24,19 @@ use crate::plugin_host::runtime::{dormant, first_screen, sources};
 /// every built-in synchronously before frame 0.
 ///
 /// Keeps writable (`--harness-writes`), profiled (`--profile-plugins`), local override
-/// (`--plugin-dir`), scripted (`--script`), inspect-socket, story-stage, playback-queued, and
-/// open overlay/suggestion launches eager so unrecorded built-ins (such as `browser`, or all
-/// built-ins under `disk_builtins` / non-English locales) never stall mid-script input frames or
-/// stay hidden on frame 0.
+/// (`--plugin-dir`), scripted (`--script`), inspect-socket, story-stage, and open
+/// overlay/suggestion launches eager so unrecorded built-ins (such as `browser`, or all built-ins
+/// under `disk_builtins` / non-English locales) never stall mid-script input frames or stay hidden
+/// on frame 0. Queued fixture playback stays eligible for planning; `extend_loaded_code_blocks`
+/// also scans queued active-session text payloads within the remaining
+/// `CODE_BLOCK_SCAN_BUDGET_BYTES` so streaming `CodeBlock` fences pre-plan before frame 0.
 pub(super) fn can_plan(app: &App) -> bool {
     !(crate::harness_writes()
         || crate::flag("--profile-plugins")
         || crate::flag("--plugin-dir")
+        || crate::arg("--plugin-dir").is_some()
         || has_interactive_arg_or_env()
         || Tracked::untracked(&app.fixture_run.stage).is_some()
-        || !Tracked::untracked(&app.fixture_run.playback).is_empty()
         || Tracked::untracked(&app.plugins).overlay.is_open()
         || app
             .kernel
@@ -106,9 +113,15 @@ fn should_defer_browser() -> bool {
     has_multi_frames && !has_static_capture
 }
 
+enum PlaybackScan {
+    Messages { messages: Vec<Message>, budget: usize },
+    OverBudget,
+}
+
 /// Adds bundled `CodeBlock` built-ins whose languages appear in an already-loaded, non-cold active
-/// session transcript so single-frame captures render plugin code blocks on frame 0 without
-/// waiting for `Wait::Next`.
+/// session transcript or in queued active-session fixture playback events (within the shared
+/// `CODE_BLOCK_SCAN_BUDGET_BYTES`) so single-frame captures and streaming playback scenes render
+/// plugin code blocks on frame 0 without waiting for `Wait::Next`.
 fn extend_loaded_code_blocks(
     app: &App,
     builtins: &[Found],
@@ -120,37 +133,34 @@ fn extend_loaded_code_blocks(
     let crate::Route::Session { id: session, .. } = Tracked::untracked(&app.route) else {
         return plan;
     };
-    if Tracked::untracked(&app.launch)
+    let has_cold = Tracked::untracked(&app.launch)
         .cold_transcripts
-        .contains_key(session.as_str())
-    {
+        .contains_key(session.as_str());
+    let messages: &[Message] = if has_cold {
+        &[]
+    } else {
+        Tracked::untracked(&app.transcripts)
+            .get(session.as_str())
+            .map_or(&[], |t| t.messages.as_slice())
+    };
+    let playback = Tracked::untracked(&app.fixture_run.playback);
+    if messages.is_empty() && playback.is_empty() {
         return plan;
     }
-    let Some(transcript) = Tracked::untracked(&app.transcripts).get(session.as_str()) else {
-        return plan;
-    };
-    let messages = transcript.messages.as_slice();
     let plugins = Tracked::untracked(&app.plugins);
+    let mut playback_scan: Option<PlaybackScan> = None;
     for id in sources::builtin_ids() {
         if plan.full.contains(&id) || !sources::contributions(id).contains(&"CodeBlock") {
             continue;
         }
         let needed = match sources::code_languages(id) {
-            Some(langs) => first_screen::messages_have_code_block(
-                messages,
-                langs,
-                first_screen::CODE_BLOCK_SCAN_BUDGET_BYTES,
-            ),
+            Some(langs) => has_code_block(messages, playback, session, langs, &mut playback_scan),
             None => builtins.iter().find(|f| f.manifest.id == id).is_none_or(|found| {
                 sources::files_hash(id, &found.origin, found.tier)
                     .and_then(|hash| plugins.dormant.kept(id, &hash))
                     .and_then(dormant::code_block_languages)
                     .is_none_or(|langs| {
-                        first_screen::messages_have_code_block(
-                            messages,
-                            &langs,
-                            first_screen::CODE_BLOCK_SCAN_BUDGET_BYTES,
-                        )
+                        has_code_block(messages, playback, session, &langs, &mut playback_scan)
                     })
             }),
         };
@@ -160,4 +170,161 @@ fn extend_loaded_code_blocks(
         }
     }
     plan
+}
+
+fn has_code_block(
+    messages: &[Message],
+    playback: &VecDeque<(f64, String, Value)>,
+    session: &str,
+    langs: &[&str],
+    cache: &mut Option<PlaybackScan>,
+) -> bool {
+    if langs.is_empty() {
+        return false;
+    }
+    if first_screen::messages_have_code_block(
+        messages,
+        langs,
+        first_screen::CODE_BLOCK_SCAN_BUDGET_BYTES,
+    ) {
+        return true;
+    }
+    if playback.is_empty() {
+        return false;
+    }
+    let scan = cache.get_or_insert_with(|| {
+        let remaining = remaining_code_block_budget(messages);
+        collect_playback_code_blocks(playback, session, remaining)
+    });
+    match scan {
+        PlaybackScan::Messages { messages, budget } => {
+            first_screen::messages_have_code_block(messages, langs, *budget)
+        }
+        PlaybackScan::OverBudget => true,
+    }
+}
+
+fn charge_part(remaining: &mut usize, part: &Part) {
+    match part {
+        Part::Text { text } => {
+            if !text.is_settled() || text.may_have_fence() {
+                *remaining = remaining.saturating_sub(text.len());
+            }
+        }
+        Part::Reasoning { text, .. } => {
+            if !text.is_settled() || text.may_have_fence() {
+                *remaining = remaining.saturating_sub(text.len());
+            }
+        }
+        Part::Tool(_) => {}
+    }
+}
+
+fn remaining_code_block_budget(messages: &[Message]) -> usize {
+    let mut remaining = first_screen::CODE_BLOCK_SCAN_BUDGET_BYTES;
+    for msg in messages {
+        match msg {
+            Message::User { text, .. } => {
+                if !text.is_settled() || text.may_have_fence() {
+                    remaining = remaining.saturating_sub(text.len());
+                }
+            }
+            Message::Assistant(a) => {
+                for part in a.parts.iter() {
+                    charge_part(&mut remaining, part);
+                }
+            }
+            Message::Note { text, step, .. } => {
+                for part in step.parts.iter() {
+                    charge_part(&mut remaining, part);
+                }
+                remaining = remaining.saturating_sub(text.len());
+            }
+            Message::Compaction(_) | Message::Notice(_) => {}
+        }
+        if remaining == 0 {
+            break;
+        }
+    }
+    remaining
+}
+
+fn push_standalone(out: &mut Vec<Message>, remaining: &mut usize, text: &str) -> bool {
+    if text.len() > *remaining {
+        return false;
+    }
+    *remaining -= text.len();
+    out.push(Message::User { id: String::new(), text: ProseText::live(text.to_owned()) });
+    true
+}
+
+/// Collects queued active-session text/markdown payloads up to `budget` bytes, concatenating
+/// `session.{text,reasoning}.delta` chunks per `(type, assistantMessageID, ordinal)` so fences
+/// split across deltas (for example opening ticks followed by the language tag) still match.
+fn collect_playback_code_blocks(
+    playback: &VecDeque<(f64, String, Value)>,
+    session: &str,
+    budget: usize,
+) -> PlaybackScan {
+    let mut remaining = budget;
+    let mut parts: BTreeMap<(&str, &str, Option<u64>), String> = BTreeMap::new();
+    let mut standalone: Vec<Message> = Vec::new();
+    for (_, ty, data) in playback {
+        if data.get("sessionID").and_then(Value::as_str) != Some(session) {
+            continue;
+        }
+        match ty.as_str() {
+            "session.text.delta" | "session.reasoning.delta" => {
+                let Some(delta) =
+                    data.get("delta").and_then(Value::as_str).filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if delta.len() > remaining {
+                    return PlaybackScan::OverBudget;
+                }
+                remaining -= delta.len();
+                let msg_id = data.get("assistantMessageID").and_then(Value::as_str).unwrap_or("");
+                let ordinal = data.get("ordinal").and_then(Value::as_u64);
+                parts.entry((ty.as_str(), msg_id, ordinal)).or_default().push_str(delta);
+            }
+            "session.text.ended" | "session.reasoning.ended" => {
+                let Some(text) =
+                    data.get("text").and_then(Value::as_str).filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let delta_ty = if ty == "session.text.ended" {
+                    "session.text.delta"
+                } else {
+                    "session.reasoning.delta"
+                };
+                let msg_id = data.get("assistantMessageID").and_then(Value::as_str).unwrap_or("");
+                let ordinal = data.get("ordinal").and_then(Value::as_u64);
+                if parts.get(&(delta_ty, msg_id, ordinal)).is_some_and(|buf| buf.as_str() == text) {
+                    continue;
+                }
+                if !push_standalone(&mut standalone, &mut remaining, text) {
+                    return PlaybackScan::OverBudget;
+                }
+            }
+            "session.prompted" | "session.user.message" => {
+                let Some(text) =
+                    data.get("text").and_then(Value::as_str).filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if !push_standalone(&mut standalone, &mut remaining, text) {
+                    return PlaybackScan::OverBudget;
+                }
+            }
+            _ => {}
+        }
+    }
+    standalone.extend(
+        parts
+            .into_values()
+            .map(|text| Message::User { id: String::new(), text: ProseText::live(text) }),
+    );
+    PlaybackScan::Messages { messages: standalone, budget }
 }
