@@ -374,8 +374,8 @@ pub(super) fn refresh<S: PopupHost + 'static>(s: &mut S) {
     let Some(search) = s.popup().shown.as_ref().and_then(|m| m.search.clone()) else {
         return;
     };
-    let query = s.popup().query.text.clone();
-    let menu = (search.rows)(s, &query);
+    let s_ref: &S = s;
+    let menu = (search.rows)(s_ref, &s_ref.popup().query.text);
     if s.popup().shown.is_none() {
         return;
     }
