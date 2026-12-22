@@ -48,6 +48,37 @@ describe("login status", () => {
     }),
   )
 
+  it.effect("drops a startup result superseded by a chat report", () =>
+    Effect.gen(function* () {
+      const hold = Promise.withResolvers<void>()
+      const atStart = FakeClaude.expectStartup({ recording: "startup-logged-out", hold: hold.promise })
+      const claude = FakeClaude.make([atStart])
+      const status = yield* ClaudeStatus.make(FakeIO.make({ claude }), () => Effect.succeed({}))
+      const refreshing = yield* status.refresh().pipe(Effect.forkScoped)
+      yield* Effect.promise(() => claude.started(atStart))
+
+      const chat = FakeClaude.expectStartup()
+      yield* status.report({
+        type: "ready",
+        probe: {
+          version: chat.reply.claude_code_version,
+          account: chat.reply.account,
+          models: chat.reply.models,
+        },
+        fromChat: true,
+      })
+      hold.resolve()
+      yield* Fiber.join(refreshing)
+
+      const current = yield* SubscriptionRef.get(status.state)
+      expect(current.type).toBe("ready")
+      if (current.type !== "ready") throw new Error("chat state was replaced")
+      expect(current.probe.account).toEqual(chat.reply.account)
+      expect(ClaudeProbe.isLoggedIn(current.probe.account)).toBe(true)
+      claude.check()
+    }),
+  )
+
   it.effect("reports a failed startup and recovers on the next check", () =>
     Effect.gen(function* () {
       const claude = FakeClaude.make([FakeClaude.expectStartup({ exitCode: 1 }), FakeClaude.expectStartup()])

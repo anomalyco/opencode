@@ -198,7 +198,7 @@ describe("ClaudeAgentPlugin models", () => {
     }),
   )
 
-  it.live("starts with the saved list and its prices without running claude", () =>
+  it.live("starts with the saved list and its prices while refreshing it", () =>
     Effect.gen(function* () {
       const store = yield* storage
       const opus = "us.anthropic.claude-opus-4-6-v1[1m]"
@@ -208,13 +208,23 @@ describe("ClaudeAgentPlugin models", () => {
       })
       yield* listPrice(Provider.ID.amazonBedrock, "us.anthropic.claude-opus-4-6-v1")
       yield* connect
-      const claude = FakeClaude.make([])
+      const hold = Promise.withResolvers<void>()
+      const startup = FakeClaude.expectStartup({ hold: hold.promise })
+      const claude = FakeClaude.make([startup])
       yield* addPlugin(FakeIO.make({ claude }))
       const models = yield* claudeModels
       expect(models.map((model) => String(model.id))).toEqual([opus])
       expect(find(models, opus).limit.context).toBe(1_000_000)
       expect(find(models, opus).cost).toEqual(price)
-      expect(claude.runs).toHaveLength(0)
+
+      const bus = yield* Bus.Service
+      yield* bus.publish(Plugin.Event.Updated, {}, { global: true })
+      yield* Effect.promise(() => claude.started(startup))
+      expect(claude.runs).toHaveLength(1)
+      hold.resolve()
+      yield* Effect.promise(() => claude.reached(startup))
+      yield* eventually(claudeModels, (models) => models.some((model) => model.id === "sonnet"))
+      claude.check()
     }),
   )
 

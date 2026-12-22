@@ -65,7 +65,6 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
     })
   })
 
-  const checked = new Set<string>()
   yield* status.updates.pipe(
     Stream.runForEach((state) =>
       Effect.gen(function* () {
@@ -89,11 +88,8 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
               : model,
           )
         }
-        const unknown = next.models.filter(
-          (model) => !model.hidden && model.contextWindow === undefined && !checked.has(model.id),
-        )
+        const unknown = next.models.filter((model) => !model.hidden && model.contextWindow === undefined)
         if (state.type === "ready" && state.fromChat && unknown.length > 0) {
-          for (const model of unknown) checked.add(model.id)
           yield* status.refresh().pipe(Effect.forkScoped)
         }
         if (JSON.stringify(next) === JSON.stringify(current.catalog)) return
@@ -104,6 +100,19 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
     ),
     Effect.forkScoped,
   )
+
+  if (current.catalog.models.length > 0) {
+    yield* ctx.event.subscribe({ types: ["plugin.updated"] }).pipe(
+      Stream.take(1),
+      Stream.runForEach(() =>
+        Effect.gen(function* () {
+          // Activation has applied provider config. Refresh saved aliases and models after a Claude Code upgrade.
+          if (yield* ctx.integration.connection.active(ID)) yield* status.refresh()
+        }),
+      ),
+      Effect.forkScoped,
+    )
+  }
 
   // Without a saved list there is no model to pick, so the first message that would fill it can never be sent.
   if (current.catalog.models.length === 0 && (yield* ctx.integration.connection.active(ID))) {
