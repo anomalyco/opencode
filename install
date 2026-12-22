@@ -476,7 +476,7 @@ XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
 current_shell=$(basename "$SHELL")
 case $current_shell in
     fish)
-        config_files="$HOME/.config/fish/config.fish"
+        config_files="$XDG_CONFIG_HOME/fish/config.fish"
     ;;
     zsh)
         config_files="${ZDOTDIR:-$HOME}/.zshrc ${ZDOTDIR:-$HOME}/.zshenv $XDG_CONFIG_HOME/zsh/.zshrc $XDG_CONFIG_HOME/zsh/.zshenv"
@@ -509,7 +509,7 @@ if [[ "$no_modify_path" != "true" ]]; then
     if [[ -z $config_file ]]; then
         case $current_shell in
             zsh) new_config_file="${ZDOTDIR:-$HOME}/.zshrc" ;;
-            fish) new_config_file="$HOME/.config/fish/config.fish" ;;
+            fish) new_config_file="$XDG_CONFIG_HOME/fish/config.fish" ;;
             *) new_config_file="" ;;
         esac
         if [[ -n $new_config_file ]] && mkdir -p "$(dirname "$new_config_file")" 2>/dev/null && touch "$new_config_file" 2>/dev/null; then
