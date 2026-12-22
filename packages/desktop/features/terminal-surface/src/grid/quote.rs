@@ -7,13 +7,9 @@ use opencode_ui::keymap::modifier_label;
 use opencode_ui::palette::{Elevate, Pal};
 use opencode_ui::style::{OUTLINE_QUOTE, composer_fill};
 use rune::{Anim, El, Spring, TextStyle, Transition, Tx, el, icon, row, text};
-#[cfg(not(target_arch = "wasm32"))]
-use terminal::SelectionOp;
-use terminal::TerminalSnapshot;
+use terminal::{SelectionOp, TerminalSnapshot};
 
-use crate::TerminalSurfaceHost;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::ops;
+use crate::{TerminalSurfaceHost, ops};
 
 const INSTANT: Anim = Anim::INSTANT;
 const QUOTE_BUTTON: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
@@ -106,33 +102,55 @@ pub(crate) fn origin_impl(snap: &TerminalSnapshot, source: QuoteSource, cell_h: 
     Some(el().key(ORIGIN_KEY).absolute(0.0, row as f32 * cell_h).size(1.0, 1.0).inert())
 }
 
+/// How [`take_selection`] updates `TerminalTab::quote_source` when consuming a selection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum QuoteSourceMode {
+    /// Context-menu quote: leave `quote_source` untouched.
+    Preserve,
+    /// Alt-click toolbar quote: clear `quote_source` without capturing an anchor.
+    Clear,
+    /// Toolbar quote: capture an anchor at `(cell_w, cell_h)` and store it in `quote_source`.
+    Capture(f32, f32),
+}
+
+pub(crate) fn take_selection(
+    host: &mut dyn TerminalSurfaceHost,
+    wk: &str,
+    tid: &str,
+    mode: QuoteSourceMode,
+) -> Option<(String, Option<QuotePlace>)> {
+    let t = ops::terminal_tab_mut(host, wk, tid)?;
+    let text = t.session.selected_text()?;
+    let placed = match mode {
+        QuoteSourceMode::Preserve => None,
+        QuoteSourceMode::Clear => {
+            t.quote_source.set(None);
+            None
+        }
+        QuoteSourceMode::Capture(cw, ch) => {
+            // The editor opens beside the rows the quote came from (`quote.tsx`'s anchor): read
+            // where they are before the selection goes.
+            let found = place(&t.session.snapshot(), cw, ch);
+            t.quote_source.set(found.as_ref().map(|(source, _)| *source));
+            found.map(|(_, place)| place)
+        }
+    };
+    t.session.select(SelectionOp::Clear);
+    Some((text, placed))
+}
+
 fn handle_quote_press(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, cell: (f32, f32), tx: &mut Tx) {
     // The button's click opens the quote's comment editor; with Alt held it skips the comment,
     // as its tooltip says (`quote.tsx`: `skipComment: event.altKey`).
     let comment = !tx.mods().alt;
+    let mode = if comment { QuoteSourceMode::Capture(cell.0, cell.1) } else { QuoteSourceMode::Clear };
     #[cfg(target_arch = "wasm32")]
-    let Some((text, place)) = crate::split_bridge::core_ops::take_selection_quote(
-        host,
-        ws_key,
-        tab_id,
-        if comment {
-            crate::split_bridge::core_ops::QuoteSourceMode::Capture(cell.0, cell.1)
-        } else {
-            crate::split_bridge::core_ops::QuoteSourceMode::Clear
-        },
-    ) else {
+    let Some((text, place)) = crate::split_bridge::core_ops::take_selection_quote(host, ws_key, tab_id, mode) else {
         return;
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let (text, place) = {
-        let Some(t) = ops::terminal_tab_mut(host, ws_key, tab_id) else { return };
-        let Some(text) = t.session.selected_text() else { return };
-        // The editor opens beside the rows the quote came from (`quote.tsx`'s anchor): read
-        // where they are before the selection goes.
-        let place = comment.then(|| place(&t.session.snapshot(), cell.0, cell.1)).flatten();
-        t.quote_source.set(place.as_ref().map(|(source, _)| *source));
-        t.session.select(SelectionOp::Clear);
-        (text, place.map(|(_, place)| place))
+    let Some((text, place)) = take_selection(host, ws_key, tab_id, mode) else {
+        return;
     };
     // A selection whose rows can't be read still opens its editor, at the composer.
     let place = comment.then(|| place.unwrap_or_else(|| QuotePlace { bounds: super::VIEWPORT_KEY, origin: ORIGIN_KEY, boxes: Vec::new(), single: true }));

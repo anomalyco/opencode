@@ -17,9 +17,7 @@ use rune::time::Instant;
 use rune::{El, TextStyle, Tx, el, row, text};
 use terminal::{GhosttyKey, KeyInput};
 
-use crate::TerminalSurfaceHost;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::{input, ops};
+use crate::{TerminalSurfaceHost, input, ops};
 
 /// Double-tap window that promotes a one-shot `Ctrl` latch into sticky [`CtrlLatch::Locked`].
 pub const CTRL_DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(350);
@@ -286,6 +284,25 @@ fn tap_ctrl(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
     drop(host.terminal_mut().ctrl_latch.step(CtrlEvent::Tap { now }));
 }
 
+pub(crate) fn send_key_core(
+    host: &mut dyn TerminalSurfaceHost,
+    wk: &str,
+    tab_id: &str,
+    key: KeyInput,
+) -> Option<bool> {
+    let echo = key.text.clone();
+    let tab = ops::terminal_tab_untracked(host, wk, tab_id)?;
+    tab.session.interact();
+    input::reset_view(&tab.session);
+    tab.session.send_key(key);
+    if let Some(txt) = echo.as_deref()
+        && let Some(st) = tab.backend.fixture_stream()
+    {
+        st.feed(txt.as_bytes());
+    }
+    Some(!tab.session.is_attached() || tab.session.wants_reattach())
+}
+
 fn press_key(
     host: &mut dyn TerminalSurfaceHost,
     wk: &str,
@@ -305,20 +322,8 @@ fn press_key(
         return;
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let mut needs_wake = {
-        let echo = ki.text.clone();
-        let Some(tab) = ops::terminal_tab_untracked(host, wk, tab_id) else {
-            return;
-        };
-        tab.session.interact();
-        input::reset_view(&tab.session);
-        tab.session.send_key(ki);
-        if let Some(txt) = echo.as_deref()
-            && let Some(st) = tab.backend.fixture_stream()
-        {
-            st.feed(txt.as_bytes());
-        }
-        !tab.session.is_attached() || tab.session.wants_reattach()
+    let Some(mut needs_wake) = send_key_core(host, wk, tab_id, ki) else {
+        return;
     };
     host.speech_terminal_key(wk, tab_id);
     let now = host.clock();
