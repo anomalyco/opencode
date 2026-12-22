@@ -3,7 +3,6 @@
 mod trigger;
 mod widths;
 
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use opencode_ui::focus::FocusExt;
@@ -715,18 +714,18 @@ fn fade_width_frac(dist: f32) -> f32 {
 fn strip_fades(key: (usize, usize)) -> [Live<f32>; 2] {
     const CAP: usize = 32;
     thread_local! {
-        static FADES: std::cell::RefCell<VecDeque<((usize, usize), [Live<f32>; 2])>> =
-            const { std::cell::RefCell::new(VecDeque::new()) };
+        static FADES: std::cell::RefCell<Vec<((usize, usize), [Live<f32>; 2])>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
     FADES.with_borrow_mut(|entries| {
         if let Some((_, pair)) = entries.iter().find(|(k, _)| *k == key) {
             return pair.clone();
         }
         if entries.len() >= CAP {
-            entries.pop_front();
+            entries.remove(0);
         }
         let pair = [Live::new(0.0), Live::new(0.0)];
-        entries.push_back((key, pair.clone()));
+        entries.push((key, pair.clone()));
         pair
     })
 }
