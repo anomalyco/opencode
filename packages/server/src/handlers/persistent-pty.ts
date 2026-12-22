@@ -311,7 +311,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
               const data = typeof message === "string" ? Buffer.from(message) : message
               if (!framedInput)
                 return pty
-                  .input(ctx.params.ptyID, attachmentID, attachment.info.size.cols, attachment.info.size.rows, data)
+                  .input(attachment.info, attachmentID, attachment.info.size.cols, attachment.info.size.rows, data)
                   .pipe(Effect.ignore)
               if (data.byteLength < 5) return Effect.void
               const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
@@ -320,7 +320,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
               const rows = view.getUint16(3)
               if ((type !== 0 && type !== 1) || cols === 0 || rows === 0) return Effect.void
               if (type === 0) return pty.control(ctx.params.ptyID, attachmentID, cols, rows).pipe(Effect.ignore)
-              return pty.input(ctx.params.ptyID, attachmentID, cols, rows, data.subarray(5)).pipe(Effect.ignore)
+              return pty.input(attachment.info, attachmentID, cols, rows, data.subarray(5)).pipe(Effect.ignore)
             },
             detach: () => attachment?.detach(),
             // Clients ignore text messages they do not know, so this only keeps a proxy from dropping an idle terminal.

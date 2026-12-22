@@ -88,6 +88,34 @@ describe("PersistentPty session cleanup", () => {
   )
 })
 
+describe("PersistentPty input", () => {
+  it.live("sends a typed key to an attached terminal without looking it up first", () =>
+    Effect.gen(function* () {
+      const daemon = yield* fakeDaemon()
+      yield* Effect.gen(function* () {
+        const pty = yield* PersistentPty.Service
+        const directory = yield* tmpdirScoped()
+        const sessionID = Session.ID.make("ses_input")
+        const terminal = yield* pty.create(sessionID, { args: [], cwd: directory.path, title: "test", env: {} })
+        const attachment = yield* pty.attach(terminal.id, {
+          cursor: 0,
+          attachmentID: "att",
+          role: "controller",
+          onEvent: () => {},
+          onEnd: () => {},
+        })
+        daemon.ops.length = 0
+
+        yield* pty.input(attachment.info, "att", 80, 24, Buffer.from("l"))
+        yield* pty.input(attachment.info, "att", 80, 24, Buffer.from("s"))
+
+        expect(daemon.ops).toEqual(["input", "input"])
+        attachment.detach()
+      }).pipe(Effect.provide(layer(daemon)))
+    }),
+  )
+})
+
 describe("PersistentPty rename", () => {
   it.live("renames a terminal, publishes the update and clears the user title", () =>
     Effect.gen(function* () {

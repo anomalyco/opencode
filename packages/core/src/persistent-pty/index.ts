@@ -147,13 +147,14 @@ export interface Interface {
     cols: number,
     rows: number,
   ) => Effect.Effect<void, NotFoundError | UnavailableError>
+  /** Takes the attached terminal rather than its ID: looking it up makes the daemon scan `/proc` on Linux, per key. */
   readonly input: (
-    id: Pty.ID,
+    terminal: Pick<Info, "id" | "sessionID">,
     attachmentID: string,
     cols: number,
     rows: number,
     data: Uint8Array,
-  ) => Effect.Effect<void, NotFoundError | UnavailableError>
+  ) => Effect.Effect<void, UnavailableError>
   readonly rename: (id: Pty.ID, title: string | null) => Effect.Effect<Info, NotFoundError | UnavailableError>
   readonly snapshot: (id: Pty.ID) => Effect.Effect<Snapshot, NotFoundError | UnavailableError>
   readonly read: (sessionID: Session.ID, lines?: number) => Effect.Effect<ReadResult | null, UnavailableError>
@@ -214,7 +215,7 @@ const makeLayer = (options: Options = {}) =>
       })
 
       const get = Effect.fnUntraced(function* (id: Pty.ID) {
-        // Any ID that is not one of ours names no terminal; every other method looks the terminal up here first.
+        // Any ID that is not one of ours names no terminal; every method that takes an ID looks it up here first.
         const parsed = parseID(id)
         const found =
           parsed === undefined ? undefined : yield* lookup(daemon, parsed).pipe(Effect.mapError(unavailable))
@@ -257,22 +258,27 @@ const makeLayer = (options: Options = {}) =>
       })
 
       // Sends a terminal command that answers "ok" and marks the terminal as its session's current one.
-      const command = (id: Pty.ID, op: string, body: object) =>
+      const command = (terminal: Pick<Info, "id" | "sessionID">, op: string, body: object) =>
         Effect.gen(function* () {
-          const terminal = yield* get(id)
-          const response = yield* request(daemon, { op, id: fromID(id), ...body })
+          const response = yield* request(daemon, { op, id: fromID(terminal.id), ...body })
           if (response.type !== "ok") return yield* unexpected(response)
-          current.set(terminal.sessionID, id)
+          current.set(terminal.sessionID, terminal.id)
         })
 
       const resize = (id: Pty.ID, cols: number, rows: number, attachmentID?: string) =>
-        command(id, "resize", { attachment_id: attachmentID ?? null, cols, rows })
+        get(id).pipe(
+          Effect.flatMap((terminal) =>
+            command(terminal, "resize", { attachment_id: attachmentID ?? null, cols, rows }),
+          ),
+        )
 
       const control = (id: Pty.ID, attachmentID: string, cols: number, rows: number) =>
-        command(id, "control", { attachment_id: attachmentID, cols, rows })
+        get(id).pipe(
+          Effect.flatMap((terminal) => command(terminal, "control", { attachment_id: attachmentID, cols, rows })),
+        )
 
-      const input = (id: Pty.ID, attachmentID: string, cols: number, rows: number, data: Uint8Array) =>
-        command(id, "input", {
+      const input: Interface["input"] = (terminal, attachmentID, cols, rows, data) =>
+        command(terminal, "input", {
           attachment_id: attachmentID,
           cols,
           rows,
