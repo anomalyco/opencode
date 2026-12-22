@@ -425,7 +425,7 @@ const TypedAnthropicEvent = Schema.StructWithRest(
   Schema.Struct({
     type: Schema.String,
     index: Schema.optional(Schema.Number),
-    incomplete: Schema.optional(Schema.Boolean),
+    incomplete: optionalNull(Schema.Boolean),
     message: Schema.optional(
       Schema.StructWithRest(Schema.Struct({ usage: Schema.optional(AnthropicUsage) }), [JsonObject]),
     ),

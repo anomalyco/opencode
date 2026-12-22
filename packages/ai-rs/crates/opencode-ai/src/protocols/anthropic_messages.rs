@@ -2981,7 +2981,7 @@ impl ParserState {
             Some(v) => Some(v.as_u64().ok_or_else(|| self.invalid_event_raw(raw_str))? as usize),
         };
         let incomplete = match obj.get("incomplete") {
-            None => false,
+            None | Some(Value::Null) => false,
             Some(v) => v.as_bool().ok_or_else(|| self.invalid_event_raw(raw_str))?,
         };
 
