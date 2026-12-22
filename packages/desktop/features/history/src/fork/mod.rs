@@ -89,7 +89,7 @@ pub struct ForkState {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct ForkCacheKey { transcript: TranscriptStamp, shown: usize, locale_tag: &'static str, full_label: &'static str, sys_locale: usize }
+struct ForkCacheKey { transcript: TranscriptStamp, shown: usize, older: bool, locale_tag: &'static str, full_label: &'static str, sys_locale: usize }
 
 struct ForkCache {
     key: ForkCacheKey, session: Box<str>, revert: Option<Box<str>>,
@@ -186,6 +186,10 @@ pub trait ForkHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + ope
     fn upsert_session_front(&mut self, session: SessionInfo);
     /// Loaded transcript for `session`, if any.
     fn transcript(&self, session: &str) -> Option<&Transcript>;
+    /// Whether `session` still has older history pages above its loaded transcript.
+    fn more_above(&self, _session: &str) -> bool {
+        false
+    }
     /// Monotonic summary version of `session`'s transcript (invariant across pure assistant
     /// text/reasoning streaming deltas, advancing on every message/user/tool/step/cold/unaccounted
     /// write). `None` skips transcript-backed option caching on standalone hosts.
@@ -256,10 +260,21 @@ fn is_root_session(host: &dyn ForkHost, session: &str) -> bool {
 fn has_visible_user_message(host: &dyn ForkHost, session: &str) -> bool {
     let revert = host.session(session).and_then(SessionInfo::revert);
     let Some(t) = host.transcript(session) else { return false };
+    if older_prompts(host, session, t, revert) {
+        return true;
+    }
     match revert {
         None => t.has_user_message(),
         Some(b) => !t.visible_user_message_ids(Some(b)).is_empty(),
     }
+}
+
+/// Whether `session` has prompts in older pages not read yet that a staged `revert` keeps.
+/// Those pages sit before every loaded message, and a session opens with its first prompt, so a
+/// loaded window holding no user message (a long assistant-only tail) still has history to fork
+/// (`opencode#75047`). Under a revert, only when its boundary is loaded (so they sit before it).
+fn older_prompts(host: &dyn ForkHost, session: &str, t: &Transcript, revert: Option<&str>) -> bool {
+    host.more_above(session) && revert.is_none_or(|b| t.contains_id(b))
 }
 
 /// Whether `/fork` and `⌘K → Fork from message` are enabled on the open session.
@@ -485,8 +500,10 @@ pub fn messages(host: &dyn ForkHost) -> Vec<ForkableMessage> {
     messages_from(t, t.visible_len(revert), opencode_i18n::system_locale())
 }
 
-fn prepend_full(msgs: Vec<ForkableMessage>, full_label: &str) -> Vec<ForkableMessage> {
-    if msgs.is_empty() { return msgs; }
+/// `older`: prompts sit in pages not read yet (`older_prompts`), so `"Full session"` shows even
+/// when none of the loaded prompts can be listed.
+fn prepend_full(msgs: Vec<ForkableMessage>, full_label: &str, older: bool) -> Vec<ForkableMessage> {
+    if msgs.is_empty() && !older { return msgs; }
     let mut out = Vec::with_capacity(msgs.len() + 1);
     out.push(ForkableMessage { id: FULL_SESSION_KEY.to_owned(), text: full_label.to_owned(), time: String::new() });
     out.extend(msgs);
@@ -496,7 +513,11 @@ fn prepend_full(msgs: Vec<ForkableMessage>, full_label: &str) -> Vec<ForkableMes
 /// `"Full session"` above the prompts, newest first, so a bare Enter forks the whole session
 /// (`packages/app/src/session/commands/fork-dialog.tsx:99-110`, `opencode#67731`).
 pub fn options(host: &dyn ForkHost) -> Vec<ForkableMessage> {
-    prepend_full(messages(host), opencode_i18n::t!("dialog.fork.full"))
+    let older = host.active_session_id().is_some_and(|session| {
+        let revert = host.session(session).and_then(SessionInfo::revert);
+        host.transcript(session).is_some_and(|t| older_prompts(host, session, t, revert))
+    });
+    prepend_full(messages(host), opencode_i18n::t!("dialog.fork.full"), older)
 }
 
 fn cached_filtered(host: &dyn ForkHost) -> (bool, Rc<[ForkableMessage]>) {
@@ -507,8 +528,9 @@ fn cached_filtered(host: &dyn ForkHost) -> (bool, Rc<[ForkableMessage]>) {
     let Some(t) = host.transcript(session) else { return (false, Rc::from([])) };
     let (shown, locale_tag, full_label, sys_locale) =
         (t.visible_len(revert), opencode_i18n::locale().tag(), opencode_i18n::t!("dialog.fork.full"), opencode_i18n::system_locale());
+    let older = older_prompts(host, session, t, revert);
     let key = host.transcript_summary_version(session).map(|sv| ForkCacheKey {
-        transcript: transcript_stamp(t, sv), shown, locale_tag, full_label, sys_locale,
+        transcript: transcript_stamp(t, sv), shown, older, locale_tag, full_label, sys_locale,
     });
     let mut reuse_options: Option<Rc<[ForkableMessage]>> = None;
     if let Some(key) = key
@@ -521,7 +543,7 @@ fn cached_filtered(host: &dyn ForkHost) -> (bool, Rc<[ForkableMessage]>) {
         }
         reuse_options = Some(Rc::clone(&c.options));
     }
-    let options = reuse_options.unwrap_or_else(|| Rc::from(prepend_full(messages_from(t, shown, sys_locale), full_label)));
+    let options = reuse_options.unwrap_or_else(|| Rc::from(prepend_full(messages_from(t, shown, sys_locale), full_label, older)));
     let filtered = if query.is_empty() || options.is_empty() {
         Rc::clone(&options)
     } else {

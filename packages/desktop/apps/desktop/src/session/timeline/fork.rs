@@ -77,6 +77,10 @@ impl ForkHost for App {
         self.transcripts.get(session)
     }
 
+    fn more_above(&self, session: &str) -> bool {
+        session_view::TimelineHost::more_above(self, session)
+    }
+
     fn transcript_summary_version(&self, session: &str) -> Option<u64> {
         Some(self.own_transcript_summary_version(session))
     }
@@ -145,9 +149,10 @@ impl App {
                 return false;
             }
             let Some(t) = self.transcripts.get(id) else { return false };
+            let older = session_view::TimelineHost::more_above(self, id);
             match self.session(id).and_then(SessionInfo::revert) {
-                None => t.has_user_message(),
-                Some(b) => !t.visible_user_message_ids(Some(b)).is_empty(),
+                None => older || t.has_user_message(),
+                Some(b) => (older && t.contains_id(b)) || !t.visible_user_message_ids(Some(b)).is_empty(),
             }
         }
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
