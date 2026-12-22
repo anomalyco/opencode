@@ -2,7 +2,9 @@
 //! merged added/removed/mixed bands, comment ticks, Find ticks, 180 Hz live viewport lens,
 //! hover crosshair, and floating target preview tooltip (`0` GPU textures, `0` backdrop blur).
 
-use std::cell::{Cell, RefCell};
+#[cfg(target_arch = "wasm32")]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use opencode_ui::palette::{Elevate as _, Pal};
@@ -34,19 +36,6 @@ struct RailKeys {
     scroll_target: Rc<str>,
 }
 
-rune::tls::thread_local! {
-    static RAIL_KEYS: RefCell<Option<RailKeys>> = const { RefCell::new(None) };
-    static RAIL_KEYS_REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
-}
-
-fn clear_rail_keys_on_rest() {
-    let dropped = RAIL_KEYS
-        .try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut s| s.take()))
-        .ok()
-        .flatten();
-    drop(dropped);
-}
-
 fn build_rail_keys(root_key: &str) -> (Rc<str>, Rc<str>, Rc<str>) {
     (
         with_prefixed_key(root_key, "-overview-track", |k| Rc::from(k)),
@@ -59,19 +48,19 @@ fn rail_keys(root_key: &str) -> (Rc<str>, Rc<str>, Rc<str>) {
     if root_key.len() > MAX_CACHED_ROOT_KEY_BYTES {
         return build_rail_keys(root_key);
     }
-    let cached = RAIL_KEYS.try_with(|slot| {
-        let mut slot = slot.try_borrow_mut().ok()?;
+    thread_local! {
+        static RAIL_KEYS: RefCell<Option<RailKeys>> = const { RefCell::new(None) };
+    }
+    RAIL_KEYS.with(|slot| {
+        let mut slot = slot.borrow_mut();
         if let Some(entry) = slot.as_ref()
             && &*entry.root == root_key
         {
-            return Some((
-                (
-                    Rc::clone(&entry.track),
-                    Rc::clone(&entry.overview),
-                    Rc::clone(&entry.scroll_target),
-                ),
-                false,
-            ));
+            return (
+                Rc::clone(&entry.track),
+                Rc::clone(&entry.overview),
+                Rc::clone(&entry.scroll_target),
+            );
         }
         let (track, overview, scroll_target) = build_rail_keys(root_key);
         *slot = Some(RailKeys {
@@ -80,21 +69,8 @@ fn rail_keys(root_key: &str) -> (Rc<str>, Rc<str>, Rc<str>) {
             overview: Rc::clone(&overview),
             scroll_target: Rc::clone(&scroll_target),
         });
-        Some(((track, overview, scroll_target), true))
-    });
-    let Some((keys, stored)) = cached.ok().flatten() else {
-        return build_rail_keys(root_key);
-    };
-    if stored {
-        RAIL_KEYS_REST_REGISTERED
-            .try_with(|registered| {
-                if !registered.replace(true) {
-                    rune::register_thread_rest_hook(clear_rail_keys_on_rest);
-                }
-            })
-            .ok();
-    }
-    keys
+        (track, overview, scroll_target)
+    })
 }
 
 const TIP_PRIMARY: TextStyle = TextStyle::new(11.0, 530.0)
