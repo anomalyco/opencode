@@ -131,6 +131,7 @@ pub trait HomeSearchHost: opencode_kernel::AppEnv {
     fn session_search_building(&self) -> bool {
         false
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn fulltext_home_rows(&self) -> &[crate::fulltext::Row] {
         &[]
     }
@@ -379,16 +380,19 @@ pub fn home_search_results<'a>(host: &'a dyn HomeSearchHost, selected: Option<&P
     }
     // Then the sessions full text found, each with its line of context: any whose title holds the
     // query ahead of those only their messages match.
-    let mut text_only: Vec<&'a SessionInfo> = Vec::new();
-    for r in host.fulltext_home_rows() {
-        if !records.iter().chain(&text_only).any(|s| s.id == r.session)
-            && let Some(s) = host.search_session(&r.session).or(r.fallback.as_ref())
-            && selected.is_none_or(|proj| host.session_in_project(s, proj))
-        {
-            if fold.fold(&s.title).contains(&needle) { records.push(s) } else { text_only.push(s) }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut text_only: Vec<&'a SessionInfo> = Vec::new();
+        for r in host.fulltext_home_rows() {
+            if !records.iter().chain(&text_only).any(|s| s.id == r.session)
+                && let Some(s) = host.search_session(&r.session).or(r.fallback.as_ref())
+                && selected.is_none_or(|proj| host.session_in_project(s, proj))
+            {
+                if fold.fold(&s.title).contains(&needle) { records.push(s) } else { text_only.push(s) }
+            }
         }
+        records.extend(text_only);
     }
-    records.extend(text_only);
     match host
         .home_search()
         .search
@@ -412,11 +416,16 @@ pub fn home_roots<'a>(host: &'a dyn HomeSearchHost, selected: Option<&Project>) 
 /// Opens result `id`, closing the search; a session only its messages matched opens with Find
 /// on the query at what matched.
 pub fn open_home_result(host: &mut dyn HomeSearchHost, id: &str, tx: &mut Tx) {
-    let q = host.search_input().text.trim().to_owned();
-    let found = crate::fulltext::found_message_in_rows(host.fulltext_home_rows(), host.session(id), id, &q);
+    #[cfg(not(target_arch = "wasm32"))]
+    let found = {
+        let q = host.search_input().text.trim();
+        crate::fulltext::found_message_in_rows(host.fulltext_home_rows(), host.session(id), id, q)
+            .map(|message| (q.to_owned(), message))
+    };
     clear_home_search(host, false, tx);
     host.open_session(id, tx);
-    if let Some(message) = found {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((q, message)) = found {
         host.open_find_at(&q, &message, tx);
     }
 }
@@ -435,13 +444,18 @@ pub fn home_search_loading(host: &dyn HomeSearchHost) -> bool {
         || (!q.is_empty() && (host.session_search_building() || host.home_search().remote_search.pending(q)))
 }
 
-/// The highlighted result while the panel shows: the one last pointed or stepped to, else
-/// the first (`search.ts`'s `active`).
-pub fn home_search_active(host: &dyn HomeSearchHost, ids: &[String]) -> Option<String> {
-    if !home_search_open(host) || ids.is_empty() {
+/// The highlighted result's index while the panel shows: the one last pointed or stepped to,
+/// else the first (`search.ts`'s `active`).
+pub fn home_search_active(host: &dyn HomeSearchHost, results: &[&SessionInfo]) -> Option<usize> {
+    if !home_search_open(host) || results.is_empty() {
         return None;
     }
-    host.home_search().active.resolve(ids.iter().map(String::as_str))
+    match &host.home_search().active {
+        Highlight::Chosen { key, .. } => {
+            results.iter().position(|s| s.id.as_str() == key.as_str()).or(Some(0))
+        }
+        Highlight::First => Some(0),
+    }
 }
 
 pub fn home_search_key(host: &mut dyn HomeSearchHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -478,21 +492,31 @@ pub fn home_search_key(host: &mut dyn HomeSearchHost, ev: &KeyEvent, tx: &mut Tx
         let is_enter = !m.alt && !m.cmd && !m.ctrl && !m.shift && ev.key == Key::Enter;
         if nav_step.is_some() || is_enter {
             let selected = host.home_selected().cloned();
-            let ids: Vec<String> = home_search_results(host, selected.as_ref()).into_iter().map(|s| s.id.to_string()).collect();
             if let Some(step) = nav_step {
-                if !ids.is_empty() {
-                    let active = home_search_active(host, &ids);
-                    let from = ids.iter().position(|id| Some(id) == active.as_ref());
-                    let next = cycle(ids.len(), from, step);
-                    let picked = ids[next].clone();
-                    host.home_search_mut().activate(picked.clone());
+                let picked = {
+                    let h: &dyn HomeSearchHost = &*host;
+                    let results = home_search_results(h, selected.as_ref());
+                    if results.is_empty() {
+                        None
+                    } else {
+                        let from = home_search_active(h, &results);
+                        results.get(cycle(results.len(), from, step)).map(|s| s.id.clone())
+                    }
+                };
+                if let Some(picked) = picked {
+                    host.home_search_mut().activate(picked.to_string());
                     host.prefetch_session(&picked);
                     tx.instant();
                     tx.scroll_into_view_in("home-search-list", format!("sr-{picked}"));
                     return true;
                 }
             } else {
-                if let Some(id) = home_search_active(host, &ids) {
+                let active = {
+                    let h: &dyn HomeSearchHost = &*host;
+                    let results = home_search_results(h, selected.as_ref());
+                    home_search_active(h, &results).and_then(|i| results.get(i)).map(|s| s.id.clone())
+                };
+                if let Some(id) = active {
                     if host.session(&id).is_none()
                         && let Some(ses) = host
                             .home_search()

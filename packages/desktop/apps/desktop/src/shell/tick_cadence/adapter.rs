@@ -147,10 +147,15 @@ fn capture_idle_activity(s: &App) -> IdleActivity {
             || slot_is(sl, &crate::settings::SETTINGS_PAGES, |sp| {
                 sp.has_background_work()
             }),
-        switcher: on_home
-            || slot_is(sl, &crate::switcher::SWITCHER, |sw| sw.needs_poll())
-            || s.session_search.has_pending_work()
-            || slot_is(sl, &crate::fulltext::FULLTEXT, |ft| !ft.is_idle()),
+        switcher: {
+            let active = on_home
+                || slot_is(sl, &crate::switcher::SWITCHER, |sw| sw.needs_poll())
+                || s.session_search.has_pending_work();
+            #[cfg(not(target_arch = "wasm32"))]
+            { active || slot_is(sl, &crate::fulltext::FULLTEXT, |ft| !ft.is_idle()) }
+            #[cfg(target_arch = "wasm32")]
+            active
+        },
         home: on_home
             || slot_is(sl, &crate::view::home::list::HOME_HOVER, |hh| {
                 hh.is_scrolling()
