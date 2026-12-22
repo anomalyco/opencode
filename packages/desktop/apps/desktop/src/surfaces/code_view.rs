@@ -26,10 +26,11 @@ impl KeyMatch for DesktopKeys {
     }
 }
 
-/// Synchronously installs `opencode-code-view`'s diff and file hook tables before Frame 0 on unsplit web.
+/// Synchronously installs `opencode-code-view`'s core, diff, and file hook tables before Frame 0 on unsplit web.
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
 pub(super) fn install_eager() {
+    opencode_code_view::core_ops::install_core_ops();
     opencode_code_view::diff::split_bridge::install_eager::<crate::App>();
     opencode_code_view::file::split_bridge::install_eager::<crate::App>();
 }
@@ -54,8 +55,44 @@ mod workspace_code_unicode {
     pub(super) use loader::load_workspace_code_unicode_ops;
 }
 
-/// Installs `opencode-search`'s Unicode tables synchronously once `workspace_code` is already
-/// loaded (without starting a fetch or editing `surfaces/files/split.rs`).
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod workspace_code_core_ops {
+    #[allow(unused_braces)]
+    mod loader {
+        #[rune::split("workspace_code", symbol = "code_view_core_ops")]
+        pub(in super::super) async fn load_workspace_code_core_ops() {
+            opencode_code_view::core_ops::install_core_ops();
+        }
+    }
+
+    pub(super) use loader::load_workspace_code_core_ops;
+}
+
+/// Installs `opencode-code-view`'s `workspace_code`-owned core hook table synchronously once
+/// `workspace_code` is already loaded (without starting a fetch). On the `false -> true`
+/// transition, wakes both the diff and file split drivers if either has a pending request so a
+/// deferred sibling never loses its wake regardless of which entrypoint installs first.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn install_workspace_code_core_ops_when_loaded() -> bool {
+    if opencode_code_view::core_ops::has_core_ops() {
+        return true;
+    }
+    if rune::split::is_chunk_loaded("workspace_code")
+        && let Some(Ok(())) = opencode_kit::async_task::try_block_on_ready(
+            workspace_code_core_ops::load_workspace_code_core_ops(),
+        )
+        && opencode_code_view::core_ops::has_core_ops()
+    {
+        imp::wake_if_requested();
+        file_imp::wake_if_requested();
+        return true;
+    }
+    false
+}
+
+/// Installs `opencode-search`'s Unicode tables and `opencode-code-view`'s core hook table
+/// synchronously once `workspace_code` is already loaded (without starting a fetch or editing
+/// `surfaces/files/split.rs`).
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) fn install_workspace_code_unicode_when_loaded() {
     if !opencode_search::has_unicode_ops()
@@ -66,6 +103,7 @@ pub(crate) fn install_workspace_code_unicode_when_loaded() {
     {
         opencode_search::install_unicode_ops(ops);
     }
+    let _ready = install_workspace_code_core_ops_when_loaded();
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -121,6 +159,7 @@ mod imp {
 
     fn install_hooks(s: &mut App, tx: &mut Tx) {
         let deferred = split_bridge::install_hooks::<App>();
+        let deferred_narrow = split_bridge::take_deferred_narrow();
         let mut refound = false;
         if split_bridge::take_deferred_find() {
             if let Some(review) = s.kernel.slots.try_get_mut(&REVIEW) {
@@ -140,7 +179,7 @@ mod imp {
             }
         }
         split_bridge::set_load_state(WorkspaceDiffLoadState::Ready);
-        if deferred || refound {
+        if deferred || refound || deferred_narrow {
             crate::plugin_host::bump();
             tx.invalidate_memos_by_prefix("");
         }
@@ -163,7 +202,17 @@ mod imp {
     }
 
     fn poll(s: &mut App, tx: &mut Tx) -> bool {
+        if !super::install_workspace_code_core_ops_when_loaded() && split_bridge::has_request() {
+            crate::files::split::ensure_loaded(s, tx);
+            return false;
+        }
         SPEC.poll(s, tx)
+    }
+
+    pub(super) fn wake_if_requested() {
+        if split_bridge::has_request() {
+            SPEC.wake();
+        }
     }
 
     /// Wires the `jobs.poll`-backed `App::deliverer()` waker before Frame 0 with no poll system.
@@ -275,7 +324,17 @@ mod file_imp {
     }
 
     fn poll(s: &mut App, tx: &mut Tx) -> bool {
+        if !super::install_workspace_code_core_ops_when_loaded() && split_bridge::has_request() {
+            crate::files::split::ensure_loaded(s, tx);
+            return false;
+        }
         SPEC.poll(s, tx)
+    }
+
+    pub(super) fn wake_if_requested() {
+        if split_bridge::has_request() {
+            SPEC.wake();
+        }
     }
 
     /// Wires the `jobs.poll`-backed `App::deliverer()` waker before Frame 0 with no poll system.
