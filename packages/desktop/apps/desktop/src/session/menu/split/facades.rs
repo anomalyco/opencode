@@ -122,7 +122,7 @@ pub mod preferences {
     pub use opencode_feature_session_menu::preferences::estimated_bytes;
     pub use opencode_feature_session_menu::preferences::{
         Kind, current_generation, has_hidden, has_hidden_until_reply, hidden, hidden_at,
-        hidden_until, muted, muted_ids, shared, timed_hide_due,
+        hidden_until, hides, muted, muted_ids, shared, timed_hide_due,
     };
     use opencode_kit::model::SessionMute;
     use opencode_kit::servers::ServerKey;
@@ -269,6 +269,15 @@ pub mod preferences {
                 &mut |op| dispatch_store(s, op),
             )
         }
+    }
+
+    /// Hides exactly `hides` on `server`, as its shared sidebar says; `true` when that changed
+    /// something.
+    pub fn hides_landed(s: &mut App, server: &ServerKey, hides: &std::collections::BTreeMap<String, opencode_sidebar::Hide>) -> bool {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { opencode_feature_session_menu::preferences::hides_landed(s, server, hides) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { opencode_feature_session_menu::preferences::hides_landed_with(server, hides, &mut |op| dispatch_store(s, op)) }
     }
 
     pub fn forget(s: &mut App, server: &ServerKey, id: &str) {

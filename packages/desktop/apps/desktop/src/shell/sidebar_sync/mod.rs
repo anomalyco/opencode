@@ -1,7 +1,7 @@
 //! Experimental › Sync sidebar: every app connected to a server shows the same sidebar. The server
 //! keeps it in one space (`opencode_sidebar` has the format and the rules), and this follows that
-//! space on every listed server. Pinned sessions (`pins`), sections (`sections`) and the List
-//! options (`layout`) sync so far.
+//! space on every listed server. Pinned sessions (`pins`), sections (`sections`), hidden
+//! sessions (`hides`) and the List options (`layout`) sync so far.
 //!
 //! The first time a server is followed, what this app has and the shared sidebar lacks is added to
 //! it. From then on the shared one decides. Edits show at once, wait here until the server has
@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod hides;
 mod layout;
 mod pins;
 mod sections;
@@ -29,6 +30,7 @@ use crate::App;
 use crate::servers::runtime;
 use crate::windows::peer::ServerPeer;
 
+pub use hides::replied;
 pub use pins::{before, changed};
 pub use sections::changed as sections_changed;
 
@@ -92,6 +94,7 @@ struct Shared {
     saved: u64,
     /// The version `pass_on` last looked at.
     passed: u64,
+    hides: hides::Known,
 }
 
 enum Sync {
@@ -137,6 +140,10 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     switch(s);
     let now = *s.now_ms;
+    if on() {
+        crate::session_menu::hydrate(s);
+        hides::collect(now);
+    }
     let new = with_shared(|shared| {
         shared.keep_links();
         shared.hear(now)
@@ -148,6 +155,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         with_shared(|shared| shared.add(&server));
         pins::join(s, &server, now);
         sections::join(s, &server, now);
+        hides::join(&server, now);
         layout::join(s);
     }
     with_shared(|shared| {
@@ -155,7 +163,8 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         shared.send();
     });
     let lists = follow(s);
-    follow_layout(s, tx) || lists
+    let hides = hides::follow(s, now);
+    follow_layout(s, tx) || lists || hides
 }
 
 /// Shows the shared settings' newest version in the window. Whether anything changed.
@@ -218,7 +227,7 @@ impl Shared {
             servers.insert(ServerKey::new(key), from_json(saved));
         }
         // Versions start above what a window that never followed shows.
-        Shared { servers, links: Vec::new(), linked: None, version: 1, saved: 1, passed: 0 }
+        Shared { servers, links: Vec::new(), linked: None, version: 1, saved: 1, passed: 0, hides: hides::Known::default() }
     }
 
     fn save(&mut self) {

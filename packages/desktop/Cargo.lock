@@ -1565,6 +1565,7 @@ dependencies = [
  "opencode-kit",
  "opencode-platform",
  "opencode-runtime",
+ "opencode-sidebar",
  "opencode-ui",
  "rune",
  "rune-kit-core",

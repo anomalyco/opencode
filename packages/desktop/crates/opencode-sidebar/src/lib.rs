@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod hides;
 mod layout;
 mod order;
 mod sections;
@@ -17,6 +18,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
+pub use hides::{Hide, hide, hides, knows_hide, replied, unhide};
 pub use layout::{set_setting, settings};
 pub use order::arrange;
 pub use sections::{Copies, Section, ServerChange, Wanted, arrange_sections, delete, is_deleted, pass_on, sections};
@@ -119,14 +121,15 @@ pub fn take_back(entries: &Entries, id: &str, fact: &str, now: i64) -> Change {
     edit(entries, session_key(id, fact), fields, now)
 }
 
-/// Removes what was taken back over a month ago, or a key would stay for every session ever
-/// unpinned.
+/// Removes what was taken back, or was hidden until, over a month ago, or a key would stay for
+/// every session ever unpinned or hidden.
 pub fn expired(entries: &Entries, now: i64) -> Vec<Change> {
     let mut changes = Vec::new();
     for (key, text) in entries {
         let Some(value) = parse(text) else { continue };
-        if is_off(&value) && time_of(&value) < now - KEEP_REMOVED_MS {
-            // The time it was taken back, so putting it back since then wins.
+        let ended = if is_off(&value) { Some(time_of(&value)) } else { hides::end_of(key, &value) };
+        if ended.is_some_and(|ended| ended < now - KEEP_REMOVED_MS) {
+            // The time of the edit, so a later one wins.
             changes.push(Change { key: key.clone(), fields: None, at: time_of(&value) });
         }
     }
