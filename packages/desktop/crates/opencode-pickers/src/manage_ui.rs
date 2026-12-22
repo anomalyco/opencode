@@ -16,7 +16,9 @@ use rune::{
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
 
-use super::super::{Pickers, mark};
+use super::super::Pickers;
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::mark;
 use super::{ManageSection, ProviderMenu};
 
 pub(super) const MENU_KEYS: [&str; 2] = ["enable-all", "disable-all"];
@@ -442,6 +444,10 @@ pub(super) fn header_trigger_face(p: &Pal, sec: &ManageSection<'_>, open: bool) 
             .map_or(sec.category.as_str(), |m| m.group.as_ref())
     };
     let first: &str = sec.models.first().map_or("", |m| m.key.as_ref());
+    #[cfg(target_arch = "wasm32")]
+    let glyph = super::split_bridge::provider_mark(first);
+    #[cfg(not(target_arch = "wasm32"))]
+    let glyph = Some(mark::mark(first));
     row()
         .key("trigger")
         .role("button")
@@ -460,7 +466,7 @@ pub(super) fn header_trigger_face(p: &Pal, sec: &ManageSection<'_>, open: bool) 
                 .center_y()
                 .shrink()
                 .min_w(0.0)
-                .child(icon(mark::mark(first), 16.0).color(p.icon))
+                .children(glyph.map(|g| icon(g, 16.0).color(p.icon)))
                 .child(
                     text(name.to_owned())
                         .font(UI_MED)
@@ -639,7 +645,7 @@ pub(super) fn paint_drag(pk: &mut Pickers, key: &str, shown: bool, d: &mut Drag,
             pk.catalog
                 .models
                 .find_key(key)
-                .is_some_and(|model| pk.visible(model) != visible)
+                .is_some_and(|model| super::is_model_visible(pk, model) != visible)
         })
     };
     if d.phase == Phase::Up
@@ -650,9 +656,7 @@ pub(super) fn paint_drag(pk: &mut Pickers, key: &str, shown: bool, d: &mut Drag,
     let Some(first) = effects.first() else {
         return tx.live_only();
     };
+    let visible = first.visible;
     tx.instant();
-    pk.prefs.set_visibility(
-        effects.iter().map(|effect| effect.key.as_str()),
-        first.visible,
-    );
+    pk.set_manage_shown(effects.into_iter().map(|effect| effect.key).collect(), visible);
 }
