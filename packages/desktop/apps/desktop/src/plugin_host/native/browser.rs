@@ -41,7 +41,7 @@ mod extensions;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod github_pr;
 #[cfg(not(target_arch = "wasm32"))]
-mod history;
+pub(crate) mod history;
 #[cfg(not(target_arch = "wasm32"))]
 mod scope;
 #[cfg(not(target_arch = "wasm32"))]
