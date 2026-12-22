@@ -1,4 +1,4 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("settings_projects")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("settings", symbol = "settings_projects")]`) for
 //! `opencode-feature-settings`' Projects list (`pages::projects`), Project General editor
 //! (`pages::project`, `pages::project::avatar` including `FileHandle` icon reading, and
 //! `pages::project::menu`), and Roles (`pages::roles` view, fallback Title generation model card
@@ -7,10 +7,10 @@
 //! `opencode-feature-settings` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `pages::project::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32`
 //! builds install both `ProjectsCoreOps` and hooks synchronously via [`install_eager`] before
-//! Frame 0; split `wasm32` builds install `ProjectsCoreOps` synchronously from the
-//! already-loaded `settings` chunk (`settings_projects_core_ops`), wire [`setup_waker`] and
-//! [`on_close`] through `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`) with `0` new
-//! `App` fields, and only fetch the chunk when the user visits Settings › Projects, a project's
+//! Frame 0; split `wasm32` builds wire [`setup_waker`] and [`on_close`] through `HookSplitSpec`
+//! (`HookMode::Retryable`, `StaleToast::Once`) with `0` new `App` fields, wait until `settings`
+//! is loaded, and install `ProjectsCoreOps` and hooks together from `settings`, requesting the
+//! `settings_projects` entrypoint only when the user visits Settings › Projects, a project's
 //! General tab, Settings › Roles, or Settings › Models while Model roles is off.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
@@ -51,36 +51,6 @@ mod imp {
 
     static DRIVER: Slot<HookSplitDriver> = Slot::new_untracked_mut();
     thread_local! { static LOCAL: HookSplitLocal = const { HookSplitLocal::new() }; }
-
-    mod core_ops_split {
-        use super::split_bridge;
-
-        #[allow(unused_braces)]
-        mod loader {
-            use opencode_feature_settings::pages::project::split_bridge::{
-                ProjectsCoreOps, build_core_ops,
-            };
-
-            use crate::App;
-
-            #[rune::split("settings", symbol = "settings_projects_core_ops")]
-            pub(super) async fn load_settings_projects_core_ops() -> ProjectsCoreOps {
-                build_core_ops::<App>()
-            }
-        }
-
-        /// Installs `settings`-resident project and role helpers synchronously once `settings` is loaded.
-        pub(super) fn install_when_loaded() {
-            if !split_bridge::has_core_ops()
-                && rune::split::is_chunk_loaded("settings")
-                && let Some(Ok(ops)) = opencode_kit::async_task::try_block_on_ready(
-                    loader::load_settings_projects_core_ops(),
-                )
-            {
-                split_bridge::install_core_ops(ops);
-            }
-        }
-    }
 
     static SPEC: HookSplitSpec = HookSplitSpec {
         slot: &DRIVER,
@@ -169,6 +139,9 @@ mod imp {
 
     #[inline(never)]
     fn install_hooks(s: &mut App, tx: &mut Tx) {
+        if !split_bridge::has_core_ops() {
+            split_bridge::install_core_ops(split_bridge::build_core_ops::<App>());
+        }
         split_bridge::install_for::<App>();
         let deferred = split_bridge::take_deferred();
         let visible_roles = roles_visible(s);
@@ -184,7 +157,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("settings_projects")]
+        #[rune::split("settings", symbol = "settings_projects")]
         pub(super) async fn load_settings_projects_module() -> HookModule {
             HookModule(install_hooks)
         }
@@ -205,8 +178,7 @@ mod imp {
             cancel_if_unsettled(s, Some(tx));
             return false;
         }
-        core_ops_split::install_when_loaded();
-        if !split_bridge::has_core_ops() {
+        if !rune::split::is_chunk_loaded("settings") {
             return false;
         }
         SPEC.poll(s, tx)

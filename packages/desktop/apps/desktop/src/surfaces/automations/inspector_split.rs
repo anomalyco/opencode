@@ -1,4 +1,4 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("automations_inspector")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("automations", symbol = "automations_inspector")]`) for
 //! `opencode-feature-automations`' selected-entry inspector (`detail`) and delete confirmation
 //! modal (`delete_dialog`). Server mutations (`source::mutate`) execute directly in the parent
 //! `automations` chunk.
@@ -6,11 +6,11 @@
 //! `opencode-feature-automations` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `inspector_bridge` compiles strictly under `target_arch = "wasm32"`. Unsplit `wasm32` builds
 //! install both `InspectorCoreOps` and live hooks synchronously via [`install_eager`] before
-//! Frame 0 (called from `split::init_eager`); split `wasm32` builds install `InspectorCoreOps`
-//! synchronously from the already-loaded `automations` chunk (`automations_inspector_core_ops`),
-//! wire [`setup_waker`] once `automations` initializes, and drive on-demand loads through
-//! `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`), fetching the chunk only when an
-//! entry is selected or the delete modal opens.
+//! Frame 0 (called from `split::init_eager`); split `wasm32` builds wire [`setup_waker`] once
+//! `automations` initializes, wait until `automations` is loaded, and drive on-demand loads
+//! through `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`), installing
+//! `InspectorCoreOps` and live hooks together from `automations` and requesting the
+//! `automations_inspector` entrypoint only when an entry is selected or the delete modal opens.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -34,7 +34,6 @@ mod imp {
 
     use opencode_feature_automations::inspector_bridge::{self, LoadState};
     use opencode_kernel::Slot;
-    use opencode_kit::async_task::try_block_on_ready;
     use rune::{Tx, WakeKey, Waker};
 
     use super::super::edit_split::{
@@ -53,18 +52,6 @@ mod imp {
     static DRIVER: Slot<HookSplitDriver> = Slot::new_untracked_mut();
     thread_local! {
         static LOCAL: HookSplitLocal = const { HookSplitLocal::new() };
-    }
-
-    #[allow(unused_braces)]
-    mod core_loader {
-        use opencode_feature_automations::inspector_bridge::{self, InspectorCoreOps};
-
-        use crate::App;
-
-        #[rune::split("automations", symbol = "automations_inspector_core_ops")]
-        pub(super) async fn load_automations_inspector_core_ops() -> InspectorCoreOps {
-            inspector_bridge::build_core_ops::<App>()
-        }
     }
 
     static SPEC: HookSplitSpec = HookSplitSpec {
@@ -107,22 +94,11 @@ mod imp {
         }
     }
 
-    fn install_core_when_loaded() -> bool {
-        if inspector_bridge::has_core_ops() {
-            return true;
-        }
-        if rune::split::is_chunk_loaded("automations")
-            && let Some(Ok(ops)) =
-                try_block_on_ready(core_loader::load_automations_inspector_core_ops())
-        {
-            inspector_bridge::install_core_ops(ops);
-            return inspector_bridge::has_core_ops();
-        }
-        false
-    }
-
     #[inline(never)]
     fn install_hooks(s: &mut App, tx: &mut Tx) {
+        if !inspector_bridge::has_core_ops() {
+            inspector_bridge::install_core_ops(inspector_bridge::build_core_ops::<App>());
+        }
         inspector_bridge::install_for::<App>();
         touch_automations(s, tx);
     }
@@ -131,7 +107,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("automations_inspector")]
+        #[rune::split("automations", symbol = "automations_inspector")]
         pub(super) async fn load_automations_inspector_module() -> HookModule {
             HookModule(install_hooks)
         }
@@ -159,15 +135,14 @@ mod imp {
             abort_pending(s, tx);
             return had;
         }
-        if !install_core_when_loaded() {
+        if !rune::split::is_chunk_loaded("automations") {
             return false;
         }
         SPEC.poll(s, tx)
     }
 
-    /// Wires `InspectorCoreOps` (once `automations` is loaded) and the `App::deliverer()` waker.
+    /// Wires the `App::deliverer()` waker once `automations` is loaded.
     pub(in super::super) fn setup_waker(s: &mut App, waker: Waker) {
-        install_core_when_loaded();
         SPEC.setup_waker(s, waker);
     }
 
