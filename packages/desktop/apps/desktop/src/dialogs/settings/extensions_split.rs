@@ -1,4 +1,4 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("settings_extensions")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("settings", symbol = "settings_extensions")]`) for
 //! `opencode-feature-settings`' Extensions pages (`pages::extensions` view,
 //! `pages::project_extensions` view, `pages::console_link` UI builders reachable only from them,
 //! and `pages::plugin_update` state transitions / `package_flags` / `dispatch_update`).
@@ -6,13 +6,12 @@
 //! `opencode-feature-settings` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `pages::extensions::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32`
 //! builds install both `ExtensionsCoreOps` and hooks synchronously via [`install_eager`] before
-//! Frame 0; split `wasm32` builds install `ExtensionsCoreOps` synchronously from the
-//! already-loaded `settings` chunk (`settings_extensions_core_ops`), wire [`setup_waker`] and
-//! [`on_close`] through `HookSplitSpec` (`HookMode::Retryable`,
-//! `StaleToast::Once`) with `0` new `App` fields, chained from `shortcuts_split` so `feature.rs`
-//! needs no edits, and only fetch the chunk when the user visits Settings › Extensions or a
-//! project's Extensions tab. `State`, `Lsp`, `SkillPairs`, `configured_lsps_entries`, `load`,
-//! `on_*`, and `plugin_update::reset_for_server` stay eager.
+//! Frame 0; split `wasm32` builds wire [`setup_waker`] and [`on_close`] through `HookSplitSpec`
+//! (`HookMode::Retryable`, `StaleToast::Once`) with `0` new `App` fields, chained from
+//! `shortcuts_split` so `feature.rs` needs no edits, wait until `settings` is loaded, and install
+//! `ExtensionsCoreOps` and hooks together from `settings` once the user visits
+//! Settings › Extensions or a project's Extensions tab. `State`, `Lsp`, `SkillPairs`,
+//! `configured_lsps_entries`, `load`, `on_*`, and `plugin_update::reset_for_server` stay eager.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -52,36 +51,6 @@ mod imp {
 
     static DRIVER: Slot<HookSplitDriver> = Slot::new_untracked_mut();
     thread_local! { static LOCAL: HookSplitLocal = const { HookSplitLocal::new() }; }
-
-    mod core_ops_split {
-        use super::split_bridge;
-
-        #[allow(unused_braces)]
-        mod loader {
-            use opencode_feature_settings::pages::extensions::split_bridge::{
-                ExtensionsCoreOps, build_core_ops,
-            };
-
-            use crate::App;
-
-            #[rune::split("settings", symbol = "settings_extensions_core_ops")]
-            pub(super) async fn load_settings_extensions_core_ops() -> ExtensionsCoreOps {
-                build_core_ops::<App>()
-            }
-        }
-
-        /// Installs `settings`-resident extension helpers synchronously once `settings` is loaded.
-        pub(super) fn install_when_loaded() {
-            if !split_bridge::has_core_ops()
-                && rune::split::is_chunk_loaded("settings")
-                && let Some(Ok(ops)) = opencode_kit::async_task::try_block_on_ready(
-                    loader::load_settings_extensions_core_ops(),
-                )
-            {
-                split_bridge::install_core_ops(ops);
-            }
-        }
-    }
 
     static SPEC: HookSplitSpec = HookSplitSpec {
         slot: &DRIVER,
@@ -160,6 +129,9 @@ mod imp {
 
     #[inline(never)]
     fn install_hooks(s: &mut App, tx: &mut Tx) {
+        if !split_bridge::has_core_ops() {
+            split_bridge::install_core_ops(split_bridge::build_core_ops::<App>());
+        }
         split_bridge::install_for::<App>();
         let deferred = split_bridge::take_deferred();
         if deferred || extensions_visible(s) {
@@ -173,7 +145,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("settings_extensions")]
+        #[rune::split("settings", symbol = "settings_extensions")]
         pub(super) async fn load_settings_extensions_module() -> HookModule {
             HookModule(install_hooks)
         }
@@ -194,8 +166,7 @@ mod imp {
             cancel_if_unsettled(s, Some(tx));
             return false;
         }
-        core_ops_split::install_when_loaded();
-        if !split_bridge::has_core_ops() {
+        if !rune::split::is_chunk_loaded("settings") {
             return false;
         }
         SPEC.poll(s, tx)
