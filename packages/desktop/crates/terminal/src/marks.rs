@@ -182,7 +182,7 @@ impl Marks {
     }
 }
 
-/// Finds `ESC ] 133 ; <body> (BEL | ESC \)` across chunk boundaries, skipping to each ESC.
+/// Finds `ESC ] 133 ; <body> (BEL | ESC \)` across chunk boundaries, skipping to each prefix.
 #[derive(Default)]
 enum Scan {
     #[default]
@@ -200,9 +200,16 @@ impl Scan {
         loop {
             match self {
                 Self::Idle => {
-                    let pos = memchr::memchr(0x1b, rest)?;
-                    rest = rest.get(pos + 1..)?;
-                    *self = Self::Prefix(1);
+                    let Some(pos) = memchr::memmem::find(rest, &PREFIX) else {
+                        if let Some(len) =
+                            (1..PREFIX.len()).rev().find(|&n| rest.ends_with(&PREFIX[..n]))
+                        {
+                            *self = Self::Prefix(len as u8);
+                        }
+                        return None;
+                    };
+                    rest = &rest[pos + PREFIX.len()..];
+                    *self = Self::Body { buf: Vec::new(), esc: false };
                 }
                 Self::Prefix(matched) => {
                     let (&b, tail) = rest.split_first()?;

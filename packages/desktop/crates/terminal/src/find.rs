@@ -5,13 +5,14 @@
 
 #![forbid(unsafe_code)]
 
-use crate::core::{SnapshotDirty, VtCore};
+use crate::core::{CachedFind, FindCacheKey, SnapshotDirty, VtCore};
 use crate::ghostty::{PointCoordSpace, SelectionRef};
 use crate::types::{FindHit, FindView};
 
 impl VtCore {
     /// Starts finding `needle` (ASCII letters match either case), or stops with `None` or "".
     pub fn find(&mut self, needle: Option<&str>) {
+        self.last_find = None;
         self.snapshot_dirty = SnapshotDirty::Dirty;
         if self.term.find_set_needle(needle) {
             // The newest match is the one to show first, as a find bar opened at the prompt does.
@@ -23,14 +24,42 @@ impl VtCore {
     /// and scrolls it into view.
     pub fn find_step(&mut self, older: bool) {
         if self.term.find_select(older) {
+            self.last_find = None;
             self.snapshot_dirty = SnapshotDirty::Dirty;
         }
     }
 
     /// What the find bar and the highlights show, caught up with the terminal; `None` while not
     /// finding.
-    pub(crate) fn find_view(&mut self, cols: u16, rows: u16) -> Option<FindView> {
-        let snap = self.term.find_snapshot()?;
+    pub(crate) fn find_view(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        scroll_offset: u64,
+        scroll_total: u64,
+    ) -> Option<FindView> {
+        let Some(search_gen) = self.term.find_gen() else {
+            self.last_find = None;
+            return None;
+        };
+        let key = FindCacheKey {
+            written: self.written,
+            search_gen,
+            grid_gen: self.grid_gen,
+            cols,
+            rows,
+            scroll_offset,
+            scroll_total,
+        };
+        if let Some(cached) = &self.last_find
+            && cached.key == key
+        {
+            return Some(cached.view.clone());
+        }
+        let Some(snap) = self.term.find_snapshot(self.written, self.grid_gen, cols, rows) else {
+            self.last_find = None;
+            return None;
+        };
         let bounds = |sel: SelectionRef<'_>| {
             let a = sel.start().point(PointCoordSpace::Viewport)?;
             let b = sel.end().point(PointCoordSpace::Viewport)?;
@@ -54,10 +83,13 @@ impl VtCore {
                 });
             }
         }
-        Some(FindView {
+        let complete = snap.is_complete();
+        let view = FindView {
             total: snap.total(),
             selected: snap.selected_index(),
             hits,
-        })
+        };
+        self.last_find = complete.then(|| CachedFind { key, view: view.clone() });
+        Some(view)
     }
 }

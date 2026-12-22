@@ -16,7 +16,7 @@ use crate::ghostty::encode::{KeyEncoder, MouseEncoder};
 use crate::ghostty::render::RenderScratch;
 use crate::ghostty::{self, CallbackState, OwnedTerminal, TerminalString};
 use crate::theme::TerminalTheme;
-use crate::types::{BgSpan, GridPoint, HyperlinkView, RenderedCell, ScrollOp, TerminalRow, VtEvent};
+use crate::types::{BgSpan, FindView, GridPoint, HyperlinkView, RenderedCell, ScrollOp, TerminalRow, VtEvent};
 
 /// Standard `libghostty-vt` page size (`Page.layout(std_capacity).total_size` = 392 KiB).
 const GHOSTTY_STD_PAGE_BYTES: usize = 392 * 1024;
@@ -45,6 +45,24 @@ pub(crate) struct CachedHyperlinks {
     pub(crate) rows: u16,
     pub(crate) written: u64,
     pub(crate) view: Option<Arc<HyperlinkView>>,
+}
+
+/// Cache key for [`CachedFind`] covering terminal output, search state, layout, and scroll window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FindCacheKey {
+    pub(crate) written: u64,
+    pub(crate) search_gen: u64,
+    pub(crate) grid_gen: u64,
+    pub(crate) cols: u16,
+    pub(crate) rows: u16,
+    pub(crate) scroll_offset: u64,
+    pub(crate) scroll_total: u64,
+}
+
+/// Cached viewport [`FindView`] matching [`FindCacheKey`].
+pub(crate) struct CachedFind {
+    pub(crate) key: FindCacheKey,
+    pub(crate) view: FindView,
 }
 
 /// Computes `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES` to retain ~`scrollback_lines` (official
@@ -87,6 +105,8 @@ pub struct VtCore {
     pub(crate) last_viewport_rows: Vec<Arc<TerminalRow>>,
     /// Reused across snapshots when no linked viewport row moved or changed; shared with the snapshot.
     pub(crate) last_hyperlinks: Option<CachedHyperlinks>,
+    /// Reused across snapshots while search, output, layout, and viewport scroll position stay fixed.
+    pub(crate) last_find: Option<CachedFind>,
     /// Reusable row-extraction scratch buffers (capped between snapshots and trimmed on idle).
     pub(crate) cells_scratch: Vec<RenderedCell>,
     pub(crate) bg_scratch: Vec<BgSpan>,
@@ -101,6 +121,8 @@ pub struct VtCore {
     scrollback_max_bytes: usize,
     /// Bytes fed so far: a program's output, a restored screen, a clear.
     pub(crate) written: u64,
+    /// Monotonic counter bumped on resize and screen clear to invalidate cached search runs.
+    pub(crate) grid_gen: u64,
     /// True when `row_cache`, `title`, or `pwd` changed since `worker_cache_bytes` was last synced.
     pub(crate) cache_bytes_dirty: bool,
     /// True when the previous VT chunk ended with `ESC` (`0x1b`) so a split RIS (`\x1bc`) is caught.
@@ -142,6 +164,7 @@ impl VtCore {
             row_lru: VecDeque::new(),
             last_viewport_rows: Vec::new(),
             last_hyperlinks: None,
+            last_find: None,
             cells_scratch: Vec::new(),
             bg_scratch: Vec::new(),
             text_scratch: String::new(),
@@ -150,6 +173,7 @@ impl VtCore {
             scrollback_lines,
             scrollback_max_bytes: max_bytes,
             written: 0,
+            grid_gen: 0,
             cache_bytes_dirty: false,
             pending_esc: false,
         };
@@ -241,17 +265,8 @@ impl VtCore {
 
     #[inline]
     fn contains_ris(&mut self, bytes: &[u8]) -> bool {
-        let mut found = self.pending_esc && bytes.first() == Some(&b'c');
-        let mut rest = bytes;
-        while !found && let Some(pos) = memchr::memchr(0x1b, rest) {
-            let next = pos + 1;
-            let Some(&b) = rest.get(next) else { break };
-            if b == b'c' {
-                found = true;
-                break;
-            }
-            rest = &rest[next..];
-        }
+        let found = (self.pending_esc && bytes.first() == Some(&b'c'))
+            || memchr::memmem::find(bytes, b"\x1bc").is_some();
         self.pending_esc = bytes.last() == Some(&0x1b);
         found
     }
@@ -326,12 +341,14 @@ impl VtCore {
         }
         self.term.resize(cols, rows, cw, ch);
         self.mouse.reset();
+        self.grid_gen = self.grid_gen.wrapping_add(1);
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
         self.row_cache_bytes = 0;
         self.row_lru.clear();
         self.last_viewport_rows.clear();
         self.last_hyperlinks = None;
+        self.last_find = None;
         self.cache_bytes_dirty = true;
     }
 
@@ -472,6 +489,7 @@ impl VtCore {
         // VT parser (same as the prior `ED 3` clear): a split PTY escape sequence arriving
         // concurrently during active streaming output can still be interrupted by the injected ESC.
         self.written = self.written.saturating_add(seq.len() as u64);
+        self.grid_gen = self.grid_gen.wrapping_add(1);
         self.feed_vt(seq.as_bytes());
         let size = self.cb().size;
         let target = scrollback_max_bytes(self.scrollback_lines, size.columns, size.rows);
@@ -539,7 +557,9 @@ impl VtCore {
             self.last_viewport_rows.shrink_to_fit();
         }
         self.last_hyperlinks = None;
+        self.last_find = None;
         self.term.release_idle_search();
+        self.term.trim_search_scratch();
         self.cb_mut().trim_idle();
         self.cache_bytes_dirty = true;
     }
