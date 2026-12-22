@@ -59,7 +59,15 @@ pub(crate) struct AudioClips {
 }
 
 impl AudioClips {
+    #[inline]
     pub(crate) fn slots_bytes(&self) -> usize {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { self.slots_bytes_impl() }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { super::split_bridge::audio_slots_bytes(self) }
+    }
+
+    pub(super) fn slots_bytes_impl(&self) -> usize {
         self.slots.estimated_bytes()
     }
 
@@ -72,15 +80,39 @@ impl AudioClips {
         self.slots.pause_prefix(session, key_prefix, |c| &c.player);
     }
 
+    #[inline]
     pub(crate) fn finish_loading(&self, key: &super::ClipKey, token: u64, href: String, source: Option<String>) -> bool {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { self.finish_loading_impl(key, token, href, source) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { super::split_bridge::audio_finish_loading(self, key, token, href, source) }
+    }
+
+    pub(super) fn finish_loading_impl(&self, key: &super::ClipKey, token: u64, href: String, source: Option<String>) -> bool {
         self.slots.finish_loading(key, token, href, source)
     }
 
+    #[inline]
     pub(crate) fn has_active_work(&self) -> bool {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { self.has_active_work_impl() }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { super::split_bridge::audio_has_active_work(self) }
+    }
+
+    pub(super) fn has_active_work_impl(&self) -> bool {
         self.poll_wake_armed.get() || self.slots.any_active(|c| c.player.is_playing())
     }
 
+    #[inline]
     pub(crate) fn poll(&self, active: Option<&str>, tx: &mut Tx) -> bool {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { self.poll_impl(active, tx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { super::split_bridge::audio_poll(self, active, tx) }
+    }
+
+    pub(super) fn poll_impl(&self, active: Option<&str>, tx: &mut Tx) -> bool {
         let mut any_playing = false;
         let changed = self.slots.poll_slots(active, |c| &c.player, |is_active, c| {
             if is_active && c.player.is_playing() {
