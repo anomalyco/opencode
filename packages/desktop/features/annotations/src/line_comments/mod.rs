@@ -18,6 +18,8 @@ mod index;
 pub mod machine;
 mod peers;
 pub mod saved;
+#[cfg(target_arch = "wasm32")]
+pub mod saved_bridge;
 pub mod selection;
 pub mod view;
 
@@ -519,6 +521,26 @@ impl LineComments {
     pub fn set_ui_ready(&mut self) {
         self.ui_ready = true;
     }
+
+    /// Whether any session has dirty line-comment changes awaiting persistence.
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub fn saved_has_dirty(&self) -> bool { self.saved.has_dirty() }
+
+    /// Whether an initial persisted-comments read is currently in flight.
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub fn saved_is_reading(&self) -> bool { self.saved.is_reading() }
+
+    /// Whether any pre-read deletion, clear, or forgotten-server tombstones are pending.
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub fn saved_has_tombstones(&self) -> bool { self.saved.has_tombstones() }
+
+    /// Monotonic counter incremented on every `wasm32` dirty touch or pre-read tombstone write.
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub fn saved_mutation_seq(&self) -> u64 { self.saved.mutation_seq() }
 
     /// Earliest finite pending focus-timeout deadline across all sessions, if any.
     fn earliest_focus_due(&self) -> Option<f64> {
