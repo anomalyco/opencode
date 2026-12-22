@@ -229,6 +229,39 @@ fn finish_list_entries(
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn prepare_list_dir_paths(server: &Server, location: &str, path: &str) -> Option<(String, cache::Flight)> {
+    let url = format!(
+        "/api/fs/list?location%5Bdirectory%5D={}&path={}",
+        crate::client::encode_component(location),
+        crate::client::encode_component(path),
+    );
+    match cache::acquire(&server.base, server.auth_header(), location, path, false, LIST_TIMEOUT) {
+        cache::Acquire::Miss(_) => None,
+        cache::Acquire::Fetch(flight) => Some((url, flight)),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn finish_list_dir_paths(
+    flight: cache::Flight,
+    res: Result<Option<(String, Vec<String>)>, WireError>,
+) -> Option<(String, Vec<String>)> {
+    match res {
+        Ok(Some(pair)) => {
+            flight.complete_ok();
+            Some(pair)
+        }
+        Ok(None) => None,
+        Err(err) => {
+            flight.complete_err(&err);
+            None
+        }
+    }
+}
+
 /// `GET /api/fs/list` (`client.file.list`): `path`'s entries, relative to `location` (the
 /// server's own directory when None), streamed directly from UTF-8 JSON bytes.
 pub async fn list(http: &HttpBase, location: Option<&str>, path: Option<&str>, timeout: Duration) -> Result<Listing, RequestError> {
@@ -364,6 +397,32 @@ fn list_entries_boxed<'a>(
         let res = server.get_json_within_with(&url, LIST_TIMEOUT, wire::parse_list_entries_bytes).await;
         drop(url);
         finish_list_entries(flight, res)
+    })
+}
+
+/// `wasm32`-only `GET /api/fs/list` directory-path reader for `/cd` completion.
+///
+/// Keeps `mentions_search` off `list_server_inner`, [`Listing`], and [`RequestError`] (which
+/// `remote_picker` uses via [`list_server_dir`]) so `rune split` does not hoist the full listing
+/// pipeline into eager `shared.wasm`. Preserves the exact URL, encoding, timeout, negative-404
+/// cache, and strict `location.directory` + `data` requirements of `list_from_server`.
+#[cfg(target_arch = "wasm32")]
+pub async fn list_dir_paths(server: &Server, location: &str, path: &str) -> Option<(String, Vec<String>)> {
+    list_dir_paths_boxed(server, location, path).await
+}
+#[cfg(target_arch = "wasm32")]
+#[cold]
+#[inline(never)]
+fn list_dir_paths_boxed<'a>(
+    server: &'a Server,
+    location: &'a str,
+    path: &'a str,
+) -> BoxFuture<'a, Option<(String, Vec<String>)>> {
+    Box::pin(async move {
+        let (url, flight) = prepare_list_dir_paths(server, location, path)?;
+        let res = server.get_json_within_with(&url, LIST_TIMEOUT, wire::parse_dir_paths_bytes).await;
+        drop(url);
+        finish_list_dir_paths(flight, res)
     })
 }
 
