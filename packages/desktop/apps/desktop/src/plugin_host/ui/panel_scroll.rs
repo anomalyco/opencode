@@ -11,10 +11,11 @@
 //! [`sync_media_scroll`] and from `panel-body`'s [`El::on_mount`] hook (which runs in
 //! `deliver_mounts` before `finish_scroll_requests` and `tell_scroll_offsets`), so the viewport
 //! lands at the saved offset on Frame 0 when `"media-list"` mounts immediately. If the panel
-//! initially renders a loading or empty placeholder without `"media-list"`, [`Restore`] probes
-//! once per frame/commit via `read_scroll_offset` (without scheduling wakes or dirty commits) and
-//! emits `scroll_to_instant` while absent, clearing itself to `Restore::Idle` as soon as the
-//! scroller is observed mounted.
+//! initially renders a loading or empty placeholder without `"media-list"`, [`Restore`] transitions
+//! from `Check` to `Waiting` and probes at most once after each `view::app()` commit via
+//! `read_scroll_offset` without issuing speculative `scroll_to_instant` calls while absent.
+//! Once a later post-commit poll observes `"media-list"` mounted, it emits a single one-shot
+//! `scroll_to_instant` and returns to `Restore::Idle`.
 //!
 //! Only one `(ServerKey, session_id)` offset is retained, matching `plugins/media/init.js`'s
 //! single-session `state`.
@@ -158,73 +159,120 @@ enum Capture {
     Queued,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestorePhase {
+    /// Arrival emitted a one-shot Frame-0 `scroll_to_instant`; verify after the next view commit
+    /// whether `"media-list"` was actually mounted.
+    Check,
+    /// `"media-list"` was absent on the last check; emit a single one-shot restore once a poll
+    /// after a later view commit observes it mounted.
+    Waiting,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeGate {
+    /// Wait for `note_media_scroll_commit` (at the start of `view::app()`) before probing.
+    AwaitingCommit,
+    /// Eligible to queue one `read_scroll_offset` probe on the next poll.
+    Ready,
+}
+
 #[derive(Default)]
 enum Restore {
     #[default]
     Idle,
-    /// Waiting for `"media-list"` to appear; eligible to probe on the next poll.
-    Pending { session: SessionKey, y: f32 },
-    /// Already armed or probed during `frame`; re-probe on a later frame or after `view::app()`.
-    Probed { session: SessionKey, y: f32, frame: u64 },
+    /// Armed for `session` at `y`; gated strictly on view commits so resting polls do not probe.
+    Armed { session: SessionKey, y: f32, phase: RestorePhase, gate: ProbeGate },
 }
 
 impl Restore {
-    fn arm(&mut self, session: SessionKey, y: f32, frame: u64) {
-        *self = if y > 0.0 { Self::Probed { session, y, frame } } else { Self::Idle };
+    /// Arms a post-commit verification check for an arrival `scroll_to_instant` issued pre-commit.
+    fn arm_check(&mut self, session: SessionKey, y: f32) {
+        *self = if y > 0.0 {
+            Self::Armed { session, y, phase: RestorePhase::Check, gate: ProbeGate::AwaitingCommit }
+        } else {
+            Self::Idle
+        };
     }
 
-    fn target_for(&self, session: &SessionKey) -> Option<f32> {
+    /// Arms a post-commit verification check from `on_mount` (which runs after `view::app()`
+    /// already called `note_media_scroll_commit`). Returns `false` when `Check` is already armed
+    /// for the same `(server, id, y)` so no duplicate `scroll_to_instant` is emitted.
+    fn arm_on_mount(&mut self, server: &ServerKey, id: &str, y: f32) -> bool {
         match self {
-            Self::Pending { session: s, y } | Self::Probed { session: s, y, .. }
-                if s.same(session) =>
+            Self::Armed { session, y: cur_y, phase: RestorePhase::Check, gate }
+                if session.matches(server, id) && cur_y.to_bits() == y.to_bits() =>
             {
-                Some(*y)
+                *gate = ProbeGate::Ready;
+                false
             }
-            _ => None,
+            _ => {
+                *self = Self::Armed {
+                    session: SessionKey { server: server.clone(), id: id.to_owned() },
+                    y,
+                    phase: RestorePhase::Check,
+                    gate: ProbeGate::Ready,
+                };
+                true
+            }
         }
     }
 
     fn targets(&self, session: &SessionKey) -> bool {
-        self.target_for(session).is_some()
+        matches!(self, Self::Armed { session: s, .. } if s.same(session))
     }
 
     fn matches_session(&self, server: &ServerKey, id: &str) -> bool {
-        match self {
-            Self::Pending { session, .. } | Self::Probed { session, .. } => {
-                session.matches(server, id)
-            }
-            Self::Idle => false,
+        matches!(self, Self::Armed { session, .. } if session.matches(server, id))
+    }
+
+    fn note_commit(&mut self) {
+        if let Self::Armed { gate, .. } = self {
+            *gate = ProbeGate::Ready;
         }
     }
 
-    fn mark_pending(&mut self) {
-        if matches!(self, Self::Probed { .. })
-            && let Self::Probed { session, y, .. } = std::mem::take(self)
-        {
-            *self = Self::Pending { session, y };
+    fn begin_probe(&mut self, session: &SessionKey) -> bool {
+        let Self::Armed { session: s, gate, .. } = self else {
+            return false;
+        };
+        if !s.same(session) {
+            *self = Self::Idle;
+            return false;
         }
-    }
-
-    fn begin_probe(&mut self, session: &SessionKey, frame: u64) -> bool {
-        match self {
-            Self::Pending { session: s, .. } if s.same(session) => {}
-            Self::Probed { session: s, frame: f, .. } if s.same(session) => {
-                if *f == frame {
-                    return false;
-                }
-            }
-            Self::Idle => return false,
-            Self::Pending { .. } | Self::Probed { .. } => {
-                *self = Self::Idle;
-                return false;
-            }
-        }
-        match std::mem::take(self) {
-            Self::Pending { session: saved, y } | Self::Probed { session: saved, y, .. } => {
-                *self = Self::Probed { session: saved, y, frame };
+        match *gate {
+            ProbeGate::Ready => {
+                *gate = ProbeGate::AwaitingCommit;
                 true
             }
-            Self::Idle => false,
+            ProbeGate::AwaitingCommit => false,
+        }
+    }
+
+    /// Resolves a completed `read_scroll_offset` probe. Returns `Some(y)` only when transitioning
+    /// from `Waiting` to `Idle` after observing `"media-list"` mounted.
+    fn resolve_probe(&mut self, session: &SessionKey, mounted_now: bool) -> Option<f32> {
+        let Self::Armed { session: s, y, phase, .. } = self else {
+            return None;
+        };
+        if !s.same(session) {
+            return None;
+        }
+        let target_y = *y;
+        match (*phase, mounted_now) {
+            (RestorePhase::Check, false) => {
+                *phase = RestorePhase::Waiting;
+                None
+            }
+            (RestorePhase::Waiting, false) => None,
+            (RestorePhase::Check, true) => {
+                *self = Self::Idle;
+                None
+            }
+            (RestorePhase::Waiting, true) => {
+                *self = Self::Idle;
+                Some(target_y)
+            }
         }
     }
 }
@@ -335,19 +383,15 @@ fn queue_restore_probe(mounted: &Mounted, tx: &mut Tx) {
         if !still_live {
             return;
         }
-        let Some(y) = st.restore.target_for(&expected_session) else {
-            return;
-        };
-        if pos.is_some() {
-            st.restore = Restore::Idle;
-            return;
-        }
+        let restore_y = st.restore.resolve_probe(&expected_session, pos.is_some());
         drop(st);
-        tx.scroll_to_instant(
-            scroll_key(&expected_session.id, expected_placement.is_mobile()),
-            0.0,
-            y,
-        );
+        if let Some(y) = restore_y {
+            tx.scroll_to_instant(
+                scroll_key(&expected_session.id, expected_placement.is_mobile()),
+                0.0,
+                y,
+            );
+        }
     });
 }
 
@@ -360,7 +404,6 @@ pub(crate) fn sync_media_scroll(s: &App, tx: &mut Tx) {
     let Ok(mut st) = slot.try_borrow_mut() else {
         return;
     };
-    let frame = tx.frame_id();
     let same = match (st.mount.mounted(), next_ref) {
         (Some(cur), Some(nxt)) => cur.matches(nxt),
         (None, None) => true,
@@ -371,7 +414,7 @@ pub(crate) fn sync_media_scroll(s: &App, tx: &mut Tx) {
         let probe = {
             let MediaScroll { mount, restore, .. } = &mut *st;
             match mount.mounted() {
-                Some(cur) if restore.begin_probe(&cur.session, frame) => Some(cur.clone()),
+                Some(cur) if restore.begin_probe(&cur.session) => Some(cur.clone()),
                 _ => None,
             }
         };
@@ -409,7 +452,7 @@ pub(crate) fn sync_media_scroll(s: &App, tx: &mut Tx) {
             };
             let target_y = st.take_saved_for(&cur_m.session);
             if matches!(st.mount, Mount::Live(_)) {
-                st.restore.arm(cur_m.session.clone(), target_y, tx.frame_id());
+                st.restore.arm_check(cur_m.session.clone(), target_y);
             } else {
                 st.restore = Restore::Idle;
             }
@@ -427,7 +470,7 @@ pub(crate) fn sync_media_scroll(s: &App, tx: &mut Tx) {
     }
     if let Some(next_m) = next {
         if was_unmounted && st.restore.targets(&next_m.session) {
-            let should_probe = st.restore.begin_probe(&next_m.session, frame);
+            let should_probe = st.restore.begin_probe(&next_m.session);
             drop(st);
             if should_probe {
                 queue_restore_probe(&next_m, tx);
@@ -435,7 +478,7 @@ pub(crate) fn sync_media_scroll(s: &App, tx: &mut Tx) {
             return;
         }
         let target_y = st.take_saved_for(&next_m.session);
-        st.restore.arm(next_m.session.clone(), target_y, frame);
+        st.restore.arm_check(next_m.session.clone(), target_y);
         drop(st);
         if target_y > 0.0 || already_captured {
             tx.scroll_to_instant(
@@ -465,9 +508,11 @@ pub(crate) fn on_panel_body_mount(el: El, mobile: bool) -> El {
         let Some(y) = st.saved_for(server, id).filter(|&y| y > 0.0) else {
             return;
         };
-        st.restore.arm(SessionKey { server: server.clone(), id: id.clone() }, y, tx.frame_id());
+        let should_scroll = st.restore.arm_on_mount(server, id, y);
         drop(st);
-        tx.scroll_to_instant(scroll_key(id, mobile), 0.0, y);
+        if should_scroll {
+            tx.scroll_to_instant(scroll_key(id, mobile), 0.0, y);
+        }
     })
 }
 
@@ -478,7 +523,7 @@ pub(crate) fn note_media_scroll_commit(s: &App) {
         && let Ok(mut st) = slot.try_borrow_mut()
     {
         st.capture = Capture::Ready;
-        st.restore.mark_pending();
+        st.restore.note_commit();
     }
 }
 
