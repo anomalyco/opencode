@@ -115,7 +115,24 @@ pub fn setup(host: &mut dyn PluginBootHost, waker: Waker) {
         && !host.query(HostQuery::SettingsOpen)
         && host.query(HostQuery::ActiveSessionShowsLaunchers)
     {
-        doze_owed(host);
+        // Keep deferred `"browser"` in `boot.later()` when a visible tab (e.g. open bottom pane
+        // or alongside a New-tab overlay) is present so pre-frame-0 dormancy polling cannot wake
+        // it synchronously; `finish_start_later` calls `settle_later(host, None)` after frame 0.
+        #[cfg(not(target_arch = "wasm32"))]
+        let skip = (!host.query(HostQuery::PluginsEager)
+            && host.boot(ReadMode::Untracked).later().iter().any(|f| f.manifest.id == "browser")
+            && host
+                .text(TextQuery::ActiveSessionId)
+                .map(str::to_owned)
+                .is_some_and(|sid| {
+                    host.string_list(StringListQuery::VisibleTabPlugins(&sid))
+                        .iter()
+                        .any(|id| id == "browser")
+                }))
+        .then_some("browser");
+        #[cfg(target_arch = "wasm32")]
+        let skip: Option<&str> = None;
+        doze_owed_inner(host, skip);
     }
     // A headless run (a capture, a check) reads the plugin folders before it draws; a window
     // reads them on a worker after its first frame ([`first_frame`]).
@@ -271,7 +288,7 @@ fn enqueue_start_later_slices(host: &mut dyn PluginBootHost) {
 pub fn finish_start_later(host: &mut dyn PluginBootHost, tx: &mut Tx) {
     // Stage B is in: what the record couldn't say about overrides and trust, it does now.
     refresh_records(host);
-    settle_later(host);
+    settle_later(host, None);
     #[cfg(not(target_arch = "wasm32"))]
     host.run(BootAction::OnBrowserPluginChanged);
     #[cfg(not(target_arch = "wasm32"))]
@@ -316,11 +333,15 @@ pub fn finish_start_later(host: &mut dyn PluginBootHost, tx: &mut Tx) {
 /// knows the plugins, else once stage B does; the rest start one per turn after the first frame and
 /// record themselves. `--plugins-eager` starts them all, as before. A page does the same: its
 /// records are in the boot record its storage reads before the first frame.
-fn settle_later(host: &mut dyn PluginBootHost) {
+fn settle_later(host: &mut dyn PluginBootHost, skip: Option<&str>) {
     if host.query(HostQuery::PluginsEager) {
         return;
     }
     for found in host.boot_mut().take_later() {
+        if skip == Some(found.manifest.id.as_str()) {
+            host.boot_mut().push_later(found);
+            continue;
+        }
         let record = host.take_dormant_record(&found.manifest.id, &found.origin, found.tier);
         match record {
             Some(record) => adopt_one(host, found, Some(record), None),
@@ -355,6 +376,10 @@ fn schedule_page_later(host: &dyn PluginBootHost, after: Duration) {
 /// it, so their commands, keys and menus are listed: once, after the first frame is presented,
 /// at its after-frame turn (`launch::ready`) or at the first key if that comes first.
 pub fn doze_owed(host: &mut dyn PluginBootHost) {
+    doze_owed_inner(host, None);
+}
+
+fn doze_owed_inner(host: &mut dyn PluginBootHost, skip: Option<&str>) {
     if !matches!(host.boot(ReadMode::Tracked), Boot::Started { doze: Doze::Owed, .. }) {
         return;
     }
@@ -362,7 +387,7 @@ pub fn doze_owed(host: &mut dyn PluginBootHost) {
         return;
     }
     rune::marks::mark("plugins.doze");
-    settle_later(host);
+    settle_later(host, skip);
     host.run(BootAction::StartDormantAppHalves);
     if host.query(HostQuery::SettingsOpen) {
         host.run(BootAction::WakeSettings);

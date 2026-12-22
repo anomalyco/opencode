@@ -557,7 +557,7 @@ impl PluginBootHost for App {
         let first_screen::Plan { full, app_only } = first_screen::plan(self, builtins);
         let plan = FirstScreenPlan { full, app_only };
         #[cfg(not(target_arch = "wasm32"))]
-        if crate::headless() { return headless::extend_loaded_code_blocks(self, builtins, plan); }
+        let plan = headless::finalize_plan(self, builtins, plan);
         plan
     }
 

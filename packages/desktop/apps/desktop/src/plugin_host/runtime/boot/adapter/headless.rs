@@ -51,10 +51,65 @@ fn has_interactive_arg_or_env() -> bool {
     })
 }
 
+/// Finalizes a native first-screen plugin plan: extends headless launches with loaded-transcript
+/// `CodeBlock` built-ins and removes `"browser"` from `plan.full` on multi-frame runs (live
+/// windows, `--realtime`, or `--frames <N>` with `N > 1` and no static capture flags) so it
+/// remains in `boot.later()` until after frame 0. Static `--snap`/`--tree`/`--plan`/`--html`
+/// captures and `--plugins-eager` keep `"browser"` synchronous; `--strip`/`--video`/`--out`
+/// alone do not trigger deferral, and `--realtime` currently stays eager because
+/// `can_plan_headless` skips first-screen planning.
+pub(super) fn finalize_plan(
+    app: &App,
+    builtins: &[Found],
+    mut plan: FirstScreenPlan,
+) -> FirstScreenPlan {
+    if crate::headless() {
+        plan = extend_loaded_code_blocks(app, builtins, plan);
+    }
+    if should_defer_browser() {
+        plan.full.retain(|&id| id != crate::surfaces::browser::PLUGIN);
+    }
+    plan
+}
+
+fn should_defer_browser() -> bool {
+    if crate::flag("--plugins-eager") {
+        return false;
+    }
+    if !crate::headless() || crate::realtime() {
+        return true;
+    }
+    let mut has_multi_frames = false;
+    let mut has_static_capture = false;
+    let mut args = std::env::args_os().skip(1).peekable();
+    while let Some(arg) = args.next() {
+        let Some(flag) = arg.to_str() else {
+            continue;
+        };
+        if flag == "--frames"
+            && args
+                .peek()
+                .and_then(|v| v.to_str())
+                .is_some_and(|s| s.parse::<u64>().is_ok_and(|n| n > 1))
+        {
+            let _ = args.next();
+            has_multi_frames = true;
+        } else if matches!(flag, "--snap" | "--tree" | "--plan" | "--html")
+            || flag.starts_with("--snap=")
+            || flag.starts_with("--tree=")
+            || flag.starts_with("--plan=")
+            || flag.starts_with("--html=")
+        {
+            has_static_capture = true;
+        }
+    }
+    has_multi_frames && !has_static_capture
+}
+
 /// Adds bundled `CodeBlock` built-ins whose languages appear in an already-loaded, non-cold active
 /// session transcript so single-frame captures render plugin code blocks on frame 0 without
 /// waiting for `Wait::Next`.
-pub(super) fn extend_loaded_code_blocks(
+fn extend_loaded_code_blocks(
     app: &App,
     builtins: &[Found],
     mut plan: FirstScreenPlan,
