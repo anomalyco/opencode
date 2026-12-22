@@ -346,6 +346,10 @@ describe("ModelsDev Service", () => {
             "custom-chat": sourceModel("custom-chat", {
               api: azureAPI("chat-completions", "@opencode/ai/providers/azure/chat"),
             }),
+            // More Chat models than Responses ones must not make Chat the default for models added in config.
+            "other-chat": sourceModel("other-chat", {
+              api: azureAPI("chat-completions", "@opencode/ai/providers/azure/chat"),
+            }),
             claude: sourceModel("claude", {
               api: {
                 messages: {
@@ -389,6 +393,7 @@ describe("ModelsDev Service", () => {
       expect(azureModel("gpt-5")?.settings).toBeUndefined()
       expect(azureModel("custom-chat")?.package).toBe("@opencode/ai/providers/azure/chat")
       expect(azureModel("custom-chat")?.settings).toBeUndefined()
+      expect(azureModel("other-chat")?.package).toBe("@opencode/ai/providers/azure/chat")
       expect(azureModel("claude")?.settings).toEqual({
         baseURL: "https://${AZURE_RESOURCE_NAME}.services.ai.azure.com/anthropic/v1",
         provider: "azure",

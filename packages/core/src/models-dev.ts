@@ -232,6 +232,13 @@ const INTERACTIONS_IMAGE_PACKAGES = new Set([
   "@opencode/ai/providers/google-vertex/interactions-images",
 ])
 
+// A model added in config inherits the provider's package, so these keep the default `@ai-sdk/azure` had in v1
+// instead of whichever API most catalog models happen to use: Azure lists more Chat models than Responses ones, and
+// reasoning models with tools only work on Responses there.
+const DEFAULT_PACKAGES: Readonly<Record<string, string>> = {
+  azure: "@opencode/ai/providers/azure/responses",
+}
+
 const BUILDS_OWN_URL = new Set([
   "@opencode/ai/providers/amazon-bedrock",
   "@opencode/ai/providers/azure/chat",
@@ -297,7 +304,11 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
     // v2 lists APIs per model, so the provider defaults are what most of its models use. A model that
     // builds its own URL would inherit a provider baseURL, so then every model carries its own instead.
     const packaged = sources.filter((source) => source.route.package !== undefined)
-    const packageName = mostCommon(packaged.map((source) => source.route.package))
+    const preferred = Object.hasOwn(DEFAULT_PACKAGES, providerID) ? DEFAULT_PACKAGES[providerID] : undefined
+    const packageName =
+      preferred && packaged.some((source) => source.route.package === preferred)
+        ? preferred
+        : mostCommon(packaged.map((source) => source.route.package))
     if (!packageName) return []
     const urls = packaged.map((source) => source.route.baseURL)
     const baseURL = urls.every((url) => url !== undefined) ? mostCommon(urls) : undefined
