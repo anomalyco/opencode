@@ -50,7 +50,6 @@ Examples: `fix(tui): simplify thinking toggle styling`, `docs: update contributi
 
 - Before opening or updating a PR, load the `pull-request` skill in `.opencode/skills/pull-request`.
 - Always use `.github/pull_request_template.md` verbatim, keeping all five required `###` headings (`### Issue for this PR`, `### Type of change`, `### What does this PR do?`, `### How did you verify your code works?`, `### Checklist`), checking at least one `Type of change` box and both `Checklist` boxes. Keep the write-up brief.
-- `fix`, `chore`, and `test` PRs must reference an existing issue (`Closes #<number>` or `Fixes #<number>`) under `### Issue for this PR`; `feat`, `docs`, and `refactor` PRs are exempt.
 - Keep each PR focused on one logical change. Split large or multi-feature diffs before opening; review automation closes oversized multi-feature PRs.
 - For UI changes, include before/after screenshots or a short recording when practical.
 
