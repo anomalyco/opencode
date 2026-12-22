@@ -34,7 +34,7 @@ pub use keys::key;
 pub use menu::{Indicator, Item, Menu};
 pub use rune::{Align, PopupAnchor, PopupItem, PopupMenu, Side};
 pub use state::{dismiss, open, open_drawn, open_drawn_live, open_searchable, open_with_field, poll, set_highlight};
-pub use trigger::{MenuButton, menu_button};
+pub use trigger::{MenuButton, dots_menu_button, dots_menu_button_face, menu_button};
 pub use view::{surface, view};
 
 /// Native menus where Kit chose them (macOS).

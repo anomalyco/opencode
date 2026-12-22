@@ -77,7 +77,7 @@ pub fn options_with<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &P
     let anchor = key.to_owned();
     let anchor_open = anchor.clone();
     let open = s.popup().open_at(&anchor);
-    crate::dots_menu_button::<H>(p, anchor, size, open, move |s: &mut H, tx: &mut Tx| {
+    popup::dots_menu_button::<H>(p, anchor, t!("common.moreOptions"), size, open, move |s: &mut H, tx: &mut Tx| {
         let menu = build_options_menu(s, used, unread, row_menu);
         let (dir, id) = (dir.clone(), id.clone());
         popup::open(s, menu, anchor_open.clone(), tx, move |s: &mut H, picked, tx| handle_option_pick(s, picked, &dir, &id, tx));

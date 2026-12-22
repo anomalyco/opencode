@@ -95,7 +95,7 @@ pub fn edit_queued(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
 
 #[inline(never)]
 pub(super) fn edit_queued_impl(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
-    if host.queue_ops().get(session).is_some_and(|q| q.acting(id)) {
+    if super::core_ops::is_acting(host, session, id) {
         return false;
     }
     if host.has_pending_draft_blobs(session) {
@@ -165,8 +165,8 @@ pub(super) fn edit_queued_impl(host: &mut dyn QueueHost, session: &str, id: &str
             Draft { caret: item.text.len(), entry: Entry { text: item.text.clone(), pills: Vec::new() }, files, paths, ..Default::default() }
         }
     };
-    let event = Event::EditStart { id: id.to_owned(), reverted: host.has_staged_revert(session), draft: composer_draft(host), loaded };
-    super::step_queue(host, session, event);
+    let event = Event::EditStart { id: id.to_owned(), reverted: host.has_staged_revert(session), draft: super::core_ops::composer_draft(host), loaded };
+    super::core_ops::step_queue(host, session, event);
     host.queue_ops().get(session).and_then(|q| q.editing()) == Some(id)
 }
 
@@ -234,7 +234,7 @@ pub(super) fn confirm_edit_impl(host: &mut dyn QueueHost, alternate: bool) -> Co
         .map(|_| message_id())
         .collect();
     let first_new_id = ids.first().cloned();
-    let draft = composer_draft(host);
+    let draft = super::core_ops::composer_draft(host);
     let was_empty = draft.is_empty();
     let event = Event::EditConfirm {
         delivery: if alternate { Delivery::Steer } else { Delivery::Queue },
@@ -244,7 +244,7 @@ pub(super) fn confirm_edit_impl(host: &mut dyn QueueHost, alternate: bool) -> Co
         ids,
         now: host.clock(),
     };
-    super::step_queue(host, &session, event);
+    super::core_ops::step_queue(host, &session, event);
     if was_empty || host.queue_ops().get(&session).and_then(|q| q.editing()).is_some() {
         return ConfirmedEdit::None;
     }
@@ -261,13 +261,13 @@ pub(super) fn confirm_edit_impl(host: &mut dyn QueueHost, alternate: bool) -> Co
             return ConfirmedEdit::Steered { id: original };
         }
     }
-    let current = rows(host, &session);
+    let current = super::core_ops::rows(host, &session);
     let Some(row) = current.iter().find(|r| {
         r.id == original || first_new_id.as_deref().is_some_and(|nid| r.id == nid)
     }) else {
         return ConfirmedEdit::None;
     };
-    host.queue_ops_mut().entry(session).or_default().bump_edit_gen(&row.id);
+    super::core_ops::bump_edit_gen(host, session, &row.id);
     ConfirmedEdit::Queued { id: row.id.clone() }
 }
 

@@ -1,9 +1,8 @@
 //! LRU pixel and encoded-byte eviction for [`MdStore`].
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-
-use rustc_hash::FxHashMap;
 
 #[cfg(target_arch = "wasm32")]
 use super::Fetcher;
@@ -394,7 +393,7 @@ impl MdStore {
     }
 }
 
-fn slot_totals(slots: &FxHashMap<Source, Slot>, export: bool) -> (usize, usize) {
+fn slot_totals(slots: &HashMap<Source, Slot>, export: bool) -> (usize, usize) {
     let (mut pixels, mut bytes_total) = (0usize, 0usize);
     for s in slots.values() {
         match s {
@@ -414,7 +413,7 @@ fn slot_totals(slots: &FxHashMap<Source, Slot>, export: bool) -> (usize, usize) 
 
 #[allow(clippy::too_many_arguments)]
 fn trim_slots(
-    slots: &mut FxHashMap<Source, Slot>,
+    slots: &mut HashMap<Source, Slot>,
     pixel_budget: usize,
     bytes_budget: usize,
     pin: Option<SourceRef<'_>>,
@@ -443,7 +442,7 @@ fn trim_slots(
                 }
                 _ => None,
             })
-            .min_by_key(|(_, used)| *used)
+            .min_by(|(ka, ua), (kb, ub)| ua.cmp(ub).then_with(|| ka.as_key().cmp(&kb.as_key())))
             .map(|(k, _)| k.clone());
         let Some(slot) = victim.and_then(|k| slots.get_mut(&k)) else { break };
         reload = reload.saturating_sub(slot.reload_charge());

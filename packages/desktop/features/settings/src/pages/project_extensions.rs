@@ -292,8 +292,21 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn view_ops::ProjectExtensionsOps, p:
     )
 }
 
+/// A project's Extensions tab (delegates through `extensions::split_bridge` on `wasm32`).
 #[inline]
 pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
+    #[cfg(target_arch = "wasm32")]
+    {
+        super::extensions::split_bridge::project_view(s, p, x)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        view_impl(s, p, x)
+    }
+}
+
+#[inline]
+pub(crate) fn view_impl<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
     view_inner(s, s, p, x)
 }
 
