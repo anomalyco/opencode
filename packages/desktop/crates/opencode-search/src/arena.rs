@@ -62,6 +62,10 @@ pub struct SearchArena {
     // Non-ASCII rows only (in `ArenaText::Owned`): a query that specifies accents can ask for the original.
     originals: Vec<(usize, Box<str>)>,
     first_letters: Option<FirstLetters>,
+    /// Folding mode captured on the first non-ASCII row so later `UnicodeOps` installation cannot
+    /// diverge indexed rows from subsequent queries.
+    #[cfg(target_arch = "wasm32")]
+    unicode_ops: Option<bool>,
 }
 
 #[inline]
@@ -115,17 +119,31 @@ impl SearchArena {
         let len = paths.len();
         let mut masks = vec![[0u64; 64]; len.div_ceil(64)];
         let mut non_ascii_folded: Vec<NonAsciiFold> = Vec::new();
+        #[cfg(target_arch = "wasm32")]
+        let mut unicode_ops = None;
         for (id, p) in paths.iter().enumerate() {
             let mut m = if p.is_ascii() {
                 mask_ascii_ci(p)
             } else {
-                let folded = SearchFold::default().fold(p);
+                #[cfg(target_arch = "wasm32")]
+                let (folded, precise) = {
+                    let use_unicode = *unicode_ops.get_or_insert_with(crate::has_unicode_ops);
+                    (
+                        SearchFold::default().fold_with(p, use_unicode),
+                        SearchFold::for_query_with(p, use_unicode) != SearchFold::default(),
+                    )
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                let (folded, precise) = (
+                    SearchFold::default().fold(p),
+                    SearchFold::for_query(p) != SearchFold::default(),
+                );
                 let m = mask(&folded);
                 if let Ok(id32) = u32::try_from(id) {
                     non_ascii_folded.push(NonAsciiFold {
                         id: id32,
                         folded: folded.into_boxed_str(),
-                        precise: SearchFold::for_query(p) != SearchFold::default(),
+                        precise,
                     });
                 }
                 m
@@ -145,6 +163,8 @@ impl SearchArena {
             masks,
             originals: Vec::new(),
             first_letters: None,
+            #[cfg(target_arch = "wasm32")]
+            unicode_ops,
         }
     }
 
@@ -181,8 +201,17 @@ impl SearchArena {
                 let (folded, precise) = match cached {
                     Some(entry) => (entry.folded.as_ref(), entry.precise),
                     None => {
-                        owned = SearchFold::default().fold(p);
-                        (owned.as_str(), SearchFold::for_query(p) != SearchFold::default())
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            let use_unicode = *self.unicode_ops.get_or_insert_with(crate::has_unicode_ops);
+                            owned = SearchFold::default().fold_with(p, use_unicode);
+                            (owned.as_str(), SearchFold::for_query_with(p, use_unicode) != SearchFold::default())
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            owned = SearchFold::default().fold(p);
+                            (owned.as_str(), SearchFold::for_query(p) != SearchFold::default())
+                        }
                     }
                 };
                 if let Some(end) = checked_packed_end(data.len(), folded.len()) {
@@ -218,11 +247,23 @@ impl SearchArena {
             }
             end
         } else {
-            let folded = SearchFold::default().fold(text);
+            #[cfg(target_arch = "wasm32")]
+            let (folded, precise) = {
+                let use_unicode = *self.unicode_ops.get_or_insert_with(crate::has_unicode_ops);
+                (
+                    SearchFold::default().fold_with(text, use_unicode),
+                    SearchFold::for_query_with(text, use_unicode) != SearchFold::default(),
+                )
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let (folded, precise) = (
+                SearchFold::default().fold(text),
+                SearchFold::for_query(text) != SearchFold::default(),
+            );
             let end = checked_packed_end(start, folded.len());
             if end.is_some() {
                 data.push_str(&folded);
-                if SearchFold::for_query(text) != SearchFold::default() {
+                if precise {
                     self.originals.push((id, text.into()));
                 }
             }
@@ -394,15 +435,26 @@ impl SearchArena {
         if raw.is_empty() {
             return rank_unfiltered(len, limit, context);
         }
-        let mode = SearchFold::for_query(raw);
-        let loose = SearchFold::default().fold(raw);
+        #[cfg(target_arch = "wasm32")]
+        let use_unicode = self.unicode_ops.unwrap_or_else(crate::has_unicode_ops);
+        #[cfg(target_arch = "wasm32")]
+        let (mode, loose) = (
+            SearchFold::for_query_with(raw, use_unicode),
+            SearchFold::default().fold_with(raw, use_unicode),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let (mode, loose) = (SearchFold::for_query(raw), SearchFold::default().fold(raw));
         if loose.is_empty() && mode == SearchFold::default() {
             return Vec::new();
         }
         let q = if mode == SearchFold::default() {
             loose.as_str().into()
         } else {
-            std::borrow::Cow::Owned(mode.fold(raw))
+            #[cfg(target_arch = "wasm32")]
+            let folded = mode.fold_with(raw, use_unicode);
+            #[cfg(not(target_arch = "wasm32"))]
+            let folded = mode.fold(raw);
+            std::borrow::Cow::Owned(folded)
         };
         if q.is_empty() {
             return rank_unfiltered(len, limit, context);
@@ -441,6 +493,9 @@ impl SearchArena {
                         if check_originals
                             && let Ok(i) = self.originals.binary_search_by_key(&id, |r| r.0)
                         {
+                            #[cfg(target_arch = "wasm32")]
+                            mode.fold_into_with(&self.originals[i].1, &mut scratch, use_unicode);
+                            #[cfg(not(target_arch = "wasm32"))]
                             mode.fold_into(&self.originals[i].1, &mut scratch);
                             scratch.as_str()
                         } else {
@@ -456,19 +511,28 @@ impl SearchArena {
                         {
                             let entry = &non_ascii_folded[i];
                             if mode != SearchFold::default() && entry.precise {
+                                #[cfg(target_arch = "wasm32")]
+                                mode.fold_into_with(raw_hay, &mut scratch, use_unicode);
+                                #[cfg(not(target_arch = "wasm32"))]
                                 mode.fold_into(raw_hay, &mut scratch);
                                 scratch.as_str()
                             } else {
                                 &entry.folded
                             }
                         } else if !raw_hay.is_ascii() {
-                            let fold_mode = if mode != SearchFold::default()
-                                && SearchFold::for_query(raw_hay) != SearchFold::default()
-                            {
+                            #[cfg(target_arch = "wasm32")]
+                            let raw_marked = SearchFold::for_query_with(raw_hay, use_unicode)
+                                != SearchFold::default();
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let raw_marked = SearchFold::for_query(raw_hay) != SearchFold::default();
+                            let fold_mode = if mode != SearchFold::default() && raw_marked {
                                 mode
                             } else {
                                 SearchFold::default()
                             };
+                            #[cfg(target_arch = "wasm32")]
+                            fold_mode.fold_into_with(raw_hay, &mut scratch, use_unicode);
+                            #[cfg(not(target_arch = "wasm32"))]
                             fold_mode.fold_into(raw_hay, &mut scratch);
                             scratch.as_str()
                         } else if has_ascii_uppercase(raw_hay.as_bytes()) {

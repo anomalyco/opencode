@@ -25,7 +25,12 @@ import { JsonObject, ProviderShared } from "./shared.js"
 import { BedrockCache } from "./utils/bedrock-cache.js"
 import { warnDropped } from "./utils/cache.js"
 import { BedrockMedia } from "./utils/bedrock-media.js"
-import { claudeAtLeast, supportsThinkingBlockBinding, THINKING_BINDING_BETA } from "./utils/claude-model.js"
+import {
+  claudeAtLeast,
+  supportsThinkingBlockBinding,
+  THINKING_BINDING_BETA,
+  THINKING_TITLES_BETA,
+} from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { MistralToolID } from "./utils/mistral-tool-id.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -454,7 +459,7 @@ const Options = Schema.Struct({
       Schema.Struct({ type: Schema.Literal("enabled"), budgetTokens: Schema.Number }),
       Schema.Struct({
         type: Schema.Literal("adaptive"),
-        display: Schema.optional(ProviderShared.knownString<"summarized" | "omitted">()),
+        display: Schema.optional(ProviderShared.knownString<"summarized" | "omitted" | "titles" | "updates">()),
       }),
       Schema.Struct({ type: Schema.Literal("disabled") }),
     ]),
@@ -533,12 +538,16 @@ const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (
       if (options.effort !== undefined && supportsAdaptiveThinking(request.model)) return { type: "adaptive" }
     })(),
   )
+  // Converse takes Anthropic betas in the body; emit the titles beta only when requested (HIPAA orgs reject it).
+  const betas = [
+    ...(thinking?.block_binding === undefined ? [] : [THINKING_BINDING_BETA]),
+    ...(thinking?.display === "titles" ? [THINKING_TITLES_BETA] : []),
+  ]
   const additionalModelRequestFields = {
     ...(request.topK === undefined ? {} : { top_k: request.topK }),
     ...(thinking === undefined ? {} : { thinking }),
     ...(options.effort === undefined ? {} : effortFields(request.model, options.effort)),
-    // Converse takes Anthropic betas in the body, and Bedrock rejects `block_binding` without this one.
-    ...(thinking?.block_binding === undefined ? {} : { anthropic_beta: [THINKING_BINDING_BETA] }),
+    ...(betas.length === 0 ? {} : { anthropic_beta: betas }),
   }
   // Bedrock-Claude shares Anthropic's 4-breakpoint cap. Spend the budget in
   // tools → system → messages order to favour the highest-impact prefixes.

@@ -17,7 +17,7 @@ mod sync;
 pub mod tools;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -33,7 +33,7 @@ use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 use rune::{Tx, Waker};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 pub use self::sync::sync_window;
 use self::sync::Registration;
@@ -85,7 +85,7 @@ static GLOBAL_HUB: OnceLock<Arc<RuneMcpHub>> = OnceLock::new();
 
 type EndpointKey = (String, u64);
 type FolderKey = (EndpointKey, String);
-type ParkedBusy = FxHashMap<ServerKey, BTreeMap<String, String>>;
+type ParkedBusy = HashMap<ServerKey, BTreeMap<String, String>>;
 
 fn global_hub() -> Arc<RuneMcpHub> {
     GLOBAL_HUB.get_or_init(RuneMcpHub::new).clone()
@@ -193,7 +193,7 @@ struct WindowEntry {
     folders: BTreeMap<String, String>,
     routed_exact: Option<String>,
     routed_root: Option<String>,
-    open_roots: FxHashSet<String>,
+    open_roots: HashSet<String>,
     known_parents: parents::KnownParents,
     tx: Sender<RoutedCall>,
     waker: Waker,
@@ -215,9 +215,9 @@ struct ConnectionEntry {
 }
 struct HubInner {
     /// Per window, per server it has tabs on.
-    windows: FxHashMap<(u64, EndpointKey), WindowEntry>,
+    windows: HashMap<(u64, EndpointKey), WindowEntry>,
     /// Open connections (active or in leave grace) and their last pushed catalog suppression.
-    connections: FxHashMap<FolderKey, ConnectionEntry>,
+    connections: HashMap<FolderKey, ConnectionEntry>,
     /// Earliest `left_at + RECENT_LEAVE_GRACE` across connections currently in leave grace.
     next_grace_due: Option<Instant>,
     /// Registered window IDs currently resting (`App::on_rest`); idle grace connections are only
@@ -227,7 +227,7 @@ struct HubInner {
     router: RouterState,
     /// Per `(window_id, EndpointKey)` set of session IDs actively suppressing legacy `browser_*`
     /// calls because `experimental.browser` v4 is attached (or in short transient reconnect).
-    browser_rpc_attached: FxHashMap<(u64, EndpointKey), BTreeSet<String>>,
+    browser_rpc_attached: HashMap<(u64, EndpointKey), BTreeSet<String>>,
     /// `(provider_configured, tools::generation())` the open connections and `catalog` listed.
     tools_key: (bool, u64),
     /// Cached tool catalog (and lazy remote-filtered slice) for `tools_key`.
@@ -254,12 +254,12 @@ impl RuneMcpHub {
     pub fn with_timings(reconnect_min: Duration, reconnect_max: Duration, unsupported_retry: Duration) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(HubInner {
-                windows: FxHashMap::default(),
-                connections: FxHashMap::default(),
+                windows: HashMap::new(),
+                connections: HashMap::new(),
                 next_grace_due: None,
                 rested_windows: FxHashSet::default(),
                 router: RouterState::Stopped,
-                browser_rpc_attached: FxHashMap::default(),
+                browser_rpc_attached: HashMap::new(),
                 tools_key: tools::catalog_key(),
                 catalog: tools::LazyCatalog::default(),
                 reconnect_min,
@@ -341,7 +341,7 @@ impl RuneMcpHub {
         self: &Arc<Self>,
         window_id: u64,
         entry: WindowEntry,
-        keep: &FxHashSet<ServerKey>,
+        keep: &HashSet<ServerKey>,
         parked_busy: &ParkedBusy,
         retired: Vec<parents::ParentsMap>,
     ) {
@@ -491,10 +491,12 @@ impl RuneMcpHub {
         allow_grace: bool,
         superseded: &[EndpointKey],
     ) -> Vec<ClientMcp> {
-        let mut wanted: FxHashMap<FolderKey, (Server, String)> = FxHashMap::default();
-        let mut active_endpoints: FxHashSet<EndpointKey> = FxHashSet::default();
-        let mut remote_endpoints: FxHashSet<EndpointKey> = FxHashSet::default();
-        for win in inner.windows.values() {
+        let mut wanted: HashMap<FolderKey, (Server, String)> = HashMap::new();
+        let mut active_endpoints: HashSet<EndpointKey> = HashSet::new();
+        let mut remote_endpoints: HashSet<EndpointKey> = HashSet::new();
+        let mut windows: Vec<_> = inner.windows.iter().collect();
+        windows.sort_unstable_by(|(ka, _), (kb, _)| ka.cmp(kb));
+        for (_, win) in windows {
             let Some(srv) = &win.server else { continue };
             let ep = srv.endpoint_key();
             if !superseded.contains(&ep) {
@@ -769,7 +771,7 @@ pub fn poll_calls_only(host: &mut dyn RuneMcpHost, tx: &mut Tx) -> bool {
 }
 
 fn take_windows(
-    windows: &mut FxHashMap<(u64, EndpointKey), WindowEntry>,
+    windows: &mut HashMap<(u64, EndpointKey), WindowEntry>,
     mut pred: impl FnMut(u64, &EndpointKey, &WindowEntry) -> bool,
 ) -> Vec<WindowEntry> {
     let keys: Vec<_> = windows.iter().filter(|((w, k), win)| pred(*w, k, win)).map(|(k, _)| k.clone()).collect();

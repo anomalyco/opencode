@@ -615,10 +615,10 @@ pub(super) fn active_project<'a>(
 }
 
 /// A draft has no session yet, so its project is its folder's. `projects` lists the active
-/// server's only, so a draft on another server has none.
+/// server's only, so a draft on another server has the one it had when last checked out there.
 pub(super) fn draft_project<'a>(s: &'a App, t: &crate::tabs::Tab) -> Option<&'a model::Project> {
     if t.server != *s.checkout.active_untracked() {
-        return None;
+        return s.checkout.project(&t.server, &t.id);
     }
     s.project_at(&t.directory)
 }

@@ -152,6 +152,7 @@ impl App {
     /// live window (including main windows when triggered from the popped-out Settings window).
     pub(crate) fn remove_server_tabs_everywhere(&mut self, key: &opencode_kit::servers::ServerKey, tx: &mut Tx) {
         self.remove_server_tabs(key, tx);
+        crate::launch::saved_list::forget(key);
         crate::windows::sync_server_removed(&self.window.id, key);
     }
 

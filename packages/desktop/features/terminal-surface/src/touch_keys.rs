@@ -7,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
 use std::time::Duration;
 
 use opencode_ui::palette::Pal;
@@ -282,6 +284,25 @@ fn tap_ctrl(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
     drop(host.terminal_mut().ctrl_latch.step(CtrlEvent::Tap { now }));
 }
 
+pub(crate) fn send_key_core(
+    host: &mut dyn TerminalSurfaceHost,
+    wk: &str,
+    tab_id: &str,
+    key: KeyInput,
+) -> Option<bool> {
+    let echo = key.text.clone();
+    let tab = ops::terminal_tab_untracked(host, wk, tab_id)?;
+    tab.session.interact();
+    input::reset_view(&tab.session);
+    tab.session.send_key(key);
+    if let Some(txt) = echo.as_deref()
+        && let Some(st) = tab.backend.fixture_stream()
+    {
+        st.feed(txt.as_bytes());
+    }
+    Some(!tab.session.is_attached() || tab.session.wants_reattach())
+}
+
 fn press_key(
     host: &mut dyn TerminalSurfaceHost,
     wk: &str,
@@ -296,20 +317,13 @@ fn press_key(
     }
     let ctrl = host.terminal_untracked().ctrl_latch.is_active();
     let ki = key.to_key_input(ctrl);
-    let echo = ki.text.clone();
-    let mut needs_wake = {
-        let Some(tab) = ops::terminal_tab_untracked(host, wk, tab_id) else {
-            return;
-        };
-        tab.session.interact();
-        input::reset_view(&tab.session);
-        tab.session.send_key(ki);
-        if let Some(txt) = echo.as_deref()
-            && let Some(st) = tab.backend.fixture_stream()
-        {
-            st.feed(txt.as_bytes());
-        }
-        !tab.session.is_attached() || tab.session.wants_reattach()
+    #[cfg(target_arch = "wasm32")]
+    let Some(mut needs_wake) = crate::split_bridge::core_ops::touch_send_key(host, wk, tab_id, ki) else {
+        return;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let Some(mut needs_wake) = send_key_core(host, wk, tab_id, ki) else {
+        return;
     };
     host.speech_terminal_key(wk, tab_id);
     let now = host.clock();
@@ -323,6 +337,9 @@ fn press_key(
         pane.reset_blink_untracked(now);
     }
     if needs_wake {
+        #[cfg(target_arch = "wasm32")]
+        crate::split_bridge::core_ops::wake_terminal(host);
+        #[cfg(not(target_arch = "wasm32"))]
         ops::terminal_waker(host)();
     }
 }
@@ -339,8 +356,48 @@ pub fn bar<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, wk: &str, tab_id: &
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn bar_any<H: 'static>(host: &dyn Any, p: &Pal, wk: &str, tab_id: &str) -> El {
+    bar_with_wiring(
+        crate::split_bridge::core_ops::ctrl_latch(host),
+        p,
+        wk,
+        tab_id,
+        |pill| {
+            pill.on_press(|s: &mut H, tx: &mut Tx| {
+                crate::split_bridge::core_ops::with_host_mut(s, |h| tap_ctrl(h, tx));
+            })
+        },
+        |pill, wk, tid, key| {
+            pill.on_press(move |s: &mut H, tx: &mut Tx| {
+                crate::split_bridge::core_ops::with_host_mut(s, |h| press_key(h, &wk, &tid, key, tx));
+            })
+        },
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn bar_impl<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, wk: &str, tab_id: &str) -> El {
-    let latch = s.terminal().ctrl_latch;
+    bar_with_wiring(
+        s.terminal().ctrl_latch,
+        p,
+        wk,
+        tab_id,
+        |pill| pill.on_press(|s: &mut H, tx: &mut Tx| tap_ctrl(s, tx)),
+        |pill, wk, tid, key| {
+            pill.on_press(move |s: &mut H, tx: &mut Tx| press_key(s, &wk, &tid, key, tx))
+        },
+    )
+}
+
+fn bar_with_wiring(
+    latch: CtrlLatch,
+    p: &Pal,
+    wk: &str,
+    tab_id: &str,
+    wire_ctrl: fn(El) -> El,
+    wire_key: fn(El, String, String, TouchKey) -> El,
+) -> El {
     let keys = ITEMS.iter().fold(
         row()
             .key("narrow-terminal-touch-keys-scroll")
@@ -353,16 +410,9 @@ pub(crate) fn bar_impl<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, wk: &st
             .preserve_focus_on_press(true)
             .scroll_x(),
         |strip, &item| match item {
-            TouchItem::Ctrl => strip.child(
-                ctrl_pill_shell(p, latch).on_press(|s: &mut H, tx: &mut Tx| tap_ctrl(s, tx)),
-            ),
+            TouchItem::Ctrl => strip.child(wire_ctrl(ctrl_pill_shell(p, latch))),
             TouchItem::Key(key) => {
-                let (wk, tid) = (wk.to_owned(), tab_id.to_owned());
-                strip.child(
-                    key_pill_shell(p, key).on_press(move |s: &mut H, tx: &mut Tx| {
-                        press_key(s, &wk, &tid, key, tx);
-                    }),
-                )
+                strip.child(wire_key(key_pill_shell(p, key), wk.to_owned(), tab_id.to_owned(), key))
             }
         },
     );

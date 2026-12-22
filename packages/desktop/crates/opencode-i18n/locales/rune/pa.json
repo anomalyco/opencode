@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 اگلے پین تے لے جاندا اے۔ Ctrl+F6 ٹرمینل نوں F6 بھیجدا اے۔",
   "rune.a11y.terminal.output": "{{count}} لائناں۔ آخری: {{last}}",
   "rune.a11y.turn": "{{turns}} وچوں پرامپٹ {{turn}}: {{text}}",
-  "rune.a11y.turnFromEnd": "اخیر توں پرامپٹ {{back}}: {{text}}",
+  "rune.a11y.turnFromEnd": "لوڈ کیتے {{turns}} وچوں پرامپٹ {{turn}}: {{text}}",
   "rune.a11y.working": "کم ہو رہیا اے",
   "rune.attach.failed": "فائل نتھی نئیں ہو سکی",
   "rune.attach.folder": "{{name}} اک فولڈر اے۔ صرف فائلاں نتھی ہو سکدیاں نیں۔",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "وکھاؤ",
   "rune.rename.auto": "خودکار",
   "rune.sections.addTo": "سیکشن وچ شامل کرو",
-  "rune.sidebar.unsentDraft": "نہ گھلیا مسودہ"
+  "rune.sidebar.unsentDraft": "نہ گھلیا مسودہ",
+  "rune.settings.appearance.row.screenReader.title": "سکرین ریڈر",
+  "rune.settings.appearance.row.screenReader.description": "چیٹ دی حالت دا اعلان کرو تے سکرین ریڈر سپورٹ چالو کرو، یا اپنے آپ پتا لاؤ"
 }

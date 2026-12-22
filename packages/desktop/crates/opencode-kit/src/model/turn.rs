@@ -8,11 +8,12 @@ pub use self::agent_calls::{CallWindowLoc, subagent_call_child};
 pub(super) use self::agent_calls::is_agent_tool_name;
 use self::agent_calls::AgentCalls;
 
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::FxHasher;
 
 use super::{Assistant, Message, Notice, NoticeKind, Part};
 
@@ -253,12 +254,12 @@ impl IndexCell {
 #[derive(Debug, Default)]
 pub(super) struct TranscriptIndex {
     stamp: IndexStamp,
-    id_to_idx: FxHashMap<Box<str>, usize>,
+    id_to_idx: HashMap<Box<str>, usize>,
     /// Tracks whether any duplicate message ID was observed so removals rebuild safely instead of
     /// dropping a surviving duplicate occurrence.
     has_duplicate_ids: bool,
     /// Maps each composer (`!`) shell ID to `(earliest_idx, latest_idx)` in `messages`.
-    user_shells: FxHashMap<Arc<str>, (usize, usize)>,
+    user_shells: HashMap<Arc<str>, (usize, usize)>,
     user_indices: Vec<usize>,
     turn_boundaries: Vec<usize>,
     idle_indices: Vec<usize>,

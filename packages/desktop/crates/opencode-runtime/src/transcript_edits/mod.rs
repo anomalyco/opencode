@@ -40,7 +40,7 @@ pub struct TranscriptEdits {
     unaccounted: Cell<(u64, u64, u64, u64)>,
     map_covered_from: u64,
     last_write_ver: u64,
-    sessions: FxHashMap<String, SessionEditLog>,
+    sessions: HashMap<String, SessionEditLog>,
     map_ring: VecDeque<MapEditSpan>,
     pub stamp_cache: RefCell<ChildStampCache>,
     /// Monotonic counter bumped whenever any accounted write unpacks cold transcript chunks.
@@ -57,9 +57,9 @@ pub struct TranscriptEdits {
     session_signal_seq: u64,
     /// Shared per-server unpack timestamps (retained for `UNPACK_GRACE` so sibling windows sharing
     /// `ServerData` all observe the full post-unpack grace period).
-    unpacked_at: FxHashMap<String, Instant>,
+    unpacked_at: HashMap<String, Instant>,
     /// Per-server assistant steps left open when the event stream dropped (`Transcript::apply_caught_from`).
-    stream_gaps: FxHashMap<String, HashSet<String>>,
+    stream_gaps: HashMap<String, HashSet<String>>,
     /// Per-server pre-gap last message ID per resident transcript, scoping `is_apart` across drops.
     gap_anchors: FxHashMap<String, String>,
     /// Sessions with a new execution, prompt, or inbox delivery awaiting their next step's reload.
@@ -668,6 +668,7 @@ impl TranscriptEdits {
         if self.unpacked_at.capacity() > self.unpacked_at.len().saturating_mul(4).saturating_add(16) {
             self.unpacked_at.shrink_to(self.unpacked_at.len().saturating_add(4));
         }
+        active.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         active
     }
 

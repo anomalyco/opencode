@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 преминава към следващия панел. Ctrl+F6 изпраща F6 към терминала.",
   "rune.a11y.terminal.output": "{{count}} реда. Последен: {{last}}",
   "rune.a11y.turn": "Запитване {{turn}} от {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Запитване {{back}} от края: {{text}}",
+  "rune.a11y.turnFromEnd": "Запитване {{turn}} от {{turns}} заредени: {{text}}",
   "rune.a11y.working": "Работи",
   "rune.attach.failed": "Не може да се прикачи файл",
   "rune.attach.folder": "{{name}} е папка. Могат да се прикачват само файлове.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Показване",
   "rune.rename.auto": "Авто",
   "rune.sections.addTo": "Добавяне към секция",
-  "rune.sidebar.unsentDraft": "Неизпратена чернова"
+  "rune.sidebar.unsentDraft": "Неизпратена чернова",
+  "rune.settings.appearance.row.screenReader.title": "Екранен четец",
+  "rune.settings.appearance.row.screenReader.description": "Обявяване на състоянието на чата и включване на поддръжка за екранен четец или автоматично разпознаване"
 }

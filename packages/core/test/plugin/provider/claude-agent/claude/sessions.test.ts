@@ -418,6 +418,42 @@ describe("Claude sessions", () => {
     }),
   )
 
+  it.effect("standalone generation uses only the caller's prompt and optional output tool", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ recording: "utility" }),
+        FakeClaude.expectInterrupt(),
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ recording: "utility" }),
+        FakeClaude.expectInterrupt(),
+      ])
+      const test = yield* TestSessions.start(claude)
+      const prompt = TestSessions.prompt("Save crashes.")
+      const headers = { [RequestKind.HEADER]: "generate", "x-opencode-session": "attribution-only" }
+      const respond = { type: "function", name: "respond", inputSchema: { type: "object" } } as const
+      for (const input of [{ prompt, tools: [respond] }, { prompt: prompt.slice(1) }]) {
+        const result = yield* Effect.promise(() => test.model.doStream({ ...input, headers }))
+        yield* Effect.tryPromise(() => TestSessions.collect(result.stream))
+      }
+
+      const [structured, plain] = claude.runs.map((run) => {
+        expect(run.args).toContain("--no-session-persistence")
+        expect(run.received.find((message) => message.type === "user").message.content).toEqual([
+          { type: "text", text: "Save crashes." },
+        ])
+        return run.received.find((message) => message.request?.subtype === "initialize").request
+      })
+      expect(structured.systemPrompt).toEqual(["You are a concise test assistant."])
+      expect(structured.appendSystemPrompt).toBeUndefined()
+      expect(structured.sdkMcpServers).toEqual(["opencode"])
+      expect(plain.systemPrompt).toEqual([""])
+      expect(plain.sdkMcpServers).toBeUndefined()
+      yield* test.registry.close()
+      claude.check()
+    }),
+  )
+
   // Claude's prompt cache only matches when tools and system prompt are identical, so branches must not drop them.
   it.effect("conversation branches send the chat's tools and system prompt, and a tool call ends the branch", () =>
     Effect.gen(function* () {

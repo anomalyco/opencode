@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 gaat naar het volgende paneel. Ctrl+F6 stuurt F6 naar de terminal.",
   "rune.a11y.terminal.output": "{{count}} regels. Laatste: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} van {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Prompt {{back}} vanaf het einde: {{text}}",
+  "rune.a11y.turnFromEnd": "Prompt {{turn}} van {{turns}} geladen: {{text}}",
   "rune.a11y.working": "Bezig",
   "rune.attach.failed": "Kan geen bestand bijvoegen",
   "rune.attach.folder": "{{name}} is een map. Alleen bestanden kunnen worden bijgevoegd.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Weergeven",
   "rune.rename.auto": "Automatisch",
   "rune.sections.addTo": "Aan sectie toevoegen",
-  "rune.sidebar.unsentDraft": "Niet-verzonden concept"
+  "rune.sidebar.unsentDraft": "Niet-verzonden concept",
+  "rune.settings.appearance.row.screenReader.title": "Schermlezer",
+  "rune.settings.appearance.row.screenReader.description": "Chatstatus aankondigen en ondersteuning voor schermlezers inschakelen, of automatisch detecteren"
 }

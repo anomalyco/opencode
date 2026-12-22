@@ -7,10 +7,10 @@
 //   - cargo check -p session-view --examples
 //   - pwsh scripts/web.ps1 -Check
 // Runs on Bun or Node >= 18. Usage: scripts/guardrails.sh (or pwsh scripts/guardrails.ps1)
-import { spawn } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -32,6 +32,25 @@ const checks = [
   { name: "private-strings", script: join(here, "private-strings.mjs") },
   { name: "motion-check", script: join(here, "motion-check.mjs") },
 ];
+
+// Dispatch slowest checks first to shrink tail latency; results still flush in `checks` order.
+const DISPATCH_PRIORITY = [
+  "arch-check",
+  "tables-check",
+  "text-clip",
+  "file-size",
+  "cursor-allow",
+  "private-strings",
+  "net-trust",
+  "external-open",
+  "dialog-size",
+  "plugin-props",
+  "motion-check",
+  "engine-revision",
+  "folder-shape",
+  "office-engine-revision",
+];
+const DISPATCH_RANK = new Map(DISPATCH_PRIORITY.map((name, i) => [name, i]));
 
 function closeQuiet(fd) {
   if (fd === undefined) return;
@@ -60,7 +79,72 @@ function flushFile(filePath, stream) {
   }
 }
 
-function runCheck(check, index, tmpDir) {
+function writeNulList(filePath, entries) {
+  writeFileSync(filePath, entries.length > 0 ? `${entries.join("\0")}\0` : "");
+}
+
+function prepareCacheEnv(tmpDir) {
+  const resolvedRoot = resolve(root);
+  const norm = (p) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+  const sameRoot = Boolean(process.env.OPENCODE_GUARDRAILS_ROOT) && norm(process.env.OPENCODE_GUARDRAILS_ROOT) === norm(resolvedRoot);
+  const env = { ...process.env };
+  delete env.OPENCODE_GUARDRAILS_ROOT;
+  delete env.OPENCODE_GUARDRAILS_GIT_PREFIX;
+  delete env.OPENCODE_GUARDRAILS_FILES_PATH;
+  delete env.OPENCODE_GUARDRAILS_SLICE_DIR;
+  if (!tmpDir) return env;
+  let cached = false;
+  if (sameRoot && process.env.OPENCODE_GUARDRAILS_GIT_PREFIX !== undefined) {
+    env.OPENCODE_GUARDRAILS_GIT_PREFIX = process.env.OPENCODE_GUARDRAILS_GIT_PREFIX;
+    cached = true;
+  } else {
+    try {
+      env.OPENCODE_GUARDRAILS_GIT_PREFIX = execFileSync("git", ["rev-parse", "--show-prefix"], {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      cached = true;
+    } catch {}
+  }
+  try {
+    const rawFiles = execFileSync("git", ["ls-files", "-z"], {
+      cwd: root,
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const sliceDir = mkdtempSync(join(tmpDir, "slices-"));
+    const allPath = join(sliceDir, "all.nul");
+    writeFileSync(allPath, rawFiles);
+    const rs = [];
+    const desktopSrcRs = [];
+    const sessionViewRs = [];
+    for (const file of rawFiles.toString("utf8").split("\0")) {
+      if (!file || !file.endsWith(".rs")) continue;
+      if (file.startsWith("apps/")) {
+        rs.push(file);
+        if (file.startsWith("apps/desktop/src/")) desktopSrcRs.push(file);
+      } else if (file.startsWith("crates/")) {
+        rs.push(file);
+        if (file.startsWith("crates/session-view/src/")) sessionViewRs.push(file);
+      } else if (file.startsWith("features/")) {
+        rs.push(file);
+      }
+    }
+    writeNulList(join(sliceDir, "rs.nul"), rs);
+    writeNulList(join(sliceDir, "desktop-src-rs.nul"), desktopSrcRs);
+    writeNulList(join(sliceDir, "session-view-rs.nul"), sessionViewRs);
+    env.OPENCODE_GUARDRAILS_FILES_PATH = allPath;
+    env.OPENCODE_GUARDRAILS_SLICE_DIR = sliceDir;
+    cached = true;
+  } catch {}
+  if (cached) {
+    env.OPENCODE_GUARDRAILS_ROOT = resolvedRoot;
+  }
+  return env;
+}
+
+function runCheck(check, index, tmpDir, env) {
   return new Promise((resolve) => {
     const t0 = Date.now();
     const outPath = join(tmpDir, `${index}.out`);
@@ -79,6 +163,7 @@ function runCheck(check, index, tmpDir) {
       errFd = openSync(errPath, "w");
       const child = spawn(process.execPath, [check.script], {
         cwd: root,
+        env,
         stdio: ["ignore", outFd, errFd],
       });
       child.on("error", (error) => finish({ error, status: null, signal: null, outPath, errPath }));
@@ -98,6 +183,10 @@ function runCheck(check, index, tmpDir) {
 }
 
 const started = Date.now();
+const dispatchOrder = checks
+  .map((check, index) => ({ index, rank: DISPATCH_RANK.get(check.name) ?? checks.length }))
+  .sort((a, b) => a.rank - b.rank || a.index - b.index)
+  .map((entry) => entry.index);
 const results = new Array(checks.length);
 const failed = [];
 let nextStart = 0;
@@ -141,17 +230,19 @@ function flushReady() {
 }
 
 const tmpDir = checks.length > 0 ? mkdtempSync(join(os.tmpdir(), "opencode-guardrails-")) : "";
+let childEnv;
 
 async function worker() {
-  while (nextStart < checks.length) {
-    const index = nextStart;
+  while (nextStart < dispatchOrder.length) {
+    const index = dispatchOrder[nextStart];
     nextStart++;
-    results[index] = await runCheck(checks[index], index, tmpDir);
+    results[index] = await runCheck(checks[index], index, tmpDir, childEnv);
     flushReady();
   }
 }
 
 try {
+  childEnv = prepareCacheEnv(tmpDir);
   const concurrency = Math.min(checks.length, Math.max(1, os.availableParallelism?.() ?? 4));
   await Promise.all(Array.from({ length: concurrency }, worker));
 } finally {

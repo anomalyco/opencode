@@ -3,7 +3,8 @@
 //!
 //! `opencode-feature-inbox` has no `build.rs` check-cfg for `rune_wasm_split`, so
 //! `queue::rewrite_bridge` compiles strictly under `target_arch = "wasm32"`. Unsplit `wasm32`
-//! builds call [`install_eager`] before Frame 0; split builds drive loads via `HookSplitSpec`
+//! builds call [`install_eager`] (installing `CoreQueueHooks` before `RewriteHooks`) before Frame 0;
+//! split builds install `CoreQueueHooks` inside `inbox`'s `build_module` and drive loads via `HookSplitSpec`
 //! (`HookMode::Retryable`, `StaleToast::Once`) with `0` new `App` fields, leaving `send_failed`
 //! and normal queue display, steer, and cancel intact inside `inbox`.
 
@@ -11,7 +12,10 @@
 
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
-pub(super) fn install_eager() { opencode_feature_inbox::queue::rewrite_bridge::install(); }
+pub(super) fn install_eager() {
+    opencode_feature_inbox::queue::rewrite_bridge::install_core_hooks::<crate::App>();
+    opencode_feature_inbox::queue::rewrite_bridge::install();
+}
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) use imp::{cancel_for_server, cancel_for_sessions, flush_for_hide, on_close, on_inbox_event, poll_if_pending, prune_first_for_session, setup_waker, spawn_restore, spawn_rewrite};
@@ -217,13 +221,37 @@ mod imp {
         let pending = rewrite_bridge::take_pending();
         let mut replayed = false;
         for PendingFirst { origin_id, session, id, after, force, was_queued } in pending.first {
-            replayed |= run_on_server(s, origin_id, &session, |s| first_still_valid(s, &session, &id, was_queued) && { split::first_queued(s, &session, &id, after, force); true });
+            replayed |= run_on_server(s, origin_id, &session, |s| {
+                if !first_still_valid(s, &session, &id, was_queued) { return false; }
+                let rest = if split::ready_module(s).is_some() { rewrite_bridge::replay_first(s, &session, &id, after, force).err() } else { Some(after) };
+                if let Some(after) = rest { crate::send_failed::split::first_queued(s, &session, &id, after, force); }
+                true
+            });
         }
-        for PendingUnwithdraw { origin_id, session, removed } in pending.unwithdraw { replayed |= run_on_server(s, origin_id, &session, |s| { split::unwithdraw(s, &session, removed); true }); }
+        for PendingUnwithdraw { origin_id, session, removed } in pending.unwithdraw {
+            if let Some(CapturedOrigin::Server { origin, session_known, session_dir }) = take_origin(origin_id) && origin.token_alive() {
+                let mut rest = None;
+                with_server_or_active(s, &origin.server, |s| if origin.matches_checkout_session(s, &session, session_known, session_dir.as_deref()) {
+                    replayed = true;
+                    rest = if split::ready_module(s).is_some() { rewrite_bridge::replay_unwithdraw(s, &session, removed).err() } else { Some(removed) };
+                });
+                if let Some(removed) = rest { restore_removed_for_server(s, &origin.server, &session, removed); }
+            }
+        }
         if let Some(action) = pending.action && let Some(CapturedOrigin::Foreground { origin, draft_fp }) = take_origin(action.origin_id()) && foreground_action_valid(s, &action, &origin, draft_fp) {
             replayed |= match action {
-                PendingAction::Edit { session, id, .. } => split::edit_queued(s, &session, &id),
-                PendingAction::Reorder { session, ids, .. } => { split::reorder_queued(s, &session, ids); true }
+                PendingAction::Edit { session, id, .. } => {
+                    let opened = if split::ready_module(s).is_some() { rewrite_bridge::replay_edit(s, &session, &id) } else { None };
+                    match opened {
+                        Some(done) => done,
+                        None => crate::send_failed::split::edit_queued(s, &session, &id),
+                    }
+                }
+                PendingAction::Reorder { session, ids, .. } => {
+                    let rest = if split::ready_module(s).is_some() { rewrite_bridge::replay_reorder(s, &session, ids).err() } else { Some(ids) };
+                    if let Some(ids) = rest { crate::send_failed::split::reorder_queued(s, &session, ids); }
+                    true
+                }
             };
         }
         clear_origins();

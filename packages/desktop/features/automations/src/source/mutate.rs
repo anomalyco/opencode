@@ -114,9 +114,33 @@ pub fn mutate(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mu
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+impl MutatePhase {
+    /// Returns the `automations`-owned edit-mutation callbacks registered once in `CoreOps` so
+    /// `automations_edit` reaches `spawn_bg`, `BTreeMap`, and `step_fetch` indirectly instead of
+    /// pinning them into `shared.wasm`.
+    #[inline(never)]
+    pub(crate) fn edit_core_ops() -> super::super::edit::split_bridge::MutateOps {
+        super::super::edit::split_bridge::MutateOps {
+            send_edit: send_edit_impl,
+            apply_edit: apply_edit_impl,
+            clone_row: clone_row_impl,
+        }
+    }
+}
+
 /// Sends an edit dialog's `update` for automation `id`; the answer lands as [`BgResult::Edited`].
 /// False when there is no connection to send it on.
 pub fn send_edit(s: &mut dyn AutomationsHost, server: &ServerKey, id: String, update: AutomationUpdate, token: ProbeToken) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        super::super::edit::split_bridge::send_edit(s, server, id, update, token)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    send_edit_impl(s, server, id, update, token)
+}
+
+fn send_edit_impl(s: &mut dyn AutomationsHost, server: &ServerKey, id: String, update: AutomationUpdate, token: ProbeToken) -> bool {
     let st = s.automations();
     let Some(conn) = st.servers.get(server).and_then(|v| v.server.clone()) else {
         return false;
@@ -132,7 +156,10 @@ pub fn send_edit(s: &mut dyn AutomationsHost, server: &ServerKey, id: String, up
                 .update_automation(&id, &update)
                 .await
                 .map(|o| o.map(Box::new))
-                .map_err(|e| e.message().map_or_else(|| e.to_string(), str::to_owned));
+                .map_err(|e| match e.message() {
+                    Some(msg) => msg.to_owned(),
+                    None => e.to_string(),
+                });
             BgResult::Edited { token, res }
         }),
     )
@@ -140,6 +167,15 @@ pub fn send_edit(s: &mut dyn AutomationsHost, server: &ServerKey, id: String, up
 
 /// Puts a saved edit's row in place and refetches for the schedule the server worked out.
 pub fn apply_edit(s: &mut dyn AutomationsHost, server: &ServerKey, id: &str, row: Option<Box<AutomationInfo>>) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        super::super::edit::split_bridge::apply_edit(s, server, id, row);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    apply_edit_impl(s, server, id, row);
+}
+
+fn apply_edit_impl(s: &mut dyn AutomationsHost, server: &ServerKey, id: &str, row: Option<Box<AutomationInfo>>) {
     let st = s.automations_mut();
     let Some(srv) = st.servers.get_mut(server) else {
         return;
@@ -153,9 +189,16 @@ pub fn apply_edit(s: &mut dyn AutomationsHost, server: &ServerKey, id: &str, row
     st.note_rows_changed();
 }
 
+fn clone_row_impl(s: &dyn AutomationsHost, server: &ServerKey, id: &str) -> Option<AutomationInfo> {
+    s.automations().servers.get(server)?.rows.iter().find(|r| r.id == id).cloned()
+}
+
 /// A fixture's edit: the row with `update` applied, its next run worked out in UTC.
 pub fn fixture_edit(s: &dyn AutomationsHost, server: &ServerKey, id: &str, update: &AutomationUpdate) -> Option<Box<AutomationInfo>> {
-    let mut row = s.automations().servers.get(server)?.rows.iter().find(|r| r.id == id)?.clone();
+    #[cfg(target_arch = "wasm32")]
+    let mut row = super::super::edit::split_bridge::clone_row(s, server, id)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut row = clone_row_impl(s, server, id)?;
     let now = s.now_ms();
     if let Some(name) = &update.name {
         row.name.clone_from(name);
@@ -169,7 +212,13 @@ pub fn fixture_edit(s: &dyn AutomationsHost, server: &ServerKey, id: &str, updat
     }
     match &update.expires {
         Some(AutomationExpiry::Never) => row.expires = None,
-        Some(AutomationExpiry::At(at)) => row.expires = super::super::format::parse_iso_instant(at, "UTC"),
+        Some(AutomationExpiry::At(at)) => {
+            #[cfg(target_arch = "wasm32")]
+            let expires = super::super::edit::split_bridge::parse_iso_instant(at, "UTC");
+            #[cfg(not(target_arch = "wasm32"))]
+            let expires = super::super::format::parse_iso_instant(at, "UTC");
+            row.expires = expires;
+        }
         None => {}
     }
     row.time.updated = now;

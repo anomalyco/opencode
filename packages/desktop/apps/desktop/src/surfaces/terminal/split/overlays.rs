@@ -1,14 +1,15 @@
 //! Lazy WebAssembly code-splitting boundary (`#[rune::split("terminal_overlays")]`) for
 //! `opencode-feature-terminal-surface`'s find bar, context menus, paste/OSC 8 confirmation
 //! modals, OSC 8 display sanitization (`browser_policy::osc8_display`), mobile narrow view and
-//! extra-key touch bar, selection quote toolbar/origin, link follow, and inline tab rename UI.
+//! extra-key touch bar, selection quote toolbar/origin, and link follow (inline tab rename stays
+//! direct in `terminal_surface`).
 //!
 //! `opencode-feature-terminal-surface` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `split_bridge` compiles strictly under `target_arch = "wasm32"`. Unsplit `wasm32` builds
-//! install hooks synchronously via [`install_eager`] before Frame 0 (called from
-//! `split::init_eager`); split `wasm32` builds wire [`setup_waker`] once the `terminal_surface`
-//! chunk initializes and drive on-demand loads through `HookSplitSpec` (`HookMode::Retryable`,
-//! `StaleToast::Once`).
+//! install both `TerminalCoreOps` and overlay hooks synchronously via [`install_eager`] before
+//! Frame 0 (called from `split::init_eager`); split `wasm32` builds install `TerminalCoreOps`
+//! inside `terminal_surface`'s `register_global_hooks` before wiring [`setup_waker`], and drive
+//! on-demand loads through `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`).
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -17,6 +18,7 @@
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
 pub(super) fn install_eager() {
+    opencode_feature_terminal_surface::split_bridge::install_core_for::<crate::App>();
     opencode_feature_terminal_surface::split_bridge::install_for::<crate::App>();
 }
 
@@ -163,10 +165,10 @@ mod imp {
     #[inline(never)]
     fn install_hooks(s: &mut App, tx: &mut Tx) {
         split_bridge::install_for::<App>();
-        if s.kernel.slots.try_get_mut(&TERMINAL).is_some() {
+        if s.kernel.slots.try_untracked(&TERMINAL).is_some() {
             let narrow_layout =
                 Tracked::untracked(&s.layout).narrow.is_narrow() && s.fixture_run.stage.is_none();
-            split_bridge::replay_pending(s, narrow_layout, tx);
+            split_bridge::replay_pending_host(s, narrow_layout, tx);
         } else {
             let _had = split_bridge::clear_ephemeral();
         }

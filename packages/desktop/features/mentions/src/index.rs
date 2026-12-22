@@ -39,6 +39,7 @@ pub struct SessionsStamp {
 pub(crate) struct Cache {
     sessions: Option<Sessions>,
     items: Option<(ItemsKey, Rc<[Item]>)>,
+    plugin_items: Vec<Item>,
     prepared: Option<PreparedCatalog>,
 }
 
@@ -327,7 +328,7 @@ pub fn shown_mention(host: &dyn MentionsHost, key: &str) -> Option<Item> {
     if !host.same_peer_key(&items_key.sessions.server, &server) || items_key.sessions.directory != directory {
         return None;
     }
-    items.iter().find(|i| i.key == key).cloned()
+    items.iter().chain(cache.plugin_items.iter()).find(|i| i.key == key).cloned()
 }
 
 /// The popover's rows (`contextList`) shared via `Rc<[Item]>`, short-circuiting before
@@ -480,11 +481,16 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
 fn with_plugin_items(host: &dyn MentionsHost, query: &str, builtin: Rc<[Item]>) -> Rc<[Item]> {
     let extra = host.plugin_mention_items(query);
     if extra.is_empty() {
+        let mut cache = host.mentions().cache.borrow_mut();
+        if !cache.plugin_items.is_empty() {
+            cache.plugin_items.clear();
+        }
         return builtin;
     }
     let mut combined = Vec::with_capacity(builtin.len() + extra.len());
     combined.extend(builtin.iter().cloned());
-    combined.extend(extra);
+    combined.extend(extra.iter().cloned());
+    host.mentions().cache.borrow_mut().plugin_items = extra;
     Rc::from(combined)
 }
 
@@ -704,6 +710,10 @@ impl Cache {
             for item in items.iter() {
                 total = total.saturating_add(item_heap_bytes(item));
             }
+        }
+        total = total.saturating_add(self.plugin_items.capacity().saturating_mul(size_of::<Item>()));
+        for item in &self.plugin_items {
+            total = total.saturating_add(item_heap_bytes(item));
         }
         if let Some(p) = &self.prepared {
             let target_unit = size_of::<u16>() + size_of::<usize>();

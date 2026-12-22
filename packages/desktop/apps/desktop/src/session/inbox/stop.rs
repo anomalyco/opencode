@@ -88,6 +88,7 @@ impl App {
                 self.running.remove(&sid);
                 // Working goes and the turn's actions turn back to Send: glide them.
                 self.tail_moves(&sid);
+                crate::speech::note_stopping(self, &sid);
             } else {
                 self.stops.step(&sid, Event::Forgotten);
             }

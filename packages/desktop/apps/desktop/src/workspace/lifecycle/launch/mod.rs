@@ -183,8 +183,7 @@ impl Phase {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum EngineFetch { #[default] NotYet, Owed { since: f64 }, Asked }
 
-/// The engine's fetch starts when the window shows its content, or this long after `on_ready`
-/// when no server has answered by then.
+/// Starts the engine fetch when the window shows content, or this long after `on_ready`.
 #[cfg(not(target_arch = "wasm32"))]
 const ENGINE_FETCH_LATEST: Duration = Duration::from_secs(2);
 
@@ -204,8 +203,8 @@ pub struct Launch {
     saved_write: SavedWrite,
     #[cfg(not(target_arch = "wasm32"))]
     engine_fetch: EngineFetch,
-    /// A quiet poll for network deliveries; unlike an image completion, the inbox
-    /// often contains nothing that changes this window.
+    #[cfg(not(target_arch = "wasm32"))] scroll_wake_armed: std::cell::Cell<bool>,
+    /// Quiet poll for network deliveries; often nothing in the inbox changes this window.
     pub inbox_wake: Option<rune::Waker>,
     /// Each server's launch, many at once: every server the window has a half of (`servers::runtime`).
     phases: std::collections::HashMap<ServerId, Phase>,
@@ -225,8 +224,8 @@ pub struct Launch {
     /// The restored session's newest page, read beside the first reads, until `connect` hands it
     /// to the session's reader.
     pub early_page: Option<crate::session_pages::Early>,
-    /// The session list the first frame drew from the saved state, until the server's lands.
-    pub saved_list: Option<saved_list::SavedList>,
+    /// Each server's session list drawn from the saved state, until the server's own lands.
+    pub saved_lists: std::collections::HashMap<ServerId, saved_list::SavedList>,
     /// What the saved state says of the tab the restored page was in, held until the page's
     /// family is loaded up to its root or the route leaves it (`saved::page_tab`).
     pub page_tab: saved::page_tab::PageTab,
@@ -255,7 +254,12 @@ struct Early {
 impl Launch {
     pub fn phase(&self, server: &str) -> Option<&Phase> { self.phases.get(server) }
     pub fn set_phase(&mut self, server: &str, phase: Phase) { self.phases.insert(server.to_owned(), phase); }
-    pub fn forget(&mut self, server: &str) { self.phases.remove(server); }
+    pub fn forget(&mut self, server: &str) {
+        self.phases.remove(server);
+        self.saved_lists.remove(server);
+    }
+    /// Whether `server`'s sessions on screen are its saved ones: it hasn't listed its own yet.
+    pub(crate) fn lists_saved(&self, server: &str) -> bool { self.saved_lists.contains_key(server) }
     pub(crate) fn has_waiting(&self) -> bool { self.phases.values().any(|p| matches!(p, Phase::Waiting { .. })) }
 
     /// Order-independent hash of which servers are currently in [`Phase::Connected`]
@@ -279,13 +283,6 @@ impl Launch {
 
 pub(super) fn wake_for(s: &App) -> Option<rune::Waker> {
     s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone())
-}
-
-/// Writes the saved first screen (session list, picker catalog, gutters) for the next launch.
-pub(crate) fn save_first_screen(s: &mut App) {
-    saved_list::save(s);
-    saved_catalog::save(s);
-    saved_gutters::save(s);
 }
 
 /// A story or `--scene no-server` window whose server didn't answer; `checking` while a Retry
@@ -388,25 +385,26 @@ fn coalescing_waker(handle: rune::AppHandle<App>, poll: fn(&mut App, &mut Tx) ->
     })
 }
 
-/// Coalesce a burst into one quiet poll. An ordinary window wake requests a drawable even
-/// when the batch only updated a background session; a timer lets Rune skip that present.
+/// Coalesce a burst into one quiet timer poll so background updates skip a present.
 pub fn inbox_waker(handle: rune::AppHandle<App>) -> rune::Waker {
     coalescing_waker(handle, |_, tx| { tx.wake_after(Duration::ZERO); false })
 }
 
-/// What the browser engine's messages wake: a quiet poll that reads them and steps the agent's
-/// browser commands waiting on them, in the turn they arrive. Woken like any other thread, a
-/// shown window would poll only in its next frame, so each DevTools round trip of a command
-/// waited a frame (17-45 ms as measured); a frame now follows only when the pane changed. The
-/// server's announcements of an agent's commands wake it too (`rpc::express`).
+/// Wakes on browser-engine messages (and agent RPC announcements via `rpc::express`): drains them
+/// in a quiet poll so DevTools round trips skip a 17-45 ms frame wait; a frame follows only on change.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
+    // Even ASCII `WakeKey` (`b"brw_scr0"`, LSB `0`) for deferred scroll-cursor settle.
+    const BROWSER_SCROLL_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x6272_775f_7363_7230);
     coalescing_waker(handle, |s, tx| {
         crate::surfaces::browser::rpc::express::poll(s);
         let changed = s.poll_browser();
         let rpc_changed = crate::surfaces::browser::rpc::poll(s, tx);
         if !changed && !rpc_changed && let Some(at) = s.workspace_panes.browser.host.scroll_cursor_wake_at() {
-            tx.wake_after(at.saturating_duration_since(Instant::now()));
+            rune::Tracked::untracked(&s.launch).scroll_wake_armed.set(true);
+            tx.wake_after_key(BROWSER_SCROLL_WAKE_KEY, at.saturating_duration_since(Instant::now()));
+        } else if rune::Tracked::untracked(&s.launch).scroll_wake_armed.replace(false) {
+            tx.cancel_wake(BROWSER_SCROLL_WAKE_KEY);
         }
         changed | rpc_changed
     })
@@ -471,7 +469,7 @@ pub(crate) fn clear_sidecar(s: &mut App) {
     if s.launch.early.as_ref().is_some_and(|e| e.server == opencode_kit::servers::ServerKey::SIDECAR) {
         s.launch.early = None;
     }
-    s.launch.saved_list = None;
+    s.launch.saved_lists.remove(opencode_kit::servers::ServerKey::SIDECAR);
     s.launch.set_phase(opencode_kit::servers::ServerKey::SIDECAR, Phase::Unlisted);
 }
 
@@ -623,7 +621,7 @@ fn saved_write(s: &mut App) {
     // The timer's wake may come a moment early.
     if *s.clock + 0.05 < at { return; }
     s.launch.saved_write = SavedWrite::Idle;
-    save_first_screen(s);
+    saved::save(s);
 }
 
 /// Applies any queued Desktop Beta tabs once Stage B storage reports its seed disposition,
@@ -674,7 +672,7 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         }
     }
     let slow = first_reads_slow(s, tx);
-    // A server that took the connection after the state was read: the saved list stands in from here.
+    // A server that took the connection after the state was read: its saved list stands in from here.
     let stood_in = matches!(window_phase(s), Some(Phase::Probing { .. })) && saved_list::restore(s);
     if stood_in { tx.instant(); }
     let slow = slow || stood_in;

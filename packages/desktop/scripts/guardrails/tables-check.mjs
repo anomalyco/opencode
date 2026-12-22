@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import {
   extractBalanced,
   gitLsFiles,
+  hashPluginSpecDigest,
   splitTopLevel,
   stripRust,
 } from "./rust-scan.mjs";
@@ -724,24 +725,48 @@ const desktopRs = gitLsFiles(root, "apps/desktop/src/*.rs");
 // The one step here that starts cargo, and so a compiler whenever the spec crate or its contract
 // changed since its last run. OPENCODE_GUARDRAILS_NO_CARGO=1 skips it on a machine that must not
 // compile; CI never sets it, so the check on a pull request's head always runs.
+// Canonical SHA-256 of opencode-plugin-spec inputs/outputs (plus optional build.rs and
+// rust-toolchain.toml), its sorted Cargo.lock closure, [workspace.package], and matched
+// [workspace.dependencies]. Any mismatch/symlink/ambiguous lockfile runs `--check`.
+const PLUGIN_SPEC_SHA256 = "b321edd786ac15aa9d2b0fc18477778bb4aaaec30a8935d3eb7f840745eafa26";
+const PLUGIN_SPEC_PATHS = [
+  "crates/opencode-plugin-spec/Cargo.toml",
+  "crates/opencode-plugin-spec/build.rs",
+  "crates/opencode-plugin-spec/contract.json",
+  "crates/opencode-plugin-spec/docs/api.md",
+  "crates/opencode-plugin-spec/src",
+  "crates/opencode-plugin-runtime/src/generated",
+  "plugins/opencode.d.ts",
+  "plugins/plugin.schema.json",
+  "plugins/tsconfig.json",
+  "plugins/types/plugin.d.ts",
+  "plugins/types/ui.d.ts",
+  "rust-toolchain.toml",
+];
 const skipCargo = process.env.OPENCODE_GUARDRAILS_NO_CARGO === "1";
 
 if (skipCargo) {
   console.log("  SKIP   step 4 skipped locally (plugin-spec check runs in CI)");
 } else {
-  const res = spawnSync("cargo", ["run", "-q", "-p", "opencode-plugin-spec", "--", "--check"], {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  if (res.error) {
-    errors.push(`opencode-plugin-spec --check: failed to run cargo (${res.error.message})`);
-  } else if (res.status !== 0) {
-    const detail = (res.stderr || res.stdout || "").trim().replace(/\r?\n/g, " | ");
-    errors.push(`opencode-plugin-spec --check failed (exit ${res.status}): ${detail}`);
+  const digest = hashPluginSpecDigest(root, "opencode-plugin-spec", PLUGIN_SPEC_PATHS);
+  if (digest === PLUGIN_SPEC_SHA256) {
+    summaries.push(`plugin spec: ok (sha256 ${digest.slice(0, 12)} unchanged)`);
   } else {
-    const out = (res.stdout || "").trim();
-    summaries.push(`plugin spec: ${out || "ok"}`);
+    const res = spawnSync("cargo", ["run", "-q", "-p", "opencode-plugin-spec", "--", "--check"], {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (res.error) {
+      errors.push(`opencode-plugin-spec --check: failed to run cargo (${res.error.message})`);
+    } else if (res.status !== 0) {
+      const detail = (res.stderr || res.stdout || "").trim().replace(/\r?\n/g, " | ");
+      errors.push(`opencode-plugin-spec --check failed (exit ${res.status}): ${detail}`);
+    } else {
+      const out = (res.stdout || "").trim();
+      const hint = digest ? ` (update PLUGIN_SPEC_SHA256 to ${digest} to skip cargo)` : "";
+      summaries.push(`plugin spec: ${out || "ok"}${hint}`);
+    }
   }
 }
 

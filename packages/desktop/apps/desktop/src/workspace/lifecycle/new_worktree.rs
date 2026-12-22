@@ -279,6 +279,19 @@ impl App {
         self.apply_default_destination();
     }
 
+    /// The open draft follows a changed Worktree setting, from its project's main checkout.
+    pub(crate) fn sync_draft_worktree(&mut self) {
+        if self.settings.start_in != StartIn::Project { return; }
+        let Route::Draft(id) = &*self.route else { return };
+        let Some(server) = self.tabs.iter().find(|t| t.id == *id).map(|t| t.server.clone()) else { return };
+        // Settings can be on another server's page while this draft is open.
+        crate::servers::runtime::with_server(self, &server, |s| {
+            if let Some(dir) = s.draft_project().map(|p| p.directory.clone()) {
+                s.set_draft_project(dir);
+            }
+        });
+    }
+
     fn restore_checkout(&mut self) {
         let Route::Draft(draft) = &*self.route else { return };
         let Some(project) = self.draft_project() else { return };
@@ -472,6 +485,7 @@ impl App {
                             tx.wake_after(std::time::Duration::ZERO);
                         }
                         if let Some((draft, saved)) = restore
+                            && (s.settings.start_in, s.settings.worktree) == (StartIn::Project, Worktree::LastUsed)
                             && matches!(&*s.route, Route::Draft(id) if *id == draft)
                             && let Some(tab) = s.tabs.iter().find(|t| t.id == draft && t.server == key)
                             && (tab.directory == saved || tab.directory == root)

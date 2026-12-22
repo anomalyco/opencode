@@ -11,8 +11,8 @@
 
 use std::borrow::{Borrow, Cow};
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashSet};
-use std::hash::{Hash, Hasher};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasher, Hash, Hasher};
 
 use opencode_kit::client::FlagsOutcome;
 use opencode_kit::servers::ServerKey;
@@ -23,7 +23,7 @@ const INDEX_THRESHOLD: usize = 8;
 
 type StrPair<'a> = (&'a str, &'a str);
 type CowPair<'a> = (&'a str, Cow<'a, str>);
-type AliasMap = FxHashMap<(ServerKey, String), String>;
+type AliasMap = HashMap<(ServerKey, String), String>;
 
 enum ServerLookup<'a> { Slice(&'a [ServerKey]), Set(HashSet<&'a str>) }
 impl<'a> ServerLookup<'a> {
@@ -168,13 +168,13 @@ pub struct FlagsPollCache {
 
 #[derive(Default)]
 pub struct LocationFlags {
-    entries: FxHashMap<Key, FlagEntry>,
+    entries: HashMap<Key, FlagEntry>,
     /// Maps normalized requested directory -> normalized canonical `location.directory`.
-    aliases: FxHashMap<(ServerKey, String), String>,
+    aliases: HashMap<(ServerKey, String), String>,
     /// Each server's default location (a fetch without a directory), once it answered.
     defaults: FxHashMap<ServerKey, String>,
     /// Preserves raw directory string to send back to the server on refresh.
-    raw_dirs: FxHashMap<Key, String>,
+    raw_dirs: HashMap<Key, String>,
     /// The location each server's window shows, so reopening a dormant one wakes it. Absent while
     /// the window shows no location (Home, Automations).
     shown: FxHashMap<ServerKey, Key>,
@@ -231,7 +231,9 @@ impl LocationFlags {
     }
 
     fn keys(&self, server: &ServerKey, pick: impl Fn(&FlagEntry) -> bool) -> Vec<Key> {
-        self.entries.iter().filter(|(k, v)| k.server == *server && pick(v)).map(|(k, _)| k.clone()).collect()
+        let mut out: Vec<Key> = self.entries.iter().filter(|(k, v)| k.server == *server && pick(v)).map(|(k, _)| k.clone()).collect();
+        out.sort_unstable_by(|a, b| a.parts().cmp(&b.parts()));
+        out
     }
 
     fn any(&self, server: &ServerKey, pick: impl Fn(&FlagEntry) -> bool) -> bool {
@@ -706,7 +708,7 @@ fn normalize_dir(dir: &str) -> Option<Cow<'_, str>> {
     Some(Cow::Owned(s))
 }
 
-fn shrink_flag_map<K: Eq + Hash, V>(map: &mut FxHashMap<K, V>) {
+fn shrink_flag_map<K: Eq + Hash, V, S: BuildHasher>(map: &mut HashMap<K, V, S>) {
     if map.is_empty() {
         if map.capacity() > 0 { map.shrink_to_fit(); }
     } else if map.capacity() > map.len().max(16).saturating_mul(2) {

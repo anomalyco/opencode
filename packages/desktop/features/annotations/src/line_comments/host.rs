@@ -382,6 +382,9 @@ pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
         if changed {
             let _ = host.line_comments_untracked().has_pending_focus();
         }
+        host.line_comments_untracked().sync_focus_wake(tx);
+    } else {
+        host.line_comments_untracked().cancel_focus_wake(tx);
     }
     resync(host);
     changed

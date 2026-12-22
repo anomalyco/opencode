@@ -75,7 +75,7 @@ fn redact_log_line(redactor: &Redactor, line: &str, out: &mut String) {
             match scan_logfmt_quoted(bytes, i) {
                 QuoteScan::Matched(tok) => {
                     if plain_from < i {
-                        out.push_str(&redactor.redact_str(&line[plain_from..i]));
+                        out.push_str(&redactor.redact_cow(&line[plain_from..i]));
                     }
                     let key = &line[tok.key_start..tok.key_end];
                     let raw_val = &line[tok.val_start..tok.val_end];
@@ -96,7 +96,7 @@ fn redact_log_line(redactor: &Redactor, line: &str, out: &mut String) {
         i += next_char_len(bytes, i);
     }
     if plain_from < line.len() {
-        out.push_str(&redactor.redact_str(&line[plain_from..]));
+        out.push_str(&redactor.redact_cow(&line[plain_from..]));
     }
 }
 
@@ -227,8 +227,7 @@ pub(super) fn redact_argv_array(redactor: &Redactor, items: &mut [Value]) {
                 ArgvEffect::KeepFlag => {}
                 ArgvEffect::Replace(replacement) => *s = replacement.into_owned(),
                 ArgvEffect::RedactText => {
-                    let cleaned = redactor.redact_str(s);
-                    if cleaned != *s {
+                    if let Cow::Owned(cleaned) = redactor.redact_cow(s) {
                         *s = cleaned;
                     }
                 }
@@ -383,9 +382,9 @@ fn try_redact_embedded_json(redactor: &Redactor, text: &str) -> Option<String> {
     redactor.redact_json(&mut val);
     let serialized = serde_json::to_string(&val).ok()?;
     let mut rebuilt = String::with_capacity(text.len());
-    rebuilt.push_str(&redactor.redact_str(&text[..open]));
+    rebuilt.push_str(&redactor.redact_cow(&text[..open]));
     rebuilt.push_str(&serialized);
-    rebuilt.push_str(&redactor.redact_str(&text[close + 1..]));
+    rebuilt.push_str(&redactor.redact_cow(&text[close + 1..]));
     Some(rebuilt)
 }
 

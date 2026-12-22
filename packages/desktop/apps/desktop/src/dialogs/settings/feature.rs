@@ -27,6 +27,30 @@ mod shortcuts_split;
 #[path = "worktrees_split.rs"]
 mod worktrees_split;
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod search_unicode_split {
+    #[allow(unused_braces)]
+    mod loader {
+        use opencode_search::UnicodeOps;
+
+        #[rune::split("settings", symbol = "search_unicode_ops")]
+        pub(super) async fn load_search_unicode_ops() -> UnicodeOps {
+            opencode_search::default_unicode_ops()
+        }
+    }
+
+    /// Installs `opencode-search`'s Unicode tables synchronously once `settings` is already loaded.
+    pub(super) fn install_when_loaded() {
+        if !opencode_search::has_unicode_ops()
+            && rune::split::is_chunk_loaded("settings")
+            && let Some(Ok(ops)) =
+                opencode_kit::async_task::try_block_on_ready(loader::load_search_unicode_ops())
+        {
+            opencode_search::install_unicode_ops(ops);
+        }
+    }
+}
+
 impl App {
     pub fn settings_open(&self) -> bool {
         self.kernel.slots.get(&SETTINGS_SCREEN).is_open()
@@ -345,7 +369,11 @@ impl Feature<App> for SettingsFeature {
         );
         use crate::tick::stage;
         builder.schedule(stage::INGEST_LOCAL, "settings.split", |s, _, tx| {
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            search_unicode_split::install_when_loaded();
             let changed = split::poll(s, tx);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            search_unicode_split::install_when_loaded();
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             let changed = changed | shortcuts_split::poll_if_pending(s, tx);
             changed
@@ -388,6 +416,9 @@ impl Feature<App> for SettingsFeature {
                 builder.add_setup("settings_about.eager", |_, _| about_split::install_eager());
                 builder.add_setup("settings_worktrees.eager", |_, _| worktrees_split::install_eager());
                 builder.add_setup("settings_shortcuts.eager", |_, _| shortcuts_split::install_eager());
+                builder.add_setup("search_unicode.eager", |_, _| {
+                    opencode_search::install_unicode_ops(opencode_search::default_unicode_ops());
+                });
             }
             #[cfg(rune_wasm_split)]
             {

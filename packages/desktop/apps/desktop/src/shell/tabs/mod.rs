@@ -507,20 +507,6 @@ pub fn save_zoom(zoom: f32) {
     crate::storage::set_json(GLOBAL, "zoom", &serde_json::json!(f64::from((zoom * 100.0).round()) / 100.0));
 }
 
-/// Saved project membership for `server` (an address) from Desktop's `opencode.global.dat / server`:
-/// `server.usedProjectIDs` and migrated V1 `server.projects[scope][].worktree`.
-pub fn load_projects(server: &str) -> crate::projects::SavedProjects {
-    let Some(raw) = crate::storage::text(GLOBAL, "server") else {
-        return crate::projects::SavedProjects::default();
-    };
-    let primary = scope(server);
-    let legacy_fallback = (primary == opencode_kit::servers::ServerScope::LOCAL)
-        .then(|| opencode_kit::servers::key::normalize_server_url(server))
-        .flatten()
-        .filter(|fb| fb.as_str() != primary.as_str());
-    parse_saved_projects(&raw, &primary, None, legacy_fallback.as_deref())
-}
-
 /// Saved project membership for `key` (`ServerScope.fromServerKey`, `runtime/server/scope.ts:25-30`),
 /// falling back to `server_base` for legacy address-keyed entries (`usedProjectIDs` for non-sidecar
 /// keys, and `server.projects` for both sidecar and non-sidecar keys).
@@ -758,12 +744,6 @@ fn parse_saved_projects(
         Ok(saved) if de.end().is_ok() => saved,
         _ => crate::projects::SavedProjects::default(),
     }
-}
-/// The scope Desktop keys a server's projects by (`ServerKey::scope`): the app's own server's
-/// is `local`.
-fn scope(server: &str) -> String {
-    let key = if crate::servers::runtime::own_server().is_some_and(|s| s.base == server) || server == opencode_kit::client::DEFAULT_SERVER { ServerKey::sidecar() } else { ServerKey::new(server) };
-    key.scope().to_string()
 }
 
 /// Desktop's tabs for its own sidecar server (the local `:4096` service) from the window it

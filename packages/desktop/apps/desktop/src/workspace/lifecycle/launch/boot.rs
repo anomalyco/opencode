@@ -694,7 +694,8 @@ impl App {
         }
         if let Some(sessions) = f.sessions {
             // The saved list stood in for this one: a session the server no longer lists goes.
-            if let Some(saved) = self.launch.saved_list.take() { saved.retire(&mut self.sessions); }
+            let key = crate::servers::runtime::active(self).as_str().to_owned();
+            if let Some(saved) = self.launch.saved_lists.remove(&key) { saved.retire(&mut self.sessions); }
             self.refresh_recent();
             self.sessions_listed(sessions);
         }

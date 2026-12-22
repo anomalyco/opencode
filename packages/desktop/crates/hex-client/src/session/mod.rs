@@ -178,7 +178,8 @@ fn wait_ready(file: &Path, cmds: &Receiver<Cmd>) -> Option<Result<(), Problem>> 
 #[cfg(not(target_arch = "wasm32"))]
 fn endpoint_ready(file: &Path, timeout: Duration) -> bool {
     let Ok(bytes) = std::fs::read(file) else { return false };
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
+    let Ok(text) = std::str::from_utf8(&bytes) else { return false };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return false };
     let Some(port) = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|&p| p != 0) else {
         return false;
     };

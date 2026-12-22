@@ -118,10 +118,8 @@ impl InlineSwap {
                 .center_y()
                 .transition(Transition::none())
                 .child(text(self.text.clone()).key("a").font(self.font).color(self.color));
-            return row()
-                .key(self.key)
-                .role("text")
-                .label(self.text)
+            let content = if cfg!(not(target_arch = "wasm32")) { content.a11y_hidden() } else { content };
+            return crate::drum::apply_a11y(row().key(self.key), self.text)
                 .h(line)
                 .pl(self.lead)
                 .pr(self.trail)
@@ -218,7 +216,8 @@ impl InlineSwap {
         let base_layer = layer("base", 0.0, base_w, base);
         let out_layer = layer("out", outgoing_x, measure(&outgoing), outgoing)
             .frame_motion(Anim::INSTANT)
-            .live_opacity(out_op.smooth_with(Anim::INSTANT).rest_with(out_rest));
+            .live_opacity(out_op.smooth_with(Anim::INSTANT).rest_with(out_rest))
+            .a11y_hidden();
         let in_layer = layer("in", base_w, measure(&added), added)
             .frame_motion(Anim::INSTANT)
             .live_opacity(in_op.smooth_with(Anim::INSTANT).rest_with(in_rest));
@@ -246,10 +245,8 @@ impl InlineSwap {
             .clip_fade_x_linear(0.0, EDGE_X)
             .child(inner);
 
-        row()
-            .key(self.key)
-            .role("text")
-            .label(self.text)
+        let clip = if cfg!(not(target_arch = "wasm32")) { clip.a11y_hidden() } else { clip };
+        crate::drum::apply_a11y(row().key(self.key), self.text)
             .w(content_w)
             .h(line)
             .motion(SLIDE)

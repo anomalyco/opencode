@@ -46,7 +46,21 @@ for (const f of files) {
   if (ALLOWED.some((p) => f.startsWith(p))) continue;
   const full = join(root, f);
   if (!existsSync(full)) continue;
-  const lines = readFileSync(full, "utf8").split(/\r?\n/);
+  const text = readFileSync(full, "utf8");
+  // Sound pre-filter: all RULES and AGENT_CONFIG_RE are case-sensitive and require one of
+  // these literals; keep files with `/*` because inline block-comment removal can splice text.
+  if (
+    !text.includes("Agent::") &&
+    !text.includes("ureq::") &&
+    !text.includes("RootCerts::") &&
+    !text.includes("net_trust::") &&
+    !text.includes("tungstenite::") &&
+    !text.includes("client_tls_with_config") &&
+    !text.includes("/*")
+  ) {
+    continue;
+  }
+  const lines = text.split(/\r?\n/);
   const stripped = [];
   let block = false;
   for (let i = 0; i < lines.length; i++) {
