@@ -116,8 +116,11 @@ export const Plugin = define({
         {
           readonly providerID: string
           readonly id: string
-          configs: Array<NonNullable<ConfigProvider.Info["models"]>[string]>
-          base: Model.Info | undefined
+          steps: Array<{
+            readonly config: NonNullable<ConfigProvider.Info["models"]>[string]
+            readonly base: Model.Info | undefined
+            readonly repackaged: boolean
+          }>
           hadVariants: boolean
         }
       >()
@@ -139,17 +142,21 @@ export const Plugin = define({
             config,
             inherit ? { base: source?.base, reset: resetting } : undefined,
           )
+          const repackaged =
+            source?.base !== undefined &&
+            source.base.variants.length > 0 &&
+            models.get(providerID, id)?.package !== source.base.package
+          const step = { config, base: source?.base, repackaged }
           const prior = pending.get(key)
           if (!prior || resetting) {
             pending.set(key, {
               providerID,
               id,
-              configs: [config],
-              base: source?.base,
+              steps: [step],
               hadVariants: resetting ? false : hadVariants,
             })
           } else {
-            prior.configs.push(config)
+            prior.steps.push(step)
           }
         }
       }
@@ -167,31 +174,27 @@ export const Plugin = define({
             ).package
           )
         }
-        for (const config of entry.configs) {
-          overlayVariants(models, resolvePackage, entry.providerID, entry.id, config)
+        let hasVariants = entry.hadVariants
+        for (const step of entry.steps) {
+          overlayVariants(models, resolvePackage, entry.providerID, entry.id, step.config)
+          // Inherited variants are spelled for the base model's package, so a package override needs fresh ones.
+          // A base without variants has no reasoning support to respell.
+          if (
+            step.config.variants === undefined &&
+            step.config.capabilities?.reasoning === undefined &&
+            // Custom models start without variants, so non-empty variants here came from an earlier transform.
+            ((!step.base && !hasVariants) || step.repackaged)
+          )
+            models.update(entry.providerID, entry.id, (model) => {
+              model.variants = [
+                ...Variant.resolve({
+                  ...model,
+                  package: resolvePackage(model),
+                }),
+              ]
+            })
+          hasVariants = (models.get(entry.providerID, entry.id)?.variants.length ?? 0) > 0
         }
-        // Inherited variants are spelled for the base model's package, so a package override needs fresh ones.
-        // A base without variants has no reasoning support to respell.
-        const repackaged =
-          entry.base !== undefined &&
-          entry.base.variants.length > 0 &&
-          models.get(entry.providerID, entry.id)?.package !== entry.base.package
-        const hasConfiguredVariants = entry.configs.some(
-          (config) => config.variants !== undefined || config.capabilities?.reasoning !== undefined,
-        )
-        if (
-          !hasConfiguredVariants &&
-          // Custom models start without variants, so non-empty variants here came from an earlier transform.
-          ((!entry.base && !entry.hadVariants) || repackaged)
-        )
-          models.update(entry.providerID, entry.id, (model) => {
-            model.variants = [
-              ...Variant.resolve({
-                ...model,
-                package: resolvePackage(model),
-              }),
-            ]
-          })
       }
     })
   }),
