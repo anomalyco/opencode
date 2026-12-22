@@ -1,15 +1,26 @@
 // Shared low-level helpers for guardrail scripts (plain ESM; runs on Bun or Node >= 18).
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 const PLAIN_SEG = /^(?!\.\.?$)[A-Za-z0-9._-]+$/;
 const STAR_EXT_RE = /^\*\.([A-Za-z0-9_]+)$/;
 const DEEP_EXT_RE = /^(.+)\/\*\*\/\*\.([A-Za-z0-9_]+)$/;
 const DIR_EXT_RE = /^(.+)\/\*\.([A-Za-z0-9_]+)$/;
 
+const CANONICAL_SLICE_BY_KEY = new Map([
+  ["", "all.nul"],
+  ["apps/*.rs\0crates/*.rs\0features/*.rs", "rs.nul"],
+  ["apps/desktop/src/*.rs", "desktop-src-rs.nul"],
+  ["crates/session-view/src/*.rs", "session-view-rs.nul"],
+  ["crates/session-view/src/*.rs\0crates/session-view/src/**/*.rs", "session-view-rs.nul"],
+]);
+
 let cachedFilesPath;
 let cachedFiles;
+let cachedSliceDir;
+const cachedSlices = new Map();
 
 function normalizeRoot(root) {
   const resolved = resolve(root);
@@ -19,6 +30,30 @@ function normalizeRoot(root) {
 function matchesCachedRoot(root) {
   const cachedRoot = process.env.OPENCODE_GUARDRAILS_ROOT;
   return Boolean(cachedRoot) && normalizeRoot(cachedRoot) === normalizeRoot(root);
+}
+
+function sliceNameFor(patterns) {
+  const normalized = patterns[0] === "--" ? patterns.slice(1) : patterns;
+  return CANONICAL_SLICE_BY_KEY.get(normalized.join("\0")) ?? null;
+}
+
+function readCachedSlice(root, sliceName) {
+  if (!sliceName || !matchesCachedRoot(root)) return null;
+  const sliceDir = process.env.OPENCODE_GUARDRAILS_SLICE_DIR;
+  if (!sliceDir) return null;
+  if (cachedSliceDir !== sliceDir) {
+    cachedSliceDir = sliceDir;
+    cachedSlices.clear();
+  }
+  const hit = cachedSlices.get(sliceName);
+  if (hit !== undefined) return hit;
+  try {
+    const entries = readFileSync(join(sliceDir, sliceName), "utf8").split("\0").filter(Boolean);
+    cachedSlices.set(sliceName, entries);
+    return entries;
+  } catch {
+    return null;
+  }
 }
 
 function readCachedFiles(root) {
@@ -87,6 +122,8 @@ function compilePatterns(patterns) {
 }
 
 export function gitLsFiles(root, ...patterns) {
+  const slice = readCachedSlice(root, sliceNameFor(patterns));
+  if (slice !== null) return slice.slice();
   const cached = readCachedFiles(root);
   if (cached !== null) {
     if (patterns.length === 0) return cached.slice();
@@ -117,6 +154,50 @@ export function gitPrefix(root) {
       .trim();
   } catch {
     return "";
+  }
+}
+
+function collectRegularFiles(root, rel, out) {
+  const full = join(root, rel);
+  let st;
+  try {
+    st = lstatSync(full);
+  } catch (err) {
+    return err?.code === "ENOENT";
+  }
+  if (st.isDirectory()) {
+    for (const entry of readdirSync(full, { withFileTypes: true })) {
+      if (!collectRegularFiles(root, `${rel}/${entry.name}`, out)) return false;
+    }
+    return true;
+  }
+  if (!st.isFile()) return false;
+  out.push(rel);
+  return true;
+}
+
+// Canonical SHA-256 over sorted relative paths (path + NUL + byte length + NUL + raw bytes).
+// Missing entries are omitted so creation/deletion changes the digest; non-regular files or
+// I/O errors return null so callers fall back to the authoritative check.
+export function hashPathsSha256(root, relPaths) {
+  try {
+    const files = [];
+    for (const rel of relPaths) {
+      if (!collectRegularFiles(root, rel, files)) return null;
+    }
+    files.sort((a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")));
+    const hash = createHash("sha256");
+    for (const rel of files) {
+      const data = readFileSync(join(root, rel));
+      hash.update(rel, "utf8");
+      hash.update("\0");
+      hash.update(String(data.length), "utf8");
+      hash.update("\0");
+      hash.update(data);
+    }
+    return hash.digest("hex");
+  } catch {
+    return null;
   }
 }
 

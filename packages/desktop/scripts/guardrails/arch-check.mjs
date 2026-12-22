@@ -2,7 +2,7 @@
 // Runs on Bun or Node >= 18 (no Python dependency). Usage: scripts/arch-check.sh
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   countLines,
@@ -176,65 +176,169 @@ function checkException(exceptions, rule, src, dst, detail) {
   }
 }
 
-// ── Resolved dependency graph via `cargo metadata` ────────────────────────────
+// ── Dependency graph via `cargo metadata --no-deps` (+ Cargo.lock check) ────
 
+const RUNE_CRATE_RE = /^rune(?:-|$)/;
 const exceptions = loadExceptions();
 
-let meta;
-try {
-  const raw = execFileSync(
-    "cargo",
-    ["metadata", "--format-version", "1", "--all-features", "--manifest-path", join(root, "Cargo.toml")],
-    { cwd: root, maxBuffer: 64 * 1024 * 1024 },
-  ).toString("utf8");
-  meta = JSON.parse(raw);
-} catch (err) {
-  console.error(`  ERROR  failed to run \`cargo metadata --format-version 1 --all-features\`: ${err.message}`);
-  process.exit(1);
+function normalizePath(p) {
+  const abs = resolve(p);
+  return process.platform === "win32" ? abs.toLowerCase() : abs;
 }
 
-const memberSet = new Set(meta.workspace_members);
-const pkgById = new Map(meta.packages.map((p) => [p.id, p]));
-const nodeById = new Map(meta.resolve.nodes.map((n) => [n.id, n]));
-
-const wsMeta = new Map(); // pkgId -> { name, relDir, manifestRel, tier, rank }
-const wsByName = new Map();
-for (const id of memberSet) {
-  const pkg = pkgById.get(id);
-  const manifestRel = relative(root, pkg.manifest_path).replace(/\\/g, "/");
-  const relDir = dirname(manifestRel).replace(/\\/g, "/");
-  const { tier, rank } = tierOf(relDir);
-  const info = { id, name: pkg.name, relDir, manifestRel, tier, rank };
-  wsMeta.set(id, info);
-  wsByName.set(pkg.name, info);
+function loadCargoMetadata(extraArgs) {
+  try {
+    const raw = execFileSync(
+      "cargo",
+      ["metadata", "--format-version", "1", ...extraArgs, "--manifest-path", join(root, "Cargo.toml")],
+      { cwd: root, maxBuffer: 64 * 1024 * 1024 },
+    ).toString("utf8");
+    return JSON.parse(raw);
+  } catch (err) {
+    console.error(`  ERROR  failed to run \`cargo metadata --format-version 1 ${extraArgs.join(" ")}\`: ${err.message}`);
+    process.exit(1);
+  }
 }
 
-/**
- * BFS over resolved dependencies, following only edges whose `dep_kinds` match `allowedKinds`
- * (`"normal"` for `kind === null`, `"build"` for `kind === "build"`).
- * Returns Map<pkgId, { path: string[], viaBuild: boolean }>.
- */
-function resolveReachable(startId, allowedKinds) {
+function parseCargoLock(text) {
+  const byName = new Map();
+  const byNameVer = new Map();
+  for (const block of text.split(/^\[\[package\]\]\r?$/m).slice(1)) {
+    const name = block.match(/^name\s*=\s*"([^"]+)"/m)?.[1];
+    if (!name) continue;
+    const version = block.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+    const depBlock = block.match(/^dependencies\s*=\s*\[([^\]]*)\]/m)?.[1] ?? "";
+    const deps = [...depBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    let set = byName.get(name);
+    if (!set) {
+      set = new Set();
+      byName.set(name, set);
+    }
+    for (const d of deps) set.add(d);
+    if (version) byNameVer.set(`${name} ${version}`, deps);
+  }
+  return { byName, byNameVer };
+}
+
+function buildWorkspaceIndex(meta) {
+  const pkgById = new Map(meta.packages.map((p) => [p.id, p]));
+  const wsMeta = new Map(); // pkgId -> { id, name, relDir, manifestRel, tier, rank }
+  const wsByName = new Map();
+  const wsByDir = new Map();
+  for (const id of meta.workspace_members) {
+    const pkg = pkgById.get(id);
+    const manifestRel = relative(root, pkg.manifest_path).replace(/\\/g, "/");
+    const relDir = dirname(manifestRel).replace(/\\/g, "/");
+    const { tier, rank } = tierOf(relDir);
+    const info = { id, name: pkg.name, relDir, manifestRel, tier, rank };
+    wsMeta.set(id, info);
+    wsByName.set(pkg.name, info);
+    wsByDir.set(normalizePath(dirname(pkg.manifest_path)), info);
+  }
+  return { pkgById, wsMeta, wsByName, wsByDir };
+}
+
+// Builds deduplicated normal/build adjacency lists from `meta.resolve` (when present) or
+// declared `pkg.dependencies` (under `--no-deps`, which covers all targets and optional deps
+// and uses `dep.name` — the real package name — even when renamed via `package = "..."`).
+function buildEdges(meta, pkgById, wsMeta, wsByDir, wsByName) {
+  const adj = new Map();
+  if (meta.resolve) {
+    for (const node of meta.resolve.nodes) {
+      const list = [];
+      for (const dep of node.deps) {
+        const kinds = new Set(dep.dep_kinds.map((k) => k.kind ?? "normal").filter((k) => k === "normal" || k === "build"));
+        if (kinds.size === 0) continue;
+        list.push({ key: dep.pkg, name: pkgById.get(dep.pkg).name, wsId: wsMeta.has(dep.pkg) ? dep.pkg : null, kinds });
+      }
+      adj.set(node.id, list);
+    }
+    return adj;
+  }
+  for (const id of wsMeta.keys()) {
+    const byKey = new Map();
+    for (const dep of pkgById.get(id).dependencies) {
+      const kind = dep.kind ?? "normal";
+      if (kind !== "normal" && kind !== "build") continue;
+      const wsDst = dep.source === null ? (dep.path ? wsByDir.get(normalizePath(dep.path)) : wsByName.get(dep.name)) : undefined;
+      const key = wsDst ? wsDst.id : `ext:${dep.name}`;
+      let entry = byKey.get(key);
+      if (!entry) {
+        entry = { key, name: wsDst ? wsDst.name : dep.name, wsId: wsDst ? wsDst.id : null, kinds: new Set() };
+        byKey.set(key, entry);
+      }
+      entry.kinds.add(kind);
+    }
+    adj.set(id, [...byKey.values()]);
+  }
+  return adj;
+}
+
+// `--no-deps` omits external crates' transitive deps (needed only for opencode-search's
+// `rune`/`rune-*` isolation check). Confirm them via Cargo.lock, falling back to full
+// `cargo metadata` if Cargo.lock is missing, omits a crate, or exposes a rune/workspace edge.
+function needsFullResolveForSearch(adj, wsByName) {
+  const search = wsByName.get("opencode-search");
+  if (!search) return false;
+  const seenWs = new Set([search.id]);
+  const extSeeds = new Set();
+  for (let i = 0, q = [search.id]; i < q.length; i++) {
+    for (const dep of adj.get(q[i]) ?? []) {
+      if (dep.wsId && !seenWs.has(dep.wsId)) {
+        seenWs.add(dep.wsId);
+        q.push(dep.wsId);
+      } else if (!dep.wsId && !RUNE_CRATE_RE.test(dep.name)) {
+        extSeeds.add(dep.name);
+      }
+    }
+  }
+  if (extSeeds.size === 0) return false;
+  const lockText = readOptionalText("Cargo.lock");
+  if (lockText === null) return true;
+  const lock = parseCargoLock(lockText);
+  const visited = new Set();
+  const queue = [...extSeeds];
+  for (let i = 0; i < queue.length; i++) {
+    const key = queue[i];
+    if (visited.has(key)) continue;
+    visited.add(key);
+    const name = key.split(" ")[0];
+    if (RUNE_CRATE_RE.test(name) || wsByName.has(name)) return true;
+    const next = lock.byNameVer.get(key) ?? lock.byName.get(key);
+    if (!next) return true;
+    for (const raw of next) {
+      const parts = raw.split(" ");
+      queue.push(parts.length >= 2 && /^\d/.test(parts[1]) ? `${parts[0]} ${parts[1]}` : parts[0]);
+    }
+  }
+  return false;
+}
+
+let meta = loadCargoMetadata(["--no-deps"]);
+let { pkgById, wsMeta, wsByName, wsByDir } = buildWorkspaceIndex(meta);
+let adj = buildEdges(meta, pkgById, wsMeta, wsByDir, wsByName);
+if (needsFullResolveForSearch(adj, wsByName)) {
+  meta = loadCargoMetadata(["--all-features"]);
+  ({ pkgById, wsMeta, wsByName, wsByDir } = buildWorkspaceIndex(meta));
+  adj = buildEdges(meta, pkgById, wsMeta, wsByDir, wsByName);
+}
+
+function resolveReachable(startId, startName) {
   const visited = new Map();
-  const startPkg = pkgById.get(startId);
-  const queue = [{ id: startId, path: [startPkg.name], viaBuild: false }];
-  while (queue.length > 0) {
-    const { id, path, viaBuild } = queue.shift();
-    const node = nodeById.get(id);
-    if (!node) continue;
-    for (const dep of node.deps) {
-      const kinds = dep.dep_kinds.map((k) => k.kind ?? "normal");
-      const matched = kinds.filter((k) => allowedKinds.includes(k));
-      if (matched.length === 0) continue;
-      if (visited.has(dep.pkg)) continue;
-      const depPkg = pkgById.get(dep.pkg);
-      const edgeIsBuildOnly = !matched.includes("normal");
+  const queue = [{ id: startId, path: [startName], viaBuild: false }];
+  for (let i = 0; i < queue.length; i++) {
+    const { id, path, viaBuild } = queue[i];
+    for (const dep of adj.get(id) ?? []) {
+      if (visited.has(dep.key)) continue;
+      const edgeIsBuildOnly = !dep.kinds.has("normal");
       const nextViaBuild = viaBuild || edgeIsBuildOnly;
-      const label = edgeIsBuildOnly ? `[build] ${depPkg.name}` : depPkg.name;
+      const label = edgeIsBuildOnly ? `[build] ${dep.name}` : dep.name;
       const nextPath = [...path, label];
-      visited.set(dep.pkg, { path: nextPath, viaBuild: nextViaBuild });
+      visited.set(dep.key, { name: dep.name, wsId: dep.wsId, path: nextPath, viaBuild: nextViaBuild });
       // Inside a build-dependency, its own normal deps are needed at build time too.
-      queue.push({ id: dep.pkg, path: nextPath, viaBuild: nextViaBuild });
+      if (adj.has(dep.key)) {
+        queue.push({ id: dep.key, path: nextPath, viaBuild: nextViaBuild });
+      }
     }
   }
   return visited;
@@ -242,14 +346,11 @@ function resolveReachable(startId, allowedKinds) {
 
 // Rules 1, 2, 2b: Transitive downward layers, zero cross-feature deps, and core-crate isolation.
 for (const src of [...wsMeta.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-  const reachable = resolveReachable(src.id, ["normal", "build"]);
-
-  for (const [depId, info] of reachable) {
-    const depPkg = pkgById.get(depId);
+  for (const info of resolveReachable(src.id, src.name).values()) {
     const chain = info.path.join(" -> ");
 
-    if (wsMeta.has(depId)) {
-      const dst = wsMeta.get(depId);
+    if (info.wsId) {
+      const dst = wsMeta.get(info.wsId);
 
       // Rule 1: Strict downward layer dependencies
       if (dst.rank > src.rank) {
@@ -278,9 +379,9 @@ for (const src of [...wsMeta.values()].sort((a, b) => a.name.localeCompare(b.nam
     }
 
     // Rule 2b (external): opencode-search must stay strictly free of rune / rune-* crates
-    if (src.name === "opencode-search" && /^rune(?:-|$)/.test(depPkg.name)) {
-      const msg = `${src.manifestRel}: opencode-search must stay free of rune/UI dependencies (found ${depPkg.name} via ${chain})`;
-      if (!checkException(exceptions, "isolation", src.name, depPkg.name, msg)) {
+    if (src.name === "opencode-search" && RUNE_CRATE_RE.test(info.name)) {
+      const msg = `${src.manifestRel}: opencode-search must stay free of rune/UI dependencies (found ${info.name} via ${chain})`;
+      if (!checkException(exceptions, "isolation", src.name, info.name, msg)) {
         errors.push(msg);
       }
     }
@@ -296,11 +397,9 @@ for (const src of [...wsMeta.values()].sort((a, b) => a.name.localeCompare(b.nam
   function dfs(u) {
     color.set(u, GRAY);
     stack.push(u);
-    const node = nodeById.get(u);
-    for (const dep of node?.deps ?? []) {
-      if (!wsMeta.has(dep.pkg)) continue;
-      if (!dep.dep_kinds.some((k) => k.kind === null || k.kind === "build")) continue;
-      const v = dep.pkg;
+    for (const dep of adj.get(u) ?? []) {
+      if (!dep.wsId) continue;
+      const v = dep.wsId;
       if (color.get(v) === GRAY) {
         const cycleIds = [...stack.slice(stack.indexOf(v)), v];
         const cycle = cycleIds.map((id) => wsMeta.get(id).name).join(" -> ");
@@ -466,18 +565,16 @@ let appFieldStats = { direct: 0, wrappers: 0, wrapperSubfields: 0, effective: 0 
   if (!web) {
     errors.push("apps/web/Cargo.toml: opencode-web missing from workspace members");
   } else {
-    const webNode = nodeById.get(web.id);
-    const hasDesktopNormal = webNode.deps.some(
-      (d) =>
-        wsMeta.get(d.pkg)?.name === "opencode-desktop" &&
-        d.dep_kinds.some((k) => k.kind === null),
+    const webDeps = adj.get(web.id) ?? [];
+    const hasDesktopNormal = webDeps.some(
+      (d) => wsMeta.get(d.wsId)?.name === "opencode-desktop" && d.kinds.has("normal"),
     );
     if (!hasDesktopNormal) {
       errors.push(`${web.manifestRel}: must have a normal dependency on opencode-desktop`);
     }
-    const dupFeatures = webNode.deps
-      .filter((d) => wsMeta.get(d.pkg)?.tier === "feature" && d.dep_kinds.some((k) => k.kind === null || k.kind === "build"))
-      .map((d) => wsMeta.get(d.pkg).name)
+    const dupFeatures = webDeps
+      .filter((d) => wsMeta.get(d.wsId)?.tier === "feature")
+      .map((d) => wsMeta.get(d.wsId).name)
       .sort();
     if (dupFeatures.length > 0) {
       errors.push(
