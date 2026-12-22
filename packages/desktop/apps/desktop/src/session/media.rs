@@ -54,6 +54,7 @@ impl State {
         }
     }
 
+    #[cfg(feature = "perf-monitor")]
     #[inline]
     pub(crate) fn estimated_bytes(&self) -> usize {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -62,6 +63,7 @@ impl State {
         { split::estimated_bytes(self) }
     }
 
+    #[cfg(feature = "perf-monitor")]
     fn estimated_bytes_impl(&self) -> usize {
         self.key().map_or(0, |k| k.session.len())
             + match &self.phase {
@@ -265,23 +267,26 @@ async fn load(server: &Server, session: &str) -> Option<ReplyIndex> {
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub(crate) use split::install_split_hooks;
+pub(crate) use split::{install_split_hooks, on_split_ready};
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod split {
     use std::cell::Cell;
+    use std::rc::Rc;
 
     use opencode_kit::servers::ServerKey;
+    use rune::Tracked;
     use session_view::diagram::{LightboxLoadState, lightbox_state, request_lightbox_load};
     use session_view::media::index::ReplyIndex;
 
-    use super::{
-        State, forget_server_impl, index_impl, invalidate_impl, poll_impl, version_impl,
-    };
+    #[cfg(feature = "perf-monitor")]
+    use super::State;
+    use super::{forget_server_impl, index_impl, invalidate_impl, poll_impl, version_impl};
     use crate::App;
 
     #[derive(Clone, Copy)]
     struct MediaIndexHooks {
+        #[cfg(feature = "perf-monitor")]
         estimated_bytes: fn(&State) -> usize,
         index: for<'a> fn(&'a App, &str) -> Option<&'a ReplyIndex>,
         version: fn(&App, &str) -> u64,
@@ -292,10 +297,29 @@ mod split {
 
     thread_local! {
         static HOOKS: Cell<Option<MediaIndexHooks>> = const { Cell::new(None) };
+        static READY_GEN: Tracked<()> = Tracked::new(());
+        static MEMO_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+        static DEFERRED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[inline]
+    fn mark_deferred_and_request() {
+        let first = !DEFERRED.replace(true);
+        if first && lightbox_state() == LightboxLoadState::Idle {
+            request_lightbox_load();
+        }
+    }
+
+    #[inline]
+    fn subscribe_and_request() {
+        READY_GEN.with(|cell| Tracked::token(cell).record());
+        MEMO_GEN.with(rune::memo::track_generation);
+        mark_deferred_and_request();
     }
 
     pub(crate) fn install_split_hooks() {
         HOOKS.set(Some(MediaIndexHooks {
+            #[cfg(feature = "perf-monitor")]
             estimated_bytes: State::estimated_bytes_impl,
             index: index_impl,
             version: version_impl,
@@ -305,6 +329,16 @@ mod split {
         }));
     }
 
+    pub(crate) fn on_split_ready() -> bool {
+        if !DEFERRED.replace(false) {
+            return false;
+        }
+        MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
+        READY_GEN.with(Tracked::touch);
+        true
+    }
+
+    #[cfg(feature = "perf-monitor")]
     #[inline]
     pub(super) fn estimated_bytes(state: &State) -> usize {
         HOOKS.get().map_or(0, |h| (h.estimated_bytes)(state))
@@ -312,12 +346,22 @@ mod split {
 
     #[inline]
     pub(super) fn index<'a>(app: &'a App, session: &str) -> Option<&'a ReplyIndex> {
-        HOOKS.get().and_then(|h| (h.index)(app, session))
+        if let Some(h) = HOOKS.get() {
+            return (h.index)(app, session);
+        }
+        if app.settings.transcript_media() {
+            subscribe_and_request();
+        }
+        None
     }
 
     #[inline]
     pub(super) fn version(app: &App, session: &str) -> u64 {
-        HOOKS.get().map_or(0, |h| (h.version)(app, session))
+        if let Some(h) = HOOKS.get() {
+            return (h.version)(app, session);
+        }
+        subscribe_and_request();
+        0
     }
 
     #[inline]
@@ -347,8 +391,8 @@ mod split {
             .filter(|_| app.live_server_ref().is_some())
             .and_then(|id| app.displayed_session(id))
             .is_some();
-        if has_shown && lightbox_state() == LightboxLoadState::Idle {
-            request_lightbox_load();
+        if has_shown {
+            mark_deferred_and_request();
         }
         false
     }

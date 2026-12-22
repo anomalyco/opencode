@@ -77,6 +77,7 @@ thread_local! {
     static READY_GEN: Tracked<()> = Tracked::new(());
     static MEMO_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
     static DEFERRED: Cell<bool> = const { Cell::new(false) };
+    static FAILURE_NOTIFIED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn render_gallery_hook<S: TimelineHost>(
@@ -164,12 +165,15 @@ impl DetailsSplitBridge {
 
     #[doc(hidden)]
     pub fn on_media_split_state_changed(store: &MediaStore) -> bool {
-        let was_deferred = if lightbox_state() == LightboxLoadState::Ready {
-            DEFERRED.replace(false)
-        } else {
-            DEFERRED.get()
+        let should_notify = match lightbox_state() {
+            LightboxLoadState::Ready => {
+                FAILURE_NOTIFIED.set(false);
+                DEFERRED.replace(false)
+            }
+            LightboxLoadState::Failed { .. } => DEFERRED.get() && !FAILURE_NOTIFIED.replace(true),
+            LightboxLoadState::Idle | LightboxLoadState::Loading => false,
         };
-        if !was_deferred {
+        if !should_notify {
             return false;
         }
         MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
@@ -186,10 +190,10 @@ fn host_hooks<S: TimelineHost>() -> Option<MediaHooks> {
 
 #[inline]
 fn defer_and_request() {
-    DEFERRED.set(true);
+    let first = !DEFERRED.replace(true);
     READY_GEN.with(|cell| Tracked::token(cell).record());
     MEMO_GEN.with(rune::memo::track_generation);
-    if lightbox_state() == LightboxLoadState::Idle {
+    if first && lightbox_state() == LightboxLoadState::Idle {
         request_lightbox_load();
     }
 }
@@ -234,7 +238,7 @@ pub(super) fn render_gallery<S: TimelineHost>(
     if let Some(h) = host_hooks::<S>() {
         return (h.render_gallery)(s, p, args);
     }
-    if args.paths.is_empty() || !(args.width > 0.0) {
+    if args.paths.is_empty() || args.width <= 0.0 || args.width.is_nan() {
         return None;
     }
     defer_and_request();
@@ -292,7 +296,7 @@ pub(super) fn gallery_for_tool<S: TimelineHost>(
         return ToolGallery::Rendered(None);
     }
     defer_and_request();
-    if matches!(lightbox_state(), LightboxLoadState::Failed { .. }) {
+    if FAILURE_NOTIFIED.get() || matches!(lightbox_state(), LightboxLoadState::Failed { .. }) {
         return ToolGallery::Fallback;
     }
     ToolGallery::Rendered(None)

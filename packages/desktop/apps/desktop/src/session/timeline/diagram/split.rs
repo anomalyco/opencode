@@ -196,21 +196,26 @@ fn ensure_waker(s: &mut App) {
     st.slot.set_waker(schedule);
 }
 
-fn notify_media_state(s: &App, prev: LightboxLoadState, tx: &mut Tx) -> bool {
+fn notify_media_state(s: &App, prev: LightboxLoadState, index_ready: bool, tx: &mut Tx) -> bool {
     let next = lightbox_state();
-    if prev == next || (prev == LightboxLoadState::Idle && next == LightboxLoadState::Loading) {
-        return false;
-    }
-    let store = Tracked::untracked(&s.composer_ext.attach.store);
-    let video_woke = DetailsSplitBridge::on_video_split_state_changed(store);
-    let media_woke = DetailsSplitBridge::on_media_split_state_changed(store);
+    let state_changed =
+        prev != next && (prev != LightboxLoadState::Idle || next != LightboxLoadState::Loading);
+    let (video_woke, media_woke) = if state_changed {
+        let store = Tracked::untracked(&s.composer_ext.attach.store);
+        (
+            DetailsSplitBridge::on_video_split_state_changed(store),
+            DetailsSplitBridge::on_media_split_state_changed(store),
+        )
+    } else {
+        (false, false)
+    };
     if video_woke || media_woke {
         Tracked::touch(&s.composer_ext.attach.store);
     }
-    if media_woke {
+    if (media_woke && next == LightboxLoadState::Ready) || index_ready {
         tx.invalidate_memos_by_prefix("");
     }
-    video_woke || media_woke
+    video_woke || media_woke || index_ready
 }
 
 fn schedule_poll_now(s: &App) {
@@ -310,7 +315,7 @@ fn request_load(s: &mut App, allow_retry: bool, explicit_retry: bool, tx: &mut T
     if changed {
         s.kernel.slots.touch(&MEDIA_LIGHTBOX_SPLIT);
     }
-    let media_woke = notify_media_state(s, prev_state, tx);
+    let media_woke = notify_media_state(s, prev_state, false, tx);
     if became_stale {
         tx.cancel_wake(MEDIA_LIGHTBOX_WAKE_KEY);
         toast_load_failure(s, SURFACE_NAME, true);
@@ -415,7 +420,11 @@ fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
         (module.viewer_on_ready)(s, tx);
         (module.chip_preview_on_ready)(s, tx);
         let _media_polled = crate::session::media::poll(s);
-        let _media_woke = notify_media_state(s, prev_state, tx);
+        let index_ready = crate::session::media::on_split_ready();
+        if index_ready {
+            s.kernel.slots.touch(&crate::session::media::INDEX);
+        }
+        let _media_woke = notify_media_state(s, prev_state, index_ready, tx);
         if Tracked::untracked(&s.timeline_fx.diagram).is_open() {
             Tracked::touch(&s.timeline_fx.diagram);
         }
@@ -428,7 +437,7 @@ fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
         wake_app(s);
         return true;
     }
-    let notified = notify_media_state(s, prev_state, tx);
+    let notified = notify_media_state(s, prev_state, false, tx);
     let changed = changed || notified;
     if let Some((stale, show_toast)) = failed {
         sync_wake_timer(s, tx, open, now);
