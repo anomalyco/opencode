@@ -38,7 +38,7 @@ pub(super) fn exec_trace_analyze(att: &SessionAttachment, app: &dyn BrowserRpcHo
     };
     let val = match load_capture_json(att, host_id, &file_id).and_then(|j| analyze_trace(&j, limit)) {
         Ok(mut v) => {
-            v["tab"] = serde_json::to_value(tab).unwrap_or(Value::Null);
+            v["tab"] = tab.into_value();
             v
         }
         Err(e) => return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, e)),
@@ -53,7 +53,7 @@ pub(super) fn exec_cpu_analyze(att: &SessionAttachment, app: &dyn BrowserRpcHost
     };
     let val = match load_capture_json(att, host_id, &file_id).and_then(|j| analyze_cpu(&j, limit)) {
         Ok(mut v) => {
-            v["tab"] = serde_json::to_value(tab).unwrap_or(Value::Null);
+            v["tab"] = tab.into_value();
             v
         }
         Err(e) => return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, e)),
@@ -69,7 +69,7 @@ pub(super) fn exec_heap_summary(att: &SessionAttachment, app: &dyn BrowserRpcHos
     let val = match load_capture_json(att, host_id, &file_id).and_then(|j| HeapSnapshot::parse(&j)) {
         Ok(h) => {
             let mut v = h.summary(limit);
-            v["tab"] = serde_json::to_value(tab).unwrap_or(Value::Null);
+            v["tab"] = tab.into_value();
             v
         }
         Err(e) => return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, e)),
@@ -86,7 +86,7 @@ pub(super) fn exec_heap_query(att: &SessionAttachment, app: &dyn BrowserRpcHost,
     let val = match load_capture_json(att, host_id, &file_id).and_then(|j| HeapSnapshot::parse(&j)) {
         Ok(h) => {
             let mut v = h.query(name, limit);
-            v["tab"] = serde_json::to_value(tab).unwrap_or(Value::Null);
+            v["tab"] = tab.into_value();
             v
         }
         Err(e) => return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, e)),
@@ -107,7 +107,7 @@ pub(super) fn exec_heap_object(att: &SessionAttachment, app: &dyn BrowserRpcHost
         .and_then(|h| h.object(obj_id, limit))
     {
         Ok(mut v) => {
-            v["tab"] = serde_json::to_value(tab).unwrap_or(Value::Null);
+            v["tab"] = tab.into_value();
             v
         }
         Err(e) => return StepOutcome::Done(Outcome::fail(failure_code::OPERATION_FAILED, e)),
@@ -140,7 +140,7 @@ pub(super) fn exec_heap_compare(att: &SessionAttachment, app: &dyn BrowserRpcHos
         let before = HeapSnapshot::parse(&load_capture_json(att, host_id, before_id)?)?;
         let after = HeapSnapshot::parse(&load_capture_json(att, host_id, after_id)?)?;
         let mut v = HeapSnapshot::compare(&before, &after, limit);
-        v["tab"] = serde_json::to_value(tab).unwrap_or(Value::Null);
+        v["tab"] = tab.into_value();
         Ok(v)
     })();
     match res {

@@ -147,7 +147,7 @@ pub(super) fn step_upload(
             match resp {
                 Ok(_) => {
                     let tab = att.wire_tab(app, st.host_id)?;
-                    Some(Outcome::ok(serde_json::to_value(tab).unwrap_or(Value::Null), Vec::new()))
+                    Some(Outcome::ok(tab.into_value(), Vec::new()))
                 }
                 Err(e) => Some(Outcome::fail(failure_code::OPERATION_FAILED, cdp_err_msg(&e))),
             }

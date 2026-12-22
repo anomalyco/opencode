@@ -83,11 +83,6 @@ fn release_cdp_object(app: &mut dyn BrowserRpcHost, host_id: u64, object_id: &st
     send_rpc_cdp(app, host_id, "Runtime.releaseObject", json!({ "objectId": object_id }), cdp_session).ok();
 }
 
-#[inline]
-fn ok_json<T: serde::Serialize>(val: T) -> Outcome {
-    Outcome::ok(serde_json::to_value(val).unwrap_or(Value::Null), Vec::new())
-}
-
 fn stale_ref(msg: &str) -> Outcome {
     Outcome::fail(failure_code::STALE_REF, msg)
 }
@@ -307,7 +302,7 @@ pub(super) fn step_live_frame_refresh(
 
 fn target_outcome(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> Outcome {
     match compute_target(att, app, cmd) {
-        Ok(target) => ok_json(target),
+        Ok(target) => Outcome::ok(target.into_value(), Vec::new()),
         Err(err) => err,
     }
 }
@@ -567,7 +562,7 @@ fn eval_result_to_outcome(
 
 fn wire_tab_or_fail(att: &SessionAttachment, app: &dyn BrowserRpcHost, host_id: u64) -> Outcome {
     match att.wire_tab(app, host_id) {
-        Some(wire) => ok_json(wire),
+        Some(wire) => Outcome::ok(wire.into_value(), Vec::new()),
         None => op_fail("Browser tab closed while waiting."),
     }
 }

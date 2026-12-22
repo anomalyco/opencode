@@ -37,7 +37,7 @@ impl crate::BrowserHost {
     pub fn has_download_save_requests(&self) -> bool { !self.download_save_requests.is_empty() }
 
     pub fn pop_download_save_request(&mut self) -> Option<DownloadSaveRequest> {
-        self.download_save_requests.pop_front()
+        if self.download_save_requests.is_empty() { None } else { Some(self.download_save_requests.remove(0)) }
     }
 
     pub fn answer_download_save(&mut self, tab_id: u64, id: u64, path: Option<String>) {

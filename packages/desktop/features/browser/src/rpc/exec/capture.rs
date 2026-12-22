@@ -215,7 +215,7 @@ fn exec_diag_query(
         .get(&host_id)
         .map(|d| query(d, limit))
         .unwrap_or_else(|| json!({ empty_key: [], "truncated": false, "dropped": 0 }));
-    val["tab"] = serde_json::to_value(tab).unwrap_or(Value::Null);
+    val["tab"] = tab.into_value();
     Ok(StepOutcome::Done(Outcome::ok(val, Vec::new())))
 }
 
@@ -267,7 +267,7 @@ fn exec_network_get(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, c
         })));
     }
     let mut val = TabDiagnostics::format_network_get(&hop, include_body, include_resp, max_body, None);
-    val["tab"] = serde_json::to_value(tab).unwrap_or(Value::Null);
+    val["tab"] = tab.into_value();
     Ok(StepOutcome::Done(Outcome::ok(val, Vec::new())))
 }
 
@@ -299,7 +299,7 @@ pub(super) fn step_network_get(
         Err(_) => Err("backendUnavailable"),
     };
     let mut val = TabDiagnostics::format_network_get(&hop, st.include_body, st.include_resp, st.max_body, Some(fetched));
-    val["tab"] = serde_json::to_value(tab).unwrap_or(Value::Null);
+    val["tab"] = tab.into_value();
     Some(Outcome::ok(val, Vec::new()))
 }
 

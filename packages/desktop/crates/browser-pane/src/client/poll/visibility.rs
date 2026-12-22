@@ -141,9 +141,9 @@ impl BrowserHost {
                 .any(|t| t.id == tab_id && t.has_engine_tab && t.engine_confirmed);
         if can_retain {
             self.retained_hidden.retain(|&x| x != tab_id);
-            self.retained_hidden.push_back(tab_id);
+            self.retained_hidden.push(tab_id);
             while self.retained_hidden.len() > MAX_RETAINED_HIDDEN_SURFACES {
-                let Some(evicted) = self.retained_hidden.pop_front() else { break };
+                let evicted = self.retained_hidden.remove(0);
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == evicted) {
                     t.surface.clear();
                     crate::residency::step(&mut t.residency, crate::residency::ResidencyEvent::DropHiddenSnapshot);

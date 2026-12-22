@@ -241,7 +241,7 @@ impl BrowserHost {
                     false
                 };
                 self.sync_has_tabs();
-                self.closed_tabs.push_back((tab_id, fatal_close));
+                self.closed_tabs.push((tab_id, fatal_close));
             }
             EngineMsg::InspectState { tab_id, active, picked } => {
                 let mut tab_changed = false;
@@ -255,7 +255,7 @@ impl BrowserHost {
                     self.bump_tabs_seq();
                 }
                 if let Some(el) = picked {
-                    self.picked.push_back(el);
+                    self.picked.push(el);
                 }
                 changed = true;
             }
@@ -266,10 +266,13 @@ impl BrowserHost {
                     return;
                 }
                 while self.cdp_responses.len() >= 512 {
-                    let Some(oldest) = self.cdp_response_order.pop_front() else { break };
+                    if self.cdp_response_order.is_empty() {
+                        break;
+                    }
+                    let oldest = self.cdp_response_order.remove(0);
                     self.cdp_responses.remove(&oldest);
                 }
-                self.cdp_response_order.push_back(request_id);
+                self.cdp_response_order.push(request_id);
                 let res = if ok { Ok(result) } else { Err(result) };
                 self.cdp_responses.insert(request_id, (self.cdp_barrier.enqueued, res));
                 flags.0 |= Self::POLL_CDP_RESPONSES;
@@ -306,7 +309,7 @@ impl BrowserHost {
                 } else {
                     let clean_mime = crate::policy::sanitize_download_mime(&mime);
                     let dangerous = executable || crate::policy::is_dangerous_download(&name, &clean_mime);
-                    self.download_save_requests.push_back(crate::protocol::DownloadSaveRequest {
+                    self.download_save_requests.push(crate::protocol::DownloadSaveRequest {
                         tab_id,
                         id,
                         name: crate::policy::sanitize_download_name(&name),
@@ -340,7 +343,7 @@ impl BrowserHost {
             EngineMsg::ContextMenu { tab_id, menu } => { self.push_context_menu(tab_id, menu); changed = true; }
             EngineMsg::PageDiagnostic { tab_id, level, event, fields } => { self.push_diagnostic(tab_id, level, event, fields); changed = true; }
             EngineMsg::ProfileCookies { request_id, cookies, error } => {
-                self.profile_events.push_back(crate::cookies::ProfileEvent::CookiesListed {
+                self.profile_events.push(crate::cookies::ProfileEvent::CookiesListed {
                     request_id,
                     cookies,
                     error,
@@ -355,7 +358,7 @@ impl BrowserHost {
                 aborted_nonempty,
                 error,
             } => {
-                self.profile_events.push_back(crate::cookies::ProfileEvent::CookiesImported {
+                self.profile_events.push(crate::cookies::ProfileEvent::CookiesImported {
                     request_id,
                     imported,
                     failed,
@@ -366,7 +369,7 @@ impl BrowserHost {
                 changed = true;
             }
             EngineMsg::ProfileProbeReady { request_id, written, cache_dir } => {
-                self.profile_events.push_back(crate::cookies::ProfileEvent::ProbeReady {
+                self.profile_events.push(crate::cookies::ProfileEvent::ProbeReady {
                     request_id,
                     written,
                     cache_dir,
@@ -374,7 +377,7 @@ impl BrowserHost {
                 changed = true;
             }
             EngineMsg::ProfileActionDone { request_id, ok } => {
-                self.profile_events.push_back(crate::cookies::ProfileEvent::ActionDone {
+                self.profile_events.push(crate::cookies::ProfileEvent::ActionDone {
                     request_id,
                     ok,
                 });
@@ -414,7 +417,7 @@ impl BrowserHost {
             }
             EngineMsg::ExtensionWakeTab { tab_id, focus, url, reload } => {
                 if self.pending_ext_wakes.len() < 32 {
-                    self.pending_ext_wakes.push_back(crate::residency::ExtensionWakeRequest {
+                    self.pending_ext_wakes.push(crate::residency::ExtensionWakeRequest {
                         tab_id,
                         focus,
                         url,

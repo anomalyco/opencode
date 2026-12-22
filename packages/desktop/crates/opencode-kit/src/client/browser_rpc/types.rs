@@ -4,7 +4,7 @@
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::wire_error::WireError;
 
@@ -85,17 +85,18 @@ fn fill_random(out: &mut [u8]) {
     }
 }
 
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
 /// Cryptographically random lowercase hex bytes (`bytes * 2` hex chars). Fails closed if the
 /// OS CSPRNG (`getrandom::fill`) fails — never falls back to a non-cryptographic hash.
 pub fn try_random_hex(bytes: usize) -> Result<String, String> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf)
         .map_err(|e| format!("OS cryptographic RNG unavailable for browser tunnel credentials: {e}"))?;
     let mut out = String::with_capacity(bytes * 2);
     for b in buf {
-        out.push(char::from(HEX[usize::from(b >> 4)]));
-        out.push(char::from(HEX[usize::from(b & 0x0f)]));
+        out.push(char::from(HEX_LOWER[usize::from(b >> 4)]));
+        out.push(char::from(HEX_LOWER[usize::from(b & 0x0f)]));
     }
     Ok(out)
 }
@@ -109,26 +110,38 @@ pub(crate) fn setup_failed(what: &str, e: &std::io::Error) -> String {
     format!("Failed to {what}: {e}")
 }
 
-/// Cryptographically random RFC 4122 version-4 UUID (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`).
-pub fn uuid_v4() -> String {
+/// Formats a random RFC 4122 version-4 UUID with `prefix` into one exact-capacity `String`
+/// (`36`, `40`, or `41` bytes), avoiding `core::fmt` and a second allocation for prefixed IDs.
+fn prefixed_uuid_v4(prefix: &str) -> String {
     let mut b = [0u8; 16];
     fill_random(&mut b);
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
-    )
+    let mut out = String::with_capacity(prefix.len() + 36);
+    out.push_str(prefix);
+    for (i, byte) in b.into_iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        out.push(char::from(HEX_LOWER[usize::from(byte >> 4)]));
+        out.push(char::from(HEX_LOWER[usize::from(byte & 0x0f)]));
+    }
+    out
+}
+
+/// Cryptographically random RFC 4122 version-4 UUID (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`).
+pub fn uuid_v4() -> String {
+    prefixed_uuid_v4("")
 }
 
 /// Allocates a wire-valid browser tab ID (`^tab_[a-f0-9-]{36}$`).
 pub fn new_tab_id() -> String {
-    format!("tab_{}", uuid_v4())
+    prefixed_uuid_v4("tab_")
 }
 
 /// Allocates a wire-valid browser file ID (`^file_[a-f0-9-]{36}$`).
 pub fn new_file_id() -> String {
-    format!("file_{}", uuid_v4())
+    prefixed_uuid_v4("file_")
 }
 
 /// Allocates a random attachment connection ID.
@@ -182,12 +195,42 @@ pub struct Tab {
     pub generation: u64,
 }
 
+impl Tab {
+    /// Converts this tab into its wire JSON object in exact `Serialize` field order, omitting
+    /// `loadError` when `None` (matching `serde_json` with `preserve_order`).
+    pub fn into_value(self) -> Value {
+        let mut map = Map::with_capacity(7 + usize::from(self.load_error.is_some()));
+        map.insert("id".to_owned(), Value::String(self.id));
+        map.insert("url".to_owned(), Value::String(self.url));
+        map.insert("title".to_owned(), Value::String(self.title));
+        map.insert("loading".to_owned(), Value::Bool(self.loading));
+        if let Some(load_error) = self.load_error {
+            map.insert("loadError".to_owned(), Value::String(load_error));
+        }
+        map.insert("canGoBack".to_owned(), Value::Bool(self.can_go_back));
+        map.insert("canGoForward".to_owned(), Value::Bool(self.can_go_forward));
+        map.insert("generation".to_owned(), Value::Number(self.generation.into()));
+        Value::Object(map)
+    }
+}
+
 /// Session browser inventory sent via `experimental.browser/state` (`Browser.State`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserState {
     pub tabs: Vec<Tab>,
     #[serde(rename = "focusedTabID")]
     pub focused_tab_id: Option<String>,
+}
+
+impl BrowserState {
+    /// Converts this inventory into its wire JSON object in exact `Serialize` field order,
+    /// emitting `"focusedTabID": null` when unfocused.
+    pub fn into_value(self) -> Value {
+        let mut map = Map::with_capacity(2);
+        map.insert("tabs".to_owned(), Value::Array(self.tabs.into_iter().map(Tab::into_value).collect()));
+        map.insert("focusedTabID".to_owned(), self.focused_tab_id.map_or(Value::Null, Value::String));
+        Value::Object(map)
+    }
 }
 
 /// File transferred between desktop and server (`Browser.File`, base64-encoded bytes <= 5 MiB).
@@ -255,6 +298,16 @@ impl WireFile {
 pub struct TargetMeta {
     pub resources: Vec<String>,
     pub key: String,
+}
+
+impl TargetMeta {
+    /// Converts this target descriptor into its wire JSON object in exact `Serialize` field order.
+    pub fn into_value(self) -> Value {
+        let mut map = Map::with_capacity(2);
+        map.insert("resources".to_owned(), Value::Array(self.resources.into_iter().map(Value::String).collect()));
+        map.insert("key".to_owned(), Value::String(self.key));
+        Value::Object(map)
+    }
 }
 
 /// Command fetched from `experimental.browser/command` (`Browser.Command`).
