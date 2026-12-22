@@ -49,7 +49,7 @@ pub const TAB_PREVIEW_KNOBS: Group = Group::new("Tab preview", "window", &[TAB_P
 const OPEN_DELAY: f64 = 0.75;
 /// After a card closes, the next tab's opens at once within this (`TAB_PREVIEW_SKIP_WINDOW_MS`).
 const SKIP_WINDOW: f64 = 0.5;
-const PREVIEW_WAKE_KEY: WakeKey = WakeKey::new(0x7461_6270_7265_7673);
+const PREVIEW_WAKE_KEY: WakeKey = WakeKey::new(0x7461_6270_7265_7630);
 
 /// `TabPreviewState`: `cold` waits the full open delay; `open` and `warm` (just closed) open the
 /// next preview at once. `instant` marks a preview opened during such a streak (Desktop's card

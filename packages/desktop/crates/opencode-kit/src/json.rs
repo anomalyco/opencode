@@ -38,7 +38,8 @@ enum ScanState {
 /// the single `StrRead` deserializer family instead of instantiating `SliceRead` for every `T`.
 /// Because UTF-8 is checked eagerly, malformed UTF-8 bytes are rejected even inside skipped fields
 /// (unlike `serde_json::from_slice` with `serde::de::IgnoredAny`), while preserving positioned
-/// JSON syntax diagnostics via [`lenient::StrictIgnored`].
+/// JSON syntax diagnostics for errors preceding the invalid UTF-8 byte via
+/// [`lenient::StrictIgnored`].
 pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
     match std::str::from_utf8(bytes) {
         Ok(text) => from_str(text),
@@ -49,31 +50,38 @@ pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Er
 #[cold]
 #[inline(never)]
 fn invalid_utf8_slice_err(bytes: &[u8], utf8_err: std::str::Utf8Error) -> serde_json::Error {
-    // Instantiate `SliceRead` once via `StrictIgnored` (unlike `serde::de::IgnoredAny`, which
-    // skips UTF-8 checks in `SliceRead::ignore_str`) to preserve positioned syntax diagnostics.
-    serde_json::from_slice::<lenient::StrictIgnored>(bytes)
-        .err()
-        .unwrap_or_else(|| serde::de::Error::custom(utf8_err))
+    // Parse only the leading valid UTF-8 prefix via `StrRead` (so `SliceRead` is never
+    // instantiated), preserving positioned `(line, column)` errors before the bad byte.
+    if let Some(prefix) = bytes
+        .get(..utf8_err.valid_up_to())
+        .and_then(|slice| std::str::from_utf8(slice).ok())
+        && let Err(err) = serde_json::from_str::<lenient::StrictIgnored>(prefix)
+        && !err.is_eof()
+    {
+        return err;
+    }
+    serde::de::Error::custom(utf8_err)
 }
 
 /// Decodes a JSON string, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside
 /// JSON strings with `\ufffd` only if the initial `serde_json::from_str` fails.
-pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
-    match serde_json::from_str(text) {
-        Ok(value) => Ok(value),
-        Err(err) => retry_from_str_sanitized(text, err),
-    }
-}
-
-#[cold]
+///
+/// Outlined with a single `serde_json::from_str` call site so each `T` emits one `StrRead`
+/// deserializer and no generic retry wrapper.
 #[inline(never)]
-fn retry_from_str_sanitized<T: DeserializeOwned>(
-    text: &str,
-    err: serde_json::Error,
-) -> Result<T, serde_json::Error> {
-    match sanitize_for_retry(text) {
-        Some(clean) => serde_json::from_str(&clean),
-        None => Err(err),
+pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
+    let mut sanitized: Option<String> = None;
+    loop {
+        let input = sanitized.as_deref().unwrap_or(text);
+        let result = serde_json::from_str::<T>(input);
+        match result {
+            Ok(value) => return Ok(value),
+            Err(err) if sanitized.is_none() => match sanitize_for_retry(text) {
+                Some(clean) => sanitized = Some(clean),
+                None => return Err(err),
+            },
+            Err(err) => return Err(err),
+        }
     }
 }
 

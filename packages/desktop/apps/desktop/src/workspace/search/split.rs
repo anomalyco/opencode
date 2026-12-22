@@ -104,7 +104,11 @@ impl Default for SwitcherSplit {
 }
 
 #[rune::split("switcher")]
-pub(crate) async fn load_switcher_module() -> SwitcherModule { build_module() }
+pub(crate) async fn load_switcher_module() -> SwitcherModule {
+    #[cfg(target_arch = "wasm32")]
+    opencode_search::install_unicode_ops(opencode_search::default_unicode_ops());
+    build_module()
+}
 
 fn open_mode_impl(s: &mut App, mode: SwitcherMode, tx: &mut Tx) {
     match mode {

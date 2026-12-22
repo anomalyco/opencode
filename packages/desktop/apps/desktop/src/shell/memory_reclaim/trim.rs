@@ -448,6 +448,14 @@ pub(super) fn trim_caches_post_sweep(s: &mut App, mode: SweepMode) {
     crate::attachments::undo::trim(s);
     trim_catalog(s, mode);
     trim_home_project_sessions(s, mode);
+    #[cfg(target_os = "windows")]
+    {
+        let win_id = &Tracked::untracked(&s.window).id;
+        let force = mode.is_full_rest()
+            && !crate::windows::any_other_window_unreported(win_id)
+            && !crate::windows::any_other_live_window(win_id);
+        crate::sounds::trim_decoded(force);
+    }
 }
 
 fn is_server_live(s: &App, server: &opencode_kit::servers::ServerKey) -> bool {

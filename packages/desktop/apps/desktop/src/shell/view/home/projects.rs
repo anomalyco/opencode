@@ -262,15 +262,16 @@ fn open_menu(s: &mut App, server: &ServerKey, id: &str, dir: &str, tx: &mut Tx) 
     crate::servers::runtime::with_server(s, server, |s| open_project_menu_in(s, id, Some(dir), menu_key(server, id, dir), tx));
 }
 
+fn find_project<'a>(s: &'a App, id: &str, dir: Option<&str>) -> Option<&'a model::Project> {
+    dir.and_then(|d| {
+        let key = opencode_servers::home::same_directory_key(d);
+        s.projects.iter().find(|p| p.id == id && opencode_servers::home::same_directory_key(&p.directory) == key)
+    })
+    .or_else(|| s.project(id))
+}
+
 fn open_project_menu_in(s: &mut App, id: &str, dir: Option<&str>, anchor: String, tx: &mut Tx) {
-    let proj = dir
-        .and_then(|d| {
-            let key = opencode_servers::home::same_directory_key(d);
-            s.projects.iter().find(|p| p.id == id && opencode_servers::home::same_directory_key(&p.directory) == key)
-        })
-        .or_else(|| s.project(id))
-        .cloned();
-    let Some(proj) = proj else { return };
+    let Some(proj) = find_project(s, id, dir).cloned() else { return };
     let server = crate::servers::runtime::active(s).clone();
     let unread = project_unread(s, &proj).next().is_some();
     let local = matches!(&*s.source, crate::Source::Live { server, .. } if server.is_local());
@@ -290,14 +291,33 @@ fn open_project_menu_in(s: &mut App, id: &str, dir: Option<&str>, anchor: String
     }
     menu = menu.item(Item::new("clear", t!("sidebar.project.clearNotifications")).enabled(unread)).separator().item(Item::new("close", t!("common.close")));
     popup::open_drawn(s, menu, anchor, tx, move |s: &mut App, picked, tx| {
-        // A New session leaves Home for the project's server; the rest act on it from here.
+        // New session and Edit project target the project's server directly; the rest act on it
+        // from here.
+        if picked == Some("edit") {
+            let Some(dir) = crate::servers::runtime::with_server_no_snap(s, &server, |s| {
+                find_project(s, &proj.id, Some(&proj.directory)).map(|p| p.directory.clone())
+            })
+            .flatten() else {
+                return;
+            };
+            if server != *crate::servers::runtime::active(s) {
+                crate::servers::runtime::switch(s, &server);
+            }
+            tx.instant();
+            crate::settings::open_settings_on_server(
+                s,
+                server,
+                crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),
+                tx,
+            );
+            return;
+        }
         if picked == Some("new-session") {
             crate::servers::runtime::switch(s, &server);
         }
         crate::servers::runtime::with_server(s, &server, |s| match picked {
             Some("new-session") => s.new_session_in(&proj.directory, tx),
             Some("import") => s.import_session(&proj.directory, tx),
-            Some("edit") => s.edit_project(&proj.directory, tx),
             Some("history") => super::browse::history(s, &server, &proj, tx),
             Some("reveal") => super::super::location_card::reveal_project(s, &proj),
             Some("clear") => s.clear_project_notifications(&proj, tx),

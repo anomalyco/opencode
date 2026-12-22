@@ -4,8 +4,8 @@
 //! "ids": [...] } }`, each id the SHA-256 of a [`TEXT_CHUNK`]-unit piece. Typing after a large
 //! paste changes only the last chunk.
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashSet;
+use std::convert::Infallible;
 
 use rune_sha::Sha256;
 use serde_json::{Map, Value};
@@ -82,78 +82,30 @@ fn blob_ref(ids: Vec<Value>) -> Value {
     Value::Object(outer)
 }
 
-fn encode_str_pieces(text: &str, chunks: &mut Vec<(String, Vec<u8>)>) -> Vec<Value> {
-    let mut ids = Vec::with_capacity(text.len() / TEXT_CHUNK + 1);
-    let mut rest = text;
-    loop {
-        let (piece, tail) = rest.split_at(first_piece_len(rest));
-        let id = blob_id(piece.as_bytes());
-        if !chunks.iter().any(|(c, _)| *c == id) {
-            chunks.push((id.clone(), piece.as_bytes().to_vec()));
-        }
-        ids.push(Value::String(id));
-        if tail.is_empty() {
-            break;
-        }
-        rest = tail;
-    }
-    ids
-}
-
 /// `value` with every long string externalized; `chunks` receives each new chunk's id and bytes.
 pub fn encode(value: &Value, chunks: &mut Vec<(String, Vec<u8>)>) -> Value {
-    match value {
-        Value::String(s) if utf16_len_at_least(s, TEXT_THRESHOLD) => blob_ref(encode_str_pieces(s, chunks)),
-        Value::Array(items) => Value::Array(items.iter().map(|v| encode(v, chunks)).collect()),
-        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), encode(v, chunks))).collect::<Map<_, _>>()),
-        other => other.clone(),
-    }
+    let mut cloned = value.clone();
+    encode_in_place(&mut cloned, chunks);
+    cloned
 }
 
 /// Externalizes every long string in `value` in place without cloning untouched subtrees, keys,
-/// or containers; `chunks` receives each new chunk's id and bytes, moving single-chunk string
-/// buffers without copying. Returns `true` when at least one string was externalized.
+/// or containers; `chunks` receives each new chunk's id and bytes. Returns `true` when at least
+/// one string was externalized.
 pub fn encode_in_place(value: &mut Value, chunks: &mut Vec<(String, Vec<u8>)>) -> bool {
-    match value {
-        Value::String(s) if utf16_len_at_least(s, TEXT_THRESHOLD) => {
-            let ids = if first_piece_len(s) == s.len() {
-                let id = blob_id(s.as_bytes());
-                if !chunks.iter().any(|(c, _)| *c == id) {
-                    chunks.push((id.clone(), std::mem::take(s).into_bytes()));
-                }
-                vec![Value::String(id)]
-            } else {
-                encode_str_pieces(s, chunks)
-            };
-            *value = blob_ref(ids);
-            true
+    let existing = chunks.len();
+    let encoded: Result<bool, Infallible> = try_encode_in_place(value, &mut |id, data| {
+        if !chunks[..existing].iter().any(|(c, _)| c.as_str() == id) {
+            chunks.push((id.to_owned(), data.to_vec()));
         }
-        Value::Array(items) => {
-            let mut changed = false;
-            for item in items {
-                if encode_in_place(item, chunks) {
-                    changed = true;
-                }
-            }
-            changed
-        }
-        Value::Object(map) => {
-            let mut changed = false;
-            for v in map.values_mut() {
-                if encode_in_place(v, chunks) {
-                    changed = true;
-                }
-            }
-            changed
-        }
-        _ => false,
-    }
+        Ok(())
+    });
+    encoded.unwrap_or_else(|never| match never {})
 }
 
 /// Externalizes every long string in `value` in place, streaming each distinct chunk's `(id, bytes)`
 /// slice to `on_chunk` without allocating intermediate `Vec<u8>` buffers or cloning untouched
 /// subtrees. Returns `Ok(true)` when at least one string was externalized.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn try_encode_in_place<E>(
     value: &mut Value,
     on_chunk: &mut impl FnMut(&str, &[u8]) -> Result<(), E>,
@@ -162,7 +114,6 @@ pub(crate) fn try_encode_in_place<E>(
     try_encode_node(value, &mut seen, on_chunk)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn try_encode_node<E, F: FnMut(&str, &[u8]) -> Result<(), E>>(
     value: &mut Value,
     seen: &mut HashSet<[u8; 32]>,
@@ -238,14 +189,9 @@ fn text_chunk_ids(value: &Value) -> Option<impl Iterator<Item = &str>> {
 /// The inverse of [`encode`]: `chunk` gives a chunk's text; a missing chunk loses that text but
 /// keeps the rest of the document (`loadChunk`, `drafts.ts:271-279`).
 pub fn decode(value: &Value, chunk: &mut dyn FnMut(&str) -> Option<String>) -> Value {
-    if let Some(ids) = text_chunk_ids(value) {
-        return Value::String(ids.map(|id| chunk(id).unwrap_or_default()).collect());
-    }
-    match value {
-        Value::Array(items) => Value::Array(items.iter().map(|v| decode(v, chunk)).collect()),
-        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), decode(v, chunk))).collect()),
-        other => other.clone(),
-    }
+    let mut cloned = value.clone();
+    decode_in_place(&mut cloned, chunk);
+    cloned
 }
 
 /// Reconstructs every chunked text reference in `value` in place without cloning untouched

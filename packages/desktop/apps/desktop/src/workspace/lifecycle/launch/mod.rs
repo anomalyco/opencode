@@ -183,8 +183,7 @@ impl Phase {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum EngineFetch { #[default] NotYet, Owed { since: f64 }, Asked }
 
-/// The engine's fetch starts when the window shows its content, or this long after `on_ready`
-/// when no server has answered by then.
+/// Starts the engine fetch when the window shows content, or this long after `on_ready`.
 #[cfg(not(target_arch = "wasm32"))]
 const ENGINE_FETCH_LATEST: Duration = Duration::from_secs(2);
 
@@ -204,8 +203,8 @@ pub struct Launch {
     saved_write: SavedWrite,
     #[cfg(not(target_arch = "wasm32"))]
     engine_fetch: EngineFetch,
-    /// A quiet poll for network deliveries; unlike an image completion, the inbox
-    /// often contains nothing that changes this window.
+    #[cfg(not(target_arch = "wasm32"))] scroll_wake_armed: std::cell::Cell<bool>,
+    /// Quiet poll for network deliveries; often nothing in the inbox changes this window.
     pub inbox_wake: Option<rune::Waker>,
     /// Each server's launch, many at once: every server the window has a half of (`servers::runtime`).
     phases: std::collections::HashMap<ServerId, Phase>,
@@ -388,25 +387,26 @@ fn coalescing_waker(handle: rune::AppHandle<App>, poll: fn(&mut App, &mut Tx) ->
     })
 }
 
-/// Coalesce a burst into one quiet poll. An ordinary window wake requests a drawable even
-/// when the batch only updated a background session; a timer lets Rune skip that present.
+/// Coalesce a burst into one quiet timer poll so background updates skip a present.
 pub fn inbox_waker(handle: rune::AppHandle<App>) -> rune::Waker {
     coalescing_waker(handle, |_, tx| { tx.wake_after(Duration::ZERO); false })
 }
 
-/// What the browser engine's messages wake: a quiet poll that reads them and steps the agent's
-/// browser commands waiting on them, in the turn they arrive. Woken like any other thread, a
-/// shown window would poll only in its next frame, so each DevTools round trip of a command
-/// waited a frame (17-45 ms as measured); a frame now follows only when the pane changed. The
-/// server's announcements of an agent's commands wake it too (`rpc::express`).
+/// Wakes on browser-engine messages (and agent RPC announcements via `rpc::express`): drains them
+/// in a quiet poll so DevTools round trips skip a 17-45 ms frame wait; a frame follows only on change.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
+    // Even ASCII `WakeKey` (`b"brw_scr0"`, LSB `0`) for deferred scroll-cursor settle.
+    const BROWSER_SCROLL_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x6272_775f_7363_7230);
     coalescing_waker(handle, |s, tx| {
         crate::surfaces::browser::rpc::express::poll(s);
         let changed = s.poll_browser();
         let rpc_changed = crate::surfaces::browser::rpc::poll(s, tx);
         if !changed && !rpc_changed && let Some(at) = s.workspace_panes.browser.host.scroll_cursor_wake_at() {
-            tx.wake_after(at.saturating_duration_since(Instant::now()));
+            rune::Tracked::untracked(&s.launch).scroll_wake_armed.set(true);
+            tx.wake_after_key(BROWSER_SCROLL_WAKE_KEY, at.saturating_duration_since(Instant::now()));
+        } else if rune::Tracked::untracked(&s.launch).scroll_wake_armed.replace(false) {
+            tx.cancel_wake(BROWSER_SCROLL_WAKE_KEY);
         }
         changed | rpc_changed
     })
@@ -567,6 +567,8 @@ fn engine_fetch(s: &mut App) {
     if (waiting(s) && !late) || !input_ready { return; }
     s.launch.engine_fetch = EngineFetch::Asked;
     crate::surfaces::browser::cookie_import::sweep_left_copies();
+    #[cfg(target_os = "macos")]
+    boot::prewarm::schedule();
     if !s.use_mock_browser() && s.plugins.plugin_available(crate::surfaces::browser::PLUGIN) {
         s.workspace_panes.browser.host.fetch_in_background();
     }

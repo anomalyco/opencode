@@ -47,7 +47,7 @@ use super::host::DiagHost;
 pub const OVERLAY_ID: &str = "dialog.diag_capture_viewer";
 
 /// Keyed timer wake for exact `f64` playback deadlines across 240/120/60/30 Hz and captured cadences.
-const VIEWER_PLAYBACK_WAKE_KEY: WakeKey = WakeKey::new(0x5243_4150_504C_4159);
+const VIEWER_PLAYBACK_WAKE_KEY: WakeKey = WakeKey::new(0x5243_4150_504C_4130);
 
 #[derive(Default)]
 pub struct CaptureViewerSlot {

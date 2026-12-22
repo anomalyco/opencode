@@ -123,8 +123,38 @@ pub enum Effect {
     MarkServerUnsupported,
 }
 
-/// Pure transition function (`transitionPluginUpdate` in `plugin-update-machine.ts`).
+/// Resets `state` after switching or reconnecting to a server, keeping `Disposed` terminal and
+/// preserving `next_id` so eager `extensions::load` / `on_server_reconnected` stay off [`step_impl`].
+pub(crate) fn reset_for_server(state: &mut State, unsupported: bool) {
+    if matches!(state, State::Disposed) {
+        return;
+    }
+    let next_id = next_id_of(state);
+    *state = if unsupported {
+        State::Unsupported { next_id }
+    } else {
+        State::Idle {
+            next_id,
+            findings: HashMap::new(),
+            updating: Vec::new(),
+        }
+    };
+}
+
+/// Pure transition function (`transitionPluginUpdate` in `plugin-update-machine.ts`;
+/// delegates through `extensions::split_bridge` on `wasm32`).
 pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        super::extensions::split_bridge::plugin_update_step(state, event)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        step_impl(state, event)
+    }
+}
+
+pub(crate) fn step_impl(state: &mut State, event: Event) -> Vec<Effect> {
     if matches!(state, State::Disposed) {
         return Vec::new();
     }
@@ -134,16 +164,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             Vec::new()
         }
         Event::ServerChanged { unsupported } => {
-            let next_id = next_id_of(state);
-            *state = if unsupported {
-                State::Unsupported { next_id }
-            } else {
-                State::Idle {
-                    next_id,
-                    findings: HashMap::new(),
-                    updating: Vec::new(),
-                }
-            };
+            reset_for_server(state, unsupported);
             Vec::new()
         }
         Event::ListLoaded { outdated } => {
@@ -261,8 +282,20 @@ pub fn supported(state: &State) -> bool {
     !matches!(state, State::Unsupported { .. } | State::Disposed)
 }
 
-/// Extracts `target -> outdated` flags from a plugin inventory (`packageFlags` in `extensions.tsx`).
+/// Extracts `target -> outdated` flags from a plugin inventory (`packageFlags` in `extensions.tsx`;
+/// delegates through `extensions::split_bridge` on `wasm32`).
 pub fn package_flags(plugins: &[PluginInfo]) -> HashMap<String, bool> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        super::extensions::split_bridge::package_flags(plugins)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        package_flags_impl(plugins)
+    }
+}
+
+pub(crate) fn package_flags_impl(plugins: &[PluginInfo]) -> HashMap<String, bool> {
     plugins
         .iter()
         .filter_map(|p| {

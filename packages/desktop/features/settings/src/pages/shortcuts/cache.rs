@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use opencode_ui::keymap::{Bind, Section, all, overrides, sequence};
 use rune::{Chord, KeyBindings, KeyPlatform, KeySequence, Keybind};
 
-use super::conflicts::bindings_equal;
 use crate::host::{CommandItem, SettingsHost};
 
 /// Monotonic per-`State` identifier so dropped-and-reallocated hosts at the same address (ABA)
@@ -196,6 +195,12 @@ fn hash_catalog(catalog: &[CommandItem]) -> u64 {
             .hash(&mut h);
     }
     h.finish()
+}
+
+/// Whether two alternative binding lists have identical ordered key sequences on `platform`.
+pub(super) fn bindings_equal(a: &KeyBindings, b: &KeyBindings, platform: KeyPlatform) -> bool {
+    let (sa, sb) = (a.sequences(), b.sequences());
+    sa.len() == sb.len() && sa.iter().zip(sb).all(|(x, y)| x.same_keys(y, platform))
 }
 
 fn make_entry(

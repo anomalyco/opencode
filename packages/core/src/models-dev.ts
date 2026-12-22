@@ -309,6 +309,7 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
       ...(baseURL ? { settings: { baseURL } } : {}),
     } satisfies Provider.Info
     const ids = new Set(sources.map((source) => source.model.id))
+    let needsSpeeds = false
     const build = (speeds: boolean) =>
       sources.flatMap((source) => {
         const baseCost = cost(source.model.cost)
@@ -322,10 +323,10 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
         const modes = entries(source.model.experimental?.modes, decodeMode)
         // Each service tier is a model of its own ("gpt-5.5-fast"), marked as a speed of this one. Only the request
         // code of an @opencode/ai package knows where a tier goes in the request.
-        const tiers =
-          speeds && !Provider.isAISDK(source.route.package)
-            ? [...(source.model.capabilities.service_tier ?? [])].sort((a, b) => tierRank(a) - tierRank(b))
-            : []
+        const supported = Provider.isAISDK(source.route.package) ? undefined : source.model.capabilities.service_tier
+        // Even non-tier modes can contribute dated prices on the second pass.
+        if (modes.length || supported?.length) needsSpeeds = true
+        const tiers = speeds && supported ? [...supported].sort((a, b) => tierRank(a) - tierRank(b)) : []
         const speed = (name: string, tier: string) => ({
           name: `${source.model.name} ${name.charAt(0).toUpperCase()}${name.slice(1)}`,
           variants,
@@ -365,13 +366,13 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
         ]
       })
     const models = build(false)
-    const speeds = build(true)
+    const speeds = needsSpeeds ? build(true) : undefined
     return [
       {
         info,
         models,
         // Only providers with a model served at other speeds carry the second list.
-        ...(speeds.some((model) => model.experimental?.speed) ? { speeds } : {}),
+        ...(speeds?.some((model) => model.experimental?.speed) ? { speeds } : {}),
         ...(voices.length > 0 ? { voices } : {}),
         environment: [...item.env],
         ...(providerID === Provider.ID.openai && Object.keys(subscriptions).length > 0 ? { subscriptions } : {}),
@@ -974,6 +975,7 @@ async function gunzipJson(input: string): Promise<unknown> {
 function isSnapshotArray(value: unknown): value is readonly Snapshot[] {
   return (
     Array.isArray(value) &&
+    value.length > 0 &&
     value.every((item) => {
       if (typeof item !== "object" || item === null || !("info" in item) || !("models" in item)) return false
       return (
@@ -1222,9 +1224,9 @@ export const layer = (options?: Options) =>
             const response = yield* fetchApi()
             if (!response) return []
             const catalog = yield* decodeCatalog(response.text)
-            if (Object.keys(catalog).length === 0) return []
             const dateCosts: DateCost[] = []
             const snapshots = yield* normalize(catalog, dateCosts)
+            if (snapshots.length === 0) return []
             yield* writeCache(snapshots, dateCosts, response.etag, bodyDigest(response.text))
             return applyDateCosts(snapshots, dateCosts, utcDay())
           }),
@@ -1268,12 +1270,13 @@ export const layer = (options?: Options) =>
               }
               if (!response || !digest) return
               const catalog = yield* decodeCatalog(response.text)
-              if (Object.keys(catalog).length === 0) {
+              const dateCosts: DateCost[] = []
+              const snapshots = yield* normalize(catalog, dateCosts)
+              // A nonempty response (e.g. an error object) can still have no usable providers.
+              if (snapshots.length === 0) {
                 yield* Effect.logWarning("Ignored empty models.dev catalog")
                 return
               }
-              const dateCosts: DateCost[] = []
-              const snapshots = yield* normalize(catalog, dateCosts)
               yield* writeCache(snapshots, dateCosts, response.etag, digest)
               memory.pending = { snapshots, dateCosts }
               yield* invalidate

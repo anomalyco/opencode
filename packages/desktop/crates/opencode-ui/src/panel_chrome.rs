@@ -138,7 +138,7 @@ fn filter_clear_shell(p: &Pal) -> El {
 }
 
 fn filter_field_frame(p: &Pal, hovered_key: &str, focused: bool, input: El, clear: Option<El>) -> El {
-    let field = row()
+    let field = rune_kit::headless::TextField::textbox_container(row())
         .key(hovered_key.to_owned())
         .w_full()
         .h(28.0)

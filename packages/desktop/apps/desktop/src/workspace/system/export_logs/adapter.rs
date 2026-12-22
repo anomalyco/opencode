@@ -260,7 +260,8 @@ mod imp {
                     .and_then(|r| {
                         let mut buf = Vec::new();
                         r.write_json(&mut buf).ok()?;
-                        serde_json::from_slice::<Value>(&buf).ok()
+                        let text = std::str::from_utf8(&buf).ok()?;
+                        serde_json::from_str::<Value>(text).ok()
                     });
             PerfSnapshot {
                 panel: snap.panel(),

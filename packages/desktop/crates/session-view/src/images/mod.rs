@@ -16,13 +16,13 @@ pub use split_bridge::AttachmentMediaLoadState;
 pub mod viewer;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rune::{Color, El, Image, ImageCache, SurfaceFit, TextStyle, Waker, col, el, row, text};
-use rustc_hash::FxHashMap;
 
 use opencode_kit::model::{Attachment, Transcript};
 use opencode_ui::virtual_key::with_prefixed_key;
@@ -550,7 +550,7 @@ pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: ma
 fn markdown_pictures_impl<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: markdown::MdMedia) -> rune_kit::Markdown {
     let pal = *p;
     let (images, favicons) = (m.clone(), m.store.clone());
-    let seen = RefCell::new(FxHashMap::<String, usize>::default());
+    let seen = RefCell::new(HashMap::<String, usize>::new());
     md.images(move |src| images.store.read_image(images.directory.as_deref(), src).ok().flatten())
         .missing_image(rune_kit::markdown::MissingImage::AltText)
         .link_favicon_key(favicons.favicon_key())

@@ -8,6 +8,7 @@
 //! other one is a [`Remote`]: the root sessions it had loaded when the search opened, and what its
 //! server finds for the query.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,7 +37,8 @@ const REMOTE_SEEDS_UPGRADE_DELAY: f64 = 0.05;
 /// Upper bound (s) past `due` to wait for `view_runs()` to advance before upgrading anyway,
 /// guarding occluded or viewless hosts against stalling indefinitely.
 const REMOTE_SEEDS_UPGRADE_MAX_WAIT: f64 = 0.25;
-/// Replaceable, cancellable per-window wake key for deferred full remote-seed warmup (`"sw_rseed"`).
+/// Replaceable, cancellable per-window wake key (`b"sw_rseed"`, LSB `0`) for deferred full
+/// remote-seed warmup and remote search debounce/timeout wakes (merged by earliest deadline).
 pub(crate) const REMOTE_SEEDS_WAKE_KEY: WakeKey = WakeKey::new(0x7377_5f72_7365_6564);
 
 /// Loading phase of [`crate::Switcher::remotes`] snapshots across parked servers.
@@ -135,6 +137,8 @@ pub(crate) struct Remote {
     asked: Listed,
     source: search::Source<()>,
     fetch: AsyncLatest<Reply<SessionInfo>>,
+    /// Earliest deadline armed under [`REMOTE_SEEDS_WAKE_KEY`] (tracked on `remotes[0]`).
+    wake_armed: Cell<Option<f64>>,
     /// Monotonic revision bumped on construction, live answers, and `set_archived` updates.
     pub(crate) rev: u64,
 }
@@ -286,9 +290,7 @@ pub(crate) fn ensure_full(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
     if matches!(was, RemoteSeeds::Ready) {
         return false;
     }
-    if matches!(was, RemoteSeeds::RecentArmed { .. }) {
-        tx.cancel_wake(REMOTE_SEEDS_WAKE_KEY);
-    }
+    let was_armed = matches!(was, RemoteSeeds::RecentArmed { .. });
     let mode = host.switcher().mode;
     let include_used = mode == SwitcherMode::QuickOpen || (host.unified_search() && mode != SwitcherMode::Commands);
     let seeds = host.shared_remote_server_seeds(mode == SwitcherMode::Archived, include_used);
@@ -319,6 +321,7 @@ pub(crate) fn ensure_full(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
             }
         }
     }
+    sync_remote_wake(&sw.remotes, None, was_armed, tx);
     rev_changed
 }
 
@@ -344,6 +347,7 @@ fn remote(seed: SharedRemoteSeed, asked: Listed, waker: Option<rune::Waker>) -> 
         asked,
         source: search::Source::default(),
         fetch: waker.map_or_else(AsyncLatest::default, AsyncLatest::new),
+        wake_armed: Cell::new(None),
         rev: next_remote_rev(),
     }
 }
@@ -489,12 +493,40 @@ pub(crate) fn remotes_searching(host: &dyn SwitcherHost, q: &str) -> bool {
     asks_sessions(host, q) && host.switcher().remotes.iter().any(|r| r.loading(q))
 }
 
+/// Arms [`REMOTE_SEEDS_WAKE_KEY`] at the earliest finite deadline across `seeds_due` and all
+/// `remotes` (cancelling when none remain). Closing after `remote_seeds` reaches `Ready` leaves
+/// at most one deadline to drain once or be replaced on reopen (`actions.rs` cancels `RecentArmed`).
+fn sync_remote_wake(remotes: &[Remote], seeds_due: Option<f64>, force_cancel: bool, tx: &mut Tx) {
+    let mut earliest = seeds_due.filter(|d| d.is_finite());
+    for r in remotes {
+        if let Some(due) = r.source.next_due().filter(|d| d.is_finite()) {
+            earliest = Some(earliest.map_or(due, |cur| cur.min(due)));
+        }
+    }
+    let slot = remotes.first().map(|r| &r.wake_armed);
+    if let Some(at) = earliest {
+        let clock = tx.clock();
+        if slot.is_some_and(|s| s.get().is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits())) {
+            return;
+        }
+        if let Some(s) = slot {
+            s.set(Some(at));
+        }
+        tx.wake_at_key(REMOTE_SEEDS_WAKE_KEY, at);
+        return;
+    }
+    if slot.is_some_and(|s| s.take().is_some()) || force_cancel {
+        tx.cancel_wake(REMOTE_SEEDS_WAKE_KEY);
+    }
+}
+
 /// Each poll: their answers land, a due debounce or timeout steps, and a new query goes out.
 pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     if host.switcher().remotes.is_empty() {
         return false;
     }
     let mut upgraded_visible = false;
+    let mut seeds_due = None;
     let phase = host.switcher().remote_seeds;
     if !matches!(phase, RemoteSeeds::Ready) {
         let typed = !host.switcher().query().is_empty();
@@ -502,8 +534,8 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
             RemoteSeeds::Ready => {}
             RemoteSeeds::RecentUnarmed { open_frame } if !typed && now.is_finite() => {
                 let due = now + REMOTE_SEEDS_UPGRADE_DELAY;
-                tx.wake_at_key(REMOTE_SEEDS_WAKE_KEY, due);
                 host.switcher_mut().remote_seeds = RemoteSeeds::RecentArmed { open_frame, due };
+                seeds_due = Some(due);
             }
             RemoteSeeds::RecentArmed { open_frame, due } if !typed && now.is_finite() && due.is_finite() => {
                 if now + 1e-9 >= due {
@@ -512,8 +544,10 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                     if painted || expired {
                         ensure_full(host, tx);
                     } else {
-                        tx.wake_at_key(REMOTE_SEEDS_WAKE_KEY, now + REMOTE_SEEDS_UPGRADE_DELAY);
+                        seeds_due = Some(now + REMOTE_SEEDS_UPGRADE_DELAY);
                     }
+                } else {
+                    seeds_due = Some(due);
                 }
             }
             RemoteSeeds::RecentUnarmed { .. } | RemoteSeeds::RecentArmed { .. } => {
@@ -531,18 +565,15 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
             landed.push((idx, reply));
             needs_mut = true;
         }
-        if let Some(due) = r.source.next_due() {
-            if now + 1e-9 >= due {
-                needs_mut = true;
-            } else {
-                tx.wake_at(due);
-            }
+        if !needs_mut && r.source.next_due().is_some_and(|due| now + 1e-9 >= due) {
+            needs_mut = true;
         }
         if !needs_mut && !picking && r.source.query() != Some(q) {
             needs_mut = true;
         }
     }
     if !needs_mut {
+        sync_remote_wake(&h.switcher().remotes, seeds_due, false, tx);
         return upgraded_visible;
     }
     let mut changed = upgraded_visible;
@@ -552,6 +583,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
         && landed.iter().any(|(_, r)| matches!(&r.items, Ok(items) if !items.is_empty()))
     {
         ensure_full(host, tx);
+        seeds_due = None;
     }
     let ask_base = asks_sessions(host, &q);
     let healthy: Vec<bool> = host.switcher().remotes.iter().map(|r| !host.server_health_failed(&r.server)).collect();
@@ -607,28 +639,29 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                 Err(()) => search::Event::Failed { attempt: reply.attempt },
             };
             let fx = search::step(&mut seq, &mut r.source, event);
-            run(r, fx, project, tx);
+            run(r, fx, project);
             changed = true;
         }
         let fx = search::step(&mut seq, &mut r.source, search::Event::Tick { now });
-        run(r, fx, project, tx);
+        run(r, fx, project);
         // `search::step` ignores same-query `Event::Query` even when `!ask`.
         if !picking && r.source.query() != Some(q.as_str()) {
             let ask = ask_base && ok && filter.as_ref().is_none_or(|f| f.server == r.server);
             let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
             let fx = search::step(&mut seq, &mut r.source, search::Event::Query { query: q.clone(), ask, wait, now });
-            run(r, fx, project, tx);
+            run(r, fx, project);
         }
         changed |= before != r.source.status();
     }
     sw.seq = seq;
+    sync_remote_wake(&sw.remotes, seeds_due, false, tx);
     changed
 }
 
-fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, project: Option<&str>, tx: &mut Tx) {
+fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, project: Option<&str>) {
     for effect in fx {
         match effect {
-            search::Effect::WakeAt(due) => tx.wake_at(due),
+            search::Effect::WakeAt(_) => {}
             search::Effect::Cancel => r.fetch.cancel(),
             search::Effect::Fetch { attempt, query } => {
                 let server = r.conn.clone();

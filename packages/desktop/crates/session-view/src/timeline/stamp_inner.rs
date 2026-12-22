@@ -704,7 +704,7 @@ const _: Option<&dyn SigHashOps> = None;
 #[inline(never)]
 pub(super) fn user_mentions_hash(s: &dyn SigHashOps, id: &str, text: &ProseText) -> u64 {
     let mentions = opencode_kit::mention::user_mentions(id);
-    let has_ses = text.may_have_session_id();
+    let has_ses = text.len() <= crate::user_markdown::MAX_USER_MARKDOWN_BYTES && text.may_have_session_id();
     if mentions.is_empty() && !has_ses {
         return 0;
     }

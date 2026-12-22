@@ -1,7 +1,8 @@
 //! Lazy WebAssembly code-splitting boundary (`#[rune::split("connect")]`) for the Connect provider
-//! dialogs, MCP dialogs, server management modals (`dialog`, `remove`),
-//! and the full-window `connect_screen` (plus pairing redemption and camera QR scanner; the
-//! `rqrr` software QR decoder lives in its own `#[rune::split("connect_qr")]` chunk via `super::qr`).
+//! and MCP dialogs. Server management modals (`dialog`, `remove`) and the full-window
+//! `connect_screen` (plus pairing redemption and camera QR scanner) live in their own
+//! `#[rune::split("connect_servers")]` chunk via `servers_loader`, and the `rqrr` software QR
+//! decoder lives in `#[rune::split("connect_qr")]` via `super::qr`.
 //!
 //! Frame-0 picker/catalog hydration (`picker_reads`, `catalog`, `SyncCatalogs`, `PickerRead`),
 //! MCP server listing (`McpRequest::ListServers`), and lightweight server-surface slots/predicates
@@ -16,6 +17,8 @@
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod servers;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod servers_loader;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod views;
 
 use std::collections::VecDeque;
@@ -28,8 +31,8 @@ use opencode_feature_connect::{
     open_accounts as connect_open_accounts, unpaid, usage_limit, view as connect_view, welcome,
 };
 use opencode_feature_mcp::{
-    McpReply, McpRequest, OVERLAY_ID as MCP_OVERLAY_ID,
-    apply_reply_on as mcp_apply_reply_on, close_dialog as mcp_close_dialog,
+    McpReply, McpRequest, OVERLAY_ID as MCP_OVERLAY_ID, SIGN_OUT_OVERLAY_ID as MCP_SIGN_OUT_OVERLAY_ID,
+    apply_reply_on as mcp_apply_reply_on, close_dialog as mcp_close_dialog, close_sign_out as mcp_close_sign_out,
     close_for_server as mcp_close_for_server_impl, execute_request as mcp_execute_request,
     key as mcp_key, open_dialog as mcp_open_dialog, sign_in as mcp_sign_in,
     toggle_dialog as mcp_toggle_dialog, view as mcp_view,
@@ -86,8 +89,6 @@ pub(crate) struct ConnectDialogsModule {
     pub(super) apply_mcp_reply_on: fn(&mut App, &ServerKey, McpReply, &mut Tx),
     render_overlay: fn(&App, &Pal, &Cx<App>, SplitOverlay) -> Vec<El>,
     dismiss_overlay: fn(&mut App, &mut Tx, SplitOverlay),
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    servers: servers::ServerSplitVtable,
 }
 
 /// Per-window loader slot and pending-action queue stored in [`CONNECT_SPLIT`].
@@ -100,6 +101,8 @@ pub(crate) struct ConnectSplit {
     pub(super) qr: super::qr::QrSplit,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     servers: servers::PendingServers,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    servers_split: servers_loader::ServersSplit,
 }
 
 impl Default for ConnectSplit {
@@ -113,6 +116,8 @@ impl Default for ConnectSplit {
             qr: super::qr::QrSplit::default(),
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             servers: servers::PendingServers::default(),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            servers_split: servers_loader::ServersSplit::default(),
         }
     }
 }
@@ -122,14 +127,9 @@ impl ConnectSplit {
         rune::split::set_stale_build_waker(waker.clone());
         #[cfg(target_arch = "wasm32")]
         self.qr.set_waker(waker.clone());
-        self.slot.set_waker(waker);
-    }
-
-    fn has_pending_servers(&self) -> bool {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { self.servers.needs_poll() }
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { false }
+        self.servers_split.set_waker(waker.clone());
+        self.slot.set_waker(waker);
     }
 
     fn needs_poll(&self) -> bool {
@@ -137,14 +137,12 @@ impl ConnectSplit {
             || self.slot.is_waiting_retry()
             || self.phase == LoadPhase::Requested
             || !self.pending_modal.is_none()
-            || self.has_pending_servers()
     }
 
     pub(super) fn maybe_reset_requested(&mut self, direct_open: bool) -> bool {
         if self.phase == LoadPhase::Requested
             && self.pending.is_empty()
             && self.pending_modal.is_none()
-            && !self.has_pending_servers()
             && !direct_open
         {
             self.phase = LoadPhase::Idle;
@@ -181,8 +179,6 @@ pub(crate) async fn load_connect_dialogs_module() -> ConnectDialogsModule {
         apply_mcp_reply_on: |s, server, reply, tx| mcp_apply_reply_on(s, server, reply, tx),
         render_overlay: render_overlay_impl,
         dismiss_overlay: dismiss_overlay_impl,
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        servers: servers::build_vtable(),
     }
 }
 
@@ -194,6 +190,7 @@ fn render_overlay_impl(s: &App, p: &Pal, cx: &Cx<App>, which: SplitOverlay) -> V
         SplitOverlay::Unpaid => unpaid::layer(s, p, cx),
         SplitOverlay::Mcp => mcp_view::layer(s, p, cx),
         SplitOverlay::McpSignIn => mcp_sign_in::layer(s, p, cx),
+        SplitOverlay::McpSignOut => mcp_view::sign_out_layer(s, p, cx),
     }
 }
 
@@ -205,6 +202,7 @@ fn dismiss_overlay_impl(s: &mut App, tx: &mut Tx, which: SplitOverlay) {
         SplitOverlay::Unpaid => unpaid::close(s, tx),
         SplitOverlay::Mcp => mcp_close_dialog(s, tx),
         SplitOverlay::McpSignIn => mcp_sign_in::close(s, tx),
+        SplitOverlay::McpSignOut => mcp_close_sign_out(s, tx),
     }
 }
 
@@ -236,12 +234,20 @@ fn split_needs_poll(s: &App) -> bool {
     let qr_pending = super::qr::needs_poll(s);
     #[cfg(not(target_arch = "wasm32"))]
     let qr_pending = false;
-    connect_needs_poll(s) || qr_pending
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let servers_pending = servers_loader::needs_poll(s);
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    let servers_pending = false;
+    connect_needs_poll(s) || qr_pending || servers_pending
 }
 
 #[inline]
 pub(crate) fn is_idle(s: &App) -> bool {
-    !any_direct_open_untracked(s) && !split_needs_poll(s)
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let server_open = servers::any_direct_open_untracked(s);
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    let server_open = false;
+    !any_direct_open_untracked(s) && !server_open && !split_needs_poll(s)
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -251,8 +257,8 @@ pub(super) fn wake_app(s: &App) {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) fn notify_qr_decoder_failed(s: &mut App, scan_gen: u64, stale: bool, tx: &mut Tx) -> bool {
-    let Some(m) = ready_or_loaded(s) else { return false };
-    (m.servers.on_qr_decoder_failed)(s, scan_gen, stale, tx);
+    let Some(m) = servers_loader::ready_or_loaded(s) else { return false };
+    (m.on_qr_decoder_failed)(s, scan_gen, stale, tx);
     true
 }
 
@@ -264,6 +270,7 @@ fn has_direct_open(s: &App, which: SplitOverlay) -> bool {
         SplitOverlay::Unpaid => s.kernel.slots.get(&CONNECT).is_unpaid_open(),
         SplitOverlay::Mcp => s.kernel.slots.get(&MCP).open.is_some(),
         SplitOverlay::McpSignIn => s.kernel.slots.get(&MCP).sign_in.is_some(),
+        SplitOverlay::McpSignOut => s.kernel.slots.get(&MCP).sign_out.is_some(),
     }
 }
 
@@ -275,17 +282,13 @@ fn has_direct_open_untracked(s: &App, which: SplitOverlay) -> bool {
         SplitOverlay::Unpaid => s.kernel.slots.try_untracked(&CONNECT).is_some_and(Connect::is_unpaid_open),
         SplitOverlay::Mcp => s.kernel.slots.try_untracked(&MCP).is_some_and(|m| m.open.is_some()),
         SplitOverlay::McpSignIn => s.kernel.slots.try_untracked(&MCP).is_some_and(|m| m.sign_in.is_some()),
+        SplitOverlay::McpSignOut => s.kernel.slots.try_untracked(&MCP).is_some_and(|m| m.sign_out.is_some()),
     }
 }
 
 pub(super) fn any_direct_open_untracked(s: &App) -> bool {
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    let server_open = servers::any_direct_open_untracked(s);
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    let server_open = false;
-    server_open
-        || s.kernel.slots.try_untracked(&CONNECT).is_some_and(Connect::is_modal_open)
-        || s.kernel.slots.try_untracked(&MCP).is_some_and(|m| m.open.is_some() || m.sign_in.is_some())
+    s.kernel.slots.try_untracked(&CONNECT).is_some_and(Connect::is_modal_open)
+        || s.kernel.slots.try_untracked(&MCP).is_some_and(|m| m.open.is_some() || m.sign_in.is_some() || m.sign_out.is_some())
 }
 
 /// True when any Connect, MCP, or server modal is currently showing a lazy-loading placeholder.
@@ -371,16 +374,20 @@ enum PollOutcome {
     Failed { stale: bool, nonmodal: Vec<PendingConnectAction> },
 }
 
-/// Polls the `connect` and `connect_qr` split slots without short-circuiting either, cancels
-/// navigated-away modals, retries fresh requests, settles terminal failures for nonmodal actions,
-/// and drains queued actions once ready.
+/// Polls the `connect`, `connect_servers`, and `connect_qr` split slots without short-circuiting
+/// any, cancels navigated-away modals, retries fresh requests, settles terminal failures for
+/// nonmodal actions, and drains queued actions once ready.
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let connect_changed = poll_connect(s, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let servers_changed = servers_loader::poll(s, tx);
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    let servers_changed = false;
     #[cfg(target_arch = "wasm32")]
     let qr_changed = super::qr::poll(s, tx);
     #[cfg(not(target_arch = "wasm32"))]
     let qr_changed = false;
-    connect_changed || qr_changed
+    connect_changed || servers_changed || qr_changed
 }
 
 fn poll_connect(s: &mut App, tx: &mut Tx) -> bool {
@@ -388,10 +395,6 @@ fn poll_connect(s: &mut App, tx: &mut Tx) -> bool {
     if !direct_open && !connect_needs_poll(s) {
         return false;
     }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    let server_pruned = servers::prune_invalid(s, direct_open);
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    let server_pruned = false;
     let invalidated_modal = s
         .kernel
         .slots
@@ -448,11 +451,11 @@ fn poll_connect(s: &mut App, tx: &mut Tx) -> bool {
     }
     if touched { s.kernel.slots.touch(&CONNECT_SPLIT); }
     match outcome {
-        PollOutcome::Pending => touched || server_pruned,
+        PollOutcome::Pending => touched,
         PollOutcome::Failed { stale, nonmodal } => {
             let had_nonmodal = !nonmodal.is_empty();
             if had_nonmodal { settle_failed_nonmodal(s, nonmodal, stale, tx); }
-            touched || server_pruned || had_nonmodal
+            touched || had_nonmodal
         }
         PollOutcome::Ready { module: m, prev_modal, actions } => {
             let _ = LOADED_MODULE.set(m);
@@ -461,11 +464,7 @@ fn poll_connect(s: &mut App, tx: &mut Tx) -> bool {
             if let Some(ov) = prev_modal && !has_direct_open_untracked(s, ov) {
                 AppOverlays::on_overlay_closed(s, ov.overlay_id());
             }
-            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-            let server_drained = servers::drain_ready(s, m, tx);
-            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-            let server_drained = false;
-            touched || server_pruned || drained || server_drained
+            touched || drained
         }
     }
 }
@@ -596,15 +595,22 @@ pub(super) fn close_mcp_for_server(s: &mut App, server: &ServerKey, permanent: b
         (m.close_mcp_for_server)(s, server, permanent, tx);
         return;
     }
-    let (close_open, close_sign_in) = s.kernel.slots.try_untracked(&MCP).map_or((false, false), |mcp| {
+    let (close_open, close_sign_in, close_confirm) = s.kernel.slots.try_untracked(&MCP).map_or((false, false, false), |mcp| {
         (
             permanent && mcp.open.as_ref().is_some_and(|o| crate::servers::runtime::same_peer_key(&o.server, server)),
             mcp.sign_in.as_ref().is_some_and(|x| crate::servers::runtime::same_peer_key(&x.server, server)),
+            mcp.sign_out.as_ref().is_some_and(|x| crate::servers::runtime::same_peer_key(&x.server, server)),
         )
     });
+    if close_confirm {
+        s.kernel.slots.get_mut(&MCP).sign_out = None;
+        AppOverlays::on_overlay_closed(s, MCP_SIGN_OUT_OVERLAY_ID);
+    }
     if close_open {
         s.kernel.slots.get_mut(&MCP).open = None;
         AppOverlays::on_overlay_closed(s, MCP_OVERLAY_ID);
+    }
+    if close_confirm || close_open {
         auto_focus_after_mcp(s, tx);
     }
     if close_sign_in {
@@ -669,6 +675,7 @@ pub(crate) fn dismiss_overlay(s: &mut App, tx: &mut Tx, which: SplitOverlay) {
             }
             SplitOverlay::Mcp => s.kernel.slots.get_mut(&MCP).open = None,
             SplitOverlay::McpSignIn => s.kernel.slots.get_mut(&MCP).sign_in = None,
+            SplitOverlay::McpSignOut => s.kernel.slots.get_mut(&MCP).sign_out = None,
         }
     }
     if cleared || direct {
@@ -703,7 +710,7 @@ pub(crate) fn key_mcp(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape {
         let pending = s.kernel.slots.try_untracked(&CONNECT_SPLIT).and_then(|st| st.pending_modal.which());
-        for which in [SplitOverlay::McpSignIn, SplitOverlay::Mcp] {
+        for which in [SplitOverlay::McpSignOut, SplitOverlay::McpSignIn, SplitOverlay::Mcp] {
             if pending == Some(which) || has_direct_open_untracked(s, which) {
                 dismiss_overlay(s, tx, which);
                 return true;

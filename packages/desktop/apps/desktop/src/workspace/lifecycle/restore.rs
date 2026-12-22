@@ -703,6 +703,8 @@ impl App {
         draft_document_of(self, k)
     }
     pub fn poll_restore(&mut self, now: bool) {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if now && !self.window.is_settings() { crate::queue::flush_pending_rewrite_undo(self); }
         let c = self.kernel.slots.untracked(&SIDE_PERSIST);
         c.clean_tick.set(None);
         let _ = c.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: false }, None);
@@ -744,14 +746,18 @@ impl Feature<App> for RestoreFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         use crate::tick::stage;
         split::register(builder);
-        builder.register_slot(&RESTORE).register_slot(&crate::view::COMPOSER_EDITOR_REGION).register_slot(&KEPT_PLACES).register_slot(&SIDE_PERSIST);
+        builder.register_slot(&RESTORE).register_slot(&crate::view::COMPOSER_EDITOR_REGION).register_slot(&crate::view::EDITOR_SCROLL).register_slot(&KEPT_PLACES).register_slot(&SIDE_PERSIST);
         builder.schedule(stage::INGEST_HYDRATE, "restore.places", |s, now, tx| s.poll_places(now, tx));
         // Precaution: both `restore.places` and `restore.undo` write to restore state and storage.
         builder.schedule(stage::INGEST_HYDRATE, "restore.undo", |s, now, tx| { s.poll_undo(now, tx); false }).after("restore.places");
         // Each draft keeps its own composer in any window, saved or not (`restore::show_draft`).
         // Known: runs after `status_toast.poll` (`REACT_STATUS`) and `narrow.poll` settle `route`,
         // and after `composer_input.attach` (`REACT_PANELS`).
-        builder.schedule(stage::REACT_SHELL, "restore.show_draft", |s, _, _| s.show_draft()).after("narrow.poll");
+        builder.schedule(stage::REACT_SHELL, "restore.show_draft", |s, _, tx| {
+            let changed = s.show_draft();
+            crate::view::sync_editor_scroll(s, tx);
+            changed
+        }).after("narrow.poll");
         builder.schedule(stage::PERSIST_FLUSH, "restore.persist", split::poll_persist);
     }
 }

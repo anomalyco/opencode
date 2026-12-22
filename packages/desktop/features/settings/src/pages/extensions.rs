@@ -4,6 +4,9 @@
 //! quietly on older servers), and skills (with Console links for virtual `skill://` skills),
 //! under pill tabs (`anomalyco/opencode#63125`, `#64511`, `#64525`, `#64527`).
 
+#[cfg(target_arch = "wasm32")]
+pub mod split_bridge;
+
 use std::collections::HashSet;
 
 use opencode_i18n::t;
@@ -72,7 +75,7 @@ pub fn load(s: &mut dyn SettingsHost) {
         st.skills = None;
         st.sources = ConsoleSources::default();
         let unsupported = st.unsupported_update_servers.contains(&key);
-        let _ = plugin_update::step(&mut st.updates, UpdateEvent::ServerChanged { unsupported });
+        plugin_update::reset_for_server(&mut st.updates, unsupported);
     }
     st.active_dir = active_dir.clone();
     s.sync_mcp("");
@@ -87,10 +90,22 @@ pub fn load(s: &mut dyn SettingsHost) {
     });
 }
 
-/// Steps the plugin-update state machine and executes its returned side effects.
-pub fn dispatch_update(s: &mut dyn SettingsHost, event: UpdateEvent, _tx: &mut Tx) {
+/// Steps the plugin-update state machine and executes its returned side effects
+/// (delegates through `split_bridge` on `wasm32`).
+pub fn dispatch_update(s: &mut dyn SettingsHost, event: UpdateEvent, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::dispatch_update(s, event, tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        dispatch_update_impl(s, event, tx);
+    }
+}
+
+pub(crate) fn dispatch_update_impl(s: &mut dyn SettingsHost, event: UpdateEvent, _tx: &mut Tx) {
     let server = s.settings_pages().extensions.server.clone();
-    let effects = plugin_update::step(&mut s.settings_pages_mut().extensions.updates, event);
+    let effects = plugin_update::step_impl(&mut s.settings_pages_mut().extensions.updates, event);
     for effect in effects {
         match effect {
             UpdateEffect::Check { attempt } => {
@@ -179,7 +194,7 @@ pub fn on_server_reconnected(s: &mut dyn SettingsHost, server: &ServerKey) {
     let st = &mut s.settings_pages_mut().extensions;
     let removed = st.unsupported_update_servers.remove(server);
     if removed && st.server == *server {
-        let _ = plugin_update::step(&mut st.updates, UpdateEvent::ServerChanged { unsupported: false });
+        plugin_update::reset_for_server(&mut st.updates, false);
     }
     if s.settings_open() && s.settings_pages().page == Page::Extensions && s.settings_pages().extensions.server == *server {
         load(s);
@@ -290,8 +305,21 @@ impl<H: SettingsHost + PopupHost + 'static> ExtensionsOps for H {
     }
 }
 
+/// Settings › Extensions page (delegates through `split_bridge` on `wasm32`).
 #[inline]
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::extensions_view(s, p)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        view_impl(s, p)
+    }
+}
+
+#[inline]
+pub(crate) fn view_impl<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     view_inner(s, s, p)
 }
 

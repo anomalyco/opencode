@@ -171,8 +171,6 @@ pub trait TimelineHost: Sized + 'static {
     fn session_waiting(&self, _session: &str) -> Option<working::Waiting> {
         None
     }
-    /// Short description of the work an explicit background wait is watching.
-    fn background_wait_detail(&self, _session: &str) -> Option<String> { None }
     fn session_revert(&self, _session: &str) -> Option<&str> { None }
     fn session_fork(&self, _session: &str) -> Option<(i64, Option<usize>)> { None }
     fn fork_source(&self, _session: &str) -> Option<timeline::ForkSource> { None }

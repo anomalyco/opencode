@@ -16,9 +16,8 @@ use rune::{Color, El, GrowthSpec, Span, Tx, col, el, row, text};
 
 use super::super::{details, diff, execute, plain};
 use super::{
-    Call, CommandFold, ConsoleFold, Ctx, Display, OpenConsoleArgs, Part, RING,
-    ScriptConsoleArgs, VIRTUAL_CHUNK_BYTES, console_shell, exceeds_inline_console, log, output,
-    section_text, shell_notice, with_call,
+    CommandFold, ConsoleFold, OpenConsoleArgs, Part, RING, ScriptConsoleArgs, VIRTUAL_CHUNK_BYTES,
+    console_shell, exceeds_inline_console, log, section_text, shell_notice, with_call,
 };
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -294,17 +293,6 @@ pub(in crate::tools) fn open_console<S: TimelineHost>(s: &S, p: &Pal, args: Open
     output_console(s, p, args.session, args.id, (args.out, args.shared), stack, fold)
 }
 
-pub(in crate::tools) fn job_output<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    cx: Ctx<'_>,
-    c: &Call<'_>,
-    d: Display,
-) -> El {
-    let stack = col().key("bash-body").w_full();
-    output_console(s, p, cx.session, c.id, (&output(c), c.payload.output_arc(c.status)), stack, ConsoleFold::Job(d))
-}
-
 fn output_console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, (out, shared): (&str, Option<Arc<str>>), mut stack: El, fold: ConsoleFold) -> El {
     if !out.is_empty() {
         // A line break that ends the output opens no empty line, as in a `pre`.
@@ -313,7 +301,7 @@ fn output_console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, (out
         let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| plain::clean(&shell_notice::current_output(s, Some(&sess), &c)).into_owned());
         let rule = matches!(fold, ConsoleFold::Command(_));
         let result = section(s, p, id, Part { name: "result", fill: p.layer1, label: opencode_i18n::t!("ui.message.copyOutput"), rule }, words, copy);
-        stack = stack.child(if matches!(fold, ConsoleFold::Job(_)) { result.fill(Color::TRANSPARENT) } else { result });
+        stack = stack.child(result);
     }
     console_shell(p, stack, fold, false)
 }
