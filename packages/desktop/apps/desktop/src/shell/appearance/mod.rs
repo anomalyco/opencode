@@ -253,15 +253,17 @@ fn spawn_warm(name: &str, f: impl FnOnce() + Send + 'static) {
 }
 
 /// Prewarms the shared custom font store (`Inter` + `OpenMono`, 2.43 MiB), registers deferred lazy
-/// PUA icon fonts (`OpenMono-Icons.ttf`, left unparsed/unfaulted until the first PUA glyph),
-/// installs `rune-text`'s platform segmenter hooks, and pre-registers optional `CommitMono`
-/// (1.05 MiB) when selected by `saved` or `--ui-font`/`--code-font`.
+/// PUA icon fonts (`OpenMono-Icons.ttf`; full registration stays deferred until the first PUA
+/// glyph, though Rune's `lazy_pua` lookup may still read its SFNT header and `name` table during
+/// system-family resolution), installs `rune-text`'s platform segmenter hooks, and pre-registers
+/// optional `CommitMono` (1.05 MiB) when selected by `saved` or `--ui-font`/`--code-font`.
 ///
 /// Uses `rune::text::face_weights::warm_fonts` rather than `TextSystem::for_window` so
 /// `SharedDefaultFonts::for_custom` (keyed by `(ptr, len)` plus `FACE_WEIGHTS`) hits in `O(1)`
 /// `Arc::clone` on window 0 (and coalesces via `OnceLock` if window 0 catches up mid-parse)
-/// without mutating global `measure_scope`, bumping `font_epoch`, querying OS font catalogs, or
-/// allocating a throwaway `TextSystem`.
+/// without mutating global `measure_scope`, querying OS font catalogs, or allocating a throwaway
+/// `TextSystem`; `warm_fonts` itself leaves `font_epoch` unchanged, while
+/// `register_lazy_pua_fonts` advances it on first registration.
 #[cfg(not(target_arch = "wasm32"))]
 fn prewarm_launch_text_system(saved: Option<&Settings>) {
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -336,7 +338,7 @@ fn warm_resolved_theme(theme_id: &str, scheme: Scheme, readable: bool) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn warm_launch_theme_and_fonts() {
-    let saved = warm_launch_theme_inner();
+    let saved = warm_launch_theme();
     prewarm_launch_text_system(saved.as_ref());
 }
 
@@ -399,21 +401,16 @@ pub(crate) fn spawn_or_warm_launch_theme() {
     spawn_warm("font-warm", move || prewarm_launch_text_system(saved.as_ref()));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn warm_launch_theme_inner() -> Option<Settings> {
-    let saved = use_saved_launch_settings().then(load_cached_settings);
-    let (theme_id, scheme, readable) = resolve_launch_theme(cli_arg("--color-theme"), saved.as_ref());
-    warm_resolved_theme(&theme_id, scheme, readable);
-    saved
-}
-
 /// Warms the process-wide `Pal` and `Kit` caches for this launch's actual saved theme, readability
 /// flag, and polarity first (also populating `SETTINGS_CACHE`). Explicit light/dark schemes warm
 /// only the active polarity; `Scheme::System` warms the predicted polarity first, skipping the
 /// opposite for the default `oc-2` theme and warming it second for other themes.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn warm_launch_theme() {
-    let _ = warm_launch_theme_inner();
+fn warm_launch_theme() -> Option<Settings> {
+    let saved = use_saved_launch_settings().then(load_cached_settings);
+    let (theme_id, scheme, readable) = resolve_launch_theme(cli_arg("--color-theme"), saved.as_ref());
+    warm_resolved_theme(&theme_id, scheme, readable);
+    saved
 }
 
 /// The families a window opens with: the saved settings (a fixture run's are the defaults),
