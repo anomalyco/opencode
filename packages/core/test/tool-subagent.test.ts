@@ -405,6 +405,64 @@ describe("SubagentTool", () => {
     ),
   )
 
+  it.live("forwards the parent agent's deny rules into the child session (Plan Mode, #75007)", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const parent = yield* sessions.create({ location, model: parentModel })
+          const locations = yield* LocationServiceMap.Service
+          yield* withSubagent(parent.location)
+          // Plan-style restriction: the parent agent's ruleset carries an edit deny while the
+          // parent session itself has no session-level permissions. Without forwarding, the
+          // child resolves only its own agent's rules and can edit anything (#26514, #75007).
+          yield* Agent.Service.use((agents) =>
+            agents.transform((editor) => {
+              editor.update(toolIdentity.agent, (agent) => {
+                agent.permissions.push({ action: "edit", resource: "*", effect: "deny" })
+              })
+              editor.update(Agent.ID.make("reviewer"), (agent) => {
+                agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+              })
+            }),
+          ).pipe(Effect.provide(locations.get(parent.location)))
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+
+          const result = yield* executeTool(registry, {
+            sessionID: parent.id,
+            ...toolIdentity,
+            call: {
+              type: "tool-call",
+              id: "call-plan-subagent-bypass",
+              name: SubagentTool.name,
+              input: { agent: "reviewer", description: "plan work", prompt: "review" },
+            },
+          })
+          expect(result.status).toBe("completed")
+          const child = yield* sessions.get(outputSessionID(result.metadata))
+          // The deny is part of the child session's ruleset...
+          expect(child.permissions).toContainEqual({ action: "edit", resource: "*", effect: "deny" })
+          // ...and evaluating an edit under the child's agent + session rules denies it, even
+          // though the reviewer agent's own ruleset blanket-allows (last match wins).
+          const reviewerPermissions = yield* Agent.Service.use((agents) =>
+            agents.resolve(Agent.ID.make("reviewer")),
+          ).pipe(
+            Effect.provide(locations.get(parent.location)),
+            Effect.map((agent) => agent?.permissions ?? []),
+          )
+          const verdict = Permission.evaluate(
+            "edit",
+            path.join(dir.path, "file.txt"),
+            reviewerPermissions,
+            child.permissions ?? [],
+          )
+          expect(verdict.effect).toBe("deny")
+        }),
+      ),
+    ),
+  )
+
   it.live("allows two levels of subagents by default", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>

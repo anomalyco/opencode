@@ -152,6 +152,20 @@ export const Plugin = {
                   ? Model.Ref.make({ id: parent.model.id, providerID: parent.model.providerID })
                   : parent.model
               const model = override ?? agent.model ?? inherited
+              // Agent-level restrictions (Plan Mode's read-only rules, and any deny rules of a
+              // custom parent agent) live on the parent agent's ruleset, not on the session: a
+              // child that only inherits the parent SESSION's permissions would silently bypass
+              // them (#26514, #75007). Forward the parent agent's deny rules alongside the
+              // session rules the child would inherit anyway. Evaluation is last-match-wins,
+              // so a deny forwarded into the session ruleset still overrides the subagent
+              // agent's own blanket allows.
+              const parentAgent = yield* agents.resolve(parent.agent)
+              const parentAgentDenies = (parentAgent?.permissions ?? []).filter((rule) => rule.effect === "deny")
+              const inheritedPermissions = parent.permissions ?? []
+              const childPermissions =
+                parentAgentDenies.length === 0 && inheritedPermissions.length === 0
+                  ? undefined
+                  : [...parentAgentDenies, ...inheritedPermissions]
               const child =
                 existing ??
                 (yield* sessions
@@ -160,6 +174,7 @@ export const Plugin = {
                     title: input.description,
                     agent: agent.id,
                     model,
+                    permissions: childPermissions,
                   })
                   .pipe(
                     Effect.mapError(
