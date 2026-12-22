@@ -1,14 +1,18 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, Message, ToolDefinition } from "../../src/effect.js"
-import { LLMClient, Route } from "../../src/route/client.js"
+import { Api } from "../../src/api.js"
 import { Auth } from "../../src/route/auth.js"
-import { Endpoint } from "../../src/route/endpoint.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
-import { OpenAI, Azure, XAI, Anthropic, OpenAICompatibleResponses } from "../../src/providers/index.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { Azure } from "../../src/providers/azure.js"
+import { XAI } from "../../src/providers/xai.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
+import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { languageModel } from "../lib/model.js"
 
 const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
 const retained = {
@@ -19,6 +23,100 @@ const retained = {
   content: [{ type: "input_text", text: "retained" }],
 }
 const output = [retained, checkpoint]
+
+testEffect(
+  dynamicResponse(({ text, respond }) =>
+    Effect.sync(() => {
+      const sent = JSON.parse(text)
+      if (sent.reasoning?.experimental?.persistent) {
+        expect(sent.reasoning).toEqual({
+          summary: "auto",
+          experimental: { persistent: { deadline: "24h" } },
+        })
+        expect(sent.tools).toEqual([{ type: "clock" }])
+        expect(sent.input.map((item: { type?: string }) => item.type)).toEqual([
+          "message",
+          "reasoning_deadline",
+          "current_time_reminder",
+          "message",
+        ])
+      } else {
+        expect(sent.reasoning).toEqual({ effort: "high", summary: "auto" })
+        expect(sent.tools).toBeUndefined()
+        expect(sent.input.map((item: { type?: string }) => item.type)).toEqual(["message", "message"])
+      }
+      return respond(JSON.stringify({ object: "response.compaction", output }))
+    }),
+  ),
+).effect("forwards persistent reasoning and clock to /responses/compact and drops timing items when off", () =>
+  Effect.gen(function* () {
+    const model = OpenAI.openai({ apiKey: "test" }).model("gpt-4.1-mini")
+    const timing = [
+      { type: "reasoning_deadline", id: "rd_1", deadline: "2026-12-12T23:46:17.96Z", reason: "activated" },
+      { type: "current_time_reminder", id: "ctr_1", current_time: "2026-12-11T23:46:18.10Z" },
+    ]
+    const history = [
+      Message.user("Plan the season."),
+      Message.assistant([
+        {
+          type: "tool-call",
+          id: "rd_1",
+          name: "reasoning_deadline",
+          input: { deadline: "2026-12-12T23:46:17.96Z", reason: "activated" },
+          providerExecuted: true,
+          native: { openai: { itemId: "rd_1" } },
+        },
+        {
+          type: "tool-result",
+          id: "rd_1",
+          name: "reasoning_deadline",
+          result: { type: "json", value: timing[0] },
+          providerExecuted: true,
+          native: { openai: { itemId: "rd_1" } },
+        },
+        {
+          type: "tool-call",
+          id: "ctr_1",
+          name: "current_time_reminder",
+          input: { current_time: "2026-12-11T23:46:18.10Z" },
+          providerExecuted: true,
+          native: { openai: { itemId: "ctr_1" } },
+        },
+        {
+          type: "tool-result",
+          id: "ctr_1",
+          name: "current_time_reminder",
+          result: { type: "json", value: timing[1] },
+          providerExecuted: true,
+          native: { openai: { itemId: "ctr_1" } },
+        },
+        { type: "text", text: "Working on it." },
+      ]),
+    ]
+
+    const on = yield* ai.compact(
+      ai.request({
+        model,
+        messages: history,
+        native: {
+          reasoningEffort: "high",
+          reasoningSummary: "auto",
+          experimental: { persistentReasoning: { deadline: "24h" } },
+        },
+      }),
+    )
+    expect(on.replacement).toHaveLength(2)
+
+    const off = yield* ai.compact(
+      ai.request({
+        model,
+        messages: history,
+        native: { reasoningEffort: "high", reasoningSummary: "auto" },
+      }),
+    )
+    expect(off.replacement).toHaveLength(2)
+  }),
+)
 
 testEffect(
   dynamicResponse(({ request, text, respond }) =>
@@ -48,34 +146,36 @@ testEffect(
   Effect.gen(function* () {
     const headers: string[] = []
     const middleware: string[] = []
-    const route = Route.make({
-      id: "compaction-headers",
-      provider: "openai",
+    const api = Api.http({
+      name: "compaction-headers",
+      kind: "language",
       protocol: OpenAIResponses.protocol,
-      compact: OpenAIResponses.route.compact,
+      compact: OpenAIResponses.api.compact,
       transport: OpenAIResponses.httpTransport,
-      endpoint: Endpoint.path(({ body }) => `/${body.model}/responses`, {
-        baseURL: "https://example.com",
-        query: { "api-version": "fixture" },
-      }),
-      auth: Auth.bearer("test"),
+      path: ({ body }) => `/${body.model}/responses`,
       headers: ({ request }) => {
-        expect(request.providerOptions?.store).toBe(false)
+        expect(request.native?.store).toBe(false)
         headers.push(String(request.model.id))
         return { "x-deployment": "fixture", "x-override": "route" }
       },
+    }).with({
+      baseURL: "https://example.com",
+      query: { "api-version": "fixture" },
+      auth: Auth.bearer("test"),
       options: {
-        headers: { "x-default": "configured", "x-override": "configured" },
-        providerOptions: { store: false },
-        http: { body: { instructions: "default instructions" } },
+        native: { store: false },
+        http: {
+          headers: { "x-default": "configured", "x-override": "configured" },
+          body: { instructions: "default instructions" },
+        },
       },
     })
     const request = ai.request({
-      model: route.model({ id: "fixture" }),
+      model: languageModel({ id: "fixture", provider: "openai", api }),
       prompt: "hello",
       system: "system instructions",
-      headers: { "x-override": "request" },
       http: {
+        headers: { "x-override": "request" },
         query: { trace: "request" },
         body: {
           model: "overlaid",
@@ -92,7 +192,7 @@ testEffect(
         return next(request)
       },
     }
-    yield* LLMClient.generate(request, options)
+    yield* ai.generate(request, options)
     yield* ai.compact(request, options)
     expect(headers).toEqual(["fixture", "fixture"])
     expect(middleware).toEqual(["/fixture/responses", "/fixture/responses/compact"])
@@ -100,9 +200,9 @@ testEffect(
 )
 
 for (const model of [
-  OpenAI.configure({ apiKey: "test" }).responses("fixture"),
-  Azure.configure({ apiKey: "test", resourceName: "test" }).responses("fixture"),
-  XAI.configure({ apiKey: "test" }).responses("fixture"),
+  OpenAI.openai({ apiKey: "test" }).model("fixture"),
+  Azure.azure({ apiKey: "test", resourceName: "test" }).model("fixture"),
+  XAI.xai({ apiKey: "test" }).model("fixture"),
 ]) {
   const item = {
     type: model.provider === "xai" ? "x_search_call" : "computer_call",
@@ -133,7 +233,7 @@ for (const model of [
             name: item.type,
             result: { type: "json", value: item },
             providerExecuted: true,
-            providerMetadata: { [model.route.providerMetadataKey ?? model.provider]: { itemId: item.id } },
+            native: { [model.api.metadataKey ?? model.provider]: { itemId: item.id } },
           }),
         ],
       })
@@ -153,11 +253,11 @@ for (const model of [
           "InvalidRequest",
         ],
         [
-          { ...request, providerOptions: { contextManagement: "invalid-generation-option" } },
-          model.provider === "xai" ? "UnsupportedOperation" : "InvalidRequest",
+          { ...request, native: { contextManagement: "invalid-generation-option" } },
+          model.provider === "xai" ? "Unsupported" : "InvalidRequest",
         ],
       ] as const) {
-        const error = yield* LLMClient.generate(candidate).pipe(Effect.flip)
+        const error = yield* ai.generate(candidate).pipe(Effect.flip)
         expect(error.reason._tag).toBe(tag)
         if (candidate.tools.length > 0) {
           const compactError = yield* ai.compact(candidate).pipe(Effect.flip)
@@ -199,7 +299,7 @@ const retainedItems = [
     id: "msg_media",
     role: "user",
     content: [
-      { type: "input_image", image_url: "https://example.com/image.png" },
+      { type: "input_image", image_url: "https://example.com/image.png", detail: "high" },
       { type: "input_file", filename: "report.pdf", file_data: "data:application/pdf;base64,cGRm", detail: "high" },
       { type: "input_file", file_url: "https://example.com/report.pdf", detail: "low" },
     ],
@@ -208,17 +308,20 @@ const retainedItems = [
 ]
 
 for (const model of [
-  OpenAI.configure({ apiKey: "test" }).responses("gpt-5.3-codex"),
-  ...[undefined, "custom"].map((providerMetadataKey) =>
-    Route.make({
-      id: providerMetadataKey ?? "default-metadata",
+  OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"),
+  ...[undefined, "custom"].map((metadataKey) =>
+    languageModel({
+      id: "fixture",
       provider: "openai",
-      providerMetadataKey,
-      protocol: OpenAIResponses.protocol,
-      compact: OpenAIResponses.route.compact,
-      endpoint: OpenAIResponses.route.endpoint,
-      transport: OpenAIResponses.httpTransport,
-    }).model({ id: "fixture" }),
+      api: Api.http({
+        name: metadataKey ?? "default-metadata",
+        kind: "language",
+        protocol: OpenAIResponses.protocol,
+        compact: OpenAIResponses.api.compact,
+        path: OpenAIResponses.api.path,
+        transport: OpenAIResponses.httpTransport,
+      }).with({ baseURL: "https://api.openai.com/v1", metadataKey: metadataKey }),
+    }),
   ),
 ]) {
   testEffect(
@@ -232,7 +335,7 @@ for (const model of [
         })
       }),
     ),
-  ).effect(`${model.route.id} retains messages, reasoning, and media through typed conversation parts`, () =>
+  ).effect(`${model.api.name} retains messages, reasoning, and media through typed conversation parts`, () =>
     Effect.gen(function* () {
       const request = ai.request({
         model,
@@ -255,7 +358,7 @@ for (const model of [
       expect(compacted.replacement[4]?.content.map((part) => part.type)).toEqual(["media", "media", "media"])
       const codec = Schema.fromJsonString(Schema.Array(Message))
       const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* LLMClient.generate({ ...request, messages })
+      yield* ai.generate({ ...request, messages })
     }),
   )
 }
@@ -285,10 +388,10 @@ for (const overlay of [undefined, { service_tier: "priority", prompt_cache_key: 
   ).effect(`compact preserves supported request controls${overlay ? " with HTTP overrides" : ""}`, () =>
     ai.compact(
       ai.request({
-        model: OpenAI.configure({ apiKey: "test" }).responses("fixture"),
+        model: OpenAI.openai({ apiKey: "test" }).model("fixture"),
         prompt: "hello",
-        promptCacheKey: "affinity",
-        providerOptions: {
+        affinity: "affinity",
+        native: {
           serviceTier: "flex",
           reasoningEffort: "low",
           textVerbosity: "low",
@@ -349,11 +452,9 @@ for (const item of [
     () =>
       Effect.gen(function* () {
         const error = yield* ai
-          .compact(
-            ai.request({ model: OpenAI.configure({ apiKey: "test" }).responses("gpt-5.3-codex"), prompt: "hello" }),
-          )
+          .compact(ai.request({ model: OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"), prompt: "hello" }))
           .pipe(Effect.flip)
-        expect(error.reason._tag).toBe("InvalidProviderOutput")
+        expect(error.reason._tag).toBe("InvalidOutput")
         expect(error.reason.body).toContain(JSON.stringify(item))
         expect(error.reason.http?.status).toBe(200)
       }),
@@ -361,9 +462,9 @@ for (const item of [
 }
 
 for (const model of [
-  OpenAI.configure({ apiKey: "test" }).responses("fixture"),
-  Azure.configure({ apiKey: "test", resourceName: "test" }).responses("fixture"),
-  XAI.configure({ apiKey: "test" }).responses("fixture"),
+  OpenAI.openai({ apiKey: "test" }).model("fixture"),
+  Azure.azure({ apiKey: "test", resourceName: "test" }).model("fixture"),
+  XAI.xai({ apiKey: "test" }).model("fixture"),
 ]) {
   const images = [undefined, "low", "high", "auto"].map((detail) => ({
     type: "input_image",
@@ -380,7 +481,7 @@ for (const model of [
               output: [{ type: "message", role: "user", content: images }, checkpoint],
             }),
           )
-        expect(JSON.parse(text).input[0].content).toEqual(images)
+        expect(JSON.parse(text).input[0].content).toEqual(images.map((image) => ({ detail: "auto", ...image })))
         return respond(sseEvents({ type: "response.completed", response: { id: "resp_1" } }))
       }),
     ),
@@ -390,7 +491,7 @@ for (const model of [
       const compacted = yield* ai.compact(request)
       const codec = Schema.fromJsonString(Schema.Array(Message))
       const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* LLMClient.generate({ ...request, messages })
+      yield* ai.generate({ ...request, messages })
     }),
   )
 }
@@ -398,20 +499,20 @@ for (const model of [
 testEffect(fixedResponse("must not execute")).effect("xAI rejects automatic compaction options", () =>
   Effect.gen(function* () {
     const request = {
-      ...ai.request({ model: XAI.configure({ apiKey: "test" }).responses("grok-4.6"), prompt: "hello" }),
-      providerOptions: { contextManagement: [{ type: "compaction" }] },
+      ...ai.request({ model: XAI.xai({ apiKey: "test" }).model("grok-4.6"), prompt: "hello" }),
+      native: { contextManagement: [{ type: "compaction" }] },
     }
-    const error = yield* LLMClient.generate(request).pipe(Effect.flip)
-    expect(error.reason._tag).toBe("UnsupportedOperation")
+    const error = yield* ai.generate(request).pipe(Effect.flip)
+    expect(error.reason._tag).toBe("Unsupported")
     expect(error.message).toContain("ai.compact")
-    if (error.reason._tag === "UnsupportedOperation") expect(error.reason.operation).toBe("in-band-compaction")
+    if (error.reason._tag === "Unsupported") expect(error.reason.operation).toBe("in-band-compaction")
   }),
 )
 
 for (const model of [
-  OpenAI.configure({ apiKey: "test" }).responses("gpt-5.3-codex"),
-  Azure.configure({ apiKey: "test", resourceName: "test" }).responses("deployment"),
-  XAI.configure({ apiKey: "test" }).responses("grok-4.6"),
+  OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"),
+  Azure.azure({ apiKey: "test", resourceName: "test" }).model("deployment"),
+  XAI.xai({ apiKey: "test" }).model("grok-4.6"),
 ]) {
   testEffect(
     dynamicResponse(({ request, text, respond }) =>
@@ -467,36 +568,81 @@ for (const model of [
       ])
       const codec = Schema.fromJsonString(Schema.Array(Message))
       const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* LLMClient.generate({ ...request, messages: [...messages, Message.user("continue")] })
+      yield* ai.generate({ ...request, messages: [...messages, Message.user("continue")] })
     }),
   )
 }
 
 for (const model of [
-  Anthropic.configure({ apiKey: "test" }).model("claude-opus-4-6"),
-  OpenAICompatibleResponses.configure({ apiKey: "test", baseURL: "https://compatible.example/v1" }).model("model"),
+  Anthropic.anthropic({ apiKey: "test" }).model("claude-opus-4-6"),
+  OpenAICompatible.openaiCompatible({
+    apiKey: "test",
+    baseURL: "https://compatible.example/v1",
+  }).model("model", { api: "responses" }),
 ]) {
   testEffect(fixedResponse("must not execute")).effect(
-    `${model.route.id} does not inherit an unsupported compact endpoint`,
+    `${model.api.name} does not inherit an unsupported compact endpoint`,
     () =>
       Effect.gen(function* () {
         // @ts-expect-error Untyped callers must still receive the runtime capability error.
         const error = yield* ai.compact(ai.request({ model, prompt: "hello" })).pipe(Effect.flip)
-        expect(error.reason._tag).toBe("UnsupportedOperation")
+        expect(error.reason._tag).toBe("Unsupported")
         expect(error.message).toContain("does not support explicit compaction")
-        if (error.reason._tag === "UnsupportedOperation") expect(error.reason.operation).toBe("compact")
+        if (error.reason._tag === "Unsupported") expect(error.reason.operation).toBe("compact")
       }),
   )
 }
+
+testEffect(
+  dynamicResponse(({ text, respond }) =>
+    Effect.sync(() => {
+      expect(JSON.parse(text)).toMatchObject({
+        model: "gpt-5",
+        prompt_cache_options: { ttl: "1h" },
+        my_custom_overlay: true,
+      })
+      return respond(JSON.stringify({ object: "response.compaction", output: [checkpoint] }))
+    }),
+  ),
+).effect("compact forwards cache.ttl and preserves custom http.body overlays", () =>
+  ai.compact(
+    ai.request({
+      model: OpenAI.openai({ apiKey: "test" }).model("gpt-5"),
+      prompt: "hello",
+      cache: { ttl: "1h" },
+      http: { body: { my_custom_overlay: true } },
+    }),
+  ),
+)
+
+testEffect(
+  dynamicResponse(({ text, respond }) =>
+    Effect.sync(() => {
+      expect(JSON.parse(text)).toMatchObject({
+        model: "gpt-5",
+        prompt_cache_retention: "24h",
+      })
+      return respond(JSON.stringify({ object: "response.compaction", output: [checkpoint] }))
+    }),
+  ),
+).effect("compact maps 24h cache.ttl to prompt_cache_retention", () =>
+  ai.compact(
+    ai.request({
+      model: OpenAI.openai({ apiKey: "test" }).model("gpt-5"),
+      prompt: "hello",
+      cache: { ttl: "24h" },
+    }),
+  ),
+)
 
 testEffect(
   fixedResponse(JSON.stringify({ object: "response.compaction", output: [retained], debug: "original payload" })),
 ).effect("invalid explicit compaction preserves the original response and HTTP context", () =>
   Effect.gen(function* () {
     const error = yield* ai
-      .compact(ai.request({ model: OpenAI.configure({ apiKey: "test" }).responses("gpt-5.3-codex"), prompt: "hello" }))
+      .compact(ai.request({ model: OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"), prompt: "hello" }))
       .pipe(Effect.flip)
-    expect(error.reason._tag).toBe("InvalidProviderOutput")
+    expect(error.reason._tag).toBe("InvalidOutput")
     expect(error.reason.body).toContain("original payload")
     expect(error.reason.http?.status).toBe(200)
   }),

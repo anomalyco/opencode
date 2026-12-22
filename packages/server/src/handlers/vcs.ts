@@ -2,10 +2,10 @@ import { Vcs } from "@opencode/core/vcs"
 import { Project } from "@opencode/core/project"
 import { Worktree } from "@opencode/core/worktree"
 import { Bus } from "@opencode/core/bus"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
+import { EnvironmentHost } from "@opencode/core/environment/host"
 import { FileSystem } from "@opencode/core/filesystem"
 import { Location } from "@opencode/core/location"
-import { LocationServiceMap } from "@opencode/core/location-services"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { VcsGitPlugin } from "@opencode/core/plugin/vcs/git"
 import { VcsHgPlugin } from "@opencode/core/plugin/vcs/hg"
 import { ConflictError, InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"
@@ -14,7 +14,6 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { AppProcess } from "@opencode/util/process"
 import { Effect, Option } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
-import { ChildProcessSpawner } from "effect/process"
 import { Api } from "../api"
 import { locationErrors, requestRef, response } from "../location"
 
@@ -25,7 +24,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
     const locations = yield* LocationServiceMap.Service
     const fs = yield* FSUtil.Service
     const processes = yield* AppProcess.Service
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const host = yield* EnvironmentHost.Service
     return handlers
       .handle("vcs.init", (ctx) =>
         Effect.gen(function* () {
@@ -71,7 +70,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
           }
 
           // Read native repository metadata without starting the Location's plugins or MCP servers.
-          const local = ref.workspaceID === undefined && spawner !== EnvironmentUnavailable.spawner
+          const local = ref.workspaceID === undefined && host.available
           if (local) yield* FileSystem.localRoot(fs, ref.directory)
           const { directory, vcs } = yield* project.resolve(ref.directory, { persist: false, local })
           const location = { directory: ref.directory }

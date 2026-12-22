@@ -8,6 +8,7 @@ describe("Mime.detect", () => {
     [Uint8Array.of(65), "text/plain"],
     [Uint8Array.of(0xff), "application/octet-stream"],
     [Uint8Array.of(0xe2, 0x82), "text/plain"], // A sample may end inside a UTF-8 character.
+    [Uint8Array.of(0xff, 0xfe, 0x61, 0x00), "application/octet-stream"], // A UTF-16LE byte order mark is not MPEG audio.
   ] as const)("leaves samples without media headers to the text fallback: %j", (bytes, mime) => {
     expect(Mime.detectMedia(bytes)).toBeUndefined()
     expect(Mime.detect(bytes)).toBe(mime)
@@ -65,6 +66,20 @@ describe("Mime.detect", () => {
       "header:\n%PDF-1.4\nrésumé\n",
     ])
       expect(Mime.detectMedia(Buffer.from(text, "latin1"))).toBeUndefined()
+  })
+
+  test.each([
+    ["ID3\x04\0\0\0\0\0\0", "audio/mpeg"],
+    ["\xff\xfb\x90\x64", "audio/mpeg"],
+    ["RIFF\0\0\0\0WAVEfmt ", "audio/wav"],
+    ["\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\x82\x84webm", "video/webm"],
+    ["\x1a\x45\xdf\xa3\xa3\x42\x86\x81\x01\x42\x82\x88matroska", "video/x-matroska"],
+    ["OggS\0\x02", "audio/ogg"],
+    ["fLaC\0\0\0\x22", "audio/flac"],
+    ["\xff\xf1\x50\x80", "audio/aac"],
+    ["FORM\0\0\0\0AIFFCOMM", "audio/aiff"],
+  ] as const)("detects audio and video containers: %j", (header, mime) => {
+    expect(Mime.detect(Buffer.from(header, "latin1"))).toBe(mime)
   })
 
   test("tells ISO-BMFF brands apart", () => {

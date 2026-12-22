@@ -1,3 +1,6 @@
+use std::io::{ErrorKind, Write};
+
+use futures_util::{Stream, StreamExt};
 use opencode_api::client::Auth;
 use opencode_api::transport::{Request, Reqwest, Transport};
 use opencode_util::{bail, error};
@@ -6,7 +9,7 @@ use serde_json::Value;
 use super::Context;
 use super::client::{block_on, connect};
 use crate::args::ApiArgs;
-use crate::output::{Exit, print};
+use crate::output::Exit;
 
 const METHODS: [(&str, &str); 7] = [
     ("delete", "DELETE"),
@@ -73,11 +76,7 @@ pub fn run(context: &Context, args: &ApiArgs) -> error::Result<()> {
             .await
             .map_err(error::Error::msg)?;
         let status = response.status;
-        let body = response.bytes().await.map_err(error::Error::msg)?;
-        let output = String::from_utf8_lossy(&body);
-        if !output.is_empty() {
-            print(&format!("{output}{}", if output.ends_with('\n') { "" } else { "\n" }))?;
-        }
+        write_body(response.body, std::io::stdout().lock()).await?;
         if !(200..300).contains(&status) {
             let text = reqwest::StatusCode::from_u16(status)
                 .ok()
@@ -92,6 +91,38 @@ pub fn run(context: &Context, args: &ApiArgs) -> error::Result<()> {
         return Ok(());
     }
     Err(Exit(1).into())
+}
+
+/// Writes each chunk of `body` as it arrives, so a streamed response such as `/api/event` shows up
+/// before it ends. A body that does not end with a newline gets one, and a reader that closes its pipe
+/// stops the read instead of failing it.
+async fn write_body<B, S, W>(mut body: S, mut output: W) -> error::Result<()>
+where
+    B: AsRef<[u8]>,
+    S: Stream<Item = Result<B, String>> + Unpin,
+    W: Write,
+{
+    let mut last = None;
+    let mut open = true;
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(error::Error::msg)?;
+        let Some(&byte) = chunk.as_ref().last() else { continue };
+        match output.write_all(chunk.as_ref()).and_then(|()| output.flush()) {
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => {
+                open = false;
+                break;
+            }
+            Err(error) => return Err(error.into()),
+            Ok(()) => last = Some(byte),
+        }
+    }
+    if open && last.is_some_and(|byte| byte != b'\n') {
+        match output.write_all(b"\n").and_then(|()| output.flush()) {
+            Err(error) if error.kind() != ErrorKind::BrokenPipe => return Err(error.into()),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn method(name: &str) -> Option<&'static str> {
@@ -175,10 +206,54 @@ fn interpolate(path: &str, params: &[(String, String)]) -> error::Result<String>
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use futures_util::stream;
+    use tokio::sync::Notify;
+
     use super::*;
+
+    /// Collects each write and announces it, so a test can see output before the body ends.
+    #[derive(Clone, Default)]
+    struct Recorder {
+        bytes: Arc<Mutex<Vec<u8>>>,
+        wrote: Arc<Notify>,
+    }
+
+    impl Write for Recorder {
+        fn write(&mut self, chunk: &[u8]) -> std::io::Result<usize> {
+            self.bytes.lock().unwrap().extend_from_slice(chunk);
+            self.wrote.notify_waiters();
+            Ok(chunk.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
         items.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()
+    }
+
+    #[tokio::test]
+    async fn prints_each_chunk_before_the_body_ends() {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<Result<Vec<u8>, String>>();
+        let body = Box::pin(stream::unfold(receiver, |mut receiver| async move {
+            receiver.recv().await.map(|chunk| (chunk, receiver))
+        }));
+        let output = Recorder::default();
+        let writer = output.clone();
+        let bytes = output.bytes.clone();
+
+        let writing = tokio::spawn(write_body(body, writer));
+        sender.send(Ok(b"data: first\n\n".to_vec())).unwrap();
+        output.wrote.notified().await;
+        assert_eq!(bytes.lock().unwrap().as_slice(), b"data: first\n\n".as_slice());
+        sender.send(Ok(b"data: second".to_vec())).unwrap();
+        drop(sender);
+        writing.await.unwrap().unwrap();
+        assert_eq!(bytes.lock().unwrap().as_slice(), b"data: first\n\ndata: second\n".as_slice());
     }
 
     #[test]

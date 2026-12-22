@@ -15,7 +15,7 @@ use opencode_api::generated::{
     SessionMessageGetInput,
 };
 use opencode_local::cli_config::Visibility;
-use opencode_ui::keymap::{KeymapLayer, TuiCommand};
+use opencode_tui_ui::keymap::{KeymapLayer, TuiCommand};
 use opentui::input::KeyEvent;
 use opentui::keymap::{Condition, Disposer};
 
@@ -385,6 +385,15 @@ impl Footers {
             Some(Shown::Permission(_)) => "awaiting permission",
             Some(Shown::Form(_)) => "awaiting form",
             _ => "",
+        }
+    }
+
+    /// What the request shown waits for (`view().type`): a permission's reply or a form's answers.
+    pub fn blocker(&self) -> Option<opentui::native::ProgramKind> {
+        match self.0.state.borrow().shown {
+            Some(Shown::Permission(_)) => Some(opentui::native::ProgramKind::Permission),
+            Some(Shown::Form(_)) => Some(opentui::native::ProgramKind::Question),
+            _ => None,
         }
     }
 
@@ -976,7 +985,7 @@ impl Inner {
                 let cwd = std::env::current_dir().unwrap_or_default();
                 let home = self.home.clone();
                 let format =
-                    move |path: &str| opencode_ui::path::format(path, directory.as_deref(), &cwd, home.as_deref());
+                    move |path: &str| opencode_tui_ui::path::format(path, directory.as_deref(), &cwd, home.as_deref());
                 let info = permission::info(request, &format, self.mono);
                 let painted = permission::paint(
                     &self.app,
@@ -1639,8 +1648,9 @@ impl Inner {
         }
         let unsupported = form::unsupported(&info).is_some();
         let confirm = form::confirm(&info, &current);
-        let editing =
-            !unsupported && !confirm && (opencode_ui::form::textual(form::current(&info, &current)) || current.editing);
+        let editing = !unsupported
+            && !confirm
+            && (opencode_tui_ui::form::textual(form::current(&info, &current)) || current.editing);
         if editing {
             if name != "return" {
                 return false;
@@ -1678,8 +1688,8 @@ impl Inner {
                     let problem = match &field {
                         Some(field @ opencode_api::generated::FormField::External(_)) => (current.answer(field)
                             != Some(&opencode_api::generated::FormValue::Bool(true)))
-                        .then(|| format!("Acknowledge {}", opencode_ui::form::label(field))),
-                        Some(field) => opencode_ui::form::validate(field, current.answer(field)),
+                        .then(|| format!("Acknowledge {}", opencode_tui_ui::form::label(field))),
+                        Some(field) => opencode_tui_ui::form::validate(field, current.answer(field)),
                         None => None,
                     };
                     if let Some(problem) = problem {
@@ -1708,8 +1718,8 @@ impl Inner {
                 self.choose(&info, current, selected);
             }
             digit => {
-                let total = opencode_ui::form::rows(field.as_ref()).len()
-                    + usize::from(opencode_ui::form::custom(field.as_ref()));
+                let total = opencode_tui_ui::form::rows(field.as_ref()).len()
+                    + usize::from(opencode_tui_ui::form::custom(field.as_ref()));
                 let Some(number) = digit.parse::<usize>().ok().filter(|number| (1..=total.min(9)).contains(number))
                 else {
                     return false;
@@ -1860,8 +1870,8 @@ fn form_client(target: &Target, form: &FormInfo) -> Client {
 
 /// `openUrl`: a form's URL is not trusted to name a web link, so anything else fails before a process starts.
 fn open_url(url: &str) -> bool {
-    let Ok(url) = opencode_ui::open::web_url(url) else { return false };
-    opencode_ui::open::command(&url)
+    let Ok(url) = opencode_tui_ui::open::web_url(url) else { return false };
+    opencode_tui_ui::open::command(&url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -2019,8 +2029,9 @@ async fn lineage(client: &Client, session: &str, family: &HashSet<String>) -> Di
     Discovery::Unrelated
 }
 
-/// `RunModelSelectBody`'s entries: every model but the deprecated, opencode first, then by provider and model name.
-/// A query shows each model's provider in the footer.
+/// `RunModelSelectBody`'s entries: every model but the deprecated, opencode first, then by provider name, and inside a
+/// provider in the server's order, newest first (deviation M04-model-order). A query shows each model's provider in the
+/// footer.
 fn model_entries(models: &Models, query: String) -> Vec<Entry<Pick>> {
     let current = models.current.as_ref();
     let searching = !query.trim().is_empty();
@@ -2064,15 +2075,12 @@ fn model_entries(models: &Models, query: String) -> Vec<Entry<Pick>> {
         })
         .collect();
     entries.sort_by(|(a_id, a), (b_id, b)| {
-        (a_id != "opencode")
-            .cmp(&(b_id != "opencode"))
-            .then_with(|| {
-                opencode_api::js::locale_compare(
-                    a.item.category.as_deref().unwrap_or_default(),
-                    b.item.category.as_deref().unwrap_or_default(),
-                )
-            })
-            .then_with(|| opencode_api::js::locale_compare(&a.item.display, &b.item.display))
+        (a_id != "opencode").cmp(&(b_id != "opencode")).then_with(|| {
+            opencode_api::js::locale_compare(
+                a.item.category.as_deref().unwrap_or_default(),
+                b.item.category.as_deref().unwrap_or_default(),
+            )
+        })
     });
     entries.into_iter().map(|(_, entry)| entry).collect()
 }
@@ -2375,6 +2383,20 @@ mod tests {
         ));
         app.wait_until(Duration::from_millis(300), || false);
         assert_eq!(footers.blocker_status(), "");
+    }
+
+    /// Inside a provider the list keeps the server's order, whatever the titles.
+    #[test]
+    fn the_model_list_keeps_the_server_order_inside_a_provider() {
+        for order in [["GPT-6.2", "GPT-6", "GPT-5.6"], ["GPT-6", "GPT-5.6", "GPT-6.2"], ["GPT-5.6", "GPT-6.2", "GPT-6"]]
+        {
+            let models = order
+                .map(|name| (name.to_owned(), crate::variants::Model { name: name.to_owned(), ..Default::default() }));
+            let provider = Provider { id: "openai".to_owned(), name: "OpenAI".to_owned(), models: models.into() };
+            let entries =
+                model_entries(&Models { providers: Some(vec![provider]), ..Models::default() }, String::new());
+            assert_eq!(entries.iter().map(|entry| entry.item.display.as_str()).collect::<Vec<_>>(), order);
+        }
     }
 
     /// A read for the last session does not reach the session opened after it.

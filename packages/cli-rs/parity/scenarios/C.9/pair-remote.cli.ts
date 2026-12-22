@@ -9,7 +9,11 @@ export default defineCli({
   env,
   server: {
     version: false,
-    routes: [info(["http://127.0.0.1:4096", "https://0123456789abcdef.t1.opentunnel.test"]), pairRoute],
+    routes: [
+      info(["http://127.0.0.1:4096", "https://0123456789abcdef.t1.opentunnel.test"]),
+      { path: "/api/config", json: [] },
+      pairRoute,
+    ],
   },
   setup: async (root, server, password) => {
     await writeConfig(root, { remote: { route: "0123456789abcdef" } })

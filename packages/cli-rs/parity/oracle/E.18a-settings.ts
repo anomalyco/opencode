@@ -25,6 +25,7 @@ console.log(
               ),
             },
       keywords: setting.keywords ?? [],
+      richMediaDefault: setting.richMediaDefault ?? null,
     })),
   ),
 )

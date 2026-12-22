@@ -11,6 +11,7 @@ import { Integration } from "@opencode/core/integration"
 import { State } from "@opencode/core/state"
 import { withEnv } from "./fixture/env"
 import { tmpdirScoped } from "./fixture/tmpdir"
+import { trackSleeps } from "./lib/clock"
 import { eventually } from "./lib/eventually"
 import { testEffect } from "./lib/effect"
 
@@ -422,6 +423,49 @@ describe("Integration", () => {
     }),
   )
 
+  it.effect("replaces a credential a refused refresh invalidated with the next sign-in, keeping its name", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const credentials = yield* Credential.Service
+      const integrationID = Integration.ID.make("mcp_docs")
+      const methodID = Integration.MethodID.make("oauth")
+      const signedIn = Credential.OAuth.make({
+        type: "oauth",
+        methodID,
+        access: "access",
+        refresh: "refresh",
+        expires: 1,
+      })
+      const other = yield* credentials.create({ integrationID, label: "Production", value: signedIn })
+      const refused = yield* credentials.create({
+        integrationID,
+        label: "Personal",
+        value: Credential.invalidated(signedIn),
+      })
+      yield* integrations.transform((editor) =>
+        editor.method.update({
+          integrationID,
+          method: { id: methodID, type: "oauth", label: "Browser" },
+          authorize: () =>
+            Effect.succeed({
+              mode: "auto" as const,
+              url: "https://example.com/authorize",
+              instructions: "Sign in",
+              callback: Effect.succeed(signedIn),
+            }),
+        }),
+      )
+
+      yield* integrations.oauth.connect({ integrationID, methodID })
+      yield* Effect.yieldNow
+      const saved = yield* credentials.list(integrationID)
+      expect(saved.map((credential) => credential.label)).toEqual(["Production", "Personal"])
+      expect(saved.map((credential) => credential.id)).not.toContain(refused.id)
+      expect(saved[0]?.id).toBe(other.id)
+      expect(saved.some((credential) => Credential.isInvalidated(credential.value))).toBe(false)
+    }),
+  )
+
   failingIt.effect("fails the attempt when credential persistence fails", () =>
     Effect.gen(function* () {
       const integrations = yield* Integration.Service
@@ -552,6 +596,62 @@ describe("Integration", () => {
       })
       expect(closed).toBe(true)
       expect(yield* credentials.list(integrationID)).toEqual([])
+    }),
+  )
+
+  testEffect(Layer.empty).effect("stops scrubbing once OAuth attempts drain", () =>
+    Effect.gen(function* () {
+      const sleeps = yield* trackSleeps
+      const layer = AppNodeBuilder.build(LayerNode.group([Integration.node, Credential.node, Bus.node]))
+      yield* Effect.gen(function* () {
+        const integrations = yield* Integration.Service
+        const integrationID = Integration.ID.make("openai")
+        const methodID = Integration.MethodID.make("browser")
+        yield* Effect.yieldNow
+        expect(sleeps.pending()).toBe(0)
+        expect(sleeps.total()).toBe(0)
+
+        yield* TestClock.adjust("2 minutes")
+        expect(sleeps.total()).toBe(0)
+
+        yield* integrations.transform((editor) =>
+          editor.method.update({
+            integrationID,
+            method: { id: methodID, type: "oauth", label: "Browser" },
+            authorize: () =>
+              Effect.succeed({
+                mode: "auto" as const,
+                url: "https://example.com/authorize",
+                instructions: "Sign in",
+                callback: Effect.never,
+              }),
+          }),
+        )
+
+        const attempt = yield* integrations.oauth.connect({ integrationID, methodID })
+        yield* Effect.yieldNow
+        expect(sleeps.pending()).toBe(1)
+
+        yield* TestClock.adjust(Duration.minutes(10))
+        yield* Effect.yieldNow
+        expect(yield* integrations.oauth.status({ integrationID, attemptID: attempt.attemptID })).toEqual({
+          status: "expired",
+          time: attempt.time,
+        })
+
+        // After terminal retention (1m), the scrubber removes the entry and parks with zero pending timers.
+        yield* TestClock.adjust(Duration.minutes(1))
+        yield* Effect.yieldNow
+        expect(
+          yield* integrations.oauth.status({ integrationID, attemptID: attempt.attemptID }).pipe(Effect.flip),
+        ).toBeInstanceOf(Integration.AttemptNotFoundError)
+        expect(sleeps.pending()).toBe(0)
+
+        const before = sleeps.total()
+        yield* TestClock.adjust(Duration.minutes(5))
+        expect(sleeps.pending()).toBe(0)
+        expect(sleeps.total()).toBe(before)
+      }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
     }),
   )
 

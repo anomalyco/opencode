@@ -1,6 +1,6 @@
 export * as Frames from "./frames.js"
 
-import { Deferred, Effect, Queue, Result, Stream } from "effect"
+import { Deferred, Effect, Option, Queue, Result, Stream } from "effect"
 import type { Carrier } from "./link.js"
 import type { Noise } from "./noise.js"
 
@@ -16,12 +16,16 @@ import type { Noise } from "./noise.js"
 
 const FINAL = 0
 const MORE = 1
+/** Noise's authentication tag, which every frame ends with, so nothing shorter is ever a frame. */
+export const MIN_FRAME = 16
+/** Noise's largest message, so nothing longer is ever a frame. */
+export const MAX_FRAME = 65_535
 /** Noise's largest message, 65,535 bytes, less its 16-byte tag and the frame's tag byte. */
-const PIECE = 65_535 - 16 - 1
+const PIECE = MAX_FRAME - MIN_FRAME - 1
 /**
- * The largest message either side sends or accepts, in bytes of JSON. The largest file the home reads whole is
- * video-generate's 100 MiB input (`MAX_INPUT_BYTES`), which base64 turns into about 133.4 MiB; the rest is headroom for
- * the JSON around it. A worker refuses a larger read with an `fs` error instead of sending it.
+ * The largest message either side sends or accepts, in bytes of JSON (160 MiB cap kept as headroom for single-message
+ * reads and wire-v3 framing parity with `opencode-worker`). A worker refuses a larger read with an `fs` error instead
+ * of sending it.
  */
 export const MAX_MESSAGE = 160 * 1024 * 1024
 
@@ -31,6 +35,14 @@ export type Ciphers = ReturnType<typeof rekeying>
 export interface Codec<In, Out> {
   readonly decode: (bytes: Uint8Array) => Effect.Effect<In, unknown>
   readonly encode: (message: Out) => Effect.Effect<Uint8Array, unknown>
+}
+
+export interface OpenOptions<Out> {
+  /**
+   * Returns true for messages that should be sent ahead of queued non-priority messages. Within each lane, messages
+   * stay FIFO and pieces of two messages never interleave.
+   */
+  readonly prioritize?: (message: Out) => boolean
 }
 
 /** Whether a frame's plaintext is a piece the next frame continues, so its message is still half across. */
@@ -49,7 +61,15 @@ export const read = (carrier: Carrier, cipher: Ciphers["receive"]) =>
       size += frame.length - 1
       if (size > MAX_MESSAGE) return yield* Effect.fail("TooLong" as const)
       pieces.push(frame.subarray(1))
-      if (tag === FINAL) return new Uint8Array(Buffer.concat(pieces))
+      if (tag === FINAL) {
+        if (pieces.length === 1) return pieces[0]
+        const message = new Uint8Array(size)
+        pieces.reduce((offset, piece) => {
+          message.set(piece, offset)
+          return offset + piece.byteLength
+        }, 0)
+        return message
+      }
     }
   })
 
@@ -60,10 +80,10 @@ export const write = (carrier: Carrier, cipher: Ciphers["send"], message: Uint8A
     : Effect.forEach(
         Array.from({ length: Math.max(1, Math.ceil(message.length / PIECE)) }, (_, index) => index * PIECE),
         (offset) => {
-          const last = offset + PIECE >= message.length
-          const frame = new Uint8Array(
-            Buffer.concat([Uint8Array.of(last ? FINAL : MORE), message.subarray(offset, offset + PIECE)]),
-          )
+          const slice = message.subarray(offset, offset + PIECE)
+          const frame = new Uint8Array(1 + slice.byteLength)
+          frame[0] = offset + PIECE >= message.length ? FINAL : MORE
+          frame.set(slice, 1)
           return Effect.flatMap(Effect.fromResult(cipher.encrypt(frame)), carrier.send)
         },
         { discard: true },
@@ -82,32 +102,81 @@ export const write = (carrier: Carrier, cipher: Ciphers["send"], message: Uint8A
  * the outbox behind a carrier that stops reading, or the time between pieces of one message: the endpoint that owns the
  * socket sets those limits (an idle timeout, a send buffer limit) and closes the scope on every exit.
  */
-export const open = <In, Out>(carrier: Carrier, ciphers: Ciphers, codec: Codec<In, Out>) =>
+export const open = <In, Out>(carrier: Carrier, ciphers: Ciphers, codec: Codec<In, Out>, options?: OpenOptions<Out>) =>
   Effect.gen(function* () {
-    const outbox = yield* Queue.unbounded<Out>()
+    const outbox = yield* makeOutbox(options?.prioritize)
     const ended = yield* Deferred.make<void>()
-    const end = Effect.andThen(Deferred.succeed(ended, undefined), Queue.shutdown(outbox))
+    const end = Effect.andThen(Deferred.succeed(ended, undefined), outbox.shutdown)
     // On the scope, not only on the writer: a writer interrupted before its first step never runs its own finalizers.
     yield* Effect.addFinalizer(() => end)
     yield* Effect.forkScoped(
       Effect.forever(
-        Effect.flatMap(Queue.take(outbox), (message) =>
+        Effect.flatMap(outbox.take, (message) =>
           Effect.flatMap(codec.encode(message), (bytes) => write(carrier, ciphers.send, bytes)),
         ),
       ).pipe(Effect.ignore, Effect.ensuring(end)),
     )
     return {
-      send: (message: Out) => {
-        Queue.offerUnsafe(outbox, message)
-      },
+      send: outbox.offer,
       // Checked before each read, since `interruptWhen` would start the read first and deliver a frame already waiting.
       messages: Stream.fromEffectRepeat(
         Effect.suspend(() =>
           Deferred.isDoneUnsafe(ended)
             ? Effect.fail("Ended" as const)
-            : Effect.flatMap(read(carrier, ciphers.receive), codec.decode),
+            : read(carrier, ciphers.receive).pipe(
+                Effect.tapError((error) =>
+                  typeof error !== "string" && error._tag === "Link.Closed"
+                    ? Effect.void
+                    : Effect.logWarning("Link frame read failed", error),
+                ),
+                Effect.flatMap((bytes) =>
+                  codec
+                    .decode(bytes)
+                    .pipe(
+                      Effect.tapError((error) =>
+                        Effect.logWarning("Link frame decode failed", {
+                          bytes: bytes.byteLength,
+                          error: String(error).slice(0, 512),
+                        }),
+                      ),
+                    ),
+                ),
+              ),
         ).pipe(Effect.onError(() => end)),
       ).pipe(Stream.interruptWhen(Deferred.await(ended)), Stream.ignore),
+    }
+  })
+
+const makeOutbox = <Out>(prioritize: ((message: Out) => boolean) | undefined) =>
+  Effect.gen(function* () {
+    if (!prioritize) {
+      const queue = yield* Queue.unbounded<Out>()
+      return {
+        offer: (message: Out) => {
+          Queue.offerUnsafe(queue, message)
+        },
+        take: Queue.take(queue),
+        shutdown: Queue.shutdown(queue),
+      }
+    }
+    const high = yield* Queue.unbounded<Out>()
+    const normal = yield* Queue.unbounded<Out>()
+    const wake = yield* Queue.dropping<void>(1)
+    const take = Effect.gen(function* () {
+      while (true) {
+        const prioritized = yield* Queue.poll(high)
+        if (Option.isSome(prioritized)) return prioritized.value
+        const standard = yield* Queue.poll(normal)
+        if (Option.isSome(standard)) return standard.value
+        yield* Queue.take(wake)
+      }
+    })
+    return {
+      offer: (message: Out) => {
+        if (Queue.offerUnsafe(prioritize(message) ? high : normal, message)) Queue.offerUnsafe(wake, undefined)
+      },
+      take,
+      shutdown: Effect.all([Queue.shutdown(high), Queue.shutdown(normal), Queue.shutdown(wake)], { discard: true }),
     }
   })
 

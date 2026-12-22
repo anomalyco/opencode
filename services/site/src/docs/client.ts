@@ -9,7 +9,8 @@ import { copyHeadingLinks, copyWithFeedback } from "../component/site/copy-feedb
 import { holdOpenMenu } from "../component/site/menu-hold"
 import { navMenusOnIntent } from "../component/site/nav-intent"
 import { isSearchShortcut } from "../component/site/search-key"
-import { cookie, parseLocale } from "../lib/language"
+import { cookie, fromPathname, parseLocale, strip } from "../lib/language"
+import { docsSets } from "./config"
 import { sectionNavScroll } from "../component/site/site-frame"
 import { startThemeSwitch } from "../component/site/theme-switch"
 
@@ -42,6 +43,33 @@ const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
 // site share one choice, and heading links (copy-feedback.ts), as on the site's pages.
 startThemeSwitch(site, (current, next) => fill(strings.cycle, { theme: strings[current], next: strings[next] }))
 copyHeadingLinks(strings.linkCopied, strings.copyFailed)
+
+// docs.css opts every docs page into cross-document view transitions, so leaving for any route that
+// doesn't load docs.css (site pages, or plain docs files and .md twins) would otherwise abort on
+// the arriving document with InvalidStateError ("ViewTransition opt-in disabled") before pagereveal.
+// Match against docsSets (config.ts), the same set definitions docsRoute uses to serve DocsDocument.
+const isDocsPage = (url: string) => {
+  const target = new URL(url, location.href)
+  if (target.origin !== location.origin) return false
+  const locale = fromPathname(target.pathname)
+  const pathname = locale ? strip(target.pathname) : target.pathname
+  if (pathname.endsWith(".md")) return false
+  const set = docsSets.find((entry) => `${pathname}/`.startsWith(entry.base))
+  if (!set || (locale && set.id !== "latest")) return false
+  return !set.files.includes(pathname.slice(set.base.length - 1).split("/")[1] ?? "")
+}
+addEventListener("pageswap", (swap) => {
+  const event = swap as Event & {
+    viewTransition?: ViewTransition | null
+    activation?: { entry: { url: string | null } } | null
+  }
+  const transition = event.viewTransition
+  if (!transition) return
+  const url = event.activation?.entry.url
+  if (url && isDocsPage(url)) return
+  void transition.ready.catch(() => {})
+  transition.skipTransition()
+})
 
 const clipboard = (text: string) => navigator.clipboard.writeText(text)
 

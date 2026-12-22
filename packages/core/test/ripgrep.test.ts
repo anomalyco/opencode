@@ -9,6 +9,7 @@ import { Location } from "@opencode/core/location"
 import { Ripgrep } from "@opencode/core/ripgrep"
 import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { RelativePath } from "@opencode/core/schema"
+import { GrepTool } from "@opencode/core/tool/plugin/grep"
 import { tmpdirScoped, withTempDir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { tempLocationLayer } from "./fixture/location"
@@ -18,6 +19,25 @@ const it = testEffect(
 )
 
 describe("Ripgrep", () => {
+  describe.skipIf(process.platform === "win32")("POSIX filenames", () => {
+    it.live("preserves leading and embedded backslashes in search results", () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const file = RelativePath.make("\\actual\\name.txt")
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, file), "needle\n"))
+        const environment = yield* Environment.Service
+        const ripgrep = yield* Ripgrep.Service
+        const input = { environment, cwd: tmp.path, pattern: "*.txt", limit: 10 }
+        const files = yield* ripgrep.glob(input)
+        const entries = yield* ripgrep.find(input)
+        const matches = yield* ripgrep.grep({ ...input, pattern: "needle" })
+        expect(files.map((item) => item.path)).toEqual([file])
+        expect(entries.map((item) => item.path)).toEqual([file])
+        expect(matches.map((item) => item.entry.path)).toEqual([file])
+      }),
+    )
+  })
+
   // Creating a file symlink can require elevated privileges on Windows.
   describe.skipIf(process.platform === "win32")("partial results", () => {
     it.live("keeps matching files when an ignore glob is malformed and a symlink is broken", () =>
@@ -194,7 +214,7 @@ describe("Ripgrep", () => {
         yield* Effect.promise(() =>
           fs.writeFile(
             path.join(tmp.path, "generated.ts"),
-            `Cloudflare${"x".repeat(70 * 1024)}\n${"y".repeat(35 * 1024)}Cloudflare${"y".repeat(35 * 1024)}\n${"z".repeat(35 * 1024)}Cloudflare\n`,
+            `Cloudflare${"x".repeat(70 * 1024)}\n${"y".repeat(35 * 1024)}Cloudflare${"y".repeat(35 * 1024)}Cloudflare\n${"z".repeat(35 * 1024)}Cloudflare\n`,
           ),
         )
 
@@ -213,6 +233,16 @@ describe("Ripgrep", () => {
         expect(matches[0]?.submatches).toEqual([{ text: "Cloudflare", start: 0, end: 10 }])
         expect(matches[1]?.text).toBe(`...${"y".repeat(1_000)}Cloudflare${"y".repeat(990)}...`)
         expect(matches[2]?.text).toBe(`...${"z".repeat(1_989)}Cloudflare\n`)
+        expect(GrepTool.toModelContent(matches)).toContain(
+          `  Line 2 (2 matches, showing the first): ...${"y".repeat(1_000)}Cloudflare`,
+        )
+
+        // Output stops at whole matches once it would pass the tool output byte limit.
+        const capped = GrepTool.toModelContent(Array.from({ length: 100 }, () => matches[1]!))
+        expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(50 * 1024)
+        expect(capped).toEndWith(
+          "(Results are truncated: showing first 24 results. Consider using a more specific path or pattern.)",
+        )
       }),
     ),
   )

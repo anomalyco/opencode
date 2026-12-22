@@ -39,25 +39,25 @@ const archivedSession = Effect.fn(function* (request: Effect.Success<ReturnType<
   return { id, archived }
 })
 
-it.live("a user prompt unarchives an archived session", () =>
+it.live("a prompt leaves an archived session archived", () =>
   Effect.gen(function* () {
     const request = yield* makeRequest()
     const session = yield* archivedSession(request)
 
     yield* request(`/api/session/${session.id}/prompt`, "POST", { text: "hello", resume: false })
 
-    expect(yield* session.archived()).toBe(false)
+    expect(yield* session.archived()).toBe(true)
   }).pipe(Effect.scoped),
 )
 
-it.live("a user shell command unarchives an archived session", () =>
+it.live("a shell command leaves an archived session archived", () =>
   Effect.gen(function* () {
     const request = yield* makeRequest()
     const session = yield* archivedSession(request)
 
     yield* request(`/api/session/${session.id}/shell`, "POST", { command: "true" })
 
-    expect(yield* session.archived()).toBe(false)
+    expect(yield* session.archived()).toBe(true)
   }).pipe(Effect.scoped),
 )
 

@@ -1,6 +1,5 @@
 /* oxlint-disable */
 import type * as Effect from "effect/Effect"
-import type { CacheConfig } from "drizzle-orm/cache/core/types"
 import { applyEffectWrapper, type QueryEffectHKTBase } from "drizzle-orm/effect-core/query-effect"
 import { entityKind, is } from "drizzle-orm/entity"
 import type {
@@ -54,22 +53,19 @@ export class SQLiteEffectSelectBuilder<
   static readonly [entityKind]: string = "SQLiteEffectSelectBuilder"
 
   private fields: TSelection
-  private session: SQLiteEffectSession<TEffectHKT, TRunResult, any> | undefined
+  private session: SQLiteEffectSession<TEffectHKT, TRunResult> | undefined
   private dialect: SQLiteDialect
-  private withList: Subquery[] | undefined
   private distinct: boolean | undefined
 
   constructor(config: {
     fields: TSelection
-    session: SQLiteEffectSession<TEffectHKT, TRunResult, any> | undefined
+    session: SQLiteEffectSession<TEffectHKT, TRunResult> | undefined
     dialect: SQLiteDialect
-    withList?: Subquery[]
     distinct?: boolean
   }) {
     this.fields = config.fields
     this.session = config.session
     this.dialect = config.dialect
-    this.withList = config.withList
     this.distinct = config.distinct
   }
 
@@ -129,7 +125,7 @@ export class SQLiteEffectSelectBuilder<
       isPartialSelect,
       session: this.session as any,
       dialect: this.dialect,
-      withList: this.withList,
+      withList: undefined,
       distinct: this.distinct,
     }) as any
   }
@@ -218,38 +214,22 @@ export class SQLiteEffectSelectBase<
   }
 
   /** @internal */
-  _prepare(isOneTimeQuery = true): SQLiteEffectSelectPrepare<this, TEffectHKT> {
+  _prepare(): SQLiteEffectSelectPrepare<this, TEffectHKT> {
     if (!this.session) {
       throw new Error("Cannot execute a query on a query builder. Please use a database instance instead.")
     }
-    const session = this.session as unknown as SQLiteEffectSession<TEffectHKT, TRunResult, any>
-    const query = session[isOneTimeQuery ? "prepareOneTimeQuery" : "prepareQuery"](
+    const session = this.session as unknown as SQLiteEffectSession<TEffectHKT, TRunResult>
+    const query = session.prepareQuery(
       this.dialect.sqlToQuery(this.getSQL()),
       orderSelectedFields<SQLiteColumn>(this.effectConfig.fields),
       "all",
-      undefined,
-      {
-        type: "select",
-        tables: [...this.usedTables],
-      },
-      this.cacheConfig,
     )
     query.joinsNotNullableMap = this.joinsNotNullableMap
     return query as ReturnType<this["prepare"]>
   }
 
-  override $withCache(config?: { config?: CacheConfig; tag?: string; autoInvalidate?: boolean } | false) {
-    this.cacheConfig =
-      config === undefined
-        ? { config: {}, enabled: true, autoInvalidate: true }
-        : config === false
-          ? { enabled: false }
-          : { enabled: true, autoInvalidate: true, ...config }
-    return this
-  }
-
   prepare(): SQLiteEffectSelectPrepare<this, TEffectHKT> {
-    return this._prepare(false)
+    return this._prepare()
   }
 
   run: ReturnType<this["prepare"]>["run"] = (placeholderValues) => {

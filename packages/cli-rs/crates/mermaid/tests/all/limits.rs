@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use opencode_mermaid::{Palette, Rendered, render};
 use opencode_plugin::node::Reader;
-use opencode_ui::theme::{Catalog, ThemeMode};
+use opencode_tui_ui::theme::{Catalog, ThemeMode};
 
 /// Diagrams that once overflowed the stack, looped or froze draw, or fail as a syntax error, within seconds.
 #[test]
@@ -41,4 +41,26 @@ fn hostile_diagrams_end_promptly() {
         assert!(ended, "{source}");
         assert!(started.elapsed() < Duration::from_secs(8), "{:?}: {source}", started.elapsed());
     }
+}
+
+/// A state diagram whose layout fails shows as code, but a horizontal one that fits keeps its drawing when only the
+/// fold to vertical fails (markdown.test.ts, #71250).
+#[test]
+fn a_state_layout_that_fails_to_fold_keeps_the_horizontal_drawing() {
+    let theme = Catalog::default().load("opencode", ThemeMode::Dark).unwrap().theme;
+    let palette = Palette::read(&Reader::new(&theme, ThemeMode::Dark));
+    let crowded = |direction: &str| {
+        format!(
+            "stateDiagram-v2\n  direction {direction}\n  AcceptingJobs --> Done\n  AcceptingJobs --> AcceptingJobs: waiting \
+             for job\n  note right of AcceptingJobs: {}<br/>1<br/>2<br/>3<br/>4",
+            "x".repeat(500)
+        )
+    };
+    let composites = "stateDiagram-v2\n  direction LR\n  state \"left\" as left {\n    done --> [*]\n  }\n  \
+                      state \"right\" as right {\n    [*] --> pending\n    failed --> [*]\n  }";
+    assert!(matches!(render(&crowded("LR"), 80, &palette), Rendered::Diagram(_)));
+    assert!(matches!(render(&crowded("TB"), 80, &palette), Rendered::Code));
+    assert!(matches!(render(composites, 80, &palette), Rendered::Code));
+    // TypeScript throws a plain `RangeError` on a label of only line breaks (F12b-diagram-layout-errors.md).
+    assert!(matches!(render("stateDiagram-v2\n  A --> B: <br/>", 80, &palette), Rendered::Diagram(_)));
 }

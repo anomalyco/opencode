@@ -1,0 +1,808 @@
+{
+  "plugin": {
+    "cases": {
+      "default": {
+        "manifest": {
+          "id": "<plugin>",
+          "commands": [
+            {
+              "name": "counter.count",
+              "title": "Count",
+              "group": null,
+              "slash": "count",
+              "keybind": null,
+              "palette": true
+            },
+            {
+              "name": "counter.reset",
+              "title": "Reset the count",
+              "group": null,
+              "slash": "count-reset",
+              "keybind": null,
+              "palette": true
+            },
+            {
+              "name": "counter.reset.answer",
+              "title": "",
+              "group": null,
+              "slash": null,
+              "keybind": null,
+              "palette": false
+            }
+          ],
+          "fences": [
+            "shout"
+          ],
+          "slots": [
+            {
+              "kind": "append",
+              "path": "sidebar.content"
+            }
+          ],
+          "routes": [],
+          "storage": [
+            "count"
+          ],
+          "events": [
+            [
+              "session.execution.succeeded"
+            ]
+          ],
+          "cancelled": true
+        },
+        "setup": [],
+        "steps": [
+          {
+            "step": "render_slot:sidebar.content",
+            "returned": [
+              {
+                "type": "show",
+                "node": {
+                  "type": "box",
+                  "on_click": {
+                    "action": {
+                      "type": "command",
+                      "name": "counter.count"
+                    },
+                    "on": "up"
+                  },
+                  "children": [
+                    {
+                      "type": "text",
+                      "spans": [
+                        {
+                          "text": "Counted 0",
+                          "fg": "text.muted"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "log": [
+              {
+                "read": "storageGet",
+                "key": "count"
+              }
+            ]
+          },
+          {
+            "step": "render_slot:sidebar.content",
+            "returned": [
+              {
+                "type": "keep"
+              }
+            ],
+            "log": []
+          },
+          {
+            "step": "command:counter.count",
+            "returned": "consume",
+            "log": [
+              {
+                "read": "storageGet",
+                "key": "count"
+              },
+              {
+                "effect": "storageSet",
+                "key": "count",
+                "value": {
+                  "value": 1
+                }
+              }
+            ]
+          },
+          {
+            "step": "command:counter.count",
+            "returned": "consume",
+            "log": [
+              {
+                "read": "storageGet",
+                "key": "count"
+              },
+              {
+                "effect": "storageSet",
+                "key": "count",
+                "value": {
+                  "value": 2
+                }
+              }
+            ]
+          },
+          {
+            "step": "render_slot:sidebar.content",
+            "returned": [
+              {
+                "type": "show",
+                "node": {
+                  "type": "box",
+                  "on_click": {
+                    "action": {
+                      "type": "command",
+                      "name": "counter.count"
+                    },
+                    "on": "up"
+                  },
+                  "children": [
+                    {
+                      "type": "text",
+                      "spans": [
+                        {
+                          "text": "Counted 2",
+                          "fg": "text.muted"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "log": [
+              {
+                "read": "storageGet",
+                "key": "count"
+              }
+            ]
+          },
+          {
+            "step": "command:counter.reset",
+            "returned": "consume",
+            "log": [
+              {
+                "read": "storageGet",
+                "key": "count"
+              },
+              {
+                "effect": "dialog",
+                "dialog": {
+                  "type": "confirm",
+                  "title": "Reset the count?",
+                  "message": "The count is 2.",
+                  "action": {
+                    "type": "command",
+                    "name": "counter.reset.answer"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "step": "command:counter.reset.answer",
+            "returned": "consume",
+            "log": []
+          },
+          {
+            "step": "command:counter.reset",
+            "returned": "consume",
+            "log": [
+              {
+                "read": "storageGet",
+                "key": "count"
+              },
+              {
+                "effect": "dialog",
+                "dialog": {
+                  "type": "confirm",
+                  "title": "Reset the count?",
+                  "message": "The count is 2.",
+                  "action": {
+                    "type": "command",
+                    "name": "counter.reset.answer"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "step": "command:counter.reset.answer",
+            "returned": "consume",
+            "log": [
+              {
+                "effect": "storageSet",
+                "key": "count",
+                "value": {
+                  "value": 0
+                }
+              },
+              {
+                "effect": "toast",
+                "toast": {
+                  "variant": "info",
+                  "title": "Counter",
+                  "message": "The count is 0",
+                  "session": null
+                }
+              }
+            ]
+          },
+          {
+            "step": "render_slot:sidebar.content",
+            "returned": [
+              {
+                "type": "show",
+                "node": {
+                  "type": "box",
+                  "on_click": {
+                    "action": {
+                      "type": "command",
+                      "name": "counter.count"
+                    },
+                    "on": "up"
+                  },
+                  "children": [
+                    {
+                      "type": "text",
+                      "spans": [
+                        {
+                          "text": "Counted 0",
+                          "fg": "text.muted"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "log": [
+              {
+                "read": "storageGet",
+                "key": "count"
+              }
+            ]
+          },
+          {
+            "step": "event",
+            "returned": null,
+            "log": [
+              {
+                "effect": "toast",
+                "toast": {
+                  "variant": "info",
+                  "title": "Counter",
+                  "message": "A session finished",
+                  "session": null
+                }
+              }
+            ]
+          },
+          {
+            "step": "render_code_block:shout",
+            "returned": [
+              {
+                "type": "lines",
+                "lines": [
+                  [
+                    {
+                      "text": "HELLO",
+                      "bold": true
+                    }
+                  ],
+                  [
+                    {
+                      "text": "WORLD",
+                      "bold": true
+                    }
+                  ]
+                ]
+              }
+            ],
+            "log": []
+          }
+        ]
+      }
+    }
+  },
+  "tui": {
+    "cases": {
+      "default": {
+        "steps": [
+          {
+            "step": "wait_for(Fix the parser)",
+            "screen": "   Fix the parser                +\n\n                                                                                                                                  Fix the parser\n\n                                                                                                                                  Counted 0\n\n\n\n\n\n\n\n\n\n\n\n\n                                                                                                                                    ⬖ Getting started                ✕\n\n                                                                                                                                      OpenCode includes free models so\n                                                                                                                                      you can start immediately.\n\n                                                                                                                                      Connect from 75+ providers to\n                                                                                                                                      use other models, including\n  ┃                                                                                                                                   Claude, GPT, Gemini etc\n  ┃\n  ┃                                                                                                                                   Connect provider        /connect\n  ┃  Build · Model M p\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n                                                                                             shift+tab agents  ctrl+p commands    /project:main",
+            "reads": [
+              [
+                "GET",
+                "/api/agent",
+                null
+              ],
+              [
+                "GET",
+                "/api/command",
+                null
+              ],
+              [
+                "GET",
+                "/api/config",
+                null
+              ],
+              [
+                "GET",
+                "/api/experimental/job",
+                null
+              ],
+              [
+                "GET",
+                "/api/form",
+                null
+              ],
+              [
+                "GET",
+                "/api/integration",
+                null
+              ],
+              [
+                "GET",
+                "/api/location",
+                null
+              ],
+              [
+                "GET",
+                "/api/mcp",
+                null
+              ],
+              [
+                "GET",
+                "/api/mcp/resource",
+                null
+              ],
+              [
+                "GET",
+                "/api/model",
+                null
+              ],
+              [
+                "GET",
+                "/api/permission/request",
+                null
+              ],
+              [
+                "GET",
+                "/api/plugin",
+                null
+              ],
+              [
+                "GET",
+                "/api/provider",
+                null
+              ],
+              [
+                "GET",
+                "/api/reference",
+                null
+              ],
+              [
+                "GET",
+                "/api/session",
+                null
+              ],
+              [
+                "GET",
+                "/api/session/ses_a",
+                null
+              ],
+              [
+                "GET",
+                "/api/session/ses_a/inbox",
+                null
+              ],
+              [
+                "GET",
+                "/api/session/ses_a/message",
+                null
+              ],
+              [
+                "GET",
+                "/api/shell",
+                null
+              ],
+              [
+                "GET",
+                "/api/skill",
+                null
+              ],
+              [
+                "GET",
+                "/api/vcs",
+                null
+              ],
+              [
+                "POST",
+                "/api/rpc/opencode.goal/get",
+                {
+                  "input": {
+                    "sessionID": "ses_a"
+                  }
+                }
+              ]
+            ],
+            "writes": []
+          },
+          {
+            "step": "wait_for(Counted 3)",
+            "screen": "   Fix the parser                +\n\n                                                                                                                                  Fix the parser\n\n                                                                                                                                  Counted 3\n\n\n\n\n\n\n\n\n\n\n\n\n                                                                                                                                    ⬖ Getting started                ✕\n\n                                                                                                                                      OpenCode includes free models so\n                                                                                                                                      you can start immediately.\n\n                                                                                                                                      Connect from 75+ providers to\n                                                                                                                                      use other models, including\n  ┃                                                                                                                                   Claude, GPT, Gemini etc\n  ┃\n  ┃                                                                                                                                   Connect provider        /connect\n  ┃  Build · Model M p\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n                                                                                             shift+tab agents  ctrl+p commands    /project:main",
+            "reads": [
+              [
+                "GET",
+                "/api/agent",
+                null
+              ],
+              [
+                "GET",
+                "/api/command",
+                null
+              ],
+              [
+                "GET",
+                "/api/config",
+                null
+              ],
+              [
+                "GET",
+                "/api/experimental/job",
+                null
+              ],
+              [
+                "GET",
+                "/api/form",
+                null
+              ],
+              [
+                "GET",
+                "/api/integration",
+                null
+              ],
+              [
+                "GET",
+                "/api/location",
+                null
+              ],
+              [
+                "GET",
+                "/api/mcp",
+                null
+              ],
+              [
+                "GET",
+                "/api/mcp/resource",
+                null
+              ],
+              [
+                "GET",
+                "/api/model",
+                null
+              ],
+              [
+                "GET",
+                "/api/permission/request",
+                null
+              ],
+              [
+                "GET",
+                "/api/plugin",
+                null
+              ],
+              [
+                "GET",
+                "/api/provider",
+                null
+              ],
+              [
+                "GET",
+                "/api/reference",
+                null
+              ],
+              [
+                "GET",
+                "/api/session",
+                null
+              ],
+              [
+                "GET",
+                "/api/session/ses_a",
+                null
+              ],
+              [
+                "GET",
+                "/api/session/ses_a/inbox",
+                null
+              ],
+              [
+                "GET",
+                "/api/session/ses_a/message",
+                null
+              ],
+              [
+                "GET",
+                "/api/shell",
+                null
+              ],
+              [
+                "GET",
+                "/api/skill",
+                null
+              ],
+              [
+                "GET",
+                "/api/vcs",
+                null
+              ],
+              [
+                "POST",
+                "/api/rpc/opencode.goal/get",
+                {
+                  "input": {
+                    "sessionID": "ses_a"
+                  }
+                }
+              ]
+            ],
+            "writes": []
+          },
+          {
+            "step": "wait_for(The count is 3.)",
+            "screen": "   Fix the parser                +\n\n                                                                                                                                  Fix the parser\n\n                                                                                                                                  Counted 3\n\n\n\n\n                                                          Reset the count?                                   esc\n\n                                                          The count is 3.\n\n                                                                                                Cancel  Confirm\n\n\n\n                                                                                                                                    ⬖ Getting started                ✕\n\n                                                                                                                                      OpenCode includes free models so\n                                                                                                                                      you can start immediately.\n\n                                                                                                                                      Connect from 75+ providers to\n                                                                                                                                      use other models, including\n  ┃                                                                                                                                   Claude, GPT, Gemini etc\n  ┃\n  ┃                                                                                                                                   Connect provider        /connect\n  ┃  Build · Model M p\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n                                                                                             shift+tab agents  ctrl+p commands    /project:main",
+            "reads": [
+              [
+                "GET",
+                "/api/agent",
+                null
+              ],
+              [
+                "GET",
+                "/api/command",
+                null
+              ],
+              [
+                "GET",
+                "/api/config",
+                null
+              ],
+              [
+                "GET",
+                "/api/experimental/job",
+                null
+              ],
+              [
+                "GET",
+                "/api/form",
+                null
+              ],
+              [
+                "GET",
+                "/api/integration",
+                null
+              ],
+              [
+                "GET",
+                "/api/location",
+                null
+              ],
+              [
+                "GET",
+                "/api/mcp",
+                null
+              ],
+              [
+                "GET",
+                "/api/mcp/resource",
+                null
+              ],
+              [
+                "GET",
+                "/api/model",
+                null
+              ],
+              [
+                "GET",
+                "/api/permission/request",
+                null
+              ],
+              [
+                "GET",
+                "/api/plugin",
+                null
+              ],
+              [
+                "GET",
+                "/api/provider",
+                null
+              ],
+              [
+                "GET",
+                "/api/reference",
+                null
+              ],
+              [
+                "GET",
+                "/api/session",
+                null
+              ],
+              [
+                "GET",
+                "/api/session/ses_a",
+                null
+              ],
+              [
+                "GET",
+                "/api/session/ses_a/inbox",
+                null
+              ],
+              [
+                "GET",
+                "/api/session/ses_a/message",
+                null
+              ],
+              [
+                "GET",
+                "/api/shell",
+                null
+              ],
+              [
+                "GET",
+                "/api/skill",
+                null
+              ],
+              [
+                "GET",
+                "/api/vcs",
+                null
+              ],
+              [
+                "POST",
+                "/api/rpc/opencode.goal/get",
+                {
+                  "input": {
+                    "sessionID": "ses_a"
+                  }
+                }
+              ]
+            ],
+            "writes": []
+          },
+          {
+            "step": "wait_for(Counted 0)",
+            "screen": "   Fix the parser                +\n                                                                                                                                                    ┃                  ┃\n                                                                                                                                  Fix the parser    ┃  Counter      x  ┃\n                                                                                                                                                    ┃                  ┃\n                                                                                                                                  Counted 0         ┃  The count is 0  ┃\n                                                                                                                                                    ┃                  ┃\n\n\n\n\n\n\n\n\n\n\n\n                                                                                                                                    ⬖ Getting started                ✕\n\n                                                                                                                                      OpenCode includes free models so\n                                                                                                                                      you can start immediately.\n\n                                                                                                                                      Connect from 75+ providers to\n                                                                                                                                      use other models, including\n  ┃                                                                                                                                   Claude, GPT, Gemini etc\n  ┃\n  ┃                                                                                                                                   Connect provider        /connect\n  ┃  Build · Model M p\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n                                                                                             shift+tab agents  ctrl+p commands    /project:main",
+            "reads": [
+              [
+                "GET",
+                "/api/agent",
+                null
+              ],
+              [
+                "GET",
+                "/api/command",
+                null
+              ],
+              [
+                "GET",
+                "/api/config",
+                null
+              ],
+              [
+                "GET",
+                "/api/experimental/job",
+                null
+              ],
+              [
+                "GET",
+                "/api/form",
+                null
+              ],
+              [
+                "GET",
+                "/api/integration",
+                null
+              ],
+              [
+                "GET",
+                "/api/location",
+                null
+              ],
+              [
+                "GET",
+                "/api/mcp",
+                null
+              ],
+              [
+                "GET",
+                "/api/mcp/resource",
+                null
+              ],
+              [
+                "GET",
+                "/api/model",
+                null
+              ],
+              [
+                "GET",
+                "/api/permission/request",
+                null
+              ],
+              [
+                "GET",
+                "/api/plugin",
+                null
+              ],
+              [
+                "GET",
+                "/api/provider",
+                null
+              ],
+              [
+                "GET",
+                "/api/reference",
+                null
+              ],
+              [
+                "GET",
+                "/api/session",
+                null
+              ],
+              [
+                "GET",
+                "/api/session/ses_a",
+                null
+              ],
+              [
+                "GET",
+                "/api/session/ses_a/inbox",
+                null
+              ],
+              [
+                "GET",
+                "/api/session/ses_a/message",
+                null
+              ],
+              [
+                "GET",
+                "/api/shell",
+                null
+              ],
+              [
+                "GET",
+                "/api/skill",
+                null
+              ],
+              [
+                "GET",
+                "/api/vcs",
+                null
+              ],
+              [
+                "POST",
+                "/api/rpc/opencode.goal/get",
+                {
+                  "input": {
+                    "sessionID": "ses_a"
+                  }
+                }
+              ]
+            ],
+            "writes": []
+          }
+        ]
+      }
+    }
+  }
+}

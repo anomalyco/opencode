@@ -282,6 +282,31 @@ describe("FileSystem", () => {
     }),
   )
 
+  it.effect("reports UnavailableError when environment.available is false regardless of spawner identity", () =>
+    Effect.gen(function* () {
+      const env = Environment.make(Environment.localID, makeMemoryDriver(), { available: false, path: path.posix })
+      const layer = LayerNode.compile(FileSystem.node, {
+        replacements: [
+          Location.node.replace(
+            Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make("/") }))),
+          ),
+          Environment.node.replace(Layer.succeed(Environment.Service, env)),
+        ],
+      })
+      yield* Effect.gen(function* () {
+        const filesystem = yield* FileSystem.Service
+        expect(yield* Effect.flip(filesystem.read({ path: RelativePath.make("a.txt") }))).toBeInstanceOf(
+          FileSystem.UnavailableError,
+        )
+        expect(yield* Effect.flip(filesystem.list())).toBeInstanceOf(FileSystem.UnavailableError)
+        expect(yield* Effect.flip(filesystem.find({ query: "a" }))).toBeInstanceOf(FileSystem.UnavailableError)
+        expect(yield* Effect.flip(filesystem.write({ path: "a.txt", data: new Uint8Array([1]) }))).toBeInstanceOf(
+          FileSystem.UnavailableError,
+        )
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
   it.effect(
     "reads, paginates chunks, lists, writes, and enforces lexical confinement over remote Environment.files",
     () =>

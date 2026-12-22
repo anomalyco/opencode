@@ -1,7 +1,7 @@
 export * as SessionInbox from "./inbox.js"
 
-import { and, asc, eq, or } from "drizzle-orm"
-import { Array, Context, DateTime, Effect, Layer, Schema } from "effect"
+import { and, asc, eq, inArray, or } from "drizzle-orm"
+import { absurd, Array, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
   Compaction,
@@ -22,12 +22,14 @@ import {
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import { SessionDoorbell } from "./doorbell.js"
+import { NotFoundError } from "./error.js"
 import { SessionEvent } from "./event.js"
 import { SessionBlob } from "./blob.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStored } from "./stored.js"
-import { SessionInboxTable, SessionMessageTable } from "./sql.js"
+import { SessionInboxTable, SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionHistory } from "./history.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -63,13 +65,12 @@ export type Promotable = "input" | "steer"
  */
 export type Reach = Promotable | "control"
 
-const decodeUser = Schema.decodeUnknownSync(UserPayload)
+const decodeItem = Schema.decodeUnknownSync(Item)
 const decodeMediaUser = Schema.decodeUnknownSync(MediaUserPayload)
 const decodeStoredUser = Schema.decodeUnknownSync(SessionStored.UserPayload)
 const encodeStoredUser = Schema.encodeSync(SessionStored.UserPayload)
 const decodeSynthetic = Schema.decodeUnknownSync(SyntheticPayload)
 const encodeSynthetic = Schema.encodeSync(SyntheticPayload)
-const decodeCompaction = Schema.decodeUnknownSync(CompactionPayload)
 const encodeCompaction = Schema.encodeSync(CompactionPayload)
 const decodeMove = Schema.decodeUnknownSync(MovePayload)
 const encodeMove = Schema.encodeSync(MovePayload)
@@ -86,37 +87,12 @@ function matches<Type extends Item["type"]>(
   return stored.sessionID === request.sessionID && stored.type === request.type
 }
 
-const fromRow = (row: typeof SessionInboxTable.$inferSelect): Info => {
-  const base = {
-    id: row.id,
-    sessionID: row.session_id,
-    time: { created: DateTime.makeUnsafe(row.time_created) },
-  }
-  if (row.type === "compaction")
-    return Compaction.make({
-      ...base,
-      type: "compaction",
-      payload: decodeCompaction(row.payload),
-      delivery: row.delivery,
-    })
-  if (row.type === "move")
-    return Move.make({ ...base, type: "move", payload: decodeMove(row.payload), delivery: row.delivery })
-  if (row.type === "user")
-    return User.make({
-      ...base,
-      type: "user",
-      payload: decodeUser(row.payload),
-      delivery: row.delivery,
-    })
-  if (row.type === "synthetic")
-    return Synthetic.make({
-      ...base,
-      type: "synthetic",
-      payload: decodeSynthetic(row.payload),
-      delivery: row.delivery,
-    })
-  throw new LifecycleConflict({ id: base.id })
-}
+const fromRow = (row: typeof SessionInboxTable.$inferSelect): Info => ({
+  id: row.id,
+  sessionID: row.session_id,
+  time: { created: DateTime.makeUnsafe(row.time_created) },
+  ...decodeItem(row),
+})
 
 export const find = Effect.fn("SessionInbox.find")(function* (db: DatabaseService, id: SessionMessage.ID) {
   const row = yield* db.select().from(SessionInboxTable).where(eq(SessionInboxTable.id, id)).get().pipe(Effect.orDie)
@@ -202,19 +178,28 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     return existing
   })
 
+  /**
+   * Admits pending work. `wake` rings the doorbell atomically with the admission; a reconciled
+   * duplicate never rings again, so replaying an outbox cannot revive a stopped Session.
+   */
   const admit = Effect.fn("SessionInbox.admit")(function* <Type extends Item["type"]>(request: {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly item: Item & { readonly type: Type }
+    readonly wake?: boolean
   }) {
     const existing = yield* reconcile({ ...request, type: request.item.type, delivery: request.item.delivery })
     if (existing !== undefined) return existing
     const admitted = yield* bus
-      .publish(SessionEvent.InboxEnqueued, {
-        inboxID: request.id,
-        sessionID: request.sessionID,
-        item: request.item,
-      })
+      .publish(
+        SessionEvent.InboxEnqueued,
+        {
+          inboxID: request.id,
+          sessionID: request.sessionID,
+          item: request.item,
+        },
+        request.wake ? { commit: () => SessionDoorbell.ring(db, request.sessionID) } : undefined,
+      )
       .pipe(
         Effect.map((event) =>
           Info.make({
@@ -224,12 +209,15 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
             ...request.item,
           }),
         ),
-        Effect.catchDefect((defect) =>
-          defect instanceof LifecycleConflict
-            ? find(db, request.id).pipe(
-                Effect.flatMap((stored) => (stored === undefined ? Effect.fail(defect) : Effect.succeed(stored))),
-              )
-            : Effect.die(defect),
+        Effect.catchDefect(
+          (defect): Effect.Effect<Info, LifecycleConflict | NotFoundError> =>
+            defect instanceof NotFoundError
+              ? Effect.fail(defect)
+              : defect instanceof LifecycleConflict
+                ? find(db, request.id).pipe(
+                    Effect.flatMap((stored) => (stored === undefined ? Effect.fail(defect) : Effect.succeed(stored))),
+                  )
+                : Effect.die(defect),
         ),
       )
     if (!matches(admitted, { ...request, type: request.item.type }))
@@ -237,27 +225,44 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     return admitted
   })
 
+  /** Admits a compaction request, coalescing with a pending one. Every accepted request rings the doorbell. */
   const admitCompaction = Effect.fn("SessionInbox.admitCompaction")(function* (input: {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly delivery: Delivery
+    readonly wake?: boolean
   }) {
+    const wake = input.wake ?? true
+    const coalesced = <A>(item: A) =>
+      (wake ? SessionDoorbell.ring(db, input.sessionID) : Effect.void).pipe(Effect.as(item))
     return yield* serialized(
       input.sessionID,
       Effect.gen(function* () {
         const exact = yield* find(db, input.id)
         if (exact) {
-          if (exact.type === "compaction" && exact.sessionID === input.sessionID) return exact
+          if (exact.type === "compaction" && exact.sessionID === input.sessionID) return yield* coalesced(exact)
           return yield* new LifecycleConflict({ id: input.id })
         }
         if (yield* promotedFromMessage(db, input.sessionID, input.id, input.delivery))
           return yield* new LifecycleConflict({ id: input.id })
-        const pending = (yield* list(db, input.sessionID)).find((item) => item.type === "compaction")
-        if (pending) return pending
+        const pending = yield* db
+          .select()
+          .from(SessionInboxTable)
+          .where(and(eq(SessionInboxTable.session_id, input.sessionID), eq(SessionInboxTable.type, "compaction")))
+          .orderBy(asc(SessionInboxTable.enqueued_seq))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        if (pending) {
+          const item = fromRow(pending)
+          if (item.type === "compaction") return yield* coalesced(item)
+          return yield* Effect.die(new Error(`Expected pending compaction ${pending.id}`))
+        }
         return yield* admit({
           id: input.id,
           sessionID: input.sessionID,
           item: { type: "compaction", payload: {}, delivery: input.delivery },
+          wake,
         })
       }),
     )
@@ -276,11 +281,15 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
   const steer = Effect.fn("SessionInbox.steer")((input: PendingRef) =>
     publishMutation(
       input,
-      bus.publish(SessionEvent.InboxDeliveryChanged, {
-        sessionID: input.sessionID,
-        inboxID: input.id,
-        delivery: "steer",
-      }),
+      bus.publish(
+        SessionEvent.InboxDeliveryChanged,
+        {
+          sessionID: input.sessionID,
+          inboxID: input.id,
+          delivery: "steer",
+        },
+        { commit: () => SessionDoorbell.ring(db, input.sessionID) },
+      ),
     ),
   )
 
@@ -332,6 +341,15 @@ export const projectAdmitted = Effect.fn("SessionInbox.projectAdmitted")(functio
     readonly timeCreated: number
   },
 ) {
+  // Abort the publish transaction with NotFoundError (via defect channel, matching LifecycleConflict)
+  // if the Session was removed concurrently, instead of dying on the session_inbox foreign-key constraint.
+  const session = yield* db
+    .select({ id: SessionTable.id })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, request.sessionID))
+    .get()
+    .pipe(Effect.orDie)
+  if (session === undefined) return yield* Effect.die(new NotFoundError({ sessionID: request.sessionID }))
   const message = yield* db
     .select({ id: SessionMessageTable.id })
     .from(SessionMessageTable)
@@ -341,7 +359,7 @@ export const projectAdmitted = Effect.fn("SessionInbox.projectAdmitted")(functio
   if (message !== undefined) return yield* Effect.die(new LifecycleConflict({ id: request.id }))
   const payload =
     request.item.type === "user"
-      ? encodeStoredUser(yield* SessionBlob.externalizePayload(db, request.item.payload))
+      ? encodeStoredUser(yield* SessionBlob.externalizePayload(request.item.payload))
       : request.item.type === "synthetic"
         ? encodeSynthetic(request.item.payload)
         : request.item.type === "compaction"
@@ -421,18 +439,18 @@ export const projectCancelled = Effect.fn("SessionInbox.projectCancelled")(funct
   yield* SessionBlob.releaseMessage(db, input.sessionID, input.id)
 })
 
-const projectDelivery = Effect.fn("SessionInbox.projectDelivery")(function* (
+export const projectDeliveryChanged = Effect.fn("SessionInbox.projectDeliveryChanged")(function* (
   db: DatabaseService,
-  input: PendingRef & { readonly from: Delivery; readonly to: Delivery },
+  input: PendingRef & { readonly delivery: Delivery },
 ) {
   const updated = yield* db
     .update(SessionInboxTable)
-    .set({ delivery: input.to })
+    .set({ delivery: input.delivery })
     .where(
       and(
         eq(SessionInboxTable.id, input.id),
         eq(SessionInboxTable.session_id, input.sessionID),
-        eq(SessionInboxTable.delivery, input.from),
+        eq(SessionInboxTable.delivery, input.delivery === "steer" ? "queue" : "steer"),
       ),
     )
     .returning({ id: SessionInboxTable.id })
@@ -440,15 +458,6 @@ const projectDelivery = Effect.fn("SessionInbox.projectDelivery")(function* (
     .pipe(Effect.orDie)
   if (!updated) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
 })
-
-export const projectDeliveryChanged = Effect.fn("SessionInbox.projectDeliveryChanged")(
-  (db: DatabaseService, input: PendingRef & { readonly delivery: Delivery }) =>
-    projectDelivery(db, {
-      ...input,
-      from: input.delivery === "steer" ? "queue" : "steer",
-      to: input.delivery,
-    }),
-)
 
 const listRows = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
@@ -461,6 +470,32 @@ const listRows = (db: DatabaseService, sessionID: SessionSchema.ID) =>
 
 export const list = Effect.fn("SessionInbox.list")(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
   return (yield* SessionBlob.hydrateInbox(db, yield* listRows(db, sessionID))).map(fromRow)
+})
+
+/** Promotable inbox rows across Sessions, oldest first by admission order. */
+export const listPromotable = Effect.fn("SessionInbox.listPromotable")(function* (
+  db: DatabaseService,
+  sessionIDs: ReadonlyArray<SessionSchema.ID>,
+) {
+  if (sessionIDs.length === 0) return []
+  const rows = yield* db
+    .select({
+      sessionID: SessionInboxTable.session_id,
+      type: SessionInboxTable.type,
+      delivery: SessionInboxTable.delivery,
+    })
+    .from(SessionInboxTable)
+    .where(
+      and(inArray(SessionInboxTable.session_id, sessionIDs), inArray(SessionInboxTable.type, ["user", "synthetic"])),
+    )
+    .orderBy(asc(SessionInboxTable.enqueued_seq))
+    .all()
+    .pipe(Effect.orDie)
+  return rows.flatMap((row) => {
+    if (row.type !== "user" && row.type !== "synthetic") return []
+    if (row.delivery !== "steer" && row.delivery !== "queue") return []
+    return [{ sessionID: row.sessionID, type: row.type, delivery: row.delivery }]
+  })
 })
 
 /** {@link list} for clients that fetch media themselves: files stored in `blob` stay `media:` refs. */
@@ -544,9 +579,29 @@ export function plan(pending: ReadonlyArray<Promotion>, reach: Reach): Boundary 
   return reach === "steer" ? { _tag: "Parked" } : { _tag: "Control", item: queued }
 }
 
-const isPrompt = (item: Promotion): item is Prompt => item.type === "user" || item.type === "synthetic"
+/** Whether a drain has work at this boundary. */
+export const drainable = (boundary: Boundary) => boundary._tag === "Control" || boundary._tag === "Promote"
 
-const isControl = (item: Promotion): item is Control => item.type === "compaction" || item.type === "move"
+/** The item this boundary handles first, if any. */
+export const head = (boundary: Boundary): Promotion | undefined =>
+  boundary._tag === "Control" ? boundary.item : boundary._tag === "Promote" ? boundary.items[0] : undefined
+
+const kind = (type: Item["type"]): "prompt" | "control" => {
+  switch (type) {
+    case "user":
+    case "synthetic":
+      return "prompt"
+    case "compaction":
+    case "move":
+      return "control"
+    default:
+      return absurd(type)
+  }
+}
+
+const isPrompt = (item: Promotion): item is Prompt => kind(item.type) === "prompt"
+
+const isControl = (item: Promotion): item is Control => kind(item.type) === "control"
 
 /** Reads the pending inbox and plans its next boundary. */
 export const boundary = Effect.fn("SessionInbox.boundary")(function* (
@@ -624,12 +679,7 @@ const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: Ses
     return promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items) : 0)
   })
 
-/**
- * Promotes pending input into visible messages and returns the promoted count,
- * or undefined when the runner must first handle a pending control.
- * Steered compaction takes priority over pending prompts, without crossing a move.
- * Only the "input" scope may fall through to one queued input.
- */
+/** The service's `promote`, for callers holding the database and bus. */
 export const promote = Effect.fn("SessionInbox.promote")(function* (
   db: DatabaseService,
   bus: Bus.Interface,

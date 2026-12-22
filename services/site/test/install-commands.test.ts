@@ -22,6 +22,13 @@ const text = /\.(tsx?|jsx?|css|md|mdx|txt|json|html|xml|webmanifest)$/
 // Stored GitHub data (script/github-snapshot.ts): past release notes may name OpenCode 1 packages
 // as history, not as an install command. The V1 docs are OpenCode 1's, so they install it.
 const exempt = (file: string) => file === "src/lib/github-snapshot.json" || file.startsWith("src/docs/v1/")
+// `opencode-ai` is also the Rust crate on crates.io (packages/ai-rs). Allow crate mentions in the
+// @opencode/ai docs and explicit Rust/Cargo lines while still blocking V1 npm/CLI installs.
+const rustCrate = (file: string, line: string) =>
+  file.startsWith("src/docs/content/build/ai/") ||
+  /(?:cargo add opencode-ai|opencode-ai\s*=|(?:crates\.io\/crates|docs\.rs)\/opencode-ai|@opencode\/ai and opencode-ai)/.test(
+    line,
+  )
 
 async function files() {
   const found = await Promise.all(
@@ -63,7 +70,13 @@ describe("install commands", () => {
             // Comments may name the OpenCode 1 packages to explain why the site doesn't.
             /^\s*(\/\/|\*|\/\*)/.test(line)
               ? []
-              : v1.filter((item) => item.pattern.test(line)).map((item) => `${file}:${index + 1} ${item.name}`),
+              : v1
+                  .filter(
+                    (item) =>
+                      item.pattern.test(line) &&
+                      !(item.name === "the opencode-ai npm package" && rustCrate(file, line)),
+                  )
+                  .map((item) => `${file}:${index + 1} ${item.name}`),
           ),
         ),
       )

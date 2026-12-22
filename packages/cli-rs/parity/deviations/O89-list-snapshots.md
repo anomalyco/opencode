@@ -10,17 +10,13 @@ TS also applies `permission.asked` and `form.created` for a session it already f
 `data.ts:1372-1378` have no check), so a late ask or form for a deleted session brings its permissions or forms back
 until the next read (model O9).
 
-**Rust.** Permissions and forms share one overlay (`state::Overlay`). Each list
-read takes a ticket when it starts and records an overlay of the changes that overtake it, in arrival order:
-
-- permissions: the asks and replies (events and local `permission_reply`) of its session;
-- forms: the forms created, replied to and cancelled (events and local `form_reply` and `form_cancel`) of its owner.
-  A global form read is per location and records only the global forms of that location; a settlement without a
-  location records into every global read.
+**Rust.** Permissions and forms share one overlay (`state::Overlay`). Each list read is of one location
+(O93-asks-by-location). It takes a ticket when it starts and records an overlay of the requests asked and answered
+since, by events and by this client, in arrival order.
 
 Only the read whose ticket is current publishes, as the snapshot with the overlay applied: settled entries are
-dropped, and new ones the snapshot lacks follow its own entries. A global form read replaces only the forms of the
-location the server answered for; global forms of other locations stay. The overlay holds at most 1,024 changes; past
+dropped, and new ones the snapshot lacks follow its own entries. It replaces only what waits at the location the server
+answered for. The overlay holds at most 1,024 changes; past
 that the read publishes nothing, keeps the event-applied list, and reads again, so the bound costs a
 read, never an entry. `permission.asked` and `form.created` for a session the store found missing are dropped.
 

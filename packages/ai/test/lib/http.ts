@@ -1,8 +1,8 @@
-import { Effect, Fiber, Layer, Ref } from "effect"
+import { Clock, Duration, Effect, Fiber, Layer, Option, Queue, Ref } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { LLMClient, RequestExecutor } from "../../src/route.js"
-import type { Service as LLMClientService } from "../../src/route/client.js"
+import { AI } from "../../src/effect.js"
+import { RequestExecutor } from "../../src/route/executor.js"
 import type { Service as RequestExecutorService } from "../../src/route/executor.js"
 
 export type HandlerInput = {
@@ -37,15 +37,40 @@ export const observe = (calls: Array<Call>, input: HandlerInput) =>
 export const json = (input: HandlerInput, value: unknown, init?: ResponseInit) =>
   input.respond(JSON.stringify(value), { ...init, headers: { "content-type": "application/json", ...init?.headers } })
 
-/** Fork the polling program, let the test clock cover `seconds` of polling, and join. */
+/**
+ * Run `program` on the test clock, reporting each sleep it starts. The program's requests finish on real promises, so
+ * a test can't know when it has reached its next sleep except by being told.
+ */
+export const watchSleeps = <A, E, R>(program: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const clock = yield* Clock.Clock
+    const sleeps = yield* Queue.unbounded<Duration.Duration>()
+    const watched: Clock.Clock = {
+      ...clock,
+      sleep: (duration) => Queue.offer(sleeps, duration).pipe(Effect.andThen(clock.sleep(duration))),
+    }
+    const fiber = yield* Effect.forkChild(program.pipe(Effect.provideService(Clock.Clock, watched)), {
+      startImmediately: true,
+    })
+    return { fiber, sleeps }
+  })
+
+/**
+ * Fork the polling program and join it, moving the test clock past each poll or retry gap as the program starts it.
+ * Sleeps longer than `seconds` are request and job timeouts that the test doesn't reach, so they don't move the clock.
+ */
 export const settle = <A, E, R>(program: Effect.Effect<A, E, R>, seconds: number) =>
   Effect.gen(function* () {
-    const fiber = yield* Effect.forkChild(program, { startImmediately: true })
-    for (let i = 0; i < seconds && fiber.pollUnsafe() === undefined; i++) {
-      yield* TestClock.withLive(Effect.sleep("1 millis"))
-      yield* TestClock.adjust("1 second")
+    const watched = yield* watchSleeps(program)
+    while (true) {
+      const slept = yield* Effect.raceFirst(
+        Fiber.await(watched.fiber).pipe(Effect.as(Option.none<Duration.Duration>())),
+        Queue.take(watched.sleeps).pipe(Effect.map(Option.some)),
+      )
+      if (Option.isNone(slept)) break
+      if (Duration.toSeconds(slept.value) <= seconds) yield* TestClock.adjust(slept.value)
     }
-    return yield* Fiber.join(fiber)
+    return yield* Fiber.join(watched.fiber)
   })
 
 export const handlerLayer = (handler: Handler): Layer.Layer<HttpClient.HttpClient> =>
@@ -64,7 +89,29 @@ export const handlerLayer = (handler: Handler): Layer.Layer<HttpClient.HttpClien
     ),
   )
 
-export type RuntimeEnv = RequestExecutorService | LLMClientService
+/** A `fetch` that answers through `handler`, for Promise clients built with `AI.make({ fetch })`. */
+export const handlerFetch = (handler: Handler): typeof globalThis.fetch =>
+  Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const web = new Request(input, init)
+      const text = await web.clone().text()
+      const request = HttpClientRequest.fromWeb(web)
+      const response = await Effect.runPromise(
+        handler({
+          request,
+          text,
+          respond: (body, init) => HttpClientResponse.fromWeb(request, new Response(body, init)),
+        }),
+      )
+      return Option.getOrThrow(HttpClientResponse.toWeb(response))
+    },
+    { preconnect: globalThis.fetch.preconnect },
+  )
+
+/** An HTTP client for tests that must not send HTTP. */
+export const noHttp = Layer.suspend(() => handlerLayer(() => Effect.die("unexpected HTTP request")))
+
+export type RuntimeEnv = RequestExecutorService | AI.Services
 
 export interface SystemError extends Error {
   readonly code: string
@@ -74,8 +121,7 @@ export const systemError = (code: string, message: string): SystemError => Objec
 
 export const runtimeLayer = (layer: Layer.Layer<HttpClient.HttpClient>): Layer.Layer<RuntimeEnv> => {
   const requestExecutorLayer = RequestExecutor.layer.pipe(Layer.provide(layer))
-  const llmClientLayer = LLMClient.layer.pipe(Layer.provide(requestExecutorLayer))
-  return Layer.mergeAll(requestExecutorLayer, llmClientLayer)
+  return Layer.mergeAll(requestExecutorLayer, AI.layerWith(layer))
 }
 
 const SSE_HEADERS = { "content-type": "text/event-stream" } as const

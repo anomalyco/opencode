@@ -114,7 +114,7 @@ fn prompt_command(node: &'static Spec, line: &mut Vec<String>, section: &str) ->
     if node.listed().next().is_none() {
         return Ok(());
     }
-    let listed: Vec<&'static Spec> = node.listed().collect();
+    let listed: Vec<&'static Spec> = node.listed().filter(|sub| !sub.own).collect();
     let index = Select {
         message: "Command".into(),
         choices: listed.iter().map(|sub| (sub.name.to_string(), Some(sub.description.to_string()))).collect(),
@@ -347,7 +347,7 @@ mod tests {
                 *checked += 1;
             }
         }
-        for (ts, sub) in ts["commands"].as_array().unwrap().iter().zip(node.commands) {
+        for (ts, sub) in ts["commands"].as_array().unwrap().iter().zip(node.commands.iter().filter(|sub| !sub.own)) {
             walk(ts, sub, checked);
         }
     }

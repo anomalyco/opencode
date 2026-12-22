@@ -16,7 +16,7 @@ describe("latest docs languages", () => {
     expect(docsLocaleHref("index", latestDocs, "en")).toBe("/docs/")
     expect(docsLocaleHref("config", latestDocs, "zh")).toBe("/zh/docs/config/")
     expect(docsLocaleHref("index", latestDocs, "ar")).toBe("/ar/docs/")
-    expect(docsLocaleHref("api", latestDocs, "zh")).toBe("/zh/docs/api")
+    expect(docsLocaleHref("build/api", latestDocs, "zh")).toBe("/zh/docs/build/api")
   })
 
   test("a page's Markdown twin and search index live in its language too", () => {

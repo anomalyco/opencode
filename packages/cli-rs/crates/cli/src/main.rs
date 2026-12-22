@@ -21,11 +21,16 @@ use std::process::ExitCode;
 use parse::Outcome;
 
 fn main() -> ExitCode {
+    // `mallopt` is MT-Unsafe, so the allocator is tuned before the log and signal threads start.
+    opencode_util::memory::tune();
     env::apply_no_proxy();
+    let resume_token = env::take_resume_token();
     // OpenSSH runs this binary as its askpass helper; that mode skips the CLI and its logs.
     if let Some(port) = askpass::port() {
         return ExitCode::from(askpass::run(&port));
     }
+    #[cfg(windows)]
+    commands::upgrade::sweep();
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // Bun decodes the arguments the same way, with U+FFFD for bytes that are not UTF-8. Nothing reads the raw
     // arguments again.
@@ -71,7 +76,7 @@ fn main() -> ExitCode {
     if let Some(server) = opencode_util::bundle::server() {
         log::info!(path = server.display().to_string().as_str(); "bundled server");
     }
-    let context = commands::Context { server: invocation.server.clone(), args };
+    let context = commands::Context { server: invocation.server.clone(), args, resume_token };
     let result = commands::run(&context, cli);
     if let Some(error) = result.as_ref().err().filter(|error| error.downcast_ref::<output::Exit>().is_none()) {
         log::error!(cause = format!("{error:#}").as_str(), args = logged.as_str(); "cli process failed");

@@ -6,11 +6,12 @@ import { Provider } from "@opencode/schema/provider"
 import { UsageLimits } from "@opencode/schema/usage-limits"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
-import { Context, Duration, Effect, Layer, Schema } from "effect"
+import { Context, Clock, Duration, Effect, Layer, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ConsoleAccess } from "./console-access.js"
 import type { Credential } from "./credential.js"
 import { Integration } from "./integration.js"
+import { ProviderRefresh } from "./plugin/provider/refresh.js"
 
 export const Info = UsageLimits.Info
 export type Info = UsageLimits.Info
@@ -31,6 +32,18 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const integrations = yield* Integration.Service
     const http = yield* HttpClient.HttpClient
+    const refreshes = yield* ProviderRefresh.Service
+    // A Console config fetched before the workspace subscribed to Go still lacks its provider, so the first read that
+    // reports Go asks the provider plugin to reload. Once a minute per workspace keeps checkout polling, which reads
+    // this every few seconds, from re-fetching while Console still lags behind the purchase.
+    const announced = new Map<string, number>()
+    const announce = Effect.fnUntraced(function* (workspaceID: string) {
+      const now = yield* Clock.currentTimeMillis
+      const last = announced.get(workspaceID)
+      if (last !== undefined && now - last < Duration.toMillis(Duration.minutes(1))) return
+      announced.set(workspaceID, now)
+      yield* refreshes.request("opencode")
+    })
 
     const get = Effect.fn("UsageLimits.get")(function* () {
       const connection = yield* integrations.connection.active(Integration.ID.make("opencode"))
@@ -51,6 +64,7 @@ export const layer = Layer.effect(
           orElse: () => Effect.fail(new UnavailableError({ message: "OpenCode Console usage limits timed out" })),
         }),
       )
+      if (go !== undefined) yield* announce(workspaceID)
       return {
         workspace: {
           id: workspaceID,
@@ -69,7 +83,7 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Integration.node, httpClient],
+  deps: [Integration.node, ProviderRefresh.node, httpClient],
 })
 
 // One budget as `GET /api/policies/current-budgets` describes it.
@@ -104,49 +118,45 @@ const GoUsage = Schema.Struct({ usage: Schema.Struct({ rolling: GoMeter, weekly:
 
 /** Every budget covering the member. Console refuses a service account's key with 403, and it has no budgets. */
 function readBudgets(http: HttpClient.HttpClient, server: string, credential: Credential.Key | Credential.OAuth) {
-  return HttpClient.withScope(http)
-    .execute(
-      HttpClientRequest.get(`${server}/api/policies/current-budgets`).pipe(
-        HttpClientRequest.acceptJson,
-        HttpClientRequest.setHeaders(ConsoleAccess.headers(credential)),
-      ),
-    )
-    .pipe(
-      Effect.flatMap((response) =>
-        response.status === 403
-          ? Effect.succeed([])
-          : HttpClientResponse.filterStatusOk(response).pipe(
-              Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(ConsoleBudget))),
-              Effect.map((budgets) =>
-                budgets.map((budget) => ({
-                  id: budget.ruleID,
-                  limit: Money.USD.make(budget.limitDollars),
-                  spent: Money.USD.make(budget.spentDollars),
-                  scope: budget.scope,
-                  per: budget.per,
-                  coverage: budget.coverage,
-                  models: budget.models.map((model) => ({
-                    providerID: Provider.ID.make(model.providerID),
-                    modelID: Model.ID.make(model.modelID),
-                    name: model.name,
-                    ...(model.spentDollars === undefined ? {} : { spent: Money.USD.make(model.spentDollars) }),
-                  })),
-                  vendors: budget.vendors.map((vendor) => vendor.name),
-                  ...(budget.inputPriceAtLeast === undefined
-                    ? {}
-                    : { inputPriceAtLeast: Money.USDPerMillionTokens.make(budget.inputPriceAtLeast) }),
-                  picked: budget.picked,
-                  shared: budget.shared,
-                  resetsAt: budget.resetsAt.getTime(),
+  return ConsoleAccess.request(http, {
+    url: `${server}/api/policies/current-budgets`,
+    headers: ConsoleAccess.headers(credential),
+  }).pipe(
+    Effect.flatMap((response) =>
+      response.status === 403
+        ? Effect.succeed([])
+        : HttpClientResponse.filterStatusOk(response).pipe(
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(ConsoleBudget))),
+            Effect.map((budgets) =>
+              budgets.map((budget) => ({
+                id: budget.ruleID,
+                limit: Money.USD.make(budget.limitDollars),
+                spent: Money.USD.make(budget.spentDollars),
+                scope: budget.scope,
+                per: budget.per,
+                coverage: budget.coverage,
+                models: budget.models.map((model) => ({
+                  providerID: Provider.ID.make(model.providerID),
+                  modelID: Model.ID.make(model.modelID),
+                  name: model.name,
+                  ...(model.spentDollars === undefined ? {} : { spent: Money.USD.make(model.spentDollars) }),
                 })),
-              ),
+                vendors: budget.vendors.map((vendor) => vendor.name),
+                ...(budget.inputPriceAtLeast === undefined
+                  ? {}
+                  : { inputPriceAtLeast: Money.USDPerMillionTokens.make(budget.inputPriceAtLeast) }),
+                picked: budget.picked,
+                shared: budget.shared,
+                resetsAt: budget.resetsAt.getTime(),
+              })),
             ),
-      ),
-      Effect.scoped,
-      Effect.mapError(
-        (error) => new UnavailableError({ message: `OpenCode Console budgets are unavailable: ${error.message}` }),
-      ),
-    )
+          ),
+    ),
+    Effect.scoped,
+    Effect.mapError(
+      (error) => new UnavailableError({ message: `OpenCode Console budgets are unavailable: ${error.message}` }),
+    ),
+  )
 }
 
 /**
