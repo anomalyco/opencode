@@ -32,6 +32,28 @@ await writeFile(registration + ".tmp", JSON.stringify({ id: crypto.randomUUID(),
 await rename(registration + ".tmp", registration)
 "#;
 
+const STATUS_SERVICE: &str = r#"
+import { rename, writeFile } from "node:fs/promises"
+const [registration, initial, pidArg] = process.argv.slice(2)
+const pid = pidArg === "self" ? process.pid : Number(pidArg)
+const modeFile = registration + ".mode"
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  async fetch(request) {
+    const path = new URL(request.url).pathname
+    if (path !== "/api/info") return new Response(null, { status: 404 })
+    const mode = await Bun.file(modeFile).text().catch(() => initial)
+    if (mode === "hang") return new Promise(() => {})
+    if (mode === "incompatible") return new Response(null, { status: 404 })
+    const status = mode === "ready" ? 200 : mode === "waiting" ? 503 : 500
+    return Response.json({ version: "fake", pid }, { status })
+  },
+})
+await writeFile(registration + ".tmp", JSON.stringify({ version: "fake", url: server.url.origin, pid }))
+await rename(registration + ".tmp", registration)
+"#;
+
 struct Sandbox {
     root: opencode_util::temp::TempDir,
 }
@@ -221,6 +243,93 @@ fn start_status_stop_and_restart() {
     assert!(sandbox.registration().is_none());
     assert_eq!(sandbox.requests(pid(&second)), ["SIGTERM"]);
     assert_eq!(text(&sandbox.run(&["service", "status"], &[]).stdout), "stopped\n");
+}
+
+fn mode_file(sandbox: &Sandbox) -> PathBuf {
+    let mut file = sandbox.path("state/opencode/service-local.json").into_os_string();
+    file.push(".mode");
+    file.into()
+}
+
+fn set_status_mode(sandbox: &Sandbox, mode: &str) {
+    let file = mode_file(sandbox);
+    let temp = sandbox.path("mode.tmp");
+    std::fs::write(&temp, mode).unwrap();
+    std::fs::rename(&temp, file).unwrap();
+}
+
+fn spawn_status_service(sandbox: &Sandbox, initial: &str, pid: &str) -> std::process::Child {
+    let registration = sandbox.path("state/opencode/service-local.json");
+    let _ = std::fs::remove_file(&registration);
+    let _ = std::fs::remove_file(mode_file(sandbox));
+    let script = sandbox.path("status-service.ts");
+    std::fs::write(&script, STATUS_SERVICE).unwrap();
+    let child = Command::new("bun")
+        .arg(&script)
+        .arg(&registration)
+        .arg(initial)
+        .arg(pid)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..500 {
+        if registration.exists() {
+            return child;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("status service did not register");
+}
+
+#[test]
+fn status_reports_live_states_and_stopped() {
+    let Some(sandbox) = Sandbox::new() else { return };
+    let status = || {
+        let output = sandbox.run(&["service", "status"], &[]);
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(text(&output.stderr), "");
+        text(&output.stdout)
+    };
+    assert_eq!(status(), "stopped\n");
+
+    let mut server = spawn_status_service(&sandbox, "ready", "self");
+    let registration = sandbox.registration().unwrap();
+    let live = pid(&registration);
+    let url = registration["url"].as_str().unwrap().to_owned();
+    assert_eq!(status(), format!("{url}\n"));
+    for (mode, expected) in [
+        ("waiting", format!("starting (pid {live})\n")),
+        ("failed", format!("failed (pid {live})\n")),
+        ("incompatible", format!("failed (pid {live})\n")),
+        ("hang", format!("unresponsive (pid {live})\n")),
+    ] {
+        set_status_mode(&sandbox, mode);
+        assert_eq!(status(), expected, "{mode}");
+    }
+    std::fs::write(
+        sandbox.path("state/opencode/service-local.json"),
+        serde_json::json!({ "version": "fake", "url": url, "pid": 2_147_483_647_u32 }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(status(), "stopped\n");
+    server.kill().unwrap();
+    server.wait().unwrap();
+
+    std::fs::write(sandbox.path("state/opencode/service-local.json"), "{").unwrap();
+    assert_eq!(status(), "stopped\n");
+    std::fs::remove_file(sandbox.path("state/opencode/service-local.json")).unwrap();
+    assert_eq!(status(), "stopped\n");
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    std::fs::write(
+        sandbox.path("state/opencode/service-local.json"),
+        serde_json::json!({ "version": "fake", "url": url, "pid": std::process::id() }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(status(), "stopped\n");
 }
 
 #[test]

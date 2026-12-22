@@ -2,7 +2,9 @@
 //! services, prefer one owned by the resolved `opencode` binary; otherwise prefer the newest. Discovery never
 //! modifies a registration or stops a service.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use futures_util::future::join_all;
 use opencode_api::transport::Transport;
@@ -11,7 +13,8 @@ use opencode_local::paths::Paths;
 use opencode_local::registration;
 use opencode_util::path::realpath;
 
-use crate::probe::{self, Decision, LocalService, REQUEST_TIMEOUT};
+use crate::probe::{self, Decision, LocalService, REQUEST_TIMEOUT, State};
+use crate::stop;
 use crate::ts_command::TsCommand;
 
 /// A service discovery found, and where it was registered.
@@ -22,6 +25,28 @@ pub struct Found {
     /// The channel the file name stands for: `latest` for `service.json`, else the part after
     /// `service-` (a legacy file shows its hash).
     pub channel: String,
+}
+
+/// The live state of the service registered for a channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Running(String),
+    Starting(u32),
+    Unresponsive(u32),
+    Failed(u32),
+    Stopped,
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Running(url) => formatter.write_str(url),
+            Self::Starting(pid) => write!(formatter, "starting (pid {pid})"),
+            Self::Unresponsive(pid) => write!(formatter, "unresponsive (pid {pid})"),
+            Self::Failed(pid) => write!(formatter, "failed (pid {pid})"),
+            Self::Stopped => formatter.write_str("stopped"),
+        }
+    }
 }
 
 /// Why no candidate was usable.
@@ -71,6 +96,28 @@ pub async fn discover_with(
         return ready.pop().ok_or(missing);
     }
     Ok(owner.pick(ready).await)
+}
+
+/// Reports the state of the service registered in `file` without starting one.
+pub async fn status(transport: &dyn Transport, file: &Path, timeout: Duration) -> Status {
+    let Some(registration) = registration::read(file) else { return Status::Stopped };
+    let probe = probe::probe(transport, &registration, timeout).await;
+    let service = probe.service.as_ref();
+    if let Some(service) = service {
+        if service.state == State::Ready && service.compatible {
+            return Status::Running(service.endpoint.url.clone());
+        }
+        if service.state == State::Waiting && service.compatible {
+            return Status::Starting(registration.pid);
+        }
+    }
+    if probe.timed_out && stop::running(registration.pid) {
+        return Status::Unresponsive(registration.pid);
+    }
+    if service.is_some_and(|service| service.state == State::Failed || !service.compatible) {
+        return Status::Failed(registration.pid);
+    }
+    Status::Stopped
 }
 
 /// Identifies the server binary by executable path, falling back to its reported version when no process matches.
@@ -504,6 +551,60 @@ mod tests {
         ]);
         let missing = found(&both, &paths, None).await.unwrap_err();
         assert_eq!(missing.pending, Some(paths.state.join("service-oc-x.json")));
+    }
+
+    #[tokio::test]
+    async fn status_classifies_ready_starting_failed_and_incompatible_services() {
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let file = paths.state.join("service.json");
+        let url = "http://127.0.0.1:1001";
+        let info = r#"{"version":"1.0.0","pid":1001}"#;
+        let cases = [
+            (Reply::json(200, info), Status::Running(url.to_owned())),
+            (Reply::json(503, info), Status::Starting(1001)),
+            (Reply::json(500, info), Status::Failed(1001)),
+            (Reply::json(404, "not json"), Status::Failed(1001)),
+            (Reply::Refused, Status::Stopped),
+        ];
+        for (reply, expected) in cases {
+            std::fs::write(
+                &file,
+                r#"{"id":"owner","version":"1.0.0","url":"http://127.0.0.1:1001","pid":1001,"password":"p"}"#,
+            )
+            .unwrap();
+            let server = Server::default().reply("http://127.0.0.1:1001/api/info", reply);
+            assert_eq!(status(&server, &file, Duration::from_millis(50)).await, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn status_reports_unresponsive_only_for_a_live_process_and_stopped_when_gone() {
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let file = paths.state.join("service.json");
+        let hanging = Server::default().reply("http://127.0.0.1:1001/api/info", Reply::Hang);
+        let live = std::process::id();
+        std::fs::write(&file, format!(r#"{{"version":"1.0.0","url":"http://127.0.0.1:1001","pid":{live}}}"#)).unwrap();
+        assert_eq!(status(&hanging, &file, Duration::from_millis(10)).await, Status::Unresponsive(live));
+
+        let dead = u32::MAX - 1;
+        std::fs::write(&file, format!(r#"{{"version":"1.0.0","url":"http://127.0.0.1:1001","pid":{dead}}}"#)).unwrap();
+        assert_eq!(status(&hanging, &file, Duration::from_millis(10)).await, Status::Stopped);
+
+        std::fs::write(&file, "{").unwrap();
+        assert_eq!(status(&hanging, &file, Duration::from_millis(10)).await, Status::Stopped);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(status(&hanging, &file, Duration::from_millis(10)).await, Status::Stopped);
+    }
+
+    #[test]
+    fn status_formats_each_live_state() {
+        assert_eq!(Status::Running("http://127.0.0.1:4096".to_owned()).to_string(), "http://127.0.0.1:4096");
+        assert_eq!(Status::Starting(7).to_string(), "starting (pid 7)");
+        assert_eq!(Status::Unresponsive(7).to_string(), "unresponsive (pid 7)");
+        assert_eq!(Status::Failed(7).to_string(), "failed (pid 7)");
+        assert_eq!(Status::Stopped.to_string(), "stopped");
     }
 
     #[test]
