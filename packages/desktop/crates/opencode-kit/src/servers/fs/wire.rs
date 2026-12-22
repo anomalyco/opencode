@@ -113,65 +113,6 @@ pub(super) fn parse_listing_bytes(bytes: &[u8]) -> Result<RawListing, String> {
     crate::json::from_slice(bytes).map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-struct DirOnlyEntry(Option<String>);
-#[cfg(target_arch = "wasm32")]
-impl SeqElement for DirOnlyEntry {
-    type Out = String;
-    fn into_out(self) -> Option<Self::Out> {
-        self.0
-    }
-}
-#[cfg(target_arch = "wasm32")]
-strict_map!('de, DirOnlyEntry, DirOnlyEntry(None), |map| {
-    let mut path = None;
-    let mut is_dir = false;
-    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-        match &*k {
-            "path" => path = map.next_value::<StrictLenientString>()?.0,
-            "type" => {
-                is_dir =
-                    map.next_value::<StrictLenientStr<'de>>()?.0.as_deref() == Some("directory");
-            }
-            _ => {
-                map.next_value::<StrictIgnored>()?;
-            }
-        }
-    }
-    Ok(DirOnlyEntry(if is_dir { path } else { None }))
-});
-
-#[cfg(target_arch = "wasm32")]
-#[derive(Default)]
-struct RawDirListing {
-    location: Option<String>,
-    dirs: Option<Vec<String>>,
-}
-#[cfg(target_arch = "wasm32")]
-strict_map!('de, RawDirListing, RawDirListing::default(), |map| {
-    let mut location = None;
-    let mut dirs = None;
-    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-        match &*k {
-            "location" => location = map.next_value::<LocationDir>()?.0,
-            "data" => dirs = map.next_value::<StrictOptSeq<DirOnlyEntry>>()?.0,
-            _ => {
-                map.next_value::<StrictIgnored>()?;
-            }
-        }
-    }
-    Ok(RawDirListing { location, dirs })
-});
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn parse_dir_paths_bytes(
-    bytes: &[u8],
-) -> Result<Option<(String, Vec<String>)>, String> {
-    crate::json::from_slice::<RawDirListing>(bytes)
-        .map(|r| r.location.zip(r.dirs))
-        .map_err(|e| e.to_string())
-}
-
 struct FindItem<const FILES_ONLY: bool>(Option<String>);
 impl<const FILES_ONLY: bool> SeqElement for FindItem<FILES_ONLY> {
     type Out = String;

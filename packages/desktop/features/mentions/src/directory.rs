@@ -8,10 +8,7 @@
 
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
-#[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::servers::fs::{Kind, completion_exact, completion_matches, completion_search};
-#[cfg(target_arch = "wasm32")]
-use opencode_kit::servers::fs::{CompletionSearch, completion_exact, completion_matches, list_dir_paths};
 use rune::machine::{Attempt, Effects, Seq};
 use rune::{Tx, WakeKey, Waker};
 
@@ -74,175 +71,24 @@ impl State {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn norm_drive(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let is_sep = |b: u8| b == b'/' || b == b'\\';
-    let mut out = String::with_capacity(input.len() + 1);
-    let start = if bytes.len() >= 2 && is_sep(bytes[0]) && is_sep(bytes[1]) && !bytes.get(2).copied().is_some_and(is_sep) {
-        out.push_str("//");
-        2
-    } else {
-        0
-    };
-    let mut prev_sep = false;
-    for ch in input[start..].chars() {
-        if ch == '/' || ch == '\\' {
-            if !prev_sep {
-                out.push('/');
-                prev_sep = true;
-            }
-        } else {
-            out.push(ch);
-            prev_sep = false;
-        }
-    }
-    let ob = out.as_bytes();
-    if ob.len() == 2 && ob[0].is_ascii_alphabetic() && ob[1] == b':' {
-        out.push('/');
-    }
-    out
-}
-
-#[cfg(target_arch = "wasm32")]
-fn root_prefix_len(norm: &str) -> usize {
-    if let Some(rest) = norm.strip_prefix("//") {
-        let mut parts = rest.split('/');
-        return match (parts.next(), parts.next()) {
-            (Some(server), Some(share)) if !server.is_empty() && !share.is_empty() => 3 + server.len() + share.len(),
-            _ => 2,
-        };
-    }
-    let b = norm.as_bytes();
-    if b.first() == Some(&b'/') {
-        return 1;
-    }
-    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/' {
-        return 3;
-    }
-    0
-}
-
-/// `wasm32`-only equivalent of `opencode_kit::servers::fs::absolute_path` kept local to
-/// `mentions_search` so `rune split` does not hoist `fs::{absolute_path, canonical, root}` into
-/// eager `shared.wasm` solely for `[mentions_search + remote_picker]`.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn picker_absolute_path(input: &str, current: &str) -> String {
-    let value = norm_drive(input);
-    let combined = if root_prefix_len(&value) > 0 {
-        value
-    } else {
-        let base = norm_drive(current);
-        let base_trim = if base.len() == root_prefix_len(&base) { base.as_str() } else { base.trim_end_matches('/') };
-        let rel_trim = value.trim_end_matches('/');
-        if base_trim.is_empty() {
-            rel_trim.to_owned()
-        } else if rel_trim.is_empty() {
-            base_trim.to_owned()
-        } else {
-            let mut joined = String::with_capacity(base_trim.len() + 1 + rel_trim.len());
-            joined.push_str(base_trim);
-            if !base_trim.ends_with('/') {
-                joined.push('/');
-            }
-            joined.push_str(rel_trim);
-            joined
-        }
-    };
-    let rlen = root_prefix_len(&combined);
-    let mut segs: Vec<&str> = Vec::new();
-    for part in combined[rlen..].split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                segs.pop();
-            }
-            p => segs.push(p),
-        }
-    }
-    let mut out = String::with_capacity(combined.len());
-    out.push_str(&combined[..rlen]);
-    for (i, seg) in segs.iter().enumerate() {
-        if i > 0 || (!out.is_empty() && !out.ends_with('/')) {
-            out.push('/');
-        }
-        out.push_str(seg);
-    }
-    if let [only] = segs.as_slice() {
-        let sb = only.as_bytes();
-        if sb.len() == 2 && sb[0].is_ascii_alphabetic() && sb[1] == b':' {
-            out.push('/');
-        }
-    }
-    out
-}
-
-#[cfg(target_arch = "wasm32")]
-fn picker_completion_scoped(query: &str, root: &str, prefix: &str) -> CompletionSearch {
-    let Some(separator) = query.rfind('/') else {
-        return CompletionSearch { directory: root.to_owned(), prefix: prefix.to_owned(), query: query.to_owned() };
-    };
-    let parent = &query[..=separator];
-    CompletionSearch { directory: picker_absolute_path(parent, root), prefix: [prefix, parent].concat(), query: query[separator + 1..].to_owned() }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn picker_completion_search(query: &str, directory: &str, home: &str) -> CompletionSearch {
-    if query == "~" {
-        return CompletionSearch { directory: home.to_owned(), prefix: "~/".to_owned(), query: String::new() };
-    }
-    if let Some(rest) = query.strip_prefix("~/") {
-        return picker_completion_scoped(rest, home, "~/");
-    }
-    if query.split('/').all(|s| s == "..") {
-        return CompletionSearch { directory: picker_absolute_path(query, directory), prefix: format!("{query}/"), query: String::new() };
-    }
-    if let Some(rest) = query.strip_prefix('/') {
-        let norm = norm_drive(directory);
-        let rlen = root_prefix_len(&norm);
-        return picker_completion_scoped(rest, if rlen == 0 { "/" } else { &norm[..rlen] }, "/");
-    }
-    picker_completion_scoped(query, directory, "")
-}
-
 /// The rows for `query`: the typed path itself when it names a directory with nothing left to
 /// match, then the directories under its parent matched by prefix. `None` when the server
 /// couldn't list the folder (the list keeps the last rows meanwhile).
 pub async fn rows(server: &Server, directory: &str, home: &str, query: &str) -> Option<Vec<String>> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let search = completion_search(query, directory, home);
-        let listing = server.list_directory(directory, &search.directory).await?;
-        let mut rows = Vec::new();
-        if let Some(exact) = completion_exact(query, &search) {
-            rows.push(exact);
-        }
-        rows.extend(
-            listing
-                .entries
-                .into_iter()
-                .filter(|entry| entry.kind == Kind::Directory && completion_matches(&entry.name, &search.query))
-                .map(|entry| format!("{}{}/", search.prefix, entry.name)),
-        );
-        Some(rows)
+    let search = completion_search(query, directory, home);
+    let listing = server.list_directory(directory, &search.directory).await?;
+    let mut rows = Vec::new();
+    if let Some(exact) = completion_exact(query, &search) {
+        rows.push(exact);
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let search = picker_completion_search(query, directory, home);
-        let (location, dirs) = list_dir_paths(server, directory, &search.directory).await?;
-        let mut rows = Vec::new();
-        if let Some(exact) = completion_exact(query, &search) {
-            rows.push(exact);
-        }
-        for path in dirs {
-            let absolute = picker_absolute_path(&path, &location);
-            let name = opencode_kit::path::basename(&absolute);
-            if completion_matches(name, &search.query) {
-                rows.push(format!("{}{name}/", search.prefix));
-            }
-        }
-        Some(rows)
-    }
+    rows.extend(
+        listing
+            .entries
+            .into_iter()
+            .filter(|entry| entry.kind == Kind::Directory && completion_matches(&entry.name, &search.query))
+            .map(|entry| format!("{}{}/", search.prefix, entry.name)),
+    );
+    Some(rows)
 }
 
 fn matches_host(host: &dyn MentionsHost) -> bool {
