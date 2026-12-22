@@ -566,9 +566,10 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             }
             for TicketEffect::Fetch(asked) in effects {
                 let resolve_local = target.is_sidecar();
+                let origin = crate::plugin_host::plugin::ResourceOrigin::capture(&half);
                 let (plugin, path, key) = (plugin.to_string(), path.clone(), key.clone());
                 let finish = move |answer: Result<Fetched, String>| -> crate::jobs::Apply {
-                    Box::new(move |s: &mut App, tx: &mut Tx| land(s, &plugin, &key, asked, answer, tx))
+                    Box::new(move |s: &mut App, tx: &mut Tx| land(s, &plugin, origin, &key, asked, answer, tx))
                 };
                 let fetch_from = move |srv: opencode_kit::client::Server| async move {
                     let srv = if resolve_local { super::fs_net_adapter::resolve_local_sidecar_blocking(Some(srv))? } else { srv };
@@ -765,13 +766,18 @@ fn evict_half_resources(
 fn land(
     app: &mut App,
     plugin: &str,
+    origin: crate::plugin_host::plugin::ResourceOrigin,
     key: &str,
     attempt: u64,
     answer: Result<Fetched, String>,
     tx: &mut Tx,
 ) {
-    let Some(half) = app.plugins.half(plugin) else { return };
+    let Some(half) = crate::plugin_host::plugin::resource_half(app, plugin, origin) else { return };
     let mut map = half.resources.borrow_mut();
+    if answer.is_err() && crate::plugin_host::plugin::drop_stale_failed_resource(app, &half, &mut map, key, attempt, origin.started_gen) {
+        tx.instant();
+        return;
+    }
     let Some(r) = map.get_mut(key) else { return };
     let landed_bytes = answer.as_ref().ok().map(approx_fetched_bytes);
     let prev_payload_gen = r.ticket.body().map(|b| b.payload_generation);

@@ -35,30 +35,41 @@ pub(super) fn resolve_local_sidecar_blocking(fallback: Option<Server>) -> Result
         return Err(NO_LOCAL_SERVER.into());
     }
     if sidecar::managed() {
-        if !sidecar::is_starting() && let Some(published) = sidecar::current() {
+        let starting = sidecar::is_starting();
+        if !starting && let Some(published) = sidecar::current() {
             return Ok(published.with_scope(ServerKey::SIDECAR));
         }
-        if sidecar::is_starting() || sidecar::bundled_probe_version().is_some() {
+        if starting || sidecar::bundled_probe_version().is_some() {
+            let pub_ver = sidecar::published_version();
             match sidecar::connection() {
                 Ok(actual) => return Ok(actual.with_scope(ServerKey::SIDECAR)),
                 Err(err) => {
-                    if !crate::servers::local_server_disabled()
-                        && sidecar::bundled_probe_version().is_none()
-                    {
-                        let mut plain = Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
-                        if let Some(pw) = std::env::var_os("OPENCODE_SERVER_PASSWORD")
-                            .and_then(|v| v.into_string().ok())
-                            .filter(|p| !p.is_empty())
+                    if !crate::servers::local_server_disabled() {
+                        if sidecar::published_version() != pub_ver
+                            && !sidecar::is_starting()
+                            && let Some(published) = sidecar::current()
                         {
-                            plain = plain.with_password(&pw);
+                            return Ok(published.with_scope(ServerKey::SIDECAR));
                         }
-                        if plain.reachable() {
-                            return Ok(plain.with_scope(ServerKey::SIDECAR));
+                        if sidecar::bundled_probe_version().is_none() {
+                            let mut plain = Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
+                            if let Some(pw) = std::env::var_os("OPENCODE_SERVER_PASSWORD")
+                                .and_then(|v| v.into_string().ok())
+                                .filter(|p| !p.is_empty())
+                            {
+                                plain = plain.with_password(&pw);
+                            }
+                            if plain.reachable() {
+                                return Ok(plain.with_scope(ServerKey::SIDECAR));
+                            }
                         }
                     }
                     return Err(err);
                 }
             }
+        }
+        if !crate::servers::local_server_disabled() && let Some(published) = sidecar::current() {
+            return Ok(published.with_scope(ServerKey::SIDECAR));
         }
     }
     fallback.ok_or_else(|| NO_LOCAL_SERVER.into())
