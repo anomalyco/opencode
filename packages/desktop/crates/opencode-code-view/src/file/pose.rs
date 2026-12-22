@@ -11,46 +11,18 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::El;
-use rune::present::{PopulatedRange, RetainedLayerId, RetainedLayerSpec, ScrollConfig};
 
 use super::state::CodeDocState;
 
-/// Whether a [`CodeViewer`](super::CodeViewer) is the route that may hold the window's
-/// `PoseOnly` scroll layer.
+/// Whether a [`CodeViewer`](super::CodeViewer) uses the narrow Files pilot wrapper.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PoseRoute {
     /// Every other viewer (docked and plugin `ui.codeView` tabs included): unchanged.
     #[default]
     Baseline,
-    /// The narrow Files source route. It always builds the stationary root and stage, so a
-    /// veto flipping on or off never changes the scroll container's place in the tree; the
-    /// layer attaches only while `Some`.
-    Pilot(Option<RetainedLayerId>),
-}
-
-impl PoseRoute {
-    /// Drops the layer unless the document is eligible and its line comments are quiet
-    /// (`notes_quiet` runs only for a pilot holding a layer).
-    pub(crate) fn certify(self, st: &CodeDocState, notes_quiet: impl FnOnce() -> bool) -> Self {
-        match self {
-            Self::Pilot(Some(id)) if st.pose_scroll_eligible() && notes_quiet() => {
-                Self::Pilot(Some(id))
-            }
-            Self::Pilot(_) => Self::Pilot(None),
-            Self::Baseline => Self::Baseline,
-        }
-    }
-
-    pub(crate) fn spec(self) -> Option<RetainedLayerSpec> {
-        match self {
-            // Rune resolves the populated range from the live `ScrollState`, as Files HTML does.
-            Self::Pilot(Some(id)) => Some(
-                RetainedLayerSpec::new(id)
-                    .with_scroll(ScrollConfig::vertical(PopulatedRange::default(), 0.0)),
-            ),
-            Self::Pilot(None) | Self::Baseline => None,
-        }
-    }
+    /// The narrow Files source route: builds the stationary root and stage wrapper so ownership
+    /// changes never move the scroll container's place in the tree.
+    Pilot,
 }
 
 /// The pilot's root: the stationary `bg_base` fill under a hard rectangular clip

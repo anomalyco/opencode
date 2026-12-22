@@ -26,20 +26,12 @@ pub(super) struct ControlsHooks<'a> {
 pub(super) fn wrap_timeline_scroll(
     p: &Pal,
     id: &str,
-    mut scroll: El,
+    scroll: El,
     top: f32,
     edge: f32,
-    layer_id: Option<rune::present::RetainedLayerId>,
     (fade_top, landing): (bool, bool),
 ) -> El {
-    if let Some(layer_id) = layer_id {
-        scroll = scroll.retained_layer(
-            rune::present::RetainedLayerSpec::new(layer_id).with_scroll(
-                rune::present::ScrollConfig::vertical(rune::present::PopulatedRange::default(), 0.0),
-            ),
-        );
-    }
-    scroll = scroll.scroll_bar_styled(crate::palette::scroll_bar(p).track_offset(top, 0.0).hover_target());
+    let scroll = scroll.scroll_bar_styled(crate::palette::scroll_bar(p).track_offset(top, 0.0).hover_target());
     let top_fade = (fade_top && !landing).then(|| {
         el().key("timeline-top-fade")
             .transition(rune::Transition::none())

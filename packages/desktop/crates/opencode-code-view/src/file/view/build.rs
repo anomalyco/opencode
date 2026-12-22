@@ -256,21 +256,13 @@ pub(super) fn build_code_view(
         .virtual_rows_version((st.keys_rev, sticky_x, a11y_active, st.web_syntax_version()));
     let list = ops.wire_visible_rows(list);
 
-    let pose = pose.certify(st, || pose_quiet);
     let scroll = with_prefixed_key(root_key, "-scroll", |k| col().key(k))
         .w_full()
         .grow(1.0)
         .min_h(0.0);
     let scroll = ops.wire_scroll_layout(scroll).scroll(ScrollSpec { stick_bottom: false });
     let scroll = if wrap {
-        // `El::retained_layer` goes on before `scroll_bar_styled` registers the native scroll
-        // chrome, as Files HTML's certified view does.
-        let scroll = scroll.child(list);
-        let scroll = match pose.spec().filter(|_| opencode_ui::scroller::use_legacy_retained_layer()) {
-            Some(spec) => scroll.retained_layer(spec),
-            None => scroll,
-        };
-        scroll.scroll_bar_styled(bar)
+        scroll.child(list).scroll_bar_styled(bar)
     } else {
         scroll
             .scroll_xy()
@@ -278,7 +270,7 @@ pub(super) fn build_code_view(
             .child(list)
             .scroll_bars_xy_styled(bar, bar.horizontal().track_offset(gutter_w, 0.0))
     };
-    let root = if let PoseRoute::Pilot(_) = pose {
+    let root = if pose == PoseRoute::Pilot {
         pilot_root(root_key.to_owned(), p.bg_base, scroll)
     } else {
         // The rows on `background-stronger`, the panel's own background under them.

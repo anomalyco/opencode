@@ -638,10 +638,9 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(s: &S, p: &Pal, id: &str, scrol
     let scroll = scroll
         .on_far_from_bottom_if(THRESHOLD, s.timeline_frame(), far::<S>(id))
         .on_at_bottom_if(at_end::<S>(id));
-    let layer_id = if !crate::timeline::EAGER_ROWS.get() { s.timeline_pose_layer_id(p, id) } else { None };
     let fade_top = top > 0.0 && !s.ends().recall.marks(id).has_clamped_sticky();
     let landing = fade_top && matches!(*s.media_store().header_fade, crate::images::viewer::HeaderFade::ImageLanding);
-    controls::wrap_timeline_scroll(p, id, scroll, top, edge, layer_id, (fade_top, landing))
+    controls::wrap_timeline_scroll(p, id, scroll, top, edge, (fade_top, landing))
 }
 
 /// The timeline `scroll` with the button and the `pills` (the subagent capsule, the todo pill)

@@ -40,7 +40,7 @@ mod wrap;
 pub use dividers::divider_runs;
 pub use fork_origin::ForkSource;
 pub use parts::*;
-pub use pose::{NEAR_TOP_PT, pose_layer_id};
+pub use pose::NEAR_TOP_PT;
 pub use projection::{
     Projection, ProjectionIter, TurnMeta, is_climbing as projection_climbing,
     poll as projection_poll, rows, wanted_for as projection_wanted_for,
