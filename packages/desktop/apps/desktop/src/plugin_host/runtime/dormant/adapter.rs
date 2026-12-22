@@ -3,27 +3,41 @@
 
 #![forbid(unsafe_code)]
 
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::cell::Cell;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+use std::cell::RefCell;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+use std::collections::BTreeMap;
+use std::collections::VecDeque;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use opencode_feature_plugin_dormancy::dormant::core;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use opencode_feature_plugin_dormancy::dormant::host::{
-    ActiveRoute, AppHalfFlags, BoolAction, ContribsTarget, DeferredPlugin, DormancyAction as A,
-    HostClock, HostQuery as Q, HostText, HostU64, NextDefer, PairQuery, PluginDormancyHost, PluginLife,
-    PluginSlot, QuiescentCleanKey, ReadMode, ReadSideEffect, ServerEvent, ServerSourceEntry,
-    SettingsPage, TimerQuery, TimingQuery, TranscriptProbe, VmScan, WarmthRefs, ZeroVmStamp,
+    ContribsTarget, DeferredPlugin, HostClock, PairQuery, PluginDormancyHost, PluginSlot,
+    TimerQuery, WarmthRefs,
+};
+use opencode_feature_plugin_dormancy::dormant::host::{
+    ActiveRoute, AppHalfFlags, BoolAction, DormancyAction as A, HostQuery as Q, HostText, HostU64,
+    NextDefer, PluginLife, QuiescentCleanKey, ReadMode, ReadSideEffect, ServerEvent,
+    ServerSourceEntry, SettingsPage, TimingQuery, TranscriptProbe, VmScan, ZeroVmStamp,
 };
 use opencode_plugin_runtime::contribs::Contribs;
-use opencode_plugin_runtime::dormant::{Asleep, Record, Records, Wait, record_kinds};
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+use opencode_plugin_runtime::dormant::{Asleep, Records, Wait};
+use opencode_plugin_runtime::dormant::{Record, record_kinds};
 use opencode_plugin_runtime::machines::{Life, LiveVm};
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use opencode_plugin_runtime::sources::Tier;
 use rune::{Tracked, Tx};
 
-use super::super::poll_state::{DormantWake, PluginPollSlot, plugin_quiescent_clean_due};
+use super::super::poll_state::plugin_quiescent_clean_due;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+use super::super::poll_state::{DormantWake, PluginPollSlot};
 use super::super::{
     app_half, boot, engine, event_wakes, first_screen, hot, lifecycle, plugin, precompile, sidecar,
     sources,
@@ -44,17 +58,19 @@ use crate::plugin_host::{
 use crate::settings::pages::Page;
 
 #[derive(Default)]
-struct NextDeferSlot(Cell<NextDefer>);
+pub(super) struct NextDeferSlot(pub(super) Cell<NextDefer>);
 
-static NEXT_DEFER: opencode_kernel::Slot<NextDeferSlot> = opencode_kernel::Slot::new();
+pub(super) static NEXT_DEFER: opencode_kernel::Slot<NextDeferSlot> = opencode_kernel::Slot::new();
 
 /// The window is closing: its dormant plugins' app halves are no longer listed for it.
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
 pub(super) fn close(host: &PluginHost) {
     host.dormant.precompile.clear_all();
     for id in host.dormant.asleep.keys() { core::release_app_half(id); }
 }
 
 /// Runs `f` on each dormant app half's recorded contributions, skipping currently running ones.
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
 pub(super) fn each_app_half<R>(f: impl FnMut(&str, &Contribs) -> Option<R>) -> Vec<R> {
     let running: Vec<String> = app_half::each(|a| Some(a.half.id.to_string()));
     core::each_app_half(&running, f)
@@ -106,10 +122,10 @@ impl App {
 }
 
 #[inline]
-fn plugins_untracked(app: &App) -> &PluginHost { &**Tracked::untracked(&app.plugins) }
+pub(super) fn plugins_untracked(app: &App) -> &PluginHost { &**Tracked::untracked(&app.plugins) }
 
 #[inline]
-fn plugins_ref(app: &App, mode: ReadMode) -> &PluginHost {
+pub(super) fn plugins_ref(app: &App, mode: ReadMode) -> &PluginHost {
     match mode {
         ReadMode::Tracked => &app.plugins,
         ReadMode::Untracked => &**Tracked::untracked(&app.plugins),
@@ -117,7 +133,7 @@ fn plugins_ref(app: &App, mode: ReadMode) -> &PluginHost {
 }
 
 #[inline]
-fn plugin_life(life: &Life) -> PluginLife {
+pub(super) fn plugin_life(life: &Life) -> PluginLife {
     match life {
         Life::Dormant => PluginLife::Dormant,
         Life::Loading => PluginLife::Loading,
@@ -129,10 +145,10 @@ fn plugin_life(life: &Life) -> PluginLife {
 }
 
 #[inline]
-fn cell_tv<T>(t: &Tracked<T>) -> (u64, u64) { (Tracked::id(t), Tracked::version(t)) }
+pub(super) fn cell_tv<T>(t: &Tracked<T>) -> (u64, u64) { (Tracked::id(t), Tracked::version(t)) }
 
 #[inline]
-fn slot_tv<T: 'static>(app: &App, slot: &'static opencode_kernel::Slot<T>) -> (u64, u64) {
+pub(super) fn slot_tv<T: 'static>(app: &App, slot: &'static opencode_kernel::Slot<T>) -> (u64, u64) {
     app.kernel.slots.try_tracked(slot).map_or((0, 0), cell_tv)
 }
 
@@ -205,14 +221,14 @@ fn has_visible_titlebar_item(app: &App, i: usize, id: &str) -> bool {
     c.titlebar_items.iter().any(|item| answers.iter().find(|(k, e)| *k == item.key && e.vm == vm).is_some_and(|(_, e)| e.value.is_some()))
 }
 
-fn embeds_tv(app: &App) -> (u64, u64) {
+pub(super) fn embeds_tv(app: &App) -> (u64, u64) {
     #[cfg(not(target_arch = "wasm32"))]
     { slot_tv(app, &EMBEDS) }
     #[cfg(target_arch = "wasm32")]
     { let _ = app; (0, 0) }
 }
 
-fn capture_zero_vm_stamp(app: &App, tx: &Tx, has_dormant_due: bool) -> ZeroVmStamp {
+pub(super) fn capture_zero_vm_stamp(app: &App, tx: &Tx, has_dormant_due: bool) -> ZeroVmStamp {
     let plugins = plugins_untracked(app);
     let flags = u8::from(App::settings_open(app))
         | (u8::from(App::narrow(app)) << 1)
@@ -243,7 +259,7 @@ fn capture_zero_vm_stamp(app: &App, tx: &Tx, has_dormant_due: bool) -> ZeroVmSta
     }
 }
 
-fn capture_quiescent_clean_key(app: &App, tx: &Tx, has_dormant_due: bool) -> QuiescentCleanKey {
+pub(super) fn capture_quiescent_clean_key(app: &App, tx: &Tx, has_dormant_due: bool) -> QuiescentCleanKey {
     let plugins = plugins_untracked(app);
     let flags = u16::from(plugins.dark.get())
         | (u16::from(plugins.window_blurred.get()) << 1)
@@ -270,7 +286,7 @@ fn capture_quiescent_clean_key(app: &App, tx: &Tx, has_dormant_due: bool) -> Qui
     }
 }
 
-fn scan_running_vms(app: &App) -> VmScan {
+pub(super) fn scan_running_vms(app: &App) -> VmScan {
     if lifecycle::running_vm_count(app) == 0 {
         return VmScan {
             has_running_vm: false, any_watches_raw_transcript: false,
@@ -339,7 +355,7 @@ fn host_queues_clean(app: &App, entry_epoch: u64, entry_store_gen: u64, dormant_
     embeds_clean && slots.try_untracked(&services::timeline::TIMELINE_NAV).is_none_or(|t| matches!(t.state, services::timeline::TimelineNavState::Idle))
 }
 
-fn earliest_window_timer_at(plugins: &PluginHost) -> Option<f64> {
+pub(super) fn earliest_window_timer_at(plugins: &PluginHost) -> Option<f64> {
     let mut earliest = None;
     for p in &plugins.list {
         if let Some(script) = p.script() && (p.half.adopted_vm.get().is_some() || script.vm_id().is_some()) {
@@ -349,9 +365,37 @@ fn earliest_window_timer_at(plugins: &PluginHost) -> Option<f64> {
     earliest
 }
 
-fn eval_query(app: &App, query: Q<'_>) -> bool {
-    match query {
+pub(super) fn eval_query_hot(app: &App, query: Q<'_>) -> Option<bool> {
+    Some(match query {
         Q::EngineFailed => engine::is_failed(app),
+        Q::AppHalfHasRunning => app_half::has_running(),
+        Q::AllowQuiesce => allow_quiesce(),
+        Q::MetricsFlagEnabled => lifecycle::metrics_flag_enabled(),
+        Q::SidecarHasPendingWork => sidecar::has_pending_work(app),
+        Q::CertQueuesClean { focused_pill } => App::plugin_cert_queues_clean(app, focused_pill),
+        Q::WatchedStampMatches(stamp) => crate::panels::plugin_watched_stamp_matches(app, stamp),
+        Q::TitlebarFocusMatches(pill) => plugins_untracked(app).titlebar_focus.as_deref() == pill,
+        Q::HostAskedUntracked => plugins_untracked(app).asked.get(),
+        Q::HostQueuesClean { entry_epoch, entry_store_gen, dormant_ready, timeline_anchor_synced } => {
+            host_queues_clean(app, entry_epoch, entry_store_gen, dormant_ready, timeline_anchor_synced)
+        }
+        _ => return None,
+    })
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn eval_query_cold(app: &App, query: Q<'_>) -> bool {
+    match query {
+        Q::EngineFailed
+        | Q::AppHalfHasRunning
+        | Q::AllowQuiesce
+        | Q::MetricsFlagEnabled
+        | Q::SidecarHasPendingWork
+        | Q::CertQueuesClean { .. }
+        | Q::WatchedStampMatches(_)
+        | Q::TitlebarFocusMatches(_)
+        | Q::HostAskedUntracked
+        | Q::HostQueuesClean { .. } => false,
         Q::DebugBarShown => first_screen::debug_bar_shown(),
         Q::MemoryLogActive => services::diag::memory_log_active(),
         Q::Headless => crate::headless(),
@@ -415,193 +459,255 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
             p.model_badges.get(id).is_some_and(|(_, m)| !m.is_empty()) || p.go_usage.contains_key(id)
         }
         Q::ThemeOwnedBy(id) => app.settings.theme.strip_prefix(id).is_some_and(|r| r.starts_with(':')),
-        Q::AppHalfHasRunning => app_half::has_running(),
         Q::AppHalfInFlightAsync(id) => app_half::each(|a| (&*a.half.id == id).then(|| a.half.has_in_flight_async())).into_iter().any(|b| b),
         Q::AppHalfIoBusy(id) => app_half::each(|a| (&*a.half.id == id).then(|| half_io_busy(&a.half))).into_iter().any(|b| b),
-        Q::AllowQuiesce => allow_quiesce(),
-        Q::MetricsFlagEnabled => lifecycle::metrics_flag_enabled(),
-        Q::SidecarHasPendingWork => sidecar::has_pending_work(app),
-        Q::CertQueuesClean { focused_pill } => App::plugin_cert_queues_clean(app, focused_pill),
-        Q::WatchedStampMatches(stamp) => crate::panels::plugin_watched_stamp_matches(app, stamp),
-        Q::TitlebarFocusMatches(pill) => plugins_untracked(app).titlebar_focus.as_deref() == pill,
-        Q::HostAskedUntracked => plugins_untracked(app).asked.get(),
-        Q::HostQueuesClean { entry_epoch, entry_store_gen, dormant_ready, timeline_anchor_synced } => {
-            host_queues_clean(app, entry_epoch, entry_store_gen, dormant_ready, timeline_anchor_synced)
-        }
     }
 }
 
+pub(super) fn active_route_server_key(app: &App) -> Option<&str> {
+    match Tracked::untracked(&app.route) {
+        crate::Route::Session { server, .. } => Some(server.as_str()),
+        crate::Route::Draft(tab_id) => Tracked::untracked(&app.tabs).iter().find(|t| t.id == *tab_id).map(|t| t.server.as_str()),
+        crate::Route::Home | crate::Route::Automations => None,
+    }
+}
+
+pub(super) fn eval_scalar_hot(app: &App, query: HostU64<'_>) -> Option<u64> {
+    Some(match query {
+        HostU64::Epoch => epoch(),
+        HostU64::StoreGen => services::store::generation(),
+        HostU64::GoalEpoch => event_wakes::goal_epoch(app),
+        HostU64::WakeSeq => plugins_untracked(app).wake_seq.load(Ordering::Acquire),
+        HostU64::MediaWakeSeq => plugins_untracked(app).media_wake_seq.load(Ordering::Acquire),
+        HostU64::RunningVmCount => u64::from(lifecycle::running_vm_count(app)),
+        _ => return None,
+    })
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn eval_scalar_cold(app: &App, query: HostU64<'_>) -> u64 {
+    match query {
+        HostU64::Epoch | HostU64::StoreGen | HostU64::GoalEpoch | HostU64::WakeSeq
+        | HostU64::MediaWakeSeq | HostU64::RunningVmCount => 0,
+        HostU64::PrecompileAvailableSlots => precompile::available_slots(app) as u64,
+        HostU64::PluginCount(mode) => plugins_ref(app, mode).list.len() as u64,
+        HostU64::DeferredLen(mode) => plugins_ref(app, mode).boot.later().len() as u64,
+        HostU64::WatchdogRetries(id) => u64::from(plugins_untracked(app).dormant.watchdog_retries.get(id).copied().unwrap_or(0)),
+    }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn text(app: &App, query: HostText) -> Option<&str> {
+    match query {
+        HostText::ActiveSessionId => App::active_session_id(app),
+        HostText::NarrowView => Some(App::narrow_view(app)),
+        HostText::MoreDrawnView => app.layout.narrow.more.drawn_view(),
+        HostText::ActiveRouteServerKey => active_route_server_key(app),
+    }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn timing(app: &App, query: TimingQuery<'_>) -> Option<Duration> {
+    match query {
+        TimingQuery::LaunchTraceHeld => crate::launch::trace::held(),
+        TimingQuery::IdleAfter => Some(crate::idle::AFTER),
+        TimingQuery::IdleQuietFor => Some(crate::idle::quiet_for()),
+        TimingQuery::PrecompilePoolWait(now) => precompile::pool_wait(app, now),
+        TimingQuery::PrecompileRemainingWait(id, now) => precompile::remaining_wait(app, id, now),
+    }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn plugin_record_hash(app: &App, index: usize, mode: ReadMode) -> Option<String> {
+    let p = &plugins_ref(app, mode).list[index];
+    sources::files_hash(&p.manifest.id, &p.origin, p.tier)
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn server_sources_all() -> Vec<ServerSourceEntry> {
+    server_sources::all().into_iter().map(|(plugin, _, rec)| ServerSourceEntry { plugin, id: rec.id, source: rec.source, state: rec.state }).collect()
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn app_half_entries(app: &App, id: &str) -> Vec<AppHalfFlags> {
+    let plugins = plugins_untracked(app);
+    app_half::each(|a| {
+        (&*a.half.id == id).then(|| {
+            let c = a.half.contribs.borrow();
+            let has_source = !c.server_sources.is_empty();
+            #[cfg(target_os = "macos")] let has_menubar = !c.menubar_items.is_empty();
+            #[cfg(not(target_os = "macos"))] let has_menubar = false;
+            drop(c);
+            AppHalfFlags { mcp_busy: mcp_tools_busy(plugins, &a.half), has_menubar, has_source }
+        })
+    })
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn active_settings_page(app: &App) -> Option<SettingsPage<'_>> {
+    let page = &app.kernel.slots.try_untracked(&crate::settings::SETTINGS_PAGES)?.page;
+    Some(match page {
+        Page::General => SettingsPage::General,
+        Page::Extensions => SettingsPage::Extensions,
+        Page::Shortcuts => SettingsPage::Shortcuts,
+        Page::Servers => SettingsPage::Servers,
+        Page::Plugin(key) => SettingsPage::Plugin(key.as_str()),
+        other => SettingsPage::Other(other.id()),
+    })
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn active_route_untracked(app: &App) -> ActiveRoute<'_> {
+    match Tracked::untracked(&app.route) {
+        crate::Route::Home => ActiveRoute::Home,
+        crate::Route::Automations => ActiveRoute::Automations,
+        crate::Route::Draft(id) => ActiveRoute::Draft(id.as_str()),
+        crate::Route::Session { id, .. } => ActiveRoute::Session(id.as_str()),
+    }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn transcript_probe(app: &App, session: &str) -> TranscriptProbe {
+    if Tracked::untracked(&app.transcripts).contains_key(session) {
+        TranscriptProbe::Loaded { version: App::own_transcript_version(app, session) }
+    } else if Tracked::untracked(&app.launch).cold_transcripts.contains_key(session) {
+        TranscriptProbe::ColdPreview
+    } else {
+        TranscriptProbe::Missing
+    }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn build_started_record(app: &App, index: usize) -> Option<(String, Record)> {
+    let p = &app.plugins.list[index];
+    let hash = sources::files_hash(&p.manifest.id, &p.origin, p.tier)?;
+    let id = p.manifest.id.clone();
+    let app_half = app_half::each(|a| (*a.half.id == *id).then(|| record_kinds(&a.half.contribs.borrow(), &["menubar_items", "mcp_tools"]))).into_iter().next().unwrap_or_default();
+    let mut signals: Vec<String> = p.script().and_then(LiveVm::vm_id).and_then(|v| {
+        p.half.signals.borrow().get(&v).map(|m| m.keys().filter(|n| !n.starts_with("ctx.") && !n.starts_with("editor.")).cloned().collect())
+    }).unwrap_or_default();
+    signals.sort();
+    signals.dedup();
+    Some((id, Record {
+        hash, locale: opencode_i18n::locale().id().to_owned(),
+        window: record_kinds(&p.half.contribs.borrow(), &[]), app: app_half,
+        events: p.half.events.borrow().iter().map(|(_, prefix, _, _)| prefix.clone()).collect(), signals,
+    }))
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn install_dormant_contribs(app: &App, index: usize, contribs: Contribs) -> String {
+    let p = &app.plugins.list[index];
+    let id = p.manifest.id.clone();
+    sources::intern_origin_icons(&id, &p.origin);
+    *p.half.contribs.borrow_mut() = contribs;
+    p.half.epoch.set(p.half.epoch.get() + 1);
+    contrib::bump();
+    if matches!(p.life, Life::Discovered) {
+        precompile::retain_origin(app, &id, &p.origin);
+    } else {
+        precompile::clear(app, &id);
+    }
+    id
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn filter_pending_events(app: &App, events: VecDeque<ServerEvent>) -> Vec<ServerEvent> {
+    let pending = app.plugins.events.borrow();
+    events.into_iter().filter(|e| !pending.iter().any(|p| p.0 == e.0 && p.1 == e.1 && (Arc::ptr_eq(&p.2, &e.2) || p.2 == e.2))).collect()
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn note_event(app: &App, event: ReadSideEffect) {
+    match event {
+        ReadSideEffect::DropEventValue(val) => drop_arc_value_off_ui(val),
+        ReadSideEffect::WakeWindow => if let Some(wake) = &*app.waker { wake(); },
+        ReadSideEffect::PrecompileStart { id, now } => precompile::start(app, &id, now),
+    }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn run(app: &mut App, action: A<'_>) {
+    match action {
+        A::WriteRecords { json, forget_old_file } => {
+            crate::storage::set(super::RECORDS.0, super::RECORDS.1, json);
+            if forget_old_file { super::forget_old_file(); }
+        }
+        #[cfg(target_arch = "wasm32")] A::MergeFreshRecords => boot::merge_fresh_dormant_records(app),
+        A::Drive { index, event } => drive(app, index, event),
+        A::MarkEngineExplicit => engine::mark_explicit(app),
+        A::ClearPluginContribs(i) => *app.plugins.list[i].half.contribs.borrow_mut() = Contribs::default(),
+        A::ClearPluginContribsById(id) => if let Some(half) = app.plugins.half(id) { *half.contribs.borrow_mut() = Contribs::default(); },
+        A::BumpEpoch => bump(),
+        A::BumpContribEpoch => contrib::bump(),
+        A::ForgetDesktopState(id) => {
+            precompile::clear(app, id);
+            app.plugins.dormant.active.forget(id);
+            app.plugins.clear_model_badges(id, None);
+            services::shaders::reap_plugin(app, id, None);
+            services::session::owners::reap_plugin(app, id, None);
+            services::mentions::clear_plugin(app, id);
+        }
+        A::ForgetActiveOnly(id) => plugins_untracked(app).dormant.active.forget(id),
+        A::DozeOwed => boot::doze_owed(app),
+        A::AdoptLaterForSession(s) => boot::adopt_later_for_session(app, s),
+        A::PruneMismatchedBadges => event_wakes::prune_mismatched_badges(app),
+        A::NoteGoalSlept => event_wakes::note_goal_slept(app),
+        A::PrecompileEvictLoaded => { let _evicted = precompile::evict_loaded(app); }
+        A::StopAppHalf(id) => app_half::stop(id),
+        #[cfg(not(target_arch = "wasm32"))] A::PurgeFreePagesSoft => crate::purge_free_pages_soft(),
+    }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn run_bool(app: &mut App, action: BoolAction<'_>) -> bool {
+    match action {
+        BoolAction::AdoptLaterKinds(kinds) => boot::adopt_later_kinds(app, kinds),
+        BoolAction::WakeShownPanePlugins => event_wakes::wake_shown_pane_plugins(app),
+        BoolAction::StartAppHalf(id) => lifecycle::start_app_half(app, id),
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 impl PluginDormancyHost for App {
     fn asleep(&self, mode: ReadMode) -> &BTreeMap<String, Asleep> { &plugins_ref(self, mode).dormant.asleep }
     fn asleep_mut(&mut self) -> &mut BTreeMap<String, Asleep> { &mut self.plugins.dormant.asleep }
     fn asked(&self, mode: ReadMode) -> &RefCell<Vec<(String, Wait)>> { &plugins_ref(self, mode).dormant.asked }
     fn records(&self, mode: ReadMode) -> &Records { &plugins_ref(self, mode).dormant.records }
     fn records_mut(&mut self) -> &mut Records { &mut self.plugins.dormant.records }
-
-    fn ensure_records_mut(&mut self) -> &mut Records {
-        let d = &mut self.plugins.dormant;
-        d.ensure_read();
-        &mut d.records
-    }
+    fn ensure_records_mut(&mut self) -> &mut Records { let d = &mut self.plugins.dormant; d.ensure_read(); &mut d.records }
     fn catch_up_mut(&mut self) -> &mut BTreeMap<String, Vec<ServerEvent>> { &mut self.plugins.dormant.catch_up }
     fn watchdog_retries_mut(&mut self) -> &mut BTreeMap<String, u8> { &mut self.plugins.dormant.watchdog_retries }
     fn idle_wake_untracked(&self) -> &DormantWake { &plugins_untracked(self).dormant.idle_wake }
     fn next_defer_cell(&self) -> Option<&Cell<NextDefer>> { self.kernel.slots.try_untracked(&NEXT_DEFER).map(|s| &s.0) }
     fn next_defer_cell_or_init(&mut self) -> &Cell<NextDefer> { &self.kernel.slots.get_or_default_untracked(&NEXT_DEFER).0 }
     fn poll_slot_untracked(&self) -> Option<&PluginPollSlot> { self.kernel.slots.try_untracked(&super::PLUGIN_POLL_STATE) }
-
-    fn warmth_untracked(&self) -> WarmthRefs<'_> {
-        let active = &plugins_untracked(self).dormant.active;
-        WarmthRefs { sweep: &active.sweep, warmth: &active.warmth, code_block_cache: &active.code_block_cache }
-    }
-
-    fn query(&self, query: Q<'_>) -> bool { eval_query(self, query) }
-
-    fn text(&self, query: HostText) -> Option<&str> {
-        match query {
-            HostText::ActiveSessionId => App::active_session_id(self),
-            HostText::NarrowView => Some(App::narrow_view(self)),
-            HostText::MoreDrawnView => self.layout.narrow.more.drawn_view(),
-            HostText::ActiveRouteServerKey => match Tracked::untracked(&self.route) {
-                crate::Route::Session { server, .. } => Some(server.as_str()),
-                crate::Route::Draft(tab_id) => Tracked::untracked(&self.tabs).iter().find(|t| t.id == *tab_id).map(|t| t.server.as_str()),
-                crate::Route::Home | crate::Route::Automations => None,
-            },
-        }
-    }
-
-    fn scalar(&self, query: HostU64<'_>) -> u64 {
-        match query {
-            HostU64::Epoch => epoch(),
-            HostU64::StoreGen => services::store::generation(),
-            HostU64::GoalEpoch => event_wakes::goal_epoch(self),
-            HostU64::WakeSeq => plugins_untracked(self).wake_seq.load(Ordering::Acquire),
-            HostU64::MediaWakeSeq => plugins_untracked(self).media_wake_seq.load(Ordering::Acquire),
-            HostU64::RunningVmCount => u64::from(lifecycle::running_vm_count(self)),
-            HostU64::PrecompileAvailableSlots => precompile::available_slots(self) as u64,
-            HostU64::PluginCount(mode) => plugins_ref(self, mode).list.len() as u64,
-            HostU64::DeferredLen(mode) => plugins_ref(self, mode).boot.later().len() as u64,
-            HostU64::WatchdogRetries(id) => u64::from(plugins_untracked(self).dormant.watchdog_retries.get(id).copied().unwrap_or(0)),
-        }
-    }
-
-    fn clock_secs(&self, query: HostClock) -> f64 {
-        match query {
-            HostClock::Window => *self.clock,
-            HostClock::AppHalfNow(now) => app_half::clock_now(now),
-        }
-    }
-
-    fn timing(&self, query: TimingQuery<'_>) -> Option<Duration> {
-        match query {
-            TimingQuery::LaunchTraceHeld => crate::launch::trace::held(),
-            TimingQuery::IdleAfter => Some(crate::idle::AFTER),
-            TimingQuery::IdleQuietFor => Some(crate::idle::quiet_for()),
-            TimingQuery::PrecompilePoolWait(now) => precompile::pool_wait(self, now),
-            TimingQuery::PrecompileRemainingWait(id, now) => precompile::remaining_wait(self, id, now),
-        }
-    }
-
-    fn pair(&self, query: PairQuery) -> (u64, u64) {
-        match query {
-            PairQuery::TranscriptCellTv => cell_tv(&self.transcripts),
-            PairQuery::SessionSignalVersion(id, ver) => self.transcript_edits.session_signal_version(id, ver),
-        }
-    }
-
-    fn plugin_slot(&self, index: usize, mode: ReadMode) -> PluginSlot<'_> {
-        let p = &plugins_ref(self, mode).list[index];
-        PluginSlot {
-            id: p.manifest.id.as_str(), tier: p.tier, life: plugin_life(&p.life),
-            has_app_half_manifest: p.manifest.app.is_some(),
-            supports_dormancy: sources::supports_dormancy(p.tier),
-        }
-    }
-
+    fn warmth_untracked(&self) -> WarmthRefs<'_> { let a = &plugins_untracked(self).dormant.active; WarmthRefs { sweep: &a.sweep, warmth: &a.warmth, code_block_cache: &a.code_block_cache } }
+    fn query(&self, query: Q<'_>) -> bool { match eval_query_hot(self, query) { Some(v) => v, None => eval_query_cold(self, query) } }
+    fn text(&self, query: HostText) -> Option<&str> { text(self, query) }
+    fn scalar(&self, query: HostU64<'_>) -> u64 { match eval_scalar_hot(self, query) { Some(v) => v, None => eval_scalar_cold(self, query) } }
+    fn clock_secs(&self, query: HostClock) -> f64 { match query { HostClock::Window => *self.clock, HostClock::AppHalfNow(now) => app_half::clock_now(now) } }
+    fn timing(&self, query: TimingQuery<'_>) -> Option<Duration> { timing(self, query) }
+    fn pair(&self, query: PairQuery) -> (u64, u64) { match query { PairQuery::TranscriptCellTv => cell_tv(&self.transcripts), PairQuery::SessionSignalVersion(id, ver) => self.transcript_edits.session_signal_version(id, ver) } }
+    fn plugin_slot(&self, index: usize, mode: ReadMode) -> PluginSlot<'_> { let p = &plugins_ref(self, mode).list[index]; PluginSlot { id: p.manifest.id.as_str(), tier: p.tier, life: plugin_life(&p.life), has_app_half_manifest: p.manifest.app.is_some(), supports_dormancy: sources::supports_dormancy(p.tier) } }
     fn find_plugin(&self, id: &str, mode: ReadMode) -> Option<usize> { plugins_ref(self, mode).find(id) }
-
-    fn plugin_record_hash(&self, index: usize, mode: ReadMode) -> Option<String> {
-        let p = &plugins_ref(self, mode).list[index];
-        sources::files_hash(&p.manifest.id, &p.origin, p.tier)
-    }
-
-    fn any_deferred(&self, mode: ReadMode, pred: &mut dyn FnMut(DeferredPlugin<'_>) -> bool) -> bool {
-        plugins_ref(self, mode).boot.later().iter().any(|f| pred(DeferredPlugin { id: f.manifest.id.as_str(), tier: f.tier }))
-    }
-
-    fn with_contribs(&self, target: ContribsTarget<'_>, mode: ReadMode, f: &mut dyn FnMut(&Contribs) -> bool) -> bool {
-        let plugins = plugins_ref(self, mode);
-        match target {
-            ContribsTarget::ById(id) => plugins.half(id).is_some_and(|h| f(&h.contribs.borrow())),
-            ContribsTarget::At(i) => f(&plugins.list[i].half.contribs.borrow()),
-        }
-    }
-
+    fn plugin_record_hash(&self, index: usize, mode: ReadMode) -> Option<String> { plugin_record_hash(self, index, mode) }
+    fn any_deferred(&self, mode: ReadMode, pred: &mut dyn FnMut(DeferredPlugin<'_>) -> bool) -> bool { plugins_ref(self, mode).boot.later().iter().any(|f| pred(DeferredPlugin { id: f.manifest.id.as_str(), tier: f.tier })) }
+    fn with_contribs(&self, target: ContribsTarget<'_>, mode: ReadMode, f: &mut dyn FnMut(&Contribs) -> bool) -> bool { let p = plugins_ref(self, mode); match target { ContribsTarget::ById(id) => p.half(id).is_some_and(|h| f(&h.contribs.borrow())), ContribsTarget::At(i) => f(&p.list[i].half.contribs.borrow()) } }
     fn source_contributions(&self, id: &str) -> &'static [&'static str] { sources::contributions(id) }
-
-    fn server_sources_all(&self) -> Vec<ServerSourceEntry> {
-        server_sources::all().into_iter().map(|(plugin, _, rec)| ServerSourceEntry { plugin, id: rec.id, source: rec.source, state: rec.state }).collect()
-    }
-
+    fn server_sources_all(&self) -> Vec<ServerSourceEntry> { server_sources_all() }
     fn running_app_half_ids(&self) -> Vec<String> { app_half::each(|a| Some(a.half.id.to_string())) }
     fn bundled_app_half_ids(&self) -> Vec<Rc<str>> { app_half::each(|a| (a.half.tier == Tier::Bundled).then(|| a.half.id.clone())) }
-
-    fn app_half_entries(&self, id: &str) -> Vec<AppHalfFlags> {
-        let plugins = plugins_untracked(self);
-        app_half::each(|a| {
-            (&*a.half.id == id).then(|| {
-                let c = a.half.contribs.borrow();
-                let has_source = !c.server_sources.is_empty();
-                #[cfg(target_os = "macos")]
-                let has_menubar = !c.menubar_items.is_empty();
-                #[cfg(not(target_os = "macos"))]
-                let has_menubar = false;
-                drop(c);
-                AppHalfFlags { mcp_busy: mcp_tools_busy(plugins, &a.half), has_menubar, has_source }
-            })
-        })
-    }
-
+    fn app_half_entries(&self, id: &str) -> Vec<AppHalfFlags> { app_half_entries(self, id) }
     fn evict_app_half_compiled(&self, keep: &dyn Fn(&str) -> bool) -> usize { app_half::evict_compiled(keep) }
-
-    fn active_settings_page(&self) -> Option<SettingsPage<'_>> {
-        let page = &self.kernel.slots.try_untracked(&crate::settings::SETTINGS_PAGES)?.page;
-        Some(match page {
-            Page::General => SettingsPage::General,
-            Page::Extensions => SettingsPage::Extensions,
-            Page::Shortcuts => SettingsPage::Shortcuts,
-            Page::Servers => SettingsPage::Servers,
-            Page::Plugin(key) => SettingsPage::Plugin(key.as_str()),
-            other => SettingsPage::Other(other.id()),
-        })
-    }
-
-    fn active_route_untracked(&self) -> ActiveRoute<'_> {
-        match Tracked::untracked(&self.route) {
-            crate::Route::Home => ActiveRoute::Home,
-            crate::Route::Automations => ActiveRoute::Automations,
-            crate::Route::Draft(id) => ActiveRoute::Draft(id.as_str()),
-            crate::Route::Session { id, .. } => ActiveRoute::Session(id.as_str()),
-        }
-    }
-
+    fn active_settings_page(&self) -> Option<SettingsPage<'_>> { active_settings_page(self) }
+    fn active_route_untracked(&self) -> ActiveRoute<'_> { active_route_untracked(self) }
     fn shown_panel_tabs(&self, session: &str) -> Vec<(&str, &str)> { first_screen::shown_panel_tabs(self, session) }
-
-    fn transcript_probe(&self, session: &str) -> TranscriptProbe {
-        if Tracked::untracked(&self.transcripts).contains_key(session) {
-            TranscriptProbe::Loaded { version: App::own_transcript_version(self, session) }
-        } else if Tracked::untracked(&self.launch).cold_transcripts.contains_key(session) {
-            TranscriptProbe::ColdPreview
-        } else {
-            TranscriptProbe::Missing
-        }
-    }
-
+    fn transcript_probe(&self, session: &str) -> TranscriptProbe { transcript_probe(self, session) }
     fn capture_zero_vm_stamp(&self, tx: &Tx, has_dormant_due: bool) -> ZeroVmStamp { capture_zero_vm_stamp(self, tx, has_dormant_due) }
     fn capture_quiescent_clean_key(&self, tx: &Tx, has_dormant_due: bool) -> QuiescentCleanKey { capture_quiescent_clean_key(self, tx, has_dormant_due) }
     fn scan_running_vms(&self) -> VmScan { scan_running_vms(self) }
     fn render_anchor_state(&self) -> (u64, bool) { services::timeline::render_anchor_state(self) }
-
     fn capture_running_vm_cells(&self) -> [(u64, u64); 10] {
         [
             cell_tv(&self.plugins), cell_tv(&self.route), cell_tv(&self.tabs),
@@ -611,104 +717,13 @@ impl PluginDormancyHost for App {
             slot_tv(self, &AUX_MANAGER), embeds_tv(self), slot_tv(self, &services::timeline::TIMELINE_NAV),
         ]
     }
-
-    fn timer_deadline(&self, query: TimerQuery) -> Option<f64> {
-        match query {
-            TimerQuery::EarliestWindow => earliest_window_timer_at(plugins_untracked(self)),
-            TimerQuery::AppHalfNext => app_half::next_timer_at(),
-        }
-    }
-
-    fn app_half_probe_idle(&self, app_now: f64, entry_epoch: u64, entry_store_gen: u64) -> (bool, Option<f64>) {
-        app_half::probe_idle(self, app_now, entry_epoch, entry_store_gen)
-    }
-
-    fn build_started_record(&self, index: usize) -> Option<(String, Record)> {
-        let p = &self.plugins.list[index];
-        let hash = sources::files_hash(&p.manifest.id, &p.origin, p.tier)?;
-        let id = p.manifest.id.clone();
-        let app_half = app_half::each(|a| (*a.half.id == *id).then(|| record_kinds(&a.half.contribs.borrow(), &["menubar_items", "mcp_tools"]))).into_iter().next().unwrap_or_default();
-        let mut signals: Vec<String> = p.script().and_then(LiveVm::vm_id).and_then(|v| {
-            p.half.signals.borrow().get(&v).map(|m| m.keys().filter(|n| !n.starts_with("ctx.") && !n.starts_with("editor.")).cloned().collect())
-        }).unwrap_or_default();
-        signals.sort();
-        signals.dedup();
-        Some((id, Record {
-            hash, locale: opencode_i18n::locale().id().to_owned(),
-            window: record_kinds(&p.half.contribs.borrow(), &[]), app: app_half,
-            events: p.half.events.borrow().iter().map(|(_, prefix, _, _)| prefix.clone()).collect(), signals,
-        }))
-    }
-
-    fn install_dormant_contribs(&self, index: usize, contribs: Contribs) -> String {
-        let p = &self.plugins.list[index];
-        let id = p.manifest.id.clone();
-        sources::intern_origin_icons(&id, &p.origin);
-        *p.half.contribs.borrow_mut() = contribs;
-        p.half.epoch.set(p.half.epoch.get() + 1);
-        contrib::bump();
-        if matches!(p.life, Life::Discovered) {
-            precompile::retain_origin(self, &id, &p.origin);
-        } else {
-            precompile::clear(self, &id);
-        }
-        id
-    }
-
-    fn filter_pending_events(&self, events: VecDeque<ServerEvent>) -> Vec<ServerEvent> {
-        let pending = self.plugins.events.borrow();
-        events.into_iter().filter(|e| !pending.iter().any(|p| p.0 == e.0 && p.1 == e.1 && (Arc::ptr_eq(&p.2, &e.2) || p.2 == e.2))).collect()
-    }
-
-    fn note_event(&self, event: ReadSideEffect) {
-        match event {
-            ReadSideEffect::DropEventValue(val) => drop_arc_value_off_ui(val),
-            ReadSideEffect::WakeWindow => if let Some(wake) = &*self.waker { wake(); },
-            ReadSideEffect::PrecompileStart { id, now } => precompile::start(self, &id, now),
-        }
-    }
-
+    fn timer_deadline(&self, query: TimerQuery) -> Option<f64> { match query { TimerQuery::EarliestWindow => earliest_window_timer_at(plugins_untracked(self)), TimerQuery::AppHalfNext => app_half::next_timer_at() } }
+    fn app_half_probe_idle(&self, app_now: f64, entry_epoch: u64, entry_store_gen: u64) -> (bool, Option<f64>) { app_half::probe_idle(self, app_now, entry_epoch, entry_store_gen) }
+    fn build_started_record(&self, index: usize) -> Option<(String, Record)> { build_started_record(self, index) }
+    fn install_dormant_contribs(&self, index: usize, contribs: Contribs) -> String { install_dormant_contribs(self, index, contribs) }
+    fn filter_pending_events(&self, events: VecDeque<ServerEvent>) -> Vec<ServerEvent> { filter_pending_events(self, events) }
+    fn note_event(&self, event: ReadSideEffect) { note_event(self, event); }
     fn adopt_asked_later(&mut self, asked: Vec<(String, Wait)>, tx: &mut Tx) -> bool { boot::adopt_asked_later(self, asked, tx) }
-
-    fn run(&mut self, action: A<'_>) {
-        match action {
-            A::WriteRecords { json, forget_old_file } => {
-                crate::storage::set(super::RECORDS.0, super::RECORDS.1, json);
-                if forget_old_file { super::forget_old_file(); }
-            }
-            #[cfg(target_arch = "wasm32")]
-            A::MergeFreshRecords => boot::merge_fresh_dormant_records(self),
-            A::Drive { index, event } => drive(self, index, event),
-            A::MarkEngineExplicit => engine::mark_explicit(self),
-            A::ClearPluginContribs(i) => *self.plugins.list[i].half.contribs.borrow_mut() = Contribs::default(),
-            A::ClearPluginContribsById(id) => if let Some(half) = self.plugins.half(id) { *half.contribs.borrow_mut() = Contribs::default(); },
-            A::BumpEpoch => bump(),
-            A::BumpContribEpoch => contrib::bump(),
-            A::ForgetDesktopState(id) => {
-                precompile::clear(self, id);
-                self.plugins.dormant.active.forget(id);
-                self.plugins.clear_model_badges(id, None);
-                services::shaders::reap_plugin(self, id, None);
-                services::session::owners::reap_plugin(self, id, None);
-                services::mentions::clear_plugin(self, id);
-            }
-            A::ForgetActiveOnly(id) => plugins_untracked(self).dormant.active.forget(id),
-            A::DozeOwed => boot::doze_owed(self),
-            A::AdoptLaterForSession(s) => boot::adopt_later_for_session(self, s),
-            A::PruneMismatchedBadges => event_wakes::prune_mismatched_badges(self),
-            A::NoteGoalSlept => event_wakes::note_goal_slept(self),
-            A::PrecompileEvictLoaded => { let _ = precompile::evict_loaded(self); }
-            A::StopAppHalf(id) => app_half::stop(id),
-            #[cfg(not(target_arch = "wasm32"))]
-            A::PurgeFreePagesSoft => crate::purge_free_pages_soft(),
-        }
-    }
-
-    fn run_bool(&mut self, action: BoolAction<'_>) -> bool {
-        match action {
-            BoolAction::AdoptLaterKinds(kinds) => boot::adopt_later_kinds(self, kinds),
-            BoolAction::WakeShownPanePlugins => event_wakes::wake_shown_pane_plugins(self),
-            BoolAction::StartAppHalf(id) => lifecycle::start_app_half(self, id),
-        }
-    }
+    fn run(&mut self, action: A<'_>) { run(self, action); }
+    fn run_bool(&mut self, action: BoolAction<'_>) -> bool { run_bool(self, action) }
 }
