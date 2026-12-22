@@ -51,7 +51,8 @@ export const search = Effect.fn("ClaudeWebSearch.search")(function* (input: {
           tools: ["WebSearch"],
           allowedTools: ["WebSearch"],
           persistSession: false,
-          // The results arrive within the first turn. Claude Code holds them back while a second turn writes an answer.
+          // The results arrive in the first turn. A second one would write an answer nobody reads, and the SDK waits up to
+          // 2 seconds for claude to exit before the search returns.
           maxTurns: 1,
         },
       })
@@ -67,7 +68,6 @@ export const search = Effect.fn("ClaudeWebSearch.search")(function* (input: {
         }
         throw new Error("Claude finished without searching the web")
       }),
-    // Closing as soon as the results arrive skips Claude's own answer. The model that asked reads the results itself.
     (session) => Effect.sync(() => session.close()),
   ).pipe(
     // opencode sets no limit on a search provider, so a stuck claude would hold the tool call forever
