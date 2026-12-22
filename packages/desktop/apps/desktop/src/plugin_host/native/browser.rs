@@ -25,7 +25,7 @@ use {
     std::hash::{Hash, Hasher},
     std::rc::Rc,
     std::time::Duration,
-    tab::{later, read_tab, tab},
+    tab::{later, tab},
 };
 
 #[cfg(not(target_arch = "wasm32"))]
