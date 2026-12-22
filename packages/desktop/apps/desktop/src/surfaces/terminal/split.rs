@@ -191,10 +191,7 @@ pub(super) fn register_global_hooks() {
     let _ = PERSIST_FLUSH.set(feat::persist::flush);
     let _ = SET_CUSTOM_FONT.set(feat::set_custom_font);
     #[cfg(target_arch = "wasm32")]
-    {
-        feat::split_bridge::install_core_for::<App>();
-        feat::split_bridge::install_for::<App>();
-    }
+    feat::split_bridge::install_for::<App>();
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
