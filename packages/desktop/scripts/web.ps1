@@ -620,18 +620,54 @@ if (-not $NoBuild) {
         $savedBytes = $beforeBytes - $afterBytes
         $savedPct = if ($beforeBytes -gt 0) { 100.0 * $savedBytes / $beforeBytes } else { 0.0 }
         Write-Host ("wasm-opt -Oz --converge (main): {0:N0} -> {1:N0} bytes ({2:N0} bytes, {3:N2} MB / {4:N1}% saved)" -f $beforeBytes, $afterBytes, $savedBytes, ($savedBytes / 1MB), $savedPct)
-        foreach ($rel in $chunkRels) {
-          $chunkPath = Join-Path $splitStage $rel
-          $chunkTmp = "$chunkPath.opt"
-          $chunkBefore = (Get-Item -LiteralPath $chunkPath).Length
-          $chunkOptArgs = @('-Oz', '--converge')
-          if ($Names) { $chunkOptArgs += '-g' }
-          $chunkOptArgs += $wasmOptFeatures + @('-o', $chunkTmp, $chunkPath)
-          & $wasmOpt @chunkOptArgs
-          if ($LASTEXITCODE) { throw "wasm-opt failed on $rel ($LASTEXITCODE)" }
-          $chunkAfter = (Get-Item -LiteralPath $chunkTmp).Length
-          Move-Item -Force -LiteralPath $chunkTmp -Destination $chunkPath
-          Write-Host ("wasm-opt -Oz --converge ({0}): {1:N0} -> {2:N0} bytes" -f $rel, $chunkBefore, $chunkAfter)
+        if ($chunkRels.Count -gt 0) {
+          $chunkBaseArgs = @('-Oz', '--converge')
+          if ($Names) { $chunkBaseArgs += '-g' }
+          $chunkBaseArgs += $wasmOptFeatures
+          $chunkResults = [System.Collections.Concurrent.ConcurrentBag[psobject]]::new()
+          $chunkRels | ForEach-Object -Parallel {
+            $ErrorActionPreference = 'Stop'
+            $rel = $_
+            $chunkPath = Join-Path $using:splitStage $rel
+            $chunkTmp = "$chunkPath.opt"
+            $optExe = $using:wasmOpt
+            $baseArgs = $using:chunkBaseArgs
+            $results = $using:chunkResults
+            try {
+              $chunkBefore = (Get-Item -LiteralPath $chunkPath).Length
+              $chunkOptArgs = @($baseArgs) + @('-o', $chunkTmp, $chunkPath)
+              & $optExe @chunkOptArgs
+              if ($LASTEXITCODE) { throw "wasm-opt failed on $rel ($LASTEXITCODE)" }
+              $chunkAfter = (Get-Item -LiteralPath $chunkTmp).Length
+              Move-Item -Force -LiteralPath $chunkTmp -Destination $chunkPath
+              $results.Add([pscustomobject]@{
+                Rel = $rel
+                Before = $chunkBefore
+                After = $chunkAfter
+                Error = $null
+              })
+            } catch {
+              Remove-Item -Force -LiteralPath $chunkTmp -ErrorAction SilentlyContinue
+              $msg = if ([string]::IsNullOrEmpty($_.Exception.Message)) { "wasm-opt failed on $rel" } else { $_.Exception.Message }
+              $results.Add([pscustomobject]@{
+                Rel = $rel
+                Before = 0L
+                After = 0L
+                Error = $msg
+              })
+            }
+          } -ThrottleLimit ([Math]::Max(1, [Environment]::ProcessorCount))
+          $orderedResults = @($chunkResults | Sort-Object -Property Rel)
+          $chunkFailures = @($orderedResults | Where-Object { $null -ne $_.Error })
+          if ($chunkFailures.Count -gt 0) {
+            throw (($chunkFailures | ForEach-Object { $_.Error }) -join '; ')
+          }
+          if ($orderedResults.Count -ne $chunkRels.Count) {
+            throw ("wasm-opt optimized {0} of {1} split chunks" -f $orderedResults.Count, $chunkRels.Count)
+          }
+          foreach ($res in $orderedResults) {
+            Write-Host ("wasm-opt -Oz --converge ({0}): {1:N0} -> {2:N0} bytes" -f $res.Rel, $res.Before, $res.After)
+          }
         }
       }
 
