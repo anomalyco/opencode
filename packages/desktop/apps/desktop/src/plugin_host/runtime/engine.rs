@@ -291,6 +291,8 @@ pub(crate) struct PsychoscriptEngine {
 
 #[rune::split("psychoscript")]
 pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    commands::install_message_menu_hooks();
     PsychoscriptEngine {
         start_loaded: start::start_loaded_impl,
         start_app_half: start::start_app_half_impl,
