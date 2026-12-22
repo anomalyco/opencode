@@ -383,3 +383,58 @@ pub fn remove_line_comment_card(host: &mut dyn LineCommentsHost, key: u64) {
     remove_line_comment(host, &server, &sid, &id);
     clear_active_card_if(host, &server, key);
 }
+
+#[cfg(target_arch = "wasm32")]
+fn ensure_session(
+    by_server: &mut std::collections::HashMap<ServerKey, std::collections::HashMap<String, super::SessionComments>>,
+    bucket: ServerKey,
+    session: String,
+) -> &mut super::SessionComments {
+    by_server.entry(bucket).or_default().entry(session).or_default()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn hooks() -> super::CardsHooks {
+    super::CardsHooks {
+        add: add_line_comment,
+        update: update_line_comment,
+        remove: remove_line_comment,
+        ensure_session,
+    }
+}
+
+/// Expires any elapsed `Focus::Pending` targets while the lazy UI chunk is unloaded on `wasm32`,
+/// syncing or cancelling `LINE_CMT_FOCUS_WAKE_KEY` without loading `reveal` or `resync`.
+#[cfg(target_arch = "wasm32")]
+pub fn expire_pending_focus(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
+    let lc = host.line_comments_untracked();
+    if lc.by_server.is_empty() || lc.focus_wake.get().is_none() {
+        return false;
+    }
+    let now = tx.clock();
+    let expired: Vec<(ServerKey, String, rune::machine::Attempt)> = lc
+        .by_server
+        .iter()
+        .flat_map(|(srv, sessions)| {
+            sessions.iter().filter_map(move |(sid, c)| {
+                let (attempt, due) = c.focus.deadline()?;
+                (now + 1e-3 >= due).then(|| (srv.clone(), sid.clone(), attempt))
+            })
+        })
+        .collect();
+    let mut changed = false;
+    if !expired.is_empty() {
+        let lc = host.line_comments_mut();
+        for (server, sid, attempt) in expired {
+            if let Some(c) = lc.by_server.get_mut(&server).and_then(|m| m.get_mut(&sid)) {
+                drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::TimedOut { attempt, now }));
+                lc.poll.clear_focus_clean();
+                changed = true;
+            }
+        }
+    }
+    if changed || host.line_comments_untracked().focus_wake.get().is_some_and(|due| now + 1e-3 >= due) {
+        host.line_comments_untracked().sync_focus_wake(tx);
+    }
+    changed
+}

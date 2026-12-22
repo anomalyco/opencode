@@ -33,6 +33,8 @@ use rune::{El, TextEdit, Tx, WakeKey, Waker};
 use rune_kit::diff::Side;
 use serde_json::Value;
 
+#[cfg(target_arch = "wasm32")]
+pub use cards::expire_pending_focus;
 pub use cards::{
     add_comment_with_id, clear_line_comments, focused_comment_id, focused_comment_id_matching,
     open_line_comment_card, remove_line_comment, remove_line_comment_card, set_focused_comment,
@@ -54,6 +56,75 @@ pub type CommentMenuPick = Rc<dyn Fn(&mut dyn LineCommentsHost, Option<&str>, &m
 
 /// Callback invoked once persisted comment rows have been read off the UI thread.
 pub type SavedCommentsLoaded = Box<dyn FnOnce(Vec<(String, String)>) + Send>;
+
+/// Plain-function-pointer coercion pair passed into `wasm32` UI entry points so a lazy UI chunk
+/// can borrow `&dyn LineCommentsHost` / `&mut dyn LineCommentsHost` without emitting a second
+/// `<H as LineCommentsHost>` vtable or hoisting it into `shared.wasm`.
+#[cfg(target_arch = "wasm32")]
+pub struct HostCast<H: 'static> {
+    pub as_ref: for<'a> fn(&'a H) -> &'a (dyn LineCommentsHost + 'a),
+    pub as_mut: for<'a> fn(&'a mut H) -> &'a mut (dyn LineCommentsHost + 'a),
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> Clone for HostCast<H> {
+    fn clone(&self) -> Self { *self }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> Copy for HostCast<H> {}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: LineCommentsHost + 'static> HostCast<H> {
+    pub fn of() -> Self {
+        fn cast_ref<'a, T: LineCommentsHost + 'static>(s: &'a T) -> &'a (dyn LineCommentsHost + 'a) { s }
+        fn cast_mut<'a, T: LineCommentsHost + 'static>(s: &'a mut T) -> &'a mut (dyn LineCommentsHost + 'a) { s }
+        Self { as_ref: cast_ref::<H>, as_mut: cast_mut::<H> }
+    }
+}
+
+/// Per-server map of per-session line comments (`LineComments::by_server`).
+#[cfg(target_arch = "wasm32")]
+pub type ServerCommentsMap = HashMap<ServerKey, HashMap<String, SessionComments>>;
+
+/// Function pointer ensuring `(bucket, session)` exists in [`ServerCommentsMap`].
+#[cfg(target_arch = "wasm32")]
+pub type EnsureSessionFn = for<'a> fn(&'a mut ServerCommentsMap, ServerKey, String) -> &'a mut SessionComments;
+
+/// Plain-function-pointer bridge installed by `annotations` (and eagerly before Frame 0 on
+/// unsplit `wasm32`) so `editor::line_comment` in a lazy UI chunk can persist draft/edit/delete
+/// transitions and ensure session buckets without pulling `cards` or `HashMap::entry`
+/// monomorphizations into `shared.wasm`.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy)]
+pub struct CardsHooks {
+    pub add: fn(&mut dyn LineCommentsHost, &Spot, Range, String, bool, &mut Tx),
+    pub update: fn(&mut dyn LineCommentsHost, &Spot, &str, Range, String, bool, &mut Tx),
+    pub remove: fn(&mut dyn LineCommentsHost, &ServerKey, &str, &str),
+    pub ensure_session: EnsureSessionFn,
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static CARDS_HOOKS: Cell<Option<CardsHooks>> = const { Cell::new(None) };
+}
+
+/// Installs the card-store hooks used by `editor::line_comment` on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub fn install_cards_hooks(hooks: CardsHooks) {
+    CARDS_HOOKS.set(Some(hooks));
+}
+
+/// Builds and installs the default card-store hooks on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub fn install_default_cards_hooks() {
+    install_cards_hooks(cards::hooks());
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn cards_hooks() -> Option<CardsHooks> {
+    CARDS_HOOKS.get()
+}
 
 /// Object-safe host boundary for code and diff line comments across Files, wide Review diffs,
 /// and narrow Changes.
@@ -323,6 +394,10 @@ pub struct LineComments {
     pub plus_quiet: Option<Spot>,
     /// What the database keeps of every session's list (`saved`).
     pub(crate) saved: saved::Saved,
+    /// Whether the lazy line-comment UI chunk is ready on `wasm32` (hashed into non-empty
+    /// version stamps so cached code/diff views re-render once comment cards become available).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) ui_ready: bool,
 }
 
 impl LineComments {
@@ -437,6 +512,12 @@ impl LineComments {
     /// Connects the window waker to the line-comment editor's `@` file search.
     pub fn set_waker(&mut self, waker: Waker) {
         self.mention_fetch.set_waker(waker);
+    }
+
+    /// Marks the lazy line-comment UI chunk as ready on `wasm32`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_ui_ready(&mut self) {
+        self.ui_ready = true;
     }
 
     /// Earliest finite pending focus-timeout deadline across all sessions, if any.
