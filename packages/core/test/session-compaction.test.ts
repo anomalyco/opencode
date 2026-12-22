@@ -2065,14 +2065,13 @@ const failedEvents = (sessionID: Session.ID) =>
     return events.filter((event) => event.type === Bus.versionedType(SessionEvent.Compaction.Failed.type, 1))
   })
 
-it.effect("large history on a smaller known-window model folds in chunks after overflow retries exhaust", () =>
+it.effect("large history on a smaller known-window model folds in chunks and keeps keepID", () =>
   Effect.gen(function* () {
     const fixture = yield* foldFixture(foldHistory(250))
-    let calls = 0
-    reject = () => ++calls <= 5
     expect(yield* fixture.run()).toEqual({ status: "completed" })
     expect(yield* failedEvents(fixture.session.id)).toEqual([])
-    expect(requests.length).toBeGreaterThan(6)
+    expect(requests.length).toBeGreaterThan(1)
+    expect(requests.every((request) => !/older exchanges? omitted/.test(JSON.stringify(request.messages)))).toBe(true)
     expect(requests.some((request) => JSON.stringify(request.messages).includes("Update the existing checkpoint"))).toBe(
       true,
     )
@@ -2083,14 +2082,17 @@ it.effect("large history on a smaller known-window model folds in chunks after o
   }),
 )
 
-it.effect("single-pass compaction that still fits by omitting older exchanges does not fold", () =>
+it.effect("proactive folding covers older exchanges instead of emitting an older exchanges omitted note", () =>
   Effect.gen(function* () {
     const fixture = yield* foldFixture(foldHistory(400), resolved)
     expect(yield* fixture.run()).toEqual({ status: "completed" })
     expect(yield* failedEvents(fixture.session.id)).toEqual([])
-    expect(requests).toHaveLength(1)
-    expect(JSON.stringify(requests[0].messages)).toContain("older exchanges omitted")
-    expect(JSON.stringify(requests[0].messages)).not.toContain("Update the existing checkpoint")
+    expect(requests.length).toBeGreaterThan(1)
+    expect(requests.every((request) => !/older exchanges? omitted/.test(JSON.stringify(request.messages)))).toBe(true)
+    expect(requests.some((request) => JSON.stringify(request.messages).includes("Update the existing checkpoint"))).toBe(
+      true,
+    )
+    expect(JSON.stringify(requests[0].messages)).toContain("exchange-0-")
   }),
 )
 
@@ -2176,16 +2178,15 @@ it.effect("chunked folding keeps tool calls with their results, degrades oversiz
     const at = 200
     const messages = [...history.slice(0, at), textUser("Read the huge log"), tool, ...history.slice(at)]
     const fixture = yield* foldFixture(messages)
-    let calls = 0
-    reject = () => ++calls <= 5
 
     expect(yield* fixture.run()).toEqual({ status: "completed" })
     expect(yield* failedEvents(fixture.session.id)).toEqual([])
-    expect(requests.length).toBeGreaterThan(6)
-    expect(requests.slice(5).every((request) => request.tools.length === 0 && request.messages.length <= 3)).toBe(true)
+    expect(requests.length).toBeGreaterThan(1)
+    expect(requests.length).toBeLessThanOrEqual(6)
+    expect(requests.every((request) => request.tools.length === 0 && request.messages.length <= 3)).toBe(true)
+    expect(requests.every((request) => !/older exchanges? omitted/.test(JSON.stringify(request.messages)))).toBe(true)
 
     const toolMessage = requests
-      .slice(5)
       .flatMap((request) => request.messages)
       .find((message) => JSON.stringify(message).includes("[Assistant tool call]: read("))
     expect(toolMessage).toBeDefined()
