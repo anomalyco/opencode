@@ -278,7 +278,7 @@ pub(crate) fn notify_start_failed(app: &mut App, i: usize) -> bool {
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if !app.window.focused && app.other_windows() {
+    if crate::windows::focused_main().is_some_and(|(id, _, _)| id != app.window.id) {
         return false;
     }
     let Some(lp) = app.plugins.list.get(i) else {
