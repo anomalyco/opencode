@@ -14,8 +14,8 @@ mod native {
     use browser_pane::{BrowserTab, ContextKind, RestoredTab};
     use opencode_kit::servers::ServerKey;
     use rustc_hash::{FxHashMap, FxHashSet};
-    use serde::{Deserialize, Serialize};
-    use serde_json::Value;
+    use serde::Deserialize;
+    use serde_json::{Map, Number, Value};
 
     use super::super::host::{BrowserSurfaceHost, browser_panel_key};
 
@@ -23,50 +23,6 @@ mod native {
     const MAX_PERSISTED_TABS: usize = 200;
     const MAX_PERSISTED_ICONS: usize = 64;
     const MAX_ICON_BYTES: usize = 8192;
-
-    fn is_false(b: &bool) -> bool {
-        !*b
-    }
-
-    #[derive(Clone, Debug, Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PersistedBrowserTabs {
-        v: u32,
-        tabs: Vec<PersistedBrowserTab>,
-    }
-
-    #[derive(Clone, Debug, Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PersistedBrowserTab {
-        id: u64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        server: Option<String>,
-        session_id: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        strip_session_id: Option<String>,
-        url: String,
-        title: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        zoom: Option<f64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        remote_server_id: Option<String>,
-        #[serde(skip_serializing_if = "is_false")]
-        agent_driven: bool,
-    }
-
-    #[derive(Clone, Debug, Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PersistedBrowserIcons {
-        v: u32,
-        icons: BTreeMap<String, PersistedBrowserIcon>,
-    }
-
-    #[derive(Clone, Debug, Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PersistedBrowserIcon {
-        url: String,
-        icon: String,
-    }
 
     // `serde::Deserializer<'de> for &'de Value` yields `&'de str` directly for already-decoded
     // `Value::String` values and map keys, so `&'a str` avoids allocations even inside `Option` and
@@ -355,22 +311,41 @@ mod native {
     pub fn browser_tabs_json_where(app: &dyn BrowserSurfaceHost, pred: &dyn Fn(&str) -> bool) -> Value {
         let mut tabs = Vec::new();
         visit_persistable_browser_tabs(app, pred, MAX_PERSISTED_TABS, |owner_srv, owner_sid, strip_sid, tab| {
-            tabs.push(PersistedBrowserTab {
-                id: tab.id,
-                server: Some(owner_srv.as_str().to_owned()),
-                session_id: owner_sid.to_owned(),
-                strip_session_id: (strip_sid != owner_sid).then(|| strip_sid.to_owned()),
-                url: tab.url.clone(),
-                title: tab.title.clone(),
-                zoom: persistable_zoom(tab.zoom),
-                remote_server_id: remote_server_id(&tab.context).map(str::to_owned),
-                agent_driven: tab.prompts.agent_driven,
-            });
+            let has_strip = strip_sid != owner_sid;
+            let zoom = persistable_zoom(tab.zoom);
+            let remote_id = remote_server_id(&tab.context);
+            let mut entry = Map::with_capacity(
+                5 + usize::from(has_strip)
+                    + usize::from(zoom.is_some())
+                    + usize::from(remote_id.is_some())
+                    + usize::from(tab.prompts.agent_driven),
+            );
+            entry.insert("id".to_owned(), Value::from(tab.id));
+            entry.insert("server".to_owned(), Value::String(owner_srv.as_str().to_owned()));
+            entry.insert("sessionId".to_owned(), Value::String(owner_sid.to_owned()));
+            if has_strip {
+                entry.insert("stripSessionId".to_owned(), Value::String(strip_sid.to_owned()));
+            }
+            entry.insert("url".to_owned(), Value::String(tab.url.clone()));
+            entry.insert("title".to_owned(), Value::String(tab.title.clone()));
+            if let Some(zoom) = zoom {
+                entry.insert("zoom".to_owned(), Number::from_f64(zoom).map_or(Value::Null, Value::Number));
+            }
+            if let Some(remote_id) = remote_id {
+                entry.insert("remoteServerId".to_owned(), Value::String(remote_id.to_owned()));
+            }
+            if tab.prompts.agent_driven {
+                entry.insert("agentDriven".to_owned(), Value::Bool(true));
+            }
+            tabs.push(Value::Object(entry));
         });
         if tabs.is_empty() {
             return Value::Null;
         }
-        serde_json::to_value(PersistedBrowserTabs { v: SCHEMA_VERSION, tabs }).unwrap_or(Value::Null)
+        let mut root = Map::with_capacity(2);
+        root.insert("v".to_owned(), Value::from(SCHEMA_VERSION));
+        root.insert("tabs".to_owned(), Value::Array(tabs));
+        Value::Object(root)
     }
 
     pub fn browser_tabs_stamp_where(app: &dyn BrowserSurfaceHost, pred: &dyn Fn(&str) -> bool) -> Option<u64> {
@@ -393,25 +368,27 @@ mod native {
     }
 
     pub fn browser_tabs_icons_json(app: &dyn BrowserSurfaceHost) -> Value {
-        let mut icons = BTreeMap::new();
+        let mut icons = Map::new();
         visit_persistable_browser_tabs(app, &|_| true, MAX_PERSISTED_TABS, |_, _, _, tab| {
             if icons.len() >= MAX_PERSISTED_ICONS {
                 return;
             }
             if let Some(fav) = persistable_favicon(tab) {
-                icons.insert(
-                    tab.id.to_string(),
-                    PersistedBrowserIcon {
-                        url: tab.url.clone(),
-                        icon: fav.to_owned(),
-                    },
-                );
+                let mut entry = Map::with_capacity(2);
+                entry.insert("url".to_owned(), Value::String(tab.url.clone()));
+                entry.insert("icon".to_owned(), Value::String(fav.to_owned()));
+                icons.insert(tab.id.to_string(), Value::Object(entry));
             }
         });
         if icons.is_empty() {
             return Value::Null;
         }
-        serde_json::to_value(PersistedBrowserIcons { v: SCHEMA_VERSION, icons }).unwrap_or(Value::Null)
+        // Keep the same lexicographical key order as the former `BTreeMap` under `preserve_order`.
+        icons.sort_keys();
+        let mut root = Map::with_capacity(2);
+        root.insert("v".to_owned(), Value::from(SCHEMA_VERSION));
+        root.insert("icons".to_owned(), Value::Object(icons));
+        Value::Object(root)
     }
 
     pub fn browser_tabs_icons_stamp(app: &dyn BrowserSurfaceHost) -> Option<u64> {
