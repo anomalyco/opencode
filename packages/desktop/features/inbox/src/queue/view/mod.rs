@@ -323,10 +323,11 @@ fn hash_inbox(inbox: Option<&Inbox>, dock_shown: bool, h: &mut DefaultHasher) {
     if dock_shown {
         return;
     }
-    // Hash queued items too because `Inbox::merge_listed` updates `items` without bumping `revision()`.
+    // Hash queued items and their absolute `Inbox::items` index because `Inbox::merge_listed`
+    // updates `items` without bumping `revision()`, and `VirtualQueueRows::Lazy` stores those indices.
     let mut count = 0usize;
-    for item in inbox.queued() {
-        (item.id.as_str(), item.text.as_str(), item.files.len()).hash(h);
+    for (idx, item) in inbox.items.iter().enumerate().filter(|(_, i)| i.delivery == Delivery::Queue) {
+        (idx, item.id.as_str(), item.text.as_str(), item.files.len()).hash(h);
         count += 1;
     }
     count.hash(h);
