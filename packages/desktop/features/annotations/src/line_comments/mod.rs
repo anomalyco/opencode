@@ -28,7 +28,7 @@ use opencode_kit::model::CommentOrigin;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::popup::Menu;
 use rune::machine::{Attempt, Seq};
-use rune::{El, TextEdit, Tx, Waker};
+use rune::{El, TextEdit, Tx, WakeKey, Waker};
 use rune_kit::diff::Side;
 use serde_json::Value;
 
@@ -44,6 +44,9 @@ pub use machine::{Mode, Range};
 pub use saved::poll as poll_saved;
 
 use crate::quote::QuoteHost;
+
+/// Unique even ASCII `WakeKey` (`b"lnc_foc0"`, LSB `0`) for pending line-comment focus timeouts.
+const LINE_CMT_FOCUS_WAKE_KEY: WakeKey = WakeKey::new(0x6c6e_635f_666f_6330);
 
 /// Callback invoked when a line-comment card's popup menu closes.
 pub type CommentMenuPick = Rc<dyn Fn(&mut dyn LineCommentsHost, Option<&str>, &mut Tx)>;
@@ -302,6 +305,7 @@ pub struct LineComments {
     pub by_server: HashMap<ServerKey, HashMap<String, SessionComments>>,
     next: u64,
     focus_seq: Seq,
+    focus_wake: Option<f64>,
     field_seq: Seq,
     mode_rev: u64,
     poll: host::PollCache,
@@ -432,6 +436,33 @@ impl LineComments {
     /// Connects the window waker to the line-comment editor's `@` file search.
     pub fn set_waker(&mut self, waker: Waker) {
         self.mention_fetch.set_waker(waker);
+    }
+
+    /// Latest finite pending focus-timeout deadline across all sessions, if any.
+    ///
+    /// Uses the maximum deadline because `host::reveal` retires `LINE_CMT_FOCUS_WAKE_KEY` on wake
+    /// without re-arming a later sibling session's deadline; a single wake at the latest deadline
+    /// ensures every pending hand-off lapses (and matches the exact deadline when one is pending).
+    fn latest_focus_due(&self) -> Option<f64> {
+        self.by_server
+            .values()
+            .flat_map(HashMap::values)
+            .filter_map(|s| s.focus.deadline().map(|(_, due)| due).filter(|due| due.is_finite()))
+            .max_by(f64::total_cmp)
+    }
+
+    /// Arms, updates, or cancels `LINE_CMT_FOCUS_WAKE_KEY` for this window's pending focus timers.
+    pub(super) fn sync_focus_wake(&mut self, tx: &mut Tx) {
+        if let Some(due) = self.latest_focus_due() {
+            let now = tx.clock();
+            if self.focus_wake.is_some_and(|prev| prev > now && prev.to_bits() == due.to_bits()) {
+                return;
+            }
+            self.focus_wake = Some(due);
+            tx.wake_at_key(LINE_CMT_FOCUS_WAKE_KEY, due);
+        } else if self.focus_wake.take().is_some() {
+            tx.cancel_wake(LINE_CMT_FOCUS_WAKE_KEY);
+        }
     }
 
     /// Looks up `(server, sid)` with an O(1) exact probe, falling back to an alias scan via `same_peer`.

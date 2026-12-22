@@ -35,9 +35,8 @@ fn is_active_composer(host: &dyn LineCommentsHost, server: &ServerKey, sid: &str
 
 fn step_focus(lc: &mut LineComments, bucket: &ServerKey, sid: &str, event: focus::Event, tx: &mut Tx) {
     let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.to_owned()).or_default();
-    for focus::Effect::WakeAt(due) in focus::step(&mut lc.focus_seq, &mut session.focus, event) {
-        tx.wake_at(due);
-    }
+    drop(focus::step(&mut lc.focus_seq, &mut session.focus, event));
+    lc.sync_focus_wake(tx);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -125,6 +124,9 @@ pub(super) fn add_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, sel
     let from = spot.field_key();
     if send && let Some(key) = key && host.send_comment(key, Some(&from), tx).is_some() {
         remove_line_comment(host, &spot.server, &spot.session, &id);
+        if host.line_comments_untracked().focus_wake.is_some() {
+            host.line_comments_mut().sync_focus_wake(tx);
+        }
     }
 }
 
@@ -146,6 +148,9 @@ pub(super) fn update_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, 
     let from = spot.field_key();
     if send && let Some(key) = key && host.send_comment(key, Some(&from), tx).is_some() {
         remove_line_comment(host, &spot.server, &spot.session, id);
+        if host.line_comments_untracked().focus_wake.is_some() {
+            host.line_comments_mut().sync_focus_wake(tx);
+        }
     }
 }
 
@@ -214,7 +219,11 @@ pub fn set_focused_comment(host: &mut dyn LineCommentsHost, server: &ServerKey, 
             if let Some(bucket) = bucket
                 && let Some(session) = lc.by_server.get_mut(&bucket).and_then(|m| m.get_mut(sid))
             {
+                let was_pending = session.focus.target().is_some();
                 drop(focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Reset));
+                if was_pending {
+                    lc.sync_focus_wake(tx);
+                }
             }
         }
         return;

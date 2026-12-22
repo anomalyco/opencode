@@ -28,6 +28,20 @@ const DROP_OFF_UI_MIN_SESSIONS: usize = 64;
 /// Backing-buffer capacity floor (`512 * 144 B = 72 KiB`) for offloading an empty-after-merge old
 /// `sessions` vector whose rows were all retained into the replacement list.
 const DROP_OFF_UI_MIN_CAPACITY: usize = 512;
+/// Unique even ASCII `WakeKey` (`b"rec_rld0"`, LSB `0`) for per-window trailing-edge recent-page
+/// reload wakes across active and parked servers.
+const RECENT_RELOAD_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7265_635f_726c_6430);
+
+/// Per-window earliest-deadline tracker so polling one server never overwrites or cancels
+/// another server's earlier `Reload::Scheduled` wake under `RECENT_RELOAD_WAKE_KEY`.
+#[derive(Default)]
+struct RecentReloadWake {
+    pending: Vec<(ServerKey, Instant)>,
+    armed: Option<Instant>,
+}
+
+static RECENT_RELOAD_WAKE: opencode_kernel::Slot<RecentReloadWake> =
+    opencode_kernel::Slot::new_untracked_mut();
 
 impl App {
     /// Replace the page, dropping active roots that vanished from it (archived or deleted while
@@ -430,16 +444,44 @@ impl App {
         let clock = *self.clock;
         let win = self.window.id.as_str();
         let reload = &mut self.recent_reload;
-        match ARMED_RELOAD
-            .with(|v| v.borrow_mut().poll(reload, (win, token), foreground, now, clock))
+        let effect = ARMED_RELOAD
+            .with(|v| v.borrow_mut().poll(reload, (win, token), foreground, now, clock));
+        let due = match *reload {
+            Reload::Scheduled(at) if now < at => Some(at),
+            _ => None,
+        };
+        let force_arm = matches!(effect, Effect::Wake(_));
+        if matches!(effect, Effect::Fetch)
+            && let Source::Live { requests: Some(r), .. } = &*self.source
         {
-            Effect::Wake(delay) => tx.wake_after(delay),
-            Effect::Fetch => {
-                if let Source::Live { requests: Some(r), .. } = &*self.source {
-                    r.send(Request::Sessions { epoch: 0 }).ok();
+            r.send(Request::Sessions { epoch: 0 }).ok();
+        }
+        if due.is_none()
+            && self
+                .kernel
+                .slots
+                .try_untracked(&RECENT_RELOAD_WAKE)
+                .is_none_or(|s| s.pending.is_empty() && s.armed.is_none())
+        {
+            return;
+        }
+        let server = crate::servers::runtime::active(self).clone();
+        let state = self.kernel.slots.get_or_default_mut_untracked(&RECENT_RELOAD_WAKE);
+        state.pending.retain(|(k, at)| *k != server && *at > now);
+        if let Some(at) = due {
+            state.pending.push((server, at));
+        }
+        match state.pending.iter().map(|(_, at)| *at).min() {
+            Some(at) if force_arm || state.armed != Some(at) => {
+                state.armed = Some(at);
+                tx.wake_after_key(RECENT_RELOAD_WAKE_KEY, at.saturating_duration_since(now));
+            }
+            Some(_) => {}
+            None => {
+                if state.armed.take().is_some() {
+                    tx.cancel_wake(RECENT_RELOAD_WAKE_KEY);
                 }
             }
-            Effect::None => {}
         }
     }
 }

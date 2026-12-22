@@ -448,6 +448,11 @@ fn run_sync_window(s: &App) {
     }
 }
 
+/// Unique even ASCII `WakeKey` (`b"runemcp4"`, LSB `0`) for in-flight plugin MCP call timeouts
+/// (distinct from `SYNC_DEFER_WAKE_KEY` `runemcp0`, `GRACE_SWEEP_WAKE_KEY` `runemcp2`, and
+/// `RUNE_MCP_WAKE_KEY` `rune_mcp`).
+const MCP_CALL_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7275_6e65_6d63_7034);
+
 /// Resets this window's per-window plugin MCP timeout wake state to `Idle`.
 pub(crate) fn reset_mcp_wake(app: &App) {
     if let Some(slot) = app.kernel.slots.try_untracked(&RUNE_MCP_STAMP)
@@ -458,7 +463,7 @@ pub(crate) fn reset_mcp_wake(app: &App) {
 }
 
 /// Steps this window's per-window plugin MCP timeout wake state against `next` and schedules
-/// `tx.wake_after` once per deadline without cross-window interference.
+/// `tx.wake_after_key` on `MCP_CALL_WAKE_KEY` once per deadline without cross-window interference.
 pub(crate) fn sync_mcp_wake(
     app: &App,
     now: rune::time::Instant,
@@ -466,17 +471,22 @@ pub(crate) fn sync_mcp_wake(
     tx: &mut Tx,
 ) {
     let Some(slot) = app.kernel.slots.try_untracked(&RUNE_MCP_STAMP) else {
-        if let Some(at) = next {
-            tx.wake_after(at.saturating_duration_since(now));
+        match next {
+            Some(at) => tx.wake_after_key(MCP_CALL_WAKE_KEY, at.saturating_duration_since(now)),
+            None => tx.cancel_wake(MCP_CALL_WAKE_KEY),
         }
         return;
     };
     match (slot.mcp_wake.get(), next) {
-        (_, None) => slot.mcp_wake.set(McpWake::Idle),
-        (McpWake::Armed(prev), Some(at)) if prev > now && prev <= at => {}
+        (McpWake::Idle, None) => {}
+        (McpWake::Armed(_), None) => {
+            slot.mcp_wake.set(McpWake::Idle);
+            tx.cancel_wake(MCP_CALL_WAKE_KEY);
+        }
+        (McpWake::Armed(prev), Some(at)) if prev > now && prev == at => {}
         (_, Some(at)) => {
             slot.mcp_wake.set(McpWake::Armed(at));
-            tx.wake_after(at.saturating_duration_since(now));
+            tx.wake_after_key(MCP_CALL_WAKE_KEY, at.saturating_duration_since(now));
         }
     }
 }
