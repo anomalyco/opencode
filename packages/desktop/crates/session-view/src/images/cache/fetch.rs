@@ -104,6 +104,8 @@ impl Drop for FetcherQueue {
 /// Maximum concurrent in-flight browser `media:` ref fetches per [`Media`] store.
 #[cfg(target_arch = "wasm32")] const MAX_WEB_CONCURRENT: usize = 2;
 #[cfg(target_arch = "wasm32")] #[derive(Default)] enum WebSlot { #[default] Idle, Active(Option<std::task::Waker>) }
+/// Lifecycle phases live in [`WebSlot`] and [`GuardState`]; `generation` is a monotonic
+/// cancellation epoch updated only in [`step_web_queue`] on [`WebQueueEvent::Cancel`].
 #[cfg(target_arch = "wasm32")] #[derive(Default)] struct WebQueue { stack: Vec<String>, generation: u64, slots: [WebSlot; MAX_WEB_CONCURRENT], wake: Option<Waker> }
 /// Owning handle for `Media`'s `wasm32` LIFO queue; cancels pending work and wakes active slots on drop.
 #[cfg(target_arch = "wasm32")] struct FetcherQueue(Arc<Mutex<WebQueue>>);
@@ -187,7 +189,7 @@ impl Media {
             #[cfg(target_arch = "wasm32")]
             if matches!(*f, Fetched::Loading) {
                 drop(state);
-                if let Some(q) = self.web_queue() { lock_web(&q).push_or_bump(hash, false); }
+                if let Some(q) = self.web_queue() { drop(step_web_queue_locked(&q, WebQueueEvent::PushOrBump { hash, insert: false, wake: None })); }
                 return Fetched::Loading;
             }
             return f.clone();
@@ -311,10 +313,75 @@ fn lock_web<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_o
 fn is_web_hidden(visibility: &Mutex<VisibilityMode>) -> bool { *lock_web(visibility) == VisibilityMode::Hidden }
 #[cfg(target_arch = "wasm32")]
 fn cancel_web_queue(queue: &Mutex<WebQueue>) {
-    let (dropped, wakers) = lock_web(queue).cancel();
-    drop(dropped);
+    let fx = step_web_queue_locked(queue, WebQueueEvent::Cancel);
+    drop(fx.drop_stack);
     // Wake after releasing the queue mutex so an inline waker can never deadlock.
-    for waker in wakers.into_iter().flatten() { waker.wake(); }
+    for waker in fx.wake.into_iter().flatten() { waker.wake(); }
+}
+
+/// Explicit [`WebQueue`] transition events; all side effects return in [`WebQueueEffects`] and run
+/// strictly outside the queue mutex.
+#[cfg(target_arch = "wasm32")]
+enum WebQueueEvent<'a> {
+    PushOrBump { hash: &'a str, insert: bool, wake: Option<&'a Waker> },
+    Resume,
+    Cancel,
+    Pop { slot: usize },
+    ClearWaker { slot: usize },
+    SpawnFailed { slot: usize },
+    PollSlot { slot: usize, generation: u64, waker: &'a std::task::Waker },
+    SlotFinished { slot: usize, active: Option<(String, u64)>, panicking: bool, visible: bool },
+}
+#[cfg(target_arch = "wasm32")] #[derive(Default)] enum WebQueueOutcome { #[default] None, Popped { hash: String, generation: u64 }, Current, Stale }
+#[cfg(target_arch = "wasm32")] #[derive(Default)] enum StrandedAction { #[default] None, Clear(Vec<String>), Fail(Vec<String>) }
+#[cfg(target_arch = "wasm32")] #[derive(Default)]
+struct WebQueueEffects {
+    outcome: WebQueueOutcome, wake: [Option<std::task::Waker>; MAX_WEB_CONCURRENT], spawn_slots: [Option<usize>; MAX_WEB_CONCURRENT],
+    drop_waker: Option<std::task::Waker>, drop_ui_wake: Option<Waker>, drop_stack: Vec<String>, drop_active: Option<String>,
+    clear_active: Option<String>, stranded: StrandedAction,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn step_web_queue_locked(queue: &Mutex<WebQueue>, event: WebQueueEvent<'_>) -> WebQueueEffects {
+    let mut q = lock_web(queue);
+    step_web_queue(&mut q, event)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn step_web_queue(q: &mut WebQueue, event: WebQueueEvent<'_>) -> WebQueueEffects {
+    let mut fx = WebQueueEffects::default();
+    match event {
+        WebQueueEvent::PushOrBump { hash, insert, wake } => {
+            if insert { fx.drop_ui_wake = wake.and_then(|w| q.wake.replace(w.clone())); }
+            q.push_or_bump(hash, insert);
+            if insert { q.acquire_into(&mut fx.spawn_slots, 1); }
+        }
+        WebQueueEvent::Resume => q.acquire_into(&mut fx.spawn_slots, q.stack.len()),
+        WebQueueEvent::Pop { slot } => if let Some(hash) = q.stack.pop() {
+            if q.stack.is_empty() && q.stack.capacity() > 64 { q.stack.shrink_to(16); }
+            fx.outcome = WebQueueOutcome::Popped { hash, generation: q.generation };
+        } else { (fx.drop_waker, fx.drop_stack) = q.finish_slot(slot); }
+        WebQueueEvent::PollSlot { slot, generation, waker } => if q.generation == generation {
+            fx.drop_waker = q.set_waker(slot, waker); fx.outcome = WebQueueOutcome::Current;
+        } else { fx.drop_waker = q.clear_waker(slot); fx.outcome = WebQueueOutcome::Stale; }
+        WebQueueEvent::ClearWaker { slot } => fx.drop_waker = q.clear_waker(slot),
+        WebQueueEvent::Cancel => {
+            q.generation = q.generation.wrapping_add(1);
+            fx.drop_stack = std::mem::take(&mut q.stack);
+            fx.wake = std::array::from_fn(|i| q.clear_waker(i));
+        }
+        WebQueueEvent::SlotFinished { slot, active, panicking, visible } => {
+            (fx.drop_waker, fx.drop_stack) = q.finish_slot(slot);
+            if let Some((hash, item_gen)) = active { if item_gen == q.generation { fx.clear_active = Some(hash); } else { fx.drop_active = Some(hash); } }
+            if panicking && !q.has_active() && !q.stack.is_empty() { fx.stranded = StrandedAction::Clear(std::mem::take(&mut q.stack)); }
+            else if !panicking && visible && !q.stack.is_empty() { q.acquire_into(&mut fx.spawn_slots, q.stack.len()); }
+        }
+        WebQueueEvent::SpawnFailed { slot } => {
+            (fx.drop_waker, fx.drop_stack) = q.finish_slot(slot);
+            if !q.has_active() && !q.stack.is_empty() { fx.stranded = StrandedAction::Fail(std::mem::take(&mut q.stack)); }
+        }
+    }
+    fx
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -336,14 +403,9 @@ impl Media {
                 queue
             }
         };
-        let (slot, old_wake) = {
-            let mut q = lock_web(&queue);
-            let old = waker.and_then(|w| q.wake.replace(w.clone()));
-            q.push_or_bump(hash, true);
-            (q.acquire_slot(), old)
-        };
-        drop(old_wake);
-        if let Some(slot) = slot && !self.web_worker(queue, fetch).spawn(slot) { return Fetched::Failed("media worker unavailable".into()); }
+        let fx = step_web_queue_locked(&queue, WebQueueEvent::PushOrBump { hash, insert: true, wake: waker });
+        let needs_spawn = fx.spawn_slots.iter().any(Option::is_some);
+        if needs_spawn && !self.web_worker(queue, fetch).apply_effects(fx) { return Fetched::Failed("media worker unavailable".into()); }
         Fetched::Loading
     }
     pub(in crate::images) fn set_visibility(&self, mode: VisibilityMode) {
@@ -355,7 +417,11 @@ impl Media {
             return;
         }
         let running = { let f = self.fetcher.borrow(); match &*f { FetcherState::Running { fetch, queue } => Some((queue.0.clone(), fetch.clone())), _ => None } };
-        if let Some((queue, fetch)) = running { self.web_worker(queue, fetch).kick_workers(); }
+        if let Some((queue, fetch)) = running {
+            let fx = step_web_queue_locked(&queue, WebQueueEvent::Resume);
+            let needs_spawn = fx.spawn_slots.iter().any(Option::is_some);
+            if needs_spawn { self.web_worker(queue, fetch).apply_effects(fx); }
+        }
     }
 }
 
@@ -365,6 +431,9 @@ impl WebQueue {
         let (slot, entry) = self.slots.iter_mut().enumerate().find(|(_, s)| matches!(**s, WebSlot::Idle))?;
         *entry = WebSlot::Active(None);
         Some(slot)
+    }
+    fn acquire_into(&mut self, out: &mut [Option<usize>; MAX_WEB_CONCURRENT], limit: usize) {
+        for entry in out.iter_mut().take(limit) { let Some(slot) = self.acquire_slot() else { break }; *entry = Some(slot); }
     }
     fn finish_slot(&mut self, slot: usize) -> (Option<std::task::Waker>, Vec<String>) {
         let waker = self.slots.get_mut(slot).and_then(|e| match std::mem::take(e) { WebSlot::Idle => None, WebSlot::Active(w) => w });
@@ -386,82 +455,83 @@ impl WebQueue {
             _ => {}
         }
     }
-    fn cancel(&mut self) -> (Vec<String>, [Option<std::task::Waker>; MAX_WEB_CONCURRENT]) {
-        self.generation = self.generation.wrapping_add(1);
-        (std::mem::take(&mut self.stack), std::array::from_fn(|i| self.clear_waker(i)))
-    }
+}
+
+/// Explicit lifecycle of a `wasm32` drain guard (makes disarmed-while-fetching unrepresentable).
+#[cfg(target_arch = "wasm32")] #[derive(Default)] enum GuardState { #[default] Idle, Fetching { hash: String, generation: u64 }, Disarmed }
+#[cfg(target_arch = "wasm32")] enum GuardEvent { StartFetch { hash: String, generation: u64 }, FinishFetch, Disarm }
+#[cfg(target_arch = "wasm32")]
+fn step_guard(state: &mut GuardState, event: GuardEvent) -> Option<(String, u64)> {
+    let (next, released) = match (std::mem::take(state), event) {
+        (GuardState::Disarmed, _) => (GuardState::Disarmed, None),
+        (_, GuardEvent::StartFetch { hash, generation }) => (GuardState::Fetching { hash, generation }, None),
+        (GuardState::Fetching { hash, generation }, GuardEvent::FinishFetch) => (GuardState::Idle, Some((hash, generation))),
+        (GuardState::Idle, GuardEvent::FinishFetch) => (GuardState::Idle, None),
+        (GuardState::Fetching { hash, generation }, GuardEvent::Disarm) => (GuardState::Disarmed, Some((hash, generation))),
+        (GuardState::Idle, GuardEvent::Disarm) => (GuardState::Disarmed, None),
+    };
+    *state = next;
+    released
 }
 
 #[cfg(target_arch = "wasm32")] #[derive(Clone)]
 struct WebWorker { queue: Arc<Mutex<WebQueue>>, state: Arc<Mutex<FxHashMap<String, Fetched>>>, landed: Arc<AtomicBool>, version: Arc<AtomicU64>, visibility: Arc<Mutex<VisibilityMode>>, fetch: Fetch }
-#[cfg(target_arch = "wasm32")] struct WorkerSlotGuard<'a> { worker: &'a WebWorker, slot: usize, armed: bool, active: Option<(String, u64)> }
+#[cfg(target_arch = "wasm32")] struct WorkerSlotGuard<'a> { worker: &'a WebWorker, slot: usize, state: GuardState }
 #[cfg(target_arch = "wasm32")]
 impl Drop for WorkerSlotGuard<'_> {
     fn drop(&mut self) {
-        if !self.armed { return; }
-        let active = self.active.take();
-        let panicking = std::thread::panicking();
-        let (waker, stack, stranded, has_more, cur_gen) = {
-            let mut q = lock_web(&self.worker.queue);
-            let (w, s) = q.finish_slot(self.slot);
-            let stranded = if panicking && !q.has_active() { std::mem::take(&mut q.stack) } else { Vec::new() };
-            (w, s, stranded, !q.stack.is_empty(), q.generation)
-        };
-        drop((waker, stack));
-        if let Some((hash, item_gen)) = active && item_gen == cur_gen { self.worker.clear_loading(&hash); }
-        if !stranded.is_empty() {
-            let mut st = lock_web(&self.worker.state);
-            for h in &stranded { if matches!(st.get(h), Some(Fetched::Loading)) { st.remove(h); } }
-        }
-        if has_more && !panicking && !is_web_hidden(&self.worker.visibility) { self.worker.kick_workers(); }
+        if matches!(self.state, GuardState::Disarmed) { return; }
+        let active = step_guard(&mut self.state, GuardEvent::Disarm);
+        let (panicking, visible) = (std::thread::panicking(), !is_web_hidden(&self.worker.visibility));
+        let fx = step_web_queue_locked(&self.worker.queue, WebQueueEvent::SlotFinished { slot: self.slot, active, panicking, visible });
+        self.worker.apply_effects(fx);
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 impl WebWorker {
-    fn clear_waker(&self, slot: usize) { let old = lock_web(&self.queue).clear_waker(slot); drop(old); }
     fn clear_loading(&self, hash: &str) {
         let removed = { let mut st = lock_web(&self.state); if matches!(st.get(hash), Some(Fetched::Loading)) { st.remove(hash) } else { None } };
         drop(removed);
     }
+    fn apply_effects(&self, fx: WebQueueEffects) -> bool {
+        let WebQueueEffects { outcome, wake, spawn_slots, drop_waker, drop_ui_wake, drop_stack, drop_active, clear_active, stranded } = fx;
+        drop((outcome, drop_waker, drop_ui_wake, drop_stack, drop_active));
+        if let Some(hash) = clear_active { self.clear_loading(&hash); }
+        let mut ok = true;
+        match stranded {
+            StrandedAction::None => {}
+            StrandedAction::Clear(hashes) => { let mut st = lock_web(&self.state); for h in &hashes { if matches!(st.get(h), Some(Fetched::Loading)) { st.remove(h); } } }
+            StrandedAction::Fail(hashes) => {
+                let mut changed = false;
+                let mut st = lock_web(&self.state);
+                for h in &hashes { if let Some(e) = st.get_mut(h) && matches!(*e, Fetched::Loading) { *e = Fetched::Failed("media worker unavailable".into()); changed = true; } }
+                drop(st);
+                if changed { self.version.fetch_add(1, Ordering::AcqRel); self.landed.store(true, Ordering::Release); }
+                ok = false;
+            }
+        }
+        for waker in wake.into_iter().flatten() { waker.wake(); }
+        for slot in spawn_slots.into_iter().flatten() { if !self.spawn(slot) { ok = false; break; } }
+        ok
+    }
     fn spawn(&self, slot: usize) -> bool {
         if opencode_kit::async_task::spawn_async("opencode-media", self.clone().drain(slot)).is_ok() { return true; }
-        let (waker, stack, stranded) = { let mut q = lock_web(&self.queue); let (w, s) = q.finish_slot(slot); (w, s, if q.has_active() { Vec::new() } else { std::mem::take(&mut q.stack) }) };
-        drop((waker, stack));
-        if stranded.is_empty() { return true; }
-        let mut changed = false;
-        let mut st = lock_web(&self.state);
-        for h in &stranded { if let Some(e) = st.get_mut(h) && matches!(*e, Fetched::Loading) { *e = Fetched::Failed("media worker unavailable".into()); changed = true; } }
-        drop(st);
-        if changed { self.version.fetch_add(1, Ordering::AcqRel); self.landed.store(true, Ordering::Release); }
-        false
-    }
-    fn kick_workers(&self) {
-        let slots = {
-            let mut q = lock_web(&self.queue);
-            let mut acquired = [None; MAX_WEB_CONCURRENT];
-            for entry in acquired.iter_mut().take(q.stack.len()) { let Some(slot) = q.acquire_slot() else { break }; *entry = Some(slot); }
-            acquired
-        };
-        for slot in slots.into_iter().flatten() { if !self.spawn(slot) { break; } }
+        self.apply_effects(step_web_queue_locked(&self.queue, WebQueueEvent::SpawnFailed { slot }))
     }
     async fn drain(self, slot: usize) {
         // Declared before the loop so `fetch_one` (and its in-flight future) drops before `guard`.
-        let mut guard = WorkerSlotGuard { worker: &self, slot, armed: true, active: None };
+        let mut guard = WorkerSlotGuard { worker: &self, slot, state: GuardState::Idle };
         loop {
             if is_web_hidden(&self.visibility) { break; }
-            let (old_waker, old_stack) = {
-                let mut q = lock_web(&self.queue);
-                if let Some(hash) = q.stack.pop() {
-                    if q.stack.is_empty() && q.stack.capacity() > 64 { q.stack.shrink_to(16); }
-                    guard.active = Some((hash, q.generation));
-                    (None, Vec::new())
-                } else { guard.armed = false; q.finish_slot(slot) }
+            let mut fx = step_web_queue_locked(&self.queue, WebQueueEvent::Pop { slot });
+            let WebQueueOutcome::Popped { hash, generation } = std::mem::take(&mut fx.outcome) else {
+                drop(step_guard(&mut guard.state, GuardEvent::Disarm)); drop(fx); return;
             };
-            drop((old_waker, old_stack));
-            if !guard.armed { return; }
-            if let Some(active) = guard.active.as_ref() { self.fetch_one(slot, &active.0, active.1).await; }
-            guard.active = None;
+            drop(step_guard(&mut guard.state, GuardEvent::StartFetch { hash, generation }));
+            drop(fx);
+            if let GuardState::Fetching { hash, generation } = &guard.state { self.fetch_one(slot, hash, *generation).await; }
+            drop(step_guard(&mut guard.state, GuardEvent::FinishFetch));
         }
     }
     async fn fetch_one(&self, slot: usize, hash: &str, generation: u64) {
@@ -473,9 +543,10 @@ impl WebWorker {
             Err(_) => { self.commit(hash, generation, Fetched::Failed("image fetch panicked".into())); return; }
         };
         let outcome = std::future::poll_fn(|cx| {
-            if is_web_hidden(&self.visibility) { self.clear_waker(slot); return std::task::Poll::Ready(None); }
-            let (current, old_waker) = { let mut q = lock_web(&self.queue); if q.generation == generation { (true, q.set_waker(slot, cx.waker())) } else { (false, q.clear_waker(slot)) } };
-            drop(old_waker);
+            if is_web_hidden(&self.visibility) { drop(step_web_queue_locked(&self.queue, WebQueueEvent::ClearWaker { slot })); return std::task::Poll::Ready(None); }
+            let fx = step_web_queue_locked(&self.queue, WebQueueEvent::PollSlot { slot, generation, waker: cx.waker() });
+            let current = matches!(fx.outcome, WebQueueOutcome::Current);
+            drop(fx);
             if !current { return std::task::Poll::Ready(None); }
             let fetched = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
                 Ok(std::task::Poll::Pending) => return std::task::Poll::Pending,
@@ -483,10 +554,10 @@ impl WebWorker {
                 Ok(std::task::Poll::Ready(Err(e))) => Fetched::Failed(e),
                 Err(_) => Fetched::Failed("image fetch panicked".into()),
             };
-            self.clear_waker(slot);
+            drop(step_web_queue_locked(&self.queue, WebQueueEvent::ClearWaker { slot }));
             std::task::Poll::Ready(Some(fetched))
         }).await;
-        // Drop outside all locks so `ureq-web`'s `InFlightAbortGuard` aborts immediately on cancel.
+        // Drop outside all locks so `ureq-web`'s `InFlightAbortGuard` aborts once this task is polled.
         drop(fut);
         match outcome { Some(r) => self.commit(hash, generation, r), None if is_web_hidden(&self.visibility) => self.clear_loading(hash), None => {} }
     }
