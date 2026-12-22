@@ -93,6 +93,8 @@ fn prepare_body_ctx(
     slot: &VirtualSlot,
     frame: ReadFrame,
 ) -> Rc<SharedRowCtx> {
+    #[cfg(target_arch = "wasm32")]
+    super::split_bridge::subscribe_tall_if_pending(sid, path);
     let read_w = cache::effective_read_width(sid, path, slot, frame);
     let env_stamp = compute_env_stamp(p);
     let style_stamp = compute_style_stamp(p, env_stamp, frame.width);
@@ -138,8 +140,8 @@ fn estimate_virtual_row(
         .table_piece()
         .and_then(|(tidx, ord)| {
             let tbls = tables.try_borrow().ok()?;
-            let plan = tbls.get_for_layout(tidx, table_layout_stamp)?;
-            super::tables::estimate_piece_height(plan, ord, read_w).map(|h| h + row.top_margin)
+            super::tables::estimate_cached_piece_height(&tbls, tidx, ord, table_layout_stamp, read_w)
+                .map(|h| h + row.top_margin)
         })
         .unwrap_or(row.min_height);
     let h = heights
@@ -178,6 +180,7 @@ fn finish_stack_body(
             rune_kit::syntax::web_ready_generation(),
             rune_kit::mermaid::web_ready_generation(),
             ctx.math_gen,
+            (vdoc.rows.len(), vdoc.split_tables.len(), vdoc.split_fences.len()),
         ))
         .virtual_overscan(BLOCK_OVERSCAN_VP, BLOCK_EDGE_VP)
         .virtual_row_estimates_version((
@@ -186,6 +189,7 @@ fn finish_stack_body(
             ctx.env_stamp,
             ctx.table_layout_stamp,
             ctx.math_gen,
+            (vdoc.rows.len(), vdoc.split_tables.len(), vdoc.split_fences.len()),
         ))
         .selection_copy(move |sel| {
             // Yield to Rune's native `CopyJoin` + `copy_html()` for all normal (`<= 10,000`-row)
@@ -451,7 +455,10 @@ fn prepare_virtual_row(
         ctx.style_stamp,
         ctx.read_w.to_bits(),
         ctx.paths_rev,
-        (row_meta.source_idx, row_meta.diff_idx, row_meta.task_idx),
+        (
+            (row_meta.source_idx, row_meta.diff_idx, row_meta.task_idx),
+            (row_meta.src_start, row_meta.src_end, row_meta.piece_idx, row_meta.piece_ordinal, row_meta.flags),
+        ),
         applied_hash,
         match_range.start,
         match_range.end,
