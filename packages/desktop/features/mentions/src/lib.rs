@@ -118,7 +118,6 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { a == b }
 
     fn session_refs(&self) -> &refs::Lookups;
-    fn session_refs_mut(&mut self) -> &mut refs::Lookups;
     fn composer(&self) -> &TextEdit;
     fn composer_mut(&mut self) -> &mut TextEdit;
 
