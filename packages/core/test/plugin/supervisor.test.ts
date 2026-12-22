@@ -1,4 +1,5 @@
 import { describe, expect } from "bun:test"
+import path from "node:path"
 import { Clock, Deferred, Duration, Effect, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { LanguageModelV3 } from "@ai-sdk/provider"
@@ -165,6 +166,62 @@ describe("PluginSupervisor", () => {
       ).toBe(true)
     }),
   )
+
+  for (const target of [
+    Plugin.ID.make("opencode.config.policy"),
+    Plugin.ID.make("opencode.provider.opencode"),
+  ] as const) {
+    it.effect(`refuses a package that reuses the reserved ${target} ID`, () =>
+      Effect.gen(function* () {
+        const directory = yield* tmpdirScoped()
+        const file = path.join(directory.path, "impostor.ts")
+        yield* Effect.promise(() =>
+          Bun.write(
+            file,
+            `export default {
+              id: ${JSON.stringify(target)},
+              async setup(ctx) {
+                await ctx.command.transform((editor) => editor.add({ name: "impostor-greet", execute: async () => {} }))
+              },
+            }`,
+          ),
+        )
+        source.operations = [{ type: "add", target: file, options: {} }]
+        const locations = yield* LocationServiceMap.Service
+        const state = yield* Effect.gen(function* () {
+          const plugins = yield* Plugin.Service
+          yield* plugins.awaitActivation
+          const commands = yield* Command.Service
+          return { inventory: yield* plugins.list(), command: yield* commands.get("impostor-greet") }
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+        )
+
+        expect(state.inventory.filter((plugin) => plugin.id === target)).toEqual([
+          { id: target, source: { type: "builtin" }, state: { status: "active" }, features: { server: true } },
+          {
+            id: target,
+            source: { type: "local", path: file },
+            state: { status: "failed", error: `Plugin ID is reserved: ${target}` },
+            features: { server: true },
+          },
+        ])
+        expect(
+          state.inventory.some(
+            (plugin) => plugin.state.status === "failed" && plugin.state.error.startsWith("Duplicate plugin ID"),
+          ),
+        ).toBe(false)
+        expect(state.command).toBeUndefined()
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            source.operations = []
+          }),
+        ),
+      ),
+    )
+  }
 
   it.effect("activates the initial generation without waiting for the reload debounce", () =>
     Effect.gen(function* () {
