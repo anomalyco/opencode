@@ -664,4 +664,9 @@ impl TickCadenceHost for App {
     fn has_same_tick_browser_events(&self) -> bool {
         browser::has_same_tick_browser_events(self)
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_pending_updater_wake(&self) -> bool {
+        crate::updater::has_pending_wake()
+    }
 }
