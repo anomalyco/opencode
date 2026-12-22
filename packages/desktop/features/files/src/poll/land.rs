@@ -181,7 +181,15 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
         } else {
             let cleared = ws.pdfs.remove(&path).is_some().then_some(None);
             match body {
-                content::Body::Text(text) | content::Body::Svg { text, .. } => doc.refresh(text),
+                content::Body::Text(text) | content::Body::Svg { text, .. } => {
+                    doc.refresh(text);
+                    #[cfg(target_arch = "wasm32")]
+                    if doc.content().is_text()
+                        && let Some(page) = crate::html::parse_if_loaded(&path, doc.text())
+                    {
+                        ws.html.insert(path.clone(), page);
+                    }
+                }
                 content::Body::Markdown(text, plan) => {
                     doc.refresh(text);
                     let forced_source = ws.md.get(&path).is_some_and(|m| m.mode.is_forced_source());
