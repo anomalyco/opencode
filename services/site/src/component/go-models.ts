@@ -14,6 +14,14 @@ type GoModel = {
 export const goModels: GoModel[] = [
   { id: "kimi-k3", name: "Kimi K3", requests: 110, allowance: 15 },
   {
+    id: "kimi-k3.2-flash",
+    name: "Kimi K3.2 Flash",
+    requests: 2650,
+    allowance: 15,
+    featured: true,
+    fresh: true,
+  },
+  {
     id: "kimi-k3.1-pro",
     name: "Kimi K3.1 Pro",
     requests: 147,
@@ -98,6 +106,7 @@ export const goModels: GoModel[] = [
 // Go Plus and Go Teams limits are published per model in the Console (packages/shared/src/domain/go-published-limits.ts).
 const plusLimits: Record<string, [number, number]> = {
   "kimi-k3": [440, 60],
+  "kimi-k3.2-flash": [10600, 60],
   "kimi-k3.1-pro": [588, 60],
   "qwen3.8-max": [640, 60],
   "qwen4-max": [1840, 60],
@@ -131,6 +140,7 @@ const plusLimits: Record<string, [number, number]> = {
 
 const teamsLimits: Record<string, [number, number]> = {
   "kimi-k3": [147, 20],
+  "kimi-k3.2-flash": [3533, 20],
   "kimi-k3.1-pro": [196, 20],
   "qwen3.8-max": [213, 20],
   "qwen4-max": [613, 20],
