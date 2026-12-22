@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 
 use opencode_feature_plugin_boot::host::FirstScreenPlan;
@@ -34,7 +35,6 @@ pub(super) fn can_plan(app: &App) -> bool {
     !(crate::harness_writes()
         || crate::flag("--profile-plugins")
         || crate::flag("--plugin-dir")
-        || crate::arg("--plugin-dir").is_some()
         || has_interactive_arg_or_env()
         || Tracked::untracked(&app.fixture_run.stage).is_some()
         || Tracked::untracked(&app.plugins).overlay.is_open()
@@ -112,6 +112,11 @@ fn should_defer_browser() -> bool {
     }
     has_multi_frames && !has_static_capture
 }
+
+/// Maximum retained playback messages and delta groups during first-screen fence scanning.
+const PLAYBACK_SCAN_MAX_ENTRIES: usize = 2_048;
+/// Per-entry budget charge covering `Message`, `String`, and `BTreeMap` node overhead.
+const PLAYBACK_SCAN_ENTRY_OVERHEAD: usize = 256;
 
 enum PlaybackScan {
     Messages { messages: Vec<Message>, budget: usize },
@@ -249,24 +254,33 @@ fn remaining_code_block_budget(messages: &[Message]) -> usize {
     remaining
 }
 
-fn push_standalone(out: &mut Vec<Message>, remaining: &mut usize, text: &str) -> bool {
-    if text.len() > *remaining {
+fn push_standalone(
+    out: &mut Vec<Message>,
+    remaining: &mut usize,
+    entries: &mut usize,
+    text: &str,
+) -> bool {
+    let cost = text.len().saturating_add(PLAYBACK_SCAN_ENTRY_OVERHEAD);
+    if *entries >= PLAYBACK_SCAN_MAX_ENTRIES || cost > *remaining {
         return false;
     }
-    *remaining -= text.len();
+    *entries += 1;
+    *remaining -= cost;
     out.push(Message::User { id: String::new(), text: ProseText::live(text.to_owned()) });
     true
 }
 
-/// Collects queued active-session text/markdown payloads up to `budget` bytes, concatenating
-/// `session.{text,reasoning}.delta` chunks per `(type, assistantMessageID, ordinal)` so fences
-/// split across deltas (for example opening ticks followed by the language tag) still match.
+/// Collects queued active-session text/markdown payloads up to `budget` bytes (charging
+/// `PLAYBACK_SCAN_ENTRY_OVERHEAD` and capping total retained entries at `PLAYBACK_SCAN_MAX_ENTRIES`
+/// before inserting), concatenating `session.{text,reasoning}.delta` chunks per
+/// `(type, assistantMessageID, ordinal)` so fences split across deltas still match.
 fn collect_playback_code_blocks(
     playback: &VecDeque<(f64, String, Value)>,
     session: &str,
     budget: usize,
 ) -> PlaybackScan {
     let mut remaining = budget;
+    let mut entries: usize = 0;
     let mut parts: BTreeMap<(&str, &str, Option<u64>), String> = BTreeMap::new();
     let mut standalone: Vec<Message> = Vec::new();
     for (_, ty, data) in playback {
@@ -280,13 +294,26 @@ fn collect_playback_code_blocks(
                 else {
                     continue;
                 };
-                if delta.len() > remaining {
-                    return PlaybackScan::OverBudget;
-                }
-                remaining -= delta.len();
                 let msg_id = data.get("assistantMessageID").and_then(Value::as_str).unwrap_or("");
                 let ordinal = data.get("ordinal").and_then(Value::as_u64);
-                parts.entry((ty.as_str(), msg_id, ordinal)).or_default().push_str(delta);
+                match parts.entry((ty.as_str(), msg_id, ordinal)) {
+                    Entry::Occupied(mut slot) => {
+                        if delta.len() > remaining {
+                            return PlaybackScan::OverBudget;
+                        }
+                        remaining -= delta.len();
+                        slot.get_mut().push_str(delta);
+                    }
+                    Entry::Vacant(slot) => {
+                        let cost = delta.len().saturating_add(PLAYBACK_SCAN_ENTRY_OVERHEAD);
+                        if entries >= PLAYBACK_SCAN_MAX_ENTRIES || cost > remaining {
+                            return PlaybackScan::OverBudget;
+                        }
+                        entries += 1;
+                        remaining -= cost;
+                        slot.insert(delta.to_owned());
+                    }
+                }
             }
             "session.text.ended" | "session.reasoning.ended" => {
                 let Some(text) =
@@ -304,7 +331,7 @@ fn collect_playback_code_blocks(
                 if parts.get(&(delta_ty, msg_id, ordinal)).is_some_and(|buf| buf.as_str() == text) {
                     continue;
                 }
-                if !push_standalone(&mut standalone, &mut remaining, text) {
+                if !push_standalone(&mut standalone, &mut remaining, &mut entries, text) {
                     return PlaybackScan::OverBudget;
                 }
             }
@@ -314,7 +341,7 @@ fn collect_playback_code_blocks(
                 else {
                     continue;
                 };
-                if !push_standalone(&mut standalone, &mut remaining, text) {
+                if !push_standalone(&mut standalone, &mut remaining, &mut entries, text) {
                     return PlaybackScan::OverBudget;
                 }
             }
