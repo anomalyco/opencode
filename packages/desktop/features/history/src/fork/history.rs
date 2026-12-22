@@ -242,35 +242,46 @@ pub(super) struct ForkCache {
 }
 
 /// Bounded iterative heap byte estimator for one parsed `serde_json::Value` message tree.
+/// Returns `MAX_HISTORY_BYTES.saturating_add(1)` if traversal stops at `MAX_NODES` so unvisited
+/// descendants can never bypass the aggregate `MAX_HISTORY_BYTES` budget.
 fn value_bytes(root: &Value) -> usize {
+    const OVER_BUDGET: usize = MAX_HISTORY_BYTES.saturating_add(1);
+    const MAX_NODES: usize = 16_384;
     let mut total = size_of::<Value>();
     if matches!(root, Value::Null | Value::Bool(_) | Value::Number(_)) {
         return total;
     }
-    const MAX_NODES: usize = 16_384;
     let mut visited = 0usize;
     let mut stack = vec![root];
     while let Some(v) = stack.pop() {
         visited += 1;
         if visited > MAX_NODES {
-            total = total.saturating_add(stack.len().saturating_mul(size_of::<Value>()));
-            break;
+            return OVER_BUDGET;
         }
         let room = MAX_NODES.saturating_sub(visited.saturating_add(stack.len()));
         match v {
             Value::String(s) => total = total.saturating_add(s.capacity()),
             Value::Array(items) => {
+                if items.len() > room {
+                    return OVER_BUDGET;
+                }
                 total = total.saturating_add(items.capacity().saturating_mul(size_of::<Value>()));
-                stack.extend(items.iter().take(room));
+                stack.extend(items.iter());
             }
             Value::Object(map) => {
+                if map.len() > room {
+                    return OVER_BUDGET;
+                }
                 total = total.saturating_add(map.len().saturating_mul(size_of::<(String, Value)>()));
-                for (k, val) in map.iter().take(room) {
+                for (k, val) in map {
                     total = total.saturating_add(k.capacity());
                     stack.push(val);
                 }
             }
             Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+        if total > MAX_HISTORY_BYTES {
+            return OVER_BUDGET;
         }
     }
     total
@@ -290,6 +301,7 @@ pub async fn fetch(server: &Server, request: &HistoryRequest) -> HistoryReply {
 
 async fn fetch_pages(server: &Server, sid: &str, cancel: &AtomicBool) -> (Vec<Value>, HistoryOutcome) {
     let mut out = Vec::new();
+    let mut prior: Option<Vec<Value>> = None;
     let mut cursor: Option<String> = None;
     let mut cursor_retried = false;
     let mut pages = 0usize;
@@ -304,14 +316,14 @@ async fn fetch_pages(server: &Server, sid: &str, cancel: &AtomicBool) -> (Vec<Va
             Ok(page) => page,
             Err(_) if cancel.load(Ordering::Relaxed) => return (Vec::new(), HistoryOutcome::Cancelled),
             Err(e) if cursor.is_some() && !cursor_retried && e.is_invalid_cursor_error() => {
+                prior = (!out.is_empty()).then(|| std::mem::take(&mut out));
                 cursor = None;
                 cursor_retried = true;
-                out.clear();
                 pages = 0;
                 total_bytes = 0;
                 continue;
             }
-            Err(_) => return (out, HistoryOutcome::Partial { failed: true }),
+            Err(_) => return (prior.unwrap_or(out), HistoryOutcome::Partial { failed: true }),
         };
         if cancel.load(Ordering::Relaxed) {
             return (Vec::new(), HistoryOutcome::Cancelled);
@@ -324,10 +336,20 @@ async fn fetch_pages(server: &Server, sid: &str, cancel: &AtomicBool) -> (Vec<Va
             raw_len = data.len();
             for m in data.drain(..) {
                 if m["type"].as_str() == Some("user") {
-                    page_bytes = page_bytes.saturating_add(value_bytes(&m));
+                    if page_bytes <= MAX_HISTORY_BYTES {
+                        page_bytes = page_bytes.saturating_add(value_bytes(&m));
+                    }
                     page_users.push(m);
                 }
             }
+        }
+        if pages == 0 {
+            if page_bytes > MAX_HISTORY_BYTES
+                && let Some(saved) = prior.take()
+            {
+                return (saved, HistoryOutcome::Partial { failed: true });
+            }
+            prior = None;
         }
         let next_total = total_bytes.saturating_add(page_bytes);
         if next_total > MAX_HISTORY_BYTES && !out.is_empty() {
@@ -537,9 +559,12 @@ pub(super) fn merged_messages(
             })
             .collect()
     });
-    let split_at = t_users.iter().position(|&(id, _)| fetched_ids.contains(id)).unwrap_or(0);
-    let (t_prefix, t_rest) = t_users.split_at(split_at);
-    let cap = fetched.len().saturating_add(t_users.len());
+    let overlap = t_users.iter().position(|&(id, _)| fetched_ids.contains(id));
+    let (t_prefix, t_rest): (&[(&str, &ProseText)], &[(&str, &ProseText)]) = match overlap {
+        Some(split_at) => t_users.split_at(split_at),
+        None => (&[], &[]),
+    };
+    let cap = fetched.len().saturating_add(t_prefix.len()).saturating_add(t_rest.len());
     let mut all: Vec<(&str, Option<&ProseText>)> = Vec::with_capacity(cap);
     let mut index: HashMap<&str, usize> = HashMap::with_capacity(cap);
     for &(id, text) in t_prefix {
@@ -567,7 +592,8 @@ pub(super) fn merged_messages(
     if let Some(r) = revert {
         if let Some(pos) = all.iter().position(|&(id, _)| id == r) {
             all.truncate(pos);
-        } else if let Some(t) = transcript
+        } else if overlap.is_some()
+            && let Some(t) = transcript
             && t.contains_id(r)
         {
             let vis: HashSet<&str> = t.visible_user_message_ids(Some(r)).into_iter().collect();
@@ -575,10 +601,12 @@ pub(super) fn merged_messages(
                 all.truncate(pos);
             } else if let Some(last_t) = all.iter().rposition(|&(id, _)| t.contains_id(id)) {
                 all.truncate(last_t + 1);
+            } else {
+                all.clear();
             }
         } else {
-            // `r` was not reached (or lies outside both fetched user messages and the loaded
-            // transcript); fail safe rather than guessing order from IDs or timestamps.
+            // `r` was not reached, `fetched` shares no user-message anchor with `transcript`,
+            // or `r` is an unanchored non-user boundary; fail closed rather than guessing order.
             all.clear();
         }
     }
