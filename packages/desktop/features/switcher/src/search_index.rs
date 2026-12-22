@@ -124,9 +124,12 @@ pub enum HookLoadState {
 type RecentSessionsFn = fn(&dyn SessionSearchHost, bool, usize) -> Vec<CachedHit>;
 
 #[cfg(target_arch = "wasm32")]
+type FindCachedFn = fn(&dyn SessionSearchHost, Scope, &str, usize, Option<RecentSessionsFn>) -> Arc<[CachedHit]>;
+
+#[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy)]
 struct SearchIndexHooks {
-    find_cached: fn(&dyn SessionSearchHost, Scope, &str, usize, Option<RecentSessionsFn>) -> Arc<[CachedHit]>,
+    find_cached: FindCachedFn,
     is_building: fn(&dyn SessionSearchHost) -> bool,
 }
 
