@@ -136,6 +136,7 @@ export const Plugin = define({
             source.base.variants.length > 0 &&
             models.get(providerID, id)?.package !== source.base.package
           if (
+            (models.get(providerID, id)?.type ?? "chat") === "chat" &&
             config.variants === undefined &&
             config.capabilities?.reasoning === undefined &&
             // Custom models start without variants, so non-empty variants here came from an earlier transform.
@@ -259,12 +260,15 @@ function overlay(
   models.update(providerID, id, (model) => {
     // Configured reasoning replaces the base variants; configured variants still overlay them below.
     if (config.capabilities?.reasoning !== undefined)
-      model.variants = [
-        ...Variant.resolve(
-          { ...model, package: model.package ?? providerPackage },
-          Variant.supports(config.capabilities.reasoning),
-        ),
-      ]
+      model.variants =
+        (model.type ?? "chat") === "chat"
+          ? [
+              ...Variant.resolve(
+                { ...model, package: model.package ?? providerPackage },
+                Variant.supports(config.capabilities.reasoning),
+              ),
+            ]
+          : []
     if (config.variants !== undefined) {
       model.variants ??= []
       for (const variant of config.variants) {

@@ -75,7 +75,7 @@ export function usesAPIKeyAuth(specifier: string | undefined): boolean {
   if (name === undefined) return false
   const spec = get(name)
   if (!spec || (spec.auth !== "api-key" && spec.auth !== "auth-token")) return false
-  if (spec.provider === "openai" || spec.provider === "azure") return true
+  if (spec.provider === "openai" || spec.provider === "azure" || spec.provider === "openai-compatible") return true
   return KEYLESS_ALLOWLIST.has(name)
 }
 

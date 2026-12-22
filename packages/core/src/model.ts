@@ -519,9 +519,14 @@ function resolveTypeDefault(
 ): { readonly package?: string; readonly baseURL?: string } {
   if (type === "realtime") return {}
   if (type === "chat") return { package: provider?.package || OPENAI_COMPATIBLE }
+  const providerPkg = provider?.package
+  if (providerPkg) {
+    const spec = ProviderPackages.get(Provider.packageName(providerPkg))
+    if ((!spec && !Provider.isAISDK(providerPkg)) || spec?.kind === EXPECTED_KIND[type]) return { package: providerPkg }
+  }
   const siblings = Array.from(models.values()).filter(
     (item): item is Info & { readonly package: Provider.Package } =>
-      item.type === type && item.package !== undefined && item.package !== "",
+      item.enabled && item.type === type && item.package !== undefined && item.package !== "",
   )
   if (siblings.length > 0) {
     const pkg = mostCommonString(
@@ -536,10 +541,7 @@ function resolveTypeDefault(
         : undefined
     return { package: pkg, baseURL }
   }
-  const providerPkg = provider?.package
   if (providerPkg) {
-    const spec = ProviderPackages.get(Provider.packageName(providerPkg))
-    if (!spec || spec.kind === EXPECTED_KIND[type]) return { package: providerPkg }
     if (providerPkg === OPENAI_COMPATIBLE && OPENAI_COMPATIBLE_BY_TYPE[type])
       return { package: OPENAI_COMPATIBLE_BY_TYPE[type] }
     return { package: providerPkg }

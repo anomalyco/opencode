@@ -876,7 +876,7 @@ function modelInfo(
     name: input.name ?? model.name,
     compatibility: source.route.compatibility,
     family: model.family ? Model.Family.make(model.family) : undefined,
-    package: source.route.package !== provider.packageName ? source.route.package : undefined,
+    package: model.type === "chat" && source.route.package === provider.packageName ? undefined : source.route.package,
     settings: Object.keys(settings).length === 0 ? undefined : settings,
     capabilities: {
       tools: model.capabilities.tools.supported,
