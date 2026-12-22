@@ -371,13 +371,21 @@ if (-not $NoBuild) {
   $companionSpecs = [ordered]@{}
   if (-not $SkipCargo) {
     $flagSep = [char]0x1f
+    $companionFastArgs = @()
+    if ($fastRelease) {
+      # Mirror `opencode-web`'s fast-release LTO/CGU overrides while leaving each companion's
+      # `opt-level`, full-release (`$fastRelease -eq $false`) defaults, and caller
+      # `CARGO_PROFILE_RELEASE_*` env overrides untouched.
+      if (-not $env:CARGO_PROFILE_RELEASE_LTO) { $companionFastArgs += @('--config', 'profile.release.lto="thin"') }
+      if (-not $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) { $companionFastArgs += @('--config', 'profile.release.codegen-units=16') }
+    }
     if ($splitEnabled -and [string]::IsNullOrWhiteSpace($env:RUNE_CLI)) {
       $cliRuneRoot = Split-Path (Split-Path $runeKitDir -Parent) -Parent
       $cliRevShort = Get-RuneRevShort $runeKitPkg $cliRuneRoot
       $cliTarget = Join-Path $meta.target_directory "rune-cli/$cliRevShort"
       $companionSpecs['rune-cli'] = @{
         Name             = 'rune-cli'
-        Arguments        = @('build', '--locked', '--release', '-p', 'rune-cli', '--target-dir', $cliTarget)
+        Arguments        = @('build', '--locked', '--release', '-p', 'rune-cli', '--target-dir', $cliTarget) + $companionFastArgs
         WorkingDirectory = $cliRuneRoot
         EncodedRustflags = $null
       }
@@ -390,7 +398,7 @@ if (-not $NoBuild) {
       $mermaidTarget = Join-Path $meta.target_directory "mermaid-wasm/$mermaidRevShort"
       $companionSpecs['mermaid-wasm'] = @{
         Name             = 'mermaid-wasm'
-        Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $mermaidManifest, '--target-dir', $mermaidTarget)
+        Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $mermaidManifest, '--target-dir', $mermaidTarget) + $companionFastArgs
         WorkingDirectory = $callerCwd
         EncodedRustflags = @("--remap-path-prefix=$mermaidRuneRoot=/rune", '-C', 'link-arg=--max-memory=67108864') -join $flagSep
       }
@@ -403,7 +411,7 @@ if (-not $NoBuild) {
       $spellTarget = Join-Path $meta.target_directory "spell-wasm/$spellRevShort"
       $companionSpecs['spell-wasm'] = @{
         Name             = 'spell-wasm'
-        Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $spellManifest, '--target-dir', $spellTarget)
+        Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $spellManifest, '--target-dir', $spellTarget) + $companionFastArgs
         WorkingDirectory = $callerCwd
         EncodedRustflags = @("--remap-path-prefix=$spellRuneRoot=/rune", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
       }
@@ -415,7 +423,7 @@ if (-not $NoBuild) {
       $rootNorm = $root.TrimEnd('\', '/')
       $companionSpecs['terminal-wasm'] = @{
         Name             = 'terminal-wasm'
-        Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $terminalManifest, '--target-dir', $terminalTarget)
+        Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $terminalManifest, '--target-dir', $terminalTarget) + $companionFastArgs
         WorkingDirectory = $callerCwd
         EncodedRustflags = @("--remap-path-prefix=$rootNorm=/app", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
       }
