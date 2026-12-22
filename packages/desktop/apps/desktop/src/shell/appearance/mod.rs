@@ -248,8 +248,50 @@ fn resolve_launch_theme(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn_theme_warm(f: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new().name("theme-warm".into()).spawn(f).ok();
+fn spawn_warm(name: &str, f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new().name(name.into()).spawn(f).ok();
+}
+
+/// Prewarms the shared custom font store (`Inter` + `OpenMono`, 2.43 MiB), registers deferred lazy
+/// PUA icon fonts (`OpenMono-Icons.ttf`, left unparsed/unfaulted until the first PUA glyph),
+/// installs `rune-text`'s platform segmenter hooks, and pre-registers optional `CommitMono`
+/// (1.05 MiB) when selected by `saved` or `--ui-font`/`--code-font`.
+///
+/// Uses `rune::text::face_weights::warm_fonts` rather than `TextSystem::for_window` so
+/// `SharedDefaultFonts::for_custom` (keyed by `(ptr, len)` plus `FACE_WEIGHTS`) hits in `O(1)`
+/// `Arc::clone` on window 0 (and coalesces via `OnceLock` if window 0 catches up mid-parse)
+/// without mutating global `measure_scope`, bumping `font_epoch`, querying OS font catalogs, or
+/// allocating a throwaway `TextSystem`.
+#[cfg(not(target_arch = "wasm32"))]
+fn prewarm_launch_text_system(saved: Option<&Settings>) {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let env = adapter::launch_env();
+    rune::text::set_face_weights(FACE_WEIGHTS);
+    rune::text::register_lazy_pua_fonts((env.lazy_pua_fonts)());
+    #[cfg(any(
+        target_os = "windows",
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
+    rune::text::segmenter::install();
+    let eager = (env.eager_fonts)();
+    if !eager.is_empty() {
+        rune::text::face_weights::warm_fonts(eager);
+    }
+    if cli_arg("--ui-font").is_some() || cli_arg("--code-font").is_some() {
+        let mut settings = saved.cloned().unwrap_or_default();
+        apply_font_args(&mut settings);
+        fonts::ensure_for_settings(&settings, None);
+    } else if let Some(settings) = saved {
+        fonts::ensure_for_settings(settings, None);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -292,21 +334,39 @@ fn warm_resolved_theme(theme_id: &str, scheme: Scheme, readable: bool) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn warm_launch_theme_and_fonts() {
+    let saved = warm_launch_theme_inner();
+    prewarm_launch_text_system(saved.as_ref());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn warm_resolved_theme_and_fonts(
+    theme_id: &str,
+    scheme: Scheme,
+    readable: bool,
+    saved: Option<&Settings>,
+) {
+    warm_resolved_theme(theme_id, scheme, readable);
+    prewarm_launch_text_system(saved);
+}
+
 /// Warms the launch theme inline when it resolves to the prebaked default [`themes::DEFAULT`]
 /// (`oc-2`) without blocking on uncached storage (either saved settings are already cached in
-/// `SETTINGS_CACHE` or this run skips saved settings). Otherwise spawns `theme-warm` so
-/// `Event::TakeBoot`, custom-theme directory scans, and full `themes.min.json` parsing stay off
-/// the UI thread.
+/// `SETTINGS_CACHE` or this run skips saved settings), then spawns `font-warm` to prewarm bundled
+/// launch fonts in parallel with `EventLoop::build()` and window creation. Otherwise spawns
+/// `theme-warm` so `Event::TakeBoot`, custom-theme directory scans, full `themes.min.json`
+/// parsing, and bundled font prewarming stay off the UI thread without an extra thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn spawn_or_warm_launch_theme() {
     let cli_theme = cli_arg("--color-theme");
     if cli_theme.as_deref().is_some_and(|id| !is_default_theme(id)) {
-        spawn_theme_warm(warm_launch_theme);
+        spawn_warm("theme-warm", warm_launch_theme_and_fonts);
         return;
     }
     let saved = if use_saved_launch_settings() {
         let Some(settings) = try_cached_settings() else {
-            spawn_theme_warm(warm_launch_theme);
+            spawn_warm("theme-warm", warm_launch_theme_and_fonts);
             return;
         };
         Some(settings)
@@ -315,21 +375,36 @@ pub(crate) fn spawn_or_warm_launch_theme() {
     };
     let (theme_id, scheme, readable) = resolve_launch_theme(cli_theme, saved.as_ref());
     if !is_default_theme(&theme_id) {
-        spawn_theme_warm(move || warm_resolved_theme(&theme_id, scheme, readable));
+        spawn_warm("theme-warm", move || {
+            warm_resolved_theme_and_fonts(&theme_id, scheme, readable, saved.as_ref());
+        });
         return;
     }
     // Linux reads `rune.appearance` via `storage::text` for `Scheme::System`; only inline when
     // `saved` is `Some` (proving `storage` already left `Phase::Opening`).
     #[cfg(target_os = "linux")]
     if scheme == Scheme::System && saved.is_none() {
-        spawn_theme_warm(move || warm_resolved_theme(&theme_id, scheme, readable));
+        spawn_warm("theme-warm", move || {
+            warm_resolved_theme_and_fonts(&theme_id, scheme, readable, None);
+        });
         return;
     }
-    let _readability_guard = ReadabilityGuard {
-        active: opencode_ui::readability::active(),
-        dilated: opencode_ui::readability::dilated(),
-    };
+    {
+        let _readability_guard = ReadabilityGuard {
+            active: opencode_ui::readability::active(),
+            dilated: opencode_ui::readability::dilated(),
+        };
+        warm_resolved_theme(&theme_id, scheme, readable);
+    }
+    spawn_warm("font-warm", move || prewarm_launch_text_system(saved.as_ref()));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn warm_launch_theme_inner() -> Option<Settings> {
+    let saved = use_saved_launch_settings().then(load_cached_settings);
+    let (theme_id, scheme, readable) = resolve_launch_theme(cli_arg("--color-theme"), saved.as_ref());
     warm_resolved_theme(&theme_id, scheme, readable);
+    saved
 }
 
 /// Warms the process-wide `Pal` and `Kit` caches for this launch's actual saved theme, readability
@@ -338,9 +413,7 @@ pub(crate) fn spawn_or_warm_launch_theme() {
 /// opposite for the default `oc-2` theme and warming it second for other themes.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn warm_launch_theme() {
-    let saved = use_saved_launch_settings().then(load_cached_settings);
-    let (theme_id, scheme, readable) = resolve_launch_theme(cli_arg("--color-theme"), saved.as_ref());
-    warm_resolved_theme(&theme_id, scheme, readable);
+    let _ = warm_launch_theme_inner();
 }
 
 /// The families a window opens with: the saved settings (a fixture run's are the defaults),
