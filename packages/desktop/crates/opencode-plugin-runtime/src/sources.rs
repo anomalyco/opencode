@@ -337,6 +337,8 @@ impl Origin {
     pub fn own_scripts(&self, folder: &str, entry: &str) -> rune_psychoscript::Sources {
         match self {
             Origin::Embedded { files, psbc, .. } => {
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::icons::prewarm_static_files(files);
                 script_sources_with_psbc(files.iter().copied(), psbc, true, folder, entry)
             }
             Origin::Dir { files, .. } => script_sources(files, folder, entry),
@@ -677,17 +679,19 @@ pub fn intern_icons(plugin: &str, files: &[(String, String)]) -> Vec<(String, St
     intern_icons_iter(plugin, files.iter().map(|(p, s)| (p.as_str(), s.as_str())))
 }
 
+pub(crate) fn icon_name(path: &str) -> Option<&str> {
+    let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
+    let segs = name.split('/').count();
+    (!name.is_empty() && segs <= 3 && name.split('/').all(|s| !s.is_empty())).then_some(name)
+}
+
 fn intern_icons_iter<'a>(
     plugin: &str,
     files: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Vec<(String, String)> {
     let entries: Vec<(&str, &str)> = files
         .into_iter()
-        .filter_map(|(path, svg)| {
-            let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
-            let segs = name.split('/').count();
-            (!name.is_empty() && segs <= 3 && name.split('/').all(|s| !s.is_empty())).then_some((name, svg))
-        })
+        .filter_map(|(path, svg)| icon_name(path).map(|name| (name, svg)))
         .collect();
     crate::icons::replace_plugin(plugin, &entries)
 }
