@@ -2027,6 +2027,36 @@ describe("ModelsDev Service", () => {
       }).pipe(Effect.provide(buildLayer(state, cache)))
     }),
   )
+  it.effect("refresh() keeps the last catalog and ETag when a response has no usable providers", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      writeCache(cache, fixture, 0)
+      const digest = bodyDigest(JSON.stringify(fixture))
+      cache.values.set(metaKey, { updatedAt: 0, digest, version: "unknown", etag: 'W/"good"' })
+      const state = yield* Ref.make<MockState>({
+        ...initialState,
+        body: JSON.stringify({ error: "unavailable" }),
+        etag: 'W/"error"',
+      })
+
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* TestClock.adjust("6 minutes")
+        yield* svc.refresh(false)
+        expect(yield* svc.get()).toEqual(fixtureSnapshot)
+        yield* svc.refresh(true)
+        expect(yield* svc.get()).toEqual(fixtureSnapshot)
+      }).pipe(Effect.provide(buildLayer(state, cache)))
+
+      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual(['W/"good"', undefined])
+      expect(cache.values.get(metaKey)).toMatchObject({ digest, etag: 'W/"good"' })
+      // A restart reads the kept catalog from the cache.
+      expect(yield* ModelsDev.Service.use((svc) => svc.get()).pipe(Effect.provide(buildLayer(state, cache)))).toEqual(
+        fixtureSnapshot,
+      )
+    }),
+  )
+
   it.live("caches gzipped compiled snapshot under v8 and evicts ID-only subscription catalogs", () =>
     Effect.gen(function* () {
       const repeated = {

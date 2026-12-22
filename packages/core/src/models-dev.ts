@@ -1222,9 +1222,10 @@ export const layer = (options?: Options) =>
             const response = yield* fetchApi()
             if (!response) return []
             const catalog = yield* decodeCatalog(response.text)
-            if (Object.keys(catalog).length === 0) return []
             const dateCosts: DateCost[] = []
             const snapshots = yield* normalize(catalog, dateCosts)
+            // An error body such as {"error":"unavailable"} has no providers: never cache it.
+            if (snapshots.length === 0) return []
             yield* writeCache(snapshots, dateCosts, response.etag, bodyDigest(response.text))
             return applyDateCosts(snapshots, dateCosts, utcDay())
           }),
@@ -1268,12 +1269,14 @@ export const layer = (options?: Options) =>
               }
               if (!response || !digest) return
               const catalog = yield* decodeCatalog(response.text)
-              if (Object.keys(catalog).length === 0) {
-                yield* Effect.logWarning("Ignored empty models.dev catalog")
-                return
-              }
               const dateCosts: DateCost[] = []
               const snapshots = yield* normalize(catalog, dateCosts)
+              // Keep the last usable catalog and its ETag when a response, such as {} or an error body, has no
+              // providers opencode can use.
+              if (snapshots.length === 0) {
+                yield* Effect.logWarning("Ignored models.dev catalog with no providers")
+                return
+              }
               yield* writeCache(snapshots, dateCosts, response.etag, digest)
               memory.pending = { snapshots, dateCosts }
               yield* invalidate
