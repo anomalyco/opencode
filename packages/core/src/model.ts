@@ -526,7 +526,7 @@ export function resolveTypeDefault(
     return { package: pkg, baseURL }
   }
   if (providerPkg) {
-    if (providerPkg === OPENAI_COMPATIBLE && OPENAI_COMPATIBLE_BY_TYPE[type])
+    if (providerPkg === OPENAI_COMPATIBLE && type !== "transcription" && OPENAI_COMPATIBLE_BY_TYPE[type])
       return { package: OPENAI_COMPATIBLE_BY_TYPE[type] }
     return { package: providerPkg }
   }
