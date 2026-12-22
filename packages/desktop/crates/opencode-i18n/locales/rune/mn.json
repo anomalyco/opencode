@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Харуулах",
   "rune.rename.auto": "Автомат",
   "rune.sections.addTo": "Хэсэгт нэмэх",
-  "rune.sidebar.unsentDraft": "Илгээгээгүй ноорог"
+  "rune.sidebar.unsentDraft": "Илгээгээгүй ноорог",
+  "rune.settings.appearance.row.screenReader.title": "Дэлгэц уншигч",
+  "rune.settings.appearance.row.screenReader.description": "Чатын төлөвийг зарлаж, дэлгэц уншигчийн дэмжлэгийг идэвхжүүлэх эсвэл автоматаар таних"
 }

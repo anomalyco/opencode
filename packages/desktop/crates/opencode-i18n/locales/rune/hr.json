@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Prikaži",
   "rune.rename.auto": "Automatski",
   "rune.sections.addTo": "Dodaj u odjeljak",
-  "rune.sidebar.unsentDraft": "Neposlana skica"
+  "rune.sidebar.unsentDraft": "Neposlana skica",
+  "rune.settings.appearance.row.screenReader.title": "Čitač zaslona",
+  "rune.settings.appearance.row.screenReader.description": "Najavi status razgovora i uključi podršku za čitač zaslona ili otkrij automatski"
 }

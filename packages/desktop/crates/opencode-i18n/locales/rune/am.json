@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "አሳይ",
   "rune.rename.auto": "ራስ-ሰር",
   "rune.sections.addTo": "ወደ ክፍል ጨምር",
-  "rune.sidebar.unsentDraft": "ያልተላከ ረቂቅ"
+  "rune.sidebar.unsentDraft": "ያልተላከ ረቂቅ",
+  "rune.settings.appearance.row.screenReader.title": "ስክሪን አንባቢ",
+  "rune.settings.appearance.row.screenReader.description": "የውይይት ሁኔታን ያሳውቁ እና የስክሪን አንባቢ ድጋፍን ያንቁ፣ ወይም በራስ-ሰር ይለዩ"
 }

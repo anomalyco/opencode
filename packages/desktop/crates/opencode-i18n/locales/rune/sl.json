@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Prikaži",
   "rune.rename.auto": "Samodejno",
   "rune.sections.addTo": "Dodaj v razdelek",
-  "rune.sidebar.unsentDraft": "Neposlani osnutek"
+  "rune.sidebar.unsentDraft": "Neposlani osnutek",
+  "rune.settings.appearance.row.screenReader.title": "Bralnik zaslona",
+  "rune.settings.appearance.row.screenReader.description": "Najavljaj stanje klepeta in omogoči podporo za bralnik zaslona ali zaznaj samodejno"
 }

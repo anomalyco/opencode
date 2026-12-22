@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Shfaq",
   "rune.rename.auto": "Automatik",
   "rune.sections.addTo": "Shto në seksion",
-  "rune.sidebar.unsentDraft": "Skicë e padërguar"
+  "rune.sidebar.unsentDraft": "Skicë e padërguar",
+  "rune.settings.appearance.row.screenReader.title": "Lexuesi i ekranit",
+  "rune.settings.appearance.row.screenReader.description": "Njofto gjendjen e bisedës dhe aktivizo mbështetjen për lexuesin e ekranit, ose zbulo automatikisht"
 }

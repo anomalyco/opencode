@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Anzeigen",
   "rune.rename.auto": "Automatisch",
   "rune.sections.addTo": "Zu Abschnitt hinzufügen",
-  "rune.sidebar.unsentDraft": "Nicht gesendeter Entwurf"
+  "rune.sidebar.unsentDraft": "Nicht gesendeter Entwurf",
+  "rune.settings.appearance.row.screenReader.title": "Screenreader",
+  "rune.settings.appearance.row.screenReader.description": "Chat-Status ansagen und Screenreader-Unterstützung aktivieren oder automatisch erkennen"
 }

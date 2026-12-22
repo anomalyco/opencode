@@ -273,5 +273,7 @@
   "rune.navigation.view.row": "ދައްކާ",
   "rune.rename.auto": "އޮޓޯ",
   "rune.sections.addTo": "ސެކްޝަނަށް އިތުރުކުރޭ",
-  "rune.sidebar.unsentDraft": "ނުފޮނުވި ޑްރާފްޓް"
+  "rune.sidebar.unsentDraft": "ނުފޮނުވި ޑްރާފްޓް",
+  "rune.settings.appearance.row.screenReader.title": "ސްކްރީން ރީޑަރ",
+  "rune.settings.appearance.row.screenReader.description": "ޗެޓްގެ ހާލަތު އިއުލާނުކޮށް ސްކްރީން ރީޑަރ ސަޕޯޓް ހުޅުވާލާ، ނުވަތަ އޮޓޮމެޓިކުން ދެނެގަނޭ"
 }

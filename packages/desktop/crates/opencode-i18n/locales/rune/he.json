@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "הצגה",
   "rune.rename.auto": "אוטומטי",
   "rune.sections.addTo": "הוספה למקטע",
-  "rune.sidebar.unsentDraft": "טיוטה שלא נשלחה"
+  "rune.sidebar.unsentDraft": "טיוטה שלא נשלחה",
+  "rune.settings.appearance.row.screenReader.title": "קורא מסך",
+  "rune.settings.appearance.row.screenReader.description": "הכרזת מצב הצ׳אט והפעלת תמיכה בקורא מסך, או זיהוי אוטומטי"
 }

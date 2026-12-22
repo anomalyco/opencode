@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "دکھائیں",
   "rune.rename.auto": "خودکار",
   "rune.sections.addTo": "سیکشن میں شامل کریں",
-  "rune.sidebar.unsentDraft": "نہ بھیجا گیا مسودہ"
+  "rune.sidebar.unsentDraft": "نہ بھیجا گیا مسودہ",
+  "rune.settings.appearance.row.screenReader.title": "اسکرین ریڈر",
+  "rune.settings.appearance.row.screenReader.description": "چیٹ کی حیثیت کا اعلان کریں اور اسکرین ریڈر سپورٹ فعال کریں، یا خودکار طور پر شناخت کریں"
 }

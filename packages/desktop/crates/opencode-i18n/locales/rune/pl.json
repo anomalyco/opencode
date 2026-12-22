@@ -400,5 +400,7 @@
   "rune.navigation.view.row": "Pokaż",
   "rune.rename.auto": "Automatycznie",
   "rune.sections.addTo": "Dodaj do sekcji",
-  "rune.sidebar.unsentDraft": "Niewysłana wersja robocza"
+  "rune.sidebar.unsentDraft": "Niewysłana wersja robocza",
+  "rune.settings.appearance.row.screenReader.title": "Czytnik ekranu",
+  "rune.settings.appearance.row.screenReader.description": "Ogłaszaj stan czatu i włącz obsługę czytnika ekranu lub wykrywaj automatycznie"
 }

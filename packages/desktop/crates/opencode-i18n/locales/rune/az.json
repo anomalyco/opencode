@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Göstər",
   "rune.rename.auto": "Avtomatik",
   "rune.sections.addTo": "Bölməyə əlavə et",
-  "rune.sidebar.unsentDraft": "Göndərilməmiş qaralama"
+  "rune.sidebar.unsentDraft": "Göndərilməmiş qaralama",
+  "rune.settings.appearance.row.screenReader.title": "Ekran oxuyucusu",
+  "rune.settings.appearance.row.screenReader.description": "Söhbət statusunu elan edin və ekran oxuyucusu dəstəyini aktivləşdirin, ya da avtomatik aşkarlayın"
 }

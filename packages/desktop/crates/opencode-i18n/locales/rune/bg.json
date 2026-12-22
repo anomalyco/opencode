@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Показване",
   "rune.rename.auto": "Авто",
   "rune.sections.addTo": "Добавяне към секция",
-  "rune.sidebar.unsentDraft": "Неизпратена чернова"
+  "rune.sidebar.unsentDraft": "Неизпратена чернова",
+  "rune.settings.appearance.row.screenReader.title": "Екранен четец",
+  "rune.settings.appearance.row.screenReader.description": "Обявяване на състоянието на чата и включване на поддръжка за екранен четец или автоматично разпознаване"
 }

@@ -313,7 +313,9 @@ impl App {
                 | "session.step.streamed"
                 | "session.tool.progress"
         ) {
-            crate::speech::event(self, ty, data, sid);
+            if matches!(ty, "session.text.delta" | "session.step.streamed") {
+                crate::speech::event(self, ty, data, sid);
+            }
             let shows_family = (ty == "session.text.delta").then(|| {
                 let shows = self.shows_transcript(sid);
                 if shows {

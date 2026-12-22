@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Zobrazit",
   "rune.rename.auto": "Automaticky",
   "rune.sections.addTo": "Přidat do sekce",
-  "rune.sidebar.unsentDraft": "Neodeslaný koncept"
+  "rune.sidebar.unsentDraft": "Neodeslaný koncept",
+  "rune.settings.appearance.row.screenReader.title": "Čtečka obrazovky",
+  "rune.settings.appearance.row.screenReader.description": "Oznamovat stav chatu a zapnout podporu čtečky obrazovky, nebo rozpoznávat automaticky"
 }

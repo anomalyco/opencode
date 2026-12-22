@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "দেখান",
   "rune.rename.auto": "স্বয়ংক্রিয়",
   "rune.sections.addTo": "সেকশনে যোগ করুন",
-  "rune.sidebar.unsentDraft": "অপ্রেরিত খসড়া"
+  "rune.sidebar.unsentDraft": "অপ্রেরিত খসড়া",
+  "rune.settings.appearance.row.screenReader.title": "স্ক্রিন রিডার",
+  "rune.settings.appearance.row.screenReader.description": "চ্যাটের অবস্থা ঘোষণা করুন এবং স্ক্রিন রিডার সমর্থন চালু করুন, অথবা স্বয়ংক্রিয়ভাবে শনাক্ত করুন"
 }

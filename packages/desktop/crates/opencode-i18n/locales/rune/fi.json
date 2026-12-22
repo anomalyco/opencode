@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Näytä",
   "rune.rename.auto": "Automaattinen",
   "rune.sections.addTo": "Lisää osioon",
-  "rune.sidebar.unsentDraft": "Lähettämätön luonnos"
+  "rune.sidebar.unsentDraft": "Lähettämätön luonnos",
+  "rune.settings.appearance.row.screenReader.title": "Näytönlukija",
+  "rune.settings.appearance.row.screenReader.description": "Ilmoita chatin tila ja ota näytönlukijan tuki käyttöön tai tunnista automaattisesti"
 }

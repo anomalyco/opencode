@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Göster",
   "rune.rename.auto": "Otomatik",
   "rune.sections.addTo": "Bölüme ekle",
-  "rune.sidebar.unsentDraft": "Gönderilmemiş taslak"
+  "rune.sidebar.unsentDraft": "Gönderilmemiş taslak",
+  "rune.settings.appearance.row.screenReader.title": "Ekran okuyucu",
+  "rune.settings.appearance.row.screenReader.description": "Sohbet durumunu duyurun ve ekran okuyucu desteğini etkinleştirin veya otomatik algılayın"
 }

@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Hiển thị",
   "rune.rename.auto": "Tự động",
   "rune.sections.addTo": "Thêm vào phần",
-  "rune.sidebar.unsentDraft": "Bản nháp chưa gửi"
+  "rune.sidebar.unsentDraft": "Bản nháp chưa gửi",
+  "rune.settings.appearance.row.screenReader.title": "Trình đọc màn hình",
+  "rune.settings.appearance.row.screenReader.description": "Thông báo trạng thái trò chuyện và bật hỗ trợ trình đọc màn hình, hoặc tự động phát hiện"
 }

@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "ჩვენება",
   "rune.rename.auto": "ავტომატური",
   "rune.sections.addTo": "სექციაში დამატება",
-  "rune.sidebar.unsentDraft": "გაუგზავნელი მონახაზი"
+  "rune.sidebar.unsentDraft": "გაუგზავნელი მონახაზი",
+  "rune.settings.appearance.row.screenReader.title": "ეკრანის წამკითხველი",
+  "rune.settings.appearance.row.screenReader.description": "ჩატის სტატუსის გამოცხადება და ეკრანის წამკითხველის მხარდაჭერის ჩართვა, ან ავტომატური ამოცნობა"
 }
