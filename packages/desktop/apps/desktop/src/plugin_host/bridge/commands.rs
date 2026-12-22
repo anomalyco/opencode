@@ -588,6 +588,7 @@ pub(crate) fn replace_menubar_enabled_cache(entries: HashMap<&'static str, bool>
 }
 
 /// One plugin-contributed app menu bar item with evaluated dynamic `enabled` state.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct MenubarRow {
     pub key: &'static str,
@@ -599,6 +600,7 @@ pub struct MenubarRow {
     pub bind: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn menubar_row(key: &'static str, s: &opencode_plugin_spec::MenubarItemSpec, enabled: bool) -> MenubarRow {
     // Check for Updates… names the updater's discrete phase: Downloading Update…, Restart to Update.
     // Beta keeps its check-only item (`run_menubar`), so its words stay Check for Updates….
@@ -625,6 +627,7 @@ pub(crate) fn eval_menubar_enabled(app: Option<&App>, script: &dyn LiveVm, key: 
 
 /// App menu items plugin app halves add, evaluating dynamic `enabled` predicates on live halves
 /// inside `cx::enter(app, ...)` when `app` is available.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarRow> {
     let updater_on = crate::updater::shared_enabled();
     let running = app_half::each(|a| {
@@ -637,6 +640,7 @@ pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarRow> {
     running.chain(dormant).collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     if key == "updater.check" && services::app::channel() != opencode_plugin_spec::Channel::Beta {
         crate::updater::run_menu(app);

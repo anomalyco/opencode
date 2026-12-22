@@ -276,6 +276,7 @@ pub fn server_menu_items(app: &App, menu: &str) -> Vec<(&'static str, String)> {
 }
 
 /// One plugin-contributed app menu item sorted by `order` with optional `after` placement hint.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct MenubarEntry {
     pub menu: &'static str,
@@ -288,6 +289,7 @@ pub struct MenubarEntry {
 
 /// The app menu's plugin items, sorted by ascending `order`, wrapping dynamic `enabled`
 /// predicates in `cx::enter(app, ...)` when `app` is available.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarEntry> {
     let mut items: Vec<_> = super::commands::menubar_items_in(app)
         .into_iter()
@@ -297,6 +299,7 @@ pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarEntry> {
     items.into_iter().map(|(_, entry)| entry).collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn menu_name(target: &str) -> &'static str {
     match target {
         "file" => "file",
@@ -311,8 +314,27 @@ fn menu_name(target: &str) -> &'static str {
 }
 
 /// Runs app menu item `key`; false when no plugin has it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     super::commands::run_menubar(app, key, tx)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+pub struct MenubarEntry;
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+#[inline]
+pub fn menubar_items_in(_app: Option<&App>) -> Vec<MenubarEntry> {
+    Vec::new()
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+#[inline]
+pub fn run_menubar(_app: &mut App, _key: &str, _tx: &mut Tx) -> bool {
+    false
 }
 
 /// One row settings search can find.

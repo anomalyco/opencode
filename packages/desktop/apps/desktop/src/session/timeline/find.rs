@@ -23,7 +23,9 @@ pub use opencode_feature_find::typed;
 use opencode_feature_find::{Find, FindHost, HighlightBatchCallback};
 use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, Slot};
 use opencode_kit::model::Transcript;
-use rune::{El, KeyEvent, MenuItem, Tx};
+#[cfg(not(target_arch = "wasm32"))]
+use rune::MenuItem;
+use rune::{El, KeyEvent, Tx};
 use session_view::disclosure::Disclosures;
 use session_view::palette::Pal;
 
@@ -227,6 +229,7 @@ pub fn shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Native Edit menu items (`Find…`, `Find Next`, `Find Previous`) routed through the split facade
 /// so constructing the menu bar never pulls `opencode-feature-find` into `main.wasm`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn menu_items() -> Vec<MenuItem<App>> {
     let item = |title, id, key: Bind, f: fn(&mut App, &mut Tx)| {
         crate::menubar::keyed(MenuItem::new(title, f).id(id).menu("Edit").after("selectAll:"), key).keys_first()
