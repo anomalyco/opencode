@@ -1,5 +1,5 @@
 import { gzipSync } from "node:zlib"
-import { describe, expect, setSystemTime, test } from "bun:test"
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test"
 import { gen, property } from "@anomaly/tear/pbt"
 import { propTest } from "@anomaly/tear/pbt/bun"
 import { Money } from "@opencode/schema/money"
@@ -17,6 +17,7 @@ import { Model } from "@opencode/core/model"
 import { bodyDigest, ModelsDev } from "@opencode/core/models-dev"
 import { compileModelsSnapshot } from "../script/models-snapshot"
 import { Provider } from "@opencode/core/provider"
+import { Variant } from "@opencode/core/variant"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
@@ -585,6 +586,16 @@ describe("ModelsDev Service", () => {
         package: "@opencode/ai/providers/openai-compatible/images",
         settings: { baseURL: "https://api.acme.test/v1" },
       })
+    }),
+  )
+
+  it.effect("builds variants once for providers without speeds", () =>
+    Effect.gen(function* () {
+      using resolve = spyOn(Variant, "resolve")
+      const { snapshots } = yield* ModelsDev.decodeSnapshotForCompile(JSON.stringify(fixture))
+      expect(resolve).toHaveBeenCalledTimes(1)
+      expect(snapshots).toEqual(fixtureSnapshot)
+      expect(ModelsDev.view(snapshots, true)).toEqual(fixtureSnapshot)
     }),
   )
 
