@@ -82,16 +82,20 @@ pub(super) fn timeline_stack_base(
         // mode still reach it; `focus_inset` paints only under keyboard focus modality.
         let fallback = opencode_i18n::t!("settings.timeline.title");
         let untitled = opencode_i18n::t!("rune.session.untitled");
-        let base = match title.map(str::trim).filter(|t| !t.is_empty() && *t != untitled) {
-            Some(title) => base.label(format!("{title} \u{2014} {fallback}")),
-            None => base.label_static(fallback),
+        let base = if inside_root_document {
+            base.label_static(fallback)
+        } else {
+            match title.map(str::trim).filter(|t| !t.is_empty() && *t != untitled) {
+                Some(title) => base.label(format!("{title} \u{2014} {fallback}")),
+                None => base.label_static(fallback),
+            }
         };
-        base.caret_browsing(true)
+        let base = base.caret_browsing(true)
             .role(if inside_root_document { "feed" } else { "document" })
             .busy(busy)
-            .landmark_entry()
             .focus_inset(p)
-            .tab_index(if cfg!(not(target_arch = "wasm32")) { 0 } else { -1 })
+            .tab_index(if cfg!(not(target_arch = "wasm32")) && !inside_root_document { 0 } else { -1 });
+        if inside_root_document { base } else { base.landmark_entry() }
     } else {
         base.no_focus_ring().tab_index(-1)
     }
@@ -224,7 +228,7 @@ pub(super) fn timeline_viewport_shell(
                 .a11y_hidden()
         })
     });
-    marks
+    let view = marks
         .view(col())
         .key(scroll_key)
         .grow(1.0)
@@ -246,8 +250,9 @@ pub(super) fn timeline_viewport_shell(
         // wheel, programmatic scrolling, and bubbled `on_key` stay active.
         .focusable(!assistive)
         .tab_index(-1)
-        .no_focus_ring()
-        .label_static(opencode_i18n::t!("settings.timeline.title"))
+        .no_focus_ring();
+    let view = if assistive { view } else { view.label_static(opencode_i18n::t!("settings.timeline.title")) };
+    view
         // Either a legacy inline header or the non-sticky `HEADER_H` spacer preserving scroll
         // coordinates while the stationary overlay header sits outside `scroll-{id}` (`rune#6503`).
         .children(top_slot)

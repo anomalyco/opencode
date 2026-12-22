@@ -162,7 +162,7 @@ pub(super) fn controls_counted_inner(
         if shown {
             button = (hooks.attach_press)(button);
         } else {
-            button = button.inert();
+            button = button.inert().a11y_hidden();
         }
         el().shrink_by(0.0).live_opacity(look.fade.smooth_with(enter).rest_with(leave)).live_offset(look.rise_in.smooth_with(enter)).child(button)
     });
