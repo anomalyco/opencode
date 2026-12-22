@@ -494,6 +494,8 @@ fn observe_payload(
                 Data::Bool(super::super::editors::focused_in(app, plugin, index))
             } else if let Some(index) = editor_index(n, ".Changed") {
                 Data::String(super::super::editors::text_in(app, plugin, index))
+            } else if let Some(store) = n.strip_prefix("Store.").and_then(|s| s.strip_suffix(".Changed")) {
+                Data::List(vec![with_record_key(app, plugin, |k| super::store::store_value(k, store))])
             } else if let Some(store) = n.strip_prefix("MemoryStore.").and_then(|s| s.strip_suffix(".Changed")) {
                 let payload = with_record_key(app, plugin, |k| super::store::memory_value(k, store)).unwrap_or(Data::Nil);
                 Data::List(vec![payload])

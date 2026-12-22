@@ -38,6 +38,8 @@ thread_local! {
     static MEMORY: RefCell<MemoryValues> = RefCell::default();
     /// Dedicated version counters for `Store.Memory`, isolated from persistent `VERSIONS`.
     static MEMORY_VERSIONS: RefCell<Versions> = RefCell::default();
+    /// Registered `Store.Value` defaults by plugin owner then name, for `Changed` payload fallback.
+    static DEFAULTS: RefCell<MemoryValues> = RefCell::default();
     /// Monotonic counter bumped on every `Store` / `Store.Memory` write so watched-signal stamps
     /// and menubar checks notice store writes without bumping global `plugin_host::epoch()`.
     static GENERATION: Cell<u64> = const { Cell::new(0) };
@@ -235,6 +237,24 @@ pub fn store_changed(plugin: &str, key: &str) {
     }
 }
 
+/// Parses stored JSON text into [`Data`], falling back to `default` when absent or malformed.
+fn parse_store_value(text: Option<Arc<str>>, default: impl FnOnce() -> Data) -> Data {
+    text.and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .map_or_else(default, |j| super::json_to_data(&j))
+}
+
+/// Reads the current value of a persistent `Store.Value` entry for `watch.rs` signal payloads.
+/// Returns `Data::Nil` when unregistered (such as `Store.SessionValue`, which is keyed per session).
+pub(super) fn store_value(plugin: &str, name: &str) -> Data {
+    if !DEFAULTS.with_borrow(|d| d.get(plugin).is_some_and(|keys| keys.contains_key(name))) {
+        return Data::Nil;
+    }
+    let ns = opencode_storage::plugin_namespace(plugin);
+    parse_store_value(crate::plugin_host::stores::text(plugin, &ns, name), || {
+        DEFAULTS.with_borrow(|d| d.get(plugin).and_then(|keys| keys.get(name)).cloned()).unwrap_or(Data::Nil)
+    })
+}
+
 /// The version of ephemeral `Store.Memory` `name` for `plugin`.
 pub fn memory_version(plugin: &str, name: &str) -> u64 {
     version_in(&MEMORY_VERSIONS, plugin, name)
@@ -335,7 +355,10 @@ fn finish_value(
         cx::read(dep(p.clone(), n.clone()));
         Ok(Val::num(version(&p, &n) as f64))
     });
-    let sig = make_signal(ctx, vmx, &[signal, ".", &*name, ".Changed"].concat())?;
+    let full = [signal, ".", &*name, ".Changed"].concat();
+    let sig = make_signal(ctx, vmx, &full)?;
+    // What it follows now is its first value: a change from here on fires it.
+    cx::with_app(|app| super::watch::baseline(app, &vmx.half, &full));
     ctx.obj_set(o, store_val_keys::KEY_CHANGED, sig);
     Ok(o)
 }
@@ -347,6 +370,19 @@ fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_s
     let o = ctx.new_object(4);
     let name: Rc<str> = name.into();
     let ns: Rc<str> = opencode_storage::plugin_namespace(&plugin).into();
+    if !per_session {
+        DEFAULTS.with_borrow_mut(|d| {
+            let keys = match d.get_mut(&*plugin) {
+                Some(keys) => keys,
+                None => d.entry(plugin.to_string()).or_default(),
+            };
+            if let Some(slot) = keys.get_mut(&*name) {
+                *slot = default.clone();
+            } else {
+                keys.insert(name.to_string(), default.clone());
+            }
+        });
+    }
     let read = {
         let (plugin, ns, name, default) = (plugin.clone(), ns.clone(), name.clone(), default);
         // Bounded LRU of each key's value as last parsed, by its version: cleared on window rest.
@@ -381,9 +417,7 @@ fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_s
             if per_session && text.is_some() {
                 stores::touch(&plugin, &ns, &name, &key);
             }
-            let data = text
-                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                .map_or_else(|| default.clone(), |j| super::json_to_data(&j));
+            let data = parse_store_value(text, || default.clone());
             parsed.borrow_mut().insert(key, version, data.clone());
             Ok(data_to_val(ctx, &data))
         }
