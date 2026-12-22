@@ -130,12 +130,24 @@ pub(super) fn pick<S: ComposerHost>(s: &mut S, id: &str, _ctx: &FieldMenuContext
         }
         PASTE_PLAIN_ID => {
             tx.read_clipboard(|s: &mut S, content, tx| {
-                if !content.text().is_empty() {
-                    let e = s.composer_edit_mut();
-                    e.paste(content.text());
-                    e.mark_edited();
-                    tx.animated();
-                    s.composer_on_change(tx);
+                let text = content.text();
+                if !text.is_empty() {
+                    match super::attachments::try_attach_pasted_text(s, text) {
+                        super::attachments::PasteOutcome::Attached => {
+                            tx.animated();
+                            tx.follow_edge();
+                        }
+                        super::attachments::PasteOutcome::Rejected => {
+                            tx.instant();
+                        }
+                        super::attachments::PasteOutcome::Unhandled => {
+                            let e = s.composer_edit_mut();
+                            e.paste(text);
+                            e.mark_edited();
+                            tx.animated();
+                            s.composer_on_change(tx);
+                        }
+                    }
                 }
             });
         }

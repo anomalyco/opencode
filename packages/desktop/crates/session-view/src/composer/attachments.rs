@@ -123,29 +123,71 @@ impl FallbackText {
             let edit = s.composer_edit_mut();
             edit.paste(&self.text);
             edit.mark_edited();
-        } else if self.own_pills
-            && let Some(html) = self.html.as_deref()
-            && super::pills::paste_own_pills(s, html, &self.text)
-        {
-            s.composer_edit_mut().mark_edited();
         } else {
-            let edit = s.composer_edit_mut();
-            match self.html.as_deref().filter(|_| edit.is_rich() && !edit.is_secure()) {
-                Some(html) if self.own_pills => {
-                    edit.paste_html_with_pills(html, &self.text);
+            match try_attach_pasted_text_inner(s, &self.text) {
+                PasteOutcome::Attached => {
+                    tx.animated();
+                    tx.follow_edge();
+                    return;
                 }
-                Some(html) => {
-                    edit.paste_html(html, &self.text);
+                PasteOutcome::Rejected => {
+                    tx.instant();
+                    return;
                 }
-                None => {
-                    edit.paste(&self.text);
-                }
+                PasteOutcome::Unhandled => {}
             }
-            edit.mark_edited();
+            if self.own_pills
+                && let Some(html) = self.html.as_deref()
+                && super::pills::paste_own_pills(s, html, &self.text)
+            {
+                s.composer_edit_mut().mark_edited();
+            } else {
+                let edit = s.composer_edit_mut();
+                match self.html.as_deref().filter(|_| edit.is_rich() && !edit.is_secure()) {
+                    Some(html) if self.own_pills => {
+                        edit.paste_html_with_pills(html, &self.text);
+                    }
+                    Some(html) => {
+                        edit.paste_html(html, &self.text);
+                    }
+                    None => {
+                        edit.paste(&self.text);
+                    }
+                }
+                edit.mark_edited();
+            }
         }
         tx.animated();
         s.composer_on_change(tx);
     }
+}
+
+/// Byte threshold above which pasted text attaches as `pasted-text-N.txt` instead of inserting inline.
+pub const LARGE_TEXT_PASTE_BYTES: usize = 16 * 1024;
+/// Line threshold above which pasted text attaches as `pasted-text-N.txt` instead of inserting inline.
+pub const LARGE_TEXT_PASTE_LINES: usize = 200;
+
+/// Whether pasted clipboard text should be staged as a file attachment instead of inserted into
+/// the composer's `TextEdit`, preventing editor shaping freezes on massive pastes.
+pub fn is_large_text_paste(text: &str) -> bool {
+    text.len() > LARGE_TEXT_PASTE_BYTES
+        || memchr::memchr_iter(b'\n', text.as_bytes())
+            .nth(LARGE_TEXT_PASTE_LINES - 1)
+            .is_some()
+}
+
+/// Stages oversized clipboard text as a `pasted-text-N.txt` attachment outside shell mode.
+#[inline]
+pub fn try_attach_pasted_text<S: ComposerHost>(s: &mut S, text: &str) -> PasteOutcome {
+    try_attach_pasted_text_inner(s, text)
+}
+
+#[inline(never)]
+fn try_attach_pasted_text_inner(s: &mut dyn super::ops::ComposerOps, text: &str) -> PasteOutcome {
+    if s.composer_shell_mode() || !is_large_text_paste(text) {
+        return PasteOutcome::Unhandled;
+    }
+    s.composer_stage_pasted_text(text).unwrap_or(PasteOutcome::Unhandled)
 }
 
 /// Supported inline image clipboard format names across Linux (MIME), macOS (UTI), and Windows
@@ -341,11 +383,24 @@ fn paste_sync(
     content: &ClipboardContent,
     tx: &mut Tx,
 ) -> Option<bool> {
-    // Word, Excel and other Office apps add RTF and a rendered image beside the text; let the
-    // text field paste the text instead of attaching the rendered image (`opencode#68197`).
     // Shell mode (`!`) accepts only text, never binary or file attachments.
-    if s.composer_shell_mode() || is_rich_text_paste(content) {
+    if s.composer_shell_mode() {
         return Some(false);
+    }
+    // Word, Excel and other Office apps add RTF and a rendered image beside the text; skip
+    // file/image interception (`opencode#68197`), but still stage oversized text as a file.
+    if is_rich_text_paste(content) {
+        return Some(match try_attach_pasted_text_inner(s, content.text()) {
+            PasteOutcome::Attached => {
+                tx.follow_edge();
+                true
+            }
+            PasteOutcome::Rejected => {
+                tx.instant();
+                true
+            }
+            PasteOutcome::Unhandled => false,
+        });
     }
     match paste_immediate_outcome_inner(s, content) {
         PasteOutcome::Attached => {
@@ -411,7 +466,7 @@ fn paste_own_pills(
     true
 }
 
-/// Pastes files, images, or app-owned mention pills from the clipboard into the host's composer.
+/// Pastes files, images, oversized text, or app-owned mention pills from the clipboard into the host's composer.
 pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx) -> bool {
     if let Some(handled) = paste_sync(s, content, tx) {
         return handled || paste_own_pills(s, content, tx);
@@ -423,6 +478,17 @@ pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx
             finish_clipboard_image(s, mime, ext, data, fallback, tx);
         });
         return true;
+    }
+    match try_attach_pasted_text_inner(s, content.text()) {
+        PasteOutcome::Attached => {
+            tx.follow_edge();
+            return true;
+        }
+        PasteOutcome::Rejected => {
+            tx.instant();
+            return true;
+        }
+        PasteOutcome::Unhandled => {}
     }
     paste_own_pills(s, content, tx)
 }

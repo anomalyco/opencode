@@ -129,6 +129,7 @@ mod ops {
             ext: &str,
             bytes: &[u8],
         ) -> Option<attachments::PasteOutcome>;
+        fn composer_stage_pasted_text(&mut self, text: &str) -> Option<attachments::PasteOutcome>;
         fn composer_paste_rejected(&mut self, title: &str, description: &str);
         fn composer_paste_files(&mut self, files: &[std::path::PathBuf]) -> bool;
         fn composer_path_attachments(&self) -> &[PathAttachment];
@@ -166,6 +167,9 @@ mod ops {
             bytes: &[u8],
         ) -> Option<attachments::PasteOutcome> {
             <S as ComposerHost>::composer_stage_pasted_image(self, mime, ext, bytes)
+        }
+        fn composer_stage_pasted_text(&mut self, text: &str) -> Option<attachments::PasteOutcome> {
+            <S as ComposerHost>::composer_stage_pasted_text(self, text)
         }
         fn composer_paste_rejected(&mut self, title: &str, description: &str) {
             <S as ComposerHost>::composer_paste_rejected(self, title, description);
@@ -503,6 +507,11 @@ pub trait ComposerHost: TimelineHost {
         _ext: &str,
         _bytes: &[u8],
     ) -> Option<attachments::PasteOutcome> {
+        None
+    }
+    /// Stages large pasted clipboard text as an uploaded `pasted-text-N.txt` path attachment so
+    /// oversized pastes do not block editor shaping; returning `None` falls back to inline paste.
+    fn composer_stage_pasted_text(&mut self, _text: &str) -> Option<attachments::PasteOutcome> {
         None
     }
     /// Surfaces a toast when a pasted image is rejected (size limit, or non-vision host without staging).

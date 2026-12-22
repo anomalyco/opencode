@@ -185,13 +185,33 @@ pub(crate) fn can_paste_in(s: &App, draft: &Option<String>, require_focused: boo
         && paste_target(s) == *draft
 }
 
-/// The composer's own paste: files and media attach, text lands at the caret.
+/// The composer's own paste: files, media, and oversized text attach; smaller text lands at the caret.
 fn paste(s: &mut App, content: &ClipboardContent, draft: Option<String>, require_focused: bool, tx: &mut Tx) {
     if !can_paste_in(s, &draft, require_focused) {
         return;
     }
-    // Shell mode (`!`) and rich-text Office pastes only paste plain text, never files/images.
-    if s.composer_shell_mode() || attachments::is_rich_text_paste(content) {
+    // Shell mode (`!`) accepts only plain text, never file or media attachments.
+    if s.composer_shell_mode() {
+        if let Some(fb) = FallbackText::from_content(content) {
+            fb.apply(s, tx);
+        }
+        return;
+    }
+    // Rich-text Office pastes carry a rendered image beside the text; skip files/images
+    // (`opencode#68197`), but still stage oversized text as a file attachment.
+    if attachments::is_rich_text_paste(content) {
+        match attachments::try_attach_pasted_text(s, content.text()) {
+            attachments::PasteOutcome::Attached => {
+                tx.animated();
+                tx.follow_edge();
+                return;
+            }
+            attachments::PasteOutcome::Rejected => {
+                tx.instant();
+                return;
+            }
+            attachments::PasteOutcome::Unhandled => {}
+        }
         if let Some(fb) = FallbackText::from_content(content) {
             fb.apply(s, tx);
         }
@@ -209,11 +229,11 @@ fn paste(s: &mut App, content: &ClipboardContent, draft: Option<String>, require
         }
         attachments::PasteOutcome::Unhandled => {}
     }
-    let fallback = FallbackText::from_content(content);
 
     #[cfg(not(target_arch = "wasm32"))]
     {
         if let Some(format @ (_, mime, _)) = clipboard_media(content.offered_types()) {
+            let fallback = FallbackText::from_content(content);
             // Hex offers a transcript alongside lazy audio. Use the text paste from
             // `packages/app/src/composer/editor/interaction.ts` before requesting audio we can't send.
             match fallback {
@@ -243,12 +263,26 @@ fn paste(s: &mut App, content: &ClipboardContent, draft: Option<String>, require
         }
         #[cfg(target_os = "windows")]
         if crate::session::composer::win_clipboard::has_dib() {
+            let fallback = FallbackText::from_content(content);
             crate::session::composer::win_clipboard::spawn(s, draft, require_focused, fallback, tx);
             return;
         }
     }
 
-    if let Some(fb) = fallback {
+    match attachments::try_attach_pasted_text(s, content.text()) {
+        attachments::PasteOutcome::Attached => {
+            tx.animated();
+            tx.follow_edge();
+            return;
+        }
+        attachments::PasteOutcome::Rejected => {
+            tx.instant();
+            return;
+        }
+        attachments::PasteOutcome::Unhandled => {}
+    }
+
+    if let Some(fb) = FallbackText::from_content(content) {
         fb.apply(s, tx);
     }
 }
