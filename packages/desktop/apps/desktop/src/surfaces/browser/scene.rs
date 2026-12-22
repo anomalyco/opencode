@@ -21,7 +21,7 @@ fn scene(s: &mut App) {
 /// "Browser annotation") and a sent user bubble inline reference (selector only, no repeated
 /// "Browser annotation").
 fn browser_note_cards(s: &mut App) {
-    use opencode_kit::model::{Message, NoteComment, PromptComment};
+    use opencode_kit::model::{Assistant, Message, NoteComment, Part, PromptComment};
     crate::scenes::open_settled(s);
     let commented = NoteComment {
         origin: "browser".into(),
@@ -55,6 +55,13 @@ fn browser_note_cards(s: &mut App) {
         opencode_kit::model::set_user_comments(&msg_id, vec![PromptComment::Note(commented)]);
         if let Some(t) = s.transcripts.get_mut(&sid) {
             t.messages.push(Message::User { id: msg_id, text: "Check the button alignment".into() });
+            // Pair the prompt with a completed reply so fixture mode stays settled (no Working sheen).
+            t.messages.push(Message::Assistant(Assistant {
+                id: "msg_zzzzbrowsernotes0002".into(),
+                completed: Some(1).into(),
+                parts: vec![Part::Text { text: "Checked the button alignment.".into() }].into(),
+                ..Default::default()
+            }));
         }
     }
 }
