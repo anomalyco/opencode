@@ -10,7 +10,7 @@
 
 use opencode_kit::client::{Ticket, TicketKind, Write};
 use opencode_kit::model::Message;
-use opencode_runtime::machines::stop::{Effect, Event, HeldReconcile, Readiness, StopMachine};
+use opencode_runtime::machines::stop::{Effect, Event, HeldReconcile, Readiness, StopMachine, epoch_reaches};
 use rune::machine::Attempt;
 use serde_json::json;
 
@@ -73,11 +73,14 @@ impl App {
         let fixture = self.fixture_run.stage.is_some() || matches!(*self.source, Source::Fixture);
         let now = *self.now_ms;
         if let Some((prompt, already_started)) = self.in_flight_prompt_to_hold(&sid, fixture) {
+            let default_min = rune::Tracked::untracked(&self.stops).active_sync.current_epoch().wrapping_add(1);
+            let default_accepted = rune::Tracked::untracked(&self.unsent).state(&prompt) == Some(SendState::Accepted);
             self.stops.step(&sid, Event::Hold {
                 now,
-                prompt: Some(prompt),
+                prompt: Some(prompt.clone()),
                 started: already_started.then_some(now),
             });
+            self.stops.init_held_epoch(&sid, &prompt, default_min, default_accepted);
             if already_started && rune::Tracked::untracked(&self.running).contains(&sid) {
                 self.running.remove(&sid);
             }
@@ -229,12 +232,15 @@ pub fn acknowledged(s: &mut App, sid: &str, attempt: u32, interrupted: bool) {
     }
 }
 
-/// The server ended `sid`'s run. Drops a started hold only when its prompt is no longer
-/// `Sending` or `Accepted`, so an unrelated subagent execution ending cannot discard the hold.
+/// The server ended `sid`'s run. Always retires a hold already proved promoted by a transcript
+/// page (without sending an interrupt); otherwise drops a started hold only when its prompt is no
+/// longer pending promotion, so an unrelated execution ending cannot discard the hold.
 pub fn confirmed(s: &mut App, sid: &str) {
     let drop_pid = {
         let stops = rune::Tracked::untracked(&s.stops);
-        if stops.has_started_hold(sid)
+        if let Some(pid) = stops.promoted_held_prompt(sid) {
+            Some(Some(pid.to_owned()))
+        } else if stops.has_started_hold(sid)
             && stops.held_prompt(sid).is_none_or(|pid| !is_pending_promotion(rune::Tracked::untracked(&s.unsent), pid))
         {
             Some(stops.held_prompt(sid).map(str::to_owned))
@@ -274,43 +280,48 @@ pub(crate) fn note_idle_send_accepted(s: &mut App, sid: &str, prompt_id: &str) {
         if !stops.needs_idle_send_accepted(sid, prompt_id) {
             return;
         }
-        stops.active_sync.current_epoch().saturating_add(1)
+        stops.active_sync.current_epoch().wrapping_add(1)
     };
     s.stops.mark_idle_send_accepted(sid, prompt_id, min_epoch);
 }
 
 /// Drops unpromoted idle sends for sessions absent from the authoritative (pre-filter) active set
-/// unless their prompt is still `Sending` / `Waiting`, or was `Accepted` after `snapshot_epoch`
-/// was dispatched. Leaves `Stop::Holding` untouched.
+/// unless their prompt is still `Sending` / `Waiting`, or is `Accepted` with an armed post-failure
+/// grace window or a `min_active_epoch` newer than `snapshot_epoch`. Leaves `Stop::Holding` untouched.
 pub(crate) fn reconcile_idle_sends(
     s: &mut App,
     active: &std::collections::HashSet<String>,
     snapshot_epoch: u64,
 ) {
     let unsent = rune::Tracked::untracked(&s.unsent);
-    let keep = |sid: &str, pid: &str, min_active_epoch: u64| {
+    let keep = |sid: &str, pid: &str, min_active_epoch: u64, grace_armed: bool| {
         active.contains(sid)
             || match unsent.state(pid) {
                 Some(SendState::Sending | SendState::Waiting) => true,
-                Some(SendState::Accepted) => snapshot_epoch < min_active_epoch,
+                Some(SendState::Accepted) => grace_armed || !epoch_reaches(snapshot_epoch, min_active_epoch),
                 Some(SendState::Unconfirmed | SendState::Failed) | None => false,
             }
     };
-    if rune::Tracked::untracked(&s.stops).any_idle_send(|sid, pid, min| !keep(sid, pid, min)) {
+    if rune::Tracked::untracked(&s.stops).any_idle_send(|sid, pid, min, armed| !keep(sid, pid, min, armed)) {
         s.stops.retain_idle_send(keep);
     }
 }
 
 /// Updates every held stop's pre-suppression `server_running` flag from the authoritative
 /// (pre-filter) `Incoming::Active` snapshot, and settles any hold already proved promoted by a
-/// transcript page while `active_sync` was unsynced.
-pub(crate) fn reconcile_held_stops(s: &mut App, active: &std::collections::HashSet<String>) {
+/// transcript page while `active_sync` was unsynced. Idle snapshots predating a hold's
+/// `min_active_epoch` are skipped.
+pub(crate) fn reconcile_held_stops(
+    s: &mut App,
+    active: &std::collections::HashSet<String>,
+    snapshot_epoch: u64,
+) {
     let actions = {
         let stops = rune::Tracked::untracked(&s.stops);
         if stops.is_empty() {
             return;
         }
-        stops.held_reconcile_plan(|sid| active.contains(sid))
+        stops.held_reconcile_plan(snapshot_epoch, |sid| active.contains(sid))
     };
     for action in actions {
         match action {

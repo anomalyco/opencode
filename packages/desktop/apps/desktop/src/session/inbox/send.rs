@@ -704,7 +704,7 @@ impl App {
             && !rune::Tracked::untracked(&self.queue.starts).has(id)
             && !rune::Tracked::untracked(&self.running).contains(id)
         {
-            let min_epoch = rune::Tracked::untracked(&self.stops).active_sync.current_epoch().saturating_add(1);
+            let min_epoch = rune::Tracked::untracked(&self.stops).active_sync.current_epoch().wrapping_add(1);
             self.stops.record_idle_send(id, local, min_epoch);
         }
         if !holding && rune::Tracked::untracked(&self.stops).has(id) {

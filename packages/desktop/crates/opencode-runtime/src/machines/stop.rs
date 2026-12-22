@@ -75,6 +75,10 @@ enum Stop {
         server_running: bool,
         /// Set when a server transcript page proved `prompt` landed while `active_sync` was unsynced.
         page_promoted: bool,
+        /// Earliest `Request::Active` dispatch epoch allowed to clear `server_running` or discard a page-proven hold.
+        min_active_epoch: u64,
+        /// Whether `min_active_epoch` was already refreshed on the first transition to `Accepted`.
+        accepted: bool,
     },
     /// Retire on the next poll, even if no final step event ever arrives.
     Confirmed { prompt: Option<String> },
@@ -119,6 +123,15 @@ pub enum Effect {
     HoldExpired,
 }
 
+/// Whether a wrapping monotonic `ActiveSync` epoch `snapshot` is at or after `min`.
+pub fn epoch_reaches(snapshot: u64, min: u64) -> bool {
+    snapshot.wrapping_sub(min) < (1u64 << 63)
+}
+
+fn epoch_max(a: u64, b: u64) -> u64 {
+    if epoch_reaches(a, b) { a } else { b }
+}
+
 fn is_due(at: i64, now: i64, limit: f64) -> bool {
     now.saturating_sub(at) as f64 / 1000.0 >= limit
 }
@@ -151,6 +164,8 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
                 started,
                 server_running: started.is_some(),
                 page_promoted: false,
+                min_active_epoch: 0,
+                accepted: false,
             });
             Effects::none()
         }
@@ -164,13 +179,15 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
             *stop = Some(Stop::Asked { at, attempt, prompt, started: Some(started) });
             Effects::none()
         }
-        (Some(Stop::Holding { at, prompt, page_promoted, .. }), Event::Started(started)) => {
+        (Some(Stop::Holding { at, prompt, page_promoted, min_active_epoch, accepted, .. }), Event::Started(started)) => {
             *stop = Some(Stop::Holding {
                 at,
                 prompt,
                 started: Some(started),
                 server_running: true,
                 page_promoted,
+                min_active_epoch,
+                accepted,
             });
             Effects::none()
         }
@@ -292,12 +309,47 @@ impl StopMachine {
         }
     }
 
-    /// Computes reconciliation actions for held stops given an authoritative (pre-filter) active predicate.
-    pub fn held_reconcile_plan(&self, mut is_active: impl FnMut(&str) -> bool) -> Vec<HeldReconcile> {
+    /// Initializes a held stop's `min_active_epoch` and `accepted` flags from the matching
+    /// `unpromoted_idle` entry when present, or from the caller's defaults otherwise.
+    pub fn init_held_epoch(
+        &mut self,
+        sid: &str,
+        prompt: &str,
+        default_min_epoch: u64,
+        default_accepted: bool,
+    ) {
+        let (min_epoch, is_accepted) = match self.unpromoted_idle.get(sid) {
+            Some(entry) if entry.prompt.as_str() == prompt => {
+                if !entry.accepted && default_accepted {
+                    (epoch_max(entry.min_active_epoch, default_min_epoch), true)
+                } else {
+                    (entry.min_active_epoch, entry.accepted)
+                }
+            }
+            _ => (default_min_epoch, default_accepted),
+        };
+        if let Some(Stop::Holding { prompt: Some(held), min_active_epoch, accepted, .. }) = self.by.get_mut(sid)
+            && held.as_str() == prompt
+        {
+            *min_active_epoch = min_epoch;
+            *accepted = is_accepted;
+        }
+    }
+
+    /// Computes reconciliation actions for held stops given `snapshot_epoch` and an authoritative
+    /// (pre-filter) active predicate. Idle snapshots predating a hold's `min_active_epoch` are skipped.
+    pub fn held_reconcile_plan(
+        &self,
+        snapshot_epoch: u64,
+        mut is_active: impl FnMut(&str) -> bool,
+    ) -> Vec<HeldReconcile> {
         let mut out = Vec::new();
         for (sid, stop) in &self.by {
-            let Stop::Holding { prompt, server_running, page_promoted, .. } = stop else { continue };
+            let Stop::Holding { prompt, server_running, page_promoted, min_active_epoch, .. } = stop else { continue };
             let running = is_active(sid.as_str());
+            if !running && !epoch_reaches(snapshot_epoch, *min_active_epoch) {
+                continue;
+            }
             if *page_promoted && let Some(pid) = prompt.as_ref() {
                 out.push(HeldReconcile::Settle { sid: sid.clone(), prompt: pid.clone(), running });
             } else if running != *server_running {
@@ -315,21 +367,34 @@ impl StopMachine {
         );
     }
 
-    /// Whether `sid` tracks `prompt_id` and has not yet refreshed `min_active_epoch` on acceptance.
+    /// Whether `sid` tracks `prompt_id` (in `unpromoted_idle` or a held stop) and has not yet
+    /// refreshed `min_active_epoch` on acceptance.
     pub fn needs_idle_send_accepted(&self, sid: &str, prompt_id: &str) -> bool {
         self.unpromoted_idle
             .get(sid)
             .is_some_and(|e| e.prompt.as_str() == prompt_id && !e.accepted)
+            || matches!(
+                self.by.get(sid),
+                Some(Stop::Holding { prompt: Some(p), accepted: false, .. }) if p.as_str() == prompt_id
+            )
     }
 
-    /// Refreshes `min_active_epoch` once on the first transition of `prompt_id` to `Accepted`.
+    /// Refreshes `min_active_epoch` once on the first transition of `prompt_id` to `Accepted`
+    /// for both `unpromoted_idle` and any matching held stop.
     pub fn mark_idle_send_accepted(&mut self, sid: &str, prompt_id: &str, min_active_epoch: u64) {
         if let Some(entry) = self.unpromoted_idle.get_mut(sid)
             && entry.prompt.as_str() == prompt_id
             && !entry.accepted
         {
             entry.accepted = true;
-            entry.min_active_epoch = entry.min_active_epoch.max(min_active_epoch);
+            entry.min_active_epoch = epoch_max(entry.min_active_epoch, min_active_epoch);
+        }
+        if let Some(Stop::Holding { prompt: Some(held), min_active_epoch: held_min, accepted, .. }) = self.by.get_mut(sid)
+            && held.as_str() == prompt_id
+            && !*accepted
+        {
+            *accepted = true;
+            *held_min = epoch_max(*held_min, min_active_epoch);
         }
     }
 
@@ -373,17 +438,17 @@ impl StopMachine {
         }
     }
 
-    /// Whether any tracked unpromoted idle prompt satisfies `pred(session_id, prompt_id, min_active_epoch)`.
-    pub fn any_idle_send(&self, mut pred: impl FnMut(&str, &str, u64) -> bool) -> bool {
+    /// Whether any tracked unpromoted idle prompt satisfies `pred(session_id, prompt_id, min_active_epoch, grace_armed)`.
+    pub fn any_idle_send(&self, mut pred: impl FnMut(&str, &str, u64, bool) -> bool) -> bool {
         self.unpromoted_idle
             .iter()
-            .any(|(sid, e)| pred(sid.as_str(), e.prompt.as_str(), e.min_active_epoch))
+            .any(|(sid, e)| pred(sid.as_str(), e.prompt.as_str(), e.min_active_epoch, e.failed_at.is_some()))
     }
 
-    /// Retains only unpromoted idle prompts matching `keep(session_id, prompt_id, min_active_epoch)`.
-    pub fn retain_idle_send(&mut self, mut keep: impl FnMut(&str, &str, u64) -> bool) {
+    /// Retains only unpromoted idle prompts matching `keep(session_id, prompt_id, min_active_epoch, grace_armed)`.
+    pub fn retain_idle_send(&mut self, mut keep: impl FnMut(&str, &str, u64, bool) -> bool) {
         self.unpromoted_idle
-            .retain(|sid, e| keep(sid.as_str(), e.prompt.as_str(), e.min_active_epoch));
+            .retain(|sid, e| keep(sid.as_str(), e.prompt.as_str(), e.min_active_epoch, e.failed_at.is_some()));
     }
 
     /// Sessions whose unpromoted idle send post-failure grace window elapsed at `now_ms`.
