@@ -24,6 +24,9 @@ pub(super) fn install_eager() {
     opencode_feature_files::markdown::split_bridge::install_core_for::<crate::App>();
     opencode_feature_files::markdown::split_bridge::install_for::<crate::App>();
     let _deferred = opencode_feature_files::markdown::split_bridge::install_tall();
+    let _waiting = opencode_feature_files::markdown::split_bridge::install_markdown_find(
+        rune_kit::markdown::find_with,
+    );
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
