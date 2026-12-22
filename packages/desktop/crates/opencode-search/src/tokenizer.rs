@@ -3,6 +3,7 @@
 use std::ops::{ControlFlow, Range};
 
 use crate::SearchFold;
+#[cfg(not(target_arch = "wasm32"))]
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -182,7 +183,8 @@ where
 pub(crate) type Emit<'a> = dyn FnMut(&str, Range<usize>, bool) -> ControlFlow<()> + 'a;
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) type UnicodeFn = for<'s, 'r, 'e> fn(&'s str, Mode, &'r mut Emit<'e>) -> ControlFlow<()>;
+pub(crate) type UnicodeFn =
+    for<'s, 'r, 'e> fn(&'s str, Mode, &'r mut Emit<'e>, crate::GraphemeVisitor) -> ControlFlow<()>;
 
 #[cold]
 #[inline(never)]
@@ -190,7 +192,7 @@ fn tokenize_unicode_cold(text: &str, mode: Mode, emit: &mut Emit<'_>) -> Control
     #[cfg(target_arch = "wasm32")]
     {
         match crate::unicode_ops() {
-            Some(ops) => (ops.tokenize)(text, mode, emit),
+            Some(ops) => (ops.tokenize)(text, mode, emit, ops.for_each_grapheme),
             None => tokenize_unicode_fallback(text, mode, emit),
         }
     }
@@ -254,8 +256,53 @@ fn tokenize_unicode_fallback(text: &str, mode: Mode, emit: &mut Emit<'_>) -> Con
     ControlFlow::Continue(())
 }
 
+#[inline]
+fn emit_unicode_run(
+    text: &str,
+    run: &[(usize, char)],
+    kind: Class,
+    end: usize,
+    mode: Mode,
+    scratch: &mut String,
+    emit: &mut Emit<'_>,
+) -> ControlFlow<()> {
+    if kind != Class::Word {
+        for (i, (p, _)) in run.iter().enumerate() {
+            if i + 1 < run.len() || mode == Mode::Document || run.len() == 1 {
+                let span = *p..run.get(i + 2).map_or(end, |r| r.0);
+                emit_folded(text, span, false, scratch, emit)?;
+            }
+        }
+        return ControlFlow::Continue(());
+    }
+    let start = run[0].0;
+    let mut part = start;
+    for i in 1..run.len() {
+        let (p, c) = run[i];
+        let prev = run[i - 1].1;
+        if prev.is_numeric() != c.is_numeric()
+            || (c.is_uppercase()
+                && (prev.is_lowercase()
+                    || (prev.is_uppercase()
+                        && run.get(i + 1).is_some_and(|r| r.1.is_lowercase()))))
+        {
+            emit_folded(text, part..p, false, scratch, emit)?;
+            if part == start && mode == Mode::Document {
+                emit_folded(text, start..end, true, scratch, emit)?;
+            }
+            part = p;
+        }
+    }
+    emit_folded(text, part..end, false, scratch, emit)
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub(crate) fn tokenize_unicode_impl(text: &str, mode: Mode, emit: &mut Emit<'_>) -> ControlFlow<()> {
+pub(crate) fn tokenize_unicode_impl(
+    text: &str,
+    mode: Mode,
+    emit: &mut Emit<'_>,
+    #[cfg(target_arch = "wasm32")] graphemes: crate::GraphemeVisitor,
+) -> ControlFlow<()> {
     let bytes = text.as_bytes();
     let mut scratch = String::new();
     // One run buffer for the whole text, cleared per non-ASCII-bounded run.
@@ -287,59 +334,75 @@ pub(crate) fn tokenize_unicode_impl(text: &str, mode: Mode, emit: &mut Emit<'_>)
             }
         }
         let base = pos;
-        let mut clusters = text[base..].grapheme_indices(true).peekable();
         pos = text.len();
-        while let Some((rel_start, g)) = clusters.next() {
-            let first = g.chars().next().unwrap_or(' ');
-            let kind = class(first);
-            if kind != Class::Separator {
-                let start = base + rel_start;
-                run.clear();
-                run.push((start, first));
-                while let Some(&(rel_p, cluster)) = clusters.peek() {
-                    let c = cluster.chars().next().unwrap_or(' ');
-                    if class(c) != kind {
-                        break;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut clusters = text[base..].grapheme_indices(true).peekable();
+            while let Some((rel_start, g)) = clusters.next() {
+                let first = g.chars().next().unwrap_or(' ');
+                let kind = class(first);
+                if kind != Class::Separator {
+                    let start = base + rel_start;
+                    run.clear();
+                    run.push((start, first));
+                    while let Some(&(rel_p, cluster)) = clusters.peek() {
+                        let c = cluster.chars().next().unwrap_or(' ');
+                        if class(c) != kind {
+                            break;
+                        }
+                        clusters.next();
+                        run.push((base + rel_p, c));
                     }
-                    clusters.next();
-                    run.push((base + rel_p, c));
+                    let end = clusters.peek().map_or(text.len(), |r| base + r.0);
+                    emit_unicode_run(text, &run, kind, end, mode, &mut scratch, emit)?;
                 }
-                let end = clusters.peek().map_or(text.len(), |r| base + r.0);
-                if kind != Class::Word {
-                    for (i, (p, _)) in run.iter().enumerate() {
-                        if i + 1 < run.len() || mode == Mode::Document || run.len() == 1 {
-                            let span = *p..run.get(i + 2).map_or(end, |r| r.0);
-                            emit_folded(text, span, false, &mut scratch, emit)?;
-                        }
-                    }
-                } else {
-                    let mut part = start;
-                    for i in 1..run.len() {
-                        let (p, c) = run[i];
-                        let prev = run[i - 1].1;
-                        if prev.is_numeric() != c.is_numeric()
-                            || (c.is_uppercase()
-                                && (prev.is_lowercase()
-                                    || (prev.is_uppercase()
-                                        && run.get(i + 1).is_some_and(|r| r.1.is_lowercase()))))
-                        {
-                            emit_folded(text, part..p, false, &mut scratch, emit)?;
-                            if part == start && mode == Mode::Document {
-                                emit_folded(text, start..end, true, &mut scratch, emit)?;
-                            }
-                            part = p;
-                        }
-                    }
-                    emit_folded(text, part..end, false, &mut scratch, emit)?;
+                // Resume the ASCII fast path once UAX #29 stops at an ASCII byte:
+                // no ASCII byte continues a GB9c/GB11/GB12-13 chain across a boundary.
+                if let Some(&(rel_next, _)) = clusters.peek()
+                    && bytes[base + rel_next].is_ascii()
+                {
+                    pos = base + rel_next;
+                    break;
                 }
             }
-            // Resume the ASCII fast path once UAX #29 stops at an ASCII byte:
-            // no ASCII byte continues a GB9c/GB11/GB12-13 chain across a boundary.
-            if let Some(&(rel_next, _)) = clusters.peek()
-                && bytes[base + rel_next].is_ascii()
-            {
-                pos = base + rel_next;
-                break;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut run_kind = Class::Separator;
+            let mut flow = ControlFlow::Continue(());
+            crate::visit_graphemes(graphemes, &text[base..], |rel, g| {
+                let abs = base + rel;
+                let c = g.chars().next().unwrap_or(' ');
+                let kind = class(c);
+                if !run.is_empty() {
+                    if kind == run_kind {
+                        run.push((abs, c));
+                        return true;
+                    }
+                    if emit_unicode_run(text, &run, run_kind, abs, mode, &mut scratch, emit)
+                        .is_break()
+                    {
+                        flow = ControlFlow::Break(());
+                        return false;
+                    }
+                    run.clear();
+                }
+                // Resume the ASCII fast path once UAX #29 stops at an ASCII byte:
+                // no ASCII byte continues a GB9c/GB11/GB12-13 chain across a boundary.
+                if rel > 0 && bytes[abs].is_ascii() {
+                    pos = abs;
+                    return false;
+                }
+                if kind != Class::Separator {
+                    run_kind = kind;
+                    run.push((abs, c));
+                }
+                true
+            });
+            flow?;
+            if !run.is_empty() {
+                emit_unicode_run(text, &run, run_kind, pos, mode, &mut scratch, emit)?;
+                run.clear();
             }
         }
     }

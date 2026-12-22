@@ -6,7 +6,6 @@
 //! 404/405/501 cache `JobLoadPhase::Unsupported` until reconnect, and multi-server switches never
 //! bleed jobs or capability state across servers.
 
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use opencode_kit::model::{
@@ -214,23 +213,21 @@ pub fn scripts(host: &dyn SubagentsHost, id: &str) -> Vec<Script> {
         return Vec::new();
     }
     let calls = script_calls_for(host, id);
-    let mut named: BTreeMap<&str, Option<&str>> = BTreeMap::new();
-    for c in calls.iter() {
-        named.insert(c.job_id.as_str(), c.label.as_deref());
-    }
     // Every script runs as a job, so one still in the foreground only counts once its `execute`
     // call has ended with the job's id (opencode#65303).
     let mut out: Vec<Script> = running
         .into_iter()
-        .filter(|j| named.contains_key(j.id.as_str()))
-        .map(|j| Script {
-            id: j.id.clone(),
-            session: id.to_owned(),
-            label: named.get(j.id.as_str()).copied().flatten().map_or_else(|| j.id.clone(), str::to_owned),
-            started: j.time.started,
+        .filter_map(|j| {
+            let call = calls.iter().rfind(|c| c.job_id == j.id)?;
+            Some(Script {
+                id: j.id.clone(),
+                session: id.to_owned(),
+                label: call.label.as_deref().map_or_else(|| j.id.clone(), str::to_owned),
+                started: j.time.started,
+            })
         })
         .collect();
-    out.sort_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
+    out.sort_unstable_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
     out
 }
 
@@ -309,7 +306,7 @@ fn format_script_preview(raw: &str) -> String {
     let trimmed = raw.trim_end();
     let prefix = &trimmed[..trimmed.floor_char_boundary(MAX_SCRIPT_PREVIEW_BYTES.saturating_mul(2))];
     let mut was_truncated = trimmed.len() > prefix.len();
-    let normalized = prefix.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "  ");
+    let normalized = normalize_script_prefix(prefix);
     let lines: Vec<&str> = normalized.trim_end().lines().skip_while(|l| l.trim().is_empty()).collect();
     let indent = lines
         .iter()
@@ -339,6 +336,37 @@ fn format_script_preview(raw: &str) -> String {
             out.push('\n');
         }
         out.push('…');
+    }
+    out
+}
+
+fn normalize_script_prefix(prefix: &str) -> String {
+    let bytes = prefix.as_bytes();
+    let mut out = String::with_capacity(prefix.len());
+    let (mut run, mut i) = (0usize, 0usize);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                if run < i {
+                    out.push_str(&prefix[run..i]);
+                }
+                out.push('\n');
+                i += if bytes.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+                run = i;
+            }
+            b'\t' => {
+                if run < i {
+                    out.push_str(&prefix[run..i]);
+                }
+                out.push_str("  ");
+                i += 1;
+                run = i;
+            }
+            _ => i += 1,
+        }
+    }
+    if run < bytes.len() {
+        out.push_str(&prefix[run..]);
     }
     out
 }

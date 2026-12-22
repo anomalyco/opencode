@@ -15,10 +15,19 @@ fn group_by_provider<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<(St
     out
 }
 
+/// Sorts browse models by provider rank, newest first, then original order, and groups by provider.
+fn rank_and_group(models: Vec<&Model>) -> Vec<(String, Vec<&Model>)> {
+    let mut ranked: Vec<(usize, &Model)> = models.into_iter().enumerate().collect();
+    ranked.sort_unstable_by(|&(ia, a), &(ib, b)| cmp_provider_rank(a, b).then_with(|| newest_first(a, b)).then_with(|| ia.cmp(&ib)));
+    group_by_provider(ranked.into_iter().map(|(_, m)| m))
+}
+
 /// The model list, as Desktop's (`packages/app/src/providers/models/picker-sections.ts`
 /// `pickerSections`, `select-dialog.tsx`): with no search, Favorites then Recent lead it, each
 /// only when it has a model (with their provider after the name), and their models leave their
-/// provider's group, so none is listed twice. Console workspace providers list together at the
+/// provider's group, so none is listed twice. When `in_drawer` is true, those two sections are
+/// skipped so favorite and recent models stay inside their provider (or `FREE`) groups, where the
+/// narrow drawer marks favorites inline. Console workspace providers list together at the
 /// first managed provider's position (even when a search hides the workspace root). Free models
 /// leave their provider for a group of their own, always last (both when browsing and searching).
 ///
@@ -29,7 +38,7 @@ fn group_by_provider<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<(St
 ///
 /// With no search, each provider's shown models go newest first and the providers in Desktop's
 /// order (`select-dialog.tsx:85-98`, `:496`): its popular ones first, then the rest by name.
-pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
+pub(super) fn model_items(pk: &Pickers, current: &str, in_drawer: bool) -> Vec<Item> {
     // Rows are grouped by the provider's id; the header says its name as sent.
     let item = |m: &Model, group: &str, heading: &str, note: bool| Item {
         key: m.key.to_string(), label: m.name.to_string(), group: group.to_owned(), heading: heading.to_owned(),
@@ -79,6 +88,13 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
             .collect();
         kept.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| newest_first(a.3, b.3)).then_with(|| a.0.cmp(&b.0)));
         (Vec::new(), Vec::new(), group_by_provider(kept.into_iter().map(|(_, _, _, m)| m)))
+    } else if in_drawer {
+        let models = dedup_aliases(
+            pk.catalog.models.iter().filter(|m| !m.is_speed() && pk.visible(m) && matches_provider(m)),
+            current,
+            &pk.prefs,
+        );
+        (Vec::new(), Vec::new(), rank_and_group(models))
     } else {
         let prefs = &pk.prefs;
         let find = |k: &str| {
@@ -95,17 +111,13 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
             current,
             prefs,
         );
-        let mut rest: Vec<(usize, &Model)> = dedup_aliases(
+        let rest = dedup_aliases(
             pk.catalog.models.iter()
                 .filter(|m| !m.is_speed() && pk.visible(m) && matches_provider(m) && !favorites.iter().chain(&recent).any(|x| same_name(m, x))),
             current,
             prefs,
-        )
-        .into_iter()
-        .enumerate()
-        .collect();
-        rest.sort_unstable_by(|&(ia, a), &(ib, b)| cmp_provider_rank(a, b).then_with(|| newest_first(a, b)).then_with(|| ia.cmp(&ib)));
-        (favorites, recent, group_by_provider(rest.into_iter().map(|(_, m)| m)))
+        );
+        (favorites, recent, rank_and_group(rest))
     };
 
     let split = opencode_kit::model::split_free_models(raw_groups);

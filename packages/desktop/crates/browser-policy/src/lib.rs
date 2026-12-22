@@ -49,6 +49,7 @@ pub use workspace_root::{
     is_safe_local_workspace_root, is_safe_workspace_root, path_within_root_lex,
     resolve_local_home, resolve_local_media_workspace_root, resolve_local_workspace_root_status,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use workspace_root::path_within_root;
 
 /// Why a navigation was refused (`policy.ts:68-83`, `chromium.ts:442`).
@@ -81,6 +82,7 @@ impl Refusal {
     }
 
     /// Error text returned to agent tools (`policy.ts:55-63`).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn agent_message(self, has_roots: bool) -> &'static str {
         match self {
             Self::Credentials => "URLs with a user name or password are not supported. Remove them from the URL.",
@@ -179,6 +181,7 @@ pub fn local_file_path(input: &str) -> Option<String> {
 
 /// Whether `input` is a local `file://` URL inside `roots`, both lexically (`..` / prefix boundary)
 /// and physically after resolving symlinks/junctions (`policy.ts:32-43`, `#63002` `contained-file.ts`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn file_url_within(input: &str, roots: &[String]) -> bool {
     if roots.is_empty() {
         return false;
@@ -187,6 +190,7 @@ pub fn file_url_within(input: &str, roots: &[String]) -> bool {
     roots.iter().any(|root| path_within_root(&target, root))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn allowed_destination(input: &str, _roots: &[String]) -> bool {
     // Raw `file://` URLs are banned unconditionally; local workspace files open exclusively via
     // isolated `oc-preview://` grants (`#63002`, `notes/review-rd281.md` §9).
@@ -194,6 +198,7 @@ pub fn allowed_destination(input: &str, _roots: &[String]) -> bool {
 }
 
 /// Adds the missing scheme for programmatic / agent URLs (`policy.ts:86-95`), plus Rune's `:port` shorthand.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn with_scheme(input: &str) -> String {
     let value = input.trim();
     if value.is_empty() || value.eq_ignore_ascii_case("about:blank") {
@@ -209,6 +214,7 @@ pub fn with_scheme(input: &str) -> String {
     format!("{scheme}://{value}")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn refusal_raw(trimmed: &str, roots: &[String]) -> Option<Refusal> {
     if trimmed.eq_ignore_ascii_case("about:blank") || allowed_destination(trimmed, roots) {
         return None;
@@ -220,11 +226,13 @@ fn refusal_raw(trimmed: &str, roots: &[String]) -> Option<Refusal> {
 }
 
 /// Why the pane refuses `input`, or `None` when allowed (`policy.ts:74-83`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn refusal(input: &str, roots: &[String]) -> Option<Refusal> {
     refusal_raw(&with_scheme(input), roots)
 }
 
 /// Normalizes `input` for agent tools, returning the Official refusal error message on failure (`policy.ts:51-66`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn normalize_url(input: &str, roots: &[String]) -> Result<String, String> {
     let url = with_scheme(input);
     match refusal(&url, roots) {
@@ -235,6 +243,7 @@ pub fn normalize_url(input: &str, roots: &[String]) -> Result<String, String> {
 
 /// Frame navigation & redirect guard (`chromium.ts:432-446`): bans raw `file:` and `oc-preview:`
 /// (and nested `view-source:`/`filesystem:`/`blob:` wrappers) unconditionally on all non-preview tabs.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn frame_guard(url: &str, is_main_frame: bool, roots: &[String]) -> Option<Refusal> {
     let trimmed = url.trim();
     if trimmed.eq_ignore_ascii_case("about:blank") {
@@ -269,17 +278,23 @@ pub fn frame_guard(url: &str, is_main_frame: bool, roots: &[String]) -> Option<R
 
 /// Sub-resource & download guard: bans raw `file:` and `oc-preview:` (including nested prefixes)
 /// unconditionally on non-preview tabs.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn subresource_allowed(url: &str, _roots: &[String]) -> bool {
     !preview::has_banned_scheme(url)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod agent;
+#[cfg(not(target_arch = "wasm32"))]
 mod cdp;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use agent::{check_typed_cdp, extension_origin, extension_page_refusal, matches_url};
+#[cfg(not(target_arch = "wasm32"))]
 pub use cdp::check_cdp;
 
 /// Whether the user's address field treats `input` as a web search rather than an address (`address.ts:23-38`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn searches(input: &str) -> bool {
     let value = input.trim();
     if value.is_empty() {
@@ -330,6 +345,7 @@ pub fn searches(input: &str) -> bool {
 }
 
 /// Resolves user-typed address bar text to a destination or Google search (`address.ts:10-16`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_address(input: &str) -> String {
     let value = input.trim();
     if value.is_empty() || value.eq_ignore_ascii_case("about:blank") {
@@ -342,11 +358,11 @@ pub fn resolve_address(input: &str) -> String {
 }
 
 mod network;
-pub use network::{
-    is_local_or_loopback_host, is_public_http_url, is_public_ip, is_public_ipv4, is_public_ipv6,
-    is_strict_loopback_ip, loopback_host, validate_proxy_endpoint,
-};
+#[cfg(not(target_arch = "wasm32"))]
+pub use network::{is_local_or_loopback_host, is_strict_loopback_ip, validate_proxy_endpoint};
+pub use network::{is_public_http_url, is_public_ip, is_public_ipv4, is_public_ipv6, loopback_host};
 
+#[cfg(not(target_arch = "wasm32"))]
 fn is_loopback_authority(value: &str) -> bool {
     let authority = value.split(['/', '\\', '?', '#']).next().unwrap_or("");
     if authority.contains('@') {
@@ -361,6 +377,7 @@ fn is_loopback_authority(value: &str) -> bool {
     loopback_host(host)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn is_port_shorthand(value: &str) -> bool {
     let Some(rest) = value.strip_prefix(':') else { return false };
     let port = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -377,6 +394,7 @@ fn split_http_scheme(input: &str) -> Option<(&'static str, &str)> {
     None
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn split_scheme_slash_slash(input: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = input.split_once("://")?;
     let mut chars = scheme.chars();
@@ -387,10 +405,12 @@ fn split_scheme_slash_slash(input: &str) -> Option<(&str, &str)> {
     Some((scheme, rest))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn has_scheme_slash_slash(input: &str) -> bool {
     split_scheme_slash_slash(input).is_some()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn has_opaque_scheme(input: &str) -> bool {
     let Some((scheme, _)) = input.split_once(':') else { return false };
     matches!(
@@ -521,6 +541,7 @@ fn resolve_unix_file_path(path: &str) -> Option<String> {
     Some(format!("/{}", stack.join("/")))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn encode_query_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {

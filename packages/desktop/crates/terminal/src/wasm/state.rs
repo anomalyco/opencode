@@ -8,18 +8,8 @@ pub(crate) const TERMINAL_WASM_FILE: &str = "terminal.wasm";
 pub(crate) const MIN_WASM_BYTES: usize = 8;
 /// Defensive upper bound for fetched `terminal.wasm` (8 MiB).
 pub(crate) const MAX_WASM_BYTES: usize = 8 * 1024 * 1024;
-/// WebAssembly binary magic header (`\0asm`).
-pub(crate) const WASM_MAGIC: [u8; 4] = *b"\0asm";
-
 /// Bitmask covering all 29 required exported functions plus exported `"memory"` (30 bits total).
 pub(crate) const ALL_EXPORTS_MASK: u32 = (1 << 30) - 1;
-
-/// Validates the WebAssembly binary magic prefix (`\0asm`) and size bounds before compiling.
-pub(crate) fn is_valid_wasm_header(bytes: &[u8]) -> bool {
-    bytes.len() >= MIN_WASM_BYTES
-        && bytes.len() <= MAX_WASM_BYTES
-        && bytes.starts_with(&WASM_MAGIC)
-}
 
 /// Returns the bit for one required export of `terminal.wasm`, or `0` if unrelated.
 pub(crate) fn required_export_bit(name: &str, kind: &str) -> u32 {

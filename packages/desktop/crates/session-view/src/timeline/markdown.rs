@@ -577,7 +577,13 @@ fn markdown_view_outlined(
             if k.len == body.len() { key.with_epoch(k.epoch) } else { key }
         });
         let heading_level_offset = heading_offset.get().unwrap_or_else(|| {
-            let offset = crate::style::reply_heading_offset(src, streaming);
+            // Unsplit streaming replies pass an empty tail into `reply_heading_offset_split_keyed`
+            // so `whole_stream_key` drives incremental heading checkpointing without editing `style.rs`.
+            let offset = if streaming && whole_stream_key.is_some() {
+                crate::style::reply_heading_offset_split_keyed(src, "", whole_stream_key)
+            } else {
+                crate::style::reply_heading_offset(src, streaming)
+            };
             heading_offset.set(Some(offset));
             offset
         });

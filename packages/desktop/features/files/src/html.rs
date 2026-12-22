@@ -9,6 +9,9 @@
 mod dom_lite;
 mod entities;
 mod parse;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod split_bridge;
 mod style;
 
 use std::collections::hash_map::DefaultHasher;
@@ -29,7 +32,7 @@ const ITEM_EST_H: f32 = 36.0;
 
 static NEXT_PAGE_ID: AtomicU64 = AtomicU64::new(1);
 
-pub struct Page {
+struct PageBody {
     /// Monotonic document id avoiding allocator-address ABA across reparsed previews.
     id: u64,
     runs: Box<[Run]>,
@@ -39,12 +42,20 @@ pub struct Page {
     slab: SlabFind,
 }
 
+/// Parsed static HTML preview. On `wasm32`, `PageBody` sits behind `Box<dyn Any + Send + Sync>`
+/// so its layout and `drop_in_place` glue stay inside the lazy `workspace_html` chunk.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Page { body: PageBody }
+#[cfg(target_arch = "wasm32")]
+pub struct Page { runs_len: usize, items_len: usize, pose_certified: bool, inner: Box<dyn std::any::Any + Send + Sync> }
+
 impl std::fmt::Debug for Page {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HtmlPage")
-            .field("runs", &self.runs.len())
-            .field("items", &self.items.len())
-            .finish()
+        #[cfg(not(target_arch = "wasm32"))]
+        let (runs, items) = (self.body.runs.len(), self.body.items.len());
+        #[cfg(target_arch = "wasm32")]
+        let (runs, items) = (self.runs_len, self.items_len);
+        f.debug_struct("HtmlPage").field("runs", &runs).field("items", &items).finish()
     }
 }
 
@@ -139,14 +150,84 @@ enum Item {
     },
 }
 
+impl super::SessionFiles {
+    /// Whether `path` has a parsed HTML preview waiting in this session (even while source mode
+    /// is showing), for host-provided inline browser previews.
+    pub fn has_html_document(&self, path: &str) -> bool {
+        self.html.contains_key(path)
+    }
+
+    /// Whether any HTML preview is parsed in this session.
+    pub fn has_any_html_document(&self) -> bool {
+        !self.html.is_empty()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use split_bridge::{is_loaded, on_open_preview, parse_if_loaded, retry_if_failed};
+
+pub(crate) fn is_html_path(path: &str) -> bool {
+    std::path::Path::new(path).extension().and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+}
+
+#[inline]
+pub(crate) fn is_deferrable(path: &str, source: &str) -> bool {
+    is_html_path(path) && source.len() <= super::markdown::RENDER_LIMIT
+}
+
+/// Inserts a parsed HTML preview when resident, or records `EvictedPreview::Html` on `wasm32`
+/// without fetching `workspace_html` while an unopened fixture HTML file is indexed.
+pub(crate) fn cache_or_defer_preview(
+    html: &mut std::collections::HashMap<String, Arc<Page>>,
+    evicted: &mut std::collections::HashMap<String, crate::cache_budget::EvictedPreview>,
+    path: &str,
+    text: &str,
+) {
+    if !is_deferrable(path, text) { return; }
+    #[cfg(not(target_arch = "wasm32"))]
+    { let _evicted = evicted; if let Some(p) = Page::parse_impl(text) { html.insert(path.to_owned(), p); } }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(p) = split_bridge::parse_loaded(text) { html.insert(path.to_owned(), p); }
+    else if !split_bridge::is_loaded() { evicted.insert(path.to_owned(), crate::cache_budget::EvictedPreview::Html); }
+}
+
+impl PageBody {
+    #[inline]
+    fn run_marks(&self, run: &Run) -> &[SpanMark] {
+        let start = run.mark_start as usize;
+        self.marks.get(start..start.saturating_add(run.mark_len as usize)).unwrap_or(&[])
+    }
+
+    fn is_pose_scroll_certified(&self) -> bool {
+        !self.runs.is_empty() && !self.items.is_empty() && !self.items.iter().any(|it| matches!(it, Item::Table { .. }))
+    }
+}
+
 impl Page {
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    fn from_body(body: PageBody) -> Arc<Self> { Arc::new(Self { body }) }
+    #[cfg(target_arch = "wasm32")]
+    fn from_body(body: PageBody) -> Arc<Self> {
+        let (runs_len, items_len, pose_certified) = (body.runs.len(), body.items.len(), body.is_pose_scroll_certified());
+        Arc::new(Self { runs_len, items_len, pose_certified, inner: Box::new(body) })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    fn body(&self) -> Option<&PageBody> { Some(&self.body) }
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    fn body(&self) -> Option<&PageBody> { self.inner.downcast_ref::<PageBody>() }
+
     pub(crate) fn parse(path: &str, source: &str) -> Option<Arc<Self>> {
-        let ext = std::path::Path::new(path).extension()?.to_str()?;
-        if !["html", "htm"].iter().any(|s| ext.eq_ignore_ascii_case(s))
-            || source.len() > super::markdown::RENDER_LIMIT
-        {
-            return None;
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        { is_deferrable(path, source).then(|| Self::parse_impl(source)).flatten() }
+        #[cfg(target_arch = "wasm32")]
+        { split_bridge::parse(path, source) }
+    }
+
+    pub(super) fn parse_impl(source: &str) -> Option<Arc<Self>> {
         let (runs, marks, items) = parse::parse_document(source)?;
         if runs.is_empty() {
             return None;
@@ -156,16 +237,12 @@ impl Page {
             let item_idx_u32 = u32::try_from(item_idx).ok()?;
             match item {
                 Item::Run(n) => {
-                    if let Some(slot) = run_item.get_mut(*n) {
-                        *slot = item_idx_u32;
-                    }
+                    if let Some(slot) = run_item.get_mut(*n) { *slot = item_idx_u32; }
                 }
                 Item::Table { rows, .. } => {
                     for r in rows.iter() {
                         for cell in r.cells.iter() {
-                            if let Some(n) = cell.run
-                                && let Some(slot) = run_item.get_mut(n)
-                            {
+                            if let Some(n) = cell.run && let Some(slot) = run_item.get_mut(n) {
                                 *slot = item_idx_u32;
                             }
                         }
@@ -178,21 +255,10 @@ impl Page {
         for run in runs.iter() {
             slab.push(&run.words);
         }
-        Some(Arc::new(Page {
+        Some(Self::from_body(PageBody {
             id: NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed),
-            runs,
-            marks,
-            items,
-            run_item: run_item.into_boxed_slice(),
-            slab,
+            runs, marks, items, run_item: run_item.into_boxed_slice(), slab,
         }))
-    }
-
-    #[inline]
-    fn run_marks(&self, run: &Run) -> &[SpanMark] {
-        let start = run.mark_start as usize;
-        let end = start.saturating_add(run.mark_len as usize);
-        self.marks.get(start..end).unwrap_or(&[])
     }
 
     /// Returns `true` when this parsed static HTML preview belongs to the certified Phase 1
@@ -201,30 +267,30 @@ impl Page {
     /// `<script>`, `<img>`, `<svg>`, `<video>`, `<iframe>`, and `<form>` controls are already
     /// stripped at parse time by `style::is_skipped_tag`).
     pub fn is_pose_scroll_certified(&self) -> bool {
-        !self.runs.is_empty()
-            && !self.items.is_empty()
-            && !self.items.iter().any(|it| matches!(it, Item::Table { .. }))
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.body.is_pose_scroll_certified() }
+        #[cfg(target_arch = "wasm32")]
+        { self.pose_certified }
     }
 
     /// Approximate heap bytes owned by this parsed HTML preview and its Find slab.
     pub(crate) fn estimated_bytes(&self) -> usize {
-        let runs_bytes = self
-            .runs
-            .iter()
-            .fold(0usize, |acc, r| acc.saturating_add(r.words.len()));
-        let items_bytes = self.items.iter().fold(0usize, |acc, it| {
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.estimated_bytes_impl() }
+        #[cfg(target_arch = "wasm32")]
+        { split_bridge::estimated_bytes(self) }
+    }
+
+    pub(super) fn estimated_bytes_impl(&self) -> usize {
+        let Some(body) = self.body() else { return 0 };
+        let runs_bytes = body.runs.iter().fold(0usize, |acc, r| acc.saturating_add(r.words.len()));
+        let items_bytes = body.items.iter().fold(0usize, |acc, it| {
             let entry = match it {
                 Item::Table { col_weights, rows, .. } => {
                     let cell_bytes = rows.iter().fold(0usize, |c_acc, r| {
-                        c_acc.saturating_add(
-                            r.cells
-                                .len()
-                                .saturating_mul(std::mem::size_of::<TableCell>()),
-                        )
+                        c_acc.saturating_add(r.cells.len().saturating_mul(std::mem::size_of::<TableCell>()))
                     });
-                    col_weights
-                        .len()
-                        .saturating_mul(std::mem::size_of::<f32>())
+                    col_weights.len().saturating_mul(std::mem::size_of::<f32>())
                         .saturating_add(rows.len().saturating_mul(std::mem::size_of::<TableRow>()))
                         .saturating_add(cell_bytes)
                 }
@@ -232,23 +298,31 @@ impl Page {
             };
             acc.saturating_add(entry)
         });
-        self.runs
-            .len()
-            .saturating_mul(std::mem::size_of::<Run>())
-            .saturating_add(
-                self.marks
-                    .len()
-                    .saturating_mul(std::mem::size_of::<SpanMark>()),
-            )
-            .saturating_add(self.items.len().saturating_mul(std::mem::size_of::<Item>()))
-            .saturating_add(
-                self.run_item
-                    .len()
-                    .saturating_mul(std::mem::size_of::<u32>()),
-            )
+        body.runs.len().saturating_mul(std::mem::size_of::<Run>())
+            .saturating_add(body.marks.len().saturating_mul(std::mem::size_of::<SpanMark>()))
+            .saturating_add(body.items.len().saturating_mul(std::mem::size_of::<Item>()))
+            .saturating_add(body.run_item.len().saturating_mul(std::mem::size_of::<u32>()))
             .saturating_add(runs_bytes)
             .saturating_add(items_bytes)
-            .saturating_add(self.slab.estimated_bytes())
+            .saturating_add(body.slab.estimated_bytes())
+    }
+
+    pub(super) fn scan_impl(&self, query: &str) -> Vec<SlabMatch> {
+        let Some(body) = self.body() else { return Vec::new() };
+        let mut hits = Vec::new();
+        body.slab.find(query, |hit| hits.push(hit));
+        hits
+    }
+
+    pub(super) fn reveal_hit_impl(&self, sid: &str, path: &str, hit: &SlabMatch, tx: &mut Tx) {
+        let Some(body) = self.body() else { return };
+        let sc = scope(sid, path);
+        if body.items.len() >= MIN_VIRTUAL_ITEMS && let Some(&item_idx) = body.run_item.get(hit.row) {
+            let target = [item_key(item_idx as usize).as_str(), "/", key(hit.row).as_str()].concat();
+            tx.scroll_center_in_instant(sc, target);
+            return;
+        }
+        tx.scroll_center_in_instant(sc, key(hit.row));
     }
 }
 
@@ -267,28 +341,23 @@ fn item_key(n: usize) -> String {
 impl LabelDoc for Page {
     type Key = usize;
     fn scan(&self, query: &str) -> Vec<SlabMatch> {
-        let mut hits = Vec::new();
-        self.slab.find(query, |hit| hits.push(hit));
-        hits
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.scan_impl(query) }
+        #[cfg(target_arch = "wasm32")]
+        { split_bridge::scan(self, query) }
     }
     fn index(&self, n: usize) -> Option<usize> {
-        (n < self.runs.len()).then_some(n)
+        #[cfg(not(target_arch = "wasm32"))]
+        let len = self.body.runs.len();
+        #[cfg(target_arch = "wasm32")]
+        let len = self.runs_len;
+        (n < len).then_some(n)
     }
     fn reveal_hit(&self, sid: &str, path: &str, hit: &SlabMatch, tx: &mut Tx) {
-        let sc = scope(sid, path);
-        if self.items.len() >= MIN_VIRTUAL_ITEMS
-            && let Some(&item_idx) = self.run_item.get(hit.row)
-        {
-            let target = [
-                item_key(item_idx as usize).as_str(),
-                "/",
-                key(hit.row).as_str(),
-            ]
-            .concat();
-            tx.scroll_center_in_instant(sc, target);
-            return;
-        }
-        tx.scroll_center_in_instant(sc, key(hit.row))
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.reveal_hit_impl(sid, path, hit, tx); }
+        #[cfg(target_arch = "wasm32")]
+        { split_bridge::reveal_hit(self, sid, path, hit, tx); }
     }
 }
 
@@ -321,13 +390,8 @@ fn resolve_spans(marks: &[SpanMark], p: &Pal, code_block: bool) -> Vec<Span> {
 
 type HtmlMarks<'a> = &'a dyn Fn(&Arc<Page>, usize) -> Vec<TextHighlight>;
 
-fn paint_run(
-    p: &Pal,
-    doc: &Arc<Page>,
-    n: usize,
-    marks: HtmlMarks<'_>,
-) -> El {
-    let run = &doc.runs[n];
+fn paint_run(p: &Pal, doc: &Arc<Page>, body: &PageBody, n: usize, marks: HtmlMarks<'_>) -> El {
+    let run = &body.runs[n];
     let code_block = run.kind == RunKind::CodeBlock;
     let ink = match run.kind {
         RunKind::Muted | RunKind::Quote { .. } => p.muted,
@@ -341,23 +405,18 @@ fn paint_run(
         .w_full()
         .font(run.font)
         .color(ink)
-        .spans(resolve_spans(doc.run_marks(run), p, code_block))
+        .spans(resolve_spans(body.run_marks(run), p, code_block))
         .wrap()
         .wrap_anywhere()
         .selectable(true)
         .text_highlights(marks(doc, n))
 }
 
-fn paint_item(
-    p: &Pal,
-    doc: &Arc<Page>,
-    item: &Item,
-    marks: HtmlMarks<'_>,
-) -> El {
+fn paint_item(p: &Pal, doc: &Arc<Page>, body: &PageBody, item: &Item, marks: HtmlMarks<'_>) -> El {
     match item {
         Item::Run(n) => {
-            let run = &doc.runs[*n];
-            let content = paint_run(p, doc, *n, marks);
+            let run = &body.runs[*n];
+            let content = paint_run(p, doc, body, *n, marks);
             match run.kind {
                 RunKind::CodeBlock => el().w_full().mt(run.top).pl(run.indent).child(
                     el().w_full()
@@ -424,7 +483,7 @@ fn paint_item(
                         .px(10.0)
                         .py(7.0);
                     if let Some(run_idx) = cell.run {
-                        box_el = box_el.child(paint_run(p, doc, run_idx, marks));
+                        box_el = box_el.child(paint_run(p, doc, body, run_idx, marks));
                     }
                     line = line.child(box_el);
                     c_idx = end;
@@ -581,20 +640,19 @@ fn render_virtual_html_item(
     n: usize,
     marks: HtmlMarks<'_>,
 ) -> El {
-    let Some(item) = doc_v.items.get(n) else {
-        return el();
-    };
+    let Some(body) = doc_v.body() else { return el() };
+    let Some(item) = body.items.get(n) else { return el() };
     let item_find = item_find_hash(doc_v, item, marks);
     let mut key_buf = [0u8; 64];
     let memo_key = format_item_memo_key(memo_scope, n, &mut key_buf);
     rune::memo(memo_key, (doc_id, pal_stamp, item_find, n), || {
-        col().w_full().child(paint_item(pal, doc_v, item, marks))
+        col().w_full().child(paint_item(pal, doc_v, body, item, marks))
     })
 }
 
 #[inline(never)]
-fn render_eager_html_body(doc_el: El, p: &Pal, doc: &Arc<Page>, marks: HtmlMarks<'_>) -> El {
-    doc.items.iter().fold(doc_el, |body, item| body.child(paint_item(p, doc, item, marks)))
+fn render_eager_html_body(doc_el: El, p: &Pal, doc: &Arc<Page>, page_body: &PageBody, marks: HtmlMarks<'_>) -> El {
+    page_body.items.iter().fold(doc_el, |acc, item| acc.child(paint_item(p, doc, page_body, item, marks)))
 }
 
 #[inline(never)]
@@ -663,26 +721,33 @@ fn wrap_html_view(
     )
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(clippy::extra_unused_type_parameters))]
 pub(crate) fn view<H: 'static>(
-    sid: &str,
-    path: &str,
-    p: &Pal,
-    doc: &Arc<Page>,
-    width: ReadWidth,
-    has_pose: bool,
+    sid: &str, path: &str, p: &Pal, doc: &Arc<Page>, width: ReadWidth, has_pose: bool,
     marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight> + 'static,
 ) -> El {
-    let certified = doc.is_pose_scroll_certified();
+    #[cfg(not(target_arch = "wasm32"))]
+    { view_impl::<H>(sid, path, p, doc, width, has_pose, marks) }
+    #[cfg(target_arch = "wasm32")]
+    { split_bridge::view(split_bridge::ViewCall { sid, path, p, doc, width, has_pose, marks: Box::new(marks) }) }
+}
+
+pub(super) fn view_impl<H: 'static>(
+    sid: &str, path: &str, p: &Pal, doc: &Arc<Page>, width: ReadWidth, has_pose: bool,
+    marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight> + 'static,
+) -> El {
+    let Some(page_body) = doc.body() else { return el() };
+    let certified = page_body.is_pose_scroll_certified();
     let has_pose = has_pose && certified;
     let doc_el = prepare_html_doc(path, width);
-    let body = if !has_pose && doc.items.len() >= MIN_VIRTUAL_ITEMS {
-        let (doc_v, doc_id, pal) = (Arc::clone(doc), doc.id, *p);
+    let body = if !has_pose && page_body.items.len() >= MIN_VIRTUAL_ITEMS {
+        let (doc_v, doc_id, pal) = (Arc::clone(doc), page_body.id, *p);
         let (memo_scope, pal_stamp) = html_virtual_stamps(sid, path, p);
         doc_el
             .selection_group(true)
             .growth(GrowthSpec::default())
             .virtual_rows_key_with(
-                doc.items.len(),
+                page_body.items.len(),
                 ITEM_EST_H,
                 |_: &H, n, emit| opencode_ui::virtual_key::emit_index_key("html-item-", n, emit),
                 move |_: &H, n| render_virtual_html_item(&doc_v, doc_id, &pal, memo_scope, pal_stamp, n, &marks),
@@ -690,7 +755,7 @@ pub(crate) fn view<H: 'static>(
             .virtual_overscan(0.5, 0.25)
             .virtual_rows_version(doc_id)
     } else {
-        render_eager_html_body(doc_el, p, doc, &marks)
+        render_eager_html_body(doc_el, p, doc, page_body, &marks)
     };
     wrap_html_view(sid, path, p, body, certified, has_pose)
 }

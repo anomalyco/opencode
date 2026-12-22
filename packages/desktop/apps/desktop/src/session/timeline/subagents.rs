@@ -409,9 +409,6 @@ impl SubagentsHost for App {
     fn run_started(&self, child: &str, call: Option<i64>) -> i64 { App::run_started(self, child, call) }
     fn background_activity_enabled(&self) -> bool { self.settings.background_activity != crate::settings::BackgroundActivity::Off }
     fn software_decorative_reduced(&self) -> bool { session_view::TimelineHost::software_decorative_reduced(self) }
-    fn composer_is_empty(&self) -> bool {
-        self.composer.text.trim().is_empty() && !self.composer_ext.attach.any() && !self.kernel.slots.get(&crate::quote::QUOTE).any()
-    }
     fn shows_esc_keycap(&self) -> bool { self.layout.narrow.sm() }
     fn subagent_model(&self, id: &str) -> Option<SubagentModel> {
         let m = session_view::TimelineHost::subagent_model_ref(self, id)?;

@@ -25,6 +25,10 @@ use super::session::Stamp;
 use super::store::{contract_generation, store_version};
 use crate::App;
 
+fn server_connected(app: &App) -> bool {
+    matches!(&*app.source, crate::Source::Live { requests: Some(_), .. }) && !crate::reconnect::down(app)
+}
+
 fn hash(v: impl Hash) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     v.hash(&mut h);
@@ -412,10 +416,7 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
         // The event connection of the server the window works against (the routed tab's): it
         // fires as that connection drops or comes back, and with the new one's state as the
         // window moves to another server.
-        "Server.Connected" => {
-            let connected = app.live() && !crate::reconnect::down(app);
-            Some(hash((app.server_key(), connected)))
-        }
+        "Server.Connected" => Some(hash((app.server_key(), server_connected(app)))),
         "Servers.Changed" => Some(super::servers_version(app)),
         "ctx.FocusChanged" => Some(u64::from(!app.plugins.window_blurred.get())),
         #[cfg(not(target_arch = "wasm32"))]
@@ -480,7 +481,7 @@ fn observe_payload(
         "App.ReducedMotionChanged" => Data::Bool(*app.appearance_state.reduced_motion),
         "App.VisibilityChanged" => Data::Bool(super::app_meta::window_visible(app)),
         "App.RouteChanged" => route_changed_payload(app),
-        "Server.Connected" => Data::Bool(app.live() && !crate::reconnect::down(app)),
+        "Server.Connected" => Data::Bool(server_connected(app)),
         "ctx.FocusChanged" => Data::Bool(!app.plugins.window_blurred.get()),
         #[cfg(not(target_arch = "wasm32"))]
         "Updater.StateChanged" => crate::updater::state_data(app),

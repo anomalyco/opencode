@@ -86,7 +86,7 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, source: Option<&ForkSource>,
             std::borrow::Cow::Borrowed(opencode_i18n::t!("rune.session.forkedFromSource")),
         ),
     };
-    let title_el = text(display.as_ref().to_owned()).key("title").font(UI).color(p.muted).group_color(p.text).truncate_fade().shrink().min_w(0.0).dir(rune::Direction::Auto);
+    let title_el = text(display.as_ref()).key("title").font(UI).color(p.muted).group_color(p.text).truncate_fade().shrink().min_w(0.0).dir(rune::Direction::Auto);
     let link = if s.can_open_session() {
         let target = id.to_owned();
         row().key("source").role("button")
@@ -104,7 +104,7 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, source: Option<&ForkSource>,
     for (idx, part) in opencode_i18n::parts(opencode_i18n::t!("rune.session.forkedFrom")).enumerate() {
         match part {
             opencode_i18n::Part::Text(chunk) if !chunk.trim().is_empty() => {
-                words = words.child(with_u64_key("part-", idx as u64, |k| text(chunk.trim().to_owned()).key(k)).font(UI).color(p.faint).shrink_by(0.0));
+                words = words.child(with_u64_key("part-", idx as u64, |k| text(chunk.trim()).key(k)).font(UI).color(p.faint).shrink_by(0.0));
             }
             opencode_i18n::Part::Text(_) => {}
             opencode_i18n::Part::Arg(_) => {

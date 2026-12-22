@@ -723,6 +723,7 @@ pub(crate) fn doc_version_impl(app: &App, session: &str, path: &str) -> u64 {
             plugins.dialog_open().hash(&mut h);
         }
         if let Some(pdf) = w.pdfs.get(path) { hash_pdf_state(app, session, path, pdf, &mut h); }
+        crate::surfaces::files::html_preview::doc_version_stamp(app, session, path).hash(&mut h);
         if w.images.contains_key(path) || w.videos.contains_key(path) || w.pdfs.contains_key(path) {
             files.stage_size.get().map(f32::to_bits).hash(&mut h);
         }
@@ -776,7 +777,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     crate::files::split::ready_module(app).is_some_and(|m| (m.poll_files)(app, tx))
 }
 pub(crate) fn poll_impl(app: &mut App, tx: &mut Tx) -> bool {
-    let mut changed = crate::files::poll_files(app, tx) | crate::surfaces::files::pdf::poll(app, tx);
+    let mut changed = crate::files::poll_files(app, tx)
+        | crate::surfaces::files::pdf::poll(app, tx)
+        | crate::surfaces::files::html_preview::poll(app, tx);
     if opencode_code_view::any_pending_docs() { changed |= poll_custom_diff_highlights(app, tx); }
     changed
 }

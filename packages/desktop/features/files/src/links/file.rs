@@ -4,7 +4,7 @@ use opencode_kit::path;
 use rune::Tx;
 
 use super::is_bare_word;
-use crate::{FilesHost, LinkOpen, data, markdown, ops, pdf, video};
+use crate::{FilesHost, LinkOpen, data, html, markdown, ops, pdf, video};
 
 /// Opens `path` (relative to `sid` or absolute) in the viewer once it's known to exist, at
 /// `lines` or `heading`; says so when it doesn't.
@@ -71,7 +71,7 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
             if let Some(ws) = pane.sessions.get_mut(sid)
                 && link.lines.is_some()
                 && (markdown::is_markdown(path)
-                    || ws.html.contains_key(path)
+                    || html::is_html_path(path)
                     || ws.tables.contains_key(path)
                     || ws.evicted_previews.contains_key(path))
             {

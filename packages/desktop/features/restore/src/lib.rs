@@ -12,6 +12,12 @@
 #![forbid(unsafe_code)]
 
 pub mod copies;
+#[cfg(target_arch = "wasm32")]
+pub mod copies_bridge;
+#[cfg(not(target_arch = "wasm32"))] pub(crate) use copies as copies_ops;
+#[cfg(target_arch = "wasm32")] pub(crate) use copies_bridge as copies_ops;
+#[cfg(not(target_arch = "wasm32"))] pub(crate) use undo as undo_ops;
+#[cfg(target_arch = "wasm32")] pub(crate) use copies_bridge as undo_ops;
 pub mod doc;
 pub mod draft_doc;
 mod draft_stamp;
@@ -528,7 +534,7 @@ pub fn trim_restore(
         RestoreRoute::Session { server, id } => Some((server, id)),
         _ => None,
     };
-    copies::flush_due_deferred(host, current_route.as_ref(), force_deferred, None);
+    copies_ops::flush_due_deferred(host, current_route.as_ref(), force_deferred, None);
     let clock = host.clock();
     if let Some(can_drop) = can_drop_boot_preview
         && host.restore().hydrated()
@@ -622,7 +628,7 @@ pub fn resume_settings_page(host: &mut dyn RestoreHost) {
 }
 
 fn flush_snapshots(host: &mut dyn RestoreHost) {
-    undo::flush_undo(host);
+    undo_ops::flush_undo(host);
     preview::poll_preview(host, true);
 }
 

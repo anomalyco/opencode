@@ -670,6 +670,7 @@ fn probed(s: &mut App, tx: &mut Tx) -> bool {
 /// `--stream-audit <file>` (the resilience harness's stream cuts): each poll where the open
 /// session's newest reply shows other text than the last, one JSON line with it, so the harness
 /// can check every text shown was a start of the final one.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn audit(s: &App) {
     use std::io::Write;
     static FILE: std::sync::OnceLock<Option<std::sync::Mutex<(std::fs::File, String)>>> = std::sync::OnceLock::new();
@@ -678,13 +679,12 @@ pub fn audit(s: &App) {
     let Some(Message::Assistant(a)) = s.transcripts.get(id).and_then(|t| t.messages.iter().rev().find(|m| matches!(m, Message::Assistant(_)))) else { return };
     let text: String = a.parts.iter().filter_map(|p| if let Part::Text { text } = p { Some(text.as_cow()) } else { None }).collect();
     let mut f = file.lock().unwrap_or_else(|e| e.into_inner());
-    if f.1 == text {
-        return;
-    }
+    if f.1 == text { return; }
     let line = serde_json::json!({ "t": *s.clock, "msg": a.id, "done": a.completed.is_some(), "text": text });
     writeln!(f.0, "{line}").ok();
     f.1 = text;
 }
+#[cfg(target_arch = "wasm32")] pub fn audit(_s: &App) {}
 
 /// After a reconnect, reads again what the lost link may have hidden: the pages of the open
 /// session's subagents that were running, so their rows say where they are now, not where they

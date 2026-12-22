@@ -265,6 +265,21 @@ pub fn turn_words((turn, turns): (usize, usize), more: bool, text: &str) -> Stri
     opencode_i18n::t!("rune.a11y.turn", turn = turn, turns = turns, text = first)
 }
 
+/// Position-only heading for a user prompt (`"Prompt 3 of 12"` / `"Prompt 3 of 12 loaded"`),
+/// avoiding repeating the prompt body that follows in browse mode. Previous/Next message
+/// announcements keep calling [`turn_words`] with the prompt snippet.
+pub(crate) fn turn_heading_words((turn, turns): (usize, usize), more: bool) -> String {
+    let raw = if more {
+        opencode_i18n::t!("rune.a11y.turnFromEnd", turn = turn, turns = turns, text = "")
+    } else {
+        opencode_i18n::t!("rune.a11y.turn", turn = turn, turns = turns, text = "")
+    };
+    raw.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '\u{2066}'..='\u{2069}' | ':' | '\u{ff1a}' | '\u{1366}' | '\u{055d}' | '\u{17d6}' | '-')
+    })
+    .to_owned()
+}
+
 /// Desktop's `tailSize`, the room under the timeline's last row (`virtualizer.tsx:156-160`, its
 /// `paddingEnd`): 36 pt Working lane, 14 pt gap, 32 pt activity pill (44 on touch) and 10 pt
 /// composer gap. The run's turn's tail (`tail::turn_tail`) holds the Working lane, and

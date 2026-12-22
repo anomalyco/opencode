@@ -397,6 +397,34 @@ describe("PluginSupervisor reload", () => {
     }),
   )
 
+  it.live("ignores standalone local contract 2.x native TUI plugin directories without listing or failing them", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const discovered = path.join(directory.path, ".opencode/plugins/native-discovered")
+      const configured = path.join(directory.path, "native-configured")
+      yield* Effect.promise(async () => {
+        await Bun.write(path.join(discovered, "plugin.toml"), 'id = "native.discovered"\ncontract = "2.0"\n')
+        await Bun.write(path.join(discovered, "init.js"), "export default {}\n")
+        await Bun.write(path.join(configured, "plugin.toml"), 'id = "native.configured"\ncontract = "2.0"\n')
+        await Bun.write(path.join(configured, "init.ts"), "export default {}\n")
+        await Bun.write(
+          path.join(directory.path, ".opencode/opencode.json"),
+          JSON.stringify({ plugins: ["../native-configured"] }),
+        )
+      })
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        yield* plugins.awaitActivation
+        const listed = (yield* plugins.list()).filter((item) => item.source.type !== "builtin")
+        expect(listed).toEqual([])
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+    }),
+  )
+
   it.effect("serializes the periodic refresh behind an in-flight reload", () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()

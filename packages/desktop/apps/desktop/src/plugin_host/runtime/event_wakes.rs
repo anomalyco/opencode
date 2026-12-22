@@ -5,7 +5,6 @@
 
 #[cfg(feature = "perf-monitor")]
 use std::collections::BTreeMap;
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -111,7 +110,7 @@ enum GoalDormancyState {
     #[default]
     Empty,
     Tracking {
-        entries: VecDeque<EmptyGoalEntry>,
+        entries: Vec<EmptyGoalEntry>,
         bytes: usize,
     },
 }
@@ -161,7 +160,7 @@ impl GoalDormancyState {
             }
             GoalEvent::NoteEmpty { server_id, session_id, now } => {
                 let mut entries = match std::mem::replace(self, Self::Empty) {
-                    Self::Empty => VecDeque::new(),
+                    Self::Empty => Vec::new(),
                     Self::Tracking { entries, .. } => entries,
                 };
                 entries.retain(|e| {
@@ -177,13 +176,12 @@ impl GoalDormancyState {
                 while entries.len() >= MAX_GOAL_EMPTY_ENTRIES
                     || (!entries.is_empty() && bytes.saturating_add(entry_bytes) > MAX_GOAL_EMPTY_BYTES)
                 {
-                    if let Some(evicted) = entries.pop_front() {
-                        bytes = bytes.saturating_sub(evicted.heap_bytes());
-                    }
+                    let evicted = entries.remove(0);
+                    bytes = bytes.saturating_sub(evicted.heap_bytes());
                 }
                 if entry_bytes <= MAX_GOAL_EMPTY_BYTES {
                     bytes = bytes.saturating_add(entry_bytes);
-                    entries.push_back(entry);
+                    entries.push(entry);
                 }
                 *self = if entries.is_empty() {
                     Self::Empty

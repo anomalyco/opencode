@@ -25,7 +25,6 @@ pub(super) fn spawn_after_boxed(delay: Duration, fut: BoxFuture<'static, ()>) {
 pub(super) mod queue {
     use std::any::Any;
     use std::cell::{Cell, RefCell};
-    use std::collections::VecDeque;
     use std::future::Future;
     use std::marker::PhantomData;
     use std::ops::ControlFlow;
@@ -54,8 +53,11 @@ pub(super) mod queue {
         Closed,
     }
 
+    /// Maximum empty `Vec` slot capacity retained across idle queue boundaries.
+    const MAX_IDLE_CAP: usize = 64;
+
     struct State {
-        pending: VecDeque<BoxItem>,
+        pending: Vec<BoxItem>,
         phase: Phase,
     }
 
@@ -72,8 +74,8 @@ pub(super) mod queue {
 
     struct CloseOnDrop(Option<Arc<RawInner>>);
 
-    impl Drop for CloseOnDrop {
-        fn drop(&mut self) {
+    impl CloseOnDrop {
+        fn close(&mut self) {
             if let Some(inner) = self.0.take() {
                 let dropped = {
                     let mut st = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -83,6 +85,12 @@ pub(super) mod queue {
                 remove_starter(inner.id);
                 drop(dropped);
             }
+        }
+    }
+
+    impl Drop for CloseOnDrop {
+        fn drop(&mut self) {
+            self.close();
         }
     }
 
@@ -123,7 +131,7 @@ pub(super) mod queue {
         });
         let inner = Arc::new(RawInner {
             id,
-            state: Mutex::new(State { pending: VecDeque::new(), phase: Phase::Idle }),
+            state: Mutex::new(State { pending: Vec::new(), phase: Phase::Idle }),
         });
         let weak = Arc::downgrade(&inner);
         let handler = Rc::new(RefCell::new(Some(each)));
@@ -136,25 +144,44 @@ pub(super) mod queue {
             };
             let slot = Rc::clone(&handler);
             super::spawn_boxed(Box::pin(async move {
+                let mut batch = Vec::new();
                 let mut close_guard = CloseOnDrop(Some(Arc::clone(&inner)));
                 loop {
-                    let next = {
+                    let closed = {
                         let mut st = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
                         if matches!(st.phase, Phase::Closed) {
-                            None
-                        } else if let Some(item) = st.pending.pop_front() {
-                            Some(item)
-                        } else {
+                            true
+                        } else if st.pending.is_empty() {
+                            if batch.capacity() <= MAX_IDLE_CAP
+                                && (st.pending.capacity() < batch.capacity()
+                                    || st.pending.capacity() > MAX_IDLE_CAP)
+                            {
+                                std::mem::swap(&mut st.pending, &mut batch);
+                            }
                             // Restore `each` before marking `Idle` so the next synchronous `send`
                             // always observes it present.
                             *slot.borrow_mut() = Some(each);
                             st.phase = Phase::Idle;
                             close_guard.0 = None;
                             return;
+                        } else {
+                            std::mem::swap(&mut st.pending, &mut batch);
+                            false
                         }
                     };
-                    let Some(item) = next else { return };
-                    if each(item).await.is_break() { return; }
+                    if closed {
+                        return;
+                    }
+                    for item in batch.drain(..) {
+                        if each(item).await.is_break() {
+                            // Mark `Closed` before `Drain` drops any remaining queued items.
+                            close_guard.close();
+                            return;
+                        }
+                    }
+                    if batch.capacity() > MAX_IDLE_CAP {
+                        batch.shrink_to(MAX_IDLE_CAP);
+                    }
                 }
             }));
         });
@@ -171,11 +198,11 @@ pub(super) mod queue {
             match st.phase {
                 Phase::Closed => return Err(value),
                 Phase::Running => {
-                    st.pending.push_back(value);
+                    st.pending.push(value);
                     false
                 }
                 Phase::Idle => {
-                    st.pending.push_back(value);
+                    st.pending.push(value);
                     st.phase = Phase::Running;
                     true
                 }
@@ -188,7 +215,7 @@ pub(super) mod queue {
             } else {
                 let mut st = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
                 st.phase = Phase::Closed;
-                if let Some(back) = st.pending.pop_back() {
+                if let Some(back) = st.pending.pop() {
                     return Err(back);
                 }
             }

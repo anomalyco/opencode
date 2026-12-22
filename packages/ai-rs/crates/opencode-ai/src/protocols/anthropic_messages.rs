@@ -3252,13 +3252,11 @@ impl ParserState {
         }
 
         let remaining = std::mem::take(&mut self.blocks);
-        let mut tool_events = Vec::new();
         let mut reasoning_ends = Vec::new();
         let mut text_ends = Vec::new();
 
         for (_, block) in remaining {
             match block {
-                OpenBlock::Tool(tool) => tool_events.extend(self.finish_tool(tool)?),
                 OpenBlock::Reasoning { id, signature } => {
                     let native = signature.map(|sig| {
                         let mut m = Map::new();
@@ -3278,13 +3276,11 @@ impl ParserState {
                         native: None,
                     }));
                 }
-                OpenBlock::Compaction { .. } => {}
+                OpenBlock::Tool(_) | OpenBlock::Compaction { .. } => {}
             }
         }
 
-        let mut events =
-            Vec::with_capacity(tool_events.len() + reasoning_ends.len() + text_ends.len() + 1);
-        events.extend(tool_events);
+        let mut events = Vec::with_capacity(reasoning_ends.len() + text_ends.len() + 1);
         events.extend(reasoning_ends);
         events.extend(text_ends);
 

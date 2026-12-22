@@ -175,7 +175,11 @@ impl RewindHost for App {
 
     fn is_simulated(&self) -> bool { self.fixture_run.stage.is_some() || matches!(*self.source, Source::Fixture) }
     fn clear_playback(&mut self, session: &str) { self.fixture_run.playback.retain(|(_, _, d)| d["sessionID"].as_str() != Some(session)); }
-    fn send_write(&mut self, write: Write) -> bool { App::write(self, write) }
+    fn send_write(&mut self, write: Write) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        opencode_kit::client::install_rewind_write_hook();
+        App::write(self, write)
+    }
     fn status_text(&self) -> &str { &self.diag.status }
     fn format_wire_error(&self, err: &WireError) -> String { crate::errors::said(self, "", err) }
     fn touch_peer(&mut self) { crate::windows::peer::touch(self); }

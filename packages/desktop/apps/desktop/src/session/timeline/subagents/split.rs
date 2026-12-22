@@ -132,9 +132,14 @@ pub(super) fn dismiss(s: &mut App, restore_focus: bool, tx: &mut Tx) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { let _ = (restore_focus, tx); (eager_module().shells_set_open)(s, false); }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { let _ = (restore_focus, tx); (m.shells_set_open)(s, false); }
+    if let Some(m) = ready_module(s) { let _unused = (restore_focus, tx); (m.shells_set_open)(s, false); }
     else { lazy::cancel_pending(s, restore_focus, Some(tx)); }
 }
+
+/// Retained as a no-op because `panel` is folded into `subagents`; called by `shells_split`.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(super) fn dismiss_for_shells(_s: &mut App, _restore: bool, _tx: Option<&mut Tx>) -> bool { false }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) mod lazy {

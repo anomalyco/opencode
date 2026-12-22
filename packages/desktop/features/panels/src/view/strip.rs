@@ -3,7 +3,6 @@
 mod trigger;
 mod widths;
 
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use opencode_ui::focus::FocusExt;
@@ -70,7 +69,13 @@ const fn pane_keys(pane: SessionPane) -> &'static PaneKeys {
 
 /// A tab key as an element key.
 pub(crate) fn safe_id(key: &str) -> String {
-    let mut out = String::with_capacity(key.len());
+    prefixed_safe_id("", key)
+}
+
+/// A tab key prefixed with `prefix` as a single-allocation element key.
+pub(super) fn prefixed_safe_id(prefix: &str, key: &str) -> String {
+    let mut out = String::with_capacity(prefix.len().saturating_add(key.len()));
+    out.push_str(prefix);
     let mut last = 0;
     for (i, b) in key.bytes().enumerate() {
         let repl = match b {
@@ -545,7 +550,7 @@ fn compact_close_face(p: &Pal, key: &str, title: &str) -> El {
     let btn = if title.is_empty() {
         btn
     } else {
-        btn.label(format!("{close_word} {title}"))
+        btn.label([close_word, " ", title].concat())
     };
     btn.help(close_word)
         .child(icon(&ic::CLOSE, 12.0).color(p.icon_muted))
@@ -715,18 +720,18 @@ fn fade_width_frac(dist: f32) -> f32 {
 fn strip_fades(key: (usize, usize)) -> [Live<f32>; 2] {
     const CAP: usize = 32;
     thread_local! {
-        static FADES: std::cell::RefCell<VecDeque<((usize, usize), [Live<f32>; 2])>> =
-            const { std::cell::RefCell::new(VecDeque::new()) };
+        static FADES: std::cell::RefCell<Vec<((usize, usize), [Live<f32>; 2])>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
     FADES.with_borrow_mut(|entries| {
         if let Some((_, pair)) = entries.iter().find(|(k, _)| *k == key) {
             return pair.clone();
         }
         if entries.len() >= CAP {
-            entries.pop_front();
+            entries.remove(0);
         }
         let pair = [Live::new(0.0), Live::new(0.0)];
-        entries.push_back((key, pair.clone()));
+        entries.push((key, pair.clone()));
         pair
     })
 }

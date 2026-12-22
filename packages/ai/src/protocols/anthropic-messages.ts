@@ -1366,10 +1366,7 @@ const onMessageDelta = (
 const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
   if (Object.keys(state.compactions).length)
     return yield* ProviderShared.eventError(ADAPTER, "Response ended with an incomplete compaction block")
-  const result = yield* ToolStream.finishAll(ADAPTER, state.tools)
   const events: StreamEvent[] = []
-  const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
-  events.push(...result.events)
   const closed = Object.entries(state.reasoningSignatures).reduce(
     (current, [index, reasoning]) =>
       Lifecycle.reasoningEnd(
@@ -1378,13 +1375,13 @@ const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
         `reasoning-${index}`,
         nativeMetadata(state.metadataKey, { signature: reasoning.signature }),
       ),
-    lifecycle,
+    state.lifecycle,
   )
   const finished = Lifecycle.finish(closed, events, {
     ...(state.pendingFinish ?? { reason: "unknown" }),
     usage: state.usage,
   })
-  return [{ ...state, lifecycle: finished, tools: result.tools }, events] satisfies StepResult
+  return [{ ...state, lifecycle: finished, tools: ToolStream.empty<number>() }, events] satisfies StepResult
 })
 
 // Prefix `error.type` so overloads, rate limits, and quota errors are visible

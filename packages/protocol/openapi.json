@@ -21732,13 +21732,7 @@
               "opencode_api": {
                 "type": "boolean"
               },
-              "compaction_jobs": {
-                "type": "boolean"
-              },
               "sqlite_fts": {
-                "type": "boolean"
-              },
-              "litellm_gateways": {
                 "type": "boolean"
               },
               "portkey": {

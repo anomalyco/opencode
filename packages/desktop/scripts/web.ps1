@@ -180,8 +180,12 @@ if (-not $NoBuild) {
   }
 
   if ($Check) {
+    $origCargoBuildJobs = $env:CARGO_BUILD_JOBS
     Push-Location $root
     try {
+      if ($null -ne $env:CARGO_BUILD_JOBS -and [string]::IsNullOrWhiteSpace($env:CARGO_BUILD_JOBS)) {
+        Remove-Item Env:CARGO_BUILD_JOBS -ErrorAction SilentlyContinue
+      }
       $checkArgs = @('check', '-p', 'opencode-web', '--lib', '--target', 'wasm32-unknown-unknown')
       if ($Playground) { $checkArgs += @('--features', 'playground') }
       Invoke-WebCargo -CargoArgs $checkArgs -SplitWasm
@@ -189,7 +193,14 @@ if (-not $NoBuild) {
       # std::time::Instant panics in a browser; clippy can't ban it natively, where rune's is std's.
       & bun (Join-Path $PSScriptRoot 'web-clock.ts')
       exit $LASTEXITCODE
-    } finally { Pop-Location }
+    } finally {
+      if ($null -ne $origCargoBuildJobs) {
+        $env:CARGO_BUILD_JOBS = $origCargoBuildJobs
+      } else {
+        Remove-Item Env:CARGO_BUILD_JOBS -ErrorAction SilentlyContinue
+      }
+      Pop-Location
+    }
   }
   # The build's own steps (warming table, catalogs, Brotli, page) are plain JavaScript that Bun and
   # Node both run: a CI runner has Node and no Bun. With neither, stop here, before the long build,
@@ -224,7 +235,8 @@ if (-not $NoBuild) {
   } else {
     if (-not $env:CARGO_PROFILE_DEV_DEBUG) { $cargoArgs += @('--config', 'profile.dev.debug=0') }
   }
-  # Shared by `rune split --finalize-manifest` Brotli-11 sizing and final `.br` precompression.
+  # Controls final `.br` precompression and Brotli-11 budget reporting (`rune split` always skips
+  # duplicate Brotli-11 sizing via `RUNE_SPLIT_SKIP_BROTLI=1`).
   $emitBrotli = -not $Dev -and -not $fastRelease
 
   function Get-RuneRevShort {
@@ -275,7 +287,7 @@ if (-not $NoBuild) {
     if (-not [string]::IsNullOrEmpty($EncodedRustflags)) {
       $psi.Environment['CARGO_ENCODED_RUSTFLAGS'] = $EncodedRustflags
     }
-    if ($Jobs -gt 0 -and -not $psi.Environment.ContainsKey('CARGO_BUILD_JOBS')) {
+    if ($Jobs -gt 0 -and (-not $psi.Environment.ContainsKey('CARGO_BUILD_JOBS') -or [string]::IsNullOrWhiteSpace($psi.Environment['CARGO_BUILD_JOBS']))) {
       $psi.Environment['CARGO_BUILD_JOBS'] = "$Jobs"
     }
     $proc = [System.Diagnostics.Process]::new()
@@ -349,99 +361,130 @@ if (-not $NoBuild) {
     }
   }
 
-  # Populate the pinned Rune git checkout once up front so independent companion builds
-  # (rune-cli, mermaid-wasm, spell-wasm, terminal-wasm) know their manifests and disjoint
-  # --target-dir paths before opencode-web starts.
-  $callerCwd = (Get-Location).ProviderPath
-  Push-Location $root
-  try {
-    $meta = & $runCargo @wrap metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path (Join-Path $root 'Cargo.toml') | ConvertFrom-Json
-    if ($LASTEXITCODE) { throw "cargo metadata failed ($LASTEXITCODE)" }
-  } finally { Pop-Location }
-  $runeKitPkg = $meta.packages | Where-Object { $_.name -eq 'rune-kit-core' } | Select-Object -First 1
-  if (-not $runeKitPkg) { throw 'cargo metadata did not resolve rune-kit-core for asset staging.' }
-  $runeKitDir = Split-Path $runeKitPkg.manifest_path -Parent
-  $runeMermaidPkg = $meta.packages | Where-Object { $_.name -eq 'rune-mermaid' } | Select-Object -First 1
-  if (-not $runeMermaidPkg) { throw 'cargo metadata did not resolve rune-mermaid for mermaid.wasm staging.' }
-  $runeMermaidDir = Split-Path $runeMermaidPkg.manifest_path -Parent
-  $runeSpellPkg = $meta.packages | Where-Object { $_.name -eq 'rune-spell' } | Select-Object -First 1
-  if (-not $runeSpellPkg) { throw 'cargo metadata did not resolve rune-spell for spell.wasm staging.' }
-  $runeSpellDir = Split-Path $runeSpellPkg.manifest_path -Parent
-
-  $companionSpecs = [ordered]@{}
-  if (-not $SkipCargo) {
-    $flagSep = [char]0x1f
-    if ($splitEnabled -and [string]::IsNullOrWhiteSpace($env:RUNE_CLI)) {
-      $cliRuneRoot = Split-Path (Split-Path $runeKitDir -Parent) -Parent
-      $cliRevShort = Get-RuneRevShort $runeKitPkg $cliRuneRoot
-      $cliTarget = Join-Path $meta.target_directory "rune-cli/$cliRevShort"
-      $companionSpecs['rune-cli'] = @{
-        Name             = 'rune-cli'
-        Arguments        = @('build', '--locked', '--release', '-p', 'rune-cli', '--target-dir', $cliTarget)
-        WorkingDirectory = $cliRuneRoot
-        EncodedRustflags = $null
-      }
-    }
-    if ([string]::IsNullOrWhiteSpace($env:MERMAID_WASM) -and -not (Test-Path -LiteralPath (Join-Path $runeMermaidDir 'assets/mermaid.wasm') -PathType Leaf)) {
-      $mermaidRuneRoot = Split-Path (Split-Path $runeMermaidDir -Parent) -Parent
-      $mermaidManifest = Join-Path $mermaidRuneRoot 'tools/mermaid-wasm/Cargo.toml'
-      if (-not (Test-Path -LiteralPath $mermaidManifest -PathType Leaf)) { throw "Missing rune-mermaid guest crate: $mermaidManifest (or set MERMAID_WASM)" }
-      $mermaidRevShort = Get-RuneRevShort $runeMermaidPkg $mermaidRuneRoot
-      $mermaidTarget = Join-Path $meta.target_directory "mermaid-wasm/$mermaidRevShort"
-      $companionSpecs['mermaid-wasm'] = @{
-        Name             = 'mermaid-wasm'
-        Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $mermaidManifest, '--target-dir', $mermaidTarget)
-        WorkingDirectory = $callerCwd
-        EncodedRustflags = @("--remap-path-prefix=$mermaidRuneRoot=/rune", '-C', 'link-arg=--max-memory=67108864') -join $flagSep
-      }
-    }
-    if ([string]::IsNullOrWhiteSpace($env:SPELL_WASM) -and -not (Test-Path -LiteralPath (Join-Path $runeSpellDir 'assets/spell.wasm') -PathType Leaf)) {
-      $spellRuneRoot = Split-Path (Split-Path $runeSpellDir -Parent) -Parent
-      $spellManifest = Join-Path $spellRuneRoot 'tools/spell-wasm/Cargo.toml'
-      if (-not (Test-Path -LiteralPath $spellManifest -PathType Leaf)) { throw "Missing rune-spell guest crate: $spellManifest (or set SPELL_WASM)" }
-      $spellRevShort = Get-RuneRevShort $runeSpellPkg $spellRuneRoot
-      $spellTarget = Join-Path $meta.target_directory "spell-wasm/$spellRevShort"
-      $companionSpecs['spell-wasm'] = @{
-        Name             = 'spell-wasm'
-        Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $spellManifest, '--target-dir', $spellTarget)
-        WorkingDirectory = $callerCwd
-        EncodedRustflags = @("--remap-path-prefix=$spellRuneRoot=/rune", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
-      }
-    }
-    if ([string]::IsNullOrWhiteSpace($env:TERMINAL_WASM)) {
-      $terminalManifest = Join-Path $root 'tools/terminal-wasm/Cargo.toml'
-      if (-not (Test-Path -LiteralPath $terminalManifest -PathType Leaf)) { throw "Missing terminal-wasm guest crate: $terminalManifest (or set TERMINAL_WASM)" }
-      $terminalTarget = Join-Path $meta.target_directory 'terminal-wasm'
-      $rootNorm = $root.TrimEnd('\', '/')
-      $companionSpecs['terminal-wasm'] = @{
-        Name             = 'terminal-wasm'
-        Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $terminalManifest, '--target-dir', $terminalTarget)
-        WorkingDirectory = $callerCwd
-        EncodedRustflags = @("--remap-path-prefix=$rootNorm=/app", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
-      }
-    }
-  }
-
-  $parallelCompanions = (-not $SkipCargo) -and ($env:OPENCODE_WEB_SERIAL_COMPANIONS -ne '1') -and ([Environment]::ProcessorCount -ge 8)
+  $origCargoBuildJobs = $env:CARGO_BUILD_JOBS
   $companionJobs = @{}
   $startedCompanions = [System.Collections.Generic.List[object]]::new()
-  function Complete-CompanionBuild {
-    param([Parameter(Mandatory)][string]$Name)
-    if ($companionJobs.ContainsKey($Name)) {
-      Wait-CompanionBuild $companionJobs[$Name]
-      return
-    }
-    $spec = $companionSpecs[$Name]
-    if ($null -eq $spec) { throw "Missing companion build spec for '$Name'." }
-    $job = Start-CompanionBuild @spec -FileName $runCargo -PrefixArgs $wrap
-    [void]$startedCompanions.Add($job)
-    Wait-CompanionBuild $job
-  }
-
   try {
+    if ($null -ne $env:CARGO_BUILD_JOBS -and [string]::IsNullOrWhiteSpace($env:CARGO_BUILD_JOBS)) {
+      Remove-Item Env:CARGO_BUILD_JOBS -ErrorAction SilentlyContinue
+    }
+    # Populate the pinned Rune git checkout once up front so independent companion builds
+    # (rune-cli, mermaid-wasm, spell-wasm, terminal-wasm) know their manifests and disjoint
+    # --target-dir paths before opencode-web starts.
+    $callerCwd = (Get-Location).ProviderPath
+    Push-Location $root
+    try {
+      $meta = & $runCargo @wrap metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path (Join-Path $root 'Cargo.toml') | ConvertFrom-Json
+      if ($LASTEXITCODE) { throw "cargo metadata failed ($LASTEXITCODE)" }
+    } finally { Pop-Location }
+    $runeKitPkg = $meta.packages | Where-Object { $_.name -eq 'rune-kit-core' } | Select-Object -First 1
+    if (-not $runeKitPkg) { throw 'cargo metadata did not resolve rune-kit-core for asset staging.' }
+    $runeKitDir = Split-Path $runeKitPkg.manifest_path -Parent
+    $runeMermaidPkg = $meta.packages | Where-Object { $_.name -eq 'rune-mermaid' } | Select-Object -First 1
+    if (-not $runeMermaidPkg) { throw 'cargo metadata did not resolve rune-mermaid for mermaid.wasm staging.' }
+    $runeMermaidDir = Split-Path $runeMermaidPkg.manifest_path -Parent
+    $runeSpellPkg = $meta.packages | Where-Object { $_.name -eq 'rune-spell' } | Select-Object -First 1
+    if (-not $runeSpellPkg) { throw 'cargo metadata did not resolve rune-spell for spell.wasm staging.' }
+    $runeSpellDir = Split-Path $runeSpellPkg.manifest_path -Parent
+
+    $companionSpecs = [ordered]@{}
+    if (-not $SkipCargo) {
+      $flagSep = [char]0x1f
+      $companionFastArgs = @()
+      if ($fastRelease) {
+        # Mirror `opencode-web`'s fast-release LTO/CGU overrides on Wasm companions while leaving
+        # their `opt-level`, full-release (`$fastRelease -eq $false`) defaults, and caller
+        # `CARGO_PROFILE_RELEASE_*` env overrides untouched.
+        if (-not $env:CARGO_PROFILE_RELEASE_LTO) { $companionFastArgs += @('--config', 'profile.release.lto="thin"') }
+        if (-not $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) { $companionFastArgs += @('--config', 'profile.release.codegen-units=16') }
+      }
+      if ($splitEnabled -and [string]::IsNullOrWhiteSpace($env:RUNE_CLI)) {
+        $cliRuneRoot = Split-Path (Split-Path $runeKitDir -Parent) -Parent
+        $cliRevShort = Get-RuneRevShort $runeKitPkg $cliRuneRoot
+        $cliTarget = Join-Path $meta.target_directory "rune-cli/$cliRevShort"
+        # `rune-cli` is a host-only build tool (never shipped; emitted `.wasm` outputs are unchanged).
+        # Always disable LTO, widen CGUs, and keep `opt-level=2` (never `opt-level=1` due to a
+        # rustc 1.99.1 AArch64 miscompile) without appending `$companionFastArgs` to avoid duplicate
+        # `--config` flags.
+        $cliProfileArgs = @()
+        if (-not $env:CARGO_PROFILE_RELEASE_OPT_LEVEL) { $cliProfileArgs += @('--config', 'profile.release.opt-level=2') }
+        if (-not $env:CARGO_PROFILE_RELEASE_LTO) { $cliProfileArgs += @('--config', 'profile.release.lto=false') }
+        if (-not $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) { $cliProfileArgs += @('--config', 'profile.release.codegen-units=16') }
+        $companionSpecs['rune-cli'] = @{
+          Name             = 'rune-cli'
+          Arguments        = @('build', '--locked', '--release', '-p', 'rune-cli', '--target-dir', $cliTarget) + $cliProfileArgs
+          WorkingDirectory = $cliRuneRoot
+          EncodedRustflags = $null
+        }
+      }
+      if ([string]::IsNullOrWhiteSpace($env:MERMAID_WASM) -and -not (Test-Path -LiteralPath (Join-Path $runeMermaidDir 'assets/mermaid.wasm') -PathType Leaf)) {
+        $mermaidRuneRoot = Split-Path (Split-Path $runeMermaidDir -Parent) -Parent
+        $mermaidManifest = Join-Path $mermaidRuneRoot 'tools/mermaid-wasm/Cargo.toml'
+        if (-not (Test-Path -LiteralPath $mermaidManifest -PathType Leaf)) { throw "Missing rune-mermaid guest crate: $mermaidManifest (or set MERMAID_WASM)" }
+        $mermaidRevShort = Get-RuneRevShort $runeMermaidPkg $mermaidRuneRoot
+        $mermaidTarget = Join-Path $meta.target_directory "mermaid-wasm/$mermaidRevShort"
+        $companionSpecs['mermaid-wasm'] = @{
+          Name             = 'mermaid-wasm'
+          Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $mermaidManifest, '--target-dir', $mermaidTarget) + $companionFastArgs
+          WorkingDirectory = $callerCwd
+          EncodedRustflags = @('-C', 'target-feature=+simd128', "--remap-path-prefix=$mermaidRuneRoot=/rune", '-C', 'link-arg=--max-memory=67108864') -join $flagSep
+        }
+      }
+      if ([string]::IsNullOrWhiteSpace($env:SPELL_WASM) -and -not (Test-Path -LiteralPath (Join-Path $runeSpellDir 'assets/spell.wasm') -PathType Leaf)) {
+        $spellRuneRoot = Split-Path (Split-Path $runeSpellDir -Parent) -Parent
+        $spellManifest = Join-Path $spellRuneRoot 'tools/spell-wasm/Cargo.toml'
+        if (-not (Test-Path -LiteralPath $spellManifest -PathType Leaf)) { throw "Missing rune-spell guest crate: $spellManifest (or set SPELL_WASM)" }
+        $spellRevShort = Get-RuneRevShort $runeSpellPkg $spellRuneRoot
+        $spellTarget = Join-Path $meta.target_directory "spell-wasm/$spellRevShort"
+        $companionSpecs['spell-wasm'] = @{
+          Name             = 'spell-wasm'
+          Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $spellManifest, '--target-dir', $spellTarget) + $companionFastArgs
+          WorkingDirectory = $callerCwd
+          EncodedRustflags = @('-C', 'target-feature=+simd128', "--remap-path-prefix=$spellRuneRoot=/rune", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
+        }
+      }
+      if ([string]::IsNullOrWhiteSpace($env:TERMINAL_WASM)) {
+        $terminalManifest = Join-Path $root 'tools/terminal-wasm/Cargo.toml'
+        if (-not (Test-Path -LiteralPath $terminalManifest -PathType Leaf)) { throw "Missing terminal-wasm guest crate: $terminalManifest (or set TERMINAL_WASM)" }
+        $terminalTarget = Join-Path $meta.target_directory 'terminal-wasm'
+        $rootNorm = $root.TrimEnd('\', '/')
+        $companionSpecs['terminal-wasm'] = @{
+          Name             = 'terminal-wasm'
+          Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $terminalManifest, '--target-dir', $terminalTarget) + $companionFastArgs
+          WorkingDirectory = $callerCwd
+          EncodedRustflags = @('-C', 'target-feature=+simd128', "--remap-path-prefix=$rootNorm=/app", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
+        }
+      }
+    }
+
+    $parallelCompanions = (-not $SkipCargo) -and ($env:OPENCODE_WEB_SERIAL_COMPANIONS -ne '1') -and ([Environment]::ProcessorCount -ge 8)
+    function Complete-CompanionBuild {
+      param([Parameter(Mandatory)][string]$Name)
+      if ($companionJobs.ContainsKey($Name)) {
+        Wait-CompanionBuild $companionJobs[$Name]
+        return
+      }
+      $spec = $companionSpecs[$Name]
+      if ($null -eq $spec) { throw "Missing companion build spec for '$Name'." }
+      $job = Start-CompanionBuild @spec -FileName $runCargo -PrefixArgs $wrap
+      [void]$startedCompanions.Add($job)
+      Wait-CompanionBuild $job
+    }
+
+    $hasCallerCargoJobs = -not [string]::IsNullOrWhiteSpace($env:CARGO_BUILD_JOBS)
     if ($parallelCompanions -and $companionSpecs.Count -gt 0) {
-      $companionJobsLimit = [Math]::Max(2, [int][Math]::Floor([Environment]::ProcessorCount / 4))
-      Write-Host ("Starting parallel companion builds ({0} jobs each): {1}" -f $companionJobsLimit, (@($companionSpecs.Keys) -join ', '))
+      $companionJobsLimit = 0
+      if ($hasCallerCargoJobs) {
+        Write-Host ("Starting parallel companion builds (CARGO_BUILD_JOBS={0}): {1}" -f $env:CARGO_BUILD_JOBS, (@($companionSpecs.Keys) -join ', '))
+      } else {
+        # Cap total concurrent companion `CARGO_BUILD_JOBS` to half of `ProcessorCount` while
+        # leaving `opencode-web` uncapped so all cores stay available for its critical-path tail
+        # once companions finish (Cargo cannot raise `-j` mid-build).
+        $totalCores = [Math]::Max(1, [Environment]::ProcessorCount)
+        $activeCompanions = $companionSpecs.Count
+        $companionJobsLimit = [Math]::Max(1, [int][Math]::Floor([Math]::Floor($totalCores / 2) / $activeCompanions))
+        Write-Host ("Starting parallel companion builds ({0} jobs each; opencode-web uncapped; {1} cores): {2}" -f $companionJobsLimit, $totalCores, (@($companionSpecs.Keys) -join ', '))
+      }
       foreach ($spec in $companionSpecs.Values) {
         $job = Start-CompanionBuild @spec -FileName $runCargo -PrefixArgs $wrap -Jobs $companionJobsLimit -CaptureOutput
         $companionJobs[$spec.Name] = $job
@@ -533,6 +576,212 @@ if (-not $NoBuild) {
       }
     }
 
+    # Runs independent `wasm-opt` jobs in one LPT-sorted (largest pre-opt input first) parallel
+    # pool, capturing per-item output to temp files so parallel logs never interleave and emitting
+    # results/failures in deterministic `(Order, Name)` order.
+    function Invoke-WasmOptPool {
+      param(
+        [Parameter(Mandatory)][string]$WasmOptPath,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[hashtable]]$Jobs
+      )
+      if ($Jobs.Count -eq 0) { return }
+      $sized = foreach ($job in $Jobs) {
+        $inPath = [string]$job.Input
+        [pscustomobject]@{
+          Name        = [string]$job.Name
+          Input       = $inPath
+          Output      = [string]$job.Output
+          Args        = [string[]]@($job.Args)
+          Order       = [int]$job.Order
+          ShowSavings = [bool]$job.ShowSavings
+          Before      = [int64](Get-Item -LiteralPath $inPath).Length
+        }
+      }
+      $scheduled = @(
+        $sized | Sort-Object -Property @(
+          @{ Expression = 'Before'; Descending = $true },
+          @{ Expression = 'Order'; Ascending = $true },
+          @{ Expression = 'Name'; Ascending = $true }
+        )
+      )
+      $throttleLimit = [Math]::Min($scheduled.Count, [Math]::Max(1, [Environment]::ProcessorCount))
+      $optResults = [System.Collections.Concurrent.ConcurrentBag[psobject]]::new()
+      $scheduled | ForEach-Object -Parallel {
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $item = $_
+        $name = $item.Name
+        $inPath = $item.Input
+        $outPath = $item.Output
+        $baseArgs = $item.Args
+        $order = $item.Order
+        $showSavings = $item.ShowSavings
+        $beforeBytes = $item.Before
+        $optTmp = "$outPath.opt"
+        $stdoutPath = "$outPath.stdout"
+        $stderrPath = "$outPath.stderr"
+        $optExe = $using:WasmOptPath
+        $results = $using:optResults
+        $moved = $false
+        $exitCode = 0
+        try {
+          $optArgs = @($baseArgs) + @('-o', $optTmp, $inPath)
+          & $optExe @optArgs >$stdoutPath 2>$stderrPath
+          $exitCode = $LASTEXITCODE
+          $outText = Get-Content -Raw -LiteralPath $stdoutPath -ErrorAction SilentlyContinue
+          $errText = Get-Content -Raw -LiteralPath $stderrPath -ErrorAction SilentlyContinue
+          if ($exitCode) {
+            $parts = @(@($outText, $errText) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
+            $detail = if ($parts.Count -eq 0) { '' } else { ": $($parts -join "`n")" }
+            throw "wasm-opt ($name) failed ($exitCode)$detail"
+          }
+          $afterBytes = [int64](Get-Item -LiteralPath $optTmp).Length
+          Move-Item -Force -LiteralPath $optTmp -Destination $outPath
+          $moved = $true
+          $results.Add([pscustomobject]@{
+            Name        = $name
+            Order       = $order
+            ShowSavings = $showSavings
+            ExitCode    = 0
+            Before      = $beforeBytes
+            After       = $afterBytes
+            Stdout      = $outText
+            Stderr      = $errText
+            Error       = $null
+          })
+        } catch {
+          $msg = if ([string]::IsNullOrEmpty($_.Exception.Message)) { "wasm-opt ($name) failed" } else { $_.Exception.Message }
+          $results.Add([pscustomobject]@{
+            Name        = $name
+            Order       = $order
+            ShowSavings = $showSavings
+            ExitCode    = if ($exitCode -ne 0) { [int]$exitCode } else { 1 }
+            Before      = $beforeBytes
+            After       = 0L
+            Stdout      = $null
+            Stderr      = $null
+            Error       = $msg
+          })
+        } finally {
+          if (-not $moved) {
+            Remove-Item -Force -LiteralPath $optTmp -ErrorAction SilentlyContinue
+          }
+          Remove-Item -Force -LiteralPath $stdoutPath -ErrorAction SilentlyContinue
+          Remove-Item -Force -LiteralPath $stderrPath -ErrorAction SilentlyContinue
+        }
+      } -ThrottleLimit $throttleLimit
+      $ordered = @(
+        $optResults | Sort-Object -Property @(
+          @{ Expression = 'Order'; Ascending = $true },
+          @{ Expression = 'Name'; Ascending = $true }
+        )
+      )
+      $failures = @($ordered | Where-Object { $null -ne $_.Error })
+      if ($failures.Count -gt 0) {
+        throw (($failures | ForEach-Object { $_.Error }) -join '; ')
+      }
+      if ($ordered.Count -ne $scheduled.Count) {
+        throw ("wasm-opt optimized {0} of {1} modules" -f $ordered.Count, $scheduled.Count)
+      }
+      foreach ($res in $ordered) {
+        if (-not [string]::IsNullOrWhiteSpace($res.Stdout)) { [Console]::Out.Write($res.Stdout); if (-not $res.Stdout.EndsWith("`n")) { [Console]::Out.WriteLine() } }
+        if (-not [string]::IsNullOrWhiteSpace($res.Stderr)) { [Console]::Error.Write($res.Stderr); if (-not $res.Stderr.EndsWith("`n")) { [Console]::Error.WriteLine() } }
+        if ($res.ShowSavings) {
+          $savedBytes = $res.Before - $res.After
+          $savedPct = if ($res.Before -gt 0) { 100.0 * $savedBytes / $res.Before } else { 0.0 }
+          Write-Host ("wasm-opt -Oz --converge ({0}): {1:N0} -> {2:N0} bytes ({3:N0} bytes, {4:N2} MB / {5:N1}% saved)" -f $res.Name, $res.Before, $res.After, $savedBytes, ($savedBytes / 1MB), $savedPct)
+        } else {
+          Write-Host ("wasm-opt -Oz --converge ({0}): {1:N0} -> {2:N0} bytes" -f $res.Name, $res.Before, $res.After)
+        }
+      }
+    }
+
+    function Stage-CompanionWasm {
+      param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[hashtable]]$OptJobs
+      )
+      # All three companion crates compile with `strip = true`, so omit `-g` even when `-Names` is set.
+      $companionOptBaseArgs = [string[]](@('-Oz', '--converge') + $wasmOptFeatures)
+      $mermaidOut = Join-Path $next 'mermaid.wasm'
+      if (-not [string]::IsNullOrWhiteSpace($env:MERMAID_WASM)) {
+        if (-not (Test-Path -LiteralPath $env:MERMAID_WASM -PathType Leaf)) { throw "MERMAID_WASM '$($env:MERMAID_WASM)' not found." }
+        Copy-Item -LiteralPath $env:MERMAID_WASM -Destination $mermaidOut
+      } elseif (Test-Path -LiteralPath (Join-Path $runeMermaidDir 'assets/mermaid.wasm') -PathType Leaf) {
+        Copy-Item -LiteralPath (Join-Path $runeMermaidDir 'assets/mermaid.wasm') -Destination $mermaidOut
+      } else {
+        $mermaidRuneRoot = Split-Path (Split-Path $runeMermaidDir -Parent) -Parent
+        $mermaidManifest = Join-Path $mermaidRuneRoot 'tools/mermaid-wasm/Cargo.toml'
+        if (-not (Test-Path -LiteralPath $mermaidManifest -PathType Leaf)) { throw "Missing rune-mermaid guest crate: $mermaidManifest (or set MERMAID_WASM)" }
+        $mermaidRevShort = Get-RuneRevShort $runeMermaidPkg $mermaidRuneRoot
+        $mermaidTarget = Join-Path $meta.target_directory "mermaid-wasm/$mermaidRevShort"
+        $mermaidBuilt = Join-Path $mermaidTarget 'wasm32-unknown-unknown/release/mermaid_wasm.wasm'
+        if ($SkipCargo) {
+          if (-not (Test-Path -LiteralPath $mermaidBuilt -PathType Leaf)) {
+            throw "Missing prebuilt rune-mermaid module for -SkipCargo: $mermaidBuilt (rebuild without -SkipCargo or set MERMAID_WASM)"
+          }
+        } else {
+          Complete-CompanionBuild 'mermaid-wasm'
+        }
+        if (-not (Test-Path -LiteralPath $mermaidBuilt -PathType Leaf)) { throw "Missing compiled rune-mermaid module: $mermaidBuilt" }
+        if (-not $Dev -and -not $fastRelease -and $wasmOpt) {
+          [void]$OptJobs.Add(@{ Name = 'mermaid.wasm'; Input = $mermaidBuilt; Output = $mermaidOut; Args = $companionOptBaseArgs; Order = 2; ShowSavings = $false })
+        } else {
+          Copy-Item -LiteralPath $mermaidBuilt -Destination $mermaidOut
+        }
+      }
+      $spellOut = Join-Path $next 'spell.wasm'
+      if (-not [string]::IsNullOrWhiteSpace($env:SPELL_WASM)) {
+        if (-not (Test-Path -LiteralPath $env:SPELL_WASM -PathType Leaf)) { throw "SPELL_WASM '$($env:SPELL_WASM)' not found." }
+        Copy-Item -LiteralPath $env:SPELL_WASM -Destination $spellOut
+      } elseif (Test-Path -LiteralPath (Join-Path $runeSpellDir 'assets/spell.wasm') -PathType Leaf) {
+        Copy-Item -LiteralPath (Join-Path $runeSpellDir 'assets/spell.wasm') -Destination $spellOut
+      } else {
+        $spellRuneRoot = Split-Path (Split-Path $runeSpellDir -Parent) -Parent
+        $spellManifest = Join-Path $spellRuneRoot 'tools/spell-wasm/Cargo.toml'
+        if (-not (Test-Path -LiteralPath $spellManifest -PathType Leaf)) { throw "Missing rune-spell guest crate: $spellManifest (or set SPELL_WASM)" }
+        $spellRevShort = Get-RuneRevShort $runeSpellPkg $spellRuneRoot
+        $spellTarget = Join-Path $meta.target_directory "spell-wasm/$spellRevShort"
+        $spellBuilt = Join-Path $spellTarget 'wasm32-unknown-unknown/release/spell_wasm.wasm'
+        if ($SkipCargo) {
+          if (-not (Test-Path -LiteralPath $spellBuilt -PathType Leaf)) {
+            throw "Missing prebuilt rune-spell module for -SkipCargo: $spellBuilt (rebuild without -SkipCargo or set SPELL_WASM)"
+          }
+        } else {
+          Complete-CompanionBuild 'spell-wasm'
+        }
+        if (-not (Test-Path -LiteralPath $spellBuilt -PathType Leaf)) { throw "Missing compiled rune-spell module: $spellBuilt" }
+        if (-not $Dev -and -not $fastRelease -and $wasmOpt) {
+          [void]$OptJobs.Add(@{ Name = 'spell.wasm'; Input = $spellBuilt; Output = $spellOut; Args = $companionOptBaseArgs; Order = 2; ShowSavings = $false })
+        } else {
+          Copy-Item -LiteralPath $spellBuilt -Destination $spellOut
+        }
+      }
+      $terminalOut = Join-Path $next 'terminal.wasm'
+      if (-not [string]::IsNullOrWhiteSpace($env:TERMINAL_WASM)) {
+        if (-not (Test-Path -LiteralPath $env:TERMINAL_WASM -PathType Leaf)) { throw "TERMINAL_WASM '$($env:TERMINAL_WASM)' not found." }
+        Copy-Item -LiteralPath $env:TERMINAL_WASM -Destination $terminalOut
+      } else {
+        $terminalManifest = Join-Path $root 'tools/terminal-wasm/Cargo.toml'
+        if (-not (Test-Path -LiteralPath $terminalManifest -PathType Leaf)) { throw "Missing terminal-wasm guest crate: $terminalManifest (or set TERMINAL_WASM)" }
+        $terminalTarget = Join-Path $meta.target_directory 'terminal-wasm'
+        $terminalBuilt = Join-Path $terminalTarget 'wasm32-unknown-unknown/release/terminal_wasm.wasm'
+        if ($SkipCargo) {
+          if (-not (Test-Path -LiteralPath $terminalBuilt -PathType Leaf)) {
+            throw "Missing prebuilt terminal-wasm module for -SkipCargo: $terminalBuilt (rebuild without -SkipCargo or set TERMINAL_WASM)"
+          }
+        } else {
+          Complete-CompanionBuild 'terminal-wasm'
+        }
+        if (-not (Test-Path -LiteralPath $terminalBuilt -PathType Leaf)) { throw "Missing compiled terminal-wasm module: $terminalBuilt" }
+        if (-not $Dev -and -not $fastRelease -and $wasmOpt) {
+          [void]$OptJobs.Add(@{ Name = 'terminal.wasm'; Input = $terminalBuilt; Output = $terminalOut; Args = $companionOptBaseArgs; Order = 2; ShowSavings = $false })
+        } else {
+          Copy-Item -LiteralPath $terminalBuilt -Destination $terminalOut
+        }
+      }
+    }
+
+    $companionsStaged = $false
     if ($splitEnabled) {
       $runeRoot = Split-Path (Split-Path $runeKitDir -Parent) -Parent
       $runeRevShort = Get-RuneRevShort $runeKitPkg $runeRoot
@@ -608,31 +857,37 @@ if (-not $NoBuild) {
       & wasm-bindgen @bindgen $mainStagePath
       if ($LASTEXITCODE) { throw "wasm-bindgen failed ($LASTEXITCODE)" }
 
-      # 3. Optimize `app_bg.wasm` (keeping `-g` for `web-warm.mjs`) and each split chunk independently.
+      # 3. Optimize `app_bg.wasm` (keeping `-g` for `web-warm.mjs`), every split chunk, and any
+      #    compiled companion modules in one LPT-sorted parallel `wasm-opt` pool so `app_bg.wasm`
+      #    does not block the remaining cores and companions do not wait for a trailing barrier.
       if (-not $fastRelease -and $wasmOpt) {
-        $wasmOptTmp = Join-Path $next 'app_bg.opt.wasm'
-        $beforeBytes = (Get-Item -LiteralPath $wasmOut).Length
-        $wasmOptArgs = @('-Oz', '-g', '--converge') + $wasmOptFeatures + @('-o', $wasmOptTmp, $wasmOut)
-        & $wasmOpt @wasmOptArgs
-        if ($LASTEXITCODE) { throw "wasm-opt failed ($LASTEXITCODE)" }
-        $afterBytes = (Get-Item -LiteralPath $wasmOptTmp).Length
-        Move-Item -Force -LiteralPath $wasmOptTmp -Destination $wasmOut
-        $savedBytes = $beforeBytes - $afterBytes
-        $savedPct = if ($beforeBytes -gt 0) { 100.0 * $savedBytes / $beforeBytes } else { 0.0 }
-        Write-Host ("wasm-opt -Oz --converge (main): {0:N0} -> {1:N0} bytes ({2:N0} bytes, {3:N2} MB / {4:N1}% saved)" -f $beforeBytes, $afterBytes, $savedBytes, ($savedBytes / 1MB), $savedPct)
-        foreach ($rel in $chunkRels) {
-          $chunkPath = Join-Path $splitStage $rel
-          $chunkTmp = "$chunkPath.opt"
-          $chunkBefore = (Get-Item -LiteralPath $chunkPath).Length
-          $chunkOptArgs = @('-Oz', '--converge')
-          if ($Names) { $chunkOptArgs += '-g' }
-          $chunkOptArgs += $wasmOptFeatures + @('-o', $chunkTmp, $chunkPath)
-          & $wasmOpt @chunkOptArgs
-          if ($LASTEXITCODE) { throw "wasm-opt failed on $rel ($LASTEXITCODE)" }
-          $chunkAfter = (Get-Item -LiteralPath $chunkTmp).Length
-          Move-Item -Force -LiteralPath $chunkTmp -Destination $chunkPath
-          Write-Host ("wasm-opt -Oz --converge ({0}): {1:N0} -> {2:N0} bytes" -f $rel, $chunkBefore, $chunkAfter)
+        $wasmOptJobs = [System.Collections.Generic.List[hashtable]]::new()
+        $mainBaseArgs = [string[]](@('-Oz', '-g', '--converge') + $wasmOptFeatures)
+        [void]$wasmOptJobs.Add(@{
+          Name        = 'main'
+          Input       = $wasmOut
+          Output      = $wasmOut
+          Args        = $mainBaseArgs
+          Order       = 0
+          ShowSavings = $true
+        })
+        if ($chunkRels.Count -gt 0) {
+          $chunkBaseArgs = [string[]](@('-Oz', '--converge') + $(if ($Names) { @('-g') } else { @() }) + $wasmOptFeatures)
+          foreach ($rel in $chunkRels) {
+            $chunkPath = Join-Path $splitStage $rel
+            [void]$wasmOptJobs.Add(@{
+              Name        = $rel
+              Input       = $chunkPath
+              Output      = $chunkPath
+              Args        = $chunkBaseArgs
+              Order       = 1
+              ShowSavings = $false
+            })
+          }
         }
+        Stage-CompanionWasm -OptJobs $wasmOptJobs
+        $companionsStaged = $true
+        Invoke-WasmOptPool -WasmOptPath $wasmOpt -Jobs $wasmOptJobs
       }
 
       # 4. Strip `name` and `producers` custom sections from unoptimized chunks when `-Names` is off
@@ -694,24 +949,19 @@ for (const file of process.argv.slice(1)) {
       # 6. Finalize content hashes and stamp `rune_build_id` into `main.wasm`, then publish chunks,
       #    manifest (with `main.file = "app_bg.wasm"` and exact `raw_bytes`/`sha256`), and `chunk-loader.js`.
       Copy-Item -Force -LiteralPath $wasmOut -Destination $mainStagePath
-      $skipSplitBrotli = -not $emitBrotli
-      $hadSkipBrotli = $false
-      $prevSkipBrotli = $null
-      if ($skipSplitBrotli) {
-        $hadSkipBrotli = Test-Path Env:RUNE_SPLIT_SKIP_BROTLI
-        $prevSkipBrotli = $env:RUNE_SPLIT_SKIP_BROTLI
-      }
+      # Always skip `rune split`'s duplicate Brotli-11 sizing (no consumer reads `brotli_bytes`);
+      # `web-brotli.mjs` below emits the authoritative `.br` files and budgets measure disk sizes.
+      $hadSkipBrotli = Test-Path Env:RUNE_SPLIT_SKIP_BROTLI
+      $prevSkipBrotli = $env:RUNE_SPLIT_SKIP_BROTLI
       try {
-        if ($skipSplitBrotli) { $env:RUNE_SPLIT_SKIP_BROTLI = '1' }
+        $env:RUNE_SPLIT_SKIP_BROTLI = '1'
         & $runeCliExe split --finalize-manifest $splitStage
         if ($LASTEXITCODE) { throw "rune split --finalize-manifest failed ($LASTEXITCODE)" }
       } finally {
-        if ($skipSplitBrotli) {
-          if ($hadSkipBrotli -and $null -ne $prevSkipBrotli) {
-            $env:RUNE_SPLIT_SKIP_BROTLI = $prevSkipBrotli
-          } else {
-            Remove-Item Env:RUNE_SPLIT_SKIP_BROTLI -ErrorAction SilentlyContinue
-          }
+        if ($hadSkipBrotli -and $null -ne $prevSkipBrotli) {
+          $env:RUNE_SPLIT_SKIP_BROTLI = $prevSkipBrotli
+        } else {
+          Remove-Item Env:RUNE_SPLIT_SKIP_BROTLI -ErrorAction SilentlyContinue
         }
       }
       Copy-Item -Force -LiteralPath $mainStagePath -Destination $wasmOut
@@ -819,125 +1069,21 @@ fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manif
     $highlightsWasm = Join-Path (Split-Path $runeHighlightsPkg.manifest_path -Parent) 'vendor/highlights.wasm'
     if (-not (Test-Path -LiteralPath $highlightsWasm -PathType Leaf)) { throw "Missing rune-highlights wasm asset: $highlightsWasm" }
     Copy-Item -LiteralPath $highlightsWasm -Destination (Join-Path $next 'highlights.wasm')
-    $mermaidOut = Join-Path $next 'mermaid.wasm'
-    if (-not [string]::IsNullOrWhiteSpace($env:MERMAID_WASM)) {
-      if (-not (Test-Path -LiteralPath $env:MERMAID_WASM -PathType Leaf)) { throw "MERMAID_WASM '$($env:MERMAID_WASM)' not found." }
-      Copy-Item -LiteralPath $env:MERMAID_WASM -Destination $mermaidOut
-    } elseif (Test-Path -LiteralPath (Join-Path $runeMermaidDir 'assets/mermaid.wasm') -PathType Leaf) {
-      Copy-Item -LiteralPath (Join-Path $runeMermaidDir 'assets/mermaid.wasm') -Destination $mermaidOut
-    } else {
-      $runeRoot = Split-Path (Split-Path $runeMermaidDir -Parent) -Parent
-      $mermaidManifest = Join-Path $runeRoot 'tools/mermaid-wasm/Cargo.toml'
-      if (-not (Test-Path -LiteralPath $mermaidManifest -PathType Leaf)) { throw "Missing rune-mermaid guest crate: $mermaidManifest (or set MERMAID_WASM)" }
-      $runeRevShort = Get-RuneRevShort $runeMermaidPkg $runeRoot
-      $mermaidTarget = Join-Path $meta.target_directory "mermaid-wasm/$runeRevShort"
-      $mermaidBuilt = Join-Path $mermaidTarget 'wasm32-unknown-unknown/release/mermaid_wasm.wasm'
-      if ($SkipCargo) {
-        if (-not (Test-Path -LiteralPath $mermaidBuilt -PathType Leaf)) {
-          throw "Missing prebuilt rune-mermaid module for -SkipCargo: $mermaidBuilt (rebuild without -SkipCargo or set MERMAID_WASM)"
-        }
-      } else {
-        Complete-CompanionBuild 'mermaid-wasm'
+    if (-not $companionsStaged) {
+      $companionOptJobs = [System.Collections.Generic.List[hashtable]]::new()
+      Stage-CompanionWasm -OptJobs $companionOptJobs
+      if ($companionOptJobs.Count -gt 0) {
+        Invoke-WasmOptPool -WasmOptPath $wasmOpt -Jobs $companionOptJobs
       }
-      if (-not (Test-Path -LiteralPath $mermaidBuilt -PathType Leaf)) { throw "Missing compiled rune-mermaid module: $mermaidBuilt" }
-      if (-not $Dev -and $wasmOpt) {
-        $mermaidOptArgs = @('-Oz', '--converge')
-        if ($Names) { $mermaidOptArgs += '-g' }
-        $mermaidOptArgs += @(
-          '--enable-bulk-memory',
-          '--enable-nontrapping-float-to-int',
-          '--enable-sign-ext',
-          '--enable-mutable-globals',
-          '--enable-reference-types',
-          '--enable-multivalue',
-          '-o', $mermaidOut,
-          $mermaidBuilt
-        )
-        & $wasmOpt @mermaidOptArgs
-        if ($LASTEXITCODE) { throw "wasm-opt (mermaid.wasm) failed ($LASTEXITCODE)" }
-      } else {
-        Copy-Item -LiteralPath $mermaidBuilt -Destination $mermaidOut
-      }
-    }
-    $spellOut = Join-Path $next 'spell.wasm'
-    if (-not [string]::IsNullOrWhiteSpace($env:SPELL_WASM)) {
-      if (-not (Test-Path -LiteralPath $env:SPELL_WASM -PathType Leaf)) { throw "SPELL_WASM '$($env:SPELL_WASM)' not found." }
-      Copy-Item -LiteralPath $env:SPELL_WASM -Destination $spellOut
-    } elseif (Test-Path -LiteralPath (Join-Path $runeSpellDir 'assets/spell.wasm') -PathType Leaf) {
-      Copy-Item -LiteralPath (Join-Path $runeSpellDir 'assets/spell.wasm') -Destination $spellOut
-    } else {
-      $runeRoot = Split-Path (Split-Path $runeSpellDir -Parent) -Parent
-      $spellManifest = Join-Path $runeRoot 'tools/spell-wasm/Cargo.toml'
-      if (-not (Test-Path -LiteralPath $spellManifest -PathType Leaf)) { throw "Missing rune-spell guest crate: $spellManifest (or set SPELL_WASM)" }
-      $runeRevShort = Get-RuneRevShort $runeSpellPkg $runeRoot
-      $spellTarget = Join-Path $meta.target_directory "spell-wasm/$runeRevShort"
-      $spellBuilt = Join-Path $spellTarget 'wasm32-unknown-unknown/release/spell_wasm.wasm'
-      if ($SkipCargo) {
-        if (-not (Test-Path -LiteralPath $spellBuilt -PathType Leaf)) {
-          throw "Missing prebuilt rune-spell module for -SkipCargo: $spellBuilt (rebuild without -SkipCargo or set SPELL_WASM)"
-        }
-      } else {
-        Complete-CompanionBuild 'spell-wasm'
-      }
-      if (-not (Test-Path -LiteralPath $spellBuilt -PathType Leaf)) { throw "Missing compiled rune-spell module: $spellBuilt" }
-      if (-not $Dev -and $wasmOpt) {
-        $spellOptArgs = @('-Oz', '--converge')
-        if ($Names) { $spellOptArgs += '-g' }
-        $spellOptArgs += @(
-          '--enable-bulk-memory',
-          '--enable-nontrapping-float-to-int',
-          '--enable-sign-ext',
-          '--enable-mutable-globals',
-          '--enable-reference-types',
-          '--enable-multivalue',
-          '-o', $spellOut,
-          $spellBuilt
-        )
-        & $wasmOpt @spellOptArgs
-        if ($LASTEXITCODE) { throw "wasm-opt (spell.wasm) failed ($LASTEXITCODE)" }
-      } else {
-        Copy-Item -LiteralPath $spellBuilt -Destination $spellOut
-      }
-    }
-    $terminalOut = Join-Path $next 'terminal.wasm'
-    if (-not [string]::IsNullOrWhiteSpace($env:TERMINAL_WASM)) {
-      if (-not (Test-Path -LiteralPath $env:TERMINAL_WASM -PathType Leaf)) { throw "TERMINAL_WASM '$($env:TERMINAL_WASM)' not found." }
-      Copy-Item -LiteralPath $env:TERMINAL_WASM -Destination $terminalOut
-    } else {
-      $terminalManifest = Join-Path $root 'tools/terminal-wasm/Cargo.toml'
-      if (-not (Test-Path -LiteralPath $terminalManifest -PathType Leaf)) { throw "Missing terminal-wasm guest crate: $terminalManifest (or set TERMINAL_WASM)" }
-      $terminalTarget = Join-Path $meta.target_directory 'terminal-wasm'
-      $terminalBuilt = Join-Path $terminalTarget 'wasm32-unknown-unknown/release/terminal_wasm.wasm'
-      if ($SkipCargo) {
-        if (-not (Test-Path -LiteralPath $terminalBuilt -PathType Leaf)) {
-          throw "Missing prebuilt terminal-wasm module for -SkipCargo: $terminalBuilt (rebuild without -SkipCargo or set TERMINAL_WASM)"
-        }
-      } else {
-        Complete-CompanionBuild 'terminal-wasm'
-      }
-      if (-not (Test-Path -LiteralPath $terminalBuilt -PathType Leaf)) { throw "Missing compiled terminal-wasm module: $terminalBuilt" }
-      if (-not $Dev -and $wasmOpt) {
-        # terminal-wasm compiles with `strip = true`, so omit `-g` even when `-Names` is passed.
-        $terminalOptArgs = @(
-          '-Oz', '--converge',
-          '--enable-bulk-memory',
-          '--enable-nontrapping-float-to-int',
-          '--enable-sign-ext',
-          '--enable-mutable-globals',
-          '--enable-reference-types',
-          '--enable-multivalue',
-          '--enable-extended-const',
-          '-o', $terminalOut,
-          $terminalBuilt
-        )
-        & $wasmOpt @terminalOptArgs
-        if ($LASTEXITCODE) { throw "wasm-opt (terminal.wasm) failed ($LASTEXITCODE)" }
-      } else {
-        Copy-Item -LiteralPath $terminalBuilt -Destination $terminalOut
-      }
+      $companionsStaged = $true
     }
   } finally {
     foreach ($job in $startedCompanions) { Stop-CompanionBuild $job }
+    if ($null -ne $origCargoBuildJobs) {
+      $env:CARGO_BUILD_JOBS = $origCargoBuildJobs
+    } else {
+      Remove-Item Env:CARGO_BUILD_JOBS -ErrorAction SilentlyContinue
+    }
   }
   # The sound effects the page plays when they're asked for (apps/desktop/src/workspace/system/sounds.rs).
   Copy-Item -Recurse (Join-Path $root 'apps/desktop/assets/sounds') (Join-Path $next 'sounds')
@@ -1127,26 +1273,7 @@ console.log('web plugin packs: verified ' + actualFiles.length + ' files against
   # Fast-release builds (`-FastRelease` / `OPENCODE_WEB_FAST=1`) skip `.br` precompression while
   # still reporting bundle sizes and validating the raw Wasm budget below.
   if ($emitBrotli) {
-    $brotliScript = @'
-const z = require('node:zlib'), fs = require('node:fs'), p = require('node:path');
-const exts = new Set(['.wasm', '.js', '.html', '.json', '.webmanifest', '.otf', '.ttf', '.dic', '.aff', '.md', '.body', '.psbcpack']);
-const text = new Set(['.js', '.html', '.json', '.webmanifest', '.dic', '.aff', '.md', '.body']);
-const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(p.join(d, e.name)) : [p.join(d, e.name)]);
-let count = 0, raw = 0, packed = 0;
-for (const f of walk(process.argv[1]).sort()) {
-  const ext = p.extname(f).toLowerCase();
-  if (!exts.has(ext)) continue;
-  const b = fs.readFileSync(f);
-  const mode = text.has(ext) ? z.constants.BROTLI_MODE_TEXT : z.constants.BROTLI_MODE_GENERIC;
-  const out = z.brotliCompressSync(b, { params: { [z.constants.BROTLI_PARAM_MODE]: mode, [z.constants.BROTLI_PARAM_QUALITY]: 11, [z.constants.BROTLI_PARAM_SIZE_HINT]: b.length } });
-  if (out.length < b.length) {
-    fs.writeFileSync(f + '.br', out);
-    count++; raw += b.length; packed += out.length;
-  }
-}
-console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
-'@
-    & $js -e $brotliScript $next
+    & $js (Join-Path $PSScriptRoot 'web-brotli.mjs') $next
     if ($LASTEXITCODE) { throw "brotli failed ($LASTEXITCODE)" }
   }
 

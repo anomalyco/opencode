@@ -21,8 +21,6 @@ pub use entries::{
     projection, selected_entry, session_title,
 };
 pub use mutate::{MutatePhase, Operation, apply_edit, fixture_edit, is_running, mutate, seed_fixture, send_edit};
-#[cfg(target_arch = "wasm32")]
-pub(super) use mutate::mutate_impl;
 pub use state::{CmdOffer, FetchPhase, PollWake, ProbeToken};
 use state::{FetchEvent, WakeEffect, WakeEvent, fetch_would_change, step_fetch, step_wake};
 
@@ -173,10 +171,6 @@ pub fn invalidate_commands(
 /// Drops cached automations, closes any open delete or edit dialog, and clears pending mutation
 /// state for `server` (or an aliased peer) on removal or connection replacement.
 pub fn forget_server(s: &mut dyn AutomationsHost, server: &ServerKey, permanent: bool) {
-    #[cfg(target_arch = "wasm32")]
-    if super::inspector_bridge::has_pending_mutate() {
-        super::inspector_bridge::cancel_mutate_for_server(|cur| s.same_peer_key(cur, server));
-    }
     let (matching_keys, has_modal, has_mutate, has_edit) = {
         let Some(st) = s.try_automations_untracked() else {
             return;
@@ -233,8 +227,6 @@ pub fn forget_server(s: &mut dyn AutomationsHost, server: &ServerKey, permanent:
     if has_modal {
         st.delete_modal = super::DeleteModal::Closed;
         s.on_overlay_closed(super::DELETE_OVERLAY_ID);
-        #[cfg(target_arch = "wasm32")]
-        super::inspector_bridge::note_delete_closed();
     }
 }
 
@@ -529,12 +521,6 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
             MutatePhase::Pending { server, .. } if drop_server(server)
         );
         let drop_edit = st.edit.server().is_some_and(drop_server);
-        #[cfg(target_arch = "wasm32")]
-        if super::inspector_bridge::has_pending_mutate()
-            && super::inspector_bridge::cancel_mutate_for_server(drop_server)
-        {
-            changed = true;
-        }
         let needs_item_mut = unlisted.is_empty()
             && !drop_delete
             && !drop_mutate
@@ -615,8 +601,6 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
     }
     if close_delete_overlay {
         s.on_overlay_closed(super::DELETE_OVERLAY_ID);
-        #[cfg(target_arch = "wasm32")]
-        super::inspector_bridge::note_delete_closed();
     }
 
     let mut spawn_failed = false;
