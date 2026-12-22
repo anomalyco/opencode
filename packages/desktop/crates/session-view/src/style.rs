@@ -688,7 +688,7 @@ fn markdown_plugin_inner(
         0,
     );
     let md = wire_on_link(md);
-    outline::finish_markdown_el(p, md, a.src, false, 0.0, None, None)
+    md.build_str(&crate::palette::kit(p), a.src)
 }
 
 /// Renders plugin-supplied Markdown with configurable `selectable`, highlights, native Mermaid
