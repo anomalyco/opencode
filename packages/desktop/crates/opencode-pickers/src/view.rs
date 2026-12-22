@@ -650,7 +650,7 @@ fn picker_item_opt(
     selected: &str,
     lead: Option<El>,
 ) -> Opt {
-    let mut o = Opt::new(format!("option-{}", item.key), item.label.clone())
+    let mut o = Opt::new(["option-", item.key.as_str()].concat(), item.label.clone())
         .active(is_active)
         .checked(!is_add && item.key == selected);
     if is_add {
@@ -740,7 +740,7 @@ mod picker_ops {
         fn picker_items(&self) -> PickerItems { <S as PickerHost>::picker_items(self) }
         fn project_lead(&self, p: &Pal, key: &str, label: &str) -> Option<El> { self.picker_project_lead(p, key, label) }
         fn surface(&self, p: &Pal, kind: Kind) -> El {
-            pop::surface::<S>(p, MENU, format!("picker-{}", kind.key()), kind.choose_label())
+            pop::surface::<S>(p, MENU, ["picker-", kind.key()].concat(), kind.choose_label())
                 .on_key(|s: &mut S, ev, tx| s.picker_key(ev, tx))
         }
         fn option(&self, p: &Pal, opt: Opt, key: Rc<str>) -> El {
@@ -760,7 +760,7 @@ fn picker_inner(s: &dyn picker_ops::PickerOps, p: &Pal) -> El {
         let is_add = kind == Kind::Project && item.key == ADD_PROJECT_KEY;
         if !is_add && !item.group.is_empty() && item.group != group {
             let heading = if item.heading.is_empty() { item.group.as_str() } else { item.heading.as_str() };
-            list.header(p, format!("group-{}", item.group), heading);
+            list.header(p, ["group-", item.group.as_str()].concat(), heading);
             group = &item.group;
         }
         let is_active = active.as_deref() == Some(item.key.as_str());
