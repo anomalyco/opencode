@@ -176,7 +176,7 @@ pub(super) fn single_tile<S: TimelineHost>(
         .child(command_line(p, command, tiles::CODE_LINE, expandable))
         .children(crate::tools::codemode::repeat_badge(p, e.count));
     if !expandable {
-        let line = tiles::row_line("trigger", slot_el, left, right).role("group").label(said).help(command.to_owned());
+        let line = tiles::row_line("trigger", slot_el, left, right).role("group").label(said).help(command);
         return col().w_full().child(line);
     }
     // Use `:solo:sh:{id}` when a shell id exists so single-shell tiles are distinct from bare
@@ -194,7 +194,7 @@ pub(super) fn single_tile<S: TimelineHost>(
         let press = crate::disclosure::set_in_row::<S>(press_key, false, row_key.to_owned(), press_hold, 0.0);
         let left = left.child(script_notice::disclosure_arrow(p, open, 24.0));
         let trigger = tiles::hoverable_row_line(p, "trigger", slot_el, left, right)
-            .role("button").label(said).expanded(open).help(command.to_owned()).on_press(press);
+            .role("button").label(said).expanded(open).help(command).on_press(press);
         let out = col().w_full().child(trigger);
         let Some((disc_key, hold)) = body_keys else {
             return out;
@@ -206,7 +206,7 @@ pub(super) fn single_tile<S: TimelineHost>(
     }
     let left = left.child(script_notice::disclosure_arrow(p, open, 24.0));
     let trigger = tiles::hoverable_row_line(p, "trigger", slot_el, left, right)
-        .role("button").label(said).expanded(open).help(command.to_owned()).on_press(press);
+        .role("button").label(said).expanded(open).help(command).on_press(press);
     let shutting = crate::disclosure::is_shutting(s, key);
     let out = col().w_full().child(trigger);
     if !open && !shutting {
@@ -236,7 +236,7 @@ fn expandable_item<S: TimelineHost>(
     };
     let press = crate::disclosure::set_in_row::<S>(press_key, false, row_key.to_owned(), press_hold, 0.0);
     let trigger = event_row::hoverable(p, build_trigger(open))
-        .role("button").label(said).expanded(open).help(command.to_owned()).on_press(press);
+        .role("button").label(said).expanded(open).help(command).on_press(press);
     let head = if wrap_row { row().w_full().min_w(0.0).child(trigger) } else { trigger };
     let out = col().key(&*item_key).w_full().min_w(0.0).child(head);
     let Some((sub_key, hold)) = body_keys else {
@@ -263,7 +263,7 @@ pub(super) fn classic_item<S: TimelineHost>(s: &S, p: &Pal, ids: (&str, &str, &s
         let mut key_buf = [0u8; 32];
         let item_key = format_index_key(b"item-", k, &mut key_buf);
         return row().key(&*item_key).h(28.0).w_full().gap(6.0).center_y().shrink().min_w(0.0)
-            .role("group").label(said).help(command.to_owned())
+            .role("group").label(said).help(command)
             .child(text(shell).key("name").font(UI).color(p.muted))
             .child(line).children(crate::tools::codemode::repeat_badge(p, e.count)).children(tag_el);
     }
@@ -288,7 +288,7 @@ pub(super) fn tile_item<S: TimelineHost>(s: &S, p: &Pal, ids: (&str, &str, &str)
         let mut key_buf = [0u8; 32];
         let item_key = format_index_key(b"item-", k, &mut key_buf);
         let mut r = row().key(&*item_key).h(tiles::ROW_H).w_full().gap(6.0).center_y().shrink().min_w(0.0)
-            .role("group").label(said).help(command.to_owned())
+            .role("group").label(said).help(command)
             .child(line).children(crate::tools::codemode::repeat_badge(p, e.count));
         if let Some((w, danger)) = tag {
             r = r.child(el().grow(1.0)).child(text(w).key("status").font(UI).color(if danger { p.danger } else { p.muted }));
