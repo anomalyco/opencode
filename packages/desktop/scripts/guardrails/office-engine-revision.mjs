@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gitLsFiles, gitPrefix } from "./rust-scan.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const RECORD = "scripts/guardrails/office-engine-inputs.txt";
@@ -26,13 +27,40 @@ function revision() {
   return Number(m[1]);
 }
 
+// `git hash-object --stdin-paths` splits on line endings and C-unquotes paths with quotes/escapes.
+const UNSAFE_STDIN_PATH = /[\n\r\t"\\]/;
+
 function tracked(paths) {
-  const out = execFileSync("git", ["ls-files", "-z", "--", ...paths], { cwd: root, encoding: "utf8" });
-  return out.split("\0").filter((f) => f && existsSync(join(root, f))).sort();
+  return gitLsFiles(root, "--", ...paths).filter((f) => existsSync(join(root, f))).sort();
 }
 
 function hash(rel) {
   return execFileSync("git", ["hash-object", "--", rel], { cwd: root, encoding: "utf8" }).trim();
+}
+
+function hashAll(files) {
+  const result = new Map();
+  if (files.length === 0) return result;
+  // `git hash-object --stdin-paths` resolves paths from the git worktree top-level, not `cwd`.
+  // Prefix only the stdin paths when nested in a monorepo; keep the returned keys desktop-relative.
+  const prefix = gitPrefix(root);
+  const stdinPaths = files.map((f) => `${prefix}${f}`);
+  if (stdinPaths.some((p) => UNSAFE_STDIN_PATH.test(p))) {
+    for (const f of files) result.set(f, hash(f));
+    return result;
+  }
+  const raw = execFileSync("git", ["hash-object", "--stdin-paths"], {
+    cwd: root,
+    input: stdinPaths.join("\n") + "\n",
+    encoding: "utf8",
+    maxBuffer: 1 << 26,
+  }).trim();
+  const blobs = raw ? raw.split(/\r?\n/).map((line) => line.trim()) : [];
+  if (blobs.length !== files.length) {
+    throw new Error(`office-engine-revision: expected ${files.length} hashes from git hash-object, got ${blobs.length}`);
+  }
+  for (let i = 0; i < files.length; i++) result.set(files[i], blobs[i]);
+  return result;
 }
 
 function parseRecord() {
@@ -65,11 +93,12 @@ if (mode === "--list") {
 }
 
 if (mode === "--write") {
+  const hashes = hashAll(currentFiles);
   const lines = [
     `# OFFICE_ENGINE_REVISION: ${currentRev}`,
     `# Inputs: ${INPUT_DIRS.join(", ")}`,
     "",
-    ...currentFiles.map((f) => `${hash(f)} ${f}`),
+    ...currentFiles.map((f) => `${hashes.get(f)} ${f}`),
     "",
   ];
   writeFileSync(join(root, RECORD), lines.join("\n"), "utf8");
@@ -83,10 +112,11 @@ if (!existsSync(join(root, RECORD))) {
 }
 
 const rec = parseRecord();
+const hashes = hashAll(currentFiles);
 const changed = [];
 const curSet = new Set(currentFiles);
 for (const f of currentFiles) {
-  const h = hash(f);
+  const h = hashes.get(f);
   if (!rec.files.has(f)) changed.push(`added: ${f}`);
   else if (rec.files.get(f) !== h) changed.push(`modified: ${f}`);
 }
