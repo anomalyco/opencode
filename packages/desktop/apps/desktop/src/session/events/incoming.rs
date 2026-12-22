@@ -93,7 +93,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                     .then(|| ids.iter().map(String::as_str).collect());
                 if let Some(archive) = s.sidebar_inbox.archives.get_mut(&server) { archive.list.retain(|a| borrow_in(&ids, id_set.as_ref(), a.id.as_str()).is_none()); }
                 for del in &ids { s.close_browser_tabs_for_session(&server, del); }
-                crate::session_menu::unread::set(s, &server, id, false);
+                crate::session_menu::unread::landed(s, &server, id, false);
                 crate::notifications::seen(s, id);
                 crate::session_menu::preferences::forget(s, &server, id);
                 crate::pickers::saved::forget(s, id);
@@ -232,6 +232,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             reconnect::back(s);
             reconnect::sync_current_retry_wakes(s, tx);
             crate::inbox_model::retry_failed_archived(s);
+            crate::session::meta::marks::share(s);
             let active_server = crate::servers::runtime::active(s).clone();
             reconnect::note_server_version(s, &active_server);
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
@@ -304,7 +305,9 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 list.iter().filter(|i| s.queue.starts.has(&i.id)).cloned().collect()
             };
             s.session_search.invalidate();
+            crate::session::meta::marks::landed(s, &list);
             s.sessions_listed(list);
+            crate::session::meta::marks::share(s);
             s.sort_projects();
             crate::rewind::read_sessions(s);
             for info in promoted {
@@ -315,6 +318,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Info(mut info) => {
             let sid = info.id.clone();
+            crate::session::meta::marks::landed(s, std::slice::from_ref(&info));
             let promoted = Tracked::untracked(&s.queue.starts).has(&sid) && s.promote_start(&sid, Some(info.clone()), tx);
             if !promoted && info.busy.is_some() && Tracked::untracked(&s.queue.starts).has_promoted_rollback(&sid) { s.confirm_start_turn(&sid); }
             // The interrupted run's Info read may land after its successor starts.
@@ -451,6 +455,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Children { parent, sessions } => {
             let changed = crate::shell::navigation::subagents::note(s, &parent, !sessions.is_empty());
+            crate::session::meta::marks::landed(s, &sessions);
             let listed = s.children_listed(sessions);
             if listed {
                 s.reconcile_child_tabs(Some(tx));

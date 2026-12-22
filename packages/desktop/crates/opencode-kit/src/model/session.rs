@@ -40,6 +40,17 @@ impl SessionOutcome {
     }
 }
 
+/// Whether the server says a session is muted (`experimental.mute`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionMute {
+    /// It doesn't say: a server from before mutes, or a row saved on this device.
+    #[default]
+    Unknown,
+    Off,
+    /// Until someone unmutes it, or until [`SessionInfo::muted_until`].
+    On,
+}
+
 /// Staged revert, workspace, fork source, and non-standard outcome strings boxed out of [`SessionCold`] (`8 B` when `None`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SessionRare {
@@ -51,18 +62,20 @@ pub struct SessionRare {
     pub fork_source: OptParentId,
     /// Remote placement, even when the server itself runs locally.
     pub workspace_id: Option<Box<str>>,
+    /// When a mute ends by itself (`experimental.mute.until`).
+    pub muted_until: OptTimestamp,
 }
 
 impl SessionRare {
     pub const fn is_empty(&self) -> bool {
-        self.revert.is_none() && self.custom_outcome.is_none() && self.fork_source.is_none() && self.workspace_id.is_none()
+        self.revert.is_none() && self.custom_outcome.is_none() && self.fork_source.is_none() && self.workspace_id.is_none() && self.muted_until.is_none()
     }
 
     pub fn pack(revert: Option<Box<str>>, custom_outcome: Option<Box<str>>, fork_source: OptParentId) -> Option<Box<Self>> {
         if revert.is_none() && custom_outcome.is_none() && fork_source.is_none() {
             None
         } else {
-            Some(Box::new(Self { revert, custom_outcome, fork_source, workspace_id: None }))
+            Some(Box::new(Self { revert, custom_outcome, fork_source, workspace_id: None, muted_until: OptTimestamp::NONE }))
         }
     }
 }
@@ -121,6 +134,10 @@ pub struct SessionInfo {
     pub outcome: SessionOutcome,
     /// Whether a desktop holds the session's browser.
     pub browser: BrowserGrant,
+    /// The server's mute and "Mark as unread" (`experimental`) as of this read. They land in the
+    /// app's own marks (`session::meta::marks`), which later events keep current: ask those.
+    pub mute: SessionMute,
+    pub marked_unread: bool,
 }
 
 impl Clone for SessionInfo {
@@ -142,26 +159,28 @@ impl Clone for SessionInfo {
             outcome: self.outcome,
             cold: self.cold.clone(),
             browser: self.browser,
+            mute: self.mute,
+            marked_unread: self.marked_unread,
         }
     }
 }
 
 // 64-bit inline layout: 120 B align-8 fields (32 B inline-SSO `id` + 16 B `title` + 9 * 8 B)
-// + 20 B align-1 pack (`3 * 6 B` OptTimestamp + `outcome` + `browser`) = 140 B -> 144 B inline
+// + 22 B align-1 pack (`3 * 6 B` OptTimestamp + `outcome` + `browser` + `mute` + `marked_unread`) = 142 B -> 144 B inline
 // with 0 B heap for `<= 30 B` session IDs (vs 136 B inline + 48–64 B heap `Arc<str>` previously;
 // 6 B `OptTimestamp` avoids growing inline size to 152 B).
 // `SessionRare` is heap-allocated only on sessions with `revert`, `custom_outcome`, `workspace_id`, or `fork_source`
 // (+8 B per forked session via interned `OptParentId`; 0 B on ordinary and archived sessions).
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<SessionRare>() == 56);
+    assert!(size_of::<SessionRare>() == 64);
     assert!(size_of::<SessionCold>() == 16);
     assert!(size_of::<SessionInfo>() == 144);
 };
 
 #[cfg(target_pointer_width = "32")]
 const _: () = {
-    assert!(size_of::<SessionRare>() == 28);
+    assert!(size_of::<SessionRare>() == 36);
     assert!(size_of::<SessionCold>() == 12);
     assert!(size_of::<SessionInfo>() <= 112);
 };
@@ -300,6 +319,19 @@ impl SessionInfo {
 
     pub fn set_workspace_id(&mut self, id: Option<Box<str>>) {
         self.update_rare(id, |r| &mut r.workspace_id);
+    }
+
+    /// When the server's mute ends by itself, if it does.
+    pub fn muted_until(&self) -> Option<i64> {
+        self.cold()?.rare.as_ref()?.muted_until.get()
+    }
+
+    /// Fills in a freshly read session's mute.
+    pub(super) fn set_mute(&mut self, mute: SessionMute, until: OptTimestamp) {
+        self.mute = mute;
+        if until.is_some() {
+            self.cold.get_or_insert_with(Default::default).rare.get_or_insert_with(Default::default).muted_until = until;
+        }
     }
 
     pub fn set_revert(&mut self, value: Option<String>) {

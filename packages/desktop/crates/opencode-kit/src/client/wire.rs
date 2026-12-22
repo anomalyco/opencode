@@ -297,6 +297,12 @@ pub enum Write {
     Unarchive(String),
     /// Marks a session read up to its `idle` (`POST /api/session/:id/view`).
     View { session: String, idle: i64 },
+    /// Mutes or unmutes a session for every app on its server (`PATCH /api/session/:id`).
+    Mute { session: String, on: bool },
+    /// Marks a session unread, or clears that (`PATCH /api/session/:id`). A failure isn't reported.
+    MarkUnread { session: String, on: bool },
+    /// Mutes and marks unread every session this app had kept so itself, before its server could.
+    ShareMarks { muted: Vec<String>, unread: Vec<String> },
     /// Replaces a session's `metadata` (`PATCH /api/session/:id`).
     Metadata { session: String, metadata: Value },
     /// Moves the session's blocking shells and subagents to the background (`POST …/background`).
@@ -377,6 +383,7 @@ impl Write {
             | Self::StartAs { session, .. } | Self::Cancel { session, .. }
             | Self::Deliver { session, .. } | Self::Shell { session, .. }
             | Self::Rename { session, .. } | Self::View { session, .. }
+            | Self::Mute { session, .. } | Self::MarkUnread { session, .. }
             | Self::Metadata { session, .. } | Self::Background { session, .. }
             | Self::Compact { session, .. }
             | Self::RevertStage { session, .. } | Self::SendFromRevert { session, .. }
@@ -387,7 +394,7 @@ impl Write {
             Self::Tracked { write, .. } => write.session(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Gated { write, .. } => write.session(),
-            Self::Create { .. } | Self::Start { .. } | Self::Reload | Self::OpenProject { .. } => None,
+            Self::Create { .. } | Self::Start { .. } | Self::Reload | Self::OpenProject { .. } | Self::ShareMarks { .. } => None,
         }
     }
 }

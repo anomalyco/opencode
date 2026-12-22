@@ -61,7 +61,8 @@ pub fn prune_replied(s: &mut App) -> bool {
         if let Some(at) = ses.hidden_at
             && replied_since(ses, at)
         {
-            resurfaced.push((ses.server.clone(), ses.id.clone()));
+            let unread = matches!(ses.status, Status::Unread | Status::Failed);
+            resurfaced.push((ses.server.clone(), ses.id.clone(), unread));
         }
     }
     if resurfaced.is_empty() {
@@ -71,10 +72,12 @@ pub fn prune_replied(s: &mut App) -> bool {
         Route::Session { server, id } => Some((server.clone(), id.clone())),
         _ => None,
     };
-    for (srv, id) in resurfaced {
+    for (srv, id, unread) in resurfaced {
         crate::session_menu::preferences::show_again(s, &srv, &id);
+        // The mark reaches every app on the server, so it goes only where the reply itself doesn't
+        // show unread: another app may be reading that reply right now.
         // Compare by reference: no per-session `String` clones just to test equality.
-        if selected.as_ref().is_none_or(|(sel_srv, sel_id)| *sel_srv != srv || *sel_id != id) {
+        if !unread && selected.as_ref().is_none_or(|(sel_srv, sel_id)| *sel_srv != srv || *sel_id != id) {
             crate::session_menu::unread::set(s, &srv, &id, true);
         }
     }
