@@ -317,6 +317,13 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
             .start_as(&session, &directory, &prompt, |info| wait_after_create(&inbox_tx, &wake, info))
             .await
             .map(|info| { inbox_tx.send(Incoming::Created(info, None)).ok(); }),
+        Write::StartEmpty { session, directory, agent, model } => {
+            let msg = match server.create_session_as(&session, &directory, agent.as_deref(), model.as_ref()).await {
+                Ok(info) => Incoming::Created(info, None),
+                Err(error) => Incoming::SendFailed { session, id: String::new(), error },
+            };
+            return finish_msg(&inbox_tx, &wake, msg);
+        }
         Write::StartInNewWorktree { session, project, from, branch, prompt } => {
             let made = || { inbox_tx.send(Incoming::WorktreeCreated { project: project.clone() }).ok(); };
             server.start_in_new_worktree(&session, &project, &from, branch.as_deref(), &prompt, made, |info| wait_after_create(&inbox_tx, &wake, info))

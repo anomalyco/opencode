@@ -181,9 +181,16 @@ impl App {
         sync_wake(self, tx);
     }
 
+    /// Whether the session can't take a prompt yet: it opens, or it starts empty and the server
+    /// may not have it.
+    fn still_opening(&self) -> bool {
+        rune::Tracked::untracked(&self.opening).is_some()
+            || matches!(rune::Tracked::untracked(&self.route), Route::Session { id, .. } if rune::Tracked::untracked(&self.queue.starts).has_empty(id))
+    }
+
     /// Holds a send pressed while the session opens. True when it was held.
     pub(crate) fn hold_submit(&mut self, mode: SubmitMode) -> bool {
-        if self.opening.is_none() {
+        if !self.still_opening() {
             return false;
         }
         let event = Event::Pressed {
@@ -221,7 +228,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             if draft == &rune::Tracked::untracked(&s.composer).text
                 && route == rune::Tracked::untracked(&s.route)
                 && *stamp == current_stamp
-                && rune::Tracked::untracked(&s.opening).is_some()
+                && s.still_opening()
             {
                 return false;
             }
@@ -244,13 +251,13 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 choices_failed(s);
                 return true;
             }
-            if choices == DraftChoices::Loading || rune::Tracked::untracked(&s.opening).is_some() {
+            if choices == DraftChoices::Loading || s.still_opening() {
                 sync_wake(s, tx);
                 return false;
             }
         }
     }
-    let event = Event::Settled { draft: &s.composer.text, route: &s.route, stamp: current_stamp, opening: s.opening.is_some() };
+    let event = Event::Settled { draft: &s.composer.text, route: &s.route, stamp: current_stamp, opening: s.still_opening() };
     let mut sent = false;
     for effect in s.queue.submit.step(event) {
         let Effect::Submit { mode } = effect;

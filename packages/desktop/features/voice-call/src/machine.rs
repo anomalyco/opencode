@@ -13,6 +13,8 @@ const CAPTIONS: usize = 12;
 pub enum State {
     #[default]
     Idle,
+    /// The server doesn't have the session yet, so nothing listens. A hang-up leaves the session be.
+    Opening(Call),
     /// The voice program was launched, or was told to start again after a download.
     Starting(Call),
     /// The voice models are missing, and the user hasn't agreed to fetch them yet.
@@ -53,6 +55,12 @@ pub struct Caption {
 #[derive(Debug)]
 pub enum Event {
     Dial(Call),
+    /// `Dial` for a session that is still being created.
+    Wait(Call),
+    /// The server has the session of the call.
+    Made(Attempt),
+    /// The session of the call couldn't be created. The app says why.
+    Lost(Attempt),
     HangUp,
     Download,
     ToggleMute,
@@ -78,7 +86,8 @@ pub enum Effect {
 impl State {
     pub fn call(&self) -> Option<&Call> {
         match self {
-            Self::Starting(call)
+            Self::Opening(call)
+            | Self::Starting(call)
             | Self::Asking { call, .. }
             | Self::Downloading { call, .. }
             | Self::Live { call, .. } => Some(call),
@@ -87,7 +96,7 @@ impl State {
     }
 
     /// The run of the voice program that is under way.
-    fn attempt(&self) -> Option<Attempt> {
+    pub(crate) fn attempt(&self) -> Option<Attempt> {
         match self {
             Self::Removing(attempt) => Some(*attempt),
             _ => self.call().map(|call| call.attempt),
@@ -130,6 +139,28 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
             let attempt = call.attempt;
             *state = State::Starting(call);
             Effects::one(Effect::Launch(attempt))
+        }
+        Event::Wait(call) => {
+            if state.attempt().is_none() {
+                *state = State::Opening(call);
+            }
+            Effects::none()
+        }
+        Event::Made(attempt) => match std::mem::take(state) {
+            State::Opening(call) if call.attempt == attempt => {
+                *state = State::Starting(call);
+                Effects::one(Effect::Launch(attempt))
+            }
+            other => {
+                *state = other;
+                Effects::none()
+            }
+        },
+        Event::Lost(attempt) => {
+            if matches!(state, State::Opening(call) if call.attempt == attempt) {
+                *state = State::Idle;
+            }
+            Effects::none()
         }
         Event::Remove(attempt) => {
             if state.call().is_some() {

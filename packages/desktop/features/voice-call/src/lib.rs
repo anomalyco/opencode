@@ -31,6 +31,8 @@ pub struct Target {
     pub server: Server,
     pub session: String,
     pub title: String,
+    /// Whether the server has the session already.
+    pub ready: bool,
 }
 
 /// What the call needs from the app.
@@ -40,8 +42,11 @@ pub trait VoiceCallHost: opencode_kernel::AppEnv {
     fn voice_call_waker(&self) -> Option<Waker>;
     /// Whether voice calls are switched on in Settings.
     fn voice_call_enabled(&self) -> bool;
-    /// The session on screen, when it is on a live server.
-    fn voice_call_target(&self) -> Option<Target>;
+    /// Whether a call can start here: a session of a live server is on screen, or a new one that it
+    /// can create.
+    fn voice_call_possible(&self) -> bool;
+    /// The session on screen. A new-session page starts its session first.
+    fn voice_call_target(&mut self, tx: &mut Tx) -> Option<Target>;
     /// Whether the message box, or a request in its place, is on screen for the card to stand on.
     fn voice_call_composer_shown(&self) -> bool;
     /// What `session` is called now.
@@ -93,8 +98,16 @@ impl VoiceCall {
     pub fn button_stamp(&self) -> u8 {
         match self.state {
             State::Idle | State::Failed { .. } | State::Removing(_) => 0,
-            State::Starting(_) => 1,
+            State::Opening(_) | State::Starting(_) => 1,
             State::Asking { .. } | State::Downloading { .. } | State::Live { .. } => 2,
+        }
+    }
+
+    /// The session that the call waits for, while the server creates it.
+    pub fn opening(&self) -> Option<&str> {
+        match &self.state {
+            State::Opening(call) => Some(&call.start.session),
+            _ => None,
         }
     }
 
@@ -132,11 +145,26 @@ pub fn toggle(host: &mut dyn VoiceCallHost, tx: &mut Tx) {
     if host.voice_call().active() {
         return act(host, Event::HangUp, tx);
     }
-    let Some(target) = host.voice_call_target() else { return };
+    // While the models are being deleted no call can start, so no session may either.
+    if host.voice_call().state.attempt().is_some() || !host.voice_call_possible() {
+        return;
+    }
     host.before_voice_call(tx);
+    let Some(target) = host.voice_call_target(tx) else { return };
     let attempt = host.voice_call_mut().attempts.next();
     let start = Start { server: target.server, session: target.session };
-    act(host, Event::Dial(Call { attempt, title: target.title.into(), start: Box::new(start) }), tx);
+    let call = Call { attempt, title: target.title.into(), start: Box::new(start) };
+    act(host, if target.ready { Event::Dial(call) } else { Event::Wait(call) }, tx);
+}
+
+/// How creating `session` went, for the call that waits for it.
+pub fn session_settled(host: &mut dyn VoiceCallHost, session: &str, made: bool) {
+    if host.voice_call().opening() != Some(session) {
+        return;
+    }
+    if let Some(attempt) = host.voice_call().state.attempt() {
+        dispatch(host, if made { Event::Made(attempt) } else { Event::Lost(attempt) });
+    }
 }
 
 /// Ends the call of a window that goes out of sight: nobody could see that the microphone is on.

@@ -33,11 +33,12 @@ pub(crate) fn is_active(s: &App) -> bool {
     }
 }
 
-/// Untracked check for whether the voice program said something the window hasn't taken yet.
+/// Untracked check for whether the voice program said something the window hasn't taken yet, or the
+/// session that a call waits for won't come.
 pub(crate) fn needs_poll(s: &App) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        s.kernel.slots.try_untracked(&VOICE_CALL).is_some_and(VoiceCall::needs_poll)
+        s.kernel.slots.try_untracked(&VOICE_CALL).is_some_and(VoiceCall::needs_poll) || lost_session(s).is_some()
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -52,7 +53,7 @@ pub(crate) fn toolbar_stamp(s: &App) -> u8 {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let call = s.kernel.slots.get(&VOICE_CALL);
-        let shown = call.active() || (s.voice_call_enabled() && s.live() && s.active_session_id().is_some());
+        let shown = call.active() || (s.voice_call_enabled() && s.voice_call_possible());
         if shown { 1 + call.button_stamp() } else { 0 }
     }
     #[cfg(target_arch = "wasm32")]
@@ -64,6 +65,29 @@ pub(crate) fn toolbar_stamp(s: &App) -> u8 {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn hang_up(_: &mut App) {}
+
+/// The server has session `id`: a call that waited for it starts.
+pub(crate) fn session_made(s: &mut App, id: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    session_settled(s, id, true);
+    #[cfg(target_arch = "wasm32")]
+    let _ = (s, id);
+}
+
+/// The session that a call waits for, once its start is gone without having made it: it failed, ran
+/// out of time or was cancelled.
+#[cfg(not(target_arch = "wasm32"))]
+fn lost_session(s: &App) -> Option<&str> {
+    let id = s.kernel.slots.try_untracked(&VOICE_CALL)?.opening()?;
+    (!rune::Tracked::untracked(&s.queue.starts).has(id)).then_some(id)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn drop_lost_session(s: &mut App) -> bool {
+    let Some(id) = lost_session(s).map(str::to_owned) else { return false };
+    session_settled(s, &id, false);
+    true
+}
 
 #[cfg(target_arch = "wasm32")]
 pub fn toolbar(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
@@ -102,7 +126,20 @@ impl VoiceCallHost for App {
         self.settings.voice_calls() && available()
     }
 
-    fn voice_call_target(&self) -> Option<Target> {
+    fn voice_call_possible(&self) -> bool {
+        match (&*self.source, &*self.route) {
+            (crate::Source::Live { .. }, crate::Route::Session { .. }) => true,
+            (crate::Source::Live { writes: Some(_), allow_send: true, .. }, crate::Route::Draft(_)) => {
+                !self.draft_dir().is_empty()
+            }
+            _ => false,
+        }
+    }
+
+    fn voice_call_target(&mut self, tx: &mut Tx) -> Option<Target> {
+        if matches!(*self.route, crate::Route::Draft(_)) {
+            self.start_empty(tx)?;
+        }
         let crate::Source::Live { server, .. } = &*self.source else { return None };
         let id = self.active_session_id()?;
         let title = title(self, id).unwrap_or_default();
@@ -110,6 +147,7 @@ impl VoiceCallHost for App {
             server: Server { base: server.base.clone(), auth: server.auth_header().map(Into::into) },
             session: id.to_owned(),
             title: title.to_owned(),
+            ready: !self.queue.starts.has(id),
         })
     }
 
@@ -170,7 +208,7 @@ impl Feature<App> for VoiceCallFeature {
                 .above("overlay.dictation"),
         );
         builder
-            .schedule(crate::tick::stage::INGEST_SERVERS, "voice_call.poll", |s, _, _| poll(s))
+            .schedule(crate::tick::stage::INGEST_SERVERS, "voice_call.poll", |s, _, _| drop_lost_session(s) | poll(s))
             .after("dictation.poll");
     }
 }

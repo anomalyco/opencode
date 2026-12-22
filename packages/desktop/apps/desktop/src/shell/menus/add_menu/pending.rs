@@ -124,7 +124,7 @@ impl App {
     /// Migrates live or parked composer state (and parked shell mode) from `draft` to `session`
     /// before `App::open` runs `show_draft`, so waiting chips and newly typed text are not parked
     /// under the obsolete `draft_` key.
-    fn promote_draft_composer(&mut self, draft: &str, session: &str) {
+    pub(crate) fn promote_draft_composer(&mut self, draft: &str, session: &str) {
         let server = crate::servers::runtime::active(self).clone();
         let outcome = crate::restore::promote_draft_state(self, draft, session, &server);
         let has_parked = self

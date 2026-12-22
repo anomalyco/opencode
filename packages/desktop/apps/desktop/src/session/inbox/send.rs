@@ -299,36 +299,12 @@ impl App {
         let sub_sid = self.active_session_id().map(str::to_owned);
         let sub_dir = self.composer_directory();
         let command = self.slash_command(&wire.text);
-        // Match official `packages/app/src/composer/submit.ts`: block live non-slash, non-shell
-        // prompts when no available model is selected so the composer stays intact and no empty
-        // session starts.
-        if command.is_none() && matches!(*self.source, Source::Live { .. }) && self.fixture_run.stage.is_none() {
-            if matches!(*self.route, Route::Draft(_)) && !self.draft_dir().is_empty() {
-                use crate::connect::picker_reads::{DraftChoices, ensure_active};
-                use crate::connect::{ConnectHost, PickerList};
-                // A deliberate send can recover a failed cold read. A held send only
-                // re-enters here once both lists are ready, never on another failure.
-                ensure_active(self, &[PickerList::Models, PickerList::Agents], true, tx);
-                match self.picker_reads().draft_choices(self.draft_dir()) {
-                    DraftChoices::Ready => {}
-                    DraftChoices::Loading if clear_draft => return self.hold_for_catalog(mode, tx),
-                    DraftChoices::Unavailable => return crate::submit::choices_failed(self),
-                    DraftChoices::Loading => {
-                        crate::status_toast::say(self, opencode_i18n::t!("common.loading"), opencode_i18n::t!("provider.connect.console.modelsLoading"));
-                        return;
-                    }
-                }
-            }
-            let resolved = self.picked_choice().1.unwrap_or_else(|| self.selection().model);
-            let loaded = self.composer_ext.pickers.models_loaded();
-            if resolved.id.is_empty() || (loaded && !self.composer_ext.pickers.is_model_available(&resolved)) {
-                crate::status_toast::say(
-                    self,
-                    opencode_i18n::t!("prompt.toast.modelAgentRequired.title"),
-                    opencode_i18n::t!("prompt.toast.modelAgentRequired.description"),
-                );
-                return;
-            }
+        if command.is_none()
+            && matches!(*self.source, Source::Live { .. })
+            && self.fixture_run.stage.is_none()
+            && !self.choices_ready(clear_draft.then_some(mode), tx)
+        {
+            return;
         }
         // Flush any debounced draft before taking path/context attachments out of the composer
         // so submit hand-off (`hand_off_doc`) journals the complete draft (text + attachments +
@@ -633,6 +609,45 @@ impl App {
         }
         crate::plugin_host::services::composer_state::on_composer_edit(self);
         rune::marks::mark("send.landed");
+    }
+
+    /// Match official `packages/app/src/composer/submit.ts`: block live non-slash, non-shell
+    /// prompts when no available model is selected so the composer stays intact and no empty
+    /// session starts. A send that may wait for a new session's choices is held in `hold`.
+    pub(crate) fn choices_ready(&mut self, hold: Option<SubmitMode>, tx: &mut Tx) -> bool {
+        if matches!(*self.route, Route::Draft(_)) && !self.draft_dir().is_empty() {
+            use crate::connect::picker_reads::{DraftChoices, ensure_active};
+            use crate::connect::{ConnectHost, PickerList};
+            // A deliberate send can recover a failed cold read. A held send only
+            // re-enters here once both lists are ready, never on another failure.
+            ensure_active(self, &[PickerList::Models, PickerList::Agents], true, tx);
+            match (self.picker_reads().draft_choices(self.draft_dir()), hold) {
+                (DraftChoices::Ready, _) => {}
+                (DraftChoices::Loading, Some(mode)) => {
+                    self.hold_for_catalog(mode, tx);
+                    return false;
+                }
+                (DraftChoices::Unavailable, _) => {
+                    crate::submit::choices_failed(self);
+                    return false;
+                }
+                (DraftChoices::Loading, None) => {
+                    crate::status_toast::say(self, opencode_i18n::t!("common.loading"), opencode_i18n::t!("provider.connect.console.modelsLoading"));
+                    return false;
+                }
+            }
+        }
+        let resolved = self.picked_choice().1.unwrap_or_else(|| self.selection().model);
+        let loaded = self.composer_ext.pickers.models_loaded();
+        if resolved.id.is_empty() || (loaded && !self.composer_ext.pickers.is_model_available(&resolved)) {
+            crate::status_toast::say(
+                self,
+                opencode_i18n::t!("prompt.toast.modelAgentRequired.title"),
+                opencode_i18n::t!("prompt.toast.modelAgentRequired.description"),
+            );
+            return false;
+        }
+        true
     }
 
     /// Desktop's `quote.send` (`composer/machine.ts` `quote`, `submit.ts:144-166`): a prompt of

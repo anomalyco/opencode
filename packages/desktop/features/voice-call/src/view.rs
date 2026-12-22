@@ -36,7 +36,7 @@ const MB: u64 = 1_000_000;
 
 fn call_button(host: &dyn VoiceCallHost, p: &Pal) -> Option<El> {
     let state = host.voice_call().state();
-    if !host.voice_call().active() && !(host.voice_call_enabled() && host.voice_call_target().is_some()) {
+    if !host.voice_call().active() && !(host.voice_call_enabled() && host.voice_call_possible()) {
         return None;
     }
     let still = Spring::NONE;
@@ -59,7 +59,7 @@ fn call_button(host: &dyn VoiceCallHost, p: &Pal) -> Option<El> {
             .label_static(t!("rune.voiceCall.start"))
             .help(t!("rune.voiceCall.start"))
             .child(icon(&PHONE, 16.0).color(p.icon_muted).motion(still)),
-        State::Starting(_) => b
+        State::Opening(_) | State::Starting(_) => b
             .label_static(t!("rune.voiceCall.hangUp"))
             .help(t!("rune.voiceCall.hangUp"))
             .fill(p.layer2)
@@ -72,7 +72,7 @@ fn call_button(host: &dyn VoiceCallHost, p: &Pal) -> Option<El> {
     })
 }
 
-/// The button that calls the session on screen, and hangs up during a call.
+/// The button that calls the session on screen, new or not, and hangs up during a call.
 pub fn toolbar<H: VoiceCallHost + 'static>(host: &H, p: &Pal) -> Option<El> {
     let b = call_button(host, p)?.on_press(|s: &mut H, tx: &mut Tx| toggle(s, tx));
     Some(el().key("voice-call-slot").size(28.0, 28.0).transition(Transition::none()).child(b))
@@ -85,7 +85,7 @@ pub fn overlay<H: VoiceCallHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
     let state = host.voice_call().state();
     let card = match state {
         State::Idle | State::Removing(_) => return Vec::new(),
-        State::Starting(call) => frame(p, w)
+        State::Opening(call) | State::Starting(call) => frame(p, w)
             .child(header(p, name(host, call), status(p, t!("rune.voiceCall.connecting"))))
             .child(footer().child(spacer()).child(hang_up::<H>(p))),
         State::Asking { call, bytes } => frame(p, w)
