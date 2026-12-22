@@ -28,14 +28,17 @@ use super::{CONSOLE_GROUP_KEY, ConsoleIds, Folds, console_ids_resolved, group_mo
 use crate::host::SettingsHost;
 use crate::pages::{self, NAME, NAME_REGULAR, catalog, header_with, page, tab_no_results};
 
+// Associated functions only (no `self` receiver): the `wasm32` blanket impl covers every
+// `H: 'static`, so method-call autoref on `&H` / `&mut H` would select the reference type itself
+// and trigger E0521. Call sites use explicit UFCS `<H as ModelsHost>::...`.
 trait ModelsHost: 'static + Sized {
-    fn as_settings_host(&self) -> Option<&dyn SettingsHost>;
-    fn with_host(&self, f: impl FnOnce(&dyn SettingsHost));
-    fn with_host_mut(&mut self, f: impl FnOnce(&mut dyn SettingsHost));
-    fn title_model_section(&self, p: &Pal) -> El;
-    fn switcher(&self, p: &Pal) -> Option<El>;
+    fn as_settings_host(host: &Self) -> Option<&dyn SettingsHost>;
+    fn with_host(host: &Self, f: impl FnOnce(&dyn SettingsHost));
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost));
+    fn title_model_section(host: &Self, p: &Pal) -> El;
+    fn switcher(host: &Self, p: &Pal) -> Option<El>;
     fn search_filter(p: &Pal, edit: &TextEdit) -> El;
-    fn popup_open_at(&self, anchor: &str) -> bool;
+    fn popup_open_at(host: &Self, anchor: &str) -> bool;
     fn dots_menu_button(
         p: &Pal,
         anchor: String,
@@ -45,7 +48,7 @@ trait ModelsHost: 'static + Sized {
         on_open: impl Fn(&mut Self, &mut Tx) + 'static,
     ) -> El;
     fn open_menu(
-        &mut self,
+        host: &mut Self,
         menu: Menu,
         anchor: String,
         tx: &mut Tx,
@@ -56,19 +59,19 @@ trait ModelsHost: 'static + Sized {
 #[cfg(not(target_arch = "wasm32"))]
 impl<H: SettingsHost + PopupHost + 'static> ModelsHost for H {
     #[inline]
-    fn as_settings_host(&self) -> Option<&dyn SettingsHost> { Some(self) }
+    fn as_settings_host(host: &Self) -> Option<&dyn SettingsHost> { Some(host) }
     #[inline]
-    fn with_host(&self, f: impl FnOnce(&dyn SettingsHost)) { f(self); }
+    fn with_host(host: &Self, f: impl FnOnce(&dyn SettingsHost)) { f(host); }
     #[inline]
-    fn with_host_mut(&mut self, f: impl FnOnce(&mut dyn SettingsHost)) { f(self); }
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost)) { f(host); }
     #[inline]
-    fn title_model_section(&self, p: &Pal) -> El { pages::roles::title_model_section(self, p) }
+    fn title_model_section(host: &Self, p: &Pal) -> El { pages::roles::title_model_section(host, p) }
     #[inline]
-    fn switcher(&self, p: &Pal) -> Option<El> { pages::servers::switcher(self, p) }
+    fn switcher(host: &Self, p: &Pal) -> Option<El> { pages::servers::switcher(host, p) }
     #[inline]
     fn search_filter(p: &Pal, edit: &TextEdit) -> El { super::search_filter_impl::<Self>(p, edit) }
     #[inline]
-    fn popup_open_at(&self, anchor: &str) -> bool { self.popup().open_at(anchor) }
+    fn popup_open_at(host: &Self, anchor: &str) -> bool { host.popup().open_at(anchor) }
     #[inline]
     fn dots_menu_button(
         p: &Pal,
@@ -82,13 +85,13 @@ impl<H: SettingsHost + PopupHost + 'static> ModelsHost for H {
     }
     #[inline]
     fn open_menu(
-        &mut self,
+        host: &mut Self,
         menu: Menu,
         anchor: String,
         tx: &mut Tx,
         on_pick: impl FnOnce(&mut dyn SettingsHost, Option<&str>, &mut Tx) + 'static,
     ) {
-        popup::open(self, menu, anchor, tx, move |s: &mut Self, picked: Option<&str>, tx: &mut Tx| {
+        popup::open(host, menu, anchor, tx, move |s: &mut Self, picked: Option<&str>, tx: &mut Tx| {
             on_pick(s, picked, tx);
         });
     }
@@ -97,19 +100,19 @@ impl<H: SettingsHost + PopupHost + 'static> ModelsHost for H {
 #[cfg(target_arch = "wasm32")]
 impl<H: 'static> ModelsHost for H {
     #[inline]
-    fn as_settings_host(&self) -> Option<&dyn SettingsHost> { split_bridge::as_settings_host(self) }
+    fn as_settings_host(host: &Self) -> Option<&dyn SettingsHost> { split_bridge::as_settings_host(host) }
     #[inline]
-    fn with_host(&self, f: impl FnOnce(&dyn SettingsHost)) { split_bridge::with_settings_host(self, f); }
+    fn with_host(host: &Self, f: impl FnOnce(&dyn SettingsHost)) { split_bridge::with_settings_host(host, f); }
     #[inline]
-    fn with_host_mut(&mut self, f: impl FnOnce(&mut dyn SettingsHost)) { split_bridge::with_settings_host_mut(self, f); }
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost)) { split_bridge::with_settings_host_mut(host, f); }
     #[inline]
-    fn title_model_section(&self, p: &Pal) -> El { split_bridge::title_model_section(self, p) }
+    fn title_model_section(host: &Self, p: &Pal) -> El { split_bridge::title_model_section(host, p) }
     #[inline]
-    fn switcher(&self, p: &Pal) -> Option<El> { split_bridge::switcher(self, p) }
+    fn switcher(host: &Self, p: &Pal) -> Option<El> { split_bridge::switcher(host, p) }
     #[inline]
     fn search_filter(p: &Pal, edit: &TextEdit) -> El { split_bridge::search_filter(p, edit) }
     #[inline]
-    fn popup_open_at(&self, anchor: &str) -> bool { split_bridge::popup_open_at(self, anchor) }
+    fn popup_open_at(host: &Self, anchor: &str) -> bool { split_bridge::popup_open_at(host, anchor) }
     #[inline]
     fn dots_menu_button(
         p: &Pal,
@@ -134,13 +137,13 @@ impl<H: 'static> ModelsHost for H {
     }
     #[inline]
     fn open_menu(
-        &mut self,
+        host: &mut Self,
         menu: Menu,
         anchor: String,
         tx: &mut Tx,
         on_pick: impl FnOnce(&mut dyn SettingsHost, Option<&str>, &mut Tx) + 'static,
     ) {
-        split_bridge::open_menu(self, menu, anchor, tx, Box::new(on_pick));
+        split_bridge::open_menu(host, menu, anchor, tx, Box::new(on_pick));
     }
 }
 
@@ -336,7 +339,7 @@ fn record_model_rect(s: &dyn SettingsHost, key: &str, rect: [f32; 4], tx: &mut T
 
 #[inline(never)]
 fn view_inner<H: ModelsHost>(s: &H, p: &Pal) -> El {
-    let Some(host) = s.as_settings_host() else {
+    let Some(host) = <H as ModelsHost>::as_settings_host(s) else {
         return el();
     };
     let searching = !host.settings_pages().search.text.trim().is_empty();
@@ -345,7 +348,7 @@ fn view_inner<H: ModelsHost>(s: &H, p: &Pal) -> El {
     let console_open = retain_mounted_models(host, &split, managed.as_ref(), searching);
     let mut sections = Vec::new();
     if !host.settings().model_roles() {
-        sections.push(s.title_model_section(p));
+        sections.push(<H as ModelsHost>::title_model_section(s, p));
     }
     if split.groups.is_empty() && split.free.is_none() {
         sections.push(models_empty_state(p, searching, &host.settings_pages().search.text));
@@ -366,8 +369,8 @@ fn view_inner<H: ModelsHost>(s: &H, p: &Pal) -> El {
             sections.push(group(s, host, p, &free.category, &free.items, true, is_section_open(host, &free.category, searching), searching));
         }
     }
-    let filter = H::search_filter(p, &host.settings_pages().search);
-    models_page_frame(p, s.switcher(p), filter, sections)
+    let filter = <H as ModelsHost>::search_filter(p, &host.settings_pages().search);
+    models_page_frame(p, <H as ModelsHost>::switcher(s, p), filter, sections)
 }
 
 #[inline(never)]
@@ -402,7 +405,7 @@ fn section_header_trigger<H: ModelsHost>(
     if searching {
         trigger.disabled(true)
     } else {
-        trigger.hover(p.layer2).on_press(move |s: &mut H, tx: &mut Tx| s.with_host_mut(|h| toggle_provider_fold(h, &fold_key, tx)))
+        trigger.hover(p.layer2).on_press(move |s: &mut H, tx: &mut Tx| <H as ModelsHost>::with_host_mut(s, |h| toggle_provider_fold(h, &fold_key, tx)))
     }
 }
 
@@ -457,7 +460,7 @@ fn console_section<H: ModelsHost>(
         }).collect();
         let mut rail = console_rail_face(p);
         if !searching {
-            rail = rail.on_press(|s: &mut H, tx: &mut Tx| s.with_host_mut(|h| toggle_provider_fold(h, CONSOLE_GROUP_KEY, tx)));
+            rail = rail.on_press(|s: &mut H, tx: &mut Tx| <H as ModelsHost>::with_host_mut(s, |h| toggle_provider_fold(h, CONSOLE_GROUP_KEY, tx)));
         }
         (rail, cards)
     });
@@ -478,7 +481,7 @@ fn console_provider_card<H: ModelsHost>(
     searching: bool,
     trailing_mb: bool,
 ) -> El {
-    let menu_open = with_prefixed_key(GROUP_MENU_KEY_PREFIX, provider, |a| s.popup_open_at(a));
+    let menu_open = with_prefixed_key(GROUP_MENU_KEY_PREFIX, provider, |a| <H as ModelsHost>::popup_open_at(s, a));
     let name = models.first().map(|m| m.group.as_str());
     let rows_hash = open.then(|| models_digest(host, models));
     let version = (
@@ -545,7 +548,7 @@ fn build_console_provider_card<H: ModelsHost>(
     let name = console_provider_name(provider, models);
     let fold = provider.to_owned();
     let trigger = console_provider_trigger_face(p, provider, &name, open);
-    let trigger = if searching { trigger.disabled(true) } else { trigger.on_press(move |s: &mut H, tx: &mut Tx| s.with_host_mut(|h| toggle_provider_fold(h, &fold, tx))) };
+    let trigger = if searching { trigger.disabled(true) } else { trigger.on_press(move |s: &mut H, tx: &mut Tx| <H as ModelsHost>::with_host_mut(s, |h| toggle_provider_fold(h, &fold, tx))) };
     let dots = provider_visibility_menu::<H>(p, anchor, provider, false, menu_open);
     let rows = open.then(|| models.iter().map(|m| model_row::<H>(host, p, m)).collect());
     console_provider_card_frame(p, trigger, dots, menu_open, rows, trailing_mb)
@@ -556,9 +559,10 @@ fn build_console_provider_card<H: ModelsHost>(
 #[inline(never)]
 fn provider_visibility_menu<H: ModelsHost>(p: &Pal, anchor: String, provider: &str, free: bool, menu_open: bool) -> El {
     let (provider_for_menu, anchor_click) = (provider.to_owned(), anchor.clone());
-    H::dots_menu_button(p, anchor, t!("common.moreOptions"), 24.0, menu_open, move |s: &mut H, tx: &mut Tx| {
+    <H as ModelsHost>::dots_menu_button(p, anchor, t!("common.moreOptions"), 24.0, menu_open, move |s: &mut H, tx: &mut Tx| {
         let pid = provider_for_menu.clone();
-        s.open_menu(
+        <H as ModelsHost>::open_menu(
+            s,
             build_provider_visibility_menu(),
             anchor_click.clone(),
             tx,
@@ -583,7 +587,7 @@ fn group<H: ModelsHost>(
     open: bool,
     searching: bool,
 ) -> El {
-    let menu_open = with_prefixed_key(GROUP_MENU_KEY_PREFIX, category, |a| s.popup_open_at(a));
+    let menu_open = with_prefixed_key(GROUP_MENU_KEY_PREFIX, category, |a| <H as ModelsHost>::popup_open_at(s, a));
     let provider_id = models.first().map_or(category, |m| m.provider());
     let group_name = (!free).then(|| models.first().map(|m| m.group.as_str()));
     let rows_hash = open.then(|| models_digest(host, models));
@@ -657,14 +661,14 @@ fn build_model_row<H: ModelsHost>(p: &Pal, m: &Model, shown: bool) -> El {
     // Rune delivers the drag to the innermost press target. Cover the switch itself as
     // well as its row, like the delegated pointerdown in packages/app/src/providers/models/paint.ts.
     let drag = DragHandler::new(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
-        s.with_host_mut(|h| paint_model_drag(h, &drag_key, shown, d, tx));
+        <H as ModelsHost>::with_host_mut(s, |h| paint_model_drag(h, &drag_key, shown, d, tx));
     });
     let switch = Switch::new(shown).web().label(m.name.to_string()).hide_label()
-        .on_toggle_tx(move |s: &mut H, tx: &mut Tx| s.with_host_mut(|h| toggle_model_visibility(h, &key, !shown, tx)))
+        .on_toggle_tx(move |s: &mut H, tx: &mut Tx| <H as ModelsHost>::with_host_mut(s, |h| toggle_model_visibility(h, &key, !shown, tx)))
         .build(&kit(p))
         .on_drag_handler(drag.clone());
     model_row_frame(p, &m.name, switch)
-        .on_layout_tx(move |s: &mut H, rect: [f32; 4], tx: &mut Tx| s.with_host(|h| record_model_rect(h, &layout_key, rect, tx)))
+        .on_layout_tx(move |s: &mut H, rect: [f32; 4], tx: &mut Tx| <H as ModelsHost>::with_host(&*s, |h| record_model_rect(h, &layout_key, rect, tx)))
         .on_drag_handler(drag)
-        .on_press(move |s: &mut H, tx: &mut Tx| s.with_host_mut(|h| toggle_model_visibility(h, &press_key, !shown, tx)))
+        .on_press(move |s: &mut H, tx: &mut Tx| <H as ModelsHost>::with_host_mut(s, |h| toggle_model_visibility(h, &press_key, !shown, tx)))
 }

@@ -122,14 +122,19 @@ pub(crate) fn cancel_reveal(s: &mut dyn SettingsHost) {
     s.settings_pages_mut().models_reveal = next;
 }
 
-fn poll_ready_to_advance(s: &mut dyn SettingsHost, tx: &mut Tx, allow_advance: bool) -> bool {
+fn poll_ready_to_advance(
+    s: &mut dyn SettingsHost,
+    tx: &mut Tx,
+    allow_advance: bool,
+    chunk_failed: bool,
+) -> bool {
     let pages = s.settings_pages();
     let reveal_server = match &pages.models_reveal {
         Reveal::Idle => return false,
         Reveal::Cancelling => { s.settings_pages_mut().models_reveal = Reveal::Idle; tx.cancel_wake(MODELS_REVEAL_WAKE_KEY); return false; }
         Reveal::Waiting { server: reveal_server, .. } | Reveal::Scroll { server: reveal_server, .. } => reveal_server,
     };
-    if !s.settings_open() || pages.page != super::Page::Models || server(s) != *reveal_server {
+    if chunk_failed || !s.settings_open() || pages.page != super::Page::Models || server(s) != *reveal_server {
         cancel_reveal_wake(&pages.models_reveal, tx);
         s.settings_pages_mut().models_reveal = Reveal::Idle;
         return false;
@@ -137,12 +142,25 @@ fn poll_ready_to_advance(s: &mut dyn SettingsHost, tx: &mut Tx, allow_advance: b
     if let Reveal::Waiting { provider, deadline_ms, armed_clock, .. } = &pages.models_reveal {
         let (deadline_ms, now_ms) = (*deadline_ms, s.now_ms());
         // Typing a search filter cancels the reveal so it never fights the user (`machine.ts:98`).
-        if !pages.search.text.trim().is_empty() || now_ms >= deadline_ms {
+        if !pages.search.text.trim().is_empty() {
             cancel_reveal_wake(&pages.models_reveal, tx);
             s.settings_pages_mut().models_reveal = Reveal::Idle;
             return false;
         }
-        if !allow_advance || !s.models().iter().any(|m| m.provider() == provider.as_str()) {
+        // Check provider availability before expiring the deadline so a slow `settings_models`
+        // chunk download never discards an already-available provider reveal.
+        if s.models().iter().any(|m| m.provider() == provider.as_str()) {
+            if !allow_advance {
+                if armed_clock.take().is_some() {
+                    tx.cancel_wake(MODELS_REVEAL_WAKE_KEY);
+                }
+                return false;
+            }
+        } else if now_ms >= deadline_ms {
+            cancel_reveal_wake(&pages.models_reveal, tx);
+            s.settings_pages_mut().models_reveal = Reveal::Idle;
+            return false;
+        } else {
             arm_reveal_wake(armed_clock, now_ms, deadline_ms, tx);
             return false;
         }
@@ -158,14 +176,17 @@ fn poll_ready_to_advance(s: &mut dyn SettingsHost, tx: &mut Tx, allow_advance: b
 pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
-        if !poll_ready_to_advance(s, tx, split_bridge::is_ready()) {
-            return false;
+        let ready = split_bridge::is_ready();
+        let replayed = ready && split_bridge::replay_pending_title_model_highlight(s, tx);
+        let failed = matches!(split_bridge::load_state(), split_bridge::LoadState::Failed { .. });
+        if !poll_ready_to_advance(s, tx, ready, failed) {
+            return replayed;
         }
-        split_bridge::advance_poll(s, tx)
+        replayed | split_bridge::advance_poll(s, tx)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if !poll_ready_to_advance(s, tx, true) {
+        if !poll_ready_to_advance(s, tx, true, false) {
             return false;
         }
         poll_impl(s, tx)

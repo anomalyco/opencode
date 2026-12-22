@@ -14,6 +14,7 @@
 
 use std::any::Any;
 use std::cell::Cell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_i18n::t;
@@ -26,7 +27,11 @@ use rune_kit::{ButtonVariant, Loader};
 
 use super::ConsoleIds;
 use crate::host::SettingsHost;
-use crate::pages::{header_with, page, servers};
+use crate::pages::{Page, header_with, page, resolved_page, servers};
+use crate::search;
+
+const TITLE_MODEL_TARGET: &str = "settings-title-model";
+const TITLE_MODEL_ENTRY_ID: &str = "models:settings-title-model";
 
 /// Load lifecycle mirrored from `opencode-desktop`'s `settings_models` split driver.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -88,6 +93,7 @@ thread_local! {
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
     static NEEDS_DRIVER_RESET: Cell<bool> = const { Cell::new(false) };
+    static PENDING_TITLE_MODEL_HIGHLIGHT: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 #[inline]
@@ -122,6 +128,9 @@ pub fn set_state(next: LoadState) {
         || (matches!(cur, LoadState::Failed { stale: true }) && next != LoadState::Ready)
     {
         return;
+    }
+    if matches!(next, LoadState::Failed { .. }) {
+        PENDING_TITLE_MODEL_HIGHLIGHT.set(None);
     }
     LOAD_STATE.set(next);
     touch_ready();
@@ -159,6 +168,7 @@ pub fn take_driver_reset() -> bool { NEEDS_DRIVER_RESET.replace(false) }
 /// Preserves terminal `Ready` and stale-build states.
 pub fn cancel_pending() {
     DEFERRED_RENDERED.set(false);
+    PENDING_TITLE_MODEL_HIGHLIGHT.set(None);
     let cleared_load = LOAD_REQ.replace(false);
     let cleared_retry = RETRY_REQ.replace(false);
     let cleared_req = cleared_load || cleared_retry;
@@ -324,6 +334,70 @@ fn request_retry() {
     }
 }
 
+fn title_model_highlight_stamp(s: &dyn SettingsHost) -> u64 {
+    let pages = s.settings_pages();
+    let mut h = DefaultHasher::new();
+    pages.server.key.hash(&mut h);
+    pages.find.query.text.hash(&mut h);
+    pages.find.selected.as_deref().hash(&mut h);
+    h.finish()
+}
+
+fn note_pending_title_model_highlight(s: &dyn SettingsHost) {
+    if s.settings().model_roles() || search::revealed_target(s) != Some(TITLE_MODEL_TARGET) {
+        PENDING_TITLE_MODEL_HIGHLIGHT.set(None);
+        return;
+    }
+    let stamp = title_model_highlight_stamp(s);
+    if search::reveal_of(s, TITLE_MODEL_TARGET).is_some() {
+        PENDING_TITLE_MODEL_HIGHLIGHT.set(Some(stamp));
+    } else if PENDING_TITLE_MODEL_HIGHLIGHT.get() != Some(stamp) {
+        PENDING_TITLE_MODEL_HIGHLIGHT.set(None);
+    }
+}
+
+/// Replays a Settings search or command-palette highlight for `settings-title-model` once after
+/// `settings_models` finishes installing, if the highlight started while the placeholder was shown
+/// and the user stayed on the same Models page/server without starting another search or action.
+pub(super) fn replay_pending_title_model_highlight(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
+    let Some(stamp) = PENDING_TITLE_MODEL_HIGHLIGHT.take() else {
+        return false;
+    };
+    if !s.settings_open()
+        || resolved_page(s) != Page::Models
+        || s.settings().model_roles()
+        || title_model_highlight_stamp(s) != stamp
+        || search::revealed_target(s) != Some(TITLE_MODEL_TARGET)
+    {
+        return false;
+    }
+    let Some(entry) = search::find_by_id(s, TITLE_MODEL_ENTRY_ID) else {
+        return false;
+    };
+    let (focused, collapsed, from_rail, highlighted) = {
+        let find = &s.settings_pages().find;
+        (
+            find.query.focused,
+            find.collapsed_narrow,
+            find.selected.as_deref() == Some(TITLE_MODEL_ENTRY_ID),
+            find.highlighted.clone(),
+        )
+    };
+    if from_rail {
+        search::open(s, &entry, tx);
+        let find = &mut s.settings_pages_mut().find;
+        find.query.focused = focused;
+        find.collapsed_narrow = collapsed;
+        find.highlighted = highlighted;
+        return true;
+    }
+    if focused {
+        return false;
+    }
+    search::reveal(s, &entry, tx);
+    true
+}
+
 pub(super) fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     if !has_core_ops() {
         install_core_ops(build_core_ops::<H>());
@@ -332,6 +406,7 @@ pub(super) fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El 
         Some(hooks) => (hooks.view)(s, p),
         None => {
             DEFERRED_RENDERED.set(true);
+            note_pending_title_model_highlight(s);
             subscribe_ready();
             request_load();
             fallback_view(s, p, LOAD_STATE.get())
