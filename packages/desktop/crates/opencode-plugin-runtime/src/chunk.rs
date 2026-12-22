@@ -4,7 +4,6 @@
 #![forbid(unsafe_code)]
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -41,7 +40,20 @@ fn prewarmed_key(name: &'static str) -> ChunkKey {
 /// Cached compiled PsychoScript modules keyed by static chunk identity so host snippets are
 /// parsed and compiled (or decoded from build-time `.psbc`) once while active (cleared at rest and
 /// rebuilt on demand) with zero string allocations on lookup.
-static COMPILED: Mutex<BTreeMap<ChunkKey, Arc<CompiledModule>>> = Mutex::new(BTreeMap::new());
+static COMPILED: Mutex<Vec<(ChunkKey, Arc<CompiledModule>)>> = Mutex::new(Vec::new());
+
+fn lookup<V>(entries: &[(ChunkKey, V)], key: ChunkKey) -> Option<&V> {
+    entries.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
+}
+
+fn upsert<V>(entries: &mut Vec<(ChunkKey, V)>, key: ChunkKey, val: V) -> Option<V> {
+    if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| *k == key) {
+        Some(std::mem::replace(slot, val))
+    } else {
+        entries.push((key, val));
+        None
+    }
+}
 
 /// Monotonic rest counter incremented while holding [`COMPILED`] inside [`clear_on_rest`].
 /// Native off-thread prewarming snapshots this value before spawning and skips decoding or
@@ -86,7 +98,7 @@ fn ensure_rest_hook() {
 /// Per-VM cache of evaluated static snippet exports so repeated `eval` / `eval_call` calls (e.g.
 /// per-event `Askpass.Listen`) reuse the pinned factory instead of appending duplicate bytecode.
 #[derive(Default)]
-struct EvalCache(HashMap<ChunkKey, JsVal>);
+struct EvalCache(Vec<(ChunkKey, JsVal)>);
 
 /// Approximate heap bytes retained by the process-wide `COMPILED` host-chunk cache and
 /// `REGISTERED` table registry, deduplicating shared `CompiledModule` / `Arc<ModuleSource>` /
@@ -96,10 +108,10 @@ pub fn estimated_bytes_dedup(seen_shared: &mut std::collections::HashSet<usize>)
     if let Ok(cache) = COMPILED.try_lock() {
         total = total.saturating_add(
             cache
-                .len()
-                .saturating_mul(std::mem::size_of::<(ChunkKey, Arc<CompiledModule>)>().saturating_mul(2)),
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(ChunkKey, Arc<CompiledModule>)>()),
         );
-        for module in cache.values() {
+        for (_, module) in cache.iter() {
             if seen_shared.insert(Arc::as_ptr(module).addr()) {
                 total = total
                     .saturating_add(std::mem::size_of::<CompiledModule>())
@@ -180,7 +192,7 @@ fn eval_module(ctx: &mut HostCtx<'_>, key: ChunkKey, module: &CompiledModule) ->
             if c.0.len() >= 128 {
                 c.0.clear();
             }
-            c.0.insert(key, pin);
+            upsert(&mut c.0, key, pin);
         });
     }
     Ok(val)
@@ -192,7 +204,7 @@ fn eval_module(ctx: &mut HostCtx<'_>, key: ChunkKey, module: &CompiledModule) ->
 pub fn compile_precompiled(name: &'static str) -> JsResult<Arc<CompiledModule>> {
     {
         let cache = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(hit) = cache.get(&name) {
+        if let Some(hit) = lookup(&cache, name) {
             return Ok(hit.clone());
         }
     }
@@ -206,8 +218,9 @@ pub fn compile_precompiled(name: &'static str) -> JsResult<Arc<CompiledModule>> 
     if cache.len() >= 256 {
         cache.clear();
     }
-    cache.insert(name, compiled.clone());
+    let replaced = upsert(&mut cache, name, compiled.clone());
     drop(cache);
+    drop(replaced);
     ensure_rest_hook();
     Ok(compiled)
 }
@@ -216,7 +229,7 @@ pub fn compile_precompiled(name: &'static str) -> JsResult<Arc<CompiledModule>> 
 #[cfg(target_arch = "wasm32")]
 pub fn eval_precompiled(ctx: &mut HostCtx<'_>, name: &'static str) -> JsResult<Val> {
     let cached = ctx
-        .with_user_data::<EvalCache, _>(|c| c.0.get(&name).cloned())
+        .with_user_data::<EvalCache, _>(|c| lookup(&c.0, name).cloned())
         .flatten();
     if let Some(hit) = cached {
         return Ok(hit.val(ctx));
@@ -262,7 +275,7 @@ pub fn prewarm_precompiled(name: &'static str, rest_gen: u64) -> bool {
         if REST_GEN.load(Ordering::Acquire) != rest_gen {
             return false;
         }
-        if cache.keys().any(|&(n, _, _)| n == name) {
+        if cache.iter().any(|((n, _, _), _)| *n == name) {
             return true;
         }
     }
@@ -281,13 +294,13 @@ pub fn prewarm_precompiled(name: &'static str, rest_gen: u64) -> bool {
         drop(compiled);
         return false;
     }
-    let unused = if cache.keys().any(|&(n, _, _)| n == name) {
+    let unused = if cache.iter().any(|((n, _, _), _)| *n == name) {
         Some(compiled)
     } else {
         if cache.len() >= 256 {
             cache.clear();
         }
-        cache.insert(prewarmed_key(name), compiled);
+        cache.push((prewarmed_key(name), compiled));
         None
     };
     let inserted = unused.is_none();
@@ -304,13 +317,15 @@ pub fn prewarm_precompiled(name: &'static str, rest_gen: u64) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn compile(name: &'static str, source: &'static str) -> JsResult<Arc<CompiledModule>> {
     let key = chunk_key(name, source);
+    let warmed_key = prewarmed_key(name);
     {
         let mut cache = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(hit) = cache.get(&key) {
+        if let Some(hit) = lookup(&cache, key) {
             return Ok(hit.clone());
         }
-        if let Some(warmed) = cache.remove(&prewarmed_key(name)) {
-            cache.insert(key, warmed.clone());
+        if let Some((slot_key, warmed)) = cache.iter_mut().find(|(k, _)| *k == warmed_key) {
+            *slot_key = key;
+            let warmed = warmed.clone();
             drop(cache);
             ensure_rest_hook();
             return Ok(warmed);
@@ -325,10 +340,11 @@ pub fn compile(name: &'static str, source: &'static str) -> JsResult<Arc<Compile
     if cache.len() >= 256 {
         cache.clear();
     }
-    let stale = cache.remove(&prewarmed_key(name));
-    cache.insert(key, compiled.clone());
+    let stale = cache.iter().position(|(k, _)| *k == warmed_key).map(|idx| cache.swap_remove(idx));
+    let replaced = upsert(&mut cache, key, compiled.clone());
     drop(cache);
     drop(stale);
+    drop(replaced);
     ensure_rest_hook();
     Ok(compiled)
 }
@@ -347,7 +363,7 @@ pub fn compile(name: &'static str, _source: &'static str) -> JsResult<Arc<Compil
 pub fn eval(ctx: &mut HostCtx<'_>, name: &'static str, source: &'static str) -> JsResult<Val> {
     let key = chunk_key(name, source);
     let cached = ctx
-        .with_user_data::<EvalCache, _>(|c| c.0.get(&key).cloned())
+        .with_user_data::<EvalCache, _>(|c| lookup(&c.0, key).cloned())
         .flatten();
     if let Some(hit) = cached {
         return Ok(hit.val(ctx));
