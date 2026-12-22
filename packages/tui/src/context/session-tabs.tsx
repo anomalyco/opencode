@@ -18,6 +18,8 @@ import { createProgramStatus, type PendingSession } from "./program-status"
 import { anchorKey, type AnchorTarget } from "../routes/session/anchors"
 import {
   closeSessionTab,
+  closeSessionTabsBeyond,
+  closeSessionTabsExcept,
   cycleSessionTab,
   moveSessionTab,
   moveSessionTabHistory,
@@ -400,6 +402,36 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       if (selected) route.navigate(next ? { type: "session", sessionID: next } : { type: "home" })
     }
 
+    // Bulk counterpart of remove(): one persisted update for every closed tab. Returns false when
+    // nothing closed (nothing to close, or the anchor tab is not open).
+    function removeMany(select: (tabs: SessionTab[]) => ReturnType<typeof closeSessionTabsExcept>) {
+      const result = select(state().tabs)
+      if (result.closed.length === 0) return false
+      // Record rightmost first so reopening restores the tabs left-to-right at their original indexes.
+      setClosedTabs((entries) =>
+        result.closed
+          .toReversed()
+          .reduce((stack, entry) => recordClosedSessionTab(stack, entry.tab, entry.index), entries),
+      )
+      for (const entry of result.closed) {
+        cancelledTabs.add(entry.tab.sessionID)
+        family(entry.tab.sessionID).forEach((id) => {
+          scrollAnchors.delete(id)
+          setExpandedGroups(id, undefined)
+        })
+      }
+      update((draft) => {
+        draft.tabs = select(draft.tabs).tabs
+      })
+      setPromptPulses((pulses) => {
+        if (!result.closed.some((entry) => pulses[entry.tab.sessionID] !== undefined)) return pulses
+        const next = { ...pulses }
+        for (const entry of result.closed) delete next[entry.tab.sessionID]
+        return next
+      })
+      return true
+    }
+
     return {
       enabled,
       tabs() {
@@ -482,6 +514,29 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
         const tab = state().tabs[index]
         if (tab) setClosedTabs((entries) => recordClosedSessionTab(entries, tab, index))
         remove(target, true)
+      },
+      closeOthers(sessionID?: string) {
+        if (!enabled()) return
+        const keep = sessionID ? root(sessionID) : current()
+        if (!removeMany((tabs) => closeSessionTabsExcept(tabs, keep))) return
+        if (keep && current() !== keep) route.navigate({ type: "session", sessionID: keep })
+      },
+      closeAll() {
+        if (!enabled()) return
+        if (!removeMany((tabs) => closeSessionTabsExcept(tabs))) return
+        if (route.data.type !== "home") route.navigate({ type: "home" })
+      },
+      closeLeft(sessionID?: string) {
+        if (!enabled()) return
+        const anchor = sessionID ? root(sessionID) : current()
+        if (!anchor) return
+        removeMany((tabs) => closeSessionTabsBeyond(tabs, anchor, -1))
+      },
+      closeRight(sessionID?: string) {
+        if (!enabled()) return
+        const anchor = sessionID ? root(sessionID) : current()
+        if (!anchor) return
+        removeMany((tabs) => closeSessionTabsBeyond(tabs, anchor, 1))
       },
       reopen(sessionID?: string) {
         if (!enabled()) return

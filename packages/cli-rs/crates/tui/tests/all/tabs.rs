@@ -167,6 +167,33 @@ fn deleting_the_open_tab_selects_another_without_a_toast() {
 }
 
 #[test]
+fn close_side_keeps_the_anchor_and_close_all_goes_home() {
+    let h = mount(100, json!({ "animations": false }));
+    h.open("ses_b");
+    h.wait_for("Write the docs");
+    h.open("ses_a");
+    // The tabs to the right of `ses_a`, then to the left of `ses_b` after reopening it.
+    h.app.press("ctrl+x");
+    h.app.press("shift+right");
+    h.wait_tabs(&["ses_a"], Some("ses_a"));
+    h.tui.keymap.dispatch("session.tab.reopen", None);
+    h.wait_tabs(&["ses_a", "ses_b"], Some("ses_b"));
+    h.app.press("ctrl+x");
+    h.app.press("shift+left");
+    h.wait_tabs(&["ses_b"], Some("ses_b"));
+    // Reopening restores the tabs left to right, at their original positions.
+    h.tui.keymap.dispatch("session.tab.reopen", None);
+    h.wait_tabs(&["ses_a", "ses_b"], Some("ses_a"));
+    h.app.press("ctrl+x");
+    h.app.press("shift+w");
+    h.wait_tabs(&["ses_a"], Some("ses_a"));
+    h.tui.keymap.dispatch("session.tab.close_all", None);
+    h.wait_tabs(&[], None);
+    let screen = h.wait_for("Ask anything");
+    assert!(!screen.lines().next().unwrap().contains("Fix the parser"), "{screen}");
+}
+
+#[test]
 fn clear_closes_the_tab_and_goes_home() {
     let h = mount(100, json!({ "animations": false }));
     h.open("ses_b");

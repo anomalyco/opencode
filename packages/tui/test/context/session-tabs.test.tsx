@@ -454,6 +454,84 @@ test("lists closed tabs newest first and reopens a selected entry", async () => 
   }
 })
 
+test("closeOthers keeps the current tab and closeAll returns home; reopening restores order", async () => {
+  const setup = await renderSessionTabs("first", { persisted: ["first", "second", "third", "fourth"] })
+  try {
+    await wait(() => setup.tabs.tabs().length === 4)
+    const target = { type: "part" as const, ref: { messageID: "msg_1", partID: "text:0" } }
+    setup.tabs.setScrollAnchor("second", { target, screenY: -3 })
+
+    setup.tabs.closeOthers()
+    await wait(() => setup.tabs.tabs().length === 1)
+    expect(setup.tabs.tabs().map((tab) => tab.sessionID)).toEqual(["first"])
+    expect(setup.tabs.current()).toBe("first")
+    expect(setup.tabs.scrollAnchor("second")).toBeUndefined()
+    expect(setup.tabs.recentlyClosed().map((tab) => tab.sessionID)).toEqual(["second", "third", "fourth"])
+
+    setup.tabs.reopen()
+    await wait(() => setup.tabs.tabs().length === 2)
+    expect(setup.tabs.tabs().map((tab) => tab.sessionID)).toEqual(["first", "second"])
+    setup.tabs.reopen()
+    await wait(() => setup.tabs.tabs().length === 3)
+    setup.tabs.reopen()
+    await wait(() => setup.tabs.tabs().length === 4)
+    expect(setup.tabs.tabs().map((tab) => tab.sessionID)).toEqual(["first", "second", "third", "fourth"])
+
+    setup.tabs.closeAll()
+    await wait(() => setup.tabs.tabs().length === 0)
+    expect(setup.route.data).toEqual({ type: "home" })
+    expect(setup.tabs.recentlyClosed().map((tab) => tab.sessionID)).toEqual(["first", "second", "third", "fourth"])
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("closeLeft and closeRight keep the anchor tab and reopen in strip order", async () => {
+  const setup = await renderSessionTabs("second", { persisted: ["first", "second", "third", "fourth"] })
+  try {
+    await wait(() => setup.tabs.tabs().length === 4 && setup.tabs.current() === "second")
+
+    setup.tabs.closeRight()
+    await wait(() => setup.tabs.tabs().length === 2)
+    expect(setup.tabs.tabs().map((tab) => tab.sessionID)).toEqual(["first", "second"])
+    expect(setup.tabs.current()).toBe("second")
+
+    setup.tabs.closeLeft("second")
+    await wait(() => setup.tabs.tabs().length === 1)
+    expect(setup.tabs.tabs().map((tab) => tab.sessionID)).toEqual(["second"])
+
+    setup.tabs.reopen()
+    await wait(() => setup.tabs.tabs().length === 2)
+    setup.tabs.reopen()
+    await wait(() => setup.tabs.tabs().length === 3)
+    setup.tabs.reopen()
+    await wait(() => setup.tabs.tabs().length === 4)
+    // The stack keeps strip order; the strip position a reopen lands on also depends on when its
+    // write lands, so assert the set here and the exact order in the model tests.
+    expect(
+      setup.tabs
+        .tabs()
+        .map((tab) => tab.sessionID)
+        .sort(),
+    ).toEqual(["first", "fourth", "second", "third"])
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("closing a side of a tab that is not open changes nothing", async () => {
+  const setup = await renderSessionTabs("second", { persisted: ["first", "second", "third"] })
+  try {
+    await wait(() => setup.tabs.tabs().length === 3)
+    setup.tabs.closeLeft("missing")
+    setup.tabs.closeRight("missing")
+    await Bun.sleep(20)
+    expect(setup.tabs.tabs().map((tab) => tab.sessionID)).toEqual(["first", "second", "third"])
+  } finally {
+    await setup.destroy()
+  }
+})
+
 test("keeps scroll anchors for open session tabs", async () => {
   const setup = await renderSessionTabs("first")
 

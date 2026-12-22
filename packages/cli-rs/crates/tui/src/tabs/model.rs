@@ -75,6 +75,43 @@ pub fn close(tabs: &[Tab], session: &str, last_index: Option<usize>) -> (Option<
     (Some(tabs.iter().filter(|tab| tab.session_id != session).cloned().collect()), next)
 }
 
+/// `closeSessionTabsExcept`: every tab except `keep` (all of them without one), with the closed tabs at their
+/// original indexes. `None` when nothing would close, so callers can skip a write.
+pub fn close_except(tabs: &[Tab], keep: Option<&str>) -> Option<(Vec<Tab>, Vec<Closed>)> {
+    if let Some(keep) = keep
+        && !tabs.iter().any(|tab| tab.session_id == keep)
+    {
+        return None;
+    }
+    let closed: Vec<Closed> = tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, tab)| Some(tab.session_id.as_str()) != keep)
+        .map(|(index, tab)| Closed { tab: tab.clone(), index })
+        .collect();
+    if closed.is_empty() {
+        return None;
+    }
+    Some((tabs.iter().filter(|tab| Some(tab.session_id.as_str()) == keep).cloned().collect(), closed))
+}
+
+/// `closeSessionTabsBeyond`: the tabs on one side of `session` — `forward` closes the tabs after it, otherwise the
+/// tabs before it. `None` when the session is not open or that side is empty, so callers can skip a write.
+pub fn close_beyond(tabs: &[Tab], session: &str, forward: bool) -> Option<(Vec<Tab>, Vec<Closed>)> {
+    let anchor = tabs.iter().position(|tab| tab.session_id == session)?;
+    let beyond = |index: usize| if forward { index > anchor } else { index < anchor };
+    let closed: Vec<Closed> = tabs
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| beyond(*index))
+        .map(|(index, tab)| Closed { tab: tab.clone(), index })
+        .collect();
+    if closed.is_empty() {
+        return None;
+    }
+    Some((tabs.iter().enumerate().filter(|(index, _)| !beyond(*index)).map(|(_, tab)| tab.clone()).collect(), closed))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Closed {
     pub tab: Tab,
@@ -306,6 +343,40 @@ mod tests {
                 assert_eq!(reopen(&mut stack, &rest, None), None);
             }
         }
+    }
+
+    #[test]
+    fn closing_all_but_one_keeps_it_and_reports_the_rest_at_their_indexes() {
+        let tabs: Vec<_> = ["a", "b", "c"].iter().map(|id| Tab::new(*id, None)).collect();
+        let (kept, closed) = close_except(&tabs, Some("b")).unwrap();
+        assert_eq!(kept, [Tab::new("b", None)]);
+        assert_eq!(
+            closed,
+            [Closed { tab: Tab::new("a", None), index: 0 }, Closed { tab: Tab::new("c", None), index: 2 }]
+        );
+        let (kept, closed) = close_except(&tabs, None).unwrap();
+        assert!(kept.is_empty());
+        assert_eq!(closed.iter().map(|entry| entry.index).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(close_except(&tabs[..1], Some("a")), None);
+        assert_eq!(close_except(&tabs, Some("missing")), None);
+        assert_eq!(close_except(&[], None), None);
+    }
+
+    #[test]
+    fn closing_one_side_keeps_the_anchor_and_reports_the_rest_at_their_indexes() {
+        let tabs: Vec<_> = ["a", "b", "c", "d"].iter().map(|id| Tab::new(*id, None)).collect();
+        let (kept, closed) = close_beyond(&tabs, "b", true).unwrap();
+        assert_eq!(kept, [Tab::new("a", None), Tab::new("b", None)]);
+        assert_eq!(
+            closed,
+            [Closed { tab: Tab::new("c", None), index: 2 }, Closed { tab: Tab::new("d", None), index: 3 }]
+        );
+        let (kept, closed) = close_beyond(&tabs, "b", false).unwrap();
+        assert_eq!(kept, [Tab::new("b", None), Tab::new("c", None), Tab::new("d", None)]);
+        assert_eq!(closed, [Closed { tab: Tab::new("a", None), index: 0 }]);
+        assert_eq!(close_beyond(&tabs, "a", false), None);
+        assert_eq!(close_beyond(&tabs, "d", true), None);
+        assert_eq!(close_beyond(&tabs, "missing", true), None);
     }
 
     #[test]
