@@ -1,6 +1,6 @@
 //! Deferred project actions, remote-picker request payloads, and single-category `ReplayBatch`
-//! draining for the split `wasm32` `switcher` and `remote_picker` chunks (`all(target_arch =
-//! "wasm32", rune_wasm_split)`).
+//! draining for the split `wasm32` `project_switcher` and `remote_picker` chunks
+//! (`all(target_arch = "wasm32", rune_wasm_split)`).
 
 #![deny(unsafe_code)]
 
@@ -8,18 +8,41 @@ use std::collections::VecDeque;
 
 use opencode_feature_projects::remote_picker::{OnCancel, OnPick};
 use opencode_kit::servers::ServerKey;
+use rune::tracked::Paused;
 use rune::Tx;
 
-use super::SWITCHER_SPLIT;
-use super::lazy::{is_stale, request_load, schedule_poll_now};
 use super::origin::{ServerOrigin, UiOrigin, capture_picker_origin, surface_is_clear};
+use super::project_split::{self, ProjectSwitcherModule};
 use super::projects::ProjectsVtable;
 use super::remote_split::{RemotePickerModule, request_remote_picker};
+use super::{ProjectAction, SWITCHER_SPLIT};
 use crate::App;
 use crate::servers::runtime;
 use crate::surfaces::split::{LoadPhase, push_bounded, toast_load_failure};
 
 const PROJECTS_SURFACE: &str = "Projects";
+
+pub(super) enum PendingProjectOpen {
+    OpenNow,
+    Toggle,
+    Worktrees(String),
+    WorktreeDialog { project: String, omit: String },
+    GitLocation(bool),
+}
+
+impl PendingProjectOpen {
+    pub(super) fn replay(self, s: &mut App, m: ProjectSwitcherModule, tx: &mut Tx) {
+        match self {
+            Self::OpenNow => (m.open_now)(s),
+            Self::Toggle => (m.action)(s, ProjectAction::Toggle, tx),
+            Self::Worktrees(project) => (m.action)(s, ProjectAction::Worktrees(&project), tx),
+            Self::WorktreeDialog { project, omit } => {
+                (m.action)(s, ProjectAction::WorktreeDialog { project: &project, omit }, tx);
+            }
+            Self::GitLocation(base) => (m.action)(s, ProjectAction::GitLocation(base), tx),
+        }
+    }
+}
 
 pub(super) enum PendingRemotePicker {
     OpenDialog { stay_in_settings: bool },
@@ -189,35 +212,41 @@ pub(super) fn enqueue_open_dialog(s: &mut App, server: ServerKey, stay_in_settin
 }
 
 pub(super) fn enqueue_op(s: &mut App, server: &ServerKey, kind: ProjectOpKind, tx: &mut Tx) {
-    if is_stale(s) {
+    if project_split::is_stale(s) {
         toast_load_failure(s, PROJECTS_SURFACE, true);
         return;
     }
     let Some(server_origin) = ServerOrigin::capture_for(s, server) else { return };
-    let ui = UiOrigin::capture(s, false);
+    let ui = {
+        let _paused = Paused::new();
+        UiOrigin::capture(s, false)
+    };
     let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
-    let _evicted = push_bounded(&mut st.lazy.projects.ops, PendingProjectOp { server_origin, kind, ui });
-    request_load(s, true, true, Some(tx));
+    let _evicted = push_bounded(&mut st.project.projects.ops, PendingProjectOp { server_origin, kind, ui });
+    project_split::request_load(s, Some(tx));
 }
 
 pub(super) fn enqueue_filter(s: &mut App, kind: HomeFilterKind, tx: &mut Tx) {
-    if is_stale(s) {
+    if project_split::is_stale(s) {
         toast_load_failure(s, PROJECTS_SURFACE, true);
         return;
     }
-    let ui = UiOrigin::capture(s, true);
+    let ui = {
+        let _paused = Paused::new();
+        UiOrigin::capture(s, true)
+    };
     let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
-    let _evicted = push_bounded(&mut st.lazy.projects.filters, PendingHomeFilter { kind, ui });
-    request_load(s, true, true, Some(tx));
+    let _evicted = push_bounded(&mut st.project.projects.filters, PendingHomeFilter { kind, ui });
+    project_split::request_load(s, Some(tx));
 }
 
 fn with_pending<R>(s: &mut App, f: impl FnOnce(&App, &mut PendingProjects) -> R) -> R {
     let mut queue = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT)
-        .map(|st| std::mem::take(&mut st.lazy.projects))
+        .map(|st| std::mem::take(&mut st.project.projects))
         .unwrap_or_default();
     let out = f(s, &mut queue);
     if let Some(st) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT) {
-        st.lazy.projects = queue;
+        st.project.projects = queue;
     }
     out
 }
@@ -239,9 +268,9 @@ pub(super) fn drain_ready(s: &mut App, m: ProjectsVtable, tx: &mut Tx) -> bool {
 
 pub(super) fn schedule_if_eligible(s: &App) {
     let eligible = s.kernel.slots.try_untracked(&SWITCHER_SPLIT)
-        .is_some_and(|st| st.phase == LoadPhase::Initialized && st.lazy.projects.has_eligible(s));
+        .is_some_and(|st| st.project.phase == LoadPhase::Initialized && st.project.projects.has_eligible(s));
     if eligible {
-        schedule_poll_now(s);
+        project_split::schedule_poll_now(s);
     }
 }
 
