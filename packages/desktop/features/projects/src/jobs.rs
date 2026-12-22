@@ -33,6 +33,7 @@ pub enum ProjectsJob {
     },
     /// Local filesystem directory listing fallback (used on Linux when `xdg-desktop-portal` is
     /// unavailable and no live local server handle is connected).
+    #[cfg(not(target_arch = "wasm32"))]
     Local {
         home: String,
         start: String,
@@ -104,6 +105,7 @@ pub async fn execute_remote(srv: &Server, request: RemoteRequest) -> ProjectsRep
 }
 
 /// Executes a local-filesystem directory picker request off the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn execute_local(home: String, start: String, request: RemoteRequest) -> ProjectsReply {
     match request {
         RemoteRequest::Locate { attempt } => {
@@ -124,6 +126,7 @@ pub async fn execute_job(active_server: Option<&Server>, job: ProjectsJob) -> Op
     match job {
         ProjectsJob::ImportSession { attempt, payload, token } => Some(execute_import(active_server?, attempt, payload, token).await),
         ProjectsJob::Remote { server, request } => Some(execute_remote(&server, request).await),
+        #[cfg(not(target_arch = "wasm32"))]
         ProjectsJob::Local { home, start, request } => Some(execute_local(home, start, request)),
     }
 }
@@ -147,7 +150,7 @@ pub fn apply_import_reply(host: &mut dyn ProjectsHost, reply: ProjectsReply, tx:
 /// Applies a [`ProjectsReply::RemoteLocated`] or [`ProjectsReply::RemoteDirsListed`] result back
 /// onto `host` on the UI thread.
 ///
-/// Split callers that only spawn [`ProjectsJob::Remote`] or [`ProjectsJob::Local`] use this instead
+/// Split callers that only spawn [`ProjectsJob::Remote`] or (natively) `ProjectsJob::Local` use this instead
 /// of [`apply_reply`] so they do not reference `import` reply handlers.
 pub fn apply_remote_reply(host: &mut dyn ProjectsHost, reply: ProjectsReply, tx: &mut Tx) {
     match reply {

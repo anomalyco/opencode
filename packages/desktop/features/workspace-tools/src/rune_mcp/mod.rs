@@ -17,7 +17,9 @@ mod sync;
 pub mod tools;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -72,6 +74,7 @@ pub fn is_local_only_tool(name: &str) -> bool {
 /// subagents, or sessions whose attach failed) can fall back to legacy tools, while attached
 /// sessions are refused per session at call time. Remote servers still drop `browser_*` from
 /// `tools/list` and refuse every call unconditionally.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn set_browser_rpc_attached_sessions(
     window_id: u64,
     server: &Server,
@@ -227,6 +230,7 @@ struct HubInner {
     router: RouterState,
     /// Per `(window_id, EndpointKey)` set of session IDs actively suppressing legacy `browser_*`
     /// calls because `experimental.browser` v4 is attached (or in short transient reconnect).
+    #[cfg(not(target_arch = "wasm32"))]
     browser_rpc_attached: HashMap<(u64, EndpointKey), BTreeSet<String>>,
     /// `(provider_configured, tools::generation())` the open connections and `catalog` listed.
     tools_key: (bool, u64),
@@ -259,6 +263,7 @@ impl RuneMcpHub {
                 next_grace_due: None,
                 rested_windows: FxHashSet::default(),
                 router: RouterState::Stopped,
+                #[cfg(not(target_arch = "wasm32"))]
                 browser_rpc_attached: HashMap::new(),
                 tools_key: tools::catalog_key(),
                 catalog: tools::LazyCatalog::default(),
@@ -273,6 +278,7 @@ impl RuneMcpHub {
 
     /// Updates `(window_id, server)`'s per-session `experimental.browser` v4 suppression set.
     /// An empty set clears the window's entry for `server`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_browser_rpc_attached_sessions(
         self: &Arc<Self>,
         window_id: u64,
@@ -318,6 +324,7 @@ impl RuneMcpHub {
         self.is_remote_endpoint(server).then_some(REMOTE_HOST_CONTROL_MCP_ERROR)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn browser_tools_refusal(&self, server: &Server, session_id: Option<&str>) -> Option<&'static str> {
         if self.is_remote_endpoint(server) {
             return Some(REMOTE_BROWSER_MCP_ERROR);
@@ -331,6 +338,7 @@ impl RuneMcpHub {
             .any(|((_, k), sessions)| *k == ep && sessions.contains(sid));
         attached.then_some(RPC_ATTACHED_BROWSER_MCP_ERROR)
     }
+    #[cfg(target_arch = "wasm32")] fn browser_tools_refusal(&self, server: &Server) -> Option<&'static str> { self.is_remote_endpoint(server).then_some(REMOTE_BROWSER_MCP_ERROR) }
 
     /// The window shows `entry`'s server now. Entries for parked servers still in `keep` clear
     /// `routed_*` and `open_roots` (preventing cross-server dispatch into the active server's host)
@@ -360,6 +368,7 @@ impl RuneMcpHub {
             let mut superseded: Vec<EndpointKey> = Vec::new();
             for old in &dropped {
                 if let Some(old_ep) = old.server.as_ref().map(Server::endpoint_key) {
+                    #[cfg(not(target_arch = "wasm32"))]
                     inner.browser_rpc_attached.remove(&(window_id, old_ep.clone()));
                     if old.runtime == entry.runtime && old_ep != key {
                         superseded.push(old_ep);
@@ -424,6 +433,7 @@ impl RuneMcpHub {
             if inner.rested_windows.remove(&window_id) {
                 self.has_rested.store(!inner.rested_windows.is_empty(), Ordering::Release);
             }
+            #[cfg(not(target_arch = "wasm32"))]
             inner.browser_rpc_attached.retain(|(w, _), _| *w != window_id);
             let dropped = take_windows(&mut inner.windows, |w, _, _| w == window_id);
             if dropped.is_empty() && (!inner.windows.is_empty() || inner.next_grace_due.is_none()) {
@@ -681,7 +691,6 @@ pub fn close_rune_mcp(host: &mut dyn RuneMcpHost) {
     mcp.remove_from_hub();
     mcp.registration.set(Registration::Absent);
 }
-
 
 /// Lock-free O(1) check for whether any departed `client-mcp` connection is currently in leave grace.
 #[inline]
