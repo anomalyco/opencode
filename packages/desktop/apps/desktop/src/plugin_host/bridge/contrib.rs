@@ -6,7 +6,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
-use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -106,35 +105,10 @@ fn empty_mcp_tools() -> Arc<[McpTool]> {
 /// Bumped each time the plugins' MCP tools change.
 static MCP_TOOLS_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Streaming `std::io::Write` sink over [`FxHasher`] so `serde_json::to_writer` fingerprints
-/// `#[non_exhaustive]` contract specs with zero intermediate buffer allocation while staying
-/// automatically complete as `contract.json` adds fields.
-struct HashWriter<'a>(&'a mut FxHasher);
-
-impl Write for HashWriter<'_> {
-    #[inline]
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        Hasher::write(self.0, buf);
-        Ok(buf.len())
-    }
-
-    #[inline]
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn hash_serialized<T: serde::Serialize>(val: &T, h: &mut FxHasher) {
-    let ok = serde_json::to_writer(HashWriter(h), val).is_ok();
-    ok.hash(h);
-    0xffu8.hash(h);
-}
-
 fn hash_mcp_tools(pid: &str, tools: &[Contrib<McpToolSpec>], h: &mut FxHasher, count: &mut usize) {
     for c in tools {
         *count += 1;
-        (pid, c.key).hash(h);
-        hash_serialized(&c.spec, h);
+        (pid, c.key, c.fp).hash(h);
     }
 }
 
@@ -154,13 +128,11 @@ pub fn sync(app: &App) {
         let pid = p.manifest.id.as_str();
         for c in &contribs.code_block_actions {
             code_n += 1;
-            (pid, c.key).hash(&mut code_h);
-            hash_serialized(&c.spec, &mut code_h);
+            (pid, c.key, c.fp).hash(&mut code_h);
         }
         for c in &contribs.themes {
             theme_n += 1;
-            (pid, c.key).hash(&mut theme_h);
-            hash_serialized(&c.spec, &mut theme_h);
+            (pid, c.key, c.fp).hash(&mut theme_h);
         }
         hash_mcp_tools(pid, &contribs.mcp_tools, &mut mcp_h, &mut mcp_n);
     }
@@ -210,12 +182,9 @@ pub fn sync(app: &App) {
         LAST_THEMES_FP.set(Some(theme_fp));
     }
     if LAST_MCP_TOOLS_FP.get() != Some(mcp_fp) {
-        let tools: Vec<McpTool> = {
+        let tools = {
             let _paused = rune::tracked::Paused::new();
-            super::commands::mcp_tools(app)
-                .into_iter()
-                .map(|(name, description, schema)| McpTool::new(name, description, schema))
-                .collect()
+            super::commands::mcp_tools(app, mcp_n)
         };
         let old = {
             let Ok(mut t) = MCP_TOOLS.lock() else { return };

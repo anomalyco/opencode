@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use opencode_kit::client_mcp::{McpCall, McpResult};
+use opencode_kit::client_mcp::{McpCall, McpResult, McpTool};
 use opencode_plugin_runtime::js::{
     Data, HostCtx, JsError, JsFn, JsResult, Val, arg_opt_str, arg_u64, arg_val, json_to_data, map,
 };
@@ -518,16 +518,20 @@ pub fn run_code_block_action(app: &mut App, key: &str, code: &str, language: &st
     }
 }
 
-/// Plugin MCP tools, window and app halves', as `(name, description, input schema)`.
-pub fn mcp_tools(app: &App) -> Vec<(String, String, serde_json::Value)> {
-    let window = app.plugins.listed().flat_map(|(_, p)| tools(&p.half.contribs.borrow()));
-    let app_tools = app_half::each(|a| Some(tools(&a.half.contribs.borrow()))).into_iter().flatten();
-    let dormant = dormant::each_app_half(|_, c| Some(tools(c))).into_iter().flatten();
-    window.chain(app_tools).chain(dormant).collect()
+/// Plugin MCP tools, window and app halves', built directly as [`McpTool`].
+pub fn mcp_tools(app: &App, cap: usize) -> Vec<McpTool> {
+    let mut out = Vec::with_capacity(cap);
+    for (_, p) in app.plugins.listed() { push_tools(&p.half.contribs.borrow(), &mut out); }
+    let _ = app_half::each(|a| { push_tools(&a.half.contribs.borrow(), &mut out); None::<()> });
+    let _ = dormant::each_app_half(|_, c| { push_tools(c, &mut out); None::<()> });
+    out
 }
 
-fn tools(contribs: &plugin::Contribs) -> Vec<(String, String, serde_json::Value)> {
-    contribs.mcp_tools.iter().map(|c| (c.spec.name.clone(), c.spec.description.clone(), serde_json::Value::Object(c.spec.input_schema.clone().into_iter().collect()))).collect()
+fn push_tools(contribs: &plugin::Contribs, out: &mut Vec<McpTool>) {
+    for c in &contribs.mcp_tools {
+        let schema = serde_json::Value::Object(c.spec.input_schema.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+        out.push(McpTool::new(c.spec.name.clone(), c.spec.description.clone(), schema));
+    }
 }
 
 /// Runs plugin MCP tool `call.name` routed to session `session` (in `directory`) as a task,
