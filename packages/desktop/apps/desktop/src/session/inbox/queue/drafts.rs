@@ -17,7 +17,7 @@ use rustc_hash::FxHashMap;
 
 use super::drafts_merge::{append_shifted_pills, merge_drafts, merge_parked_drafts};
 pub(super) use super::drafts_merge::merge_parked_draft;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) use super::drafts_merge::merge_parked_draft_for;
 use super::{QUEUE_OPS, QueueHost, leave_edit, leave_edits, machine, park_edit, resume_edit};
 use crate::servers::runtime::same_peer_key;
