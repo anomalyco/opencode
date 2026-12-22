@@ -163,9 +163,6 @@ pub(crate) fn clear_on_trim() {
 
 /// Approximate heap bytes retained by [`PREWARM`] (non-blocking; skips while locked).
 pub(crate) fn estimated_bytes() -> usize {
-    if !HAS_ENTRIES.load(Ordering::Relaxed) {
-        return 0;
-    }
     let Ok(map) = PREWARM.try_lock() else {
         return 0;
     };

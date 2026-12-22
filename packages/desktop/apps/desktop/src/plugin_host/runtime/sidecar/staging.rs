@@ -35,9 +35,11 @@ fn bundle_bytes(id: &str, rev: &str, origin: &Origin, hash: Option<&str>) -> usi
         .saturating_add(hash.map_or(0, str::len))
 }
 
+type StagedEntry = (String, usize, CachedBundle);
+
 #[derive(Default)]
 pub(super) struct StagedBundles {
-    by_server: Vec<(ServerKey, Vec<(String, usize, CachedBundle)>)>,
+    by_server: Vec<(ServerKey, Vec<StagedEntry>)>,
     total_bytes: usize,
 }
 
