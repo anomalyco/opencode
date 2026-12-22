@@ -21,7 +21,7 @@ use opencode_ui::palette::Pal;
 use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Tracked, Tx, col, el, row, text};
-use rune_kit::diff::{FileDiff, LineRef, Mark, Side};
+use rune_kit::diff::{DiffMode, FileDiff, LineKind, LineRef, Mark, Side};
 
 use super::find::DiffFind;
 use super::highlight::{
@@ -146,14 +146,10 @@ pub fn take_deferred_find() -> bool { DEFERRED_FIND.replace(false) }
 /// Drains and returns whether any narrow-review row helper or placeholder ran while unloaded.
 pub fn take_deferred_narrow() -> bool { DEFERRED_NARROW.replace(false) }
 
-/// Advances `doc`'s `keys_rev` once `workspace_diff` loads so narrow virtual lists drop cached
-/// placeholder row keys (`df-p{i}`) and height estimates without dropping attached text or folds.
-pub fn bump_narrow_keys_rev(doc: &mut DiffDocState) {
-    let Some(f) = doc.state.only().or_else(|| (!doc.files().is_empty()).then_some(0)) else { return };
-    if doc.state.collapsed(f) { return; }
-    doc.state.set_collapsed(f, true);
-    doc.state.set_collapsed(f, false);
-}
+/// Hook-readiness marker (`0` while unloaded, `1` once `workspace_diff` hooks are installed)
+/// mixed into narrow virtual-list key/estimate versions without mutating [`DiffDocState`].
+#[inline]
+pub fn ready_rev() -> u64 { u64::from(HOOKS.get().is_some()) }
 
 /// Runs a deferred `refind()` on `doc` if one was skipped while `workspace_diff` was unloaded.
 pub fn flush_deferred_find(doc: &mut DiffDocState) -> bool {
@@ -383,12 +379,16 @@ pub(super) fn attach_shared_text(doc: &mut DiffDocState, f: usize, shared: Arc<s
     attach_shared_text_deferred(doc, f, shared, active)
 }
 
+/// Matches `rune_kit::diff::DiffState`'s `AttachedText` line-start count.
+fn text_line_count(src: &str) -> usize {
+    let bytes = src.as_bytes();
+    if bytes.is_empty() { 0 } else { 1 + bytes[..bytes.len() - 1].iter().filter(|&&b| b == b'\n').count() }
+}
+
 /// Matches `SharedLines::bytes()` (1x `Arc<str>` + 2x `u32` line-start tables) without pulling
 /// `SharedLines::new` into eager code.
 fn indexed_text_bytes(src: &str) -> usize {
-    let bytes = src.as_bytes();
-    let lines = if bytes.is_empty() { 0 } else { 1 + bytes[..bytes.len() - 1].iter().filter(|&&b| b == b'\n').count() };
-    bytes.len().saturating_add(lines.saturating_mul(size_of::<u32>() * 2))
+    src.len().saturating_add(text_line_count(src).saturating_mul(size_of::<u32>() * 2))
 }
 
 fn pending_bytes(d: &DiffSyntaxData) -> usize {
@@ -576,15 +576,72 @@ pub(super) fn syntax_attached_matches(syntax: &DiffSyntax, other: &DiffSyntaxDat
     same(&d.pending_texts, &other.pending_texts) && same(&d.pending_deferred, &other.pending_deferred)
 }
 
+fn unloaded_flat_offset(doc: &DiffDocState) -> usize {
+    usize::from(doc.hide_file_headers && doc.row_count() > 0)
+}
+
 fn unloaded_row_count(doc: &DiffDocState) -> usize {
-    doc.row_count().saturating_sub(usize::from(doc.hide_file_headers && !doc.files().is_empty()))
+    doc.row_count().saturating_sub(unloaded_flat_offset(doc))
+}
+
+fn unloaded_gap_rows(doc: &DiffDocState, file: usize, gap: usize, len: Option<u32>) -> usize {
+    let Some(n) = len else { return 0 };
+    let hidden = doc.state.hidden(file, gap).unwrap_or(n).min(n);
+    (n - hidden) as usize + usize::from(hidden > 0)
+}
+
+fn unloaded_file_rows(doc: &DiffDocState, f: usize, file: &FileDiff, mode: DiffMode) -> usize {
+    if doc.state.collapsed(f) { return 1; }
+    if file.hunks.is_empty() { return 2; }
+    let max_end = file.old_len().map(|n| u64::from(n) + 1);
+    let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
+    let (mut rows, mut old, mut new) = (1usize, 1u64, 1u64);
+    for (gap, h) in file.hunks.iter().enumerate() {
+        let first = h.first_u64(Side::Old);
+        let target = max_end.map_or(first, |limit| first.min(limit));
+        rows += unloaded_gap_rows(doc, f, gap, Some(clamp(target.saturating_sub(old))));
+        rows += match mode {
+            DiffMode::Unified => h.lines.len(),
+            DiffMode::Split => {
+                let len = h.lines.len();
+                h.lines.iter().filter(|l| !matches!((l.kind, l.pair), (LineKind::Added, Some(del)) if del < len)).count()
+            }
+        };
+        old = h.end_u64(Side::Old);
+        new = h.end_u64(Side::New);
+    }
+    let tail = max_end.map(|limit| clamp(limit.saturating_sub(old))).or_else(|| {
+        doc.state.attached_text(f).map(|t| {
+            let n = text_line_count(t).min(u32::MAX as usize) as u32;
+            clamp((u64::from(n) + 1).saturating_sub(new))
+        })
+    });
+    rows + unloaded_gap_rows(doc, f, file.hunks.len(), tail)
 }
 
 fn unloaded_row_base_height(doc: &DiffDocState, i: usize) -> f32 {
-    let files = doc.files();
-    if i == 0 && !files.is_empty() {
-        if !doc.hide_file_headers { return HEADER_H; }
-        if files.len() == 1 && files[0].hunks.is_empty() { return NOTE_H; }
+    let total = doc.row_count();
+    let state_idx = i.saturating_add(unloaded_flat_offset(doc));
+    if state_idx >= total { return LINE_H; }
+    let (files, only, editing, mode) = (doc.files(), doc.state.only(), doc.state.editing(), doc.state.mode());
+    let mut cursor = 0usize;
+    for (f, file) in files.iter().enumerate() {
+        if only.is_some_and(|o| o != f) { continue; }
+        if state_idx == cursor { return HEADER_H; }
+        let (collapsed, is_edit) = (doc.state.collapsed(f), editing == Some(f));
+        if !collapsed && !is_edit && file.hunks.is_empty() && state_idx == cursor + 1 { return NOTE_H; }
+        if only.is_some() || f + 1 == files.len() { return LINE_H; }
+        let len = if is_edit && !collapsed {
+            let others: usize = files.iter().enumerate()
+                .filter(|&(j, _)| j != f)
+                .map(|(j, other)| unloaded_file_rows(doc, j, other, mode))
+                .sum();
+            total.saturating_sub(others)
+        } else {
+            unloaded_file_rows(doc, f, file, mode)
+        };
+        cursor = cursor.saturating_add(len);
+        if state_idx < cursor { return LINE_H; }
     }
     LINE_H
 }
@@ -592,14 +649,16 @@ fn unloaded_row_base_height(doc: &DiffDocState, i: usize) -> f32 {
 fn unloaded_rows_height(doc: &DiffDocState) -> f32 {
     let total = doc.row_count();
     if total == 0 { return 0.0; }
-    let files = doc.files();
-    if !doc.hide_file_headers && !files.is_empty() {
-        return HEADER_H + (total - 1) as f32 * LINE_H;
+    let (files, only, editing) = (doc.files(), doc.state.only(), doc.state.editing());
+    let (mut headers, mut notes) = (0usize, 0usize);
+    for (f, file) in files.iter().enumerate() {
+        if only.is_some_and(|o| o != f) { continue; }
+        headers += 1;
+        if !doc.state.collapsed(f) && editing != Some(f) && file.hunks.is_empty() { notes += 1; }
     }
-    if doc.hide_file_headers && files.len() == 1 && files[0].hunks.is_empty() {
-        return NOTE_H;
-    }
-    unloaded_row_count(doc) as f32 * LINE_H
+    let body = total.saturating_sub(headers.saturating_add(notes));
+    let header_h = if doc.hide_file_headers { 0.0 } else { headers as f32 * HEADER_H };
+    header_h + notes as f32 * NOTE_H + body as f32 * LINE_H
 }
 
 fn unloaded_row_key_into<'a>(doc: &DiffDocState, mut i: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> {

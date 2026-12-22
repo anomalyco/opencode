@@ -69,7 +69,9 @@ mod workspace_code_core_ops {
 }
 
 /// Installs `opencode-code-view`'s `workspace_code`-owned core hook table synchronously once
-/// `workspace_code` is already loaded (without starting a fetch). Returns `true` when installed.
+/// `workspace_code` is already loaded (without starting a fetch). On the `false -> true`
+/// transition, wakes both the diff and file split drivers if either has a pending request so a
+/// deferred sibling never loses its wake regardless of which entrypoint installs first.
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn install_workspace_code_core_ops_when_loaded() -> bool {
     if opencode_code_view::core_ops::has_core_ops() {
@@ -79,8 +81,11 @@ fn install_workspace_code_core_ops_when_loaded() -> bool {
         && let Some(Ok(())) = opencode_kit::async_task::try_block_on_ready(
             workspace_code_core_ops::load_workspace_code_core_ops(),
         )
+        && opencode_code_view::core_ops::has_core_ops()
     {
-        return opencode_code_view::core_ops::has_core_ops();
+        imp::wake_if_requested();
+        file_imp::wake_if_requested();
+        return true;
     }
     false
 }
@@ -98,12 +103,7 @@ pub(crate) fn install_workspace_code_unicode_when_loaded() {
     {
         opencode_search::install_unicode_ops(ops);
     }
-    if !opencode_code_view::core_ops::has_core_ops()
-        && install_workspace_code_core_ops_when_loaded()
-    {
-        imp::wake_if_requested();
-        file_imp::wake_if_requested();
-    }
+    let _ready = install_workspace_code_core_ops_when_loaded();
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -159,42 +159,23 @@ mod imp {
 
     fn install_hooks(s: &mut App, tx: &mut Tx) {
         let deferred = split_bridge::install_hooks::<App>();
-        let deferred_find = split_bridge::take_deferred_find();
         let deferred_narrow = split_bridge::take_deferred_narrow();
         let mut refound = false;
-        if (deferred_find || deferred_narrow)
-            && let Some(review) = s.kernel.slots.try_get_mut(&REVIEW)
-        {
-            if deferred_find {
+        if split_bridge::take_deferred_find() {
+            if let Some(review) = s.kernel.slots.try_get_mut(&REVIEW) {
                 refound |= split_bridge::flush_deferred_find(&mut review.empty_diffs);
-            }
-            for sr in review.sessions.values_mut() {
-                if deferred_find {
+                for sr in review.sessions.values_mut() {
                     refound |= split_bridge::flush_deferred_find(&mut sr.diffs);
                 }
-                if deferred_narrow {
-                    let paths: Vec<String> = sr
-                        .narrow
-                        .open_diffs()
-                        .iter()
-                        .filter(|(_, d)| !d.files().is_empty())
-                        .map(|(p, _)| p.clone())
-                        .collect();
-                    for path in paths {
-                        if let Some(doc) = sr.narrow.diff_mut(&path) {
-                            split_bridge::bump_narrow_keys_rev(doc);
-                        }
-                    }
+            }
+            if let Some(store) = s.kernel.slots.try_get_mut(&CUSTOM_DIFFS) {
+                refound |= split_bridge::flush_deferred_find(&mut store.empty);
+                for entry in store.entries.values_mut() {
+                    refound |= split_bridge::flush_deferred_find(&mut entry.diffs);
                 }
-            }
-        }
-        if deferred_find && let Some(store) = s.kernel.slots.try_get_mut(&CUSTOM_DIFFS) {
-            refound |= split_bridge::flush_deferred_find(&mut store.empty);
-            for entry in store.entries.values_mut() {
-                refound |= split_bridge::flush_deferred_find(&mut entry.diffs);
-            }
-            for entry in store.pending.borrow_mut().iter_mut() {
-                refound |= split_bridge::flush_deferred_find(&mut entry.diffs);
+                for entry in store.pending.borrow_mut().iter_mut() {
+                    refound |= split_bridge::flush_deferred_find(&mut entry.diffs);
+                }
             }
         }
         split_bridge::set_load_state(WorkspaceDiffLoadState::Ready);
