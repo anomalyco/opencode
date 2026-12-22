@@ -33,10 +33,11 @@ use super::{CleanPersistTick, DeferMode, InPersistTickGuard, RESTORE, SIDE_PERSI
 use crate::{App, Route};
 
 pub(super) fn register(builder: &mut KernelBuilder<App>) { imp::register(builder); }
-pub(super) fn note_flushed(s: &App, force: bool) { imp::note_flushed(s, force); }
+pub(super) fn note_flushed(s: &mut App, force: bool) { imp::note_flushed(s, force); }
 
 /// Scheduled `restore.persist` system body (`stage::PERSIST_FLUSH`).
 pub(super) fn poll_persist(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    imp::resume_if_visible(s, tx);
     if !s.persists() { return false; }
     let is_settings = s.window.is_settings();
     let mut changed = s.tell_storage_notice();
@@ -119,7 +120,11 @@ mod eager {
     use crate::App;
     #[inline] pub(super) fn register(_builder: &mut KernelBuilder<App>) { #[cfg(target_arch = "wasm32")] super::copies_split::install_eager(); }
     #[inline] pub(super) fn copies_needs_poll() -> bool { false }
-    #[inline] pub(super) fn note_flushed(_s: &App, _force: bool) {}
+    #[inline] pub(super) fn resume_if_visible(_s: &App, _tx: &mut Tx) {}
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline] pub(super) fn note_flushed(_s: &mut App, _force: bool) {}
+    #[cfg(target_arch = "wasm32")]
+    #[inline] pub(super) fn note_flushed(s: &mut App, force: bool) { if force { opencode_feature_restore::copies_bridge::flush_sync_any(s); } }
     #[inline] pub(super) fn note_unhydrated() {}
     #[inline] pub(super) fn clean_tick_next_due(s: &App, now: f64, is_settings: bool) -> Option<f64> { persist::clean_tick_next_due(s, now, is_settings) }
     #[inline] pub(super) fn save_on_close(s: &mut App) { opencode_feature_restore::save_on_close(s); }
@@ -244,6 +249,7 @@ mod lazy {
     #[inline] fn ready_module(s: &App) -> Option<RestoreSnapshotsModule> { let st = slot_ref(s)?; (st.phase == LoadPhase::Initialized).then(|| st.slot.value().copied()).flatten() }
     #[inline] pub(super) fn is_snapshots_ready(s: &App) -> bool { ready_module(s).is_some() }
     #[inline] pub(super) fn copies_needs_poll() -> bool { super::copies_split::needs_poll() }
+    #[inline] pub(super) fn resume_if_visible(s: &App, tx: &mut Tx) { super::copies_split::resume_if_visible(s, tx); }
     #[inline] pub(super) fn copies_state_ref(s: &App) -> Option<&super::copies_split::CopiesSlot> { slot_ref(s).map(|st| &st.copies) }
     #[inline] pub(super) fn copies_state_mut(s: &mut App) -> Option<&mut super::copies_split::CopiesSlot> { s.kernel.slots.try_get_mut_untracked(&RESTORE_SNAPSHOTS_SPLIT).map(|st| &mut st.copies) }
     pub(super) fn wake_host_poll() { let wake = HOST_WAKE.with(|c| c.borrow().clone()); if let Some(w) = wake { w(); } }
@@ -292,19 +298,24 @@ mod lazy {
         if let Some(schedule) = schedule { st.schedule_poll = Some(Arc::clone(&schedule)); st.slot.set_waker(schedule); }
     }
 
-    pub(super) fn register(builder: &mut KernelBuilder<App>) { builder.add_setup("restore_snapshots.waker", setup_waker); }
+    pub(super) fn register(builder: &mut KernelBuilder<App>) {
+        builder.add_setup("restore_snapshots.waker", setup_waker);
+        builder.add_visibility("restore_copies.visibility", super::copies_split::on_visibility);
+    }
     pub(super) fn note_unhydrated() {
         let mut st = UNLOADED_PERSIST.get();
         (st.saw_unhydrated, st.seen_hydrated, st.flushed, st.seen, st.dirty_since, st.due) = (true, false, None, None, None, None);
         UNLOADED_PERSIST.set(st);
     }
-    pub(super) fn note_flushed(s: &App, force: bool) {
-        if ready_module(s).is_some() { return; }
-        let mut st = UNLOADED_PERSIST.get();
-        (st.flushed, st.seen, st.dirty_since, st.due) = (<App as RestoreHost>::restore_versions(s), None, None, None);
-        st.seen_hydrated |= s.kernel.slots.untracked(&RESTORE).hydrated();
-        st.side_deferred = !force && <App as RestoreHost>::side_resizing(s);
-        UNLOADED_PERSIST.set(st);
+    pub(super) fn note_flushed(s: &mut App, force: bool) {
+        if ready_module(s).is_none() {
+            let mut st = UNLOADED_PERSIST.get();
+            (st.flushed, st.seen, st.dirty_since, st.due) = (<App as RestoreHost>::restore_versions(s), None, None, None);
+            st.seen_hydrated |= s.kernel.slots.untracked(&RESTORE).hydrated();
+            st.side_deferred = !force && <App as RestoreHost>::side_resizing(s);
+            UNLOADED_PERSIST.set(st);
+        }
+        if force { super::copies_split::on_flush_hide(s); }
     }
 
     fn setup_waker(s: &mut App, waker: Waker) {

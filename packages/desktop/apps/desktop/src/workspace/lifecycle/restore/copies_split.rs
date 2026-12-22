@@ -26,11 +26,13 @@ pub(super) fn install_eager() {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) use imp::{
-    CopiesSlot, has_request, is_ready, mark_open, needs_poll, on_close, poll_if_needed,
+    CopiesSlot, has_request, is_ready, mark_open, needs_poll, on_close, on_flush_hide,
+    on_visibility, poll_if_needed, resume_if_visible,
 };
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
+    use std::cell::Cell;
     use std::sync::Arc;
 
     use opencode_feature_restore::copies_bridge::{self, LoadState, PendingCopiesWork};
@@ -51,6 +53,10 @@ mod imp {
 
     /// Upper bound on FIFO drain passes on settlement to guard against pathological re-entrancy.
     const MAX_DRAIN_PASSES: usize = 4;
+
+    thread_local! {
+        static CANCEL_WAKE_PENDING: Cell<bool> = const { Cell::new(false) };
+    }
 
     #[derive(Clone, Copy)]
     struct CopiesModule(fn());
@@ -91,6 +97,15 @@ mod imp {
                 stale_waker_set: false,
                 wake_armed: false,
             }
+        }
+    }
+
+    impl Drop for CopiesDriver {
+        fn drop(&mut self) {
+            self.wake_gate.disarm();
+            self.wake_armed = false;
+            self.slot.clear_waker();
+            self.schedule_poll = None;
         }
     }
 
@@ -282,12 +297,13 @@ mod imp {
                         }
                         had_copy_work = true;
                     }
-                    PendingCopiesWork::ArmUndoSettle { window, tab_encoded }
-                    | PendingCopiesWork::PollUndo { window, tab_encoded } => {
+                    PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle }
+                    | PendingCopiesWork::PollUndo { window, tab_encoded, key, settle } => {
                         if !s.persists() || !matches_window(s, &window) || !matches_shown_tab(s, &tab_encoded) { continue; }
                         if last_undo_tab.as_deref() == Some(tab_encoded.as_str()) { continue; }
                         let now = tx.clock();
-                        copies_bridge::poll_undo_any(s, now, tx);
+                        let seed = settle.map(|(version, since)| (key.as_str(), version, since));
+                        copies_bridge::poll_undo_any(s, now, tx, seed);
                         last_undo_tab = Some(tab_encoded);
                     }
                 }
@@ -299,8 +315,67 @@ mod imp {
         changed
     }
 
+    fn drain_cancel_wake(s: &App, tx: &mut Tx) {
+        if !CANCEL_WAKE_PENDING.get() || !is_snapshots_ready(s) { return; }
+        CANCEL_WAKE_PENDING.set(false);
+        if !copies_bridge::needs_poll() { tx.cancel_wake(RESTORE_SNAPSHOTS_WAKE_KEY); }
+    }
+
+    fn suspend_unloaded(s: &mut App, tx: Option<&mut Tx>) {
+        if copies_bridge::is_ready() { return; }
+        if copies_bridge::reset_on_hide() { clear_preview_stamps(s); }
+        let mut had_wake = false;
+        if let Some(wrap) = copies_state_mut(s) && let Some(st) = wrap.inner.as_mut() {
+            had_wake = st.wake_armed || st.slot.is_loading() || st.slot.is_waiting_retry() || st.slot.next_wake_at().is_some();
+            let drop_driver = !matches!(st.phase, LoadPhase::Failed { stale: true });
+            if drop_driver {
+                wrap.inner = None;
+            } else {
+                st.wake_gate.disarm();
+                st.wake_armed = false;
+                st.slot.clear_waker();
+                st.schedule_poll = None;
+            }
+        }
+        if !had_wake { return; }
+        match tx {
+            Some(tx) => { CANCEL_WAKE_PENDING.set(false); tx.cancel_wake(RESTORE_SNAPSHOTS_WAKE_KEY); }
+            None => CANCEL_WAKE_PENDING.set(true),
+        }
+    }
+
+    /// Handles window visibility transitions (suppressing unloaded fetches while hidden and
+    /// resuming cleanly after BFCache restore / unhide).
+    pub(in super::super) fn on_visibility(s: &mut App, shown: bool, tx: &mut Tx) {
+        if shown {
+            copies_bridge::set_suppressed(false);
+            drain_cancel_wake(s, tx);
+            return;
+        }
+        if is_snapshots_ready(s) && !copies_bridge::is_ready() {
+            suspend_unloaded(s, Some(tx));
+        } else {
+            copies_bridge::set_suppressed(true);
+        }
+    }
+
+    /// Reversible `pagehide` / hide flush invoked from `split::note_flushed(s, true)`.
+    pub(in super::super) fn on_flush_hide(s: &mut App) {
+        if copies_bridge::is_ready() { copies_bridge::flush_sync_any(s); return; }
+        if is_snapshots_ready(s) { suspend_unloaded(s, None); } else { copies_bridge::set_suppressed(true); }
+    }
+
+    /// Clears a deferred wake cancellation and lifts `pagehide` suppression once visible again.
+    pub(in super::super) fn resume_if_visible(s: &App, tx: &mut Tx) {
+        drain_cancel_wake(s, tx);
+        if copies_bridge::is_suppressed() && !rune::quitting() && Tracked::untracked(&s.window).focused {
+            copies_bridge::set_suppressed(false);
+        }
+    }
+
     /// Drives the lazy `restore_copies` slot when `restore_snapshots` is ready and work is pending.
     pub(in super::super) fn poll_if_needed(s: &mut App, tx: &mut Tx) -> bool {
+        drain_cancel_wake(s, tx);
         if !copies_bridge::needs_poll() || !is_snapshots_ready(s) || !copies_bridge::has_core_ops() {
             return false;
         }
@@ -338,6 +413,7 @@ mod imp {
                     st.slot.clear_waker();
                     st.schedule_poll = None;
                 }
+                copies_bridge::promote_unloaded_undo();
                 copies_bridge::set_state(LoadState::Ready);
                 sync_wake(s, tx, None);
                 clear_host_wake();
@@ -361,6 +437,7 @@ mod imp {
     /// Disarms the waiter and clears unsettled pending state on close/quit without hanging.
     pub(in super::super) fn on_close(s: &mut App) {
         let was_ready = copies_bridge::is_ready();
+        CANCEL_WAKE_PENDING.set(false);
         copies_bridge::reset_on_close();
         clear_host_wake();
         let mut had_wake = false;

@@ -1,6 +1,7 @@
 //! Safe function-pointer bridge, `restore_snapshots`-owned `CopiesCoreOps` vtable, load-state
-//! tracking, and bounded FIFO pending-work buffer for the lazy `restore_copies` WebAssembly chunk
-//! (`copies.rs` offline transcript cache and `undo.rs` 10 s debounced draft undo persistence).
+//! tracking, per-key retry backoff, and bounded FIFO pending-work buffer for the lazy
+//! `restore_copies` WebAssembly chunk (`copies.rs` offline transcript cache and `undo.rs` 10 s
+//! debounced draft undo persistence).
 //!
 //! Compiled strictly under `target_arch = "wasm32"` because `opencode-feature-restore` has no
 //! `build.rs` check-cfg for split web builds. Native builds bypass this module completely via
@@ -14,7 +15,7 @@
 
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use opencode_kit::model::Message;
@@ -22,43 +23,32 @@ use opencode_kit::servers::{ServerKey, TabKey};
 use opencode_storage::Lookup;
 use rune::{TextEdit, Tx};
 
+pub(crate) use crate::copies::encode_slice;
 use crate::state::Digest;
 use crate::wake::{RESTORE_UNDO_WAKE_KEY, arm_cell, cancel_cell};
 use crate::{Restore, RestoreHost, RestoreRoute};
 
-/// Re-exported suffix message limit kept by offline `rune.copy` rows (`copies::MESSAGES`).
 pub(crate) const MESSAGES: usize = crate::copies::MESSAGES;
-/// Maximum queued `copies`/`undo` entries retained while `restore_copies` loads.
 const MAX_PENDING_WORK: usize = 128;
-/// Trailing quiet delay matching `undo::SETTLE` so typing `< 10 s` stays unloaded.
+const MAX_PENDING_BYTES: usize = 16 * 1024;
+const MAX_RETRY_BYTES: usize = MAX_PENDING_BYTES / 2;
+const MAX_RETRY_KEYS: usize = 16;
 const UNDO_SETTLE_SECS: f64 = 10.0;
-/// Base transient-failure retry cooldown (seconds); doubles up to [`RETRY_MAX_SECS`].
 const RETRY_BASE_SECS: f64 = 15.0;
-/// Maximum transient-failure retry cooldown (seconds).
 const RETRY_MAX_SECS: f64 = 60.0;
-/// Maximum cooldown-gated retry attempts before requiring a different session/tab trigger.
 const MAX_RETRY_ATTEMPTS: u32 = 4;
-
-const TRIG_ASK_COPY: u8 = 1;
-const TRIG_COPY_DUE: u8 = 2;
-const TRIG_UNDO: u8 = 3;
 
 /// Load lifecycle mirrored from `opencode-desktop`'s `restore_copies` split driver.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum LoadState {
-    #[default]
-    Idle,
-    Loading,
-    Ready,
-    Failed { stale: bool },
-}
+pub enum LoadState { #[default] Idle, Loading, Ready, Failed { stale: bool } }
 
 /// Bounded FIFO work queued while the lazy `restore_copies` WebAssembly chunk is unloaded.
+/// Optional `settle = Some((composer_version, since))` preserves the original 10 s timestamp.
 pub enum PendingCopiesWork {
     AskCopy { window: String, server: ServerKey, id: String },
     CopyDue { window: String, server: ServerKey, id: String },
-    ArmUndoSettle { window: String, tab_encoded: String },
-    PollUndo { window: String, tab_encoded: String },
+    ArmUndoSettle { window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)> },
+    PollUndo { window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)> },
     ForgetUndo { window: String, tab: TabKey, tab_encoded: String },
 }
 
@@ -89,39 +79,33 @@ struct CopiesUndoHooks {
     flush_deferred_session: fn(&mut dyn RestoreHost, &ServerKey, &str),
     flush_due_deferred: FlushDueFn,
     store_or_defer: fn(&mut dyn RestoreHost, &ServerKey, &str, u64, Vec<u8>, bool),
+    seed_undo_candidate: fn(&dyn RestoreHost, &str, u64, f64),
     poll_undo: fn(&mut dyn RestoreHost, f64, &mut Tx),
     flush_undo: fn(&mut dyn RestoreHost),
     arm_undo_settle: ArmUndoFn,
     forget_undo: fn(&mut dyn RestoreHost, &TabKey),
 }
 
-struct UnloadedUndoSettle {
-    window: String,
-    key: String,
-    tab_encoded: String,
-    version: u64,
-    since: f64,
-}
-
-struct EmptyUndoKey {
-    window: String,
-    key: String,
-    tab_encoded: String,
-}
+#[derive(Clone, Copy)]
+struct RetryEntry { attempts: u32, retry_after: Option<f64>, seq: u64 }
+struct UnloadedUndoSettle { window: String, key: String, tab_encoded: String, version: u64, since: f64 }
+struct EmptyUndoKey { window: String, key: String, tab_encoded: String }
 
 thread_local! {
     static CORE_OPS: Cell<Option<CopiesCoreOps>> = const { Cell::new(None) };
     static HOOKS: Cell<Option<CopiesUndoHooks>> = const { Cell::new(None) };
     static LOAD_STATE: Cell<LoadState> = const { Cell::new(LoadState::Idle) };
     static CLOSED: Cell<bool> = const { Cell::new(false) };
+    static SUPPRESSED: Cell<bool> = const { Cell::new(false) };
     static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
-    static RETRY_AFTER: Cell<Option<f64>> = const { Cell::new(None) };
-    static RETRY_ATTEMPTS: Cell<u32> = const { Cell::new(0) };
+    static PENDING_BYTES: Cell<usize> = const { Cell::new(0) };
+    static RETRY_BYTES: Cell<usize> = const { Cell::new(0) };
+    static NEXT_RETRY_SEQ: Cell<u64> = const { Cell::new(0) };
     static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
     static PENDING: RefCell<VecDeque<PendingCopiesWork>> = const { RefCell::new(VecDeque::new()) };
+    static RETRY_MAP: RefCell<HashMap<String, RetryEntry>> = RefCell::new(HashMap::new());
     static UNLOADED_UNDO: RefCell<Option<UnloadedUndoSettle>> = const { RefCell::new(None) };
     static LAST_EMPTY_UNDO: RefCell<Option<EmptyUndoKey>> = const { RefCell::new(None) };
-    static LAST_TRIGGER: RefCell<Option<(u8, String)>> = const { RefCell::new(None) };
 }
 
 mod core_cold {
@@ -133,11 +117,9 @@ mod core_cold {
     fn as_mut<H: RestoreHost + 'static>(any: &mut dyn Any) -> Option<&mut dyn RestoreHost> {
         any.downcast_mut::<H>().map(|h| h as &mut dyn RestoreHost)
     }
-
     fn encode_copy_bytes(messages: &[Message], max_bytes: usize) -> Vec<u8> {
         preview::encode_suffix_raw_within(messages, max_bytes).finish_raw_or_compress_within(max_bytes)
     }
-
     #[inline(never)]
     pub(super) fn build<H: RestoreHost + 'static>() -> CopiesCoreOps {
         CopiesCoreOps {
@@ -169,6 +151,7 @@ mod cold {
             flush_deferred_session: crate::copies::flush_deferred_session,
             flush_due_deferred: crate::copies::flush_due_deferred,
             store_or_defer: crate::copies::store_or_defer,
+            seed_undo_candidate: crate::undo::seed_candidate,
             poll_undo: crate::undo::poll_undo,
             flush_undo: crate::undo::flush_undo,
             arm_undo_settle: crate::undo::arm_undo_settle,
@@ -177,17 +160,13 @@ mod cold {
     }
 }
 
-/// Installs the `restore_snapshots`-owned `CopiesCoreOps` table (idempotent; first install wins).
-///
-/// Call only from `restore_snapshots` (or unsplit web startup before Frame 0).
+/// Installs `restore_snapshots`-owned `CopiesCoreOps` (idempotent; first install wins).
 #[inline(never)]
 pub fn install_core_for<H: RestoreHost + 'static>() {
     if CORE_OPS.get().is_none() { CORE_OPS.set(Some(core_cold::build::<H>())); }
 }
 
-/// Installs the live `restore_copies` hook table once matching `CopiesCoreOps` is registered.
-///
-/// Binds `H: 'static` only so `<App as RestoreHost>` stays strictly inside `restore_snapshots`.
+/// Installs live `restore_copies` hooks once matching `CopiesCoreOps` is registered (`H: 'static`).
 #[inline(never)]
 pub fn install_for<H: 'static>() {
     if HOOKS.get().is_some() { return; }
@@ -202,60 +181,83 @@ pub fn install_for<H: 'static>() {
 #[inline] pub fn is_ready() -> bool { HOOKS.get().is_some() }
 #[inline] pub fn has_request() -> bool { LOAD_REQ.get() }
 #[inline] pub fn take_request() -> bool { LOAD_REQ.replace(false) }
+#[inline] pub fn is_suppressed() -> bool { SUPPRESSED.get() }
+#[inline] pub fn set_suppressed(suppressed: bool) { SUPPRESSED.set(suppressed); }
 #[inline] pub fn register_host(wake: fn()) { HOST_WAKE.set(Some(wake)); }
 #[inline] pub fn clear_preview_poll_stamp(r: &Restore) { r.preview_poll_stamp.set(None); }
-
-#[inline]
-pub fn needs_poll() -> bool {
-    !CLOSED.get() && !is_ready() && (LOAD_REQ.get() || LOAD_STATE.get() == LoadState::Loading)
+#[inline] pub fn mark_open() { if !is_ready() && !is_stale() { CLOSED.set(false); SUPPRESSED.set(false); } }
+#[inline] pub fn needs_poll() -> bool {
+    !CLOSED.get() && !SUPPRESSED.get() && !is_ready() && (LOAD_REQ.get() || LOAD_STATE.get() == LoadState::Loading)
 }
 
-#[inline]
-pub fn mark_open() {
-    if !is_ready() && !is_stale() { CLOSED.set(false); }
+/// Approximate heap bytes retained by the pending queue, retry map, and unloaded undo caches
+/// (included in `Restore::estimated_bytes{,_dedup}` under `app.restore` in `breakdown/stores.rs`).
+pub fn estimated_bytes() -> usize {
+    let p_slack = PENDING.with(|c| c.try_borrow().map_or(0, |q| q.capacity().saturating_sub(q.len()).saturating_mul(size_of::<PendingCopiesWork>())));
+    let r_slot = size_of::<String>() + size_of::<RetryEntry>() + 1;
+    let r_slack = RETRY_MAP.with(|c| c.try_borrow().map_or(0, |m| m.capacity().saturating_sub(m.len()).saturating_mul(r_slot)));
+    let u_cache = UNLOADED_UNDO.with(|c| c.try_borrow().ok().and_then(|s| s.as_ref().map(|u| triple_cap(u.window.capacity(), u.key.capacity(), u.tab_encoded.capacity()))).unwrap_or(0));
+    let e_cache = LAST_EMPTY_UNDO.with(|c| c.try_borrow().ok().and_then(|s| s.as_ref().map(|e| triple_cap(e.window.capacity(), e.key.capacity(), e.tab_encoded.capacity()))).unwrap_or(0));
+    PENDING_BYTES.get().saturating_add(RETRY_BYTES.get()).saturating_add(p_slack).saturating_add(r_slack).saturating_add(u_cache).saturating_add(e_cache)
+}
+
+/// Moves any active unloaded 10 s undo-settle entry into `PENDING` right before `set_state(Ready)`.
+pub fn promote_unloaded_undo() {
+    let Some(u) = UNLOADED_UNDO.with(|c| c.borrow_mut().take()) else { return };
+    let item = make_undo_item(u.window, u.tab_encoded, u.key, u.since.is_finite().then_some((u.version, u.since)), true);
+    PENDING.with(|c| { let _cancel = insert_or_coalesce(&mut c.borrow_mut(), item, true); });
 }
 
 pub fn set_state(state: LoadState) {
     LOAD_STATE.set(state);
     if state != LoadState::Ready { return; }
     LOAD_REQ.set(false);
-    RETRY_AFTER.set(None);
-    RETRY_ATTEMPTS.set(0);
-    UNLOADED_UNDO.with(|c| *c.borrow_mut() = None);
-    LAST_EMPTY_UNDO.with(|c| *c.borrow_mut() = None);
-    LAST_TRIGGER.with(|c| *c.borrow_mut() = None);
+    drop_retry_map();
+    clear_undo_caches();
 }
 
 pub fn set_failed(stale: bool, now: f64) {
     LOAD_STATE.set(LoadState::Failed { stale });
     LOAD_REQ.set(false);
-    PENDING.with(|c| c.borrow_mut().clear());
-    if stale {
-        RETRY_AFTER.set(None);
-        RETRY_ATTEMPTS.set(0);
-        UNLOADED_UNDO.with(|c| *c.borrow_mut() = None);
-        LAST_EMPTY_UNDO.with(|c| *c.borrow_mut() = None);
-        LAST_TRIGGER.with(|c| *c.borrow_mut() = None);
-        return;
+    let dropped = take_pending();
+    if stale { drop(dropped); drop_retry_map(); clear_undo_caches(); return; }
+    let mut seen: HashSet<String> = HashSet::new();
+    for item in dropped {
+        match item {
+            PendingCopiesWork::AskCopy { server, id, .. } | PendingCopiesWork::CopyDue { server, id, .. } => { let _ins = seen.insert(copy_retry_key(&server, &id)); }
+            PendingCopiesWork::ArmUndoSettle { window, tab_encoded, .. } | PendingCopiesWork::PollUndo { window, tab_encoded, .. } => { let _ins = seen.insert(undo_retry_key(&window, &tab_encoded)); }
+            PendingCopiesWork::ForgetUndo { .. } => {}
+        }
     }
-    let attempt = RETRY_ATTEMPTS.get();
-    let delay = (RETRY_BASE_SECS * f64::from(1u32 << attempt.min(2))).min(RETRY_MAX_SECS);
-    RETRY_AFTER.set(now.is_finite().then_some(now + delay).filter(|d| d.is_finite()));
-    RETRY_ATTEMPTS.set(attempt.saturating_add(1).min(MAX_RETRY_ATTEMPTS));
+    for key in seen { record_retry_failure(key, now); }
+}
+
+/// Reversible `pagehide` / hide reset while unloaded (drops queue capacity without setting
+/// `CLOSED` or clearing `HOST_WAKE` so BFCache restore resumes). Returns `true` if `CopyDue` dropped.
+pub fn reset_on_hide() -> bool {
+    SUPPRESSED.set(true);
+    LOAD_REQ.set(false);
+    let dropped = take_pending();
+    let had_copy = dropped.iter().any(|e| matches!(e, PendingCopiesWork::CopyDue { .. }));
+    drop(dropped);
+    if LOAD_STATE.get() == LoadState::Loading { LOAD_STATE.set(LoadState::Idle); }
+    had_copy
 }
 
 pub fn reset_on_close() {
     CLOSED.set(true);
+    SUPPRESSED.set(false);
     LOAD_REQ.set(false);
-    PENDING.with(|c| c.borrow_mut().clear());
-    UNLOADED_UNDO.with(|c| *c.borrow_mut() = None);
-    LAST_EMPTY_UNDO.with(|c| *c.borrow_mut() = None);
+    drop(take_pending());
+    drop_retry_map();
+    clear_undo_caches();
     HOST_WAKE.set(None);
     if LOAD_STATE.get() == LoadState::Loading { LOAD_STATE.set(LoadState::Idle); }
 }
 
-/// Drains all queued pending work outside any caller callback so replay never holds `PENDING`.
+/// Drains `PENDING` (freeing TLS deque capacity) outside caller callbacks.
 pub fn take_pending() -> VecDeque<PendingCopiesWork> {
+    PENDING_BYTES.set(0);
     PENDING.with(|c| std::mem::take(&mut *c.borrow_mut()))
 }
 
@@ -265,6 +267,75 @@ pub fn shown_tab_matches(r: &Restore, server: &ServerKey, tab_encoded: &str) -> 
 
 #[inline] fn is_stale() -> bool { matches!(LOAD_STATE.get(), LoadState::Failed { stale: true }) }
 #[inline] fn wake_host() { if let Some(wake) = HOST_WAKE.get() { wake(); } }
+fn triple_cap(a: usize, b: usize, c: usize) -> usize { a.saturating_add(b).saturating_add(c) }
+fn copy_retry_key(server: &ServerKey, id: &str) -> String { format!("c:{}\n{id}", server.as_str()) }
+fn undo_retry_key(window: &str, tab_encoded: &str) -> String { format!("u:{window}\n{tab_encoded}") }
+fn retry_entry_bytes(cap: usize) -> usize { size_of::<String>() + size_of::<RetryEntry>() + cap + 1 }
+fn clear_undo_caches() { UNLOADED_UNDO.with(|c| *c.borrow_mut() = None); LAST_EMPTY_UNDO.with(|c| *c.borrow_mut() = None); }
+fn drop_retry_map() { RETRY_MAP.with(|c| drop(std::mem::take(&mut *c.borrow_mut()))); RETRY_BYTES.set(0); }
+
+fn make_undo_item(window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)>, is_poll: bool) -> PendingCopiesWork {
+    if is_poll { PendingCopiesWork::PollUndo { window, tab_encoded, key, settle } }
+    else { PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle } }
+}
+
+fn work_item_bytes(item: &PendingCopiesWork) -> usize {
+    let heap = match item {
+        PendingCopiesWork::AskCopy { window, id, .. } | PendingCopiesWork::CopyDue { window, id, .. } => window.capacity().saturating_add(id.capacity()),
+        PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, .. } | PendingCopiesWork::PollUndo { window, tab_encoded, key, .. } => {
+            window.capacity().saturating_add(tab_encoded.capacity()).saturating_add(key.capacity())
+        }
+        PendingCopiesWork::ForgetUndo { window, tab, tab_encoded } => {
+            let tab_cap = match tab { TabKey::Draft(id) => id.capacity(), TabKey::Session { session_id, .. } => session_id.capacity() };
+            window.capacity().saturating_add(tab_cap).saturating_add(tab_encoded.capacity())
+        }
+    };
+    size_of::<PendingCopiesWork>().saturating_add(heap)
+}
+
+fn remove_retry_key(key: &str) {
+    if RETRY_BYTES.get() == 0 { return; }
+    RETRY_MAP.with(|c| {
+        let mut m = c.borrow_mut();
+        if let Some((old_k, _)) = m.remove_entry(key) { RETRY_BYTES.set(RETRY_BYTES.get().saturating_sub(retry_entry_bytes(old_k.capacity()))); }
+        if m.is_empty() && m.capacity() > 0 { *m = HashMap::new(); }
+    });
+}
+
+fn record_retry_failure(key: String, now: f64) {
+    RETRY_MAP.with(|c| {
+        let mut m = c.borrow_mut();
+        if let Some(entry) = m.get_mut(key.as_str()) {
+            let delay = (RETRY_BASE_SECS * f64::from(1u32 << entry.attempts.min(2))).min(RETRY_MAX_SECS);
+            entry.attempts = entry.attempts.saturating_add(1).min(MAX_RETRY_ATTEMPTS);
+            entry.retry_after = now.is_finite().then_some(now + delay).filter(|d| d.is_finite());
+            return;
+        }
+        let bytes = retry_entry_bytes(key.capacity());
+        if bytes > MAX_RETRY_BYTES { return; }
+        while m.len() >= MAX_RETRY_KEYS || RETRY_BYTES.get().saturating_add(bytes) > MAX_RETRY_BYTES {
+            let Some(oldest) = m.iter().min_by_key(|(_, e)| e.seq).map(|(k, _)| k.clone()) else { break };
+            if let Some((old_k, _)) = m.remove_entry(oldest.as_str()) {
+                RETRY_BYTES.set(RETRY_BYTES.get().saturating_sub(retry_entry_bytes(old_k.capacity())));
+            }
+        }
+        let seq = NEXT_RETRY_SEQ.get().wrapping_add(1);
+        NEXT_RETRY_SEQ.set(seq);
+        let retry_after = now.is_finite().then_some(now + RETRY_BASE_SECS).filter(|d| d.is_finite());
+        let _prev = m.insert(key, RetryEntry { attempts: 1, retry_after, seq });
+        RETRY_BYTES.set(RETRY_BYTES.get().saturating_add(bytes));
+    });
+}
+
+fn retry_blocked(now: f64, key: &str) -> bool {
+    RETRY_BYTES.get() > 0 && RETRY_MAP.with(|c| {
+        c.borrow().get(key).is_some_and(|e| e.attempts >= MAX_RETRY_ATTEMPTS || e.retry_after.is_some_and(|d| now.is_finite() && now < d))
+    })
+}
+
+fn retry_blocked_undo(now: f64, window: &str, tab_encoded: &str) -> bool {
+    RETRY_BYTES.get() > 0 && retry_blocked(now, &undo_retry_key(window, tab_encoded))
+}
 
 fn shown_tab_encoded(r: &Restore, key: &str, server: &ServerKey) -> String {
     if key.starts_with("draft_") { return TabKey::draft(key).encode(); }
@@ -272,121 +343,132 @@ fn shown_tab_encoded(r: &Restore, key: &str, server: &ServerKey) -> String {
 }
 
 fn clear_unloaded_undo_for(window: &str) {
+    UNLOADED_UNDO.with(|c| { let mut s = c.borrow_mut(); if s.as_ref().is_some_and(|u| u.window == window) { *s = None; } });
+}
+
+fn take_matching_since(window: &str, key: &str, version: u64) -> Option<f64> {
     UNLOADED_UNDO.with(|c| {
-        let mut slot = c.borrow_mut();
-        if slot.as_ref().is_some_and(|u| u.window == window) { *slot = None; }
-    });
-}
-
-fn retry_blocked(now: f64, kind: u8, key: &str) -> bool {
-    if !matches!(LOAD_STATE.get(), LoadState::Failed { stale: false }) { return false; }
-    if RETRY_AFTER.get().is_some_and(|d| now.is_finite() && now < d) { return true; }
-    RETRY_ATTEMPTS.get() >= MAX_RETRY_ATTEMPTS
-        && LAST_TRIGGER.with(|c| c.borrow().as_ref().is_some_and(|(k, v)| *k == kind && v == key))
-}
-
-fn record_retry_trigger(kind: u8, key: &str) {
-    LAST_TRIGGER.with(|c| {
-        let mut slot = c.borrow_mut();
-        if slot.as_ref().is_some_and(|(k, v)| *k == kind && v == key) { return; }
-        if RETRY_ATTEMPTS.get() >= MAX_RETRY_ATTEMPTS { RETRY_ATTEMPTS.set(0); }
-        *slot = Some((kind, key.to_owned()));
-    });
-}
-
-fn last_forget_index(q: &VecDeque<PendingCopiesWork>, window: &str, tab: &str) -> Option<usize> {
-    q.iter().rposition(|e| matches!(e, PendingCopiesWork::ForgetUndo { window: w, tab_encoded: t, .. } if w == window && t == tab))
-}
-
-fn has_undo_after(q: &VecDeque<PendingCopiesWork>, start: usize, window: &str, tab: &str, poll_only: bool) -> bool {
-    q.iter().skip(start).any(|e| match e {
-        PendingCopiesWork::PollUndo { window: w, tab_encoded: t } => w == window && t == tab,
-        PendingCopiesWork::ArmUndoSettle { window: w, tab_encoded: t } if !poll_only => w == window && t == tab,
-        _ => false,
+        let mut s = c.borrow_mut();
+        let since = s.as_ref().filter(|u| u.window == window && u.key == key && u.version == version).map(|u| u.since);
+        if since.is_some() { *s = None; }
+        since
     })
 }
 
-fn remove_arm_after(q: &mut VecDeque<PendingCopiesWork>, start: usize, window: &str, tab: &str) {
-    let mut idx = 0usize;
-    q.retain(|e| {
-        let keep = idx < start || !matches!(e, PendingCopiesWork::ArmUndoSettle { window: w, tab_encoded: t } if w == window && t == tab);
-        idx += 1;
-        keep
-    });
+fn merge_settle(old: Option<(u64, f64)>, new: Option<(u64, f64)>) -> Option<(u64, f64)> {
+    match (old, new) {
+        (Some((ov, os)), Some((nv, ns))) if ov == nv => Some((ov, os.min(ns))),
+        (old, None) => old,
+        (_, Some(n)) => Some(n),
+    }
 }
 
-fn make_room(q: &mut VecDeque<PendingCopiesWork>, incoming_forget: bool) -> bool {
-    if q.len() < MAX_PENDING_WORK { return true; }
-    let victim = q.iter().position(|w| matches!(w, PendingCopiesWork::AskCopy { .. }))
-        .or_else(|| q.iter().position(|w| matches!(w, PendingCopiesWork::ArmUndoSettle { .. })))
-        .or_else(|| q.iter().position(|w| matches!(w, PendingCopiesWork::CopyDue { .. })))
-        .or_else(|| q.iter().position(|w| matches!(w, PendingCopiesWork::PollUndo { .. })))
-        .or_else(|| incoming_forget.then_some(0));
-    let Some(idx) = victim else { return false };
-    let _evicted = q.remove(idx);
+fn make_room(q: &mut VecDeque<PendingCopiesWork>, incoming_bytes: usize, incoming_forget: bool) -> bool {
+    let budget = MAX_PENDING_BYTES.saturating_sub(RETRY_BYTES.get());
+    if incoming_bytes > budget { return false; }
+    if !incoming_forget {
+        let reclaimable: usize = q.iter().filter(|w| !matches!(w, PendingCopiesWork::ForgetUndo { .. })).map(work_item_bytes).sum();
+        let non_tombstones = q.iter().filter(|w| !matches!(w, PendingCopiesWork::ForgetUndo { .. })).count();
+        if PENDING_BYTES.get().saturating_sub(reclaimable).saturating_add(incoming_bytes) > budget
+            || q.len().saturating_sub(non_tombstones) >= MAX_PENDING_WORK { return false; }
+    }
+    while q.len() >= MAX_PENDING_WORK || PENDING_BYTES.get().saturating_add(incoming_bytes) > budget {
+        let victim = q.iter().position(|w| matches!(w, PendingCopiesWork::AskCopy { .. }))
+            .or_else(|| q.iter().position(|w| matches!(w, PendingCopiesWork::ArmUndoSettle { .. })))
+            .or_else(|| q.iter().position(|w| matches!(w, PendingCopiesWork::CopyDue { .. })))
+            .or_else(|| q.iter().position(|w| matches!(w, PendingCopiesWork::PollUndo { .. })))
+            .or_else(|| incoming_forget.then_some(0));
+        let Some(idx) = victim else { return false };
+        if let Some(evicted) = q.remove(idx) { PENDING_BYTES.set(PENDING_BYTES.get().saturating_sub(work_item_bytes(&evicted))); }
+    }
     true
 }
 
-fn enqueue_work(item: PendingCopiesWork, request_fetch: bool, now: f64, trig: Option<(u8, &str)>) {
-    if CLOSED.get() || is_ready() || is_stale() { return; }
-    if request_fetch {
-        if let Some((kind, key)) = trig {
-            if retry_blocked(now, kind, key) { return; }
-            record_retry_trigger(kind, key);
-        } else if RETRY_AFTER.get().is_some_and(|d| now.is_finite() && now < d) {
-            return;
-        }
-    }
-    let state = LOAD_STATE.get();
-    let active_req = LOAD_REQ.get();
-    let cancel_req = PENDING.with(|c| {
-        let mut q = c.borrow_mut();
-        match item {
-            PendingCopiesWork::AskCopy { window, server, id } => {
-                let dup = q.iter().any(|e| matches!(e, PendingCopiesWork::AskCopy { window: w, server: s, id: i } if *w == window && *s == server && *i == id));
-                if !dup && make_room(&mut q, false) { q.push_back(PendingCopiesWork::AskCopy { window, server, id }); }
-            }
-            PendingCopiesWork::CopyDue { window, server, id } => {
-                let dup = q.iter().any(|e| matches!(e, PendingCopiesWork::CopyDue { window: w, server: s, id: i } if *w == window && *s == server && *i == id));
-                if !dup && make_room(&mut q, false) { q.push_back(PendingCopiesWork::CopyDue { window, server, id }); }
-            }
-            PendingCopiesWork::ArmUndoSettle { window, tab_encoded } => {
-                let start = last_forget_index(&q, &window, &tab_encoded).map_or(0, |i| i + 1);
-                if !has_undo_after(&q, start, &window, &tab_encoded, false) && make_room(&mut q, false) {
-                    q.push_back(PendingCopiesWork::ArmUndoSettle { window, tab_encoded });
-                }
-            }
-            PendingCopiesWork::PollUndo { window, tab_encoded } => {
-                let start = last_forget_index(&q, &window, &tab_encoded).map_or(0, |i| i + 1);
-                remove_arm_after(&mut q, start, &window, &tab_encoded);
-                if !has_undo_after(&q, start, &window, &tab_encoded, true) && make_room(&mut q, false) {
-                    q.push_back(PendingCopiesWork::PollUndo { window, tab_encoded });
-                }
-            }
-            PendingCopiesWork::ForgetUndo { window, tab, tab_encoded } => {
-                q.retain(|e| !matches!(e,
-                    PendingCopiesWork::ArmUndoSettle { window: w, tab_encoded: t }
-                    | PendingCopiesWork::PollUndo { window: w, tab_encoded: t }
-                    | PendingCopiesWork::ForgetUndo { window: w, tab_encoded: t, .. }
-                    if *w == window && *t == tab_encoded));
-                let has_fetch = q.iter().any(|e| !matches!(e, PendingCopiesWork::ForgetUndo { .. }));
-                if state != LoadState::Loading && !has_fetch { return active_req; }
-                if (state == LoadState::Loading || has_fetch) && make_room(&mut q, true) {
-                    q.push_back(PendingCopiesWork::ForgetUndo { window, tab, tab_encoded });
-                }
-            }
-        }
-        false
-    });
-    if cancel_req { LOAD_REQ.set(false); return; }
-    if request_fetch && state != LoadState::Loading && !active_req {
-        if matches!(state, LoadState::Failed { stale: false }) { RETRY_AFTER.set(None); }
-        LOAD_REQ.set(true);
-        wake_host();
+fn push_with_budget(q: &mut VecDeque<PendingCopiesWork>, item: PendingCopiesWork, incoming_forget: bool) {
+    let bytes = work_item_bytes(&item);
+    if make_room(q, bytes, incoming_forget) {
+        q.push_back(item);
+        PENDING_BYTES.set(PENDING_BYTES.get().saturating_add(bytes));
+    } else if q.is_empty() && q.capacity() > 0 {
+        *q = VecDeque::new();
     }
 }
 
-// ── `CopiesCoreOps` back-edge helpers (invoked from `copies.rs` / `undo.rs`) ────────────────────
+fn upsert_undo(q: &mut VecDeque<PendingCopiesWork>, window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)>, is_poll: bool) {
+    let start = q.iter().rposition(|e| matches!(e, PendingCopiesWork::ForgetUndo { window: w, tab_encoded: t, .. } if *w == window && *t == tab_encoded)).map_or(0, |i| i + 1);
+    let existing = q.iter().enumerate().skip(start).find_map(|(i, e)| match e {
+        PendingCopiesWork::PollUndo { window: w, tab_encoded: t, .. } | PendingCopiesWork::ArmUndoSettle { window: w, tab_encoded: t, .. } if *w == window && *t == tab_encoded => Some(i),
+        _ => None,
+    });
+    if let Some(pos) = existing {
+        let upgrade = match &mut q[pos] {
+            PendingCopiesWork::PollUndo { settle: old, .. } => { *old = merge_settle(*old, settle); false }
+            PendingCopiesWork::ArmUndoSettle { settle: old, .. } if !is_poll => { *old = merge_settle(*old, settle); false }
+            PendingCopiesWork::ArmUndoSettle { .. } => true,
+            _ => false,
+        };
+        if upgrade && let Some(PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle: old }) = q.remove(pos) {
+            q.insert(pos, PendingCopiesWork::PollUndo { window, tab_encoded, key, settle: merge_settle(old, settle) });
+        }
+        return;
+    }
+    push_with_budget(q, make_undo_item(window, tab_encoded, key, settle, is_poll), false);
+}
+
+fn insert_or_coalesce(q: &mut VecDeque<PendingCopiesWork>, item: PendingCopiesWork, is_loading: bool) -> bool {
+    match item {
+        PendingCopiesWork::AskCopy { window, server, id } => {
+            if !q.iter().any(|e| matches!(e, PendingCopiesWork::AskCopy { window: w, server: s, id: i } if *w == window && *s == server && *i == id)) {
+                push_with_budget(q, PendingCopiesWork::AskCopy { window, server, id }, false);
+            }
+        }
+        PendingCopiesWork::CopyDue { window, server, id } => {
+            if !q.iter().any(|e| matches!(e, PendingCopiesWork::CopyDue { window: w, server: s, id: i } if *w == window && *s == server && *i == id)) {
+                push_with_budget(q, PendingCopiesWork::CopyDue { window, server, id }, false);
+            }
+        }
+        PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle } => upsert_undo(q, window, tab_encoded, key, settle, false),
+        PendingCopiesWork::PollUndo { window, tab_encoded, key, settle } => upsert_undo(q, window, tab_encoded, key, settle, true),
+        PendingCopiesWork::ForgetUndo { window, tab, tab_encoded } => {
+            let mut removed = 0usize;
+            q.retain(|e| {
+                let drop_it = matches!(e, PendingCopiesWork::ArmUndoSettle { window: w, tab_encoded: t, .. } | PendingCopiesWork::PollUndo { window: w, tab_encoded: t, .. } | PendingCopiesWork::ForgetUndo { window: w, tab_encoded: t, .. } if *w == window && *t == tab_encoded);
+                if drop_it { removed = removed.saturating_add(work_item_bytes(e)); }
+                !drop_it
+            });
+            PENDING_BYTES.set(PENDING_BYTES.get().saturating_sub(removed));
+            let has_fetch = q.iter().any(|e| !matches!(e, PendingCopiesWork::ForgetUndo { .. }));
+            if !is_loading && !has_fetch { if q.is_empty() && q.capacity() > 0 { *q = VecDeque::new(); } return true; }
+            push_with_budget(q, PendingCopiesWork::ForgetUndo { window, tab, tab_encoded }, true);
+        }
+    }
+    false
+}
+
+fn enqueue_work(item: PendingCopiesWork, request_fetch: bool, now: f64) {
+    if CLOSED.get() || SUPPRESSED.get() || is_ready() || is_stale() { return; }
+    if request_fetch && RETRY_BYTES.get() > 0 {
+        let rkey = match &item {
+            PendingCopiesWork::AskCopy { server, id, .. } | PendingCopiesWork::CopyDue { server, id, .. } => Some(copy_retry_key(server, id)),
+            PendingCopiesWork::ArmUndoSettle { window, tab_encoded, .. } | PendingCopiesWork::PollUndo { window, tab_encoded, .. } => Some(undo_retry_key(window, tab_encoded)),
+            PendingCopiesWork::ForgetUndo { .. } => None,
+        };
+        if rkey.as_deref().is_some_and(|k| retry_blocked(now, k)) { return; }
+    }
+    let (state, active_req) = (LOAD_STATE.get(), LOAD_REQ.get());
+    let (cancel_req, has_fetch) = PENDING.with(|c| {
+        let mut q = c.borrow_mut();
+        let cancel = insert_or_coalesce(&mut q, item, state == LoadState::Loading);
+        (cancel, q.iter().any(|e| !matches!(e, PendingCopiesWork::ForgetUndo { .. })))
+    });
+    if cancel_req { if active_req { LOAD_REQ.set(false); } return; }
+    if request_fetch && has_fetch && state != LoadState::Loading && !active_req { LOAD_REQ.set(true); wake_host(); }
+}
+
+fn queue_undo_while_loading(window_id: &str, key: &str, tab_encoded: String, version: u64, now: f64, is_poll: bool, req: bool) {
+    let settle = take_matching_since(window_id, key, version).or_else(|| now.is_finite().then_some(now)).map(|s| (version, s));
+    enqueue_work(make_undo_item(window_id.to_owned(), tab_encoded, key.to_owned(), settle, is_poll), req, now);
+}
 
 #[inline] pub(crate) fn payload_sig(server: &str, bytes: &[u8]) -> (usize, u64) { CORE_OPS.get().map_or((bytes.len(), 0), |c| (c.payload_sig)(server, bytes)) }
 #[inline] pub(crate) fn stamp(messages: &[Message], version: Option<u64>) -> u64 { CORE_OPS.get().map_or(0, |c| (c.stamp)(messages, version)) }
@@ -396,51 +478,35 @@ fn enqueue_work(item: PendingCopiesWork, request_fetch: bool, now: f64, trig: Op
 #[inline] pub(crate) fn encode_copy_bytes(messages: &[Message], max_bytes: usize) -> Vec<u8> { CORE_OPS.get().map_or_else(Vec::new, |c| (c.encode_copy_bytes)(messages, max_bytes)) }
 #[inline] pub(crate) fn decode_preview(bytes: &[u8]) -> Option<Vec<Message>> { CORE_OPS.get().and_then(|c| (c.decode_preview)(bytes)) }
 
-// ── Type-erased replay entrypoints (called by `copies_split` without `App: RestoreHost`) ────────
-
-pub fn ask_copy_any(any: &mut dyn Any, server: &ServerKey, id: &str) {
-    if let (Some(c), Some(h)) = (CORE_OPS.get(), HOOKS.get()) && let Some(host) = (c.as_restore_host_mut)(any) {
-        (h.ask_copy)(host, server, id);
-    }
+fn with_host_mut<R>(any: &mut dyn Any, f: impl FnOnce(CopiesUndoHooks, &mut dyn RestoreHost) -> R) -> Option<R> {
+    let (Some(c), Some(h)) = (CORE_OPS.get(), HOOKS.get()) else { return None };
+    Some(f(h, (c.as_restore_host_mut)(any)?))
 }
 
-pub fn poll_copies_any(any: &mut dyn Any, tx: &mut Tx) -> bool {
-    if let (Some(c), Some(h)) = (CORE_OPS.get(), HOOKS.get()) && let Some(host) = (c.as_restore_host_mut)(any) {
-        return (h.poll_copies)(host, tx);
-    }
-    false
+pub fn ask_copy_any(any: &mut dyn Any, server: &ServerKey, id: &str) { let _ran = with_host_mut(any, |h, host| (h.ask_copy)(host, server, id)); }
+pub fn poll_copies_any(any: &mut dyn Any, tx: &mut Tx) -> bool { with_host_mut(any, |h, host| (h.poll_copies)(host, tx)).unwrap_or(false) }
+pub fn forget_undo_any(any: &mut dyn Any, tab: &TabKey) { let _ran = with_host_mut(any, |h, host| (h.forget_undo)(host, tab)); }
+pub fn poll_undo_any(any: &mut dyn Any, now: f64, tx: &mut Tx, seed: Option<(&str, u64, f64)>) {
+    let _ran = with_host_mut(any, |h, host| { if let Some((k, v, s)) = seed { (h.seed_undo_candidate)(host, k, v, s); } (h.poll_undo)(host, now, tx); });
+}
+/// Reversible, idempotent synchronous flush for `pagehide` / hide (undo + finished/deferred copies).
+pub fn flush_sync_any(any: &mut dyn Any) {
+    let _ran = with_host_mut(any, |h, host| if host.persists() { (h.flush_undo)(host); (h.flush_encoded)(host, true); (h.flush_due_deferred)(host, None, true, None); });
 }
 
-pub fn poll_undo_any(any: &mut dyn Any, now: f64, tx: &mut Tx) {
-    if let (Some(c), Some(h)) = (CORE_OPS.get(), HOOKS.get()) && let Some(host) = (c.as_restore_host_mut)(any) {
-        (h.poll_undo)(host, now, tx);
-    }
-}
-
-pub fn forget_undo_any(any: &mut dyn Any, tab: &TabKey) {
-    if let (Some(c), Some(h)) = (CORE_OPS.get(), HOOKS.get()) && let Some(host) = (c.as_restore_host_mut)(any) {
-        (h.forget_undo)(host, tab);
-    }
-}
-
-// ── Dispatch shims (`copies_ops` / `undo_ops` under `wasm32`) ───────────────────────────────────
-
-#[inline]
-pub(crate) fn encode_slice(messages: &[Message]) -> &[Message] {
-    &messages[messages.len().saturating_sub(MESSAGES)..]
-}
-
-#[inline]
-pub(crate) fn track_shown(host: &dyn RestoreHost, current: Option<&(ServerKey, String)>) -> Option<(ServerKey, String)> {
-    crate::copies::track_shown(host, current)
-}
+#[inline] pub(crate) fn track_shown(host: &dyn RestoreHost, current: Option<&(ServerKey, String)>) -> Option<(ServerKey, String)> { crate::copies::track_shown(host, current) }
+#[inline] pub(crate) fn encode(messages: &[Message]) -> Vec<u8> { HOOKS.get().map_or_else(Vec::new, |h| (h.encode)(messages)) }
+#[inline] pub(crate) fn flush_encoded(host: &mut dyn RestoreHost, force: bool) { if let Some(h) = HOOKS.get() { (h.flush_encoded)(host, force); } }
+#[inline] pub(crate) fn flush_deferred_session(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) { if let Some(h) = HOOKS.get() { (h.flush_deferred_session)(host, server, id); } }
+#[inline] pub(crate) fn flush_due_deferred(host: &mut dyn RestoreHost, current: Option<&(ServerKey, String)>, force_all: bool, skip: Option<(&ServerKey, &str)>) { if let Some(h) = HOOKS.get() { (h.flush_due_deferred)(host, current, force_all, skip); } }
+#[inline] pub(crate) fn store_or_defer(host: &mut dyn RestoreHost, server: &ServerKey, id: &str, msg_stamp: u64, bytes: Vec<u8>, force: bool) { if let Some(h) = HOOKS.get() { (h.store_or_defer)(host, server, id, msg_stamp, bytes, force); } }
+#[inline] pub(crate) fn flush_undo(host: &mut dyn RestoreHost) { if let Some(h) = HOOKS.get() { (h.flush_undo)(host); } }
 
 pub fn ask_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
     if let Some(h) = HOOKS.get() { (h.ask_copy)(host, server, id); return; }
     if !host.persists() || host.has_transcript(id) { return; }
     let norm = host.normalize_peer_key(server);
-    let item = PendingCopiesWork::AskCopy { window: host.window_id().to_owned(), server: norm, id: id.to_owned() };
-    enqueue_work(item, true, host.clock(), Some((TRIG_ASK_COPY, id)));
+    enqueue_work(PendingCopiesWork::AskCopy { window: host.window_id().to_owned(), server: norm, id: id.to_owned() }, true, host.clock());
 }
 
 pub(crate) fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
@@ -450,11 +516,7 @@ pub(crate) fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
         Some(at) => arm_cell(&r.copies.armed_wake, tx, crate::copies::COPIES_WAKE_KEY, at),
         None => cancel_cell(&r.copies.armed_wake, tx, crate::copies::COPIES_WAKE_KEY),
     }
-    if let Some(id) = host.active_session_id()
-        && !host.has_transcript(id)
-        && let RestoreRoute::Session { server, id } = host.route()
-        && host.same_peer_key(&server, &host.active_server())
-    {
+    if let Some(id) = host.active_session_id() && !host.has_transcript(id) && let RestoreRoute::Session { server, id } = host.route() && host.same_peer_key(&server, &host.active_server()) {
         ask_copy(host, &server, &id);
     }
     false
@@ -462,61 +524,40 @@ pub(crate) fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
 
 pub(crate) fn copy_due(host: &dyn RestoreHost, server: &ServerKey, id: &str, msg_stamp: u64, sync: bool) -> bool {
     if let Some(h) = HOOKS.get() { return (h.copy_due)(host, server, id, msg_stamp, sync); }
-    if !host.persists() || CLOSED.get() { return false; }
+    if !host.persists() || CLOSED.get() || SUPPRESSED.get() { return false; }
     let norm = host.normalize_peer_key(server);
-    let item = PendingCopiesWork::CopyDue { window: host.window_id().to_owned(), server: norm, id: id.to_owned() };
-    enqueue_work(item, true, host.clock(), Some((TRIG_COPY_DUE, id)));
+    enqueue_work(PendingCopiesWork::CopyDue { window: host.window_id().to_owned(), server: norm, id: id.to_owned() }, true, host.clock());
     false
-}
-
-#[inline]
-pub(crate) fn encode(messages: &[Message]) -> Vec<u8> {
-    HOOKS.get().map_or_else(Vec::new, |h| (h.encode)(messages))
 }
 
 pub(crate) fn queue_encode(host: &mut dyn RestoreHost, server: ServerKey, id: String, msg_stamp: u64, messages: Arc<[Message]>) {
     if let Some(h) = HOOKS.get() { (h.queue_encode)(host, server, id, msg_stamp, messages); return; }
-    if !host.persists() || CLOSED.get() { return; }
+    if !host.persists() || CLOSED.get() || SUPPRESSED.get() { return; }
     let norm = host.normalize_peer_key(&server);
-    let clock = host.clock();
-    let window = host.window_id().to_owned();
-    let trig_id = id.clone();
-    enqueue_work(PendingCopiesWork::CopyDue { window, server: norm, id }, true, clock, Some((TRIG_COPY_DUE, &trig_id)));
+    enqueue_work(PendingCopiesWork::CopyDue { window: host.window_id().to_owned(), server: norm, id }, true, host.clock());
 }
-
-#[inline] pub(crate) fn flush_encoded(host: &mut dyn RestoreHost, force: bool) { if let Some(h) = HOOKS.get() { (h.flush_encoded)(host, force); } }
-#[inline] pub(crate) fn flush_deferred_session(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) { if let Some(h) = HOOKS.get() { (h.flush_deferred_session)(host, server, id); } }
-#[inline] pub(crate) fn flush_due_deferred(host: &mut dyn RestoreHost, current: Option<&(ServerKey, String)>, force_all: bool, skip: Option<(&ServerKey, &str)>) { if let Some(h) = HOOKS.get() { (h.flush_due_deferred)(host, current, force_all, skip); } }
-#[inline] pub(crate) fn store_or_defer(host: &mut dyn RestoreHost, server: &ServerKey, id: &str, msg_stamp: u64, bytes: Vec<u8>, force: bool) { if let Some(h) = HOOKS.get() { (h.store_or_defer)(host, server, id, msg_stamp, bytes, force); } }
-#[inline] pub(crate) fn flush_undo(host: &mut dyn RestoreHost) { if let Some(h) = HOOKS.get() { (h.flush_undo)(host); } }
 
 pub fn arm_undo_settle(r: &Restore, window_id: &str, server: &ServerKey, composer: &TextEdit, composer_version: u64, now: f64, tx: &mut Tx) {
     if let Some(h) = HOOKS.get() { (h.arm_undo_settle)(r, window_id, server, composer, composer_version, now, tx); return; }
-    if CLOSED.get() || is_stale() || window_id.is_empty() || composer.is_secure() {
-        r.undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
-        return;
-    }
+    if CLOSED.get() || is_stale() || window_id.is_empty() || composer.is_secure() { r.undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
     let Some(key) = r.shown.as_deref().filter(|_| composer.history_len() != (0, 0)) else {
         clear_unloaded_undo_for(window_id);
         r.undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
         return;
     };
     if LOAD_STATE.get() == LoadState::Loading || LOAD_REQ.get() || !now.is_finite() {
-        let tab_encoded = shown_tab_encoded(r, key, server);
-        let req = !now.is_finite();
-        enqueue_work(PendingCopiesWork::ArmUndoSettle { window: window_id.to_owned(), tab_encoded }, req, now, req.then_some((TRIG_UNDO, key)));
+        queue_undo_while_loading(window_id, key, shown_tab_encoded(r, key, server), composer_version, now, false, !now.is_finite());
         r.undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
         return;
     }
-    if retry_blocked(now, TRIG_UNDO, key) { r.undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
+    if SUPPRESSED.get() || (RETRY_BYTES.get() > 0 && retry_blocked_undo(now, window_id, &shown_tab_encoded(r, key, server))) { r.undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
     let since = UNLOADED_UNDO.with(|c| {
         let mut slot = c.borrow_mut();
         if let Some(u) = slot.as_mut() && u.window == window_id && u.key == key {
             if u.version != composer_version { (u.version, u.since) = (composer_version, now); }
             return u.since;
         }
-        let tab_encoded = shown_tab_encoded(r, key, server);
-        *slot = Some(UnloadedUndoSettle { window: window_id.to_owned(), key: key.to_owned(), tab_encoded, version: composer_version, since: now });
+        *slot = Some(UnloadedUndoSettle { window: window_id.to_owned(), key: key.to_owned(), tab_encoded: shown_tab_encoded(r, key, server), version: composer_version, since: now });
         now
     });
     r.undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, since + UNDO_SETTLE_SECS);
@@ -538,41 +579,39 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
     let active_server = host.active_server();
     let tab_encoded = shown_tab_encoded(host.restore(), key, &active_server);
     if host.composer().history_len() != (0, 0) {
+        let version = host.composer_version();
         if LOAD_STATE.get() == LoadState::Loading || LOAD_REQ.get() {
-            enqueue_work(PendingCopiesWork::PollUndo { window: window_id.to_owned(), tab_encoded }, false, now, None);
+            queue_undo_while_loading(window_id, key, tab_encoded, version, now, true, false);
             host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
             return;
         }
-        if retry_blocked(now, TRIG_UNDO, key) { host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
-        let version = host.composer_version();
-        let wake_at = if !now.is_finite() { clear_unloaded_undo_for(window_id); None } else {
+        if SUPPRESSED.get() || retry_blocked_undo(now, window_id, &tab_encoded) { host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
+        let settled = if !now.is_finite() { clear_unloaded_undo_for(window_id); Ok(None) } else {
             UNLOADED_UNDO.with(|c| {
                 let mut slot = c.borrow_mut();
                 if let Some(u) = slot.as_mut() && u.window == window_id && u.key == key {
                     if u.version != version { (u.version, u.since) = (version, now); }
-                    if now - u.since + 1e-9 >= UNDO_SETTLE_SECS { *slot = None; None } else { Some(u.since + UNDO_SETTLE_SECS) }
+                    if now - u.since + 1e-9 >= UNDO_SETTLE_SECS { let since = u.since; *slot = None; Ok(Some((version, since))) } else { Err(u.since + UNDO_SETTLE_SECS) }
                 } else {
                     *slot = Some(UnloadedUndoSettle { window: window_id.to_owned(), key: key.to_owned(), tab_encoded: tab_encoded.clone(), version, since: now });
-                    Some(now + UNDO_SETTLE_SECS)
+                    Err(now + UNDO_SETTLE_SECS)
                 }
             })
         };
-        if let Some(at) = wake_at { host.restore().undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, at); return; }
+        let settle = match settled { Err(at) => { host.restore().undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, at); return; } Ok(s) => s };
         host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
-        enqueue_work(PendingCopiesWork::PollUndo { window: window_id.to_owned(), tab_encoded }, true, now, Some((TRIG_UNDO, key)));
+        enqueue_work(PendingCopiesWork::PollUndo { window: window_id.to_owned(), tab_encoded, key: key.to_owned(), settle }, true, now);
         return;
     }
     clear_unloaded_undo_for(window_id);
     host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
-    if !host.storage_is_ready() || retry_blocked(now, TRIG_UNDO, key) { return; }
+    if !host.storage_is_ready() || SUPPRESSED.get() || retry_blocked_undo(now, window_id, &tab_encoded) { return; }
     let draft_tab = crate::draft_tab_key(host, key);
     let draft_encoded = draft_tab.encode();
-    let cached = LAST_EMPTY_UNDO.with(|c| c.borrow().as_ref().is_some_and(|e| e.window == window_id && e.key == key && e.tab_encoded == draft_encoded));
-    if cached { return; }
-    let doc = crate::undo::undo_document(window_id, &draft_tab);
-    match host.storage_doc(&doc) {
+    if LAST_EMPTY_UNDO.with(|c| c.borrow().as_ref().is_some_and(|e| e.window == window_id && e.key == key && e.tab_encoded == draft_encoded)) { return; }
+    match host.storage_doc(&crate::undo::undo_document(window_id, &draft_tab)) {
         Lookup::Ready(None) => LAST_EMPTY_UNDO.with(|c| *c.borrow_mut() = Some(EmptyUndoKey { window: window_id.to_owned(), key: key.to_owned(), tab_encoded: draft_encoded })),
-        Lookup::Ready(Some(_)) | Lookup::Pending => enqueue_work(PendingCopiesWork::PollUndo { window: window_id.to_owned(), tab_encoded }, true, now, Some((TRIG_UNDO, key))),
+        Lookup::Ready(Some(_)) | Lookup::Pending => enqueue_work(PendingCopiesWork::PollUndo { window: window_id.to_owned(), tab_encoded, key: key.to_owned(), settle: None }, true, now),
     }
 }
 
@@ -581,21 +620,9 @@ pub(crate) fn forget_undo(host: &mut dyn RestoreHost, tab: &TabKey) {
     let window_id = host.window_id().to_owned();
     let tab_encoded = tab.encode();
     let tab_id = match tab { TabKey::Draft(id) => id.as_str(), TabKey::Session { session_id, .. } => session_id.as_str() };
-    if !window_id.is_empty() {
-        let doc = crate::undo::undo_document(&window_id, tab);
-        host.storage_set_doc(&doc, None);
-    }
-    UNLOADED_UNDO.with(|c| {
-        let mut slot = c.borrow_mut();
-        if slot.as_ref().is_some_and(|u| u.window == window_id && (u.tab_encoded == tab_encoded || u.key == tab_id)) { *slot = None; }
-    });
-    LAST_EMPTY_UNDO.with(|c| {
-        let mut slot = c.borrow_mut();
-        if slot.as_ref().is_some_and(|e| e.window == window_id && (e.tab_encoded == tab_encoded || e.key == tab_id)) { *slot = None; }
-    });
-    LAST_TRIGGER.with(|c| {
-        let mut slot = c.borrow_mut();
-        if slot.as_ref().is_some_and(|(k, v)| *k == TRIG_UNDO && (*v == tab_id || *v == tab_encoded)) { *slot = None; }
-    });
-    enqueue_work(PendingCopiesWork::ForgetUndo { window: window_id, tab: tab.clone(), tab_encoded }, false, 0.0, None);
+    if !window_id.is_empty() { host.storage_set_doc(&crate::undo::undo_document(&window_id, tab), None); }
+    UNLOADED_UNDO.with(|c| { let mut s = c.borrow_mut(); if s.as_ref().is_some_and(|u| u.window == window_id && (u.tab_encoded == tab_encoded || u.key == tab_id)) { *s = None; } });
+    LAST_EMPTY_UNDO.with(|c| { let mut s = c.borrow_mut(); if s.as_ref().is_some_and(|e| e.window == window_id && (e.tab_encoded == tab_encoded || e.key == tab_id)) { *s = None; } });
+    remove_retry_key(&undo_retry_key(&window_id, &tab_encoded));
+    enqueue_work(PendingCopiesWork::ForgetUndo { window: window_id, tab: tab.clone(), tab_encoded }, false, 0.0);
 }

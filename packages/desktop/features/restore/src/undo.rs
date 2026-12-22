@@ -221,6 +221,20 @@ struct Print {
     id: u64,
 }
 
+/// Seeds an idle undo settle candidate from the pre-load `copies_bridge` timestamp so the first
+/// undo write persists after the original 10 s settle (or remaining delta) instead of waiting a
+/// second 10 s once `restore_copies` finishes loading.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn seed_candidate(host: &dyn RestoreHost, key: &str, version: u64, since: f64) {
+    if !since.is_finite() { return; }
+    let mut cand = host.restore().undo.candidate.borrow_mut();
+    if cand.settle.is_idle() {
+        cand.settle = Settle::Waiting { value: (key.to_owned(), 0), since };
+        cand.doc = None;
+        cand.deferred_version = Some(version);
+    }
+}
+
 /// Each poll: the shown draft's stored history is taken back once, a previously shown draft's
 /// pending undo write is flushed immediately after switching tabs, and active edits write once
 /// they hold still for [`SETTLE`].
