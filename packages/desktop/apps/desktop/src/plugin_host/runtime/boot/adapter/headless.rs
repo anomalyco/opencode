@@ -11,6 +11,7 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::OnceLock;
 
 use opencode_feature_plugin_boot::host::FirstScreenPlan;
 use opencode_kit::model::{Message, Part, ProseText};
@@ -45,17 +46,60 @@ pub(super) fn can_plan(app: &App) -> bool {
             .is_some_and(|s| s.state.is_open()))
 }
 
-fn has_interactive_arg_or_env() -> bool {
-    if std::env::var_os("RUNE_INSPECT_SOCKET").is_some_and(|v| !v.is_empty()) {
-        return true;
-    }
-    std::env::args_os().skip(1).any(|arg| {
-        arg.to_str().is_some_and(|flag| {
-            matches!(flag, "--script" | "--inspect-socket")
+/// Process-immutable headless CLI and env flags scanned once across `RUNE_INSPECT_SOCKET` and
+/// `std::env::args_os()`.
+#[derive(Clone, Copy)]
+struct HeadlessCliFlags {
+    interactive: bool,
+    defer_browser_headless: bool,
+}
+
+fn cli_flags() -> HeadlessCliFlags {
+    static FLAGS: OnceLock<HeadlessCliFlags> = OnceLock::new();
+    *FLAGS.get_or_init(|| {
+        let mut interactive =
+            std::env::var_os("RUNE_INSPECT_SOCKET").is_some_and(|v| !v.is_empty());
+        let mut has_realtime = false;
+        let mut has_multi_frames = false;
+        let mut has_static_capture = false;
+        let mut args = std::env::args_os().skip(1).peekable();
+        while let Some(arg) = args.next() {
+            let Some(flag) = arg.to_str() else {
+                continue;
+            };
+            if matches!(flag, "--script" | "--inspect-socket")
                 || flag.starts_with("--script=")
                 || flag.starts_with("--inspect-socket=")
-        })
+            {
+                interactive = true;
+            } else if flag == "--realtime" {
+                has_realtime = true;
+            } else if flag == "--frames"
+                && args
+                    .peek()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|s| s.parse::<u64>().is_ok_and(|n| n > 1))
+            {
+                let _ = args.next();
+                has_multi_frames = true;
+            } else if matches!(flag, "--snap" | "--tree" | "--plan" | "--html")
+                || flag.starts_with("--snap=")
+                || flag.starts_with("--tree=")
+                || flag.starts_with("--plan=")
+                || flag.starts_with("--html=")
+            {
+                has_static_capture = true;
+            }
+        }
+        HeadlessCliFlags {
+            interactive,
+            defer_browser_headless: has_realtime || (has_multi_frames && !has_static_capture),
+        }
     })
+}
+
+fn has_interactive_arg_or_env() -> bool {
+    cli_flags().interactive
 }
 
 /// Finalizes a native first-screen plugin plan: extends headless launches with loaded-transcript
@@ -104,34 +148,10 @@ fn should_defer_browser() -> bool {
     if crate::flag("--plugins-eager") {
         return false;
     }
-    if !crate::headless() || crate::realtime() {
+    if !crate::headless() {
         return true;
     }
-    let mut has_multi_frames = false;
-    let mut has_static_capture = false;
-    let mut args = std::env::args_os().skip(1).peekable();
-    while let Some(arg) = args.next() {
-        let Some(flag) = arg.to_str() else {
-            continue;
-        };
-        if flag == "--frames"
-            && args
-                .peek()
-                .and_then(|v| v.to_str())
-                .is_some_and(|s| s.parse::<u64>().is_ok_and(|n| n > 1))
-        {
-            let _ = args.next();
-            has_multi_frames = true;
-        } else if matches!(flag, "--snap" | "--tree" | "--plan" | "--html")
-            || flag.starts_with("--snap=")
-            || flag.starts_with("--tree=")
-            || flag.starts_with("--plan=")
-            || flag.starts_with("--html=")
-        {
-            has_static_capture = true;
-        }
-    }
-    has_multi_frames && !has_static_capture
+    cli_flags().defer_browser_headless
 }
 
 /// Maximum retained playback messages and delta groups during first-screen fence scanning.
