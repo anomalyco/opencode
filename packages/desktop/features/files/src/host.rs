@@ -74,11 +74,13 @@ pub enum FilesJob {
         directory: String,
         target: String,
     },
-    /// Resolves a clicked relative inline-code path against `/api/fs/find` in `directory`.
+    /// Resolves a clicked relative inline-code path against `directory` (exact folder listing, plus
+    /// `/api/fs/find` when the directory is not a home/root directory).
     ResolveCodeLink {
         session_id: String,
         server_base: String,
         directory: String,
+        home: String,
         path: String,
         code: String,
         lines: Option<(u32, u32)>,

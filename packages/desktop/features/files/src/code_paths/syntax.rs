@@ -1,11 +1,35 @@
 //! How inline code reads as a path: its shape, its line suffix, and the path it names with `.` and
 //! `..` collapsed.
 
+/// Extensions of common files accepted by bare name (no folder separator). A bare dotted token
+/// like `tools.search`, `console.log` or `foo.bar` is a dotted identifier unless it ends in a
+/// known file extension (`codemode.ts`, `Cargo.toml`, `README.md`); otherwise ordinary code in
+/// prose would ask `/api/fs/find` to search for it. Deliberately leaves out names that are
+/// usually code properties or methods rather than files (`log`, `map`, `search`, `bar`, `length`,
+/// `filter`, `get`, `set`).
+const BARE_FILE_EXTENSIONS: &[&str] = &[
+    "adoc", "ai", "apk", "avi", "avif", "bak", "bash", "bat", "bin", "bmp", "bz2", "c", "cc", "cfg", "cjs", "clj",
+    "cljc", "cljs", "cmd", "cmake", "conf", "cpp", "crt", "cs", "csx", "css", "csv", "cts", "cue", "cxx", "dart",
+    "db", "deb", "dll", "dmg", "doc", "docx", "dylib", "edn", "ejs", "env", "erl", "ex", "exe", "exs", "fish",
+    "flac", "fs", "fsx", "gif", "go", "gradle", "graphql", "gz", "gql", "h", "hbs", "hcl", "heic", "hh", "hpp",
+    "hrl", "hs", "htm", "html", "hxx", "ico", "ini", "ipynb", "iso", "jar", "java", "jl", "jpeg", "jpg", "js",
+    "json", "json5", "jsonc", "jsx", "key", "kt", "kts", "less", "lhs", "liquid", "lock", "lua", "luau", "m",
+    "m3u8", "m4a", "m4v", "markdown", "md", "mdx", "mk", "mkv", "ml", "mli", "mm", "mov", "mp3", "mp4", "mts",
+    "nix", "nim", "nu", "o", "ogg", "ogv", "opus", "otf", "org", "parquet", "patch", "pdf", "pem", "php", "pkg",
+    "plist", "png", "ppt", "pptx", "properties", "proto", "ps1", "psd", "psm1", "pub", "py", "pyi", "r", "rar",
+    "rb", "rpm", "rs", "rst", "s", "sass", "scala", "scss", "sh", "so", "sol", "sql", "sqlite", "sqlite3", "srt",
+    "styl", "sv", "svelte", "svg", "swift", "tar", "tex", "tf", "tfvars", "tgz", "tif", "tiff", "toml", "ts",
+    "tsv", "tsx", "ttf", "txt", "vue", "vtt", "war", "wasm", "wat", "wav", "webm", "webp", "woff", "woff2",
+    "xhtml", "xls", "xlsx", "xml", "xz", "yaml", "yml", "zig", "zip", "zsh",
+];
+
 /// Inline code that reads as a path (`inlineCodeKind` `path`): no non-space whitespace or outer
 /// spaces, URL scheme, code or glob characters, nor a network share; a folder separator or a dot
 /// beside a letter, a filesystem root (`/` or `<Drive>:/`), or a common file name that has none
 /// (`Makefile`). Spans with spaces must keep an explicit path separator and avoid prose/CLI
-/// patterns.
+/// patterns. Bare dotted identifiers need a known file extension, and parentheses/brackets are
+/// accepted only as route path segments (`app/[id]/page.tsx`, `(group)/layout.tsx`), never as a
+/// bare call or index expression (`tools.search(...)`, `foo.bar()`, `items[0]`).
 pub fn reads_as_path(text: &str) -> bool {
     const NAMES: &[&str] = &[
         "CHANGELOG",
@@ -28,7 +52,7 @@ pub fn reads_as_path(text: &str) -> bool {
     {
         return false;
     }
-    if text.contains(['{', '}', '<', '>', '"', '\'', '`', ';', '=', '|', '&', '*', ',']) {
+    if text.contains(['{', '}', '<', '>', '"', '\'', '`', ';', '=', '|', '&', '*', ',']) || text.contains("::") {
         return false;
     }
     let has_space = text.contains(' ');
@@ -45,12 +69,85 @@ pub fn reads_as_path(text: &str) -> bool {
         return false;
     }
     let path = path_line_suffix(text).0;
+    if !route_expression_free(path) {
+        return false;
+    }
     if has_space {
         return path.contains(['/', '\\']) && path.contains(|c: char| c.is_ascii_alphabetic());
     }
     is_root_path(text)
         || NAMES.contains(&path)
-        || (path.contains(['.', '/', '\\']) && path.contains(|c: char| c.is_ascii_alphabetic()))
+        || (path.chars().any(|c| c.is_ascii_alphabetic())
+            && (path.contains(['/', '\\']) || bare_file_name(path)))
+}
+
+/// Whether parentheses/brackets in `path` are route path segments rather than a code expression.
+/// A route segment starts with a balanced `(...)`, `[...]` or `[[...]]` group (optionally followed
+/// by an extension such as `[id].tsx`), and brackets are never accepted without a folder separator,
+/// so `tools.search(...)`, `foo.bar()`, `a.b(c)` and `items[0]` are rejected while
+/// `app/[id]/page.tsx` and `(group)/layout.tsx` stay paths.
+fn route_expression_free(path: &str) -> bool {
+    if !path.contains(['(', ')', '[', ']']) {
+        return true;
+    }
+    if !path.contains(['/', '\\']) {
+        return false;
+    }
+    path.split(['/', '\\']).all(route_segment)
+}
+
+fn route_segment(segment: &str) -> bool {
+    if !segment.contains(['(', ')', '[', ']']) {
+        return true;
+    }
+    let bytes = segment.as_bytes();
+    let mut stack = [0u8; 8];
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' => {
+                if depth == stack.len() {
+                    return false;
+                }
+                stack[depth] = bytes[i];
+                depth += 1;
+            }
+            b')' => {
+                if depth == 0 || stack[depth - 1] != b'(' {
+                    return false;
+                }
+                depth -= 1;
+            }
+            b']' => {
+                if depth == 0 || stack[depth - 1] != b'[' {
+                    return false;
+                }
+                depth -= 1;
+            }
+            _ if depth == 0 => break,
+            _ => {}
+        }
+        i += 1;
+        if depth == 0 {
+            break;
+        }
+    }
+    if depth != 0 || i == 0 {
+        return false;
+    }
+    let rest = &segment[i..];
+    rest.is_empty() || (rest.starts_with('.') && rest.len() > 1 && !rest.contains(['(', ')', '[', ']']))
+}
+
+/// Whether a bare dotted token (no folder separator) names a file: a dotfile (`.gitignore`), or
+/// an identifier ending in a known file extension (`codemode.ts`, `Cargo.toml`).
+fn bare_file_name(path: &str) -> bool {
+    if path.starts_with('.') {
+        return path.len() > 1 && path[1..].chars().any(|c| c.is_ascii_alphabetic());
+    }
+    let Some((stem, ext)) = path.rsplit_once('.') else { return false };
+    !stem.is_empty() && !ext.is_empty() && BARE_FILE_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known))
 }
 
 /// `/` or a Windows drive root (`C:/`, `C:\`).

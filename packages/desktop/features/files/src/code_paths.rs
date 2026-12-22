@@ -336,10 +336,12 @@ pub fn open_code_path(host: &mut dyn FilesHost, code: &str, tx: &mut Tx) {
         return;
     };
     let dir = link_directory(host, &sid);
+    let home = host.home_directory().into_owned();
     host.spawn_job(FilesJob::ResolveCodeLink {
         session_id: sid,
         server_base,
         directory: dir,
+        home,
         path,
         code: code.to_owned(),
         lines,
