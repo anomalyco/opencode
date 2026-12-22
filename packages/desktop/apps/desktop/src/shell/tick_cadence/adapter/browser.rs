@@ -199,6 +199,7 @@ fn is_active_slow(
         .try_untracked(&crate::plugin_host::native::embeds::EMBEDS)
         .is_some_and(|e| !e.entries.is_empty() || !e.pending_cdp.is_empty())
         || !crate::surfaces::files::pdf::is_empty(s)
+        || !crate::surfaces::files::html_preview::is_empty(s)
         || !crate::surfaces::mcp_apps::is_empty(s)
     {
         return true;

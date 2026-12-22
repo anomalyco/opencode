@@ -218,6 +218,7 @@ impl BrowserSurfaceHost for App {
     fn all_embeds_empty(&self) -> bool {
         self.kernel.slots.untracked(&EMBEDS).entries.is_empty()
             && crate::surfaces::files::pdf::is_empty(self)
+            && crate::surfaces::files::html_preview::is_empty(self)
             && crate::surfaces::mcp_apps::is_empty(self)
     }
     fn active_mounted_embed_tab_ids(&self) -> Vec<u64> { crate::plugin_host::native::embeds::active_mounted_tab_ids(self).into_iter().collect() }

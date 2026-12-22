@@ -440,6 +440,13 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = (p, sid, directory, path);
         None
     }
+    /// Returns a host-provided live browser preview for HTML file `(sid, path)`, when the host
+    /// lends the Files viewer a real embedded browser. `None` falls back to the inert static HTML
+    /// preview.
+    fn browser_file_viewer(&self, p: &Pal, sid: &str, path: &str) -> Option<El> {
+        let _ = (p, sid, path);
+        None
+    }
     /// Returns whether `(sid, path)` is the window's single designated `PoseOnly` Files HTML scroll
     /// owner right now.
     fn html_owns_pose(&self, _sid: &str, _path: &str) -> bool {
@@ -470,7 +477,8 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = sid;
     }
 
-    /// Whether workspace-relative `path` should open as a live page in the embedded browser pane.
+    /// Whether workspace-relative `path` can open as a live page in the embedded browser pane
+    /// through the viewer's explicit Open in browser action.
     fn opens_as_page(&self, path: &str) -> bool {
         let _ = path;
         false

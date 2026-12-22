@@ -139,6 +139,19 @@ enum Item {
     },
 }
 
+impl super::SessionFiles {
+    /// Whether `path` has a parsed HTML preview waiting in this session (even while source mode
+    /// is showing), for host-provided inline browser previews.
+    pub fn has_html_document(&self, path: &str) -> bool {
+        self.html.contains_key(path)
+    }
+
+    /// Whether any HTML preview is parsed in this session.
+    pub fn has_any_html_document(&self) -> bool {
+        !self.html.is_empty()
+    }
+}
+
 impl Page {
     pub(crate) fn parse(path: &str, source: &str) -> Option<Arc<Self>> {
         let ext = std::path::Path::new(path).extension()?.to_str()?;

@@ -58,6 +58,13 @@ pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, us
     );
     #[cfg(not(target_arch = "wasm32"))]
     push(
+        "app.files.html_previews",
+        slots
+            .try_untracked(&crate::surfaces::files::html_preview::HTML_PREVIEWS)
+            .map_or(0, |p| p.estimated_bytes()),
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    push(
         "app.mcp_apps",
         slots
             .try_untracked(&crate::surfaces::mcp_apps::MCP_APPS)
