@@ -215,14 +215,17 @@ mod imp {
     }
 
     fn active_query_hash(s: &App) -> Option<u64> {
-        let home_q = Tracked::untracked(&s.search).text.trim();
-        if !home_q.is_empty() && matches!(Tracked::untracked(&s.route), Route::Home) {
-            return Some(search_index::hash_query(home_q));
+        if let Some(h) = s.kernel.slots.try_untracked(&SWITCHER).and_then(|sw| {
+            (sw.is_open() && sw.mode != SwitcherMode::Commands).then(|| {
+                let q = sw.query();
+                (!q.is_empty()).then(|| search_index::hash_query(q))
+            })
+        }) {
+            return h;
         }
-        s.kernel.slots.try_untracked(&SWITCHER).and_then(|sw| {
-            let q = sw.query();
-            (sw.is_open() && sw.mode != SwitcherMode::Commands && !q.is_empty()).then(|| search_index::hash_query(q))
-        })
+        let home_q = Tracked::untracked(&s.search).text.trim();
+        (!home_q.is_empty() && matches!(Tracked::untracked(&s.route), Route::Home))
+            .then(|| search_index::hash_query(home_q))
     }
 
     pub(in super::super) fn setup_waker(s: &mut App, w: Waker) {
@@ -423,7 +426,7 @@ mod imp {
         let mut started = false;
         if !idx.is_settled_terminal() {
             let allow_retry = matches!(idx.phase, LoadPhase::Failed { stale: false })
-                && req_hash.is_some_and(|h| idx.last_query_hash != Some(h));
+                && req_hash.is_some_and(|h| active_hash == Some(h) && idx.last_query_hash != Some(h));
             let hash = if allow_retry { req_hash } else if idx.last_query_hash.is_none() { req_hash.or(active_hash) } else { None };
             idx.begin_request(allow_retry, hash);
             started = idx.drive_load(tx);
@@ -455,10 +458,12 @@ mod imp {
     fn poll_slot(s: &mut App, tx: &mut Tx) -> bool {
         if LOADED_MODULE.get().is_some() { return sync_loaded_local(s, tx); }
         let wants = wants_load(s);
+        let active_hash = wants.then(|| active_query_hash(s)).flatten();
         let can_take_req = !wants
             || s.kernel.slots.try_untracked(&SWITCHER_SPLIT)
                 .is_none_or(|st| !st.index.is_active() && !st.index.phase.is_requested());
-        let req_hash = if can_take_req { search_index::take_requested_query_hash() } else { None };
+        let raw_req = if can_take_req { search_index::take_requested_query_hash() } else { None };
+        let req_hash = raw_req.filter(|&h| active_hash == Some(h));
         let (needs_step, need_start, clear_hashes) = match s.kernel.slots.try_untracked(&SWITCHER_SPLIT) {
             Some(st) => {
                 let idx = &st.index;
@@ -477,7 +482,7 @@ mod imp {
                 st.index.last_query_hash = None;
                 st.index.queued_query_hash.set(None);
             }
-            if req_hash.is_some() || clear_hashes { search_index::clear_requested_query(); }
+            if raw_req.is_some() || clear_hashes { search_index::clear_requested_query(); }
             return false;
         }
         if !needs_step && !need_start { return false; }
@@ -485,7 +490,7 @@ mod imp {
             crate::workspace::search::unicode_split::request_unicode_ops();
             ensure_waker(s);
         }
-        let step = step_slot(s, tx, wants, req_hash, wants.then(|| active_query_hash(s)).flatten());
+        let step = step_slot(s, tx, wants, req_hash, active_hash);
         if step.changed { s.kernel.slots.touch(&SWITCHER_SPLIT); }
         match step.outcome {
             Outcome::Pending { due, retried } => {
@@ -498,7 +503,13 @@ mod imp {
                 if transitioned {
                     s.session_search.invalidate();
                     wake_app(s);
-                    if wants && search_index::has_requested_query() { schedule_poll_now(s); }
+                    if wants && search_index::has_requested_query() {
+                        let current_differs = active_hash.is_some()
+                            && s.kernel.slots.try_untracked(&SWITCHER_SPLIT)
+                                .is_some_and(|st| st.index.last_query_hash != active_hash);
+                        if current_differs { schedule_poll_now(s); }
+                        else { let _stale = search_index::take_requested_query_hash(); }
+                    }
                 }
                 step.changed
             }
