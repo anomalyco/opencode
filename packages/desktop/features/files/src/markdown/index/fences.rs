@@ -15,10 +15,14 @@ use rune_kit::syntax::{SyntaxTheme, known};
 use rune_theme_opencode::icons as ic;
 
 use super::super::blocks::{fence_open, is_fence_close};
+#[cfg(target_arch = "wasm32")]
+use super::super::split_bridge::{self, FencePieceRenderCall, TrySplitFenceCall};
 use super::{RowEntry, VirtualDoc};
 use crate::FilesHost;
 use cache::BandSpans;
 pub(in crate::markdown) use cache::FenceSyntaxCache;
+#[cfg(target_arch = "wasm32")]
+pub(in crate::markdown) use cache::tall_store;
 
 /// Minimum line count for splitting a top-level fenced `Block::Code` / `Block::Diff` across
 /// virtual rows (`48`-line bands).
@@ -86,6 +90,35 @@ pub(super) fn is_splittable_fence_block(block: &Block) -> bool {
     }
 }
 
+/// Cheap pre-filter kept in `workspace_markdown` on `wasm32` so short fences, indented code blocks,
+/// and math fences never trigger a `workspace_markdown_tall` chunk download.
+#[cfg(target_arch = "wasm32")]
+fn may_split_fence_slice(slice: &str) -> bool {
+    let Some(open_end) = slice.find('\n') else { return false };
+    let open = slice[..open_end].trim_end_matches('\r');
+    if open.starts_with([' ', '\t']) { return false; }
+    let Some((ch, run)) = fence_open(open) else { return false };
+    let lang = open[run..].split_whitespace().next().unwrap_or("");
+    if rune_kit::math::is_math_fence(Some(lang)) { return false; }
+    let tail = &slice[open_end + 1..];
+    let mut trailing = 0usize;
+    let mut body_len = tail.len();
+    for raw in tail.split_inclusive('\n').rev() {
+        let line = raw.trim_end_matches(['\n', '\r']);
+        if line.trim().is_empty() {
+            trailing += raw.len();
+            continue;
+        }
+        let indent = line.bytes().take_while(|&b| b == b' ').count();
+        if indent < 4 && is_fence_close(&line[indent..], ch, run) {
+            body_len -= trailing + raw.len();
+        }
+        break;
+    }
+    tail[..body_len].split_inclusive('\n').take(MIN_SPLIT_FENCE_LINES).count()
+        >= MIN_SPLIT_FENCE_LINES
+}
+
 /// Emits `48`-line band [`RowEntry`] items for a tall top-level fenced `Block::Code` / `Block::Diff`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_push_split_fence(
@@ -102,6 +135,51 @@ pub(super) fn try_push_split_fence(
     if split_fences.len() >= u16::MAX as usize {
         return false;
     }
+    #[cfg(target_arch = "wasm32")]
+    {
+        if !src.get(src_range.clone()).is_some_and(may_split_fence_slice) {
+            return false;
+        }
+        split_bridge::try_push_split_fence(
+            TrySplitFenceCall { src, src_range, kind, top_margin, flags, fence_flag, counters },
+            split_fences,
+            rows,
+        )
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        try_push_split_fence_impl(
+            src, src_range, kind, top_margin, flags, fence_flag, counters, split_fences, rows,
+        )
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(in crate::markdown) fn try_push_split_fence_wasm(
+    args: TrySplitFenceCall<'_>,
+    split_fences: &mut Vec<SplitFenceMeta>,
+    rows: &mut Vec<RowEntry>,
+) -> bool {
+    try_push_split_fence_impl(
+        args.src, args.src_range, args.kind, args.top_margin,
+        args.flags, args.fence_flag, args.counters, split_fences, rows,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn try_push_split_fence_impl(
+    src: &str,
+    src_range: Range<usize>,
+    kind: SplitFenceKind,
+    top_margin: f32,
+    flags: u8,
+    fence_flag: u8,
+    counters: (u32, u32, u32),
+    split_fences: &mut Vec<SplitFenceMeta>,
+    rows: &mut Vec<RowEntry>,
+) -> bool {
     let Some(plan) = split_fence_band_ranges(src, src_range.clone()) else {
         return false;
     };
@@ -164,6 +242,9 @@ pub(super) fn split_fence_band_ranges(
     if open_line.starts_with([' ', '\t']) {
         return None;
     }
+    #[cfg(target_arch = "wasm32")]
+    let (ch, run) = split_bridge::tall_fence_open(open_line)?;
+    #[cfg(not(target_arch = "wasm32"))]
     let (ch, run) = fence_open(open_line)?;
     let lang_token = open_line[run..]
         .trim()
@@ -184,7 +265,11 @@ pub(super) fn split_fence_band_ranges(
         }
         let indent = line_str.bytes().take_while(|&b| b == b' ').count();
         let rest = &line_str[indent..];
-        if indent < 4 && is_fence_close(rest, ch, run) {
+        #[cfg(target_arch = "wasm32")]
+        let closes = split_bridge::tall_is_fence_close(rest, ch, run);
+        #[cfg(not(target_arch = "wasm32"))]
+        let closes = is_fence_close(rest, ch, run);
+        if indent < 4 && closes {
             body_line_end_idx = idx;
         }
         break;
@@ -234,7 +319,7 @@ fn has_bare_cr(s: &str) -> bool {
         .any(|(i, &b)| b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
 }
 
-fn copy_fence_code(
+pub(in crate::markdown) fn copy_fence_code(
     s: &mut dyn FilesHost,
     sid: &str,
     path: &str,
@@ -347,11 +432,11 @@ fn render_piece_inner(
                     .syntax
                     .syntax(SyntaxTheme::from_kit(&kit(p)), p.diff_add, p.diff_del);
                 let first_line = (ordinal as usize).saturating_mul(FENCE_BAND_LINES);
-                let (spans, pending, grew) = cache
-                    .borrow_mut()
-                    .band_spans(fence_idx, lang, full_code, band_code, first_line, &theme);
+                let (spans, pending, grew) =
+                    cache::band_spans_in(cache, fence_idx, lang, full_code, band_code, first_line, &theme);
                 if grew {
-                    super::super::cache::enforce_budget_after_growth();
+                    #[cfg(target_arch = "wasm32")] split_bridge::tall_enforce_budget();
+                    #[cfg(not(target_arch = "wasm32"))] super::super::cache::enforce_budget_after_growth();
                 }
                 if pending && let Some(w) = waker {
                     w();
@@ -427,6 +512,21 @@ fn render_piece_inner(
     frame
 }
 
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(in crate::markdown) fn render_piece_wasm(
+    cache: &std::cell::RefCell<FenceSyntaxCache>,
+    a: FencePieceRenderCall<'_>,
+) -> El {
+    let wire_copy = |btn: El, body_range: Range<usize>| {
+        split_bridge::tall_wire_fence_copy(btn, a.sid, a.path, a.vdoc, body_range)
+    };
+    render_piece_inner(
+        a.p, a.vdoc, a.body, a.row_meta, a.find_view, a.match_range,
+        a.active_in_row, cache, a.waker, a.fence_idx, a.ordinal, &wire_copy,
+    )
+}
+
 /// Renders one `48`-line virtual band piece of split fence `fence_idx`, preserving language tag,
 /// whole-fence copy-code button on band `0`, and incremental multiline syntax highlighting.
 #[allow(clippy::too_many_arguments)]
@@ -445,28 +545,31 @@ pub(in crate::markdown) fn render_piece<H: super::super::MarkdownHost>(
     fence_idx: u16,
     ordinal: u32,
 ) -> El {
-    let wire_copy = |btn: El, body_range: Range<usize>| {
-        let (sid_c, path_c, vdoc_c) = (sid.to_owned(), path.to_owned(), Rc::clone(vdoc));
-        btn.on_press(move |s: &mut H, tx: &mut Tx| {
-            if let Some(h) = super::super::as_host_mut(s) {
-                copy_fence_code(h, &sid_c, &path_c, &vdoc_c, body_range.clone(), tx);
-            }
-        })
-    };
-    render_piece_inner(
-        p,
-        vdoc,
-        body,
-        row_meta,
-        find_view,
-        match_range,
-        active_in_row,
-        cache,
-        waker,
-        fence_idx,
-        ordinal,
-        &wire_copy,
-    )
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::render_fence_piece(
+            cache,
+            FencePieceRenderCall {
+                p, sid, path, vdoc, body, row_meta, find_view,
+                match_range, active_in_row, waker, fence_idx, ordinal,
+            },
+        )
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let wire_copy = |btn: El, body_range: Range<usize>| {
+            let (sid_c, path_c, vdoc_c) = (sid.to_owned(), path.to_owned(), Rc::clone(vdoc));
+            btn.on_press(move |s: &mut H, tx: &mut Tx| {
+                if let Some(h) = super::super::as_host_mut(s) {
+                    copy_fence_code(h, &sid_c, &path_c, &vdoc_c, body_range.clone(), tx);
+                }
+            })
+        };
+        render_piece_inner(
+            p, vdoc, body, row_meta, find_view, match_range,
+            active_in_row, cache, waker, fence_idx, ordinal, &wire_copy,
+        )
+    }
 }
 
 fn selectable_fence_text(el: El, selection: Color) -> El {
