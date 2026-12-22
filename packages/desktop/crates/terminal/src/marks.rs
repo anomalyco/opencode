@@ -16,7 +16,22 @@ use rune_core::time::Instant;
 const KEPT: usize = 2_000;
 /// The longest mark body read (`D;<exit>;aid=...`); longer ones are cut there.
 const BODY_MAX: usize = 64;
+const _: () = assert!(BODY_MAX <= u8::MAX as usize);
 const PREFIX: [u8; 6] = *b"\x1b]133;";
+
+/// Inline OSC 133 payload (truncated at [`BODY_MAX`] bytes).
+#[derive(Clone, Copy)]
+pub(crate) struct MarkBody {
+    buf: [u8; BODY_MAX],
+    len: u8,
+}
+
+impl MarkBody {
+    #[inline]
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.buf[..usize::from(self.len)]
+    }
+}
 
 pub use crate::types::CommandMark;
 
@@ -111,7 +126,7 @@ impl Marks {
     }
 
     /// The end of the next OSC 133 sequence in `bytes` (past its terminator) and its body.
-    pub(crate) fn next(&mut self, bytes: &[u8]) -> Option<(usize, Vec<u8>)> {
+    pub(crate) fn next(&mut self, bytes: &[u8]) -> Option<(usize, MarkBody)> {
         self.scan.next(bytes)
     }
 
@@ -155,17 +170,12 @@ impl Marks {
         self.order.shrink_to(self.order.len());
     }
 
-    /// Approximate Rust-heap bytes retained by OSC 133 command marks and scanner scratch.
+    /// Approximate Rust-heap bytes retained by OSC 133 command marks (scanner state is inline).
     pub(crate) fn estimated_bytes(&self) -> usize {
-        let scan_bytes = match &self.scan {
-            Scan::Body { buf, .. } => buf.capacity(),
-            Scan::Idle | Scan::Prefix(_) => 0,
-        };
         self.by_row
             .capacity()
             .saturating_mul(std::mem::size_of::<(u128, (CommandMark, Option<u64>))>() + 8)
             .saturating_add(self.order.capacity().saturating_mul(std::mem::size_of::<u128>()))
-            .saturating_add(scan_bytes)
     }
 
     /// Row `id`'s mark, if it has one and its text (`hash`) is the text it was made on.
@@ -190,11 +200,11 @@ enum Scan {
     /// Matched `1..6` leading bytes of `\x1b]133;`.
     Prefix(u8),
     /// Collecting OSC 133 payload bytes; `esc` is true right after seeing `0x1b`.
-    Body { buf: Vec<u8>, esc: bool },
+    Body { buf: [u8; BODY_MAX], len: u8, esc: bool },
 }
 
 impl Scan {
-    fn next(&mut self, bytes: &[u8]) -> Option<(usize, Vec<u8>)> {
+    fn next(&mut self, bytes: &[u8]) -> Option<(usize, MarkBody)> {
         let total = bytes.len();
         let mut rest = bytes;
         loop {
@@ -209,7 +219,7 @@ impl Scan {
                         return None;
                     };
                     rest = &rest[pos + PREFIX.len()..];
-                    *self = Self::Body { buf: Vec::new(), esc: false };
+                    *self = Self::Body { buf: [0; BODY_MAX], len: 0, esc: false };
                 }
                 Self::Prefix(matched) => {
                     let (&b, tail) = rest.split_first()?;
@@ -219,7 +229,7 @@ impl Scan {
                         && b == want
                     {
                         if idx + 1 == PREFIX.len() {
-                            *self = Self::Body { buf: Vec::new(), esc: false };
+                            *self = Self::Body { buf: [0; BODY_MAX], len: 0, esc: false };
                         } else {
                             *matched += 1;
                         }
@@ -227,11 +237,11 @@ impl Scan {
                         *self = if b == 0x1b { Self::Prefix(1) } else { Self::Idle };
                     }
                 }
-                Self::Body { buf, esc } => {
+                Self::Body { buf, len, esc } => {
                     let (&b, tail) = rest.split_first()?;
                     rest = tail;
                     if b == 0x07 || (*esc && b == b'\\') {
-                        let done = std::mem::take(buf);
+                        let done = MarkBody { buf: *buf, len: *len };
                         *self = Self::Idle;
                         return Some((total - rest.len(), done));
                     }
@@ -240,8 +250,9 @@ impl Scan {
                         *self = if b == 0x1b { Self::Prefix(1) } else { Self::Idle };
                     } else if b == 0x1b {
                         *esc = true;
-                    } else if buf.len() < BODY_MAX {
-                        buf.push(b);
+                    } else if usize::from(*len) < BODY_MAX {
+                        buf[usize::from(*len)] = b;
+                        *len += 1;
                     }
                 }
             }
