@@ -60,6 +60,9 @@ fn err_data(msg: impl Into<String>) -> Data {
 /// Maximum time explicit synchronous ops (`Clear`, `Forget`, `Import`) wait on an in-flight
 /// background history open before reporting failure honestly.
 const WAIT_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Short wait budget for interactive reads when a small off-UI `Write` job is already in flight,
+/// keeping read-your-writes consistency without blocking on slow `Open` / `Prepare` loads.
+const WAIT_WRITE_TIMEOUT: Duration = Duration::from_millis(50);
 
 type OpenTask = (u64, Arc<HistoryOpenWaiter>, OpenJob);
 
@@ -96,6 +99,15 @@ fn publish_waiter(waiter: &HistoryOpenWaiter, result: HistoryOpenResult) {
     waiter.ready.notify_all();
 }
 
+fn active_writes() -> &'static Mutex<Vec<u64>> {
+    static ACTIVE: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn mark_active_write(id: u64) { let mut g = active_writes().lock().unwrap_or_else(|e| e.into_inner()); g.push(id); }
+fn unmark_active_write(id: u64) { let mut g = active_writes().lock().unwrap_or_else(|e| e.into_inner()); if let Some(p) = g.iter().position(|&x| x == id) { g.swap_remove(p); } }
+fn is_active_write(id: u64) -> bool { let g = active_writes().lock().unwrap_or_else(|e| e.into_inner()); g.contains(&id) }
+
 fn take_waiter(waiter: &HistoryOpenWaiter) -> Option<HistoryOpenResult> {
     let mut guard = waiter.state.lock().unwrap_or_else(|e| e.into_inner());
     match &mut *guard {
@@ -104,11 +116,11 @@ fn take_waiter(waiter: &HistoryOpenWaiter) -> Option<HistoryOpenResult> {
     }
 }
 
-fn wait_for_open(waiter: &HistoryOpenWaiter) -> Option<HistoryOpenResult> {
+fn wait_for_open(waiter: &HistoryOpenWaiter, timeout: Duration) -> Option<HistoryOpenResult> {
     let guard = waiter.state.lock().unwrap_or_else(|e| e.into_inner());
     let (mut guard, _) = waiter
         .ready
-        .wait_timeout_while(guard, WAIT_OPEN_TIMEOUT, |s| matches!(s, HistoryOpenWaitState::Running))
+        .wait_timeout_while(guard, timeout, |s| matches!(s, HistoryOpenWaitState::Running))
         .unwrap_or_else(|e| e.into_inner());
     match &mut *guard {
         HistoryOpenWaitState::Done(res) => res.take(),
@@ -118,28 +130,33 @@ fn wait_for_open(waiter: &HistoryOpenWaiter) -> Option<HistoryOpenResult> {
 
 struct WorkerGuard {
     waiter: Option<Arc<HistoryOpenWaiter>>,
+    write_id: Option<u64>,
     notify: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl WorkerGuard {
-    fn complete(mut self, result: HistoryOpenResult) {
+    fn finish(&mut self, result: HistoryOpenResult) {
         if let Some(waiter) = self.waiter.take() { publish_waiter(&waiter, result); }
+        // Remove after `publish_waiter` so a reader observing `!is_active_write` sees `Done`.
+        if let Some(write_id) = self.write_id.take() { unmark_active_write(write_id); }
         if let Some(notify) = self.notify.take() { notify(); }
     }
+
+    fn complete(mut self, result: HistoryOpenResult) { self.finish(result); }
 }
 
 impl Drop for WorkerGuard {
     fn drop(&mut self) {
-        if let Some(waiter) = self.waiter.take() {
-            publish_waiter(&waiter, Err("history worker panicked".into()));
+        if self.waiter.is_some() || self.write_id.is_some() || self.notify.is_some() {
+            self.finish(Err("history worker panicked".into()));
         }
-        if let Some(notify) = self.notify.take() { notify(); }
     }
 }
 
 enum OpenJob {
     Open { dir: PathBuf, scratch: Option<PathBuf>, prepare: bool },
     Prepare { store: Box<HistoryStore>, scratch: Option<PathBuf> },
+    Write { store: Box<HistoryStore>, ops: Vec<PendingHistoryOp> },
 }
 
 enum SyncOp { Remove(String), Clear, Add(Vec<PageVisit>) }
@@ -171,6 +188,14 @@ fn apply_pending_op(store: &mut HistoryStore, op: PendingHistoryOp) {
     }
 }
 
+fn apply_pending_ops(store: &mut HistoryStore, ops: Vec<PendingHistoryOp>) {
+    if ops.len() > 1 {
+        store.write_batch(|s| { for op in ops { apply_pending_op(s, op); } });
+    } else if let Some(op) = ops.into_iter().next() {
+        apply_pending_op(store, op);
+    }
+}
+
 fn open_sync(dir: Option<&Path>, scratch: Option<&Path>, prepare: bool) -> HistoryOpenResult {
     if let Some(scratch) = scratch { sweep_stale_import_dirs(scratch); }
     let mut store = match dir.and_then(|d| HistoryStore::open(d).ok()) {
@@ -189,6 +214,7 @@ fn run_open_job(job: OpenJob) -> HistoryOpenResult {
             store.prepare();
             Ok(store)
         }
+        OpenJob::Write { mut store, ops } => { apply_pending_ops(&mut store, ops); Ok(store) }
     }
 }
 
@@ -226,12 +252,16 @@ fn begin_open_slot(app: &App, slot: &mut Option<HistorySlot>, mode: HistoryLoadM
 fn spawn_open_job(app: &App, id: u64, waiter: Arc<HistoryOpenWaiter>, job: OpenJob) -> Result<(), OpenJob> {
     let deliver = app.deliverer();
     let deliver_waiter = Arc::clone(&waiter);
+    let write_id = matches!(job, OpenJob::Write { .. }).then_some(id);
+    let task_name = if write_id.is_some() { "browser-history-write" } else { "browser-history-open" };
+    if let Some(wid) = write_id { mark_active_write(wid); }
     let slot = Arc::new(Mutex::new(Some(job)));
     let worker = Arc::clone(&slot);
-    if rune::task::spawn_background("browser-history-open", move || {
-        let Some(job) = take_locked(&worker) else { return };
+    if rune::task::spawn_background(task_name, move || {
+        let Some(job) = take_locked(&worker) else { if let Some(wid) = write_id { unmark_active_write(wid); } return; };
         let guard = WorkerGuard {
             waiter: Some(waiter),
+            write_id,
             notify: Some(Box::new(move || {
                 deliver(Box::new(move |s, _| finish_load(s, id, &deliver_waiter)));
             })),
@@ -242,10 +272,11 @@ fn spawn_open_job(app: &App, id: u64, waiter: Arc<HistoryOpenWaiter>, job: OpenJ
     {
         return Ok(());
     }
+    if let Some(wid) = write_id { unmark_active_write(wid); }
     match take_locked(&slot) { Some(job) => Err(job), None => Ok(()) }
 }
 
-fn step_load_complete(slot: &mut Option<HistorySlot>, id: u64, result: HistoryOpenResult) -> Option<OpenTask> {
+fn step_load_complete(slot: &mut Option<HistorySlot>, id: u64, result: HistoryOpenResult, offload: bool) -> Option<OpenTask> {
     if !matches!(slot.as_ref(), Some(HistorySlot::Loading(p)) if p.id == id) {
         return None;
     }
@@ -254,10 +285,19 @@ fn step_load_complete(slot: &mut Option<HistorySlot>, id: u64, result: HistoryOp
         *slot = Some(HistorySlot::Failed);
         return None;
     };
-    for op in pending.ops { apply_pending_op(&mut store, op); }
-    if pending.mode == HistoryLoadMode::OpenThenPrepare && !store.is_index_loaded() {
-        let (next_id, next_waiter) = start_loading(slot, HistoryLoadMode::Preparing);
-        return Some((next_id, next_waiter, OpenJob::Prepare { store, scratch: take_import_scratch() }));
+    let want_prepare = pending.mode == HistoryLoadMode::OpenThenPrepare && !store.is_index_loaded();
+    if offload && !pending.ops.is_empty() && is_on_disk(&store) {
+        let mode = if want_prepare { HistoryLoadMode::OpenThenPrepare } else { HistoryLoadMode::OpenOnly };
+        let (next_id, next_waiter) = start_loading(slot, mode);
+        return Some((next_id, next_waiter, OpenJob::Write { store, ops: pending.ops }));
+    }
+    apply_pending_ops(&mut store, pending.ops);
+    if want_prepare {
+        if offload && is_on_disk(&store) {
+            let (next_id, next_waiter) = start_loading(slot, HistoryLoadMode::Preparing);
+            return Some((next_id, next_waiter, OpenJob::Prepare { store, scratch: take_import_scratch() }));
+        }
+        store.prepare();
     }
     *slot = Some(HistorySlot::Ready(store));
     None
@@ -267,7 +307,7 @@ fn finish_load(s: &App, id: u64, waiter: &HistoryOpenWaiter) {
     let Some(result) = take_waiter(waiter) else { return };
     let follow_up = {
         let Ok(mut cell) = Tracked::untracked(&s.workspace_panes.browser).history.try_borrow_mut() else { return };
-        step_load_complete(&mut cell, id, result)
+        step_load_complete(&mut cell, id, result, s.live())
     };
     if let Some(task) = follow_up { launch_or_fallback(s, task); }
 }
@@ -276,7 +316,7 @@ fn launch_or_fallback(app: &App, (id, waiter, job): OpenTask) -> bool {
     let Err(job) = spawn_open_job(app, id, waiter, job) else { return false };
     let result = run_open_job(job);
     if let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() {
-        step_load_complete(&mut cell, id, result);
+        step_load_complete(&mut cell, id, result, false);
     }
     true
 }
@@ -340,7 +380,26 @@ fn ensure_prepared(app: &App, sync_sweep: bool) -> bool {
     launch_or_fallback(app, launch) && slot_is_ready(app)
 }
 
+fn reclaim_write_or_done(app: &App) {
+    let waiting = {
+        let Ok(cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow() else { return };
+        let Some(HistorySlot::Loading(pending)) = cell.as_ref() else { return };
+        (pending.id, Arc::clone(&pending.waiter))
+    };
+    let result = if is_active_write(waiting.0) { wait_for_open(&waiting.1, WAIT_WRITE_TIMEOUT) } else { take_waiter(&waiting.1) };
+    let Some(result) = result else { return };
+    let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() else { return };
+    let slot: &mut Option<HistorySlot> = &mut cell;
+    if !matches!(slot.as_ref(), Some(HistorySlot::Loading(p)) if p.id == waiting.0) { return; }
+    let Some(HistorySlot::Loading(pending)) = slot.take() else { return };
+    *slot = Some(match result {
+        Ok(mut store) => { apply_pending_ops(&mut store, pending.ops); HistorySlot::Ready(store) }
+        Err(_) => HistorySlot::Failed,
+    });
+}
+
 fn search_history(app: &App, query: &str, cap: usize) -> Vec<FoundPage> {
+    reclaim_write_or_done(app);
     if !ensure_prepared(app, false) { return Vec::new(); }
     let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() else { return Vec::new() };
     match cell.as_mut() {
@@ -354,10 +413,16 @@ fn dispatch_op(app: &App, op: PendingHistoryOp) {
         let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() else { return };
         let slot: &mut Option<HistorySlot> = &mut cell;
         let launched = slot.is_none().then(|| begin_open_slot(app, slot, HistoryLoadMode::OpenOnly, false)).flatten();
-        match slot.as_mut() {
-            Some(HistorySlot::Ready(store)) => { apply_pending_op(store, op); return; }
-            Some(HistorySlot::Loading(pending)) => { pending.push(op); launched }
-            Some(HistorySlot::Failed) | None => return,
+        if launched.is_none() && app.live() && matches!(slot.as_ref(), Some(HistorySlot::Ready(s)) if is_on_disk(s)) {
+            let Some(HistorySlot::Ready(store)) = slot.take() else { return };
+            let (id, waiter) = start_loading(slot, HistoryLoadMode::OpenOnly);
+            Some((id, waiter, OpenJob::Write { store, ops: vec![op] }))
+        } else {
+            match slot.as_mut() {
+                Some(HistorySlot::Ready(store)) => { apply_pending_op(store, op); return; }
+                Some(HistorySlot::Loading(pending)) => { pending.push(op); launched }
+                Some(HistorySlot::Failed) | None => return,
+            }
         }
     };
     if let Some(task) = launch { launch_or_fallback(app, task); }
@@ -387,7 +452,7 @@ fn run_sync_op(app: &App, op: SyncOp) -> SyncResult {
             Some(HistorySlot::Failed) | None => return op.err(UNAVAILABLE),
         }
     };
-    let Some(result) = wait_for_open(&waiting.1) else {
+    let Some(result) = wait_for_open(&waiting.1, WAIT_OPEN_TIMEOUT) else {
         return op.err("Timed out waiting for history store");
     };
     let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() else {
@@ -399,11 +464,8 @@ fn run_sync_op(app: &App, op: SyncOp) -> SyncResult {
         match result {
             Ok(mut store) => {
                 let is_clear = matches!(op, SyncOp::Clear);
-                for buffered in pending.ops {
-                    if !is_clear || matches!(buffered, PendingHistoryOp::Adopt(_)) {
-                        apply_pending_op(&mut store, buffered);
-                    }
-                }
+                let replay = pending.ops.into_iter().filter(|b| !is_clear || matches!(b, PendingHistoryOp::Adopt(_))).collect();
+                apply_pending_ops(&mut store, replay);
                 let out = op.apply(&mut store);
                 *slot = Some(HistorySlot::Ready(store));
                 return out;
@@ -423,6 +485,7 @@ fn run_sync_op(app: &App, op: SyncOp) -> SyncResult {
 fn run_sync_bool(app: &App, op: SyncOp) -> bool { matches!(run_sync_op(app, op), SyncResult::Bool(true)) }
 
 fn count_history(app: &App) -> i64 {
+    reclaim_write_or_done(app);
     let launch = {
         let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() else { return 0 };
         let slot: &mut Option<HistorySlot> = &mut cell;
