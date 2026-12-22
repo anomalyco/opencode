@@ -198,7 +198,7 @@ fn project_row_inner(s: &App, p: &Pal, server: &ServerKey, proj: &model::Project
             let nav = row()
                 .key("nav")
                 .role("button")
-                .label(proj.name.clone())
+                .label(proj.name.as_str())
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
@@ -210,7 +210,7 @@ fn project_row_inner(s: &App, p: &Pal, server: &ServerKey, proj: &model::Project
                 .focus_inset(p)
                 .hover_group()
                 .child(crate::icons::badge(s, p, Some(proj), &proj.name))
-                .child(text(proj.name.clone()).key("label").font(HOME).color(if active { p.text } else { p.muted }).group_color(p.text).grow(1.0).shrink().truncate().align(text_left()));
+                .child(text(proj.name.as_str()).key("label").font(HOME).color(if active { p.text } else { p.muted }).group_color(p.text).grow(1.0).shrink().truncate().align(text_left()));
             let nav = if failed {
                 nav.opacity(0.6).disabled(true)
             } else {
@@ -245,7 +245,7 @@ fn project_row_inner(s: &App, p: &Pal, server: &ServerKey, proj: &model::Project
 pub(crate) fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, expanded: Option<bool>) -> El {
     let open = expanded == Some(true);
     let mut b = el()
-        .key(key.to_owned())
+        .key(key)
         .role("button")
         .label(label)
         .size(20.0, 20.0)
@@ -367,18 +367,18 @@ impl App {
 
 /// The focused server's name, when the picker names it in place of "All projects": under
 /// Consolidated, with several servers and no project chosen (`scopedServer`, opencode#66265).
-fn scoped_server(s: &App, selected: Option<&model::Project>) -> Option<String> {
+fn scoped_server<'a>(s: &'a App, selected: Option<&model::Project>) -> Option<&'a str> {
     if selected.is_some() || !s.settings.home_search() {
         return None;
     }
     let servers = &s.kernel.slots.get(&crate::projects::HOME_STATE).servers;
     let key = crate::projects::home::server(s);
-    (servers.len() > 1).then(|| servers.iter().find(|v| v.key == key).map(|v| v.label.clone())).flatten()
+    (servers.len() > 1).then(|| servers.iter().find(|v| v.key == key).map(|v| v.label.as_str())).flatten()
 }
 
 /// The picker's label (`label()`): the chosen project, else the scoped server, else All projects.
-fn picker_label(selected: Option<&model::Project>, scoped: Option<&str>) -> String {
-    selected.map(|proj| proj.name.as_str()).or(scoped).unwrap_or(t!("home.projects.all")).to_owned()
+fn picker_label<'a>(selected: Option<&'a model::Project>, scoped: Option<&'a str>) -> &'a str {
+    selected.map(|proj| proj.name.as_str()).or(scoped).unwrap_or(t!("home.projects.all"))
 }
 
 /// The narrow window's projects dropdown (`home-projects-dropdown`): 40 tall and full width,
@@ -391,13 +391,13 @@ pub(super) fn dropdown_trigger(s: &App, p: &Pal, selected: Option<&model::Projec
         Some(proj) => crate::icons::badge(s, p, Some(proj), &proj.name),
         None => icon(if scoped.is_some() { &ic::SERVER } else { &ic::FOLDER }, 16.0).color(p.text),
     };
-    let label = picker_label(selected, scoped.as_deref());
+    let label = picker_label(selected, scoped);
     // With several servers, the focused one's name under it, muted at 70%
     // (`leading-[var(--line-height-compact)]`); not when the first line already names it.
     let name = text(label).key("name").font(UI).color(p.text).truncate().dir(rune::Direction::Auto);
     let server = (scoped.is_none() && s.kernel.slots.get(&crate::projects::HOME_STATE).servers.len() > 1).then(|| {
         let key = crate::projects::home::server(s);
-        s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().find(|v| v.key == key).map(|v| text(v.label.clone()).key("server").font(UI).color(p.muted).opacity(0.7).truncate().dir(rune::Direction::Auto))
+        s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().find(|v| v.key == key).map(|v| text(v.label.as_str()).key("server").font(UI).color(p.muted).opacity(0.7).truncate().dir(rune::Direction::Auto))
     });
     let labels = col().key("labels").grow(1.0).shrink().min_w(0.0).child(name).children(server.flatten());
     row()
@@ -436,7 +436,7 @@ pub(super) fn dropdown_trigger(s: &App, p: &Pal, selected: Option<&model::Projec
 pub(super) fn scope_trigger(s: &App, p: &Pal, selected: Option<&model::Project>) -> El {
     let open = s.project_state.home_menu_open;
     let scoped = scoped_server(s, selected);
-    let label = picker_label(selected, scoped.as_deref());
+    let label = picker_label(selected, scoped);
     let lead = match selected {
         Some(proj) => Some(crate::icons::badge(s, p, Some(proj), &proj.name)),
         None => scoped.is_some().then(|| icon(&ic::SERVER, 16.0).color(p.icon_muted)),
