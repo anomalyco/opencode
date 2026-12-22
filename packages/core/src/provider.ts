@@ -11,6 +11,7 @@ import { importModule, resolveModule } from "@opencode/util/runtime-import"
 import { Bus } from "./bus.js"
 import { Integration } from "./integration.js"
 import { State } from "./state.js"
+import { catalogModels } from "./model/available.js"
 import { providerAccess } from "./integration/access.js"
 import { IntegrationConnection } from "./integration/connection.js"
 import { Credential } from "@opencode/schema/credential"
@@ -211,6 +212,27 @@ function index(providerID: ID, models: readonly Model.Info[]) {
   return result
 }
 
+// Catalog lists are private and immutable. Plugin inputs must still be indexed inside
+// their transform so errors roll back the producer and later mutations cannot change a snapshot.
+function definition(input: Parameters<Editor["add"]>[0]) {
+  const provider = structuredClone(input.info) as MutableInfo
+  const sourceConnection = input.sourceConnection
+  const models = input.models
+  const id = provider.id
+  if (!catalogModels.has(models)) return { provider, models: index(id, models), sourceConnection }
+  return {
+    provider,
+    get models() {
+      return index(id, models)
+    },
+    sourceConnection,
+  }
+}
+
+function replaceModels(record: Definition, models: ReadonlyMap<Model.ID, Model.Info>) {
+  Object.defineProperty(record, "models", { value: models, enumerable: true, writable: true, configurable: true })
+}
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -243,21 +265,18 @@ const layer = Layer.effect(
         }
         const writable = (id: ID) => {
           const record = entry(id)
-          if (maps.has(record.models)) return record.models as Map<Model.ID, Model.Info>
-          const owned = new Map(record.models)
-          record.models = owned
+          const current = record.models
+          if (maps.has(current)) return current as Map<Model.ID, Model.Info>
+          const owned = new Map(current)
+          replaceModels(record, owned)
           maps.add(owned)
           return owned
         }
         return {
           list: () => Array.from(records.values()),
           get: (id) => records.get(id),
-          add: (definition) => {
-            records.set(definition.info.id, {
-              provider: structuredClone(definition.info) as MutableInfo,
-              models: index(definition.info.id, definition.models),
-              sourceConnection: definition.sourceConnection,
-            })
+          add: (input) => {
+            records.set(input.info.id, definition(input))
           },
           update: (id, update) => {
             const record = entry(id)
@@ -275,7 +294,7 @@ const layer = Layer.effect(
           },
           models: {
             set: (id, values) => {
-              entry(id).models = index(id, values)
+              replaceModels(entry(id), index(id, values))
             },
             update: (providerID, modelID, update) => {
               const record = entry(providerID)
@@ -357,6 +376,13 @@ const layer = Layer.effect(
           )
         )
           return cached.value
+        // Avoid forcing untouched catalog indexes when Immer walks the snapshot.
+        for (const record of records.values()) {
+          if (Object.isFrozen(record) || !Object.getOwnPropertyDescriptor(record, "models")?.get) continue
+          freeze(record.provider, true)
+          freeze(record.sourceConnection, true)
+          Object.freeze(record)
+        }
         const value = freeze({ records, available, providers }, true)
         cached = { records, value }
         return value

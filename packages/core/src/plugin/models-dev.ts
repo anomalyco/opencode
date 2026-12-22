@@ -2,9 +2,11 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Integration } from "@opencode/schema/integration"
 import { Provider } from "@opencode/schema/provider"
 import { Effect, Stream } from "effect"
+import { freeze } from "immer"
 import { Bus } from "../bus.js"
 import { Flag } from "../flag.js"
 import { Model } from "../model.js"
+import { catalogModels } from "../model/available.js"
 import { ModelsDev } from "../models-dev.js"
 
 // These catalog entries require inference profiles on Bedrock Runtime.
@@ -64,6 +66,11 @@ export const ModelsDevPlugin = define({
     })
     yield* ctx.provider.transform((providers) => {
       for (const provider of loaded.data) {
+        // Freeze the shared definitions once. The filtered array itself never leaves this plugin and Core.
+        if (!catalogModels.has(provider.models)) {
+          for (const model of provider.models) freeze(model, true)
+          catalogModels.add(provider.models)
+        }
         providers.add({
           info: { ...provider.info, integrationID: Integration.ID.make(provider.info.id) },
           models: provider.models,

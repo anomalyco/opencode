@@ -1383,4 +1383,32 @@ describe("ModelsDevPlugin", () => {
       ])
     }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev-reasoning.json")))),
   )
+
+  isolated.effect("keeps separate model map identities across Locations sharing a ModelsDev service", () =>
+    Effect.gen(function* () {
+      const providerID = Provider.ID.make("acme")
+      const source = yield* ModelsDev.Service
+      const first = yield* owner
+      const second = yield* owner
+      for (const each of [first, second]) {
+        yield* ModelsDevPlugin.effect(each.host).pipe(
+          Effect.provideService(ModelsDev.Service, source),
+          Effect.provideContext(each.context),
+        )
+        yield* each.providers.snapshot()
+        yield* each.models.available()
+      }
+
+      const firstModels = required((yield* first.providers.snapshot()).records.get(providerID)).models
+      const secondModels = required((yield* second.providers.snapshot()).records.get(providerID)).models
+      expect(firstModels).not.toBe(secondModels)
+      expect(Array.from(firstModels.keys())).toEqual(Array.from(secondModels.keys()))
+
+      const id = required(firstModels.keys().next().value)
+      yield* first.providers.transform((editor) => editor.models.remove(providerID, id))
+      expect((yield* first.providers.snapshot()).records.get(providerID)?.models.has(id)).toBe(false)
+      expect(firstModels.has(id)).toBe(true)
+      expect(secondModels.has(id)).toBe(true)
+    }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev.json")))),
+  )
 })
