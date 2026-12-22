@@ -2,7 +2,7 @@
 
 #[cfg(feature = "perf-monitor")]
 pub use opencode_feature_mcp::Detail;
-pub use opencode_feature_mcp::{OVERLAY_ID, SIGN_IN_OVERLAY_ID, view};
+pub use opencode_feature_mcp::{OVERLAY_ID, SIGN_IN_OVERLAY_ID, SIGN_OUT_OVERLAY_ID, view};
 
 use std::time::Duration;
 
@@ -53,6 +53,10 @@ impl McpHost for App {
 
     fn active_directory(&self) -> String {
         active_mcp_directory(self)
+    }
+
+    fn integration_on(&self, server: &ServerKey, dir: &str, id: &str) -> Option<opencode_kit::integration::Integration> {
+        crate::connect::ConnectHost::catalogs(self).integration_of(server, Some(dir), id).cloned()
     }
 
     fn can_write(&self) -> bool {
@@ -122,10 +126,12 @@ pub(crate) fn before_mcp_dialog_open(s: &mut App) {
 }
 
 /// Restores composer focus after closing the MCP or sign-in dialog, without referencing `McpHost`.
-pub(crate) fn auto_focus_after_mcp(s: &mut App, tx: &Tx) {
-    if crate::auto_focus_composer(tx) {
-        let mcp = s.kernel.slots.get(&MCP);
-        s.composer.focused = s.has_composer() && !s.settings_open() && mcp.open.is_none() && mcp.sign_in.is_none();
+pub(crate) fn auto_focus_after_mcp(s: &mut App, tx: &mut Tx) {
+    let closed = { let mcp = s.kernel.slots.get(&MCP); mcp.open.is_none() && mcp.sign_in.is_none() && mcp.sign_out.is_none() };
+    if closed && s.has_composer() && !s.settings_open() {
+        crate::settings::focus_session_heading_or_composer(s, false, tx);
+    } else if crate::auto_focus_composer(tx) {
+        s.composer.focused = false;
     }
 }
 
@@ -237,6 +243,16 @@ impl Feature<App> for McpFeature {
                 })
                 .above(OVERLAY_ID)
                 .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SplitOverlay::McpSignIn)),
+        );
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(SIGN_OUT_OVERLAY_ID)
+                .with_is_open(|s| split::is_overlay_open(s, SplitOverlay::McpSignOut))
+                .with_render(crate::overlays::layer::DIALOG, |s, cx| {
+                    let p = &crate::palette::pal(s.dark(cx));
+                    split::render_overlay(s, p, cx, SplitOverlay::McpSignOut)
+                })
+                .above(OVERLAY_ID)
+                .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SplitOverlay::McpSignOut)),
         );
     }
 }

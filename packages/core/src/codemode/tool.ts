@@ -234,7 +234,7 @@ const executionServices = (
 
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
 // the runtime also has Bun's file APIs.
-const description = (full: boolean, repl: boolean, wait: boolean) =>
+const description = (full: boolean, repl: boolean) =>
   [
     full
       ? "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results."
@@ -245,16 +245,14 @@ const description = (full: boolean, repl: boolean, wait: boolean) =>
       ? "Persistent REPL: top-level variables, functions and classes persist across calls (redeclarable, no `globalThis` needed).\nReturned values and logs enter conversation context; variables stay in the REPL. Keep intermediate results in variables, process them programmatically, and return only what you need for the next decision. Inspect stored results in subsequent calls instead of repeating work."
       : "Each call is a fresh program; nothing carries over from earlier calls.",
     full
-      ? "`fetch` does HTTP; `Bun.file`, `Bun.write` and `Bun.Glob` replace Node's `fs`. No imports or timers (no `setTimeout` or sleep). All other external access is via `tools`."
-      : "`fetch` does HTTP. No imports, direct filesystem access or timers (no `setTimeout` or sleep). All other external access is via `tools`.",
+      ? "Use `fetch` for HTTP requests, and `Bun.file`, `Bun.write`, and `Bun.Glob` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+      : "Use `fetch` for HTTP requests. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.",
     'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
     "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
     ...(full
       ? [
-          wait
-            ? "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. Until it finishes, do other work, or call the top-level `wait` tool when you have nothing else to do to block and get its result. Don't poll, sleep, or run it again."
-            : "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.",
+          "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.",
           // Only described with full Code Mode, where scripts can call write, edit and shell.
           "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
           "// @input: readme <<'END'",
@@ -673,7 +671,6 @@ export const create = (options: {
   readonly db?: Database.Interface["db"]
   /** Scoped REPL service when `mode.repl` is enabled. */
   readonly repl?: CodeModeRepl.Interface
-  readonly wait?: boolean
   readonly offers?: (id: string) => boolean
 }) => {
   const locationInfo =
@@ -1073,7 +1070,7 @@ export const create = (options: {
 
   const created = {
     name: "execute",
-    description: description(options.mode.full, options.mode.full && options.mode.repl === true, options.wait ?? true),
+    description: description(options.mode.full, options.mode.full && options.mode.repl === true),
     input: options.mode.full ? FullInput : CodeMode.Input,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,

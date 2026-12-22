@@ -1,6 +1,7 @@
 //! Lazy Wasm split boundary (`#[rune::split("composer_input")]`) for
-//! `opencode-feature-composer-input` (attachments/uploads/handles, dropzone overlay rendering,
-//! slash command catalog/ranking/streaming decoder/popover, and suggestion/history machine/views).
+//! `opencode-feature-composer-input` slash commands and suggestion/history views. Binary
+//! attachments, uploads, file handles, and drag-and-drop overlay rendering live in their own
+//! `#[rune::split("composer_attachments")]` chunk via `attach_split`.
 //!
 //! Lightweight state slots (`SUGGEST`, `SHIFT_HELD`, `ALT_HELD`), `Attach`, `Slash`, `Dropzone`,
 //! synchronous drag-drop eligibility checks (`accepts_attachments`, `accepts_drop`), inert empty
@@ -15,6 +16,8 @@
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod actions;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod attach_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod pending;
 mod vtable;
@@ -39,6 +42,8 @@ pub(crate) struct ComposerInputSplit {
     slot: SplitSlot<ComposerInputModule>,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     lazy: lazy::State,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    attach: attach_split::AttachSplit,
     #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
     phase: LoadPhase,
 }
@@ -49,6 +54,8 @@ impl Default for ComposerInputSplit {
             slot: slot(load_composer_input_module),
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             lazy: lazy::State::default(),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            attach: attach_split::AttachSplit::default(),
             phase: LoadPhase::Idle,
         }
     }
@@ -56,6 +63,8 @@ impl Default for ComposerInputSplit {
 
 #[rune::split("composer_input")]
 pub(crate) async fn load_composer_input_module() -> ComposerInputModule {
+    #[cfg(target_arch = "wasm32")]
+    crate::workspace::search::unicode_split::request_unicode_ops();
     vtable::build_module()
 }
 
@@ -68,9 +77,29 @@ pub(crate) fn eager_module() -> ComposerInputModule {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[inline]
-pub(crate) fn ready_module(s: &App) -> Option<ComposerInputModule> {
+pub(crate) fn ready_input_module(s: &App) -> Option<ComposerInputModule> {
     let st = s.kernel.slots.try_untracked(&COMPOSER_INPUT_SPLIT)?;
     (st.phase == LoadPhase::Initialized).then(|| st.slot.value().copied()).flatten()
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(crate) fn ready_module(s: &App) -> Option<ComposerInputModule> {
+    if let Some(m) = ready_input_module(s) {
+        return Some(m);
+    }
+    // Expose `attach_only_module` while `composer_attachments` is unsettled (so untouched
+    // `dropzone::hover(false)` cancels cold hover loads synchronously with `&mut Tx`) or while an
+    // upload is active with `composer_attachments` ready (so untouched `App::cancel_upload` works
+    // without loading `composer_input`). `slash_prefetch_ready` checks `ready_input_module`.
+    if attach_split::is_unsettled(s) {
+        return Some(vtable::attach_only_module());
+    }
+    let has_uploads = !rune::Tracked::untracked(s.composer_ext.attach.queue_tracked()).uploads.is_empty();
+    if has_uploads && attach_split::ready_module(s).is_some() {
+        return Some(vtable::attach_only_module());
+    }
+    None
 }
 
 /// Wires the window waker (and, on split `wasm32`, a `jobs.poll`-backed `App::deliverer` wake so
@@ -79,9 +108,14 @@ pub(crate) fn ready_module(s: &App) -> Option<ComposerInputModule> {
 pub(super) fn setup_waker(s: &mut App, w: Waker) {
     rune::split::set_stale_build_waker(w.clone());
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    lazy::setup_waker(s, w);
+    {
+        lazy::setup_waker(s, w.clone());
+        attach_split::setup_waker(s, w);
+    }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     {
+        #[cfg(target_arch = "wasm32")]
+        let _eager = eager_module();
         let st = s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_INPUT_SPLIT);
         st.slot.set_waker(w);
         st.phase = LoadPhase::Initialized;
@@ -91,7 +125,7 @@ pub(super) fn setup_waker(s: &mut App, w: Waker) {
 pub(super) fn render_slash_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
     let p = &crate::palette::pal(s.dark(cx));
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if lazy::ready_tracked(s).is_none() {
+    if lazy::input_ready_tracked(s).is_none() {
         return lazy::render_pending_overlay(s, p, cx, pending::PopoverSlot::Slash);
     }
     crate::slash::commands_view(s, p, cx).into_iter().collect()
@@ -104,13 +138,13 @@ pub(super) fn render_directory_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
         (eager_module().directory_view)(s, p, cx).into_iter().collect()
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    lazy::ready_tracked(s).and_then(|m| (m.directory_view)(s, p, cx)).into_iter().collect()
+    lazy::input_ready_tracked(s).and_then(|m| (m.directory_view)(s, p, cx)).into_iter().collect()
 }
 
 pub(super) fn render_history_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
     let p = &crate::palette::pal(s.dark(cx));
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if lazy::ready_tracked(s).is_none() {
+    if lazy::input_ready_tracked(s).is_none() {
         return lazy::render_pending_overlay(s, p, cx, pending::PopoverSlot::History);
     }
     crate::suggestions::history::view(s, p, cx).into_iter().collect()
@@ -119,25 +153,26 @@ pub(super) fn render_history_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod lazy {
     use std::cell::Cell;
-    use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use rune::{Cx, El, Key, KeyEvent, Tracked, Tx, Waker};
     use session_view::palette::Pal;
 
+    use super::attach_split;
     use super::pending::{
-        ComposerOrigin, InputTrigger, PendingAttach, PendingSlash, PendingSuggest, PopoverSlot,
-        SURFACE_NAME, StalePopover, WakeGate, arm_wake_timer, can_fetch_catalog, composer_visible,
-        render_popover, replay_attach, replay_suggest, try_dispatch_slash,
+        ComposerOrigin, InputTrigger, PendingSlash, PendingSuggest, PopoverSlot, SURFACE_NAME,
+        StalePopover, WakeGate, arm_wake_timer, can_fetch_catalog, composer_visible,
+        render_popover, replay_suggest, try_dispatch_slash,
     };
-    use super::{COMPOSER_INPUT_SPLIT, ComposerInputModule, ComposerInputSplit, ready_module};
+    use super::{
+        COMPOSER_INPUT_SPLIT, ComposerInputModule, ComposerInputSplit, ready_input_module,
+        ready_module, vtable,
+    };
     use crate::App;
     use crate::jobs::Apply;
     use crate::suggestions::SUGGEST;
-    use crate::surfaces::split::{
-        LoadPhase, push_bounded, slot_failed_stale, toast_load_failure, wake_app,
-    };
+    use crate::surfaces::split::{LoadPhase, slot_failed_stale, toast_load_failure, wake_app};
 
     #[derive(Default)]
     pub(super) struct State {
@@ -145,7 +180,6 @@ pub(crate) mod lazy {
         app_waker: Option<Waker>,
         slash_waker: Option<Waker>,
         wake_gate: Arc<WakeGate>,
-        pending_attach: VecDeque<PendingAttach>,
         pending_suggest: Option<PendingSuggest>,
         stale_popover: Option<StalePopover>,
         pending_slash: Option<PendingSlash>,
@@ -156,7 +190,7 @@ pub(crate) mod lazy {
 
     impl State {
         fn has_replayable_pending(&self) -> bool {
-            !self.pending_attach.is_empty() || self.pending_suggest.is_some() || self.pending_slash.is_some()
+            self.pending_suggest.is_some() || self.pending_slash.is_some()
         }
 
         fn active_popover(&self, s: &App, tracked: bool) -> Option<PopoverSlot> {
@@ -197,7 +231,6 @@ pub(crate) mod lazy {
         module: Option<ComposerInputModule>,
         app_waker: Option<Waker>,
         slash_waker: Option<Waker>,
-        pending_attach: VecDeque<PendingAttach>,
         pending_suggest: Option<PendingSuggest>,
         pending_slash: Option<PendingSlash>,
     }
@@ -209,7 +242,6 @@ pub(crate) mod lazy {
             module: None,
             app_waker: None,
             slash_waker: None,
-            pending_attach: VecDeque::new(),
             pending_suggest: None,
             pending_slash: None,
         }
@@ -232,6 +264,7 @@ pub(crate) mod lazy {
     fn drive_requested(st: &mut ComposerInputSplit, tx: &mut Tx) -> bool {
         let LoadPhase::Requested { retry } = st.phase else { return false };
         if st.slot.is_idle() {
+            crate::workspace::search::unicode_split::request_unicode_ops();
             st.phase = LoadPhase::Requested { retry: false };
             return st.slot.load(tx);
         }
@@ -247,8 +280,6 @@ pub(crate) mod lazy {
         st.phase = LoadPhase::Failed { stale: true };
         st.lazy.explicit_request = false;
         st.lazy.wake_gate.disarm();
-        let had_attach = !st.lazy.pending_attach.is_empty();
-        st.lazy.pending_attach.clear();
         let had_slash = st.lazy.pending_slash.take().is_some();
         let mut had_suggest = false;
         if let Some(p) = st.lazy.pending_suggest.take() {
@@ -258,7 +289,7 @@ pub(crate) mod lazy {
                 st.lazy.stale_popover = Some(StalePopover { origin: p.into_origin(), slot, from_input });
             }
         }
-        !was_stale || had_attach || had_slash || had_suggest
+        !was_stale || had_slash || had_suggest
     }
 
     fn drop_flags(st: &mut ComposerInputSplit, flags: DropFlags) -> bool {
@@ -271,18 +302,6 @@ pub(crate) mod lazy {
         changed
     }
 
-    fn prune_attach(st: &mut ComposerInputSplit, invalid_attach: &[bool]) -> bool {
-        if !invalid_attach.iter().any(|&invalid| invalid) {
-            return false;
-        }
-        let mut it = invalid_attach.iter().copied();
-        let before = st.lazy.pending_attach.len();
-        st.lazy.pending_attach.retain(|_| !it.next().unwrap_or(false));
-        let changed = st.lazy.pending_attach.len() != before;
-        if changed { restore_phase_if_idle(st); }
-        changed
-    }
-
     fn clear_flags(s: &mut App, flags: DropFlags) {
         if s.kernel.slots.try_get_mut_untracked(&COMPOSER_INPUT_SPLIT).is_some_and(|st| drop_flags(st, flags)) {
             s.kernel.slots.touch(&COMPOSER_INPUT_SPLIT);
@@ -290,9 +309,21 @@ pub(crate) mod lazy {
     }
 
     #[inline]
-    pub(crate) fn ready_tracked(s: &App) -> Option<ComposerInputModule> {
+    pub(super) fn input_ready_tracked(s: &App) -> Option<ComposerInputModule> {
         let st = s.kernel.slots.get(&COMPOSER_INPUT_SPLIT);
         (st.phase == LoadPhase::Initialized).then(|| st.slot.value().copied()).flatten()
+    }
+
+    #[inline]
+    pub(crate) fn ready_tracked(s: &App) -> Option<ComposerInputModule> {
+        let st = s.kernel.slots.get(&COMPOSER_INPUT_SPLIT);
+        if st.phase == LoadPhase::Initialized {
+            return st.slot.value().copied();
+        }
+        match st.attach.ready_module() {
+            Some(_) => Some(vtable::attach_only_module()),
+            None => None,
+        }
     }
 
     pub(super) fn setup_waker(s: &mut App, w: Waker) {
@@ -303,7 +334,7 @@ pub(crate) mod lazy {
             let clear = Arc::clone(&queued);
             let job: Apply = Box::new(move |app: &mut App, tx: &mut Tx| {
                 clear.store(false, Ordering::Release);
-                let _polled = poll(app, tx);
+                let _polled = poll_input(app, tx);
             });
             match deliver.lock() {
                 Ok(send) => send(job),
@@ -317,7 +348,7 @@ pub(crate) mod lazy {
     }
 
     pub(crate) fn store_slash_waker(s: &mut App, w: Waker) {
-        if let Some(m) = ready_module(s) {
+        if let Some(m) = ready_input_module(s) {
             (m.slash_set_waker)(s, w);
             return;
         }
@@ -333,7 +364,7 @@ pub(crate) mod lazy {
         {
             schedule();
         } else {
-            s.later(Box::new(|app: &mut App, tx: &mut Tx| { let _polled = poll(app, tx); }));
+            s.later(Box::new(|app: &mut App, tx: &mut Tx| { let _polled = poll_input(app, tx); }));
         }
     }
 
@@ -349,7 +380,7 @@ pub(crate) mod lazy {
     }
 
     pub(super) fn request_load(s: &mut App, explicit: bool, mut tx: Option<&mut Tx>) {
-        if ready_module(s).is_some() { return; }
+        if ready_input_module(s).is_some() { return; }
         let needs_waker = s
             .kernel
             .slots
@@ -388,7 +419,7 @@ pub(crate) mod lazy {
         if became_stale { toast_load_failure(s, SURFACE_NAME, true); return; }
         if let Some(tx_ref) = tx {
             if settled {
-                let _polled = poll(s, tx_ref);
+                let _polled = poll_input(s, tx_ref);
             } else {
                 sync_wake_timer(s, tx_ref.clock());
                 if changed { wake_app(s); }
@@ -400,26 +431,11 @@ pub(crate) mod lazy {
     }
 
     pub(crate) fn request_background_load(s: &mut App, tx: &mut Tx) {
-        request_load(s, false, Some(tx));
+        attach_split::request_load(s, false, Some(tx));
     }
 
     pub(crate) fn maybe_schedule_background_load(s: &App) {
-        let should = s.kernel.slots.try_untracked(&COMPOSER_INPUT_SPLIT).is_none_or(|st| {
-            st.phase == LoadPhase::Idle && st.slot.is_idle()
-        });
-        if should {
-            s.later(Box::new(|app: &mut App, tx: &mut Tx| request_load(app, false, Some(tx))));
-        }
-    }
-
-    pub(super) fn enqueue_attach(s: &mut App, item: PendingAttach, tx: Option<&mut Tx>) {
-        let stale = {
-            let st = s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_INPUT_SPLIT);
-            if is_slot_stale(st) { let _changed = mark_stale(st); true }
-            else { drop(push_bounded(&mut st.lazy.pending_attach, item)); false }
-        };
-        s.kernel.slots.touch(&COMPOSER_INPUT_SPLIT);
-        if stale { toast_load_failure(s, SURFACE_NAME, true); } else { request_load(s, true, tx); }
+        attach_split::maybe_schedule_background_load(s);
     }
 
     pub(super) fn enqueue_slash(s: &mut App, pending: PendingSlash, tx: &mut Tx) {
@@ -458,13 +474,7 @@ pub(crate) mod lazy {
     }
 
     pub(crate) fn has_pending_attach(s: &App) -> bool {
-        s.kernel
-            .slots
-            .get(&COMPOSER_INPUT_SPLIT)
-            .lazy
-            .pending_attach
-            .iter()
-            .any(|item| item.is_valid(s))
+        attach_split::has_pending_attach(s)
     }
 
     pub(super) fn queue_suggest(
@@ -593,7 +603,7 @@ pub(crate) mod lazy {
             schedule_poll_now(s);
             return Vec::new();
         }
-        if split.slot.value().is_some() { schedule_poll_now(s); }
+        if split.slot.value().is_some() && crate::workspace::search::unicode_split::is_settled() { schedule_poll_now(s); }
         render_popover(split, p, cx, slot)
     }
 
@@ -606,12 +616,12 @@ pub(crate) mod lazy {
         }
     }
 
-    fn step_slot(s: &mut App, drops: DropFlags, invalid_attach: &[bool], tx: &mut Tx) -> PollStep {
+    fn step_slot(s: &mut App, drops: DropFlags, tx: &mut Tx) -> PollStep {
         let st = s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_INPUT_SPLIT);
-        let mut changed = drop_flags(st, drops) | prune_attach(st, invalid_attach);
+        let mut changed = drop_flags(st, drops);
         changed |= drive_requested(st, tx);
         changed |= st.slot.poll(tx);
-        if let Some(module) = st.slot.value().copied() {
+        if let Some(module) = st.slot.value().copied() && crate::workspace::search::unicode_split::wait_settled(schedule_poll_now) {
             let became_ready = st.phase != LoadPhase::Initialized;
             if became_ready {
                 st.phase = LoadPhase::Initialized;
@@ -621,17 +631,15 @@ pub(crate) mod lazy {
             }
             let app_waker = st.lazy.app_waker.take();
             let slash_waker = st.lazy.slash_waker.take();
-            let pending_attach = std::mem::take(&mut st.lazy.pending_attach);
             let pending_suggest = st.lazy.pending_suggest.take();
             let pending_slash = st.lazy.pending_slash.take();
             let dropped_stale = st.lazy.stale_popover.take().is_some();
             return PollStep {
-                changed: changed || became_ready || !pending_attach.is_empty() || pending_suggest.is_some() || pending_slash.is_some() || dropped_stale,
+                changed: changed || became_ready || pending_suggest.is_some() || pending_slash.is_some() || dropped_stale,
                 outcome: Outcome::Ready { became_ready },
                 module: Some(module),
                 app_waker,
                 slash_waker,
-                pending_attach,
                 pending_suggest,
                 pending_slash,
             };
@@ -645,9 +653,7 @@ pub(crate) mod lazy {
                 mark_stale(st)
             } else {
                 st.phase = LoadPhase::Failed { stale: false };
-                let mut dropped = !st.lazy.pending_attach.is_empty();
-                st.lazy.pending_attach.clear();
-                dropped |= st.lazy.pending_slash.take().is_some();
+                let mut dropped = st.lazy.pending_slash.take().is_some();
                 if st.lazy.pending_suggest.as_ref().is_some_and(|p| p.popover_slot().is_none()) {
                     st.lazy.pending_suggest = None;
                     dropped = true;
@@ -663,22 +669,32 @@ pub(crate) mod lazy {
     }
 
     pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-        let Some((needs_step, drops, invalid_attach)) = s.kernel.slots.try_untracked(&COMPOSER_INPUT_SPLIT).map(|st| {
+        let input_changed = poll_input(s, tx);
+        let (attach_changed, uploads_polled) = attach_split::poll_with_status(s, tx);
+        let uploads_changed = if !uploads_polled && ready_module(s).is_none() {
+            attach_split::ready_module(s).is_some_and(|m| (m.poll_uploads)(s, tx))
+        } else {
+            false
+        };
+        input_changed || attach_changed || uploads_changed
+    }
+
+    fn poll_input(s: &mut App, tx: &mut Tx) -> bool {
+        let Some((needs_step, drops)) = s.kernel.slots.try_untracked(&COMPOSER_INPUT_SPLIT).map(|st| {
             let needs_step = st.phase.is_requested()
                 || st.slot.is_loading()
                 || st.slot.is_waiting_retry()
                 || (st.phase != LoadPhase::Initialized && st.slot.value().is_some());
-            let invalid_attach: Vec<bool> = st.lazy.pending_attach.iter().map(|i| !i.is_valid(s)).collect();
-            (needs_step, compute_drops(s, st), invalid_attach)
+            (needs_step, compute_drops(s, st))
         }) else { return false };
         if !needs_step {
-            if !drops.any() && !invalid_attach.iter().any(|&b| b) { return false; }
+            if !drops.any() { return false; }
             let changed = s.kernel.slots.try_get_mut_untracked(&COMPOSER_INPUT_SPLIT)
-                .is_some_and(|st| drop_flags(st, drops) | prune_attach(st, &invalid_attach));
+                .is_some_and(|st| drop_flags(st, drops));
             if changed { s.kernel.slots.touch(&COMPOSER_INPUT_SPLIT); }
             return changed;
         }
-        let step = step_slot(s, drops, &invalid_attach, tx);
+        let step = step_slot(s, drops, tx);
         if step.changed { s.kernel.slots.touch(&COMPOSER_INPUT_SPLIT); }
         match step.outcome {
             Outcome::Pending { loading } => {
@@ -702,18 +718,6 @@ pub(crate) mod lazy {
                         replayed |= (module.poll_commands)(s, tx);
                         crate::tick::record_slash_poll_stamp(s);
                     }
-                    let drop_state = Tracked::untracked(s.composer_ext.attach.queue_tracked()).drop;
-                    if matches!(drop_state, crate::dropzone::Dropzone::Landed | crate::dropzone::Dropzone::Leaving { .. }) {
-                        replayed |= (module.dropzone_poll)(s, tx);
-                    }
-                }
-                let mut replayed_attach = false;
-                for item in step.pending_attach {
-                    replayed_attach |= replay_attach(s, module, item, tx);
-                }
-                if replayed_attach {
-                    replayed = true;
-                    replayed |= (module.poll_uploads)(s, tx);
                 }
                 if let Some(suggest) = step.pending_suggest {
                     replayed |= replay_suggest(s, module, suggest, tx);

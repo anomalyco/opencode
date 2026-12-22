@@ -541,10 +541,30 @@ fn group_entries<'a, S: TimelineHost>(
     render::group_entries_inner(s, p, cx, &mut entries, spec)
 }
 
+fn append_change_summary(out: &mut String, kind: Kind, (add, del): (u64, u64)) {
+    let mut push = |part: &str| {
+        if !part.is_empty() {
+            if !out.is_empty() { out.push(' '); }
+            out.push_str(part);
+        }
+    };
+    match kind {
+        Kind::Add => push(opencode_i18n::t!("ui.patch.action.created")),
+        Kind::Delete => push(opencode_i18n::t!("ui.patch.action.deleted")),
+        Kind::Update => {
+            if add > 0 { push(&format!("+{add}")); }
+            if del > 0 { push(&format!("-{del}")); }
+        }
+    }
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32, bottom: f32, change: Option<El>, has_actions: bool) -> El {
+fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32, bottom: f32, change: (Kind, (u64, u64)), has_actions: bool) -> El {
     let (name, words) = path_name_and_label(p, shown);
+    let mut label = shown.to_owned();
+    append_change_summary(&mut label, change.0, change.1);
+    let change = change_badge(p, change.0, change.1);
     // `apply-patch-file-info` (`patch.tsx:77-105`, `timeline-next.css:89-105`): the change counts
     // follow the file's name, and the grabber sits 4 pt closer to the right edge so its arrows
     // balance the file icon on the left.
@@ -572,7 +592,7 @@ fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32
     row()
         .key(row_key)
         .role("button")
-        .label(shown.to_owned())
+        .label(label)
         .expanded(open)
         .w_full()
         .h(32.0)

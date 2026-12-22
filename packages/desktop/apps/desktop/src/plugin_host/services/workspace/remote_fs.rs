@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+use opencode_kit::async_task::BoxFuture;
 use opencode_kit::client::Server;
 use opencode_plugin_runtime::bindings::{Bytes, TypedCompleter};
 use opencode_plugin_spec as spec;
@@ -149,27 +150,32 @@ fn missing_stat() -> spec::StatResult {
     spec::StatResult { exists: false, is_dir: false, size: 0.0, modified: 0.0 }
 }
 
-async fn fetch_dir_entries(
-    srv: &Server,
-    dir: &str,
-    rel: &str,
+// Outlined behind `BoxFuture` (`+ Send` on native, `!Send`-compatible on `wasm32`) so
+// `try_list_dir` and `try_stat` share one state machine.
+#[inline(never)]
+fn fetch_dir_entries<'a>(
+    srv: &'a Server,
+    dir: &'a str,
+    rel: &'a str,
     limit: Option<usize>,
-) -> Option<Vec<spec::DirEntry>> {
-    let entries = opencode_kit::servers::fs::list_entries(srv, dir, rel).await.ok()??;
-    let cap = limit.map_or(entries.len(), |n| entries.len().min(n));
-    let mut out = Vec::with_capacity(cap);
-    for (raw_path, is_dir) in entries.into_iter().take(cap) {
-        // `FileSystem.Entry` in the server protocol defines only `path` and `type`.
-        let trimmed = raw_path.trim();
-        if trimmed.is_empty() {
-            continue;
+) -> BoxFuture<'a, Option<Vec<spec::DirEntry>>> {
+    Box::pin(async move {
+        let entries = opencode_kit::servers::fs::list_entries(srv, dir, rel).await.ok()??;
+        let cap = limit.map_or(entries.len(), |n| entries.len().min(n));
+        let mut out = Vec::with_capacity(cap);
+        for (raw_path, is_dir) in entries.into_iter().take(cap) {
+            // `FileSystem.Entry` in the server protocol defines only `path` and `type`.
+            let trimmed = raw_path.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm = normalize_path(trimmed).trim_matches('/').to_owned();
+            let name = norm.rsplit('/').next().unwrap_or_default().to_owned();
+            if name.is_empty() {
+                continue;
+            }
+            out.push(spec::DirEntry { name, path: norm, is_dir, size: 0.0, modified: 0.0 });
         }
-        let norm = normalize_path(trimmed).trim_matches('/').to_owned();
-        let name = norm.rsplit('/').next().unwrap_or_default().to_owned();
-        if name.is_empty() {
-            continue;
-        }
-        out.push(spec::DirEntry { name, path: norm, is_dir, size: 0.0, modified: 0.0 });
-    }
-    Some(out)
+        Some(out)
+    })
 }

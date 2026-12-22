@@ -28,7 +28,16 @@ pub fn tab_label<H: TerminalSurfaceHost + 'static>(
     title: &str,
     active: bool,
 ) -> El {
-    let field = rename::field::<H>(s, p, id);
+    let field = {
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::split_bridge::rename_field::<H>(s, p, id)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            rename::field::<H>(s, p, id)
+        }
+    };
     let (rename_id, menu_id) = (id.to_owned(), id.to_owned());
     let (drag_key, drag_title) = (panel_key(id), title.to_owned());
     let shown = active && s.is_side_focused();
@@ -36,7 +45,12 @@ pub fn tab_label<H: TerminalSurfaceHost + 'static>(
         .gap(6.0)
         .center_y()
         .min_w(0.0)
-        .on_secondary_press(move |s: &mut H, press: PointerPress, tx: &mut Tx| rename::menu(s, &menu_id, press, tx))
+        .on_secondary_press(move |s: &mut H, press: PointerPress, tx: &mut Tx| {
+            #[cfg(target_arch = "wasm32")]
+            crate::split_bridge::rename_menu(s, &menu_id, press, tx);
+            #[cfg(not(target_arch = "wasm32"))]
+            rename::menu(s, &menu_id, press, tx);
+        })
         // At the strip's narrowest the glyph gives way with the title, each by its share of
         // their width, as Desktop's `<Icon>` and `truncate` span shrink in their flex row: a
         // 72-wide tab shows a dot and "C…".
@@ -51,7 +65,12 @@ pub fn tab_label<H: TerminalSurfaceHost + 'static>(
                 .max_w(160.0)
                 .shrink()
                 .opacity(if field.is_some() { 0.0 } else { 1.0 })
-                .on_double_press(move |s: &mut H, tx: &mut Tx| rename::start(s, &rename_id, rename::Source::Pointer, tx))
+                .on_double_press(move |s: &mut H, tx: &mut Tx| {
+                    #[cfg(target_arch = "wasm32")]
+                    crate::split_bridge::rename_start(s, &rename_id, rename::Source::Pointer, tx);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    rename::start(s, &rename_id, rename::Source::Pointer, tx);
+                })
                 // The title takes the press for its double-click, so it carries the tab's drag too:
                 // the whole tab drags, as Desktop's does.
                 .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| s.side_tab_gesture(&drag_key, &drag_title, true, shown, d, tx)),
@@ -86,8 +105,11 @@ pub fn on_focus(host: &mut dyn TerminalSurfaceHost, session_id: &str, tab_id: &s
         .is_some_and(|ws| ws.tabs.iter().any(|t| t.id == tab_id) && ws.active.as_deref() != Some(tab_id));
     if needs_select {
         if let Some(ws) = host.terminal_mut().workspaces.get_mut(&wk) {
+            ws.tabs.iter().for_each(|t| t.retained.clear_held_keys());
             ws.active = Some(tab_id.to_owned());
         }
+        #[cfg(target_arch = "wasm32")]
+        crate::split_bridge::cancel_on_tab_change(&wk);
         let _ = touch_keys::reset_ctrl_latch(host);
         persist::queue_terminal_save(host);
     }
@@ -97,7 +119,17 @@ pub fn on_focus(host: &mut dyn TerminalSurfaceHost, session_id: &str, tab_id: &s
 }
 
 pub fn poll_panel(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
-    poll_asked(host, tx) | rename::poll(host, tx) | poll::poll_terminal(host, tx) | crate::grid::poll_edge_scroll(host, tx)
+    let renamed = {
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::split_bridge::rename_poll(host, tx)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            rename::poll(host, tx)
+        }
+    };
+    poll_asked(host, tx) | renamed | poll::poll_terminal(host, tx) | crate::grid::poll_edge_scroll(host, tx)
 }
 
 fn close_focused_terminal_tab(host: &mut dyn TerminalSurfaceHost, id: &str, tx: &mut Tx) {
@@ -174,6 +206,13 @@ pub(crate) fn key_terminal_in(
     else {
         return false;
     };
+    #[cfg(target_arch = "wasm32")]
+    if !force_send
+        && opencode_ui::keymap::is_bare_escape(ev, tx)
+        && crate::split_bridge::cancel_pending_ephemeral(host, tx)
+    {
+        return true;
+    }
     host.speech_terminal_key(&wk, &id);
 
     let leader_active = host.terminal_leader_key().is_some();
@@ -219,7 +258,7 @@ pub(crate) fn key_terminal_in(
         let Some(tab) = ws.tabs.iter().find(|t| t.id == id) else { return false };
         let rows = tab.session.snapshot().rows.max(1);
         input::dispatch_key(
-            &tab.session,
+            tab,
             tab.backend.fixture_stream().map(|st| (st, ws.directory.as_str())),
             ev,
             input::DispatchCtx {
@@ -256,6 +295,64 @@ pub(crate) fn key_terminal_in(
             true
         }
     }
+}
+
+fn ws_active_matches(host: &dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str) -> bool {
+    host.terminal_untracked()
+        .workspaces
+        .get(ws_key)
+        .and_then(|ws| ws.active.as_deref().or_else(|| ws.tabs.first().map(|t| t.id.as_str())))
+        == Some(tab_id)
+}
+
+/// Forwards a key-up event as Kitty `KeyAction::Release` when `(ws_key, tab_id)` still owns the
+/// press, retains keyboard focus, and has `report_event_types` enabled. Never touches scroll,
+/// selection, blink, speech, or the touch-bar `Ctrl` latch, and returns `false` when unhandled so
+/// ancestor release listeners (such as dictation hold-to-talk) still observe the event.
+pub(crate) fn key_up_terminal_in(
+    host: &mut dyn TerminalSurfaceHost,
+    ws_key: &str,
+    tab_id: &str,
+    narrow: bool,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+) -> bool {
+    if ops::terminal_tab_untracked(host, ws_key, tab_id)
+        .is_none_or(|tab| tab.retained.held_keys_empty())
+    {
+        return false;
+    }
+    let focused_here = tx.focused() == Some(grid::SCREEN_KEY)
+        && !host.is_window_blurred()
+        && if host.is_story_stage() {
+            host.terminal_untracked().story.is_focused()
+                && ws_key == host.story_workspace_key()
+                && ws_active_matches(host, ws_key, tab_id)
+        } else if narrow {
+            host.narrow_terminal_active()
+                && !host.is_composer_focused()
+                && ops::active_terminal_workspace_key(host).as_deref() == Some(ws_key)
+                && ws_active_matches(host, ws_key, tab_id)
+        } else {
+            terminal_focus(host).is_some_and(|(wk, id)| wk == ws_key && id == tab_id)
+        };
+    if !focused_here {
+        if let Some(tab) = ops::terminal_tab_untracked(host, ws_key, tab_id) {
+            tab.retained.clear_held_keys();
+        }
+        return false;
+    }
+    let option_meta = host.terminal_option_meta();
+    let platform = tx.key_platform();
+    let Some(tab) = ops::terminal_tab_untracked(host, ws_key, tab_id) else {
+        return false;
+    };
+    let Some(ki) = input::take_release_key(tab, ev, option_meta, platform, tx) else {
+        return false;
+    };
+    tab.session.send_key(ki);
+    tx.live_only();
+    true
 }
 
 pub fn ime_terminal(host: &mut dyn TerminalSurfaceHost, ime: &Ime) -> bool {
@@ -614,6 +711,12 @@ pub(crate) fn remove_exited_pty_in(host: &mut dyn TerminalSurfaceHost, wk: Optio
                     affected_active = true;
                 }
                 ws.tabs.remove(idx);
+                #[cfg(target_arch = "wasm32")]
+                if was_effective_active {
+                    crate::split_bridge::cancel_on_tab_change(k);
+                } else {
+                    crate::split_bridge::cancel_for_tab(k, pty_id);
+                }
                 if was_active {
                     ws.active = if idx > 0 {
                         ws.tabs.get(idx - 1).map(|t| t.id.clone())

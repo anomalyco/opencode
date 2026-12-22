@@ -7,6 +7,7 @@
 use serde_json::Value;
 
 use super::{Server, encode_component};
+use crate::async_task::BoxFuture;
 use crate::machine_path;
 use crate::wire_error::{WireError, WireKind};
 
@@ -47,9 +48,20 @@ impl Server {
     /// Requests a signed read URL for machine file `path` so media players can stream range
     /// requests on password-protected servers without embedding credentials (`opencode#68279`).
     pub async fn machine_file_ticket(&self, path: &str) -> Result<MachineFileTicket, WireError> {
-        let req = route("ticket", path);
-        let res = self.write("POST", &req, None).await;
-        finish_machine_file_ticket(self, &req, res)
+        self.machine_file_ticket_boxed(path).await
+    }
+
+    // Cold machine-file methods are outlined behind `BoxFuture` (`Pin<Box<dyn Future>>`, `+ Send`
+    // on native, `!Send`-compatible on `wasm32`) to keep duplicated `Server` HTTP futures out of
+    // callers.
+    #[cold]
+    #[inline(never)]
+    fn machine_file_ticket_boxed<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<MachineFileTicket, WireError>> {
+        Box::pin(async move {
+            let req = route("ticket", path);
+            let res = self.write("POST", &req, None).await;
+            finish_machine_file_ticket(self, &req, res)
+        })
     }
 
     /// Probes a signed read URL with `HEAD` without `Authorization`, matching how a media
@@ -81,22 +93,44 @@ impl Server {
 
     /// Machine file `path`'s bytes.
     pub async fn machine_file(&self, path: &str) -> Result<Vec<u8>, WireError> {
-        self.get_bytes(&machine_file_route(path)).await
+        self.machine_file_boxed(path).await
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn machine_file_boxed<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>, WireError>> {
+        Box::pin(async move { self.get_bytes(&machine_file_route(path)).await })
     }
 
     /// Machine file `path`'s bytes up to `limit` bytes (for large binary viewers such as PDFs).
     pub async fn machine_file_with_limit(&self, path: &str, limit: u64) -> Result<Vec<u8>, WireError> {
-        self.get_bytes_with_limit(&machine_file_route(path), limit).await
+        self.machine_file_with_limit_boxed(path, limit).await
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn machine_file_with_limit_boxed<'a>(&'a self, path: &'a str, limit: u64) -> BoxFuture<'a, Result<Vec<u8>, WireError>> {
+        Box::pin(async move { self.get_bytes_with_limit(&machine_file_route(path), limit).await })
     }
 
     /// Machine folder `path`'s entries: each one's machine path and whether it's a folder.
     pub async fn machine_files(&self, path: &str) -> Result<Vec<(String, bool)>, WireError> {
-        let req = route("list", path);
-        let res = self.get(&req).await;
-        drop(req);
-        finish_machine_files(res)
+        self.machine_files_boxed(path).await
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn machine_files_boxed<'a>(&'a self, path: &'a str) -> BoxFuture<'a, MachineFilesResult> {
+        Box::pin(async move {
+            let req = route("list", path);
+            let res = self.get(&req).await;
+            drop(req);
+            finish_machine_files(res)
+        })
     }
 }
+
+type MachineFilesResult = Result<Vec<(String, bool)>, WireError>;
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn finish_machine_file_ticket(

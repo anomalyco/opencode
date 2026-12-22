@@ -1484,7 +1484,6 @@ declare module "opencode:plugin" {
       model_promotions?: boolean
       model_speeds?: boolean
       full_codemode?: boolean
-      codemode_wait?: boolean
       subagent_join?: boolean
       codemode_repl?: boolean
       codemode_shell_timeout?: boolean
@@ -1495,9 +1494,9 @@ declare module "opencode:plugin" {
       opencode_api?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
+      litellm_gateways?: boolean
       portkey?: boolean
       bifrost?: boolean
-      identity_status?: boolean
       browser_stream_tunnel?: boolean
       rich_media?: boolean
       mcp_apps?: boolean

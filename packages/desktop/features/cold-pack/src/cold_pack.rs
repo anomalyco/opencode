@@ -54,9 +54,9 @@ use super::driver::{WasmPackGateEffect, WasmPackGateEvent, step_wasm_pack_gate};
 #[cfg(not(target_arch = "wasm32"))]
 use super::host::NativePackGate;
 use super::host::{ColdPackHost, Fingerprint, PackGuard, PageAction, SessionGuard, UnpackSync};
-use super::inspect::{
-    ColdPackInspector, TranscriptPackClass, has_running_descendant, is_line_draining,
-};
+#[cfg(target_arch = "wasm32")]
+use super::inspect::has_running_descendant;
+use super::inspect::{ColdPackInspector, TranscriptPackClass, is_line_draining};
 use super::near_top::due_row_cold_chunk;
 
 /// Hot message window kept uncompressed on idle background tabs (`0.00 ms` instant tab switch).
@@ -143,10 +143,18 @@ pub(super) fn cold_pack_wake_key(server: &ServerKey) -> WakeKey {
 /// Returns `true` while the active session `aid` has live, pending, unsettled, or line-draining
 /// work so `TabIdle::Active::idle_since` keeps resetting in both loaded and unloaded `wasm32`
 /// paths instead of skipping the `ACTIVE_IDLE` cooldown once the chunk loads.
+#[cfg(target_arch = "wasm32")]
 pub(super) fn active_busy(host: &dyn ColdPackHost, aid: &str) -> bool {
+    active_busy_with(host, aid, || {
+        let refs = host.refs();
+        has_running_descendant(refs.sessions, refs.running, aid)
+    })
+}
+
+fn active_busy_with(host: &dyn ColdPackHost, aid: &str, has_descendant: impl FnOnce() -> bool) -> bool {
     let refs = host.refs();
     refs.running.contains(aid)
-        || has_running_descendant(refs.sessions, refs.running, aid)
+        || has_descendant()
         || host.session_guard(aid, SessionGuard::HasPendingStart)
         || refs.transcripts.get(aid).is_some_and(|t| {
             t.busy()
@@ -453,19 +461,23 @@ pub(super) fn poll_cold_pack_impl(host: &mut dyn ColdPackHost, tx: &mut Tx) -> b
 
     let active_id: Option<String> = host.refs().active_session.map(str::to_owned);
     let unpacked = host.sync_unpacked(now, UNPACK_GRACE, UnpackSync::Collect);
-    {
+    let (chosen, mut next_due) = {
         let host: &dyn ColdPackHost = host;
         let refs = host.refs();
-        let busy = active_id.as_deref().is_some_and(|aid| active_busy(host, aid));
+        let active_ref = active_id.as_deref();
+        let inspector = ColdPackInspector::capture_with_active(host, active_ref);
+        let busy = active_ref.is_some_and(|aid| {
+            active_busy_with(host, aid, || inspector.has_running_descendant(aid))
+        });
         let mut driver = refs.driver.borrow_mut();
         for (id, at) in unpacked {
-            let is_active = active_id.as_deref() == Some(id.as_str());
+            let is_active = active_ref == Some(id.as_str());
             driver.note_unpacked(id, at, is_active);
         }
-        driver.sync_idle(refs.transcripts, active_id.as_deref(), busy, now);
-    }
-
-    let (chosen, mut next_due) = pick_cold_candidate(host, active_id.as_deref(), now);
+        driver.sync_idle(refs.transcripts, active_ref, busy, now);
+        drop(driver);
+        pick_cold_candidate(host, &inspector, active_ref, now)
+    };
     let mut active_packed = false;
     #[cfg(target_arch = "wasm32")]
     let chosen = match chosen {
@@ -691,11 +703,11 @@ fn apply_chunk(
 
 fn pick_cold_candidate(
     host: &dyn ColdPackHost,
+    inspector: &ColdPackInspector<'_>,
     active_id: Option<&str>,
     now: Instant,
 ) -> (Option<Candidate>, Option<Instant>) {
     let transcripts = host.refs().transcripts;
-    let inspector = ColdPackInspector::capture_with_active(host, active_id);
     let mut best_bg: Option<Candidate> = None;
     let mut active_cand: Option<Candidate> = None;
     let mut next_due: Option<Instant> = None;

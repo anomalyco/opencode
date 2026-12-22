@@ -12,7 +12,7 @@ use rune::{El, Icon, KeyEvent, Tx, row};
 use self::parts::{
     build_actions_row, build_full_slot, build_left_column, build_pending_actions, build_row_shell,
     finish_row_offset, handle_face, icon_button_face, marker, prepare_queue_row, steer_button_face,
-    words_body,
+    words_ink,
 };
 use super::super::QueueHost;
 use super::super::machine::Queue;
@@ -95,20 +95,7 @@ fn edit_button_face(
     editing: bool,
     words_opacity: rune::live::Binding<f32>,
 ) -> El {
-    let edit_ink = words_body(
-        p,
-        r,
-        dim,
-        counts,
-        row()
-            .key("ink")
-            .transition(rune::Transition::none())
-            .shrink()
-            .min_w(0.0)
-            .inert()
-            .a11y_hidden()
-            .live_opacity(words_opacity),
-    );
+    let edit_ink = words_ink(p, r, dim, counts, words_opacity);
     let edit_btn = row()
         .key("edit")
         .transition(rune::Transition::none())
@@ -298,11 +285,13 @@ fn queue_row_inner(
         )
     };
 
+    let active = st.editing || prep.flying || st.lifted || st.offset != 0.0;
     let row_el = ops.wire_focus_within(
         build_row_shell(
             p,
             st.key,
             st.editing,
+            active,
             prep.hover_entry,
             full_slot,
             left,

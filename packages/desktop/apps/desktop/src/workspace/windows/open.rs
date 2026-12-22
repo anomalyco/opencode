@@ -716,9 +716,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
                     } else {
                         s.workspace_panes.browser.host.shutdown_sidecar();
                     }
-                    if let Ok(mut h) = s.workspace_panes.browser.history.try_borrow_mut() {
-                        *h = None;
-                    }
+                    crate::plugin_host::native::browser::history::flush_on_quit(s);
                 }
             }
             crate::plugin_host::dispose_window(s, opencode_plugin_spec::DisposeReason::Quit);
@@ -750,9 +748,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
                 } else {
                     s.workspace_panes.browser.host.shutdown_sidecar();
                 }
-                if let Ok(mut h) = s.workspace_panes.browser.history.try_borrow_mut() {
-                    *h = None;
-                }
+                crate::plugin_host::native::browser::history::flush_on_quit(s);
             }
             crate::plugin_host::dispose_window(
                 s,
@@ -787,6 +783,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
         spec.options.min_size = Some((420.0, 360.0));
     }
     spec = super::placement::apply_frame(spec, frame, wayland);
+    if life == super::life::Life::Torn { spec = super::tear::configure_preview(spec); }
     #[cfg(target_os = "linux")]
     if wayland {
         spec = spec.on_window_geometry(App::on_window_geometry);

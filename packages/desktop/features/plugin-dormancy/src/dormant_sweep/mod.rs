@@ -1,6 +1,6 @@
 //! Periodic active-window dormancy sweep and busy/visibility guards for bundled plugins.
 //!
-//! Runs both from `App::on_rest` ([`sleep_unused`], sleeping all non-busy bundled plugins on Home)
+//! Runs both from `App::on_rest` ([`sleep_unused`], sleeping all non-busy, non-visible bundled plugins)
 //! and once per active sweep cadence inside `lifecycle::poll` ([`poll_active_sleep`], putting at
 //! most [`MAX_SLEEP_PER_SWEEP`] unused, non-busy, cold bundled plugin VM to sleep after its grace
 //! window, with zero idle wake timers so `App::on_rest` remains undisturbed).
@@ -101,11 +101,14 @@ pub fn sleep_recorded(host: &mut dyn PluginDormancyHost, id: &str) -> bool {
     true
 }
 
-/// A window at rest showing no session (`App::rest`): sleeps every non-busy bundled plugin's
-/// private window half using its recorded contributions so commands, keys, and menus stay listed.
-/// Process-wide `app_half` VMs stay alive while another live window exists or while they hold
-/// active work (`app_half_busy`, including `pairing` holding `Power.KeepAwake`).
+/// A window at rest (`App::rest`): sleeps the private window half of every non-busy bundled plugin
+/// not currently shown in the window, using its recorded contributions so commands, keys, and menus
+/// stay listed. Process-wide `app_half` VMs stay alive while another live window exists or while
+/// they hold active work (`app_half_busy`, including `pairing` holding `Power.KeepAwake`).
 pub fn sleep_unused(host: &mut dyn PluginDormancyHost) {
+    if host.query(HostQuery::EventsPendingUntracked) {
+        return;
+    }
     host.warmth_untracked().reset_sweep();
     let now = host.clock_secs(HostClock::Window);
     let count = host.scalar(HostU64::PluginCount(ReadMode::Tracked)) as usize;
@@ -117,14 +120,27 @@ pub fn sleep_unused(host: &mut dyn PluginDormancyHost) {
         })
         .collect();
     for (i, id) in running {
-        if busy(host, i, &id)
-            || host.query(HostQuery::HasVisibleTitlebarItem { index: i, id: &id })
-            || settings::shown_on_active_settings_page(host, i, &id)
-        {
+        if busy(host, i, &id) {
             continue;
         }
         let Some(hash) = host.plugin_record_hash(i, ReadMode::Tracked) else { continue };
-        let Some(record) = record_for(host, &id, &hash) else { continue };
+        let ro: &dyn PluginDormancyHost = host;
+        let record = if let Some(record) = kept_record(ro, ReadMode::Untracked, &id, &hash) {
+            if shown_in_window(ro, i, &id, record) {
+                continue;
+            }
+            record.clone()
+        } else {
+            let Some(record) = record_for(host, &id, &hash) else { continue };
+            if shown_in_window(host, i, &id, &record) {
+                continue;
+            }
+            record
+        };
+        // Only mark the routed session confirmed empty when `goal` slept on a visible composer.
+        if id == "goal" && !host.query(HostQuery::SettingsOpen) {
+            host.run(DormancyAction::NoteGoalSlept);
+        }
         sleep_one(host, i, &id, record, now, "nothing shows it");
     }
     reclaim_orphaned_app_halves(host);

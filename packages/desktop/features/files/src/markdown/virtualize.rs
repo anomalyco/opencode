@@ -11,14 +11,14 @@ mod row;
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::markdown_mark;
-use rune::{El, GrowthSpec, Tx, col, memo};
-use rustc_hash::FxHashSet;
+use rune::{El, GrowthSpec, Tx, col, el, memo};
 
 pub(super) use self::copy::format_plain_range;
 use self::copy::truncated_copy_fallback;
@@ -26,7 +26,7 @@ use super::cache::{self, DocRecall, HeightTable, MountGuard, PreparedDoc, Virtua
 use super::index::fences::FenceSyntaxCache;
 use super::index::{RowEntry, VirtualDoc};
 use super::tables::TablePlanCache;
-use super::{MdView, PropertiesShown, ReadFrame, ReadWidth, build_markdown_slice, heading_key, scroll_key};
+use super::{MarkdownHost, MdView, PropertiesShown, ReadFrame, ReadWidth, build_markdown_slice, heading_key, scroll_key};
 use crate::FilesHost;
 
 /// Default uniform fallback row height before per-row lower-bound estimates are queried.
@@ -40,7 +40,7 @@ struct SharedRowCtx {
     sid: String,
     path: String,
     base: Rc<str>,
-    found: Rc<FxHashSet<String>>,
+    found: Rc<HashSet<String>>,
     pal: Pal,
     read_w: f32,
     width: ReadWidth,
@@ -74,7 +74,7 @@ fn compute_style_stamp(p: &Pal, env_stamp: u64, width: ReadWidth) -> u64 {
         env_stamp,
         width,
         opencode_i18n::locale().id(),
-        crate::link_tip::version(),
+        super::link_tip_version(),
         (
             rune_kit::syntax::web_ready_generation(),
             rune_kit::mermaid::web_ready_generation(),
@@ -149,9 +149,11 @@ fn estimate_virtual_row(
 }
 
 #[inline(never)]
-fn stack_base(vdoc: &VirtualDoc) -> El {
+fn stack_base(vdoc: &VirtualDoc, path: &str) -> El {
     let base = col()
         .key(vdoc.list_key())
+        .role("document")
+        .label(path.to_owned())
         .w_full()
         .selection_group(true)
         .virtual_selection_skip_eager(true)
@@ -231,15 +233,14 @@ mod body_ops {
     use rune::El;
 
     use super::{
-        DEFAULT_BLOCK_ESTIMATE, PropertiesShown, VirtualAttach, estimate_virtual_row,
+        DEFAULT_BLOCK_ESTIMATE, MarkdownHost, PropertiesShown, VirtualAttach, estimate_virtual_row,
         render_virtual_row,
     };
-    use crate::FilesHost;
     use crate::frontmatter::Property;
 
     pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
 
-    pub(super) const fn wire<H: FilesHost + 'static>() -> Wire<H> {
+    pub(super) const fn wire<H: MarkdownHost>() -> Wire<H> {
         Wire(PhantomData)
     }
 
@@ -250,7 +251,7 @@ mod body_ops {
 
     const _: Option<&dyn BodyOps> = None;
 
-    impl<H: FilesHost + 'static> BodyOps for Wire<H> {
+    impl<H: MarkdownHost> BodyOps for Wire<H> {
         fn attach_virtual(&self, stack: El, a: VirtualAttach) -> El {
             let count = a.vdoc.rows.len();
             let (key_vdoc, est_vdoc) = (Rc::clone(&a.vdoc), Rc::clone(&a.vdoc));
@@ -282,7 +283,7 @@ mod body_ops {
         }
 
         fn frontmatter(&self, p: &Pal, sid: &str, path: &str, list: &[Property], shown: PropertiesShown) -> El {
-            crate::frontmatter::view::<H>(p, sid, path, list, shown)
+            super::super::frontmatter_view::<H>(p, sid, path, list, shown)
         }
     }
 }
@@ -293,7 +294,7 @@ fn build_body_inner(ops: &dyn body_ops::BodyOps, a: BodyArgs<'_>) -> El {
     let mount_guard = a.slot.recall.acquire_mount();
     let ctx = prepare_body_ctx(a.p, a.sid, a.path, a.paths, a.slot, a.frame);
     let stack = ops.attach_virtual(
-        stack_base(&vdoc),
+        stack_base(&vdoc, a.path),
         VirtualAttach {
             vdoc: Rc::clone(&vdoc),
             heights: Rc::clone(&a.slot.heights),
@@ -314,7 +315,7 @@ fn build_body_inner(ops: &dyn body_ops::BodyOps, a: BodyArgs<'_>) -> El {
 /// Builds the virtualized Markdown body (with optional leading frontmatter properties) inside the
 /// outer reading column.
 #[inline]
-pub(super) fn build_body<H: FilesHost + 'static>(
+pub(super) fn build_body<H: MarkdownHost>(
     p: &Pal,
     sid: &str,
     path: &str,
@@ -423,7 +424,7 @@ fn prepare_virtual_row(
         .then(|| body_str.and_then(|body| body.get(row_meta.src_range())))
         .flatten();
     let row_pictures = (vdoc.images && row_slice.is_some_and(super::index::writes_image))
-        .then(|| super::FilePictures::new(host, &ctx.sid))
+        .then(|| super::file_pictures(host, &ctx.sid))
         .flatten();
     let diagram_shown = row_slice.and_then(|slice| super::shown_diagram(host, slice));
     let (collect_math, math_stamp) = if !vdoc.math {
@@ -558,7 +559,7 @@ fn wrap_virtual_row_shell(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_virtual_row<H: FilesHost + 'static>(
+fn render_virtual_row<H: MarkdownHost>(
     host: &H,
     ctx: &SharedRowCtx,
     vdoc: &Rc<VirtualDoc>,
@@ -568,6 +569,7 @@ fn render_virtual_row<H: FilesHost + 'static>(
     fences: &Rc<RefCell<FenceSyntaxCache>>,
     row_idx: usize,
 ) -> El {
+    let Some(host) = super::as_host(host) else { return el() };
     row::render_virtual_row_inner(
         host,
         row::RowArgs { ctx, vdoc, heights, recall, fences, row_idx },
@@ -677,7 +679,7 @@ fn prepare_panel_scroller(p: &Pal, sid: &str, path: &str, body: El, width: ReadW
 /// Wraps `body` inside the single `scroller(scroll_key)` owner (either the raised `page` sheet
 /// with `stable_gutter` or the standard panel scroller), attaching reading-anchor restoration when
 /// `virtual_slot` is active.
-pub(super) fn wrap_scroller<H: FilesHost + 'static>(
+pub(super) fn wrap_scroller<H: MarkdownHost>(
     p: &Pal,
     sid: &str,
     path: &str,

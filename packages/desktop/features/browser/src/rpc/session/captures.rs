@@ -19,6 +19,18 @@ pub(in super::super) const MAX_GLOBAL_IDLE_CAPTURE_BYTES: usize = 16 * 1024 * 10
 /// sweeps across all non-protected live and preserved captures (4 MiB).
 pub(in super::super) const MAX_REST_IDLE_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 
+/// Best-effort combined retained `TabDiagnostics` ceiling across all live sessions while active
+/// before oldest non-protected tab diagnostics are trimmed (8 MiB). Active-family, busy, and
+/// sessions with in-flight `active_commands` or `fetch_aborts` are never trimmed under this
+/// ceiling.
+pub(in super::super) const MAX_ACTIVE_DIAGNOSTICS_BYTES: usize = 8 * 1024 * 1024;
+
+/// Tighter best-effort combined retained `TabDiagnostics` ceiling enforced on `Maintenance` and
+/// `FullRest` sweeps across all live sessions (2 MiB). Non-protected tabs are trimmed oldest-first
+/// before idle protected tabs are trimmed down to the ceiling, preserving the focused tab last;
+/// sessions with in-flight `active_commands` or `fetch_aborts` are skipped.
+pub(in super::super) const MAX_REST_DIAGNOSTICS_BYTES: usize = 2 * 1024 * 1024;
+
 /// Maximum number of cold offscreen sessions whose captures are stashed across idle pruning.
 const MAX_PRESERVED_CAPTURE_SESSIONS: usize = 64;
 
@@ -297,13 +309,37 @@ pub(in super::super) fn is_idle_evictable(att: &SessionAttachment) -> bool {
         && att.captures.values().any(|v| !v.is_empty())
 }
 
-/// Enforces [`MAX_GLOBAL_IDLE_CAPTURE_BYTES`] across all live and preserved sessions.
+/// Whether `att` retains non-empty diagnostics and has no in-flight `active_commands` or pending
+/// `fetch_aborts` blocking eviction (shared by `prune_diagnostics_to_budget`,
+/// [`trim_cold_captures`], and `stamp::step4_quiet`).
+pub(in super::super) fn is_diagnostics_evictable(att: &SessionAttachment) -> bool {
+    att.active_commands.is_empty()
+        && att.fetch_aborts.is_empty()
+        && att.diagnostics.values().any(|d| d.estimated_bytes() > 0)
+}
+
+/// Enforces [`MAX_GLOBAL_IDLE_CAPTURE_BYTES`] across all live and preserved sessions and
+/// [`MAX_ACTIVE_DIAGNOSTICS_BYTES`] across non-protected live tab diagnostics.
 pub(in super::super) fn prune_idle_captures(
     sessions: &mut BTreeMap<(ServerKey, String), SessionAttachment>,
     preserved: &mut BTreeMap<(ServerKey, String), PreservedSessionCaptures>,
-    is_protected: impl FnMut(&ServerKey, &str) -> bool,
+    mut is_protected: impl FnMut(&ServerKey, &str) -> bool,
 ) -> bool {
-    prune_captures_to_budget(sessions, preserved, MAX_GLOBAL_IDLE_CAPTURE_BYTES, is_protected)
+    let pruned_captures = prune_captures_to_budget(
+        sessions,
+        preserved,
+        MAX_GLOBAL_IDLE_CAPTURE_BYTES,
+        &mut is_protected,
+    );
+    let pruned_diagnostics = prune_diagnostics_to_budget(
+        sessions,
+        MAX_ACTIVE_DIAGNOSTICS_BYTES,
+        false,
+        None,
+        &[],
+        is_protected,
+    );
+    pruned_captures || pruned_diagnostics
 }
 
 /// Enforces `budget` across all live (`sessions`) and cold (`preserved`) sessions by evicting the
@@ -372,29 +408,136 @@ pub(in super::super) fn prune_captures_to_budget(
     pruned
 }
 
+fn is_protected_session(
+    app: &dyn BrowserRpcHost,
+    active_server: &ServerKey,
+    active_root: Option<&str>,
+    srv: &ServerKey,
+    sid: &str,
+) -> bool {
+    if srv == active_server {
+        active_root == Some(app.panel_root(sid))
+            || app.session_busy(sid)
+            || app.subtree_busy(sid)
+    } else {
+        super::super::reconcile::session_running_on(app, srv, sid)
+    }
+}
+
+pub(in super::super) fn diagnostics_bytes(sessions: &BTreeMap<(ServerKey, String), SessionAttachment>) -> usize {
+    sessions
+        .values()
+        .flat_map(|att| att.diagnostics.values())
+        .fold(0usize, |acc, d| acc.saturating_add(d.estimated_bytes()))
+}
+
+struct DiagCandidate {
+    protected: bool,
+    focused: bool,
+    visible: bool,
+    last_activity: Instant,
+    key: (ServerKey, String),
+    tab_id: u64,
+    bytes: usize,
+}
+
+/// Enforces `budget` across all live sessions' `TabDiagnostics` oldest-first: non-protected tabs
+/// before protected tabs (when `trim_protected` is true), unfocused/hidden before visible/focused,
+/// ordered by oldest `last_activity` with deterministic `(session_key, tab_id)` tie-breakers so
+/// `FxHashMap` iteration order never governs eviction. Sessions with in-flight `active_commands`
+/// or `fetch_aborts` are skipped so queued or running RPC reads never lose a hop mid-command.
+fn prune_diagnostics_to_budget(
+    sessions: &mut BTreeMap<(ServerKey, String), SessionAttachment>,
+    budget: usize,
+    trim_protected: bool,
+    focused_tab: Option<u64>,
+    visible_tabs: &[u64],
+    mut is_protected: impl FnMut(&ServerKey, &str) -> bool,
+) -> bool {
+    let mut total = diagnostics_bytes(sessions);
+    if total <= budget {
+        return false;
+    }
+
+    let mut candidates: Vec<DiagCandidate> = Vec::new();
+    for (key, att) in sessions.iter() {
+        if !is_diagnostics_evictable(att) {
+            continue;
+        }
+        let protected = is_protected(&key.0, key.1.as_str());
+        if protected && !trim_protected {
+            continue;
+        }
+        for (&tab_id, diag) in &att.diagnostics {
+            let bytes = diag.estimated_bytes();
+            if bytes == 0 {
+                continue;
+            }
+            candidates.push(DiagCandidate {
+                protected,
+                focused: focused_tab == Some(tab_id),
+                visible: visible_tabs.contains(&tab_id),
+                last_activity: att.last_activity,
+                key: key.clone(),
+                tab_id,
+                bytes,
+            });
+        }
+    }
+    if candidates.is_empty() {
+        return false;
+    }
+
+    // `(key, tab_id)` is unique per entry, so unstable sort stays fully deterministic.
+    candidates.sort_unstable_by(|a, b| {
+        a.protected
+            .cmp(&b.protected)
+            .then_with(|| a.focused.cmp(&b.focused))
+            .then_with(|| a.visible.cmp(&b.visible))
+            .then_with(|| a.last_activity.cmp(&b.last_activity))
+            .then_with(|| a.key.cmp(&b.key))
+            .then_with(|| a.tab_id.cmp(&b.tab_id))
+    });
+
+    let mut trimmed = false;
+    for entry in candidates {
+        if total <= budget {
+            break;
+        }
+        let target = entry.bytes.saturating_sub(total - budget);
+        let Some(att) = sessions.get_mut(&entry.key) else { continue };
+        let Some(diag) = att.diagnostics.get_mut(&entry.tab_id) else { continue };
+        let freed = diag.trim_to_bytes(target);
+        if freed > 0 {
+            total = total.saturating_sub(freed);
+            trimmed = true;
+        }
+    }
+    trimmed
+}
+
 /// Trims cold non-protected browser RPC captures (`att.captures` + `preserved_captures`) down to
-/// [`MAX_REST_IDLE_CAPTURE_BYTES`] (`4 MiB`) on `Maintenance` and `FullRest` sweeps, offloading
-/// dropped `Vec<u8>` buffers via `opencode_ui::drop_off_ui`, and releases any stale CPU frame
-/// buffers on already-dropped/frozen/hibernated tabs without dirtying `Tracked<BrowserPane>`.
+/// [`MAX_REST_IDLE_CAPTURE_BYTES`] (`4 MiB`), trims retained live tab diagnostics down to
+/// [`MAX_REST_DIAGNOSTICS_BYTES`] (`2 MiB`, preserving the focused tab last), prunes eligible idle
+/// offscreen text-only RPC attachments via `idle_prune::prune_on_rest`, and releases
+/// stale CPU frame buffers on already-dropped/frozen/hibernated tabs on `Maintenance` and
+/// `FullRest` sweeps without dirtying `Tracked<BrowserPane>` or `BROWSER_RPC` when already within
+/// budget.
 pub fn trim_cold_captures(app: &mut dyn BrowserRpcHost) {
     let _ = app.browser_untracked().host.release_inactive_cpu_frames();
+    let _ = crate::rpc::idle_prune::prune_on_rest(app);
     let active_server = app.active_server().clone();
     let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
-    let needs_trim = {
-        let st = app.rpc_untracked();
+    let (needs_capture_trim, needs_diag_trim) = {
+        let app_ref: &dyn BrowserRpcHost = app;
+        let st = app_ref.rpc_untracked();
         if st.sessions.is_empty() && st.preserved_captures.is_empty() {
             return;
         }
         let is_protected = |srv: &ServerKey, sid: &str| {
-            if *srv == active_server {
-                active_root.as_deref() == Some(app.panel_root(sid))
-                    || app.session_busy(sid)
-                    || app.subtree_busy(sid)
-            } else {
-                super::super::reconcile::session_running_on(app, srv, sid)
-            }
+            is_protected_session(app_ref, &active_server, active_root.as_deref(), srv, sid)
         };
-        let total = st
+        let total_captures = st
             .sessions
             .values()
             .fold(0usize, |acc, att| acc.saturating_add(payload_bytes(&att.captures)))
@@ -403,7 +546,7 @@ pub fn trim_cold_captures(app: &mut dyn BrowserRpcHost) {
                     .values()
                     .fold(0usize, |acc, e| acc.saturating_add(payload_bytes(&e.captures))),
             );
-        total > MAX_REST_IDLE_CAPTURE_BYTES
+        let needs_captures = total_captures > MAX_REST_IDLE_CAPTURE_BYTES
             && (st
                 .preserved_captures
                 .iter()
@@ -411,9 +554,12 @@ pub fn trim_cold_captures(app: &mut dyn BrowserRpcHost) {
                 || st
                     .sessions
                     .iter()
-                    .any(|((srv, sid), att)| is_idle_evictable(att) && !is_protected(srv, sid)))
+                    .any(|((srv, sid), att)| is_idle_evictable(att) && !is_protected(srv, sid)));
+        let needs_diag = diagnostics_bytes(&st.sessions) > MAX_REST_DIAGNOSTICS_BYTES
+            && st.sessions.values().any(is_diagnostics_evictable);
+        (needs_captures, needs_diag)
     };
-    if !needs_trim {
+    if !needs_capture_trim && !needs_diag_trim {
         return;
     }
 
@@ -424,20 +570,28 @@ pub fn trim_cold_captures(app: &mut dyn BrowserRpcHost) {
             std::mem::take(&mut st.preserved_captures),
         )
     };
-    let _ = prune_captures_to_budget(
-        &mut sessions,
-        &mut preserved,
-        MAX_REST_IDLE_CAPTURE_BYTES,
-        |srv, sid| {
-            if *srv == active_server {
-                active_root.as_deref() == Some(app.panel_root(sid))
-                    || app.session_busy(sid)
-                    || app.subtree_busy(sid)
-            } else {
-                super::super::reconcile::session_running_on(app, srv, sid)
-            }
-        },
-    );
+    {
+        let app_ref: &dyn BrowserRpcHost = app;
+        if needs_capture_trim {
+            let _ = prune_captures_to_budget(
+                &mut sessions,
+                &mut preserved,
+                MAX_REST_IDLE_CAPTURE_BYTES,
+                |srv, sid| is_protected_session(app_ref, &active_server, active_root.as_deref(), srv, sid),
+            );
+        }
+        if needs_diag_trim {
+            let host = &app_ref.browser_untracked().host;
+            let _ = prune_diagnostics_to_budget(
+                &mut sessions,
+                MAX_REST_DIAGNOSTICS_BYTES,
+                true,
+                host.focused_tab_id(),
+                host.visible_tabs(),
+                |srv, sid| is_protected_session(app_ref, &active_server, active_root.as_deref(), srv, sid),
+            );
+        }
+    }
     let st = app.rpc_mut();
     st.sessions = sessions;
     st.preserved_captures = preserved;

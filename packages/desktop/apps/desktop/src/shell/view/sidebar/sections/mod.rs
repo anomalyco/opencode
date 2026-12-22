@@ -89,26 +89,26 @@ pub(crate) fn section_block(
     }
     .children(header);
     let Some(rows) = rows else { return block };
-    let mut group = col()
-        .key(format!("sec-rows-{id}"))
-        .w_full()
-        .pt(rows_top);
-    if let Some(color) = rail {
-        group = group
-            .pl(super::section_head::GROUP_INDENT)
-            .child(
-                el().key("group-rail")
-                    .pin(Some(super::section_head::PAD_START + 7.5), Some(4.0), None, Some(5.0 + rows_top))
-                    .w(1.0)
-                    .fill(color)
-                    .a11y_hidden(),
-            );
-    }
     block.child(
-        group
+        rows_column(rows_top, rail)
+            .key(format!("sec-rows-{id}"))
             .children(rows)
             .motion(GLIDE)
             .transition(if created { rune::Transition::none() } else { fold(reduced_motion) }),
+    )
+}
+
+/// The column a section's rows stand in, `rows_top` under its header; with a `rail`, indented
+/// beside it.
+fn rows_column(rows_top: f32, rail: Option<Color>) -> El {
+    let rows = col().w_full().pt(rows_top);
+    let Some(color) = rail else { return rows };
+    rows.pl(super::section_head::GROUP_INDENT).child(
+        el().key("group-rail")
+            .pin(Some(super::section_head::PAD_START + 7.5), Some(4.0), None, Some(5.0 + rows_top))
+            .w(1.0)
+            .fill(color)
+            .a11y_hidden(),
     )
 }
 
@@ -143,12 +143,20 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     } else {
         None
     };
-    let tab_hidden = |uid: &str| match &settle_view {
-        Some((current, viewport)) => {
-            st.drag.hides_tab(uid)
-                && current.tab(uid).is_some_and(|pos| preview::in_viewport(pos.pill, *viewport))
+    #[cfg(not(target_arch = "wasm32"))]
+    let torn_uid = (st.drag.is_gesture() || sec::torn_out(s)).then(|| s.window.tear.dragging_uid()).flatten();
+    let tab_hidden = |uid: &str| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if torn_uid == Some(uid) {
+            return true;
         }
-        None => preview_frame.is_some() && st.drag.hides_tab(uid),
+        match &settle_view {
+            Some((current, viewport)) => {
+                st.drag.hides_tab(uid)
+                    && current.tab(uid).is_some_and(|pos| preview::in_viewport(pos.pill, *viewport))
+            }
+            None => preview_frame.is_some() && st.drag.hides_tab(uid),
+        }
     };
     let sec_hidden = |id: &str| match &settle_view {
         Some((current, viewport)) => {
@@ -330,9 +338,12 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     if let Some(shifts) = st.drag.shifts()
         && let Some(ey) = shifts.end_line
     {
+        // Grouped by project, a tab at the end lands in a group, among its indented rows.
+        let grouped = laid.entries.iter().any(|e| matches!(e, Entry::Section(sec, _) if sec::model::is_group(&sec.id)));
+        let start = if grouped { 8.0 + super::section_head::GROUP_INDENT } else { 8.0 };
         items = items.child(
             el().key("sections-end-drop")
-                .pin(Some(8.0), Some(ey - 1.0), Some(8.0), None)
+                .pin(Some(start), Some(ey - 1.0), Some(8.0), None)
                 .h(2.0)
                 .radius(1.0)
                 .fill(p.accent.alpha(0.8))
@@ -352,11 +363,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .motion(Spring::NONE)
         .children(lead)
         .child(list_header)
-        .child(items)
-        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-            tx.live_only();
-            s.strip_laid_out(r);
-        });
+        .child(items);
     let scroll_pos = live.scroll_pos.clone();
     let [top_fade, bot_fade] = scroll_fades(std::rc::Rc::as_ptr(&scroll_pos).addr());
     let (top_cb, bot_cb) = (top_fade.clone(), bot_fade.clone());
@@ -368,6 +375,10 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .focus_inset(p)
         .scroll_margin(FADE)
         .drawn_rect_into(&live.scroll_rect)
+        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+            tx.live_only();
+            s.strip_laid_out(r);
+        })
         .on_wheel(|s: &mut App, _, tx: &mut Tx| {
             s.preview_scroll_wheel(tx);
             false

@@ -23,6 +23,9 @@ use crate::palette::Pal;
 
 pub use lightbox::view;
 
+/// Unique even ASCII `WakeKey` (`b"diag_cl0"`, LSB `0`) for the Mermaid lightbox close flight.
+const DIAGRAM_CLOSE_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x6469_6167_5f63_6c30);
+
 /// The last layout of a reply card, in window points.
 struct Seen {
     rect: [f32; 4],
@@ -80,6 +83,8 @@ pub struct Diagrams {
     seen: FxHashMap<u64, Seen>,
     hovered: Option<u64>,
     open: Option<Open>,
+    /// Armed `DIAGRAM_CLOSE_WAKE_KEY` deadline (`NaN` on relative fallback); `Cell` skips `Tracked` bumps.
+    armed_close: Cell<Option<f64>>,
     /// What the last view fitted the open diagram to: its scale at zoom 1, the window and the
     /// card's size, in the zoomed shell's points.
     pub fit: Cell<lightbox::Fit>,
@@ -94,6 +99,8 @@ thread_local! {
 pub fn prepare<S: TimelineHost>(s: &S) {
     SHOWN.set(s.diagrams().open_id());
     s.media_store().begin_frame();
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::images::prewarm_frame_fixtures(s);
 }
 
 /// The diagram currently open full size (for `Markdown::diagram_frame_key`).
@@ -213,6 +220,22 @@ mod ops {
     }
 }
 
+fn arm_close_wake(diagrams: &Diagrams, until: f64, delay: std::time::Duration, tx: &mut Tx) {
+    let clock = tx.clock();
+    if until.is_finite() && clock.is_finite() {
+        if diagrams.armed_close.get().is_some_and(|prev| prev.to_bits() == until.to_bits() && prev > clock) { return; }
+        diagrams.armed_close.set(Some(until));
+        tx.wake_at_key(DIAGRAM_CLOSE_WAKE_KEY, until);
+        return;
+    }
+    diagrams.armed_close.set(Some(f64::NAN));
+    tx.wake_after_key(DIAGRAM_CLOSE_WAKE_KEY, delay);
+}
+
+fn cancel_close_wake(diagrams: &Diagrams, tx: &mut Tx) {
+    if diagrams.armed_close.take().is_some() { tx.cancel_wake(DIAGRAM_CLOSE_WAKE_KEY); }
+}
+
 /// Opens diagram `id` full size, from where the reply last laid it out. False when no card of
 /// it has been laid out.
 #[inline]
@@ -237,7 +260,9 @@ pub fn open_file<S: TimelineHost>(s: &mut S, id: u64, source: Rc<str>, style: Rc
 fn show(s: &mut dyn ops::DiagramOps, origin: Origin, drawing: Drawing, tx: &mut Tx) {
     tx.instant();
     let phase = if s.reduced_motion() { Phase::Open } else { Phase::Opening };
-    s.diagrams_mut().open = Some(Open { origin, drawing, phase, zoom: 1.0, pan: [0.0, 0.0], gesture: Gesture::Idle });
+    let diagrams = s.diagrams_mut();
+    cancel_close_wake(diagrams, tx);
+    diagrams.open = Some(Open { origin, drawing, phase, zoom: 1.0, pan: [0.0, 0.0], gesture: Gesture::Idle });
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     request_lightbox_load();
 }
@@ -261,6 +286,7 @@ pub fn close<S: TimelineHost>(s: &mut S, tx: &mut Tx) { close_inner(s, tx); }
 #[inline(never)]
 fn close_inner(s: &mut dyn ops::DiagramOps, tx: &mut Tx) {
     if s.reduced_motion() {
+        cancel_close_wake(s.diagrams(), tx);
         if s.diagrams().open.is_some() {
             s.diagrams_mut().open = None;
             tx.instant();
@@ -270,11 +296,15 @@ fn close_inner(s: &mut dyn ops::DiagramOps, tx: &mut Tx) {
     let Some(left) = close_later(s) else { return };
     if left.is_finite()
         && let Ok(delay) = std::time::Duration::try_from_secs_f64(left.max(0.0))
+        && let Some(Open { phase: Phase::Closing { until }, .. }) = &s.diagrams().open
     {
+        let until = *until;
         tx.animated();
-        tx.wake_after(delay);
+        arm_close_wake(s.diagrams(), until, delay, tx);
     } else {
-        s.diagrams_mut().open = None;
+        let diagrams = s.diagrams_mut();
+        cancel_close_wake(diagrams, tx);
+        diagrams.open = None;
         tx.instant();
     }
 }
@@ -303,16 +333,22 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool { poll_in
 
 #[inline(never)]
 fn poll_inner(s: &mut dyn ops::DiagramOps, now: f64, tx: &mut Tx) -> bool {
-    let Some(Open { phase: Phase::Closing { until }, .. }) = &s.diagrams().open else { return false };
+    let diagrams = s.diagrams();
+    let Some(Open { phase: Phase::Closing { until }, .. }) = &diagrams.open else {
+        cancel_close_wake(diagrams, tx);
+        return false;
+    };
     let until = *until;
     if until.is_finite()
         && now < until
         && let Ok(delay) = std::time::Duration::try_from_secs_f64((until - now).max(0.0))
     {
-        tx.wake_after(delay);
+        arm_close_wake(diagrams, until, delay, tx);
         return false;
     }
-    s.diagrams_mut().open = None;
+    let diagrams = s.diagrams_mut();
+    cancel_close_wake(diagrams, tx);
+    diagrams.open = None;
     tx.instant();
     true
 }
@@ -444,7 +480,7 @@ mod split_bridge {
     use rune::{El, Key, KeyEvent, Tracked, Tx, col, row, text};
     use rune_kit::ButtonVariant;
 
-    use super::{KeyAction, key_inner};
+    use super::{KeyAction, cancel_close_wake, key_inner};
     use crate::TimelineHost;
     use crate::palette::{Elevate, Pal, kit};
 
@@ -467,6 +503,7 @@ mod split_bridge {
     }
 
     pub fn close_immediate<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+        cancel_close_wake(s.diagrams(), tx);
         if s.diagrams().open.is_some() {
             s.diagrams_mut().open = None;
             tx.instant();

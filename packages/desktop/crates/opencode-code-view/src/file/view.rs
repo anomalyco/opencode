@@ -30,8 +30,8 @@ type Get<S> = Rc<dyn Fn(&S) -> &CodeDocState>;
 type GetMut<S> = Rc<dyn Fn(&mut S) -> &mut CodeDocState>;
 
 pub struct CodeViewer<S> {
-    key: String,
-    get: Get<S>,
+    pub(super) key: String,
+    pub(super) get: Get<S>,
     get_mut: GetMut<S>,
     notes: Option<Rc<dyn LineNotes<S>>>,
     trace: Option<TraceHooks>,
@@ -70,18 +70,24 @@ impl<S: 'static> CodeViewer<S> {
         self
     }
 
-    /// Marks this viewer as the narrow Files source route of the `PoseOnly` scroll pilot, with
-    /// the host's layer for it while the host certifies this file as the window's one owner.
-    /// The layer attaches only while the document is eligible
-    /// (`CodeDocState::pose_scroll_eligible`) and its line comments are quiet
-    /// (`LineNotes::pose_quiet`); otherwise the view draws as before.
-    pub fn pose_scroll(mut self, layer: Option<rune::present::RetainedLayerId>) -> Self {
-        self.pose = PoseRoute::Pilot(layer);
+    /// Marks this viewer as the narrow Files source route of the `PoseOnly` scroll pilot so it
+    /// keeps the stationary root and stage wrapper.
+    pub fn pose_scroll(mut self) -> Self {
+        self.pose = PoseRoute::Pilot;
         self
     }
 
     #[inline]
     pub fn build(self, s: &S, p: &Pal) -> El {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::build_viewer(self, s, p);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.build_impl(s, p)
+    }
+
+    pub(super) fn build_impl(self, s: &S, p: &Pal) -> El {
         let st = (self.get)(s);
         let hooks = CodeBuildHooks {
             s,

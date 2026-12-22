@@ -1,13 +1,16 @@
 //! Shared workbench sections, metadata and copy controls.
 
+use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::{Pal, kit};
+use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{Color, Direction, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::syntax::{Highlighter, SyntaxTheme};
 use rune_theme_opencode::icons as ic;
@@ -133,6 +136,8 @@ pub(super) fn copy_path_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, id:
     copy_path_button_inner(s, p, id, shown, full_path, wire_copy_path::<H>)
 }
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
 pub(super) enum Body {
     Prompt,
     Script,
@@ -173,66 +178,107 @@ impl<H: AutomationsHost + 'static> SectionRenderOps for H {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BodySpec<'a> {
+    id: &'a str,
+    slot: &'static str,
+    body: &'a Rc<str>,
+    kind: Body,
+    width: f32,
+    open: bool,
+}
+
+fn content_hasher(host_type: TypeId, p: &Pal, metrics: (u64, u64), spec: BodySpec<'_>) -> DefaultHasher {
+    let mut h = DefaultHasher::new();
+    let width_bits = if spec.width.is_nan() { f32::NAN.to_bits() } else { spec.width.to_bits() };
+    let body: &str = spec.body;
+    (host_type, p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+    (opencode_ui::themes::raised_contrast(), opencode_ui::readability::stamp(), opencode_ui::style::settled_software()).hash(&mut h);
+    (rune::theme::blends_srgb(), opencode_i18n::locale().id(), opencode_i18n::I18N.locale_revision(), opencode_i18n::direction() as u8).hash(&mut h);
+    (metrics, rune::text::font_epoch(), rune::text::system_fonts_enabled(), rune_kit::syntax::web_ready_generation()).hash(&mut h);
+    (spec.id, spec.slot, spec.kind as u8, width_bits, spec.open, body).hash(&mut h);
+    h
+}
+
+#[inline(never)]
+fn build_content(p: &Pal, spec: BodySpec<'_>, ops: &dyn SectionRenderOps) -> (El, Option<El>) {
+    let style = match spec.kind { Body::Prompt => BODY, Body::Command => SHELL_CODE, _ => CODE };
+    let language = match spec.kind { Body::Script => Some("javascript"), Body::Arguments => Some("json"), _ => None };
+    let dir = if matches!(spec.kind, Body::Prompt) { Direction::Auto } else { Direction::Ltr };
+    let mut words = selectable_text(Rc::clone(spec.body), style, p.text, dir);
+    let mut gutter = None;
+    // Keep one selectable text run, with numbers outside the copied text. Bound syntax
+    // work on the UI thread; large scripts still have full selection and copy.
+    if let Some(lang) = language && spec.body.len() <= 65_536 {
+        let theme = p.syntax.syntax(SyntaxTheme::from_kit(&kit(p)), p.diff_add, p.diff_del);
+        let spans = Highlighter::builtin().shared_spans(Some(lang), spec.body, &theme, 0);
+        words = words.spans_shared(spans);
+        gutter = Some(text(cached_line_numbers(spec.body, spec.width)).font(CODE).align(rune::Align::End).color(p.faint).a11y_hidden());
+    }
+    let clip_key = format!("{}-text", spec.slot);
+    let mut clip = row().w_full().dir(Direction::Ltr).items_start().gap(12.0)
+        .children(gutter)
+        .child(col().key(clip_key).grow(1.0).shrink().min_w(0.0).child(words));
+    let mut toggle = None;
+    if matches!(spec.kind, Body::Prompt | Body::Output) && fold::lines(spec.body, style, spec.width) > fold::OVER {
+        if !spec.open {
+            clip = clip.max_h(fold::SHOW as f32 * style.line_px()).clip_fade(0.0, 0.0, 0.0, fold::FADE);
+        }
+        toggle = Some(fold_toggle(p, fold_key(spec.id, spec.slot), spec.open, ops));
+    }
+    (clip.mt(12.0), toggle)
+}
+
+fn section_header(p: &Pal, glyph: &'static rune::Icon, title: &'static str, copy: El) -> El {
+    row().w_full().center_y().gap(8.0)
+        .child(icon(glyph, 16.0).color(p.icon_muted))
+        .child(text(title).font(BODY_MED).color(p.text).grow(1.0).shrink().truncate())
+        .child(copy)
+}
+
 impl Section {
     pub fn render<H: AutomationsHost + 'static>(self, s: &H, p: &Pal, id: &str) -> El {
-        self.render_inner(s, p, id, s)
+        self.render_inner(s, p, id, s, TypeId::of::<H>())
     }
 
     #[inline(never)]
-    fn render_inner(self, s: &dyn AutomationsHost, p: &Pal, id: &str, ops: &dyn SectionRenderOps) -> El {
-        let slot = self.slot;
-        let body = self.body;
-        let style = match self.kind {
-            Body::Prompt => BODY,
-            Body::Command => SHELL_CODE,
-            _ => CODE,
-        };
-        let language = match self.kind {
-            Body::Script => Some("javascript"),
-            Body::Arguments => Some("json"),
-            _ => None,
-        };
-        let clip_key = format!("{slot}-text");
-        let width = rune::memo::layout_with(&clip_key, |r| r[2]).unwrap_or(520.0);
-        let dir = if matches!(self.kind, Body::Prompt) { Direction::Auto } else { Direction::Ltr };
-        let mut words = selectable_text(Rc::clone(&body), style, p.text, dir);
-        let mut gutter = None;
-        // Keep one selectable text run, with numbers outside the copied text. Bound syntax
-        // work on the UI thread; large scripts still have full selection and copy.
-        if let Some(lang) = language && body.len() <= 65_536 {
-            let theme = p.syntax.syntax(SyntaxTheme::from_kit(&kit(p)), p.diff_add, p.diff_del);
-            let spans = Highlighter::builtin().shared_spans(Some(lang), &body, &theme, 0);
-            words = words.spans_shared(spans);
-            gutter = Some(text(cached_line_numbers(&body, width)).font(CODE).align(rune::Align::End).color(p.faint).a11y_hidden());
+    fn render_inner(self, s: &dyn AutomationsHost, p: &Pal, id: &str, ops: &dyn SectionRenderOps, host_type: TypeId) -> El {
+        let Self { slot, glyph, title, description, body, kind } = self;
+        let raw_width = with_stack_key_parts(&[slot, "-text"], |k| rune::memo::layout_with(k, |r| r[2])).unwrap_or(520.0);
+        let width = if raw_width == 0.0 { 0.0 } else { raw_width };
+        let open = matches!(kind, Body::Prompt | Body::Output)
+            && with_stack_key_parts(&[id, "\0", slot], |k| s.automations().folds.get(k) == Fold::Open);
+        let spec = BodySpec { id, slot, body: &body, kind, width, open };
+        let shell = || col().w_full().px(18.0).pt(16.0).pb(22.0);
+        if let Some(desc) = description {
+            let copy_key = format!("automation-copy:{id}:{slot}");
+            let done = s.copied(&copy_key);
+            let build_wrapped = || {
+                let (clip, toggle) = build_content(p, spec, ops);
+                col().w_full().min_w(0.0).child(clip).children(toggle)
+            };
+            // Keep `description` outside `rune::memo` so dynamic `El` children never go stale;
+            // still memoize the body/fold subtree when font metrics are settled.
+            let content = with_stack_key_parts(&[slot, "-content"], |k| match rune::text::metrics_stamp() {
+                Some(metrics) => rune::memo(k, content_hasher(host_type, p, metrics, spec).finish(), build_wrapped),
+                None => build_wrapped().key(k),
+            });
+            let copy = copy_button(p, copy_key, body, done, ops);
+            return shell().key(slot).child(section_header(p, glyph, title, copy)).child(desc).child(content);
         }
-        let mut clip = row().w_full().dir(Direction::Ltr).items_start().gap(12.0)
-            .children(gutter)
-            .child(col().key(clip_key).grow(1.0).shrink().min_w(0.0).child(words));
-        let mut toggle = None;
-        if matches!(self.kind, Body::Prompt | Body::Output) && fold::lines(&body, style, width) > fold::OVER {
-            let key = fold_key(id, slot);
-            let open = s.automations().folds.get(&key) == Fold::Open;
-            if !open {
-                clip = clip.max_h(fold::SHOW as f32 * style.line_px()).clip_fade(0.0, 0.0, 0.0, fold::FADE);
-            }
-            toggle = Some(fold_toggle(p, key, open, ops));
-        }
-
-        col()
-            .key(slot)
-            .w_full()
-            .px(18.0)
-            .pt(16.0)
-            .pb(22.0)
-            .child(
-                row().w_full().center_y().gap(8.0)
-                    .child(icon(self.glyph, 16.0).color(p.icon_muted))
-                    .child(text(self.title).font(BODY_MED).color(p.text).grow(1.0).shrink().truncate())
-                    .child(copy_button(s, p, format!("automation-copy:{id}:{slot}"), body, ops)),
-            )
-            .children(self.description)
-            .child(clip.mt(12.0))
-            .children(toggle)
+        let done = with_stack_key_parts(&["automation-copy:", id, ":", slot], |k| s.copied(k));
+        let build_full = || {
+            let copy = copy_button(p, format!("automation-copy:{id}:{slot}"), Rc::clone(&body), done, ops);
+            let (clip, toggle) = build_content(p, spec, ops);
+            shell().child(section_header(p, glyph, title, copy)).child(clip).children(toggle)
+        };
+        let Some(metrics) = rune::text::metrics_stamp() else {
+            return build_full().key(slot);
+        };
+        let mut h = content_hasher(host_type, p, metrics, spec);
+        (std::ptr::from_ref(glyph).addr(), title, done).hash(&mut h);
+        // Reuse Rune's bounded, rest-evicted memo table (no extra TLS cache); `rune::memo` sets `slot` as root key.
+        rune::memo(slot, h.finish(), build_full)
     }
 }
 
@@ -378,8 +424,7 @@ fn fold_toggle(p: &Pal, fold_key: String, open: bool, ops: &dyn SectionRenderOps
 }
 
 #[inline(never)]
-fn copy_button(s: &dyn AutomationsHost, p: &Pal, copy_key: String, body: Rc<str>, ops: &dyn SectionRenderOps) -> El {
-    let done = s.copied(&copy_key);
+fn copy_button(p: &Pal, copy_key: String, body: Rc<str>, done: bool, ops: &dyn SectionRenderOps) -> El {
     let label = if done { t!("automations.copied") } else { t!("automations.copy") };
     let glyph = if done {
         icon(&ic::CHECK, 14.0).color(p.success)

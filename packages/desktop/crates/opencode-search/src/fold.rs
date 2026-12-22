@@ -1,7 +1,10 @@
+use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
+use icu_normalizer::ComposingNormalizerBorrowed;
 use unicode_segmentation::UnicodeSegmentation;
+
+static NFKC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfkc();
 
 /// A query chooses which distinctions it asks to keep. An unmarked query is the
 /// projection kept in the index. A marked query verifies candidates against the source.
@@ -33,20 +36,17 @@ impl SearchFold {
     #[cold]
     #[inline(never)]
     fn for_query_unicode_cold(s: &str) -> Self {
-        let mut f = Self::default();
-        for c in s.chars().filter(|c| !c.is_ascii()) {
-            f.vocalization |= vocalization(c);
-            f.hamza |= matches!(c, 'أ' | 'آ' | 'إ' | 'ٱ');
-            f.digits |= matches!(c, '٠'..='٩' | '۰'..='۹');
-            f.accents |= accent(c)
-                || matches!(c.to_ascii_lowercase(), 'ø' | 'Ø' | 'ł' | 'Ł' | 'đ' | 'Đ')
-                || (c != 'İ'
-                    && matches!(c as u32, 0xc0..=0x24f | 0x370..=0x52f | 0x1e00..=0x1fff)
-                    && DecomposingNormalizerBorrowed::new_nfd()
-                        .normalize_iter([c].into_iter())
-                        .any(accent));
+        #[cfg(target_arch = "wasm32")]
+        {
+            match crate::unicode_ops() {
+                Some(ops) => (ops.for_query)(s),
+                None => for_query_unicode_fallback(s),
+            }
         }
-        f
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            for_query_unicode_impl(s)
+        }
     }
 
     #[inline]
@@ -71,20 +71,27 @@ impl SearchFold {
     #[cold]
     #[inline(never)]
     fn fold_unicode_into_cold(self, s: &str, out: &mut String) {
-        out.reserve(s.len());
-        for cluster in s.graphemes(true) {
-            self.push(cluster, out);
+        #[cfg(target_arch = "wasm32")]
+        {
+            match crate::unicode_ops() {
+                Some(ops) => (ops.fold_into)(self, s, out),
+                None => fold_unicode_into_fallback(s, out),
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            fold_unicode_into_impl(self, s, out);
         }
     }
 
     fn push(self, cluster: &str, out: &mut String) {
         if cluster.is_ascii() {
-            out.extend(cluster.bytes().map(|b| char::from(b.to_ascii_lowercase())));
+            append_ascii_lower(cluster, out);
             return;
         }
         // Compose before folding, including half-width kana plus a voiced mark and
         // Arabic presentation forms. Keep a whole source cluster as one highlight.
-        let normalized = ComposingNormalizerBorrowed::new_nfkc().normalize(cluster);
+        let normalized = NFKC.normalize(cluster);
         for c in normalized.chars() {
             match c {
                 'ß' | 'ẞ' => out.push_str("ss"),
@@ -123,7 +130,7 @@ impl SearchFold {
                     && matches!(c as u32, 0xc0..=0x24f | 0x370..=0x52f | 0x1e00..=0x1fff) =>
                 {
                     out.extend(
-                        DecomposingNormalizerBorrowed::new_nfd()
+                        crate::nfd()
                             .normalize_iter([c].into_iter())
                             .filter(|d| !accent(*d))
                             .flat_map(char::to_lowercase),
@@ -158,23 +165,278 @@ impl SearchFold {
     #[cold]
     #[inline(never)]
     fn fold_with_map_unicode_cold(self, s: &str) -> Folded {
-        let mut text = String::with_capacity(s.len());
-        let mut spans = Vec::new();
-        for (at, g) in s.grapheme_indices(true) {
-            let start = text.len();
-            self.push(g, &mut text);
-            if start != text.len() {
-                spans.push((start, at..at + g.len()));
+        #[cfg(target_arch = "wasm32")]
+        {
+            match crate::unicode_ops() {
+                Some(ops) => (ops.fold_with_map)(self, s),
+                None => fold_with_map_unicode_fallback(s),
             }
         }
-        Folded { text, spans }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            fold_with_map_unicode_impl(self, s)
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl SearchFold {
+    #[inline]
+    pub(crate) fn for_query_with(s: &str, use_unicode: bool) -> Self {
+        if s.is_ascii() {
+            return Self::default();
+        }
+        if use_unicode {
+            Self::for_query_unicode_cold(s)
+        } else {
+            for_query_unicode_fallback(s)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fold_with(self, s: &str, use_unicode: bool) -> String {
+        let mut out = String::with_capacity(s.len());
+        self.fold_into_with(s, &mut out, use_unicode);
+        out
+    }
+
+    #[inline]
+    pub(crate) fn fold_into_with(self, s: &str, out: &mut String, use_unicode: bool) {
+        out.clear();
+        if s.is_ascii() {
+            out.push_str(s);
+            out.make_ascii_lowercase();
+            return;
+        }
+        if use_unicode {
+            self.fold_unicode_into_cold(s, out);
+        } else {
+            fold_unicode_into_fallback(s, out);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fold_with_map_with(self, s: &str, use_unicode: bool) -> Folded {
+        if s.is_ascii() {
+            return Folded {
+                text: s.to_ascii_lowercase(),
+                spans: Vec::new(),
+            };
+        }
+        if use_unicode {
+            self.fold_with_map_unicode_cold(s)
+        } else {
+            fold_with_map_unicode_fallback(s)
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn for_query_unicode_fallback(s: &str) -> SearchFold {
+    let mut f = SearchFold::default();
+    for c in s.chars().filter(|c| !c.is_ascii()) {
+        f.vocalization |= vocalization(c);
+        f.hamza |= matches!(c, 'أ' | 'آ' | 'إ' | 'ٱ');
+        f.digits |= matches!(c, '٠'..='٩' | '۰'..='۹');
+        f.accents |= accent(c) || matches!(c, 'ø' | 'Ø' | 'ł' | 'Ł' | 'đ' | 'Đ');
+    }
+    f
+}
+
+/// True for ASCII bytes that never join with an adjacent safe ASCII byte under UAX #29
+/// (only `\r` can join forward into `\r\n`).
+#[inline]
+fn is_safe_ascii(b: u8) -> bool {
+    b.is_ascii() && b != b'\r'
+}
+
+/// Returns the end of a contiguous safe ASCII prefix of `bytes[start..]`, leaving one guard
+/// byte before any non-ASCII byte so base-plus-combining-mark clusters stay together.
+#[inline]
+fn safe_ascii_run_end(bytes: &[u8], start: usize) -> usize {
+    let Some(rel) = bytes[start..].iter().position(|&b| !is_safe_ascii(b)) else {
+        return bytes.len();
+    };
+    let end = start + rel;
+    if rel > 0 && !bytes[end].is_ascii() {
+        end - 1
+    } else {
+        end
+    }
+}
+
+#[inline]
+fn append_ascii_lower(src: &str, out: &mut String) {
+    let start = out.len();
+    out.push_str(src);
+    out[start..].make_ascii_lowercase();
+}
+
+/// Splits `s` into guaranteed-independent 1:1 ASCII runs (`true`) and minimal slow slices
+/// (`false`) that preserve exact UAX #29 extended grapheme cluster boundaries, keeping one
+/// guard ASCII byte before any non-ASCII byte (combining marks) and one guard ASCII byte after
+/// any non-ASCII byte or `\r` (`Prepend` and `\r\n`).
+#[inline]
+fn visit_unicode_runs(s: &str, mut visit: impl FnMut(Range<usize>, bool)) {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut fast_end = safe_ascii_run_end(bytes, 0);
+    while i < bytes.len() {
+        if fast_end > i {
+            visit(i..fast_end, true);
+            i = fast_end;
+            if i == bytes.len() {
+                break;
+            }
+        }
+        let slow_start = i;
+        i += 1;
+        while i < bytes.len() {
+            if is_safe_ascii(bytes[i - 1]) {
+                fast_end = safe_ascii_run_end(bytes, i);
+                if fast_end > i {
+                    break;
+                }
+            }
+            i += 1;
+        }
+        visit(slow_start..i, false);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fold_unicode_into_fallback(s: &str, out: &mut String) {
+    out.reserve(s.len());
+    visit_unicode_runs(s, |range, is_ascii| {
+        if is_ascii {
+            append_ascii_lower(&s[range], out);
+            return;
+        }
+        out.extend(s[range].chars().flat_map(char::to_lowercase));
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fold_with_map_unicode_fallback(s: &str) -> Folded {
+    let mut text = String::with_capacity(s.len());
+    let mut spans = Vec::new();
+    visit_unicode_runs(s, |range, is_ascii| {
+        if is_ascii {
+            spans.push(Span::ascii(text.len(), range.start));
+            append_ascii_lower(&s[range], &mut text);
+            return;
+        }
+        let base = range.start;
+        for (rel, c) in s[range].char_indices() {
+            let folded_start = text.len();
+            text.extend(c.to_lowercase());
+            if folded_start != text.len() {
+                let at = base + rel;
+                spans.push(Span::cluster(folded_start, at, at + c.len_utf8()));
+            }
+        }
+    });
+    Folded { text, spans }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn for_query_unicode_impl(s: &str) -> SearchFold {
+    let mut f = SearchFold::default();
+    for c in s.chars().filter(|c| !c.is_ascii()) {
+        f.vocalization |= vocalization(c);
+        f.hamza |= matches!(c, 'أ' | 'آ' | 'إ' | 'ٱ');
+        f.digits |= matches!(c, '٠'..='٩' | '۰'..='۹');
+        f.accents |= accent(c)
+            || matches!(c.to_ascii_lowercase(), 'ø' | 'Ø' | 'ł' | 'Ł' | 'đ' | 'Đ')
+            || (c != 'İ'
+                && matches!(c as u32, 0xc0..=0x24f | 0x370..=0x52f | 0x1e00..=0x1fff)
+                && crate::nfd()
+                    .normalize_iter([c].into_iter())
+                    .any(accent));
+    }
+    f
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn fold_unicode_into_impl(fold: SearchFold, s: &str, out: &mut String) {
+    out.reserve(s.len());
+    visit_unicode_runs(s, |range, is_ascii| {
+        if is_ascii {
+            append_ascii_lower(&s[range], out);
+            return;
+        }
+        for cluster in s[range].graphemes(true) {
+            fold.push(cluster, out);
+        }
+    });
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn fold_with_map_unicode_impl(fold: SearchFold, s: &str) -> Folded {
+    let mut text = String::with_capacity(s.len());
+    let mut spans = Vec::new();
+    visit_unicode_runs(s, |range, is_ascii| {
+        if is_ascii {
+            spans.push(Span::ascii(text.len(), range.start));
+            append_ascii_lower(&s[range], &mut text);
+            return;
+        }
+        let base = range.start;
+        for (rel, g) in s[range].grapheme_indices(true) {
+            let folded_start = text.len();
+            fold.push(g, &mut text);
+            if folded_start != text.len() {
+                let at = base + rel;
+                spans.push(Span::cluster(folded_start, at, at + g.len()));
+            }
+        }
+    });
+    Folded { text, spans }
+}
+
+/// One folded-to-source span (`3 * size_of::<usize>()` via `Option<NonZeroUsize>` niche, matching
+/// `(usize, Range<usize>)` so dense non-ASCII rows pay no extra bytes).
+#[derive(Debug)]
+struct Span {
+    folded_start: usize,
+    src_start: usize,
+    /// Exclusive source end for an atomic cluster/char span; `None` for a 1:1 ASCII run.
+    cluster_src_end: Option<NonZeroUsize>,
+}
+
+impl Span {
+    #[inline]
+    fn ascii(folded_start: usize, src_start: usize) -> Self {
+        Self { folded_start, src_start, cluster_src_end: None }
+    }
+
+    #[inline]
+    fn cluster(folded_start: usize, src_start: usize, src_end: usize) -> Self {
+        debug_assert!(src_end > src_start);
+        Self { folded_start, src_start, cluster_src_end: NonZeroUsize::new(src_end) }
+    }
+
+    #[inline]
+    fn source_start(&self, folded: usize) -> usize {
+        match self.cluster_src_end {
+            Some(_) => self.src_start,
+            None => self.src_start + (folded - self.folded_start),
+        }
+    }
+
+    #[inline]
+    fn source_end(&self, folded_end: usize) -> usize {
+        match self.cluster_src_end {
+            Some(end) => end.get(),
+            None => self.src_start + (folded_end - self.folded_start),
+        }
     }
 }
 
 #[derive(Debug)]
 pub struct Folded {
     pub(crate) text: String,
-    spans: Vec<(usize, Range<usize>)>,
+    spans: Vec<Span>,
 }
 
 impl Folded {
@@ -186,7 +448,7 @@ impl Folded {
         self.text.capacity().saturating_add(
             self.spans
                 .capacity()
-                .saturating_mul(std::mem::size_of::<(usize, Range<usize>)>()),
+                .saturating_mul(std::mem::size_of::<Span>()),
         )
     }
 
@@ -198,8 +460,8 @@ impl Folded {
         if self.spans.is_empty() {
             return Some(range);
         }
-        let a = self.spans.partition_point(|(i, _)| *i <= range.start) - 1;
-        let b = self.spans.partition_point(|(i, _)| *i < range.end) - 1;
-        Some(self.spans[a].1.start..self.spans[b].1.end)
+        let a = self.spans.partition_point(|s| s.folded_start <= range.start) - 1;
+        let b = self.spans.partition_point(|s| s.folded_start < range.end) - 1;
+        Some(self.spans[a].source_start(range.start)..self.spans[b].source_end(range.end))
     }
 }

@@ -246,8 +246,17 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
                     continue;
                 }
                 let Some(ver) = observe_version(app, &half.id, name) else { continue };
+                // Hold a focused plugin editor's blur while a drawn Rune field menu owns focus so
+                // picking Copy/Cut/Paste/Select All does not unmount the field first.
+                if ver == 0
+                    && seen.get(name.as_str()).copied() == Some(1)
+                    && super::editor_index(name, ".FocusChanged").is_some()
+                    && crate::popup::field_menu_open(app)
+                {
+                    continue;
+                }
                 if update_seen(&mut seen, name, ver) {
-                    to_fire.push((name.clone(), observe_payload(app, &half.id, name, &mut session_inputs)));
+                    to_fire.push((name.clone(), observe_payload(app, &half, vm, name, &mut session_inputs)));
                 }
             }
         });
@@ -270,7 +279,7 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
         {
             let stale = update_seen(&mut half.seen.borrow_mut(), &name, ver);
             if stale {
-                payload = observe_payload(app, &half.id, &name, &mut None);
+                payload = observe_payload(app, &half, vm, &name, &mut None);
             }
         }
         fired |= fire_named(app, i, &name, payload);

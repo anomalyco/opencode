@@ -21,6 +21,8 @@ pub mod usage_limit;
 pub mod view;
 pub mod welcome;
 
+use std::cell::Cell;
+
 use rune::machine::Effects;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use serde_json::Value;
@@ -82,6 +84,9 @@ pub struct Open {
     pub search: TextEdit,
     /// The list's lit row, by integration id.
     pub active: Option<String>,
+    /// Last window-space pointer point seen on a model row; held in a `Cell` so stationary or
+    /// already-active pointer moves never bump the tracked `Connect` slot.
+    pub(crate) pointer: Cell<Option<[f32; 2]>>,
     /// The API key or the pasted code; a new step starts it empty.
     pub entry: TextEdit,
     /// A form step's text, or its own answer; a new step starts it on its default.
@@ -518,6 +523,7 @@ fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: 
             scope,
             search: focused(""),
             active: None,
+            pointer: Cell::new(None),
             entry: TextEdit::new(""),
             field: TextEdit::new(""),
             menu: None,

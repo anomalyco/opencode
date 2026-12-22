@@ -138,7 +138,7 @@ fn server_row(s: &App, p: &Pal, v: &ServerView, selected: bool, collapsed: bool)
     let fade = surface(hovered);
     let (menu_target, add_target) = (key.clone(), key.clone());
     let add_enabled = !v.failed() || auth;
-    let mut add = super::projects::icon_button(p, &["home-server-add-", v.key.as_str()].concat(), t!("home.project.add"), &ic::FOLDER_ADD_LEFT, false).help(t!("home.project.add"));
+    let mut add = super::projects::icon_button(p, &["home-server-add-", v.key.as_str()].concat(), &format!("{}: {}", t!("home.project.add"), v.label), &ic::FOLDER_ADD_LEFT, None).help(t!("home.project.add"));
     add = if add_enabled { add.on_press(move |s: &mut App, tx: &mut Tx| choose_project(s, &add_target, tx)) } else { add.disabled(true).opacity(0.5).hit().cursor(rune::Cursor::NotAllowed) };
     let actions = row()
         .key("actions")
@@ -149,7 +149,7 @@ fn server_row(s: &App, p: &Pal, v: &ServerView, selected: bool, collapsed: bool)
         .gap(4.0)
         .center_y()
         .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, fade.alpha(0.0)), (8.0 / actions_w, fade), (1.0, fade)])
-        .child(super::projects::icon_button(p, &menu, t!("common.moreOptions"), &ic::OUTLINE_DOTS, menu_open).menu_button(menu.clone(), move |s: &mut App, tx: &mut Tx| open_menu(s, &menu_target, tx)))
+        .child(super::projects::icon_button(p, &menu, &format!("{}: {}", t!("common.moreOptions"), v.label), &ic::OUTLINE_DOTS, Some(menu_open)).menu_button(menu.clone(), move |s: &mut App, tx: &mut Tx| open_menu(s, &menu_target, tx)))
         .child(add);
     let mut r = row()
         .key(["hs-", v.key.as_str()].concat())

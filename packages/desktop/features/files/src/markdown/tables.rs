@@ -5,6 +5,7 @@
 //! ordinals `1..=N` = body rows) while caching one compiled [`TablePlan`] per visible table on
 //! [`super::cache::VirtualSlot`].
 
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::size_of;
 use std::ops::Range;
@@ -15,11 +16,10 @@ use opencode_ui::style::{markdown_mark, markdown_style};
 use rune::{Direction, El, el};
 use rune_kit::Markdown;
 use rune_kit::markdown::TablePlan;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::index::{FLAG_HAS_MATH, RowEntry, VirtualDoc, decode_dir_flag, uses_ref_defs_flag};
-use super::configure_markdown_slice;
-use crate::FilesHost;
+use super::{MarkdownHost, configure_markdown_slice};
 
 /// Minimum body-row count for splitting a top-level GFM table across virtual rows.
 pub(super) const MIN_SPLIT_TABLE_BODY_ROWS: usize = 16;
@@ -327,13 +327,13 @@ pub(super) fn table_layout_stamp(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_table_plan<H: FilesHost + 'static>(
+fn build_table_plan<H: MarkdownHost>(
     p: &Pal,
     read_w: f32,
     sid: &str,
     path: &str,
     base: &Rc<str>,
-    found: &Rc<FxHashSet<String>>,
+    found: &Rc<HashSet<String>>,
     render_src: String,
     highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)>,
     inherited_dir: Option<Direction>,
@@ -456,13 +456,13 @@ fn render_piece_inner(args: RenderPieceArgs<'_>, build: BuildTablePlan<'_>) -> E
 /// Renders piece `ordinal` (`0` = header, `1..=N` = body row `ordinal - 1`) of split table
 /// `table_idx`, lazily compiling and caching its [`TablePlan`] in `cache`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_piece<H: FilesHost + 'static>(
+pub(super) fn render_piece<H: MarkdownHost>(
     p: &Pal,
     read_w: f32,
     sid: &str,
     path: &str,
     base: &Rc<str>,
-    found: &Rc<FxHashSet<String>>,
+    found: &Rc<HashSet<String>>,
     layout_stamp: u64,
     vdoc: &VirtualDoc,
     body: &str,

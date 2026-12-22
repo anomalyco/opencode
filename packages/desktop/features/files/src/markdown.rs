@@ -5,14 +5,20 @@
 mod actions;
 mod blocks;
 mod cache;
+#[cfg(target_arch = "wasm32")]
+mod core_ops;
 mod index;
 mod pictures;
 mod quote;
 mod render;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod split_bridge;
 mod tables;
 mod virtualize;
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -23,21 +29,126 @@ use opencode_ui::palette::Pal;
 use opencode_ui::style::markdown_style;
 use opencode_ui::widgets::zoomable;
 use rune::{Direction, El, Icon, Tx, el};
-use rune_kit::Markdown;
-use rustc_hash::FxHashSet;
+use rune_kit::{Markdown, MarkdownStyle};
 use serde_json::Value;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use actions::{
     file_find_step, scroll_to_heading, set_file_wrap, sync_rendered_find, toggle_read_width, toggle_rendered,
 };
+#[cfg(target_arch = "wasm32")]
+pub use split_bridge::{
+    file_find_step, scroll_to_heading, set_file_wrap, sync_rendered_find, toggle_read_width, toggle_rendered,
+};
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use cache::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use split_bridge::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
+#[cfg(not(target_arch = "wasm32"))]
 pub use cache::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
+#[cfg(target_arch = "wasm32")]
+pub use split_bridge::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
 pub use index::MIN_VIRTUAL_BLOCKS;
 pub use pictures::{Pictures, ReadPicture};
 pub(crate) use pictures::FilePictures;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use index::{PrebuiltPlan, precompute_plan};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use split_bridge::{PrebuiltPlan, precompute_plan};
 
-use crate::{FilesHost, FilesPane, SessionFiles, mermaid};
+use crate::frontmatter::Property;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::mermaid;
+use crate::{FilesHost, FilesPane, SessionFiles};
+
+/// Internal host bound for rendered-Markdown builders: full [`FilesHost`] on native targets,
+/// erased to `'static` on `wasm32` so `workspace_markdown` never emits a `FilesHost` vtable.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) trait MarkdownHost: FilesHost + 'static {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: FilesHost + 'static> MarkdownHost for T {}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) trait MarkdownHost: 'static {}
+#[cfg(target_arch = "wasm32")]
+impl<T: 'static> MarkdownHost for T {}
+
+#[inline]
+pub(in crate::markdown) fn as_host<H: MarkdownHost>(host: &H) -> Option<&dyn FilesHost> {
+    #[cfg(not(target_arch = "wasm32"))]
+    { Some(host) }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::as_host(host) }
+}
+
+#[inline]
+pub(in crate::markdown) fn as_host_mut<H: MarkdownHost>(host: &mut H) -> Option<&mut dyn FilesHost> {
+    #[cfg(not(target_arch = "wasm32"))]
+    { Some(host) }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::as_host_mut(host) }
+}
+
+#[inline]
+fn open_link<H: MarkdownHost>(host: &mut H, sid: &str, path: &str, url: &str, tx: &mut Tx) {
+    #[cfg(not(target_arch = "wasm32"))]
+    { crate::links::open_link(host, sid, Some(path), url, tx); }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::open_link(host, sid, path, url, tx); }
+}
+
+#[inline]
+pub(in crate::markdown) fn link_tip_version() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    { crate::link_tip::version() }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::link_tip_version() }
+}
+
+#[inline]
+fn link_tip(url: &str, base: &str) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    { crate::link_tip::tip(url, base) }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::link_tip(url, base) }
+}
+
+#[inline]
+pub(in crate::markdown) fn frontmatter_view<H: MarkdownHost>(
+    p: &Pal,
+    sid: &str,
+    path: &str,
+    list: &[Property],
+    shown: PropertiesShown,
+) -> El {
+    #[cfg(not(target_arch = "wasm32"))]
+    { crate::frontmatter::view::<H>(p, sid, path, list, shown) }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::frontmatter_view(p, sid, path, list, shown) }
+}
+
+#[inline]
+fn mermaid_preview<H: MarkdownHost>(
+    p: &Pal,
+    card: El,
+    id: u64,
+    shown: Option<u64>,
+    source: Rc<str>,
+    style: Rc<MarkdownStyle>,
+) -> El {
+    #[cfg(not(target_arch = "wasm32"))]
+    { mermaid::preview::<H>(p, card, id, shown, source, style) }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::mermaid_preview(p, card, id, shown, source, style) }
+}
+
+#[inline]
+pub(in crate::markdown) fn file_pictures(host: &dyn FilesHost, sid: &str) -> Option<FilePictures> {
+    #[cfg(not(target_arch = "wasm32"))]
+    { FilePictures::new(host, sid) }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::file_pictures(host, sid) }
+}
 
 /// Parse dialect for rendered Markdown files: enables clickable HTTP(S) URLs inside inline code
 /// spans while keeping parse caches unified across rendering, block indexing, and ⌘F search.
@@ -214,7 +325,7 @@ impl MdView {
         self.matches.clear();
         self.active = 0;
         if let Some(id) = self.virtual_slot.take() {
-            cache::evict_slot_id(id);
+            evict_slot_id(id);
         }
     }
 
@@ -222,7 +333,7 @@ impl MdView {
         if let Some(prev) = self.virtual_slot.replace(Some(id))
             && prev != id
         {
-            cache::evict_slot_id(prev);
+            evict_slot_id(prev);
         }
     }
 
@@ -244,9 +355,16 @@ impl MdView {
 impl Drop for MdView {
     fn drop(&mut self) {
         if let Some(id) = self.virtual_slot.take() {
-            cache::evict_slot_id(id);
+            evict_slot_id(id);
         }
     }
+}
+
+fn evict_slot_id(id: NonZeroU64) {
+    #[cfg(not(target_arch = "wasm32"))]
+    cache::evict_slot_id(id);
+    #[cfg(target_arch = "wasm32")]
+    split_bridge::evict_slot_id(id);
 }
 
 /// Approximate heap bytes retained by Markdown preview state (`SessionFiles::md`) across `pane`
@@ -267,7 +385,11 @@ pub fn estimated_bytes(pane: &FilesPane) -> usize {
                 .saturating_add(v.heap_bytes());
         }
     }
-    md_bytes.saturating_add(cache::tls_estimated_bytes())
+    #[cfg(not(target_arch = "wasm32"))]
+    let tls = cache::tls_estimated_bytes();
+    #[cfg(target_arch = "wasm32")]
+    let tls = split_bridge::tls_estimated_bytes();
+    md_bytes.saturating_add(tls)
 }
 
 fn ext(path: &str) -> Option<String> {
@@ -445,8 +567,11 @@ pub fn doc_math_version(ws: &SessionFiles, sid: &str, path: &str, doc: &CodeDocS
     if !is_markdown(path) || !shows_rendered(ws, path) {
         return 0;
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let has_math = cache::peek_math(sid, path, doc.keys_rev, doc.rev, doc.text().len())
         .unwrap_or_else(|| rune_kit::math::may_have_math(doc.text()));
+    #[cfg(target_arch = "wasm32")]
+    let has_math = split_bridge::doc_has_math(sid, path, doc.keys_rev, doc.rev, doc.text());
     if has_math { math_gen_tracked() } else { 0 }
 }
 
@@ -462,14 +587,14 @@ fn shown_diagram(host: &dyn FilesHost, src: &str) -> Option<u64> {
 /// [`tables::build_table_plan`] so selection, links, tooltips, and wrapping stay identical with a
 /// single `.selectable(true)` site.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn configure_markdown_slice<H: FilesHost + 'static>(
+pub(super) fn configure_markdown_slice<H: MarkdownHost>(
     md: Markdown,
     p: &Pal,
     read_w: f32,
     sid: &str,
     path: &str,
     base: &Rc<str>,
-    found: &Rc<FxHashSet<String>>,
+    found: &Rc<HashSet<String>>,
     highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)>,
     block_keys: Vec<(usize, String)>,
     inherited_dir: Option<Direction>,
@@ -493,19 +618,21 @@ pub(super) fn configure_markdown_slice<H: FilesHost + 'static>(
         .wrap_anywhere(true)
         .on_link_key((sid, path))
         .on_link_tx(move |s: &mut H, url: &str, tx: &mut Tx| {
-            crate::links::open_link(s, &sid_link, Some(&path_link), url, tx);
+            open_link(s, &sid_link, &path_link, url, tx);
         })
         .on_link_secondary(|s: &mut H, url: &str, press, tx: &mut Tx| {
-            let _ = s.web_link_menu(url, press, tx);
+            if let Some(h) = as_host_mut(s) {
+                let _ = h.web_link_menu(url, press, tx);
+            }
         })
         .link_help_key((
             &**base,
-            crate::link_tip::version(),
+            link_tip_version(),
             opencode_i18n::locale().id(),
         ))
         .link_help({
             let base = Rc::clone(base);
-            move |url| crate::link_tip::tip(url, &base)
+            move |url| link_tip(url, &base)
         })
         .code_link(p.v2.text_code_path, {
             let found = Rc::clone(found);
@@ -519,13 +646,13 @@ pub(super) fn configure_markdown_slice<H: FilesHost + 'static>(
 
 /// Both eager documents and virtual rows use the same links, tooltips, selection and wrapping.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
+pub(super) fn build_markdown_slice<H: MarkdownHost>(
     p: &Pal,
     read_w: f32,
     sid: &str,
     path: &str,
     base: &Rc<str>,
-    found: &Rc<FxHashSet<String>>,
+    found: &Rc<HashSet<String>>,
     src: &str,
     opts: MdSliceOpts<(Vec<Range<usize>>, rune_kit::Highlight)>,
 ) -> El {
@@ -541,7 +668,9 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
                 render::ImageFrameOut::Done(out) => out,
                 render::ImageFrameOut::Zoom { card, id, name, dir, resolved_src, fallback } => {
                     el().w_full().child(zoomable(&pal, card, move |s: &mut H, tx| {
-                        s.open_markdown_image(&id, &name, dir.as_deref(), &resolved_src, fallback.clone(), tx);
+                        if let Some(h) = as_host_mut(s) {
+                            h.open_markdown_image(&id, &name, dir.as_deref(), &resolved_src, fallback.clone(), tx);
+                        }
                     }))
                 }
             })
@@ -552,7 +681,7 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
     let md = md.diagram_frame(move |card, d| match render::prepare_diagram_frame(card, d.open, pane, row, d.index, d.source) {
         render::DiagramFrameOut::Done(out) => out,
         render::DiagramFrameOut::Preview { card, id } => {
-            mermaid::preview::<H>(&pal, card, id, diagram_shown, Rc::from(d.source), Rc::clone(&diagram_style))
+            mermaid_preview::<H>(&pal, card, id, diagram_shown, Rc::from(d.source), Rc::clone(&diagram_style))
         }
     });
     render::finish_markdown_slice(md, p, pane, row, diagram_shown, src, opts.join_outer_selection)
@@ -577,16 +706,37 @@ pub fn rendered<H: FilesHost + 'static>(
     paths: Option<&super::code_paths::CodePaths>,
     page: bool,
 ) -> El {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        rendered_impl::<H>(s, p, render::RenderedArgs { sid, path, doc, view, paths, page })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::rendered(
+            s,
+            p,
+            split_bridge::RenderedCall { sid, path, doc, view, paths, page },
+        )
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn rendered_impl<H: MarkdownHost>(
+    s: &dyn FilesHost,
+    p: &Pal,
+    args: render::RenderedArgs<'_>,
+) -> El {
+    let (sid, path, paths) = (args.sid, args.path, args.paths);
     render::rendered_inner(
         s,
         p,
-        render::RenderedArgs { sid, path, doc, view, paths, page },
+        args,
         &render::RenderedHooks {
             build_virtual: &|shown, slot, frame| virtualize::build_body::<H>(p, sid, path, shown, paths, slot, frame),
             build_slice: &|read_w, base, found, src, opts| {
                 build_markdown_slice::<H>(p, read_w, sid, path, base, found, src, opts)
             },
-            frontmatter: &|list, shown| crate::frontmatter::view::<H>(p, sid, path, list, shown),
+            frontmatter: &|list, shown| frontmatter_view::<H>(p, sid, path, list, shown),
             wrap_scroller: &|body, slot, frame| virtualize::wrap_scroller::<H>(p, sid, path, body, slot, frame),
         },
     )

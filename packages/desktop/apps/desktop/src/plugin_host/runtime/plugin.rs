@@ -13,7 +13,7 @@ use opencode_plugin_runtime::capabilities::{
 };
 use opencode_plugin_spec::{Capability, Manifest};
 use opencode_plugin_runtime::machines::LiveVm;
-use rune_psychoscript::{JsError, JsFn, JsVal};
+use rune_psychoscript::{Data, JsError, JsFn, JsVal};
 use rustc_hash::FxHashMap;
 
 pub use opencode_plugin_runtime::contribs::{Contrib, Contribs, Kind};
@@ -97,6 +97,8 @@ pub struct Half {
     pub epoch: Cell<u64>,
     /// What each watched signal saw last (`services::watch`).
     pub seen: RefCell<HashMap<String, u64>>,
+    /// Registered `Store.Value` defaults by VM id then store name, for `Changed` payload fallback.
+    pub store_defaults: RefCell<FxHashMap<u64, HashMap<String, Data>>>,
     /// What `Sessions.Changed` read when it last compared the sessions' versions.
     pub(crate) sessions_read: Cell<Option<crate::plugin_host::services::SessionInputs>>,
     /// Shell slots whose render failed in the running VM: they draw nothing until a reload.
@@ -325,6 +327,7 @@ impl Half {
             held: RefCell::default(),
             epoch: Cell::new(0),
             seen: RefCell::default(),
+            store_defaults: RefCell::default(),
             sessions_read: Cell::default(),
             failed: RefCell::default(),
             empty: RefCell::default(),
@@ -396,6 +399,26 @@ impl Half {
         serde_json::Value::Object(merged)
     }
 
+    /// Retains `Store.Value` defaults belonging only to `keep_vm`, shrinking excess capacity.
+    pub fn retain_store_defaults(&self, keep_vm: Option<u64>) {
+        let mut defaults = self.store_defaults.borrow_mut();
+        match keep_vm {
+            Some(vm) => {
+                defaults.retain(|v, map| *v == vm && !map.is_empty());
+                if defaults.is_empty() {
+                    defaults.shrink_to_fit();
+                } else if defaults.capacity() > defaults.len().saturating_mul(2).max(4) {
+                    let len = defaults.len();
+                    defaults.shrink_to(len);
+                }
+            }
+            None => {
+                defaults.clear();
+                defaults.shrink_to_fit();
+            }
+        }
+    }
+
     /// Takes what VM `vm` contributed, if its setup is the one that ran last. Forgets the
     /// signals, events and cached values of the VM it replaces.
     pub fn adopt(&self, vm: Option<u64>) -> bool {
@@ -405,6 +428,7 @@ impl Half {
                 self.adopted_vm.set(Some(vm));
                 *self.contribs.borrow_mut() = contribs;
                 self.signals.borrow_mut().retain(|v, map| *v == vm && !map.is_empty());
+                self.retain_store_defaults(Some(vm));
                 self.composer_text_vms.borrow_mut().retain(|&v| v == vm);
                 self.contract_signal_listeners
                     .borrow_mut()
@@ -424,6 +448,14 @@ impl Half {
                 crate::plugin_host::bump_signal_epoch();
                 crate::plugin_host::contrib::bump();
                 true
+            }
+            (Some((failed_vm, _)), _) if Some(failed_vm) != self.adopted_vm.get() => {
+                let mut defaults = self.store_defaults.borrow_mut();
+                defaults.remove(&failed_vm);
+                if defaults.is_empty() {
+                    defaults.shrink_to_fit();
+                }
+                false
             }
             _ => false,
         }
@@ -486,6 +518,7 @@ impl Half {
             seen.clear();
             seen.shrink_to_fit();
         }
+        self.retain_store_defaults(None);
         self.sessions_read.set(None);
         {
             let mut failed = self.failed.borrow_mut();

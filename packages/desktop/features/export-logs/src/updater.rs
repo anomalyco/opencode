@@ -238,7 +238,10 @@ fn collect_apply_timing(
         skipped.push(json!({ "file": ENTRY, "reason": "invalid_or_binary" }));
         return;
     }
-    let Ok(mut val) = serde_json::from_slice::<Value>(&raw) else {
+    let Some(mut val) = std::str::from_utf8(&raw)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+    else {
         skipped.push(json!({ "file": ENTRY, "reason": "invalid_or_binary" }));
         return;
     };

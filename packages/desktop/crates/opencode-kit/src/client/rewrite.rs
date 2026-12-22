@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{Map, Value, json};
 
 use super::{Prompt, Server, list, message_id};
+use crate::async_task::BoxFuture;
 use crate::wire_error::WireError;
 
 /// How far a rewrite got (`MutationProgress` and the `mutation.*` events).
@@ -220,32 +221,50 @@ fn validate_steer_edit(pending: &[Value], original: &str, abort: &AtomicBool) ->
     Ok(())
 }
 
+// Cold queue-rewrite methods are outlined behind `BoxFuture` (`Pin<Box<dyn Future>>`, `+ Send` on
+// native, `!Send`-compatible on `wasm32`) to keep duplicated `Server` HTTP futures out of callers.
+// `progress` uses a separate `'p: 'a` because `&'a mut dyn FnMut(...)` is invariant in its bound.
 impl Server {
     /// The session's inbox as the server lists it now, raw.
     pub async fn inbox_items(&self, session: &str) -> Result<Vec<Value>, WireError> {
-        let path = session_inbox_path(session);
-        let res = self.read_media_refs(&path).await;
-        drop(path);
-        finish_inbox_items(res)
+        self.inbox_items_boxed(session).await
+    }
+    #[cold]
+    #[inline(never)]
+    fn inbox_items_boxed<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Result<Vec<Value>, WireError>> {
+        Box::pin(async move {
+            let path = session_inbox_path(session);
+            let res = self.read_media_refs(&path).await;
+            drop(path);
+            finish_inbox_items(res)
+        })
     }
 
     /// Whether the server holds prompt `id`: in the inbox, or delivered among the newest messages.
-    async fn holds_prompt(&self, session: &str, id: &str) -> bool {
-        if inbox_has_id(self.inbox_items(session).await, id) {
-            return true;
-        }
-        let path = recent_messages_path(session);
-        let page = self.read_message_page(&path, true, false).await;
-        drop(path);
-        page_has_stub_id(page, id)
+    #[cold]
+    #[inline(never)]
+    fn holds_prompt<'a>(&'a self, session: &'a str, id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            if inbox_has_id(self.inbox_items_boxed(session).await, id) {
+                return true;
+            }
+            let path = recent_messages_path(session);
+            let page = self.read_message_page(&path, true, false).await;
+            drop(path);
+            page_has_stub_id(page, id)
+        })
     }
 
     /// Admits `body` under `id` (`data.session.prompt`).
-    async fn admit(&self, session: &str, id: &str, body: &Value) -> Result<(), WireError> {
-        let (path, payload) = prepare_admit(session, id, body);
-        let res = self.write("POST", &path, Some(payload)).await;
-        drop(path);
-        finish_unit(res)
+    #[cold]
+    #[inline(never)]
+    fn admit<'a>(&'a self, session: &'a str, id: &'a str, body: &'a Value) -> BoxFuture<'a, Result<(), WireError>> {
+        Box::pin(async move {
+            let (path, payload) = prepare_admit(session, id, body);
+            let res = self.write("POST", &path, Some(payload)).await;
+            drop(path);
+            finish_unit(res)
+        })
     }
 
     /// Re-admits the session's queued prompts from the first that moves, in `order` (the server's
@@ -260,14 +279,28 @@ impl Server {
         abort: &AtomicBool,
         progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<(), WireError> {
-        if abort.load(Ordering::SeqCst) {
-            return Err(aborted_error());
-        }
-        let pending = self.inbox_items(session).await?;
-        let Some(plan) = plan_rewrite_queue(&pending, order, replace, abort)? else {
-            return Ok(());
-        };
-        self.rewrite_suffix(session, &plan, replace, abort, progress).await
+        self.rewrite_queue_boxed(session, order, replace, abort, progress).await
+    }
+    #[cold]
+    #[inline(never)]
+    fn rewrite_queue_boxed<'a, 'p: 'a>(
+        &'a self,
+        session: &'a str,
+        order: Option<&'a [String]>,
+        replace: Option<&'a Replace>,
+        abort: &'a AtomicBool,
+        progress: &'a mut (dyn FnMut(Progress) + Send + 'p),
+    ) -> BoxFuture<'a, Result<(), WireError>> {
+        Box::pin(async move {
+            if abort.load(Ordering::SeqCst) {
+                return Err(aborted_error());
+            }
+            let pending = self.inbox_items_boxed(session).await?;
+            let Some(plan) = plan_rewrite_queue(&pending, order, replace, abort)? else {
+                return Ok(());
+            };
+            self.rewrite_suffix(session, &plan, replace, abort, progress).await
+        })
     }
 
     /// Puts a removed prompt back (the "Removed from queue" toast's Undo): `body` admitted under
@@ -275,7 +308,7 @@ impl Server {
     /// re-admitting the suffix behind it, as a reorder does. Once it's in, a failed move leaves
     /// it last rather than out.
     pub async fn restore_queued(&self, session: &str, id: &str, body: &Value, at: usize) -> Result<(), WireError> {
-        self.restore_queued_with_progress(session, id, body, at, &mut |_| {}).await
+        self.restore_queued_with_progress_boxed(session, id, body, at, &mut |_| {}).await
     }
 
     /// Like [`Self::restore_queued`], reporting the suffix rewrite even if it only partly succeeds.
@@ -287,21 +320,35 @@ impl Server {
         at: usize,
         progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<(), WireError> {
-        if let Err(e) = self.admit(session, id, body).await
-            && !self.holds_prompt(session, id).await
-        {
-            return Err(e);
-        }
-        if body["delivery"] != "queue" {
-            return Ok(());
-        }
-        let pending = self.inbox_items(session).await?;
-        let Some(order) = plan_restore_order(&pending, id, at) else {
-            return Ok(());
-        };
-        drop(pending);
-        // In and kept even if the move fails: last in the queue beats lost.
-        self.rewrite_queue(session, Some(&order), None, &AtomicBool::new(false), progress).await.or(Ok(()))
+        self.restore_queued_with_progress_boxed(session, id, body, at, progress).await
+    }
+    #[cold]
+    #[inline(never)]
+    fn restore_queued_with_progress_boxed<'a, 'p: 'a>(
+        &'a self,
+        session: &'a str,
+        id: &'a str,
+        body: &'a Value,
+        at: usize,
+        progress: &'a mut (dyn FnMut(Progress) + Send + 'p),
+    ) -> BoxFuture<'a, Result<(), WireError>> {
+        Box::pin(async move {
+            if let Err(e) = self.admit(session, id, body).await
+                && !self.holds_prompt(session, id).await
+            {
+                return Err(e);
+            }
+            if body["delivery"] != "queue" {
+                return Ok(());
+            }
+            let pending = self.inbox_items_boxed(session).await?;
+            let Some(order) = plan_restore_order(&pending, id, at) else {
+                return Ok(());
+            };
+            drop(pending);
+            // In and kept even if the move fails: last in the queue beats lost.
+            self.rewrite_queue_boxed(session, Some(&order), None, &AtomicBool::new(false), progress).await.or(Ok(()))
+        })
     }
 
     /// Moves queued prompt `id` ahead of the session's queued prompts — or immediately after the
@@ -315,108 +362,145 @@ impl Server {
         abort: &AtomicBool,
         progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<(), WireError> {
-        if abort.load(Ordering::SeqCst) {
-            return Err(aborted_error());
-        }
-        let pending = self.inbox_items(session).await?;
-        let Some(plan) = plan_rewrite_queue_first(&pending, id, after, abort)? else {
-            return Ok(());
-        };
-        self.rewrite_suffix(session, &plan, None, abort, progress).await
+        self.rewrite_queue_first_boxed(session, id, after, abort, progress).await
     }
-
-    async fn withdraw_replacements(
-        &self,
-        session: &str,
-        replacements: &[String],
-        progress: &mut (dyn FnMut(Progress) + Send),
-    ) {
-        for id in replacements {
-            if self.cancel_inbox(session, id).await.is_ok() {
-                progress(Progress::Hidden(id.clone()));
-            }
-        }
-    }
-
-    async fn rewrite_suffix(
-        &self,
-        session: &str,
-        plan: &SuffixPlan<'_>,
-        replace: Option<&Replace>,
-        abort: &AtomicBool,
-        progress: &mut (dyn FnMut(Progress) + Send),
-    ) -> Result<(), WireError> {
-        let moved = build_moved_pairs(&plan.ordered, replace);
-        progress(Progress::Moved(moved.clone()));
-        let mut replacements: Vec<String> = Vec::new();
-        for (item, (old, id)) in plan.ordered.iter().zip(&moved) {
-            let admission = suffix_admission(item, old, replace);
-            // A rewrite stopped by its bound withdraws what it sent, as a failed one does.
+    #[cold]
+    #[inline(never)]
+    fn rewrite_queue_first_boxed<'a, 'p: 'a>(
+        &'a self,
+        session: &'a str,
+        id: &'a str,
+        after: &'a [String],
+        abort: &'a AtomicBool,
+        progress: &'a mut (dyn FnMut(Progress) + Send + 'p),
+    ) -> BoxFuture<'a, Result<(), WireError>> {
+        Box::pin(async move {
             if abort.load(Ordering::SeqCst) {
+                return Err(aborted_error());
+            }
+            let pending = self.inbox_items_boxed(session).await?;
+            let Some(plan) = plan_rewrite_queue_first(&pending, id, after, abort)? else {
+                return Ok(());
+            };
+            self.rewrite_suffix(session, &plan, None, abort, progress).await
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn withdraw_replacements<'a, 'p: 'a>(
+        &'a self,
+        session: &'a str,
+        replacements: &'a [String],
+        progress: &'a mut (dyn FnMut(Progress) + Send + 'p),
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            for id in replacements {
+                if self.cancel_inbox(session, id).await.is_ok() {
+                    progress(Progress::Hidden(id.clone()));
+                }
+            }
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rewrite_suffix<'a, 'p: 'a>(
+        &'a self,
+        session: &'a str,
+        plan: &'a SuffixPlan<'a>,
+        replace: Option<&'a Replace>,
+        abort: &'a AtomicBool,
+        progress: &'a mut (dyn FnMut(Progress) + Send + 'p),
+    ) -> BoxFuture<'a, Result<(), WireError>> {
+        Box::pin(async move {
+            let moved = build_moved_pairs(&plan.ordered, replace);
+            progress(Progress::Moved(moved.clone()));
+            let mut replacements: Vec<String> = Vec::new();
+            for (item, (old, id)) in plan.ordered.iter().zip(&moved) {
+                let admission = suffix_admission(item, old, replace);
+                // A rewrite stopped by its bound withdraws what it sent, as a failed one does.
+                if abort.load(Ordering::SeqCst) {
+                    drop(admission);
+                    self.withdraw_replacements(session, &replacements, progress).await;
+                    return Err(aborted_error());
+                }
+                // Recorded before sending: the server can admit a prompt whose response then fails.
+                replacements.push(id.clone());
+                let res = self.admit(session, id, &admission).await;
                 drop(admission);
+                if let Err(e) = res {
+                    self.withdraw_replacements(session, &replacements, progress).await;
+                    return Err(e);
+                }
+            }
+            if abort.load(Ordering::SeqCst) {
                 self.withdraw_replacements(session, &replacements, progress).await;
                 return Err(aborted_error());
             }
-            // Recorded before sending: the server can admit a prompt whose response then fails.
-            replacements.push(id.clone());
-            let res = self.admit(session, id, &admission).await;
-            drop(admission);
-            if let Err(e) = res {
-                self.withdraw_replacements(session, &replacements, progress).await;
-                return Err(e);
+            // Every copy is in, so the originals must go, however long that takes, or the queue
+            // holds both.
+            progress(Progress::Committed);
+            if replace.is_some() {
+                progress(Progress::Admitted);
             }
-        }
-        if abort.load(Ordering::SeqCst) {
-            self.withdraw_replacements(session, &replacements, progress).await;
-            return Err(aborted_error());
-        }
-        // Every copy is in, so the originals must go, however long that takes, or the queue
-        // holds both.
-        progress(Progress::Committed);
-        if replace.is_some() {
-            progress(Progress::Admitted);
-        }
-        drop(replacements);
-        drop(moved);
-        // An edit cancels last first: the strip shows each original until it goes, so its copies
-        // never show out of order.
-        let cancel_ids = suffix_cancel_ids(&plan.current, replace.is_some());
-        for id in cancel_ids {
-            self.cancel_inbox(session, &id).await?;
-            progress(Progress::Hidden(id));
-        }
-        Ok(())
+            drop(replacements);
+            drop(moved);
+            // An edit cancels last first: the strip shows each original until it goes, so its copies
+            // never show out of order.
+            let cancel_ids = suffix_cancel_ids(&plan.current, replace.is_some());
+            for id in cancel_ids {
+                self.cancel_inbox(session, &id).await?;
+                progress(Progress::Hidden(id));
+            }
+            Ok(())
+        })
     }
 
     /// A steered edit: `admission` steers under `id` in place of `original`, which then goes. An
     /// original the server delivered meanwhile keeps the edit draft instead of sending twice.
     pub async fn steer_edit(&self, session: &str, original: &str, id: &str, admission: &Value, abort: &AtomicBool, progress: &mut (dyn FnMut(Progress) + Send)) -> Result<(), WireError> {
-        if abort.load(Ordering::SeqCst) {
-            return Err(aborted_error());
-        }
-        let pending = self.inbox_items(session).await?;
-        validate_steer_edit(&pending, original, abort)?;
-        // A steered replacement can be delivered before a withdrawal reaches it, so the bound
-        // waits for the admission and the edit returns only if it really did not go out.
-        progress(Progress::Committed);
-        drop(pending);
-        // An answer can be lost after the server admitted the steer: its receipt decides, so the
-        // edit never both goes out and comes back to the composer.
-        let body = with_delivery(admission, "steer");
-        let admitted = self.admit(session, id, &body).await;
-        drop(body);
-        if let Err(e) = admitted
-            && !self.holds_prompt(session, id).await
-        {
-            return Err(e);
-        }
-        progress(Progress::Admitted);
-        // Cancelling is a no-op once the original is gone, so one retry is safe.
-        if self.cancel_inbox(session, original).await.is_err() {
-            self.cancel_inbox(session, original).await?;
-        }
-        progress(Progress::Hidden(original.to_owned()));
-        Ok(())
+        self.steer_edit_boxed(session, original, id, admission, abort, progress).await
+    }
+    #[cold]
+    #[inline(never)]
+    fn steer_edit_boxed<'a, 'p: 'a>(
+        &'a self,
+        session: &'a str,
+        original: &'a str,
+        id: &'a str,
+        admission: &'a Value,
+        abort: &'a AtomicBool,
+        progress: &'a mut (dyn FnMut(Progress) + Send + 'p),
+    ) -> BoxFuture<'a, Result<(), WireError>> {
+        Box::pin(async move {
+            if abort.load(Ordering::SeqCst) {
+                return Err(aborted_error());
+            }
+            let pending = self.inbox_items_boxed(session).await?;
+            validate_steer_edit(&pending, original, abort)?;
+            // A steered replacement can be delivered before a withdrawal reaches it, so the bound
+            // waits for the admission and the edit returns only if it really did not go out.
+            progress(Progress::Committed);
+            drop(pending);
+            // An answer can be lost after the server admitted the steer: its receipt decides, so the
+            // edit never both goes out and comes back to the composer.
+            let body = with_delivery(admission, "steer");
+            let admitted = self.admit(session, id, &body).await;
+            drop(body);
+            if let Err(e) = admitted
+                && !self.holds_prompt(session, id).await
+            {
+                return Err(e);
+            }
+            progress(Progress::Admitted);
+            // Cancelling is a no-op once the original is gone, so one retry is safe.
+            if self.cancel_inbox(session, original).await.is_err() {
+                self.cancel_inbox(session, original).await?;
+            }
+            progress(Progress::Hidden(original.to_owned()));
+            Ok(())
+        })
     }
 }
 

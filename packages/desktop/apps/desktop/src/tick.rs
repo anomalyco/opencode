@@ -627,9 +627,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     };
     let spans = crate::shell::perf::active_span_handle(s);
     let mut batch = spans.as_ref().map(SpanBatch::new);
-    if let Some(b) = batch.as_mut() {
-        b.begin_poll(crate::shell::perf::spans::POLL_INGEST_OTHER);
-    }
+    if let Some(b) = batch.as_mut() { b.begin_poll(crate::shell::perf::spans::POLL_INGEST_OTHER); }
     let (pre_cache, second_ticked) = {
         let mut pre = pre_init.unwrap_or_else(|| ensure_tick_frame(s).preamble.get());
         let ticked = if wakers_current(pre, s) { sync_preamble(&mut pre, s, now, tx) }
@@ -645,8 +643,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         let span_plan = if batch.is_some() { Some(take_span_plan(tf, &scheduler)) } else { drop(tf.span_plan.take()); None };
         (decision, pre, skip_plan, span_plan)
     };
-    let poll_mode_guard =
-        PollModeGuard::enter(decision.mode, decision.interactive_frame, decision.scroll_or_drag);
+    let poll_mode_guard = PollModeGuard::enter(decision.mode, decision.interactive_frame, decision.scroll_or_drag);
     let mut active_skip_mask = decision.skip_mask;
     #[inline]
     fn is_skipped(s: &App, plan: Option<&SkipPlan>, idx: usize, mask: u64) -> bool {
@@ -654,10 +651,10 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             .is_some_and(|&f| crate::shell::tick_cadence::should_skip_system(s, f, mask))
     }
     incoming::begin_frame_slice(s, now);
-    let (app_changed, perf_changed, restore_span) = if let (Some(b), Some(span_plan)) = (batch.as_mut(), span_plan) {
+    let (mut app_changed, perf_changed, restore_span) = if let (Some(b), Some(span_plan)) = (batch.as_mut(), span_plan) {
         b.finish_section("poll.cadence");
         let app_changed = scheduler.run_all_indexed(s, now, tx, &mut |idx, s, now, tx, run| {
-            if is_skipped(s, skip_plan.as_ref(), idx, active_skip_mask) {
+            if crate::updater::handoff_quit() || is_skipped(s, skip_plan.as_ref(), idx, active_skip_mask) {
                 b.note_skipped();
                 return false;
             }
@@ -665,49 +662,44 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 Some(entry) => b.run_system(entry, || run(s, now, tx)),
                 None => run(s, now, tx),
             };
-            if changed {
-                active_skip_mask &= !QUIET_DYNAMIC_CLEAR_MASK;
-                CURRENT_FRAME_CHANGED.set(true);
-            }
+            if changed { active_skip_mask &= !QUIET_DYNAMIC_CLEAR_MASK; CURRENT_FRAME_CHANGED.set(true); }
             changed
         });
-        let perf_changed = run_poll_tail_profiled(b, s, tx, app_changed);
+        let perf_changed = !crate::updater::handoff_quit() && run_poll_tail_profiled(b, s, tx, app_changed);
         let restore = spans.as_ref().is_some_and(HostSpanHandle::is_enabled).then_some(span_plan);
         (app_changed, perf_changed, restore)
     } else {
         let app_changed = if skip_plan.is_some() {
             scheduler.run_all_indexed(s, now, tx, &mut |idx, s, now, tx, run| {
-                if is_skipped(s, skip_plan.as_ref(), idx, active_skip_mask) { return false; }
+                if crate::updater::handoff_quit() || is_skipped(s, skip_plan.as_ref(), idx, active_skip_mask) { return false; }
                 let changed = run(s, now, tx);
-                if changed {
-                    active_skip_mask &= !QUIET_DYNAMIC_CLEAR_MASK;
-                    CURRENT_FRAME_CHANGED.set(true);
-                }
+                if changed { active_skip_mask &= !QUIET_DYNAMIC_CLEAR_MASK; CURRENT_FRAME_CHANGED.set(true); }
                 changed
             })
         } else {
             scheduler.run_all_indexed(s, now, tx, &mut |_, s, now, tx, run| {
+                if crate::updater::handoff_quit() { return false; }
                 let changed = run(s, now, tx);
                 if changed { CURRENT_FRAME_CHANGED.set(true); }
                 changed
             })
         };
-        (app_changed, run_poll_tail(s, tx, app_changed), None)
+        (app_changed, !crate::updater::handoff_quit() && run_poll_tail(s, tx, app_changed), None)
     };
+    let quitting = crate::updater::handoff_quit();
     // Run outside quiet-scroll `skip_mask` (O(1) when `mounted == 0`) without short-circuiting
     // so sticky-fade crossings never wait on `SKIP_TIMELINE_QUIET` (80 ms) or get skipped when
     // another system already set `app_changed = true`.
-    let app_changed = app_changed | crate::view::pose::poll_timeline(s, now, tx);
+    if !quitting { app_changed |= crate::view::pose::poll_timeline(s, now, tx); }
     let fast_exit_ok = skip_plan.as_ref().is_some_and(|sp| sp.fast_exit_ok);
     let tf = s.kernel.slots.untracked(&TICK_FRAME);
     if let Some(sp) = skip_plan { tf.skip_plan.set(Some(sp)); }
     if let Some(sp) = restore_span { tf.span_plan.set(Some(sp)); }
     drop(poll_mode_guard);
+    if quitting { if let Some(b) = batch.as_mut() { b.finish(); } return app_changed; }
     let tail_span = crate::shell::perf::spans::POLL_PERSIST_TAIL;
     if let Some(b) = batch.as_mut() {
-        b.run_regular(tail_span, "poll.cadence_finish", || {
-            finish_poll_cadence(s, tf, now, decision, pre, app_changed, tx);
-        });
+        b.run_regular(tail_span, "poll.cadence_finish", || finish_poll_cadence(s, tf, now, decision, pre, app_changed, tx));
     } else {
         finish_poll_cadence(s, tf, now, decision, pre, app_changed, tx);
     }
@@ -783,9 +775,7 @@ pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
         s.poll_restore(true);
         s.poll_preview(false);
         if hide_snapshot_due(s, *s.clock) {
-            launch::saved_list::save(s);
-            launch::saved_catalog::save(s);
-            launch::saved_gutters::save(s);
+            launch::saved::save(s);
         }
         storage::flush(opencode_storage::FlushReason::Hide, false);
     }

@@ -55,8 +55,19 @@ pub(super) struct LaunchEnv {
     pub(super) storage_boot_writes_drained: fn() -> bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) storage_flush_close_confirmed: fn() -> bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) eager_fonts: fn() -> &'static [&'static [u8]],
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) lazy_pua_fonts: fn() -> &'static [&'static [u8]],
     #[cfg(target_os = "linux")]
     pub(super) saved_appearance_dark: fn() -> Option<bool>,
+}
+
+/// Focused control that fades out or unmounts when blocking work moves to the background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BackgroundFocusOrigin {
+    Hint,
+    Timeline { was_screen_reader: bool, ring: bool },
 }
 
 /// Non-generic, object-safe per-window host boundary for appearance, language, text rendering,
@@ -154,6 +165,8 @@ pub(crate) trait AppearanceHost {
     fn session_revert(&self, session: &str) -> Option<&str>;
     fn dispatch_background_fixture(&mut self, session: &str, parts: &[String]);
     fn dispatch_background_live(&mut self, session: String, quiet: bool) -> bool;
+    fn dispatching_restore_focus(&self) -> Option<String>;
+    fn handoff_background_focus(&mut self, session: &str, origin: BackgroundFocusOrigin, tx: &mut Tx);
 }
 
 /// Bridges a one-shot settings mutation across the object-safe

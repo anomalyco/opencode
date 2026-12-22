@@ -21705,9 +21705,6 @@
               "full_codemode": {
                 "type": "boolean"
               },
-              "codemode_wait": {
-                "type": "boolean"
-              },
               "subagent_join": {
                 "type": "boolean"
               },
@@ -21738,13 +21735,13 @@
               "sqlite_fts": {
                 "type": "boolean"
               },
+              "litellm_gateways": {
+                "type": "boolean"
+              },
               "portkey": {
                 "type": "boolean"
               },
               "bifrost": {
-                "type": "boolean"
-              },
-              "identity_status": {
                 "type": "boolean"
               },
               "browser_stream_tunnel": {

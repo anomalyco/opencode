@@ -14,7 +14,7 @@ use super::{BODY, header, page, select, select_some, text_field, text_field_with
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::types::{
-    CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS, custom_name, font_index, matches_font_name,
+    CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS, custom_name, font_index, matches_font_name,
 };
 use crate::{Settings, list, setting, setting_with};
 
@@ -217,6 +217,17 @@ const REDUCE_MOTION: PreferenceRow = PreferenceRow::select(
 .keywords("animation accessibility")
 .omit_search_description();
 
+const SCREEN_READER: PreferenceRow = PreferenceRow::select(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-screen-reader", "settings-screen-reader-select"),
+    key!("rune.settings.appearance.row.screenReader.title"),
+    RowDescription::Static(key!("rune.settings.appearance.row.screenReader.description")),
+    |_| map_options(&ScreenReaderMode::ALL, ScreenReaderMode::name, ScreenReaderMode::label),
+    ChoiceCurrent::Static(|s| s.screen_reader.name()),
+    ChoiceWrite::Setting(|s, id| s.screen_reader = ScreenReaderMode::parse(Some(id))),
+)
+.keywords("accessibility assistive nvda jaws voiceover narrator orca talkback speech");
+
 const SMOOTH_TIMELINE: PreferenceRow = PreferenceRow::switch(
     PreferencePage::Appearance,
     PreferenceKey::new("settings-smooth-timeline", "smooth-timeline-switch"),
@@ -228,7 +239,7 @@ const SMOOTH_TIMELINE: PreferenceRow = PreferenceRow::switch(
 .read_host(|host| host.settings().effective_smooth_timeline(host.is_settled_software()))
 .keywords("motion animation pending working queue steer tray delivery");
 
-pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, REDUCE_MOTION, SMOOTH_TIMELINE];
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, REDUCE_MOTION, SCREEN_READER, SMOOTH_TIMELINE];
 
 fn pick_text_renderer(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
     s.set_text_renderer(TextRenderer::parse(Some(id)));
@@ -432,6 +443,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
             ),
         ),
         ops.pref_row(p, &REDUCE_MOTION),
+        ops.pref_row(p, &SCREEN_READER),
         ops.pref_row(p, &SMOOTH_TIMELINE),
         (
             "settings-text-renderer",

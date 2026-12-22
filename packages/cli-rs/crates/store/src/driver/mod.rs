@@ -394,14 +394,19 @@ impl Data {
                 Begin::Begun(request) => request,
                 Begin::After(wait, begin) => {
                     let _ = wait.await;
-                    remote
+                    let request = remote
                         .call(move |data| {
-                            data.write(|state| {
-                                state.resume_read(key, token);
-                                begin(state, ticket)
+                            data.write_tasks(|state, tasks| {
+                                if !state.resume_read(key, token) {
+                                    tasks.reads.remove(&token);
+                                    return None;
+                                }
+                                Some(begin(state, ticket))
                             })
                         })
-                        .await?
+                        .await?;
+                    let Some(request) = request else { return Ok(()) };
+                    request
                 }
             };
             let completion = request.fetch(&remote).await;

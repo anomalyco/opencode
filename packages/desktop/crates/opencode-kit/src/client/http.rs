@@ -18,6 +18,8 @@ use serde_json::Value;
 
 use super::Server;
 #[cfg(target_arch = "wasm32")]
+use crate::async_task::BoxFuture;
+#[cfg(target_arch = "wasm32")]
 use crate::wire_error::transport;
 use crate::wire_error::{WireError, WireKind, explanation, is_json, parse_retry_after};
 
@@ -249,42 +251,44 @@ impl Server {
 
     /// One request: `body` sent as JSON when there is one, `timeout` for the whole exchange.
     pub(crate) async fn exchange(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)]) -> Result<Answer, WireError> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.exchange_with_limit_sync(method, path, body, timeout, headers, inline_limit(path))
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.exchange_with_limit(method, path, body, timeout, headers, inline_limit(path)).await
-        }
+        #[cfg(not(target_arch = "wasm32"))] { self.exchange_with_limit_sync(method, path, body, timeout, headers, inline_limit(path)) }
+        #[cfg(target_arch = "wasm32")] { self.exchange_with_limit_boxed(method, path, body, timeout, headers, inline_limit(path)).await }
     }
 
     pub(crate) async fn exchange_with_limit(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.exchange_with_limit_sync(method, path, body, timeout, headers, limit)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
+        #[cfg(not(target_arch = "wasm32"))] { self.exchange_with_limit_sync(method, path, body, timeout, headers, limit) }
+        #[cfg(target_arch = "wasm32")] { self.exchange_with_limit_boxed(method, path, body, timeout, headers, limit).await }
+    }
+
+    /// Outlined `wasm32` exchange collapsing all 7 HTTP-method arms into one `SendFuture` `.await`
+    /// so callers embed a single `BoxFuture` and drop `url`, agent, body, and headers before suspension.
+    #[cfg(target_arch = "wasm32")] #[inline(never)]
+    fn exchange_with_limit_boxed<'a>(&'a self, method: &'static str, path: &'a str, body: Option<&'a [u8]>, timeout: Option<Duration>, headers: &'a [(&'a str, &'a str)], limit: u64) -> BoxFuture<'a, Result<Answer, WireError>> {
+        Box::pin(async move {
             let url = self.endpoint_url(path);
-            self.exchange_once(method, path, &url, body, timeout, headers, limit).await
+            let send = self.start_wasm_exchange(method, &url, body, timeout, headers, limit);
+            drop(url);
+            self.finish_wasm_exchange(method, path, send.await, limit)
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")] #[inline(never)]
+    fn start_wasm_exchange(&self, method: &'static str, url: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> ureq::SendFuture {
+        let a = self.agent();
+        match (method, body) {
+            ("GET", _) => self.dress_with_limit(a.get(url), headers, timeout, limit).call_async(),
+            ("HEAD", _) => self.dress_with_limit(a.head(url), headers, timeout, limit).call_async(),
+            ("DELETE", None) => self.dress_with_limit(a.delete(url), headers, timeout, limit).call_async(),
+            ("DELETE", Some(b)) => self.dress_with_limit(a.delete(url).force_send_body(), headers, timeout, limit).header("Content-Type", "application/json").send_async(b),
+            ("PATCH", b) => self.dress_with_limit(a.patch(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])),
+            ("PUT", b) => self.dress_with_limit(a.put(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])),
+            (_, b) => self.dress_with_limit(a.post(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])),
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    #[allow(clippy::too_many_arguments)]
-    async fn exchange_once(&self, method: &'static str, path: &str, url: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
+    #[cfg(target_arch = "wasm32")] #[inline(never)]
+    fn finish_wasm_exchange(&self, method: &'static str, path: &str, sent: Result<ureq::Response, ureq::Error>, limit: u64) -> Result<Answer, WireError> {
         let fail = |kind| WireError::new(method, path, kind);
-        let a = self.agent();
-        let sent = match (method, body) {
-            ("GET", _) => self.dress_with_limit(a.get(url), headers, timeout, limit).call_async().await,
-            ("HEAD", _) => self.dress_with_limit(a.head(url), headers, timeout, limit).call_async().await,
-            ("DELETE", None) => self.dress_with_limit(a.delete(url), headers, timeout, limit).call_async().await,
-            ("DELETE", Some(b)) => self.dress_with_limit(a.delete(url).force_send_body(), headers, timeout, limit).header("Content-Type", "application/json").send_async(b).await,
-            ("PATCH", b) => self.dress_with_limit(a.patch(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])).await,
-            ("PUT", b) => self.dress_with_limit(a.put(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])).await,
-            (_, b) => self.dress_with_limit(a.post(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])).await,
-        };
         let mut resp = sent.map_err(|e| fail(transport(e)))?;
         let first_byte = Instant::now();
         let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
@@ -396,34 +400,100 @@ impl Server {
         self.read_message_page_within(path, true, false, Duration::from_secs(15)).await.map(|(page, _)| page)
     }
 
-    async fn read_message_page_within(
-        &self,
-        path: &str,
-        explicit_open: bool,
-        single_message: bool,
-        timeout: Duration,
-    ) -> Result<(crate::model::WireMessagePage, crate::client::ReadTiming), WireError> {
+    async fn read_message_page_within(&self, path: &str, explicit_open: bool, single_message: bool, timeout: Duration) -> MessagePageResult {
+        #[cfg(not(target_arch = "wasm32"))] { self.read_message_page_sync(path, explicit_open, single_message, timeout) }
+        #[cfg(target_arch = "wasm32")] { self.read_message_page_boxed(path, explicit_open, single_message, timeout).await }
+    }
+    #[cfg(not(target_arch = "wasm32"))] #[inline(never)]
+    fn read_message_page_sync(&self, path: &str, explicit_open: bool, single_message: bool, timeout: Duration) -> MessagePageResult {
         let caps;
-        let headers: &[(&str, &str)] = if self.media_refs || explicit_open {
-            caps = [("X-OpenCode-Capabilities", crate::client::MEDIA_CAPABILITY)];
-            &caps
-        } else {
-            &[]
-        };
+        let headers: &[(&str, &str)] = if self.media_refs || explicit_open { caps = [("X-OpenCode-Capabilities", crate::client::MEDIA_CAPABILITY)]; &caps } else { &[] };
         let limit = if single_message { SINGLE_MESSAGE_INLINE_LIMIT } else { MESSAGE_INLINE_LIMIT };
-        let answer = self.exchange_with_limit("GET", path, None, Some(timeout), headers, limit).await?;
-        let first_byte = answer.first_byte;
-        let (page, bytes, parsing) = answer.decode_json_body("GET", path, |body| {
-            #[cfg(not(target_arch = "wasm32"))]
-            if body.len() >= crate::model::WIRE_PAGE_PARALLEL_MIN_BYTES {
-                let mut body = body;
-                let shared = body.share();
-                drop(body);
-                return crate::model::parse_wire_page_shared(shared).map_err(|e| e.to_string());
-            }
-            crate::model::parse_wire_page(&body).map_err(|e| e.to_string())
-        })?;
-        Ok((page, crate::client::ReadTiming { first_byte, bytes, parsing }))
+        decode_message_page(path, self.exchange_with_limit_sync("GET", path, None, Some(timeout), headers, limit)?)
+    }
+    #[cfg(target_arch = "wasm32")] #[inline(never)]
+    fn read_message_page_boxed<'a>(&'a self, path: &'a str, explicit_open: bool, single_message: bool, timeout: Duration) -> BoxFuture<'a, MessagePageResult> {
+        Box::pin(async move {
+            let caps;
+            let headers: &[(&str, &str)] = if self.media_refs || explicit_open { caps = [("X-OpenCode-Capabilities", crate::client::MEDIA_CAPABILITY)]; &caps } else { &[] };
+            let limit = if single_message { SINGLE_MESSAGE_INLINE_LIMIT } else { MESSAGE_INLINE_LIMIT };
+            decode_message_page(path, self.exchange_with_limit_boxed("GET", path, None, Some(timeout), headers, limit).await?)
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))] #[inline(never)]
+    pub(crate) fn get_json_sync(&self, path: &str, capabilities: Option<&str>, timeout: Duration) -> Result<(Value, crate::client::ReadTiming), WireError> {
+        let caps;
+        let headers: &[(&str, &str)] = match capabilities { Some(c) => { caps = [("X-OpenCode-Capabilities", c)]; &caps } None => &[] };
+        decode_get_json(path, self.exchange_with_limit_sync("GET", path, None, Some(timeout), headers, inline_limit(path))?)
+    }
+    #[cfg(target_arch = "wasm32")] #[inline(never)]
+    pub(crate) fn get_json_boxed<'a>(&'a self, path: &'a str, capabilities: Option<&'a str>, timeout: Duration) -> BoxFuture<'a, Result<(Value, crate::client::ReadTiming), WireError>> {
+        Box::pin(async move {
+            let caps;
+            let headers: &[(&str, &str)] = match capabilities { Some(c) => { caps = [("X-OpenCode-Capabilities", c)]; &caps } None => &[] };
+            decode_get_json(path, self.exchange_with_limit_boxed("GET", path, None, Some(timeout), headers, inline_limit(path)).await?)
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))] #[inline(never)]
+    pub(crate) fn write_raw_sync(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>) -> Result<Value, WireError> {
+        Ok(self.exchange_with_limit_sync(method, path, body, timeout, &[], inline_limit(path))?.json(method, path)?.0)
+    }
+    #[cfg(target_arch = "wasm32")] #[inline(never)]
+    pub(crate) fn write_raw_boxed<'a>(&'a self, method: &'static str, path: &'a str, body: Option<Vec<u8>>, timeout: Option<Duration>) -> BoxFuture<'a, Result<Value, WireError>> {
+        Box::pin(async move { Ok(self.exchange_with_limit_boxed(method, path, body.as_deref(), timeout, &[], inline_limit(path)).await?.json(method, path)?.0) })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))] #[inline(never)]
+    pub(crate) fn write_json_sync(&self, method: &'static str, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, WireError> {
+        let bytes = body.map(|b| b.to_string().into_bytes());
+        self.write_raw_sync(method, path, bytes.as_deref(), Some(timeout))
+    }
+    #[cfg(target_arch = "wasm32")] #[inline(never)]
+    pub(crate) fn write_json_boxed<'a>(&'a self, method: &'static str, path: &'a str, body: Option<Value>, timeout: Duration) -> BoxFuture<'a, Result<Value, WireError>> {
+        Box::pin(async move {
+            let bytes = body.map(|b| b.to_string().into_bytes());
+            Ok(self.exchange_with_limit_boxed(method, path, bytes.as_deref(), Some(timeout), &[], inline_limit(path)).await?.json(method, path)?.0)
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))] #[inline(never)]
+    pub(crate) fn get_ready_answer_sync(&self, path: &str, timeout: Duration) -> Result<Answer, WireError> {
+        let limit = inline_limit(path);
+        let attempt = || self.exchange_with_limit_sync("GET", path, None, Some(timeout), &[], limit).and_then(|a| match a.refusal("GET", path) { Some(e) => Err(e), None => Ok(a) });
+        let mut wait = Duration::from_millis(250);
+        for _ in 0..5 {
+            match attempt() { Err(e) if e.status() == Some(503) => rune_core::task::sleep(wait), done => return done }
+            wait *= 2;
+        }
+        attempt()
+    }
+    #[cfg(target_arch = "wasm32")] #[inline(never)]
+    pub(crate) fn get_ready_answer_boxed<'a>(&'a self, path: &'a str, timeout: Duration) -> BoxFuture<'a, Result<Answer, WireError>> {
+        Box::pin(async move {
+            self.ready(|| async {
+                let answer = self.exchange_with_limit_boxed("GET", path, None, Some(timeout), &[], inline_limit(path)).await?;
+                match answer.refusal("GET", path) { Some(e) => Err(e), None => Ok(answer) }
+            }).await
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))] #[inline(never)]
+    fn fetch_json_body_sync(&self, path: &str, timeout: Duration) -> Result<PreparedJson, WireError> {
+        self.exchange_with_limit_sync("GET", path, None, Some(timeout), &[], inline_limit(path))?.prepare_json_body("GET", path)
+    }
+    #[cfg(target_arch = "wasm32")] #[inline(never)]
+    fn fetch_json_body_boxed<'a>(&'a self, path: &'a str, timeout: Duration) -> BoxFuture<'a, Result<PreparedJson, WireError>> {
+        Box::pin(async move { self.exchange_with_limit_boxed("GET", path, None, Some(timeout), &[], inline_limit(path)).await?.prepare_json_body("GET", path) })
+    }
+    #[cfg(not(target_arch = "wasm32"))] #[inline(never)]
+    fn fetch_ready_json_body_sync(&self, path: &str, timeout: Duration) -> Result<PreparedJson, WireError> {
+        self.get_ready_answer_sync(path, timeout)?.prepare_json_body("GET", path)
+    }
+    #[cfg(target_arch = "wasm32")] #[inline(never)]
+    fn fetch_ready_json_body_boxed<'a>(&'a self, path: &'a str, timeout: Duration) -> BoxFuture<'a, Result<PreparedJson, WireError>> {
+        Box::pin(async move { self.get_ready_answer_boxed(path, timeout).await?.prepare_json_body("GET", path) })
     }
 
     /// `GET path` of OpenCode's JSON within `timeout`.
@@ -440,8 +510,9 @@ impl Server {
         timeout: Duration,
         decode: impl FnOnce(&[u8]) -> Result<T, String>,
     ) -> Result<T, WireError> {
-        let answer = self.exchange("GET", path, None, Some(timeout), &[]).await?;
-        answer.decode_json_with("GET", path, decode).map(|(v, _, _)| v)
+        #[cfg(not(target_arch = "wasm32"))] let prepared = self.fetch_json_body_sync(path, timeout)?;
+        #[cfg(target_arch = "wasm32")] let prepared = self.fetch_json_body_boxed(path, timeout).await?;
+        finish_json_body(prepared, "GET", path, |body| decode(&body)).map(|(v, _, _)| v)
     }
 
     /// `GET path` of OpenCode's JSON with the default 15 s timeout, streaming raw response bytes
@@ -464,16 +535,9 @@ impl Server {
         mut decode: impl FnMut(&[u8]) -> Result<T, String>,
     ) -> Result<T, WireError> {
         // Retry on 503 before calling `decode` so the retry closure stays non-lending.
-        let answer = self
-            .ready(|| async {
-                let answer = self.exchange("GET", path, None, Some(Duration::from_secs(15)), &[]).await?;
-                if let Some(err) = answer.refusal("GET", path) {
-                    return Err(err);
-                }
-                Ok(answer)
-            })
-            .await?;
-        answer.decode_json_with("GET", path, &mut decode).map(|(v, _, _)| v)
+        #[cfg(not(target_arch = "wasm32"))] let prepared = self.fetch_ready_json_body_sync(path, Duration::from_secs(15))?;
+        #[cfg(target_arch = "wasm32")] let prepared = self.fetch_ready_json_body_boxed(path, Duration::from_secs(15)).await?;
+        finish_json_body(prepared, "GET", path, |body| decode(&body)).map(|(v, _, _)| v)
     }
 
     /// Non-speculative message/inbox read for an explicitly opened session: always attaches
@@ -499,15 +563,21 @@ impl Server {
             .map(|(v, _, _)| v)
     }
 
+    #[cfg(not(target_arch = "wasm32"))] #[inline(never)]
+    pub(crate) fn get_bytes_sync(&self, path: &str, timeout: Duration, limit: Option<u64>) -> Result<Vec<u8>, WireError> {
+        self.exchange_with_limit_sync("GET", path, None, Some(timeout), &[], limit.unwrap_or_else(|| inline_limit(path)))?.bytes("GET", path)
+    }
+    #[cfg(target_arch = "wasm32")] #[inline(never)]
+    pub(crate) fn get_bytes_boxed<'a>(&'a self, path: &'a str, timeout: Duration, limit: Option<u64>) -> BoxFuture<'a, Result<Vec<u8>, WireError>> {
+        Box::pin(async move { self.exchange_with_limit_boxed("GET", path, None, Some(timeout), &[], limit.unwrap_or_else(|| inline_limit(path))).await?.bytes("GET", path) })
+    }
+
     /// Raw bytes from `path` up to `limit` bytes (for explicit binary viewers such as PDF and
     /// Office documents whose payloads exceed the 16 MiB inline `/api/fs/read/` cap).
     pub async fn get_bytes_with_limit(&self, path: &str, limit: u64) -> Result<Vec<u8>, WireError> {
-        let timeout = if limit > (64 << 20) {
-            Duration::from_secs(300)
-        } else {
-            Duration::from_secs(60)
-        };
-        self.exchange_with_limit("GET", path, None, Some(timeout), &[], limit).await?.bytes("GET", path)
+        let timeout = if limit > (64 << 20) { Duration::from_secs(300) } else { Duration::from_secs(60) };
+        #[cfg(not(target_arch = "wasm32"))] { self.get_bytes_sync(path, timeout, Some(limit)) }
+        #[cfg(target_arch = "wasm32")] { self.get_bytes_boxed(path, timeout, Some(limit)).await }
     }
 
     pub(crate) fn dress<B>(&self, mut req: ureq::RequestBuilder<B>, headers: &[(&str, &str)], timeout: Option<Duration>) -> ureq::RequestBuilder<B> {
@@ -576,6 +646,7 @@ impl Answer {
     }
 
     /// A redirect or an error status as the error it is; `None` for a 2xx.
+    #[inline(never)]
     fn refusal(&self, method: &'static str, path: &str) -> Option<WireError> {
         let mut session_not_found = false;
         let kind = match self.status {
@@ -615,30 +686,24 @@ impl Answer {
         self.decode_json_body(method, path, |body| decode(&body))
     }
 
-    fn decode_json_body<T: Default>(
-        self,
-        method: &'static str,
-        path: &str,
-        decode: impl FnOnce(AnswerBody) -> Result<T, String>,
-    ) -> Result<(T, usize, Instant), WireError> {
-        if let Some(e) = self.refusal(method, path) {
-            return Err(e);
-        }
+    #[inline(never)]
+    fn prepare_json_body(self, method: &'static str, path: &str) -> Result<PreparedJson, WireError> {
+        if let Some(e) = self.refusal(method, path) { return Err(e); }
         let parsing = Instant::now();
         let json = is_json(&self.content_type);
-        if self.body.is_empty() && (self.status == 204 || json) {
-            return Ok((T::default(), 0, parsing));
-        }
+        if self.body.is_empty() && (self.status == 204 || json) { return Ok(PreparedJson::Empty(parsing)); }
         if !json {
             return Err(WireError::new(method, path, WireKind::NotOpenCode { status: self.status, what: kind_of(&self.content_type, self.body.is_empty()) }));
         }
-        let len = self.body.len();
-        let value = decode(self.body)
-            .map_err(|e| WireError::new(method, path, WireKind::NotOpenCode { status: self.status, what: format!("JSON that doesn't parse ({e})") }))?;
-        Ok((value, len, parsing))
+        Ok(PreparedJson::Body { status: self.status, body: self.body, parsing })
+    }
+
+    fn decode_json_body<T: Default>(self, method: &'static str, path: &str, decode: impl FnOnce(AnswerBody) -> Result<T, String>) -> Result<(T, usize, Instant), WireError> {
+        finish_json_body(self.prepare_json_body(method, path)?, method, path, decode)
     }
 
     /// OpenCode's JSON: a 2xx with a JSON body, or `Value::Null` for its empty answers (`204`).
+    #[inline(never)]
     pub fn json(self, method: &'static str, path: &str) -> Result<(Value, usize, Instant), WireError> {
         self.decode_json(method, path, crate::json::from_slice)
     }
@@ -646,6 +711,7 @@ impl Answer {
     /// A file's bytes as OpenCode serves them (`/api/fs/read`, `/api/experimental/media`). OpenCode
     /// never serves raw bytes as a web page (it sends HTML as `text/plain`), so `text/html` or no
     /// type at all is someone else's page.
+    #[inline(never)]
     pub fn bytes(self, method: &'static str, path: &str) -> Result<Vec<u8>, WireError> {
         if let Some(e) = self.refusal(method, path) {
             return Err(e);
@@ -666,6 +732,48 @@ impl Answer {
         }
         Ok(self.body.into_vec())
     }
+}
+
+type MessagePageResult = Result<(crate::model::WireMessagePage, crate::client::ReadTiming), WireError>;
+
+enum PreparedJson { Empty(Instant), Body { status: u16, body: AnswerBody, parsing: Instant } }
+
+#[cold] #[inline(never)]
+fn json_parse_error(method: &'static str, path: &str, status: u16, err: String) -> WireError {
+    WireError::new(method, path, WireKind::NotOpenCode { status, what: format!("JSON that doesn't parse ({err})") })
+}
+
+fn finish_json_body<T: Default>(prepared: PreparedJson, method: &'static str, path: &str, decode: impl FnOnce(AnswerBody) -> Result<T, String>) -> Result<(T, usize, Instant), WireError> {
+    match prepared {
+        PreparedJson::Empty(parsing) => Ok((T::default(), 0, parsing)),
+        PreparedJson::Body { status, body, parsing } => {
+            let len = body.len();
+            let value = decode(body).map_err(|e| json_parse_error(method, path, status, e))?;
+            Ok((value, len, parsing))
+        }
+    }
+}
+
+fn decode_get_json(path: &str, answer: Answer) -> Result<(Value, crate::client::ReadTiming), WireError> {
+    let first_byte = answer.first_byte;
+    let (value, bytes, parsing) = answer.json("GET", path)?;
+    Ok((value, crate::client::ReadTiming { first_byte, bytes, parsing }))
+}
+
+#[inline(never)]
+fn decode_message_page(path: &str, answer: Answer) -> MessagePageResult {
+    let first_byte = answer.first_byte;
+    let (page, bytes, parsing) = answer.decode_json_body("GET", path, |body| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if body.len() >= crate::model::WIRE_PAGE_PARALLEL_MIN_BYTES {
+            let mut body = body;
+            let shared = body.share();
+            drop(body);
+            return crate::model::parse_wire_page_shared(shared).map_err(|e| e.to_string());
+        }
+        crate::model::parse_wire_page(&body).map_err(|e| e.to_string())
+    })?;
+    Ok((page, crate::client::ReadTiming { first_byte, bytes, parsing }))
 }
 
 /// What an answer that isn't OpenCode's was, in words.

@@ -145,10 +145,11 @@ pub(super) fn reveal_impl<S: TimelineHost>(s: &S, fades: Option<&super::Fades>, 
     let band = band_of(s, words);
     let velocity = (band.x1 - band.x0) / band.period as f32;
     let secs = ((width(words) + edge) / velocity.abs()).min(0.48);
+    // Match `Drum`'s `clip_fade_linear` and `sheen_slide` so reveal + roll stays un-isolated on X.
     let mask = if reverse {
-        slot.origin(1.0, 0.5).clip_fade_x_edges(edge, 0.0)
+        slot.origin(1.0, 0.5).clip_fade_x_linear(edge, 0.0)
     } else {
-        slot.origin(0.0, 0.5).clip_fade_x_edges(0.0, edge)
+        slot.origin(0.0, 0.5).clip_fade_x_linear(0.0, edge)
     };
     mask.live_w_frac(fades.pending_gate.smooth_with(rune::Curve::tween(secs, Easing::LINEAR)).rest_with(rune::Anim::INSTANT))
 }
@@ -185,7 +186,8 @@ pub(super) fn sheen_slide(key: &str, words: &str, font: TextStyle, lit: Color, b
     // under Rewind while positional identity preserves `LoopTrack::retime` across label updates.
     let mut copy = el().absolute(0.0, 0.0).w(w).h_full().transition(rune::Transition::none()).instant_changes().looping(spec(-a, -c))
         .child(text(words.to_owned()).font(font).color(lit).absolute(0.0, 0.0));
-    let mut mask = el().key(key).absolute(0.0, 0.0).w(w).h_full().clip_fade_x(b.soft).transition(rune::Transition::none()).instant_changes().looping(spec(a, c));
+    // Match `Drum`'s `clip_fade_linear` on X so rolling never opens a mixed-fade isolation layer.
+    let mut mask = el().key(key).absolute(0.0, 0.0).w(w).h_full().clip_fade_x_linear(b.soft, b.soft).transition(rune::Transition::none()).instant_changes().looping(spec(a, c)).a11y_hidden();
     if let Some(n) = times { copy = copy.loop_times(n); mask = mask.loop_times(n); }
     mask.child(copy)
 }

@@ -16,7 +16,7 @@
   "rune.a11y.terminal.leave": "F6 vai para o próximo painel. Ctrl+F6 envia F6 ao terminal.",
   "rune.a11y.terminal.output": "{{count}} linhas. Última: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} de {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Prompt {{back}} a partir do fim: {{text}}",
+  "rune.a11y.turnFromEnd": "Prompt {{turn}} de {{turns}} carregados: {{text}}",
   "rune.a11y.working": "Trabalhando",
   "rune.activity.read": "Leu",
   "rune.attach.failed": "Não foi possível anexar um arquivo",
@@ -547,14 +547,12 @@
   "rune.session.chip.subagentOf": "Subagente de “{{parent}}”",
   "rune.session.header.openParent": "Abrir {{title}}",
   "rune.session.interceptedCopy": "A rede está respondendo no lugar deste servidor (uma página de login?) · mostrando o que foi carregado",
-  "rune.session.jobResult": "Resultado em segundo plano",
   "rune.session.loadingEarlier": "Carregando mensagens anteriores",
   "rune.session.mention.open": "Abrir a sessão {{id}}",
   "rune.session.mention.openTitled": "Abrir a sessão “{{title}}”\n{{id}}",
   "rune.session.offlineCopy": "Não foi possível acessar este servidor · mostrando o que foi carregado",
   "rune.session.reconnecting": "Reconectando…",
   "rune.session.slowCopy": "Este servidor está demorando para responder · mostrando o que foi salvo",
-  "rune.session.status.waitingBackground": "Aguardando tarefa em segundo plano",
   "rune.session.status.waitingSubagent": "Aguardando subagente",
   "rune.session.status.waitingSubagents": "Aguardando subagentes",
   "rune.session.untitled": "Sessão sem título",
@@ -797,5 +795,7 @@
   "rune.navigation.view.row": "Exibir",
   "rune.rename.auto": "Automático",
   "rune.sections.addTo": "Adicionar à seção",
-  "rune.sidebar.unsentDraft": "Rascunho não enviado"
+  "rune.sidebar.unsentDraft": "Rascunho não enviado",
+  "rune.settings.appearance.row.screenReader.title": "Leitor de tela",
+  "rune.settings.appearance.row.screenReader.description": "Anunciar o status do chat e ativar o suporte a leitor de tela, ou detectar automaticamente"
 }

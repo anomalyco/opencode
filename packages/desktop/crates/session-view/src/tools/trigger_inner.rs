@@ -276,6 +276,24 @@ pub(super) fn execute_report_frame(words: El, logs: Option<El>) -> El {
     }
 }
 
+/// Explicit accessible name for an expandable Code Mode call trigger so shimmering,
+/// expanded/collapsed toggles, and the failure warning icon never drop spoken context.
+#[inline(never)]
+pub(super) fn call_button_label(name: &str, args: Option<&str>, failed: bool) -> String {
+    let mut label = if failed {
+        opencode_i18n::t!("rune.tool.failed", tool = name)
+    } else {
+        name.to_owned()
+    };
+    if let Some(sum) = args.map(str::trim).filter(|s| !s.is_empty()) {
+        if !label.is_empty() {
+            label.push(' ');
+        }
+        label.push_str(sum);
+    }
+    label
+}
+
 #[inline(never)]
 pub(super) fn execute_call_line(
     p: &Pal,
@@ -325,6 +343,7 @@ pub(super) fn execute_call_line(
     if opens {
         line = line
             .role("button")
+            .label(call_button_label(name, args_summary, failed))
             .expanded(open)
             .radius(4.0)
             .focus_default(p)
@@ -346,6 +365,8 @@ pub(super) fn execute_call_item(n: usize, line: El, body: Option<El>) -> El {
 
 #[inline(never)]
 pub(super) fn execute_output_line(p: &Pal, id: &str, lines: usize, open: bool, flat: bool) -> El {
+    let title = opencode_i18n::t!("ui.tool.execute.output");
+    let count = opencode_i18n::plural!("ui.tool.execute.lines", lines);
     let mut line = if flat {
         with_prefixed_key("output-row-", id, |key| row().key(key))
     } else {
@@ -355,6 +376,7 @@ pub(super) fn execute_output_line(p: &Pal, id: &str, lines: usize, open: bool, f
         .gap(6.0)
         .center_y()
         .role("button")
+        .label(format!("{title} {count}"))
         .expanded(open)
         .radius(4.0)
         .focus_default(p)
@@ -365,13 +387,13 @@ pub(super) fn execute_output_line(p: &Pal, id: &str, lines: usize, open: bool, f
     let name_font = if flat { UI.lh(20.0) } else { TOOL_CODE };
     let name_color = if flat { p.muted } else { p.text };
     line.child(
-        text(opencode_i18n::t!("ui.tool.execute.output"))
+        text(title)
             .key("name")
             .font(name_font)
             .color(name_color),
     )
     .child(
-        text(opencode_i18n::plural!("ui.tool.execute.lines", lines))
+        text(count)
             .key("args")
             .font(TOOL_CODE)
             .color(p.muted)

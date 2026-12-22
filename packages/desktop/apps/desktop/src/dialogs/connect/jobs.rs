@@ -1,8 +1,8 @@
 //! Split-aware background job dispatch for Connect and MCP requests.
 //!
 //! Frame-0 catalog/picker reads (`SyncCatalogs`, `PickerRead`) and MCP server listing
-//! (`McpRequest::ListServers`) run directly in `main.wasm`. Dialog and credential-mutation jobs
-//! wait for the lazy `connect` chunk before executing.
+//! (`McpRequest::ListServers`) run directly in `main.wasm`. Connect dialog and credential-mutation
+//! jobs wait for the lazy `connect` chunk; MCP dialog, toggle, and sign-in jobs wait for `connect_aux`.
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use opencode_feature_connect::execute_request as connect_execute_request;
@@ -119,7 +119,7 @@ fn start_loaded_mcp(
     srv: &Server,
     request: McpRequest,
 ) -> Result<opencode_kit::async_task::BoxFuture<'_, McpReply>, McpRequest> {
-    match split::loaded_module() {
+    match split::aux_loaded_module() {
         Some(m) => Ok((m.execute_mcp_request)(srv, request)),
         None => Err(request),
     }
@@ -165,18 +165,18 @@ fn apply_mcp_reply_split(s: &mut App, target: &ServerKey, reply: McpReply, tx: &
         McpReply::None => return,
         other => other,
     };
-    if let Some(m) = split::ready_or_loaded(s) {
+    if let Some(m) = split::aux_ready_or_loaded(s) {
         (m.apply_mcp_reply_on)(s, target, remaining, tx);
     } else {
         let server_token = capture_server_token(s, target);
-        split::enqueue_deferred(s, PendingConnectAction::McpReply { server: target.clone(), server_token, reply: remaining });
+        split::enqueue_deferred_aux(s, PendingConnectAction::McpReply { server: target.clone(), server_token, reply: remaining });
     }
 }
 
 pub(crate) fn spawn_mcp_job_on(s: &mut App, server: &ServerKey, job: McpJob) {
-    if mcp_job_needs_module(&job) && split::ready_or_loaded(s).is_none() {
+    if mcp_job_needs_module(&job) && split::aux_ready_or_loaded(s).is_none() {
         let server_token = capture_server_token(s, server);
-        split::enqueue_deferred(s, PendingConnectAction::McpJob { server: server.clone(), server_token, job });
+        split::enqueue_deferred_aux(s, PendingConnectAction::McpJob { server: server.clone(), server_token, job });
         return;
     }
     let target = server.clone();

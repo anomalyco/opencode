@@ -36,7 +36,7 @@ pub fn tracker(host: &dyn SubagentsHost) -> Option<&JobTracker> {
     host.shells().jobs.get(host.server_scope())
 }
 
-fn dispatch(host: &mut dyn SubagentsHost, event: JobTrackerEvent) {
+fn step_tracker(host: &mut dyn SubagentsHost, event: JobTrackerEvent) -> Vec<JobTrackerEffect> {
     let scope = host.server_scope().to_owned();
     let tracker = host.shells_mut().jobs.entry(scope).or_default();
     let before = tracker.working_version();
@@ -44,13 +44,21 @@ fn dispatch(host: &mut dyn SubagentsHost, event: JobTrackerEvent) {
     if tracker.working_version() != before {
         host.working_jobs_changed();
     }
-    for effect in effects {
-        match effect {
-            JobTrackerEffect::List { attempt, scope } => host.spawn_shell_request(SubagentJob::Server {
-                request: SubagentRequest::ListJobs { attempt, scope },
-                sync_if_headless: true,
-            }),
-        }
+    effects
+}
+
+fn run_effect(host: &mut dyn SubagentsHost, effect: JobTrackerEffect) {
+    match effect {
+        JobTrackerEffect::List { attempt, scope } => host.spawn_shell_request(SubagentJob::Server {
+            request: SubagentRequest::ListJobs { attempt, scope },
+            sync_if_headless: true,
+        }),
+    }
+}
+
+fn dispatch(host: &mut dyn SubagentsHost, event: JobTrackerEvent) {
+    for effect in step_tracker(host, event) {
+        run_effect(host, effect);
     }
 }
 
@@ -63,6 +71,28 @@ fn open(host: &mut dyn SubagentsHost, scope: JobListScope) {
 /// Hydrate the server once per connection, even when no session is open.
 pub fn list_all(host: &mut dyn SubagentsHost) {
     open(host, JobListScope::All);
+}
+
+/// Seed the active server's job tracker from a server-wide snapshot captured before this feature
+/// chunk loaded, keeping tracker transitions behind [`SubagentsHost`].
+#[doc(hidden)]
+pub fn seed_all(host: &mut dyn SubagentsHost, jobs: Vec<JobInfo>) {
+    if !host.is_live() || tracker(host).is_some_and(|t| !t.can_list(&JobListScope::All)) {
+        return;
+    }
+    let mut pending = Some(jobs);
+    for effect in step_tracker(host, JobTrackerEvent::Opened { scope: JobListScope::All }) {
+        match effect {
+            JobTrackerEffect::List { attempt, scope: JobListScope::All } => {
+                if let Some(seeded) = pending.take() {
+                    listed(host, attempt, JobListReply::Supported(seeded));
+                } else {
+                    run_effect(host, JobTrackerEffect::List { attempt, scope: JobListScope::All });
+                }
+            }
+            other => run_effect(host, other),
+        }
+    }
 }
 
 /// Refresh a session tree when it opens or a subagent stops.

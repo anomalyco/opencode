@@ -1,14 +1,10 @@
 //! Side region empty-state launcher cards and tab/`+` contextual menus.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-
 use opencode_ui::keymap::{self, Bind};
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self, MENU, Opt};
 use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_stack_key_parts;
-use rune::present::{PopulatedRange, RetainedLayerId, RetainedLayerSpec, ScrollConfig};
 use rune::{Align, El, Icon, Key, KeyEvent, PointerPress, ScrollSpec, Side, Tx, col, el, icon, row, text};
 use rune_knobs::Knobs;
 
@@ -27,7 +23,7 @@ const MAX_POSE_POPULATED_SPAN_PT: f32 = 4_096.0;
 /// Maximum visible launcher cards admitted onto the retained pose-scroll fast path.
 const MAX_POSE_LAUNCHER_CARDS: usize = 64;
 
-/// Diagnostic opt-in for attaching a Phase 1 `El::retained_layer` scrollable viewport to the
+/// Diagnostic opt-in for enabling the Phase 1 `PoseOnly` scrollable viewport wrapper on the
 /// side-pane New tab launcher list (`C6-4` / `R1a` 16-byte GPU `PoseOnly` retained scroll pilot).
 pub const LAUNCHER_POSE_SCROLL: bool = false;
 
@@ -243,12 +239,10 @@ fn new_tab_view_in_pane_inner(
     let bottom_slots = host.panel_new_list_slots(p, &reg.session_id, pane, pane_w);
     let has_plugin_slots = !top_slots.is_empty() || !bottom_slots.is_empty();
     let visible_cards = reg.launchers.iter().filter(|(_, d, _)| !d.opened).count();
-    let pose_spec = if pose.pose_enabled && pose.is_owner && !has_plugin_slots {
-        build_launcher_pose_spec(host, p, reg, pane, visible_cards, pose.env_scale)
-    } else {
-        None
-    };
-    let retain_pose = pose_spec.is_some();
+    let retain_pose = pose.pose_enabled
+        && pose.is_owner
+        && !has_plugin_slots
+        && launcher_pose_eligible(pane, visible_cards, pose.env_scale);
 
     // `Launchers`: flat card stack, rows 12 apart in a 560 column, 48 from the strip.
     let mut list = col()
@@ -272,7 +266,7 @@ fn new_tab_view_in_pane_inner(
         list = list.children(bottom_slots);
     }
 
-    let mut scroller = col()
+    let scroller = col()
         .key("side-new-tab-scroll")
         .w_full()
         .grow(1.0)
@@ -290,13 +284,9 @@ fn new_tab_view_in_pane_inner(
             .child(scroller);
     }
 
-    if opencode_ui::scroller::use_legacy_retained_layer() && let Some(spec) = pose_spec {
-        scroller = scroller.retained_layer(spec);
-    }
-
     // Narrow the inherited clip box below `tab_bar` on `side-new-tab-view` (`clip_soft(0.0)` =
     // hard rectangular clip) and let `side-new-tab-stage`'s `open_node_layers` run
-    // `trim_round_mask` before `build()` evaluates `side-new-tab-scroll`'s `El::retained_layer`,
+    // `trim_round_mask` ahead of `side-new-tab-scroll`,
     // clearing `side-body` / `bottom-body`'s top rounded corners (`dy >= 48.5 pt` under the full
     // tab bar or `dy >= 32.5 pt` under `compact_bar`, both `> 10 pt`) without opening an isolating
     // `Kind::Layer`; if no tab bar were shown (`dy == 0`), Rune's `detect_subtree_traits` falls
@@ -325,96 +315,29 @@ fn pane_scope_key(pane: SessionPane) -> &'static str {
     }
 }
 
-fn build_launcher_pose_spec(
-    host: &dyn PanelsHost,
-    p: &Pal,
-    reg: &ResolvedRegion,
-    pane: SessionPane,
-    visible_cards: usize,
-    env_scale: f32,
-) -> Option<RetainedLayerSpec> {
+fn launcher_pose_eligible(pane: SessionPane, visible_cards: usize, env_scale: f32) -> bool {
     if visible_cards == 0
         || visible_cards > MAX_POSE_LAUNCHER_CARDS
         || !env_scale.is_finite()
         || env_scale <= 0.0
     {
-        return None;
+        return false;
     }
     let scope = pane_scope_key(pane);
-    let vp_size = rune::memo::layout_size_in(scope, "side-new-tab-scroll");
-    let list_size = rune::memo::layout_size_in(scope, "side-launchers");
-    let ([vp_w, vp_h], [list_w, list_h]) = (vp_size?, list_size?);
-    if !vp_w.is_finite()
-        || !vp_h.is_finite()
-        || !list_w.is_finite()
-        || !list_h.is_finite()
-        || vp_w <= 0.0
-        || vp_h <= 0.0
-        || list_h <= vp_h + 0.5
-        || list_h > MAX_POSE_POPULATED_SPAN_PT
-    {
-        return None;
-    }
-    let layer_id = launcher_layer_id(host, p, reg, pane, (vp_w, vp_h, list_w, list_h, env_scale));
-    let populated = PopulatedRange::new(0.0, vp_w, 0.0, list_h);
-    Some(RetainedLayerSpec::new(layer_id).with_scroll(ScrollConfig::vertical(populated, 0.0)))
-}
-
-fn launcher_layer_id(
-    host: &dyn PanelsHost,
-    p: &Pal,
-    reg: &ResolvedRegion,
-    pane: SessionPane,
-    (vp_w, vp_h, list_w, list_h, env_scale): (f32, f32, f32, f32, f32),
-) -> RetainedLayerId {
-    let side = host.side();
-    let stored = if let Some(st) = side.sessions.get(&reg.session_id) {
-        &st.tab_state.tabs
-    } else {
-        SessionTabs::empty()
+    let Some([vp_w, vp_h]) = rune::memo::layout_size_in(scope, "side-new-tab-scroll") else {
+        return false;
     };
-    let pane_active = crate::keys::closing_side_entry(host, reg, pane)
-        .map(|e| e.key.clone())
-        .or_else(|| reg.pane_active(pane, stored));
-    let new_tab_id = shown_new_tab(host, &reg.session_id, pane, pane_active.as_deref())
-        .map(|n| n.id.as_str());
-
-    let mut h = DefaultHasher::new();
-    (
-        &reg.session_id,
-        &reg.view_session,
-        new_tab_id,
-        (p.theme, p.generation, p.dark),
-        opencode_i18n::locale().id(),
-        opencode_ui::keymap::overrides::version(),
-        (
-            vp_w.to_bits(),
-            vp_h.to_bits(),
-            list_w.to_bits(),
-            list_h.to_bits(),
-            env_scale.to_bits(),
-        ),
-    )
-        .hash(&mut h);
-    for &(plugin, ref desc, _) in &reg.launchers {
-        if desc.opened {
-            continue;
-        }
-        (
-            plugin,
-            desc.id,
-            &desc.title,
-            &desc.description,
-            desc.icon.name(),
-            desc.icon.as_dynamic().map(rune::OwnedIcon::id),
-            desc.keycaps(host),
-        )
-            .hash(&mut h);
-    }
-    let raw = h.finish();
-    let gen32 = ((raw as u32) ^ ((raw >> 32) as u32)).max(1);
-    let owner32 = ((side.window_id.max(1) & 0x1FFF_FFFF) << 3) | ((pane as u32 & 0x7) + 1);
-    RetainedLayerId((u64::from(owner32) << 32) | u64::from(gen32))
+    let Some([list_w, list_h]) = rune::memo::layout_size_in(scope, "side-launchers") else {
+        return false;
+    };
+    vp_w.is_finite()
+        && vp_h.is_finite()
+        && list_w.is_finite()
+        && list_h.is_finite()
+        && vp_w > 0.0
+        && vp_h > 0.0
+        && list_h > vp_h + 0.5
+        && list_h <= MAX_POSE_POPULATED_SPAN_PT
 }
 
 fn launcher_card_shell(
