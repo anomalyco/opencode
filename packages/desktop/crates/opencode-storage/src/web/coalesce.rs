@@ -18,7 +18,7 @@ use crate::machine::draft_gc::DraftGcEvent;
 use crate::machine::write_behind::{self as wb, WriteBehindEffect, WriteBehindEvent};
 use crate::{FlushReason, Loaded};
 
-use super::idb::{BatchOutcome, Idb, QueuedIdb, bytes, classify_js_error, get, put, write_batch_isolated};
+use super::idb::{BatchOutcome, Idb, QueuedIdb, bytes, classify_js_error, get_batch, put, write_batch_isolated};
 
 pub(super) fn pack_tagged(tag: i64, data: &[u8]) -> JsValue {
     let mut b = tag.to_le_bytes().to_vec();
@@ -370,44 +370,39 @@ pub(super) fn load_state(web: &Rc<RefCell<Web>>, names: Vec<String>, done: Optio
 }
 
 pub(super) fn load_docs(web: &Rc<RefCell<Web>>, keys: Vec<String>, done: Option<Loaded>) {
-    let left = Rc::new(RefCell::new((keys.len(), Vec::<String>::new(), done)));
-    if keys.is_empty()
-        && let Some(done) = left.borrow_mut().2.take()
-    {
-        done();
+    if keys.is_empty() {
+        if let Some(done) = done {
+            done();
+        }
+        return;
     }
-    for key in keys {
-        let (cache, left) = (web.borrow().cache.clone(), left.clone());
-        let k = key.clone();
-        get(web, "documents", &key, move |v| {
-            let mut pinned = false;
-            if let Some(text) = v.as_string() {
-                let mut c = lock_cache(&cache);
-                if matches!(c.docs.get(&k), Some(Doc::Stored)) {
-                    c.pin_doc_load(&k);
-                    c.docs.insert(k.clone(), Doc::Present(text.into()));
-                    pinned = true;
+    let cache = web.borrow().cache.clone();
+    get_batch(web, "documents", keys, move |keys, vals| {
+        let mut pinned = Vec::new();
+        if let Some(vals) = vals {
+            let mut c = lock_cache(&cache);
+            for (key, v) in keys.into_iter().zip(vals.iter()) {
+                if matches!(c.docs.get(&key), Some(Doc::Stored))
+                    && let Some(text) = v.as_string()
+                {
+                    c.pin_doc_load(&key);
+                    if let Some(slot) = c.docs.get_mut(&key) {
+                        *slot = Doc::Present(text.into());
+                    }
+                    pinned.push(key);
                 }
             }
-            let (finished_done, finished_pins) = {
-                let mut l = left.borrow_mut();
-                if pinned {
-                    l.1.push(k);
-                }
-                l.0 -= 1;
-                if l.0 == 0 { (l.2.take(), std::mem::take(&mut l.1)) } else { (None, Vec::new()) }
-            };
-            if let Some(done) = finished_done {
-                done();
+        }
+        if let Some(done) = done {
+            done();
+        }
+        if !pinned.is_empty() {
+            let mut c = lock_cache(&cache);
+            for key in &pinned {
+                c.finish_doc_load(key);
             }
-            if !finished_pins.is_empty() {
-                let mut c = lock_cache(&cache);
-                for key in &finished_pins {
-                    c.finish_doc_load(key);
-                }
-            }
-        });
-    }
+        }
+    });
 }
 
 pub(super) fn ls_set_classified(web: &Rc<RefCell<Web>>, key: &str, value: Option<&str>) -> Result<(), (String, bool)> {
