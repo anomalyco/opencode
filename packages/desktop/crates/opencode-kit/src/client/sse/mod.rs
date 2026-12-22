@@ -108,7 +108,6 @@ impl ToolNameCache {
         true
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn remove_session(&mut self, sid: &str) -> bool {
         let before = self.entries.len();
         self.entries.retain(|(s, _, _, _)| s != sid);
@@ -118,7 +117,6 @@ impl ToolNameCache {
         self.entries.len() != before
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn clear(&mut self) -> bool {
         let had = !self.entries.is_empty() || self.entries.capacity() > 64;
         self.entries.clear();
@@ -128,7 +126,6 @@ impl ToolNameCache {
         had
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn estimated_bytes(&self) -> usize {
         self.entries.iter().fold(
             self.entries

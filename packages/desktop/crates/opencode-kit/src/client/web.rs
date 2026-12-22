@@ -40,7 +40,7 @@ use self::lifecycle::{
 use self::machine::{ClockSample, PageEvent};
 use super::sse::FrameAccumulator;
 use super::worker::{CONNECT_TIMEOUT, StreamEffect, StreamEvent, StreamState, stream_step};
-use super::{Incoming, Server};
+use super::{Incoming, Server, SseStreamFilter};
 use crate::async_task::{BoxFuture, spawn_async};
 use crate::servers::probe::{
     PROBE_RETRIES, PROBE_RETRY_DELAY, ProbeResult, ServerInfo, clear_intercepted, note_intercepted,
@@ -109,7 +109,7 @@ pub(super) fn read_events(server: &Server, idle: Duration, inbox_tx: &Sender<Inc
 /// wakes parked or retrying tasks immediately so DOM listeners release on hub teardown.
 pub(super) fn start_events(server: &Server, idle: Duration, inbox_tx: &Sender<Incoming>, wake: &Waker) -> WebStreamHandle {
     let (handle, id, closed) = WebStreamHandle::new();
-    let (server, inbox_tx, wake) = (server.clone(), inbox_tx.clone(), wake.clone());
+    let (server, inbox_tx, wake, filter) = (server.clone(), inbox_tx.clone(), wake.clone(), handle.filter.clone());
     drop(spawn_async("web-events", async move {
         if closed.load(Ordering::Acquire) {
             return;
@@ -129,7 +129,7 @@ pub(super) fn start_events(server: &Server, idle: Duration, inbox_tx: &Sender<In
             }
             let generation = current_retry_generation();
             let revision = page_revision(&control);
-            match events(&server, idle, &inbox_tx, &wake, &mut state, &control).await {
+            match events(&server, idle, &inbox_tx, &wake, &mut state, &control, &filter).await {
                 StreamExit::InboxClosed => return,
                 StreamExit::LifecycleResync => {
                     if is_closed(&control) {
@@ -236,6 +236,7 @@ async fn events(
     wake: &Waker,
     state: &mut StreamState,
     control: &Rc<RefCell<PageControl>>,
+    filter: &SseStreamFilter,
 ) -> StreamExit {
     let down = |kind: WireKind| WireError::new("GET", "/api/event", kind);
     let page = |what: &str| down(WireKind::Other(what.to_owned()));
@@ -244,7 +245,7 @@ async fn events(
         Err(_) => return StreamExit::Failed { error: page("no AbortController"), retry_after: None },
     };
     let mut guard = StreamGuard::new(abort, control);
-    match events_inner(server, idle, inbox, wake, state, control, &mut guard).await {
+    match events_inner(server, idle, inbox, wake, state, control, &mut guard, filter).await {
         Ok(()) => StreamExit::InboxClosed,
         Err(_) if guard.was_resync_aborted() => StreamExit::LifecycleResync,
         Err(StreamFail { error, retry_after }) => StreamExit::Failed { error, retry_after },
@@ -369,6 +370,7 @@ fn decode_event_chunk(chunk: JsValue, control: &Rc<RefCell<PageControl>>) -> Res
     Ok(js_sys::Reflect::get(&chunk, &"value".into()).map_err(|_| event_page("no event bytes"))?.unchecked_into())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn events_inner(
     server: &Server,
     idle: Duration,
@@ -377,6 +379,7 @@ async fn events_inner(
     state: &mut StreamState,
     control: &Rc<RefCell<PageControl>>,
     guard: &mut StreamGuard,
+    filter: &SseStreamFilter,
 ) -> Result<(), StreamFail> {
     let handshake_started = ClockSample::now();
     let connect_ms = CONNECT_TIMEOUT.as_millis() as u64;
@@ -412,7 +415,7 @@ async fn events_inner(
             .map_err(|e| event_down(e.unwrap_or_else(WireKind::Dropped)))?;
         let data = decode_event_chunk(chunk, control)?;
         if let ChunkOutcome::InboxClosed = process_chunk(
-            &data, &mut pending, &mut scan_from, &mut accumulator, state, inbox, wake, guard, control,
+            &data, &mut pending, &mut scan_from, &mut accumulator, state, inbox, wake, guard, control, filter,
         ).await? {
             return Ok(());
         }

@@ -1,4 +1,4 @@
-//! Per-peer native [`SseStreamFilter`] synchronization.
+//! Per-peer [`SseStreamFilter`] synchronization.
 //!
 //! Keeps each server's SSE worker filter updated with the union of:
 //! - shared loaded `transcripts` keys (tracked via `TranscriptEdits::keys_epoch`, invariant across
@@ -121,11 +121,50 @@ fn collect_local_watched(s: &App) -> Vec<Box<str>> {
     out
 }
 
+#[cfg(target_arch = "wasm32")]
+fn server_id_str(key: &ServerKey) -> &str {
+    if key.is_sidecar() { opencode_kit::servers::ServerScope::LOCAL } else { key.as_str() }
+}
+
+/// Mirrors `plugin_host::wants_event_for_server` (plus `psbc_web::listens_loading`) on `wasm32`
+/// so parked server streams retain raw JSON payloads for loading, dormant, and running listeners.
+#[cfg(target_arch = "wasm32")]
+fn wants_event_for_server_web(app: &App, server: &ServerKey, ty: &str) -> bool {
+    if crate::plugin_host::runtime::psbc_web::listens_loading(app, ty)
+        || crate::plugin_host::dormant::listens(app, ty)
+    {
+        return true;
+    }
+    let plugins = Tracked::untracked(&app.plugins);
+    let has_prefix = plugins
+        .running()
+        .any(|(_, p)| p.half.events.borrow().iter().any(|(_, prefix, _, _)| ty.starts_with(prefix.as_str())));
+    if !has_prefix {
+        return false;
+    }
+    let desired = crate::servers::runtime::desired(app);
+    let srv = server_id_str(server);
+    let is_window_srv = srv == server_id_str(&desired);
+    plugins.running().any(|(_, p)| {
+        p.half.events.borrow().iter().any(|(_, prefix, filter, _)| {
+            ty.starts_with(prefix.as_str())
+                && match filter.as_deref() {
+                    Some("*") => true,
+                    Some(f) => f == srv,
+                    None => is_window_srv,
+                }
+        })
+    })
+}
+
 fn raw_stream_wants_for_server(app: &App, server: &ServerKey, source: &Source) -> u8 {
     if matches!(source, Source::Fixture) {
         return SseStreamFilter::ALL_WANTS;
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let wants = |ty| crate::plugin_host::wants_event_for_server(app, server, ty);
+    #[cfg(target_arch = "wasm32")]
+    let wants = |ty| wants_event_for_server_web(app, server, ty);
     let mut mask = 0u8;
     if wants("session.tool.progress") {
         mask |= SseStreamFilter::TOOL_PROGRESS_META;
