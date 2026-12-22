@@ -179,7 +179,7 @@ export const Plugin = {
     ) {
       const loaded = /^https?:\/\//i.test(source)
         ? yield* Effect.gen(function* () {
-            // Downloads follow the webfetch permission rule, so denying web access also covers image URLs.
+            // Downloads follow the same rule as the webfetch tool, so denying web access also covers image URLs.
             yield* permission.assert({
               action: "webfetch",
               resources: [source],
