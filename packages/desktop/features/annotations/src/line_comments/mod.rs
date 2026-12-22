@@ -83,6 +83,14 @@ impl<H: LineCommentsHost + 'static> HostCast<H> {
     }
 }
 
+/// Per-server map of per-session line comments (`LineComments::by_server`).
+#[cfg(target_arch = "wasm32")]
+pub type ServerCommentsMap = HashMap<ServerKey, HashMap<String, SessionComments>>;
+
+/// Function pointer ensuring `(bucket, session)` exists in [`ServerCommentsMap`].
+#[cfg(target_arch = "wasm32")]
+pub type EnsureSessionFn = for<'a> fn(&'a mut ServerCommentsMap, ServerKey, String) -> &'a mut SessionComments;
+
 /// Plain-function-pointer bridge installed by `annotations` (and eagerly before Frame 0 on
 /// unsplit `wasm32`) so `editor::line_comment` in a lazy UI chunk can persist draft/edit/delete
 /// transitions and ensure session buckets without pulling `cards` or `HashMap::entry`
@@ -93,7 +101,7 @@ pub struct CardsHooks {
     pub add: fn(&mut dyn LineCommentsHost, &Spot, Range, String, bool, &mut Tx),
     pub update: fn(&mut dyn LineCommentsHost, &Spot, &str, Range, String, bool, &mut Tx),
     pub remove: fn(&mut dyn LineCommentsHost, &ServerKey, &str, &str),
-    pub ensure_session: for<'a> fn(&'a mut HashMap<ServerKey, HashMap<String, SessionComments>>, ServerKey, String) -> &'a mut SessionComments,
+    pub ensure_session: EnsureSessionFn,
 }
 
 #[cfg(target_arch = "wasm32")]
