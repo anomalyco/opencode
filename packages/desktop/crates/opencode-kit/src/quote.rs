@@ -3,10 +3,10 @@
 //! file. Each is lines in the prompt's `text` and an entry in `metadata.comments`; a file
 //! comment also attaches its lines as a file.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
-use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 /// One comment a prompt carries (Desktop's `PromptComment`: quote, file line comment, or note).
@@ -656,12 +656,12 @@ pub fn parse_metadata(metadata: &Value) -> Option<(String, Vec<PromptComment>)> 
     Some((display.to_owned(), comments.iter().filter_map(PromptComment::parse).collect()))
 }
 
-static QUOTE_STORE: OnceLock<RwLock<FxHashMap<String, Arc<[PromptComment]>>>> = OnceLock::new();
+static QUOTE_STORE: OnceLock<RwLock<HashMap<String, Arc<[PromptComment]>>>> = OnceLock::new();
 static QUOTE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static EMPTY_COMMENTS: OnceLock<Arc<[PromptComment]>> = OnceLock::new();
 
 /// User messages' comments, by message id, kept beside `Message::User` like its files.
-fn store() -> &'static RwLock<FxHashMap<String, Arc<[PromptComment]>>> { QUOTE_STORE.get_or_init(Default::default) }
+fn store() -> &'static RwLock<HashMap<String, Arc<[PromptComment]>>> { QUOTE_STORE.get_or_init(Default::default) }
 
 pub(crate) fn has_entries() -> bool { QUOTE_COUNT.load(Ordering::Acquire) > 0 }
 

@@ -6,7 +6,7 @@
 
 mod wire;
 
-use std::collections::hash_map::Entry;
+use std::collections::{HashSet, hash_map::Entry};
 use std::hash::Hasher;
 
 use opencode_kit::model::{BrowserGrant, Project, ProjectIcon, SessionInfo};
@@ -22,7 +22,7 @@ const ICON_MAX: usize = 4096;
 /// lands (`App::apply_first`), which keeps none of them it doesn't name.
 #[derive(Debug)]
 pub struct SavedList {
-    sessions: FxHashSet<String>,
+    sessions: HashSet<String>,
 }
 
 impl SavedList {

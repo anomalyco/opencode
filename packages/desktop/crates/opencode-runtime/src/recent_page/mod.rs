@@ -16,7 +16,7 @@ use std::time::Duration;
 use opencode_kit::model::{OptTimestamp, SessionInfo, SharedStr};
 use rune::Tracked;
 use rune::time::Instant;
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use rustc_hash::FxHasher;
 use serde_json::Value;
 
 pub use page::{CleanReclaimStamp, Page};
@@ -215,16 +215,16 @@ pub fn prepare_listed(
     let incoming_len = list.len();
     let complete = incoming_len < opencode_kit::client::SESSION_INDEX_LIMIT;
     let mut discarded = std::mem::take(sessions);
-    let prev_listed: FxHashSet<SharedStr> = if discarded.is_empty() {
-        FxHashSet::default()
+    let prev_listed: HashSet<SharedStr> = if discarded.is_empty() {
+        HashSet::new()
     } else {
         recent_page.entries.keys().cloned().collect()
     };
     if !discarded.is_empty() && !list.is_empty() {
-        // Borrow IDs from `discarded` (session IDs are trusted internal keys, matching
-        // `Page::entries`) so the map stays trivially droppable with zero `SharedStr` clones.
-        let mut viewed: FxHashMap<&str, (&SharedStr, OptTimestamp)> =
-            FxHashMap::with_capacity_and_hasher(discarded.len(), Default::default());
+        // Borrow IDs from `discarded` (matching `Page::entries` on SipHash) so the map stays
+        // trivially droppable with zero `SharedStr` clones.
+        let mut viewed: HashMap<&str, (&SharedStr, OptTimestamp)> =
+            HashMap::with_capacity(discarded.len());
         for s in &discarded {
             viewed
                 .entry(s.id.as_str())
@@ -308,7 +308,7 @@ pub fn prune_recent_page_entries(
     let (prune_entries, prune_sends, prune_receipts) = {
         let page = Tracked::untracked(recent_page);
         let prune_entries = !page.entries.is_empty() && {
-            let live: FxHashSet<&str> =
+            let live: HashSet<&str> =
                 Tracked::untracked(sessions).iter().map(|s| s.id.as_str()).collect();
             page.entries.keys().any(|id| !live.contains(id.as_str()))
         };
@@ -318,10 +318,10 @@ pub fn prune_recent_page_entries(
     if !prune_entries && !prune_sends && !prune_receipts {
         return false;
     }
-    let live: FxHashSet<SharedStr> = if prune_entries {
+    let live: HashSet<SharedStr> = if prune_entries {
         Tracked::untracked(sessions).iter().map(|s| s.id.clone()).collect()
     } else {
-        FxHashSet::default()
+        HashSet::new()
     };
     let page = &mut **recent_page;
     if prune_entries {
