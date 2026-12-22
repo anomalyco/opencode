@@ -153,10 +153,6 @@ impl PanelsHost for App {
         crate::plugin_host::ui::panels::needs_drag_bucket_commits(self, pane)
     }
 
-    fn dock_placement(&self) -> DockPlacement {
-        self.settings.terminal_placement
-    }
-
     fn shared_side_panel(&self) -> bool {
         self.settings.shared_side_panel
     }
@@ -409,7 +405,7 @@ impl App {
     }
 
     pub fn dock_placement(&self) -> DockPlacement {
-        PanelsHost::dock_placement(self)
+        self.settings.terminal_placement
     }
     pub fn show_pane_tab<R>(&mut self, tx: &mut Tx, show: impl FnOnce(&mut Self) -> R) -> R {
         show_pane_tab(self, tx, show)

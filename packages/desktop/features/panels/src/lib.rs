@@ -142,10 +142,16 @@ pub struct PanelTabDesc {
 }
 
 impl PanelTabDesc {
+    #[inline]
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self::new_inner(id.into(), title.into())
+    }
+
+    #[inline(never)]
+    fn new_inner(id: String, title: String) -> Self {
         Self {
-            id: id.into(),
-            title: title.into(),
+            id,
+            title,
             icon: None,
             badge: None,
             pinned: false,
