@@ -17,6 +17,8 @@ pub struct ViewState {
     pub math: rune_kit::math::Client,
     /// Hover preview card state for inline session chips.
     pub chip_preview: crate::session_chips::preview::ChipPreview,
+    /// Per-table collapse and hidden-column state for Markdown tables.
+    pub tables: crate::table_state::Tables,
 }
 
 impl ViewState {
@@ -49,5 +51,8 @@ macro_rules! delegate_view_state {
         const HAS_CHIP_PREVIEW: bool = true;
         fn chip_preview(&self) -> Option<&$crate::session_chips::preview::ChipPreview> { Some(&self.$field.chip_preview) }
         fn chip_preview_mut(&mut self) -> Option<&mut $crate::session_chips::preview::ChipPreview> { Some(&mut self.$field.chip_preview) }
+        fn tables(&self) -> Option<&$crate::table_state::Tables> { Some(&self.$field.tables) }
+        fn toggle_table_collapsed(&mut self, target: $crate::table_state::TableTarget) { self.$field.tables.toggle_collapsed(None, &target); }
+        fn set_table_column_hidden(&mut self, target: $crate::table_state::TableTarget, column: usize, total: usize, hidden: bool) { self.$field.tables.set_column_hidden(None, &target, column, total, hidden); }
     };
 }

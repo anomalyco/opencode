@@ -7,7 +7,7 @@ use super::RowShell;
 use super::super::group_hash::RowMemoContext;
 use super::super::row_height::{
     FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_SES, FLAG_TICK,
-    FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, text_scan, text_scan_prefix, text_scan_prose,
+    FLAG_TABLE, FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, text_scan, text_scan_prefix, text_scan_prose,
 };
 use super::super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
 use super::super::{Projection, RowContent, RowSpec, footer_text, markdown_view_top, parts, prompt_dir, reply_hover};
@@ -152,6 +152,7 @@ impl RowSpec {
         let has_fence = body_scan.has(FLAG_FENCE);
         let copied = has_fence.then(|| s.copied_stamp());
         let wrap = has_fence.then(|| (ctx.wrap_code, s.code_wrap_row_stamp(&self.key)));
+        let table_stamp = body_scan.has(FLAG_TABLE).then(|| s.table_row_stamp(&self.key));
         let has_math = body_scan.has(FLAG_MATH);
         s.hold_math_if(has_math);
         let math_gen = has_math.then(|| rune_kit::math::version(&self.key));
@@ -187,7 +188,7 @@ impl RowSpec {
                 (hidden, body_scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation), s.code_blocks_version())
             }),
             line,
-            (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media)),
+            (copied, wrap, table_stamp, math_gen, pictures, chips, own, (code, videos, inline_media)),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_TEXT, ver);
         if let Some(w) = cache && !streaming && !claiming && !body_scan.has(FLAG_UI) && !body_scan.has(FLAG_MERMAID) && !body_scan.has(FLAG_SES) {
@@ -298,6 +299,7 @@ mod ops {
         fn genui_diagram_width(&self, session: &str) -> f32;
         fn copied_stamp(&self) -> u64;
         fn code_wrap_row_stamp(&self, row_key: &str) -> u64;
+        fn table_row_stamp(&self, row_key: &str) -> u64;
         fn hold_math_if(&self, has_math: bool);
         fn media_store(&self) -> &MediaStore;
         fn session_directory(&self, session: &str) -> Option<&str>;
@@ -337,6 +339,7 @@ mod ops {
         fn genui_diagram_width(&self, session: &str) -> f32 { crate::genui::diagram_width_for(self, Some(session)) }
         fn copied_stamp(&self) -> u64 { crate::copied::stamp(self) }
         fn code_wrap_row_stamp(&self, row_key: &str) -> u64 { <S as TimelineHost>::code_wrap_row_info(self, row_key).0 }
+        fn table_row_stamp(&self, row_key: &str) -> u64 { <S as TimelineHost>::table_row_stamp(self, row_key) }
         fn hold_math_if(&self, has_math: bool) { super::super::hold_math_if(self, has_math); }
         fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
         fn session_directory(&self, session: &str) -> Option<&str> { <S as TimelineHost>::session_directory(self, session) }

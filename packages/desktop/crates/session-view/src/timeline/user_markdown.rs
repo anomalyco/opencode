@@ -462,7 +462,7 @@ fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -
     let md = s.configure_markdown(
         p,
         Markdown::borrowed().dialect(DIALECT).copy_source(!rewritten),
-        MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, may_have_links: true, has_fence, code_links, code_wrap, link_opts, selectable: true, streaming: false, diff_index_offset: 0, diff_src: md_src },
+        MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, may_have_links: true, has_fence, has_pipe: false, code_links, code_wrap, link_opts, selectable: true, streaming: false, diff_index_offset: 0, diff_src: md_src },
     );
     let media = crate::images::markdown::MdMedia {
         message: Some(Rc::from(id)),

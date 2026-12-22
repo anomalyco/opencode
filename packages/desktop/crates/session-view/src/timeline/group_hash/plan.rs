@@ -72,6 +72,7 @@ mod host {
         fn code_links_version(&self, session: &str) -> u64;
         fn diagram_open_id(&self) -> Option<u64>;
         fn code_wrap_row_stamp(&self, key: &str) -> u64;
+        fn table_row_stamp(&self, key: &str) -> u64;
         fn new_group_plan(
             &self,
             session: &str,
@@ -201,6 +202,9 @@ mod host {
         }
         fn code_wrap_row_stamp(&self, key: &str) -> u64 {
             <S as TimelineHost>::code_wrap_row_info(self, key).0
+        }
+        fn table_row_stamp(&self, key: &str) -> u64 {
+            <S as TimelineHost>::table_row_stamp(self, key)
         }
         fn new_group_plan(
             &self,
@@ -574,6 +578,7 @@ impl Dependencies {
             self.media_stamp_in(s, session),
             self.text_stamp_in(s, session),
             s.code_wrap_row_stamp(key),
+            self.table_width.then(|| s.table_row_stamp(key)),
         ).hash(&mut h);
         // Stay 0 when idle or when active copy ticks in other sessions miss this group's ids.
         let copied_ids = if !self.ids.is_empty() && s.has_copied() {

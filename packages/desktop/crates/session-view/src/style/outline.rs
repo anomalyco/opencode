@@ -737,6 +737,7 @@ pub(super) fn markdown_styled_wrap_split_inner(p: &Pal, a: WrapSplitArgs<'_>) ->
                 has_session_refs,
                 may_have_links: may_have_any_link || has_session_refs,
                 has_fence,
+                has_pipe: hints.map_or_else(|| md_src.contains('|'), |h| h.has_pipe),
                 code_links,
                 code_wrap: code_wrap.bind_stream_slice(code_ok, role, md_src.len()),
                 link_opts,

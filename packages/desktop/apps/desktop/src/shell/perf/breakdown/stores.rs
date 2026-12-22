@@ -193,11 +193,17 @@ fn timeline_fx_bytes(app: &App) -> usize {
         .slots
         .try_untracked(&crate::app::CODE_WRAP)
         .map_or(0, |cw| cw.estimated_bytes());
+    let table_view_bytes = app
+        .kernel
+        .slots
+        .try_untracked(&crate::view::TABLE_VIEW)
+        .map_or(0, |tv| tv.estimated_bytes());
     disc_bytes
         .saturating_add(ends_bytes)
         .saturating_add(working_bytes)
         .saturating_add(line_reveal_bytes)
         .saturating_add(code_wrap_bytes)
+        .saturating_add(table_view_bytes)
 }
 /// Estimates heap bytes owned by the composer attachment queue and plugin attachment registry,
 /// excluding `attach.store` (`MediaStore`, already reported under `app.media.*`) and deduplicating

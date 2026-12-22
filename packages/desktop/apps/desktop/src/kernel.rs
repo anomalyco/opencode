@@ -356,7 +356,7 @@ pub fn build() -> Kernel<App> {
     reg_slots!(
         crate::layout_state::PEEK, crate::layout_state::PEEK_INPUT,
         crate::app::VIEW_RUNS, crate::app::DISPLAY_HZ, crate::app::ACTIVE_RENDERER, crate::app::OUTPUT_ERRORS,
-        crate::app::CODE_WRAP, crate::app::MATH, crate::app::FRAMED,
+        crate::app::CODE_WRAP, crate::view::TABLE_VIEW, crate::app::MATH, crate::app::FRAMED,
         crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER, crate::app::CHIP_PREVIEW, crate::view::sidebar::pins::HEARD,
         crate::session_catalog::CATALOG,
         crate::session::meta::flags::FLAGS,

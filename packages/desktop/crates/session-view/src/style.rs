@@ -23,6 +23,7 @@ pub(crate) mod diff;
 mod heading;
 mod outline;
 mod reasoning;
+mod table;
 mod wrap;
 
 pub(crate) use self::reasoning::{
@@ -140,7 +141,7 @@ pub(crate) struct MarkdownExtras<'a> {
     pub tips: Rc<[(String, String)]>,
     pub has_session_refs: bool,
     pub may_have_links: bool,
-    pub has_fence: bool,
+    pub has_fence: bool, pub has_pipe: bool,
     pub code_links: Option<CodeLinks>,
     pub code_wrap: CodeWrap,
     pub link_opts: MarkdownLinkOpts,
@@ -368,6 +369,7 @@ struct MarkdownWireHooks<'a> {
     on_link: &'a dyn Fn(Markdown, LinkWireSpec) -> Markdown,
     diagram_frame: &'a dyn Fn(Markdown, Pal, Rc<MarkdownStyle>, Rc<str>, usize, bool) -> Markdown,
     diff_frame: Option<&'a dyn Fn(Markdown, Pal, Rc<str>, usize, bool, &str) -> Markdown>,
+    table_frame: &'a table::AttachFn,
     code_blocks_ver: u64,
     link_help: outline::LinkHelpFns,
     on_link_secondary: &'a dyn Fn(Markdown, SecondaryLinkSpec) -> Markdown,
@@ -379,14 +381,14 @@ fn configure_markdown_inner(
     p: &Pal, md: Markdown, extras: MarkdownExtras<'_>, code_index_offset: usize, hooks: &MarkdownWireHooks<'_>,
 ) -> Markdown {
     let MarkdownExtras {
-        style, highlights, copied, tips, has_session_refs, may_have_links, has_fence,
+        style, highlights, copied, tips, has_session_refs, may_have_links, has_fence, has_pipe,
         code_links, code_wrap, link_opts, selectable, streaming, diff_index_offset, diff_src,
     } = extras;
     let style = style.math_scale(crate::scroller::device_scale());
     let pal = *p;
     let full = has_fence.then(|| wrap::shared_markdown_style(&style));
     let code_key = code_links_key(code_links.as_ref());
-    let CodeWrap { default: wrap_default, scope: wrap_scope, overrides: wrap_overrides, overflow_frame, source: code_source } = code_wrap;
+    let CodeWrap { default: wrap_default, scope: wrap_scope, overrides: wrap_overrides, overflow_frame, source: code_source, tables } = code_wrap;
     let MarkdownLinkOpts { check_can_open_session, instant_external, session: msg_session, message } = link_opts;
     let source_key = code_source.as_ref().map(wrap::CodeSourceRef::frame_key);
     let cbv = hooks.code_blocks_ver;
@@ -411,6 +413,7 @@ fn configure_markdown_inner(
     if let Some(diff_frame) = hooks.diff_frame {
         md = diff_frame(md, pal, Rc::clone(&wrap_scope), diff_index_offset, streaming, diff_src);
     }
+    if has_pipe && !wrap_scope.is_empty() { md = (hooks.table_frame)(md, &pal, &wrap_scope, tables, streaming); }
     if may_have_links || code_links.is_some() || !tips.is_empty() {
         md = outline::apply_markdown_link_help(md, code_links.as_ref(), code_key, tips, hooks.link_help);
     }
@@ -445,6 +448,7 @@ fn configure_markdown_offset<S: TimelineHost>(
         },
         diagram_frame: &|md, pal, full, scope, off, streaming| md.diagram_frame(move |card, d| crate::diagram::frame_scoped::<S>(&pal, card, d, &full, &scope, off, streaming)),
         diff_frame: if S::has_diff_code_blocks() { Some(&diff_hook as &dyn Fn(Markdown, Pal, Rc<str>, usize, bool, &str) -> Markdown) } else { None },
+        table_frame: &table::attach::<S>,
         code_blocks_ver: S::active_code_blocks_version(),
         link_help: outline::LinkHelpFns { has_chip_preview: S::HAS_CHIP_PREVIEW, version: S::reply_link_help_version, lookup: S::reply_link_help },
         on_link_secondary: &|md, l| if l.code_links.is_none() && l.message.is_none() {
@@ -674,7 +678,7 @@ fn markdown_plugin_inner(
             tips: empty_tips(),
             has_session_refs: false,
             may_have_links: true,
-            has_fence,
+            has_fence, has_pipe: false,
             code_links: None,
             code_wrap,
             link_opts: MarkdownLinkOpts {

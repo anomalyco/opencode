@@ -314,6 +314,7 @@ pub struct CodeWrap {
     /// boolean `layout_with` predicate on this column frame key instead of reading exact width.
     pub(crate) overflow_frame: Option<Rc<str>>,
     pub(crate) source: Option<CodeSourceRef>,
+    pub(crate) tables: Option<Rc<crate::table_state::ScopedTables>>,
 }
 
 impl Default for CodeWrap {
@@ -324,6 +325,7 @@ impl Default for CodeWrap {
             overrides: None,
             overflow_frame: None,
             source: None,
+            tables: None,
         }
     }
 }
@@ -342,6 +344,7 @@ impl CodeWrap {
             overrides,
             overflow_frame: None,
             source: active_code_source(scope),
+            tables: s.tables().and_then(|t| t.scoped(scope)),
         }
     }
 
@@ -353,6 +356,7 @@ impl CodeWrap {
             overrides: None,
             overflow_frame: None,
             source: None,
+            tables: None,
         }
     }
 

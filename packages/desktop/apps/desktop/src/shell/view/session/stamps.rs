@@ -486,6 +486,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
         .and_then(|o| o.partial())
         .map(str::len);
     let code_wrap = s.kernel.slots.untracked(&crate::app::CODE_WRAP).session_stamp(shown);
+    let table_view = s.kernel.slots.untracked(&crate::view::TABLE_VIEW).session_stamp(shown);
     let find_ver = match &s.kernel.slots.untracked(&crate::find::FIND).state {
         crate::find::State::Open(open) if open.session == shown => s.kernel.slots.version(&crate::find::FIND),
         _ => 0,
@@ -532,7 +533,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
         (expanded, copied, working, line_hold, diagram_open),
         (media_id, media_content, at_end, due, clamped_sticky),
         (stopped, stop_pending, start_label, live, executing, waiting, pending_stamp),
-        (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver),
+        (inbox_stamp, turn_diffs, partial_len, (code_wrap, table_view), find_ver),
         (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, agent_rows_live),
     )
         .hash(&mut h);

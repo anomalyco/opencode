@@ -590,6 +590,18 @@ pub trait TimelineHost: Sized + 'static {
     fn code_wrap_row_info(&self, row_key: &str) -> (u64, bool) { timeline::group_hash::code_wrap_row_info(self.code_wrap_overrides(), row_key) }
     /// Sets or clears a per-block code-wrap override (`None` resumes following `wrap_code_blocks`).
     fn set_code_wrap_override(&mut self, _key: String, _override: Option<bool>) {}
+    /// Per-table collapse and hidden-column overrides for reply Markdown tables.
+    fn tables(&self) -> Option<&crate::table_state::Tables> { None }
+    /// Monotonic stamp of Markdown table overrides affecting `session` (`0` when none apply).
+    fn table_session_stamp(&self, session: &str) -> u64 { self.tables().map_or(0, |t| t.session_stamp(session)) }
+    /// Monotonic stamp of Markdown table overrides scoped to `row_key` (`0` when none apply).
+    fn table_row_stamp(&self, row_key: &str) -> u64 { self.tables().map_or(0, |t| t.row_stamp(row_key)) }
+    /// Toggles whether a Markdown table in a reply row is collapsed.
+    fn toggle_table_collapsed(&mut self, _target: crate::table_state::TableTarget) {}
+    /// Shows or hides one column of a Markdown table in a reply row.
+    fn set_table_column_hidden(&mut self, _target: crate::table_state::TableTarget, _column: usize, _total: usize, _hidden: bool) {}
+    /// Opens the live column-visibility menu anchored to `anchor` for `target`.
+    fn open_table_columns_menu(&mut self, _anchor: String, _target: crate::table_state::TableTarget, _headers: Vec<String>, _tx: &mut Tx) {}
     /// The diff of session `session`'s run from prompt `from`, for Changed files; a host loads
     /// it when first asked.
     fn turn_diff(&self, _session: &str, _from: &str) -> turn_diff::State<'_> {

@@ -9,6 +9,8 @@ use opencode_kit::model::{Inbox, Message, ModelRef, Transcript};
 use rune::Tx;
 
 use crate::app::{AGENT_HOVER, CODE_WRAP};
+/// Per-table collapse and hidden-column overrides for reply Markdown tables.
+pub(crate) static TABLE_VIEW: opencode_kernel::Slot<session_view::table_state::Tables> = opencode_kernel::Slot::new();
 use crate::pickers::PickerHost as _;
 use crate::{
     App, Source, agent_rows, background, copied, diagram, disclosure, jump, line_reveal, narrow,
@@ -206,6 +208,58 @@ impl session_view::TimelineHost for App {
         }
         let sid = state::active_displayed_session(self).map(str::to_owned);
         self.kernel.slots.get_mut(&CODE_WRAP).set(sid.as_deref(), key, value);
+    }
+    fn tables(&self) -> Option<&session_view::table_state::Tables> {
+        Some(self.kernel.slots.untracked(&TABLE_VIEW))
+    }
+    fn table_session_stamp(&self, session: &str) -> u64 {
+        self.kernel.slots.untracked(&TABLE_VIEW).session_stamp(session)
+    }
+    fn table_row_stamp(&self, row_key: &str) -> u64 {
+        self.kernel.slots.untracked(&TABLE_VIEW).row_stamp(row_key)
+    }
+    fn toggle_table_collapsed(&mut self, target: session_view::table_state::TableTarget) {
+        let sid = state::active_displayed_session(self).map(str::to_owned);
+        self.kernel.slots.get_mut(&TABLE_VIEW).toggle_collapsed(sid.as_deref(), &target);
+    }
+    fn set_table_column_hidden(&mut self, target: session_view::table_state::TableTarget, column: usize, total: usize, hidden: bool) {
+        let sid = state::active_displayed_session(self).map(str::to_owned);
+        self.kernel.slots.get_mut(&TABLE_VIEW).set_column_hidden(sid.as_deref(), &target, column, total, hidden);
+    }
+    fn open_table_columns_menu(&mut self, anchor: String, target: session_view::table_state::TableTarget, headers: Vec<String>, tx: &mut Tx) {
+        let total = headers.len();
+        if total <= 1 {
+            return;
+        }
+        let rows_target = target.clone();
+        opencode_ui::popup::open_drawn_live(
+            self,
+            move |app: &App| {
+                let tables = app.kernel.slots.untracked(&TABLE_VIEW);
+                let visible = total.saturating_sub(tables.hidden_count(&rows_target));
+                let items = headers.iter().enumerate().map(|(i, raw)| {
+                    let title = match raw.trim() {
+                        "" => opencode_i18n::t!("rune.table.columnFallback", index = i + 1),
+                        t => t.to_owned(),
+                    };
+                    let hidden = tables.is_column_hidden(&rows_target, i);
+                    opencode_ui::popup::Item::new(i.to_string(), title)
+                        .checked(!hidden)
+                        .enabled(hidden || visible > 1)
+                        .keep_open()
+                });
+                opencode_ui::popup::Menu::new(opencode_i18n::t!("rune.table.columns")).items(items)
+            },
+            anchor,
+            tx,
+            move |app: &mut App, id: &str, tx: &mut Tx| {
+                let Ok(col) = id.parse::<usize>() else { return };
+                tx.instant();
+                let sid = state::active_displayed_session(app).map(str::to_owned);
+                app.kernel.slots.get_mut(&TABLE_VIEW).toggle_column(sid.as_deref(), &target, col, total);
+            },
+            |_app, _picked, _tx| {},
+        );
     }
     fn turn_diff(&self, session: &str, from: &str) -> session_view::turn_diff::State<'_> {
         state::turn_diff(self, session, from)
