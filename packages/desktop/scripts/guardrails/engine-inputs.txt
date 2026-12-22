@@ -1,7 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-# same-revision: cfg-gate native-only helpers off wasm32 in browser-policy; native opencode-browser-engine sources and bytes are unchanged
-revision 76
+revision 77
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -19,7 +18,7 @@ c590701ce14dcbb213fa23fee09670a5c4e460e3 apps/browser-engine/src/cdp_ledger/mod.
 16286d83744a60664c984ca79b409963dee5d144 apps/browser-engine/src/cdp_ledger/observer/events.rs
 8db0ed6ebc8d432c62001a88fcb21f694e550f97 apps/browser-engine/src/cdp_ledger/observer/mod.rs
 3edbb20690580df1f147aebb90f7da586b7ed8de apps/browser-engine/src/cdp_ledger/scanner.rs
-d35ea469ee30a83c426819846918a8066c56990c apps/browser-engine/src/cef_runtime.rs
+00418758bf6f0aae15d62bd2f05455327f26a510 apps/browser-engine/src/cef_runtime.rs
 6ab066a87ba81da0585c0305a111e65ea0fac1d6 apps/browser-engine/src/clear_storage.rs
 112fcc271034c9874a366f50d8a5ba5716d88548 apps/browser-engine/src/clipboard_gate.rs
 7cc6d618cacf96f87c3c9768b7cdb7af97b8ad7f apps/browser-engine/src/context/extensions.rs
