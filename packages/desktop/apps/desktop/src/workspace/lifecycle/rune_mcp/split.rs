@@ -265,7 +265,7 @@ impl RuneMcpHost for App {
                 call,
                 tx,
                 control::DispatchHooks {
-                    refusal: host_control_refusal,
+                    refusal: <App as RuneMcpHost>::host_control_mcp_refusal,
                     endpoint: active_endpoint,
                     folder_active: is_folder_active,
                     unhandled: dispatch_unhandled_control,
@@ -278,12 +278,6 @@ impl RuneMcpHost for App {
     fn expire_plugin_calls(&mut self, tx: &mut Tx) -> bool {
         crate::plugin_host::commands::expire_calls(self, tx)
     }
-}
-
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-fn host_control_refusal(s: &App) -> Option<&'static str> {
-    (!is_same_machine(s, crate::servers::runtime::active(s)))
-        .then_some(REMOTE_HOST_CONTROL_MCP_ERROR)
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

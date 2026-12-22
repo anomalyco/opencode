@@ -33,7 +33,9 @@ const SETTINGS_GET_SCHEMA: &str = r#"{"type":"object","properties":{"section":{"
 const SETTINGS_SET_SCHEMA: &str = r#"{"type":"object","properties":{"patch":{"type":"object","minProperties":1,"description":"Writable settings keys from settings_get and their new values; a nested object merges into the live value."}},"required":["patch"],"additionalProperties":false}"#;
 
 fn schema(raw: &str) -> Value {
-    serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::Object(Map::new()))
+    let parsed = serde_json::from_str::<Value>(raw);
+    debug_assert!(parsed.is_ok(), "invalid app_control tool schema: {:?}", parsed.as_ref().err());
+    parsed.unwrap_or_else(|_| Value::Object(Map::new()))
 }
 
 /// The host's MCP tools, listed with the plugins' own (`tools.rune.*` in Code Mode).
