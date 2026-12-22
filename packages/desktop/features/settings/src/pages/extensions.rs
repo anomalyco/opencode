@@ -7,7 +7,11 @@
 #[cfg(target_arch = "wasm32")]
 pub mod split_bridge;
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
 use std::collections::HashSet;
+#[cfg(target_arch = "wasm32")]
+use std::marker::PhantomData;
 
 use opencode_i18n::t;
 use opencode_kit::integration::McpServer;
@@ -22,9 +26,11 @@ use rune::{El, TextStyle, Tx, col, icon, row, rule, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 use rune_theme_opencode::icons as ic;
 
-use super::console_link::{ConsoleSources, console_signed_in, load_failed, mcp_row_parts, skill_name, skills_link};
+use super::console_link::{ConsoleHost, ConsoleSources, console_signed_in, load_failed_with, mcp_row_parts, skill_name, skills_link};
 use super::plugin_update::{self, Effect as UpdateEffect, Event as UpdateEvent, State as UpdateState};
-use super::{BODY, ExtensionsTab, LINE, NAME, Page, catalog_with, header_with, page};
+use super::{BODY, ExtensionsTab, LINE, NAME, Page};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{catalog_with, header_with, page};
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
 
@@ -57,7 +63,7 @@ impl Default for State {
     }
 }
 
-fn default_dir_for(s: &dyn SettingsHost, server: &ServerKey) -> Option<String> {
+pub(super) fn default_dir_for(s: &dyn SettingsHost, server: &ServerKey) -> Option<String> {
     if *server != s.active_server_key() {
         return None;
     }
@@ -209,7 +215,7 @@ fn select_tab(s: &mut dyn SettingsHost, tab: ExtensionsTab, tx: &mut Tx) {
 fn retry_sources(s: &mut dyn SettingsHost, _tx: &mut Tx) {
     let st = &s.settings_pages().extensions;
     let (server, active_dir) = (st.server.clone(), st.active_dir.clone());
-    let default_dir = default_dir_for(s, &server);
+    let default_dir = resolve_default_dir_for(s, &server);
     s.spawn_job(SettingsJob::ForServer {
         server: server.clone(),
         request: SettingsRequest::ReloadConsoleSources { server, active_dir, default_dir },
@@ -262,15 +268,35 @@ fn extensions_page_frame(
         .w_full()
         .child(tabs_el)
         .child(panel);
-    page(p, "settings-extensions-page", header_with(p, t!("settings.tab.extensions"), t!("settings.extensions.description"), switcher), body)
+    page_shell(p, "settings-extensions-page", header_with_actions(p, t!("settings.tab.extensions"), t!("settings.extensions.description"), switcher), body)
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_default_dir_for(s: &dyn SettingsHost, server: &ServerKey) -> Option<String> { default_dir_for(s, server) }
+#[cfg(target_arch = "wasm32")]
+fn resolve_default_dir_for(s: &dyn SettingsHost, server: &ServerKey) -> Option<String> { split_bridge::default_dir_for(s, server) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn header_with_actions(p: &Pal, title: &str, description: &str, actions: Option<El>) -> El { header_with(p, title, description, actions) }
+#[cfg(target_arch = "wasm32")]
+fn header_with_actions(p: &Pal, title: &str, description: &str, actions: Option<El>) -> El { split_bridge::header_with_ops(p, title, description, actions) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn page_shell(p: &Pal, key: &str, head: El, body: El) -> El { page(p, key, head, body) }
+#[cfg(target_arch = "wasm32")]
+fn page_shell(p: &Pal, key: &str, head: El, body: El) -> El { split_bridge::page_ops(p, key, head, body) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn catalog_card(p: &Pal, key: &str, rows: Vec<El>, rules: bool) -> El { catalog_with(p, key, rows, rules) }
+#[cfg(target_arch = "wasm32")]
+fn catalog_card(p: &Pal, key: &str, rows: Vec<El>, rules: bool) -> El { split_bridge::catalog_with(p, key, rows, rules) }
 
 trait ExtensionsOps {
     fn switcher(&self, p: &Pal) -> Option<El>;
     fn wire_tab(&self, pill: El, tab: ExtensionsTab) -> El;
     fn wire_check_updates(&self, btn: Button) -> Button;
     fn wire_update_plugin(&self, btn: Button, target: String) -> Button;
-    fn mcp_row_parts(&self, p: &Pal, dir: &str, sources: &ConsoleSources, server: &McpServer) -> (El, El, Option<El>, El);
+    fn mcp_row_parts(&self, s: &dyn SettingsHost, p: &Pal, dir: &str, sources: &ConsoleSources, server: &McpServer) -> (El, El, Option<El>, El);
     fn skill_name(&self, p: &Pal, sources: &ConsoleSources, signed_in: bool, key: String, skill: &SkillInfo) -> El;
     fn skills_link(&self, p: &Pal) -> El;
     fn load_failed(&self, p: &Pal, key: &str, message: &str, on_retry: fn(&mut dyn SettingsHost, &mut Tx)) -> El;
@@ -278,30 +304,58 @@ trait ExtensionsOps {
 
 const _: Option<&dyn ExtensionsOps> = None;
 
+fn wire_tab_for<H: ConsoleHost>(pill: El, tab: ExtensionsTab) -> El {
+    pill.on_press(move |s: &mut H, tx: &mut Tx| <H as ConsoleHost>::with_host_mut(s, |h| select_tab(h, tab, tx)))
+}
+fn wire_check_updates_for<H: ConsoleHost>(btn: Button) -> Button {
+    btn.on_press(|s: &mut H, tx: &mut Tx| <H as ConsoleHost>::with_host_mut(s, |h| dispatch_update_impl(h, UpdateEvent::CheckRequested, tx)))
+}
+fn wire_update_plugin_for<H: ConsoleHost>(btn: Button, target: String) -> Button {
+    btn.on_press(move |s: &mut H, tx: &mut Tx| {
+        let target = target.clone();
+        <H as ConsoleHost>::with_host_mut(s, |h| dispatch_update_impl(h, UpdateEvent::UpdateRequested { target }, tx));
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl<H: SettingsHost + PopupHost + 'static> ExtensionsOps for H {
-    fn switcher(&self, p: &Pal) -> Option<El> {
-        super::servers::switcher(self, p)
-    }
-    fn wire_tab(&self, pill: El, tab: ExtensionsTab) -> El {
-        pill.on_press(move |s: &mut H, tx: &mut Tx| select_tab(s, tab, tx))
-    }
-    fn wire_check_updates(&self, btn: Button) -> Button {
-        btn.on_press(|s: &mut H, tx: &mut Tx| dispatch_update(s, UpdateEvent::CheckRequested, tx))
-    }
-    fn wire_update_plugin(&self, btn: Button, target: String) -> Button {
-        btn.on_press(move |s: &mut H, tx: &mut Tx| dispatch_update(s, UpdateEvent::UpdateRequested { target: target.clone() }, tx))
-    }
-    fn mcp_row_parts(&self, p: &Pal, dir: &str, sources: &ConsoleSources, server: &McpServer) -> (El, El, Option<El>, El) {
-        mcp_row_parts(self, p, dir, sources, "settings-mcp", server, NAME, true)
+    fn switcher(&self, p: &Pal) -> Option<El> { super::servers::switcher(self, p) }
+    fn wire_tab(&self, pill: El, tab: ExtensionsTab) -> El { wire_tab_for::<H>(pill, tab) }
+    fn wire_check_updates(&self, btn: Button) -> Button { wire_check_updates_for::<H>(btn) }
+    fn wire_update_plugin(&self, btn: Button, target: String) -> Button { wire_update_plugin_for::<H>(btn, target) }
+    fn mcp_row_parts(&self, s: &dyn SettingsHost, p: &Pal, dir: &str, sources: &ConsoleSources, server: &McpServer) -> (El, El, Option<El>, El) {
+        mcp_row_parts::<H>(s, p, dir, sources, "settings-mcp", server, NAME, true)
     }
     fn skill_name(&self, p: &Pal, sources: &ConsoleSources, signed_in: bool, key: String, skill: &SkillInfo) -> El {
         skill_name::<H>(p, sources, signed_in, key, skill, NAME)
     }
-    fn skills_link(&self, p: &Pal) -> El {
-        skills_link::<H>(p, LINE)
-    }
+    fn skills_link(&self, p: &Pal) -> El { skills_link::<H>(p, LINE) }
     fn load_failed(&self, p: &Pal, key: &str, message: &str, on_retry: fn(&mut dyn SettingsHost, &mut Tx)) -> El {
-        load_failed::<H>(p, key, message, t!("common.retry"), on_retry)
+        load_failed_with::<H>(p, key, message, t!("common.retry"), on_retry)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+struct WasmExtensionsOps<'a, H> {
+    host: &'a dyn Any,
+    _marker: PhantomData<fn() -> H>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> ExtensionsOps for WasmExtensionsOps<'_, H> {
+    fn switcher(&self, p: &Pal) -> Option<El> { split_bridge::servers_switcher(self.host, p) }
+    fn wire_tab(&self, pill: El, tab: ExtensionsTab) -> El { wire_tab_for::<H>(pill, tab) }
+    fn wire_check_updates(&self, btn: Button) -> Button { wire_check_updates_for::<H>(btn) }
+    fn wire_update_plugin(&self, btn: Button, target: String) -> Button { wire_update_plugin_for::<H>(btn, target) }
+    fn mcp_row_parts(&self, s: &dyn SettingsHost, p: &Pal, dir: &str, sources: &ConsoleSources, server: &McpServer) -> (El, El, Option<El>, El) {
+        mcp_row_parts::<H>(s, p, dir, sources, "settings-mcp", server, NAME, true)
+    }
+    fn skill_name(&self, p: &Pal, sources: &ConsoleSources, signed_in: bool, key: String, skill: &SkillInfo) -> El {
+        skill_name::<H>(p, sources, signed_in, key, skill, NAME)
+    }
+    fn skills_link(&self, p: &Pal) -> El { skills_link::<H>(p, LINE) }
+    fn load_failed(&self, p: &Pal, key: &str, message: &str, on_retry: fn(&mut dyn SettingsHost, &mut Tx)) -> El {
+        load_failed_with::<H>(p, key, message, t!("common.retry"), on_retry)
     }
 }
 
@@ -318,9 +372,17 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub(crate) fn view_impl<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     view_inner(s, s, p)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn view_any<H: 'static>(host: &dyn Any, p: &Pal) -> El {
+    let Some(s) = split_bridge::as_settings_host(host) else { return rune::el() };
+    view_inner(s, &WasmExtensionsOps::<H> { host, _marker: PhantomData }, p)
 }
 
 #[inline(never)]
@@ -454,7 +516,7 @@ fn extension_row(p: &Pal, key: String, lead: El, name: El, badge: Option<El>, tr
 fn finish_with_sources(p: &Pal, ops: &dyn ExtensionsOps, key: &str, rows: Vec<El>, sources_failed: bool) -> Vec<El> {
     let mut out = Vec::new();
     if !rows.is_empty() {
-        out.push(catalog_with(p, key, rows, false));
+        out.push(catalog_card(p, key, rows, false));
     }
     if sources_failed {
         out.push(ops.load_failed(
@@ -484,7 +546,7 @@ fn mcps(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> Vec<El> {
     let list = sorted_mcps(s, dir);
     let n = list.len();
     let rows: Vec<El> = list.iter().enumerate().map(|(k, m)| {
-        let (dot, name_el, badge, trailing) = ops.mcp_row_parts(p, dir, &st.sources, m);
+        let (dot, name_el, badge, trailing) = ops.mcp_row_parts(s, p, dir, &st.sources, m);
         extension_row(p, format!("settings-mcp-{}", m.name), dot, name_el, badge, Some(trailing), k + 1 == n)
     }).collect();
     finish_with_sources(p, ops, "settings-mcps", rows, st.sources.failed())
@@ -535,7 +597,7 @@ fn plugins_body(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> Vec<E
                 plugin_row(p, label, trailing, k + 1 == total)
             }).collect();
             if !rows.is_empty() {
-                out.push(catalog_with(p, "settings-plugins", rows, false));
+                out.push(catalog_card(p, "settings-plugins", rows, false));
             }
         }
     }

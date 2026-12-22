@@ -4,8 +4,10 @@
 //!
 //! `opencode-feature-settings` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `pages::worktrees::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32`
-//! builds install hooks synchronously via [`install_eager`] before Frame 0; split `wasm32`
-//! builds wire [`setup_waker`] and [`on_close`] through `HookSplitSpec`
+//! builds install both `WorktreesCoreOps` and hooks synchronously via [`install_eager`] before
+//! Frame 0; split `wasm32` builds install `WorktreesCoreOps` synchronously from the
+//! already-loaded `settings` chunk (`settings_worktrees_core_ops`), wire [`setup_waker`] and
+//! [`on_close`] through `HookSplitSpec`
 //! (`HookMode::Retryable`, `StaleToast::Once`) with `0` new `App` fields and only fetch the
 //! chunk when the user visits Settings › Worktrees (or a project's Worktrees tab).
 
@@ -16,7 +18,10 @@
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
 pub(super) fn install_eager() {
-    opencode_feature_settings::pages::worktrees::split_bridge::install_for::<crate::App>();
+    use opencode_feature_settings::pages::worktrees::split_bridge;
+
+    split_bridge::install_core_ops(split_bridge::build_core_ops::<crate::App>());
+    split_bridge::install_for::<crate::App>();
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -44,6 +49,36 @@ mod imp {
 
     static DRIVER: Slot<HookSplitDriver> = Slot::new_untracked_mut();
     thread_local! { static LOCAL: HookSplitLocal = const { HookSplitLocal::new() }; }
+
+    mod core_ops_split {
+        use super::split_bridge;
+
+        #[allow(unused_braces)]
+        mod loader {
+            use opencode_feature_settings::pages::worktrees::split_bridge::{
+                WorktreesCoreOps, build_core_ops,
+            };
+
+            use crate::App;
+
+            #[rune::split("settings", symbol = "settings_worktrees_core_ops")]
+            pub(super) async fn load_settings_worktrees_core_ops() -> WorktreesCoreOps {
+                build_core_ops::<App>()
+            }
+        }
+
+        /// Installs `settings`-resident worktree helpers synchronously once `settings` is loaded.
+        pub(super) fn install_when_loaded() {
+            if !split_bridge::has_core_ops()
+                && rune::split::is_chunk_loaded("settings")
+                && let Some(Ok(ops)) = opencode_kit::async_task::try_block_on_ready(
+                    loader::load_settings_worktrees_core_ops(),
+                )
+            {
+                split_bridge::install_core_ops(ops);
+            }
+        }
+    }
 
     static SPEC: HookSplitSpec = HookSplitSpec {
         slot: &DRIVER,
@@ -154,6 +189,10 @@ mod imp {
         }
         if !worktrees_visible(s) {
             cancel_if_unsettled(s, Some(tx));
+            return false;
+        }
+        core_ops_split::install_when_loaded();
+        if !split_bridge::has_core_ops() {
             return false;
         }
         SPEC.poll(s, tx)

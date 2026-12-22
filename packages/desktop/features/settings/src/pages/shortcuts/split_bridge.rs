@@ -12,18 +12,22 @@
 #![forbid(unsafe_code)]
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 
 use opencode_i18n::t;
+use opencode_ui::keymap::Section;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::{BODY, button};
-use rune::{El, KeyEvent, Tracked, Tx, col, row, text};
+use rune::{Chord, El, Icon, KeyBindings, KeyEvent, TextEdit, Tracked, Tx, col, el, row, text};
 use rune_kit::{ButtonVariant, Loader};
 
-use super::Capture;
+use super::cache::CachedEntries;
+use super::{Capture, Effect, Event};
+use crate::Settings;
 use crate::host::SettingsHost;
-use crate::pages::{header, page};
+use crate::pages::{self, header, page};
 
 /// Load lifecycle mirrored from `opencode-desktop`'s `settings_shortcuts` split driver.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -41,6 +45,41 @@ type ResetOneHook = fn(&mut dyn SettingsHost, &str);
 type ResetHook = fn(&mut dyn SettingsHost);
 type KeyHook = fn(&mut dyn SettingsHost, &KeyEvent, &mut Tx) -> bool;
 type ReloadHook = fn(&mut dyn Any);
+type ChangeSettingsFn = fn(&mut dyn SettingsHost, &mut dyn FnMut(&mut Settings));
+type FilterFieldFn = fn(&mut pages::State) -> &mut TextEdit;
+type FilterFieldWithFn = fn(&Pal, &str, &str, &TextEdit, FilterFieldFn, Option<El>) -> El;
+type GhostButtonFn =
+    fn(&Pal, &str, &str, Option<&'static Icon>, bool, bool, fn(&mut dyn SettingsHost, &mut Tx)) -> El;
+
+/// `Copy` vtable of `settings`-resident helpers and host coercions installed once `settings`
+/// loads, so `settings_shortcuts` keeps no direct call edges into shared chrome helpers,
+/// `change_settings`, eager cache/capture routines, or `<H as SettingsHost>` vtables.
+#[derive(Clone, Copy)]
+pub struct ShortcutsCoreOps {
+    as_settings_host: fn(&dyn Any) -> Option<&dyn SettingsHost>,
+    as_settings_host_mut: fn(&mut dyn Any) -> Option<&mut dyn SettingsHost>,
+    change_settings: ChangeSettingsFn,
+    cached_entries: fn(&dyn SettingsHost) -> CachedEntries,
+    default_bindings_for: fn(&dyn SettingsHost, &str) -> Option<KeyBindings>,
+    section_index: fn(Section) -> usize,
+    capture_step: fn(&mut Capture, Event) -> Vec<Effect>,
+    capture_button_key: fn(&str) -> Cow<'static, str>,
+    has_leader_modifier: fn(Chord) -> bool,
+    cancel_on_input_focus: fn(&mut dyn SettingsHost, &mut Tx),
+    reveal_stamp: fn(&dyn SettingsHost) -> Option<(&str, bool)>,
+    pal_key: fn(&Pal) -> (usize, u64, bool, bool, bool, u16),
+    compact: fn() -> bool,
+    header_beside: fn(&Pal, &str, &str, El) -> El,
+    section: fn(&Pal, &str, Option<&str>, El) -> El,
+    page: fn(&Pal, &str, El, El) -> El,
+    ghost_button: GhostButtonFn,
+    filter_clear_face: fn(&Pal, bool) -> El,
+    filter_box: fn(&Pal, &str, bool, bool, El, Option<El>, Option<El>) -> El,
+    filter_field_with: FilterFieldWithFn,
+    tab_no_results: fn(&Pal, &str, &str) -> El,
+    revealable: fn(&dyn SettingsHost, &Pal, &str, f32, El) -> El,
+    revealed: fn(&Pal, Option<bool>, f32, El) -> El,
+}
 
 #[derive(Clone, Copy)]
 struct ShortcutsHooks {
@@ -52,6 +91,7 @@ struct ShortcutsHooks {
 }
 
 thread_local! {
+    static CORE_OPS: Cell<Option<ShortcutsCoreOps>> = const { Cell::new(None) };
     static HOOKS: Cell<Option<ShortcutsHooks>> = const { Cell::new(None) };
     static READY_GEN: Tracked<()> = Tracked::new(());
     static MEMO_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
@@ -165,9 +205,138 @@ pub fn reset_on_close() {
     cancel_pending();
 }
 
-/// Installs the live `ShortcutsHooks` table (idempotent) for host `H`.
+/// Builds the `settings`-owned [`ShortcutsCoreOps`] table for host `H`.
 #[inline(never)]
-pub fn install_for<H: SettingsHost + 'static>() {
+pub fn build_core_ops<H: SettingsHost + 'static>() -> ShortcutsCoreOps {
+    core_ops::build::<H>()
+}
+
+/// Registers the `settings`-owned [`ShortcutsCoreOps`] table (idempotent; first install wins).
+#[inline]
+pub fn install_core_ops(ops: ShortcutsCoreOps) {
+    if CORE_OPS.get().is_none() {
+        CORE_OPS.set(Some(ops));
+    }
+}
+
+/// Returns `true` once [`install_core_ops`] has populated the `settings`-owned helper table.
+#[inline]
+pub fn has_core_ops() -> bool {
+    CORE_OPS.get().is_some()
+}
+
+#[inline]
+pub(super) fn as_settings_host(host: &dyn Any) -> Option<&dyn SettingsHost> {
+    match CORE_OPS.get() { Some(core) => (core.as_settings_host)(host), None => None }
+}
+#[inline]
+pub(super) fn with_settings_host_mut(host: &mut dyn Any, f: impl FnOnce(&mut dyn SettingsHost)) {
+    if let Some(core) = CORE_OPS.get()
+        && let Some(h) = (core.as_settings_host_mut)(host)
+    {
+        f(h);
+    }
+}
+#[inline]
+pub(super) fn change_settings(host: &mut dyn SettingsHost, f: impl FnOnce(&mut Settings)) {
+    if let Some(core) = CORE_OPS.get() {
+        let mut f = Some(f);
+        let mut cb = |x: &mut Settings| {
+            if let Some(f) = f.take() { f(x); }
+        };
+        (core.change_settings)(host, &mut cb);
+    }
+}
+#[inline]
+pub(super) fn cached_entries(s: &dyn SettingsHost) -> Option<CachedEntries> {
+    match CORE_OPS.get() { Some(core) => Some((core.cached_entries)(s)), None => None }
+}
+#[inline]
+pub(super) fn default_bindings_for(s: &dyn SettingsHost, id: &str) -> Option<KeyBindings> {
+    match CORE_OPS.get() { Some(core) => (core.default_bindings_for)(s, id), None => None }
+}
+#[inline]
+pub(super) fn section_index(section: Section) -> usize {
+    match CORE_OPS.get() { Some(core) => (core.section_index)(section), None => 0 }
+}
+#[inline]
+pub(super) fn capture_step(capture: &mut Capture, event: Event) -> Vec<Effect> {
+    match CORE_OPS.get() { Some(core) => (core.capture_step)(capture, event), None => Vec::new() }
+}
+#[inline]
+pub(super) fn capture_button_key(id: &str) -> Cow<'static, str> {
+    match CORE_OPS.get() { Some(core) => (core.capture_button_key)(id), None => Cow::Borrowed("") }
+}
+#[inline]
+pub(super) fn has_leader_modifier(chord: Chord) -> bool {
+    match CORE_OPS.get() { Some(core) => (core.has_leader_modifier)(chord), None => false }
+}
+#[inline]
+pub(super) fn cancel_on_input_focus(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    if let Some(core) = CORE_OPS.get() { (core.cancel_on_input_focus)(s, tx); }
+}
+#[inline]
+pub(super) fn reveal_stamp(s: &dyn SettingsHost) -> Option<(&str, bool)> {
+    match CORE_OPS.get() { Some(core) => (core.reveal_stamp)(s), None => None }
+}
+#[inline]
+pub(super) fn pal_key(p: &Pal) -> (usize, u64, bool, bool, bool, u16) {
+    match CORE_OPS.get() { Some(core) => (core.pal_key)(p), None => (0, 0, false, false, false, 0) }
+}
+#[inline]
+pub(super) fn compact() -> bool {
+    match CORE_OPS.get() { Some(core) => (core.compact)(), None => false }
+}
+#[inline]
+pub(super) fn header_beside(p: &Pal, title: &str, description: &str, action: El) -> El {
+    match CORE_OPS.get() { Some(core) => (core.header_beside)(p, title, description, action), None => el() }
+}
+#[inline]
+pub(super) fn section(p: &Pal, key: &str, title: Option<&str>, content: El) -> El {
+    match CORE_OPS.get() { Some(core) => (core.section)(p, key, title, content), None => el() }
+}
+#[inline]
+pub(super) fn page_ops(p: &Pal, key: &str, head: El, body: El) -> El {
+    match CORE_OPS.get() { Some(core) => (core.page)(p, key, head, body), None => el() }
+}
+#[inline]
+pub(super) fn ghost_button(
+    p: &Pal, key: &str, label: &str, glyph: Option<&'static Icon>, muted: bool, enabled: bool, press: fn(&mut dyn SettingsHost, &mut Tx),
+) -> El {
+    match CORE_OPS.get() { Some(core) => (core.ghost_button)(p, key, label, glyph, muted, enabled, press), None => el() }
+}
+#[inline]
+pub(super) fn filter_clear_face(p: &Pal, inset_right: bool) -> El {
+    match CORE_OPS.get() { Some(core) => (core.filter_clear_face)(p, inset_right), None => el() }
+}
+#[inline]
+pub(super) fn filter_box(p: &Pal, key: &str, focused: bool, typed: bool, input: El, clear: Option<El>, trailing: Option<El>) -> El {
+    match CORE_OPS.get() { Some(core) => (core.filter_box)(p, key, focused, typed, input, clear, trailing), None => el() }
+}
+#[inline]
+pub(super) fn filter_field_with(
+    p: &Pal, key: &str, placeholder: &str, edit: &TextEdit, field: FilterFieldFn, trailing: Option<El>,
+) -> El {
+    match CORE_OPS.get() { Some(core) => (core.filter_field_with)(p, key, placeholder, edit, field, trailing), None => el() }
+}
+#[inline]
+pub(super) fn tab_no_results(p: &Pal, key: &str, query: &str) -> El {
+    match CORE_OPS.get() { Some(core) => (core.tab_no_results)(p, key, query), None => el() }
+}
+#[inline]
+pub(super) fn revealable(s: &dyn SettingsHost, p: &Pal, target: &str, inset: f32, item: El) -> El {
+    match CORE_OPS.get() { Some(core) => (core.revealable)(s, p, target, inset, item), None => item }
+}
+#[inline]
+pub(super) fn revealed(p: &Pal, lit: Option<bool>, inset: f32, item: El) -> El {
+    match CORE_OPS.get() { Some(core) => (core.revealed)(p, lit, inset, item), None => item }
+}
+
+/// Installs the live `ShortcutsHooks` table (idempotent) for host `H`.
+///
+/// Bounds `H: 'static` only so `settings_shortcuts` emits no host-trait vtable relocation.
+#[inline(never)]
+pub fn install_for<H: 'static>() {
     if HOOKS.get().is_none() {
         HOOKS.set(Some(cold::build::<H>()));
     }
@@ -312,27 +481,70 @@ fn fallback_view<H: SettingsHost + 'static>(p: &Pal, state: LoadState) -> El {
     )
 }
 
-/// Cold submodule bindings reachable exclusively through [`install_for`].
-mod cold {
+/// `settings`-owned core bindings reachable exclusively through [`build_core_ops`].
+mod core_ops {
     use std::any::Any;
 
     use opencode_ui::palette::Pal;
-    use rune::El;
+    use rune::{El, Icon, Tx};
 
-    use super::ShortcutsHooks;
+    use super::ShortcutsCoreOps;
     use crate::host::SettingsHost;
-    use crate::pages::shortcuts::{bind_impl, key_impl, render, reset_impl, reset_one_impl};
+    use crate::pages::shortcuts::{self, Capture, cache, machine};
+    use crate::{Settings, pages, search};
 
-    fn view_hook<H: SettingsHost + 'static>(host: &dyn Any, p: &Pal) -> El {
-        let Some(s) = host.downcast_ref::<H>() else {
-            return rune::el();
-        };
-        render::view(s, p)
+    fn as_settings_host<H: SettingsHost + 'static>(host: &dyn Any) -> Option<&dyn SettingsHost> {
+        match host.downcast_ref::<H>() { Some(s) => Some(s), None => None }
+    }
+    fn as_settings_host_mut<H: SettingsHost + 'static>(host: &mut dyn Any) -> Option<&mut dyn SettingsHost> {
+        match host.downcast_mut::<H>() { Some(s) => Some(s), None => None }
+    }
+    fn change_settings(host: &mut dyn SettingsHost, f: &mut dyn FnMut(&mut Settings)) {
+        crate::change_settings(host, |x| f(x));
+    }
+    fn ghost_button<H: SettingsHost + 'static>(
+        p: &Pal, key: &str, label: &str, glyph: Option<&'static Icon>, muted: bool, enabled: bool, press: fn(&mut dyn SettingsHost, &mut Tx),
+    ) -> El {
+        pages::ghost_button::<H>(p, key, label, glyph, muted, enabled, press)
     }
 
-    pub(super) fn build<H: SettingsHost + 'static>() -> ShortcutsHooks {
+    pub(super) fn build<H: SettingsHost + 'static>() -> ShortcutsCoreOps {
+        ShortcutsCoreOps {
+            as_settings_host: as_settings_host::<H>,
+            as_settings_host_mut: as_settings_host_mut::<H>,
+            change_settings,
+            cached_entries: cache::cached_entries,
+            default_bindings_for: cache::default_bindings_for,
+            section_index: cache::section_index,
+            capture_step: Capture::step,
+            capture_button_key: machine::capture_button_key,
+            has_leader_modifier: machine::has_leader_modifier,
+            cancel_on_input_focus: shortcuts::cancel_on_input_focus,
+            reveal_stamp: search::reveal_stamp,
+            pal_key: pages::pal_key,
+            compact: crate::compact,
+            header_beside: pages::header_beside,
+            section: pages::section,
+            page: pages::page,
+            ghost_button: ghost_button::<H>,
+            filter_clear_face: pages::filter_clear_face,
+            filter_box: pages::filter_box,
+            filter_field_with: pages::filter_field_with::<H>,
+            tab_no_results: pages::tab_no_results,
+            revealable: pages::revealable,
+            revealed: pages::revealed,
+        }
+    }
+}
+
+/// Cold submodule bindings reachable exclusively through [`install_for`].
+mod cold {
+    use super::ShortcutsHooks;
+    use crate::pages::shortcuts::{bind_impl, key_impl, render, reset_impl, reset_one_impl};
+
+    pub(super) fn build<H: 'static>() -> ShortcutsHooks {
         ShortcutsHooks {
-            view: view_hook::<H>,
+            view: render::view_any::<H>,
             bind: bind_impl,
             reset_one: reset_one_impl,
             reset: reset_impl,
