@@ -1469,7 +1469,7 @@
   "project.settings.extensions.tab.lsps": "LSPs",
   "project.settings.folderMissing.description": "Restore the folder or close this project.",
   "project.settings.folderMissing.title": "Project folder not found",
-  "project.settings.icon.description": "Recommended: 128×128px. Click or drag to upload an image.",
+  "project.settings.icon.description": "Recommended: 128×128px. Click or drag to upload an image, or right-click for pictograms.",
   "project.settings.name.description": "The name shown for this project throughout OpenCode",
   "project.settings.name.title": "Project name",
   "project.settings.title": "Edit project",
