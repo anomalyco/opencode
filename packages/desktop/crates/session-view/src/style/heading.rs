@@ -615,7 +615,7 @@ struct SettledHeadingEntry { source_id: u64, epoch: u64, len: usize, value: Sett
 enum FmState { Pending, Unclosed { scan_pos: usize }, Done { body_start: usize } }
 
 #[derive(Clone, Copy)]
-enum ScanMode { Normal { st: Scanner, min_level: u8 }, Tainted { min_level: u8 }, Fallback }
+enum ScanMode { Normal { st: Scanner, min_level: u8 }, Tainted { min_level: u8, checked: usize }, Fallback }
 
 #[derive(Clone, Copy)]
 struct StreamHeadingEntry {
@@ -629,11 +629,16 @@ impl StreamHeadingEntry {
     fn aux_pos(self) -> usize {
         match self.fm { FmState::Pending => 0, FmState::Unclosed { scan_pos } => scan_pos, FmState::Done { body_start } => body_start }
     }
+    fn taint_checked(self) -> usize {
+        match self.mode { ScanMode::Tainted { checked, .. } => checked, _ => self.committed }
+    }
     fn matches(&self, key: StreamSourceKey, bom: usize, src: &str, bytes: &[u8]) -> bool {
         if self.source_id != key.source_id || self.epoch != key.epoch || bytes.len() < self.prefix_len { return false; }
         let aux = self.aux_pos();
+        let checked = self.taint_checked();
         let min_pos = match self.fm { FmState::Done { body_start } => body_start, _ => bom };
         self.committed >= min_pos && self.committed <= self.prefix_len && aux <= self.prefix_len
+            && checked >= self.committed && checked <= self.prefix_len
             && src.is_char_boundary(self.committed) && src.is_char_boundary(aux)
             && bounded_prefix_hash(&bytes[..self.prefix_len]) == self.prefix_hash
     }
@@ -667,36 +672,28 @@ pub(super) fn insert_settled_heading(key: StreamSourceKey, value: SettledHeading
     SETTLED_HEADINGS.with_borrow_mut(|c| c.insert(entry, |e| e.source_id == key.source_id && e.epoch == key.epoch));
 }
 
-#[inline]
 fn bounded_prefix_hash(bytes: &[u8]) -> u64 {
-    let len = bytes.len();
-    let mut h = FxHasher::default();
+    let (len, mut h) = (bytes.len(), FxHasher::default());
     h.write_usize(len);
-    if len <= 96 {
-        h.write(bytes);
-    } else {
+    if len <= 96 { h.write(bytes); } else {
         let mid = len / 2;
-        h.write(&bytes[..32]);
-        h.write(&bytes[mid..mid + 32]);
-        h.write(&bytes[len - 32..]);
+        h.write(&bytes[..32]); h.write(&bytes[mid..mid + 32]); h.write(&bytes[len - 32..]);
     }
     h.finish()
 }
 
-#[inline]
-fn trim_fm_line(line: &str) -> &str {
-    line.strip_suffix('\r').unwrap_or(line).trim_end_matches([' ', '\t'])
-}
-
-#[inline]
-fn is_fm_close(line: &str) -> bool {
-    matches!(trim_fm_line(line), "---" | "...")
-}
+fn trim_fm_line(line: &str) -> &str { line.strip_suffix('\r').unwrap_or(line).trim_end_matches([' ', '\t']) }
+fn is_fm_close(line: &str) -> bool { matches!(trim_fm_line(line), "---" | "...") }
 
 fn store_stream_entry(mut entry: StreamHeadingEntry, bytes: &[u8]) {
-    entry.prefix_len = entry.committed.max(entry.aux_pos());
+    entry.prefix_len = entry.committed.max(entry.aux_pos()).max(entry.taint_checked());
     entry.prefix_hash = bounded_prefix_hash(&bytes[..entry.prefix_len]);
     STREAM_HEADINGS.with_borrow_mut(|c| c.insert(entry, |e| e.source_id == entry.source_id));
+}
+
+#[inline]
+fn find_heading_hint(bytes: &[u8], min_level: u8) -> Option<usize> {
+    if min_level <= 2 { memchr::memchr2(b'#', b'=', bytes) } else { memchr::memchr3(b'#', b'=', b'-', bytes) }
 }
 
 fn advance_scan(src: &str, mode: &mut ScanMode, committed: &mut usize) -> HeadingScan {
@@ -704,22 +701,28 @@ fn advance_scan(src: &str, mode: &mut ScanMode, committed: &mut usize) -> Headin
     loop {
         match *mode {
             ScanMode::Fallback => return HeadingScan::Fallback,
-            ScanMode::Normal { min_level, .. } | ScanMode::Tainted { min_level } if min_level <= 1 => return HeadingScan::Exact(1),
-            ScanMode::Tainted { min_level } => {
-                let pos = *committed;
-                let has_hint = if min_level <= 2 { memchr::memchr2(b'#', b'=', &bytes[pos..]).is_some() } else { memchr::memchr3(b'#', b'=', b'-', &bytes[pos..]).is_some() };
-                if !has_hint {
-                    if let Some(rel) = memchr::memrchr(b'\n', &bytes[pos..]) { *committed = pos + rel + 1; }
+            ScanMode::Normal { min_level, .. } | ScanMode::Tainted { min_level, .. } if min_level <= 1 => return HeadingScan::Exact(1),
+            ScanMode::Tainted { min_level, checked } => {
+                // Invariant: `bytes[*committed..checked]` has no `\n` and no hint byte; jump straight
+                // to the next hint line so tainted scanning stays strictly `O(N)`.
+                let Some(rel) = find_heading_hint(&bytes[checked..], min_level) else {
+                    if let Some(nl) = memchr::memrchr(b'\n', &bytes[checked..]) { *committed = checked + nl + 1; }
+                    *mode = ScanMode::Tainted { min_level, checked: bytes.len() };
                     return HeadingScan::Exact(min_level);
-                }
-                let Some((start, end, next)) = next_line(bytes, pos) else { return HeadingScan::Exact(min_level) };
-                if next == end || bytes[next - 1] != b'\n' { return taint_scan(bytes, pos, min_level); }
+                };
+                if let Some(nl) = memchr::memrchr(b'\n', &bytes[checked..checked + rel]) { *committed = checked + nl + 1; }
+                let pos = *committed;
+                let Some((start, end, next)) = next_line(bytes, pos).filter(|&(_, e, n)| n > e && bytes[n - 1] == b'\n') else {
+                    *mode = ScanMode::Tainted { min_level, checked: pos };
+                    return taint_scan(bytes, pos, min_level);
+                };
                 if line_has_heading_candidate(&bytes[start..end], min_level) {
                     *mode = ScanMode::Fallback;
                     *committed = next;
                     return HeadingScan::Fallback;
                 }
                 *committed = next;
+                *mode = ScanMode::Tainted { min_level, checked: next };
             }
             ScanMode::Normal { mut st, mut min_level } => {
                 let pos = *committed;
@@ -729,8 +732,8 @@ fn advance_scan(src: &str, mode: &mut ScanMode, committed: &mut usize) -> Headin
                     LineOutcome::Continue => { *mode = ScanMode::Normal { st, min_level }; *committed = next; }
                     LineOutcome::Exact(level) => { *mode = ScanMode::Normal { st, min_level: level }; *committed = next; return HeadingScan::Exact(level); }
                     LineOutcome::Fallback => { *mode = ScanMode::Fallback; *committed = next; return HeadingScan::Fallback; }
-                    LineOutcome::TaintFromHere => *mode = ScanMode::Tainted { min_level },
-                    LineOutcome::TaintFromNext => { *mode = ScanMode::Tainted { min_level }; *committed = next; }
+                    LineOutcome::TaintFromHere => *mode = ScanMode::Tainted { min_level, checked: pos },
+                    LineOutcome::TaintFromNext => { *mode = ScanMode::Tainted { min_level, checked: next }; *committed = next; }
                 }
             }
         }

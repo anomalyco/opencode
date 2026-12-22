@@ -59,8 +59,13 @@ impl LogChunks {
         match &self.backing {
             LogBacking::Shared { text, start: base } => f(&text[base + start..base + end]),
             LogBacking::Append(buf) => {
-                let guard = lock_buf(buf);
-                f(&guard[start..end])
+                // `scan_chunks_from` bounds every row slice to `<= 1024` bytes; copy only that
+                // single virtualized chunk and drop the lock before running `f`.
+                let slice = {
+                    let guard = lock_buf(buf);
+                    guard[start..end].to_owned()
+                };
+                f(&slice)
             }
         }
     }

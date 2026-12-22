@@ -123,9 +123,12 @@ fn scan_fence_langs(src: &str, f: &mut impl FnMut(&str) -> bool) -> Result<bool,
                     _ => {}
                 }
             }
-            if all_matched && in_para && is_table_delim_like(trim_end_ws(rest)) {
+            if all_matched && (in_para || in_table) && is_table_delim_like(trim_end_ws(rest)) {
+                // Under `TABLES_INTERRUPT_PARAGRAPH`, a rejected table delimiter leaves `Paragraph`
+                // open, so a subsequent delimiter-like line (e.g. `- | -` after `a\n---|---`) can
+                // upgrade to a table instead of opening a list item. Bail before emitting fences.
                 let maybe_refdef = matches!(st.leaf, ScanLeaf::Para { maybe_refdef: true, .. });
-                if maybe_refdef || match_list_marker(bytes, cur).is_some() { return Err(emitted); }
+                if maybe_refdef || in_table || match_list_marker(bytes, cur).is_some() { return Err(emitted); }
                 st.leaf = ScanLeaf::MaybeTable;
                 continue 'lines;
             }
