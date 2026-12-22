@@ -560,10 +560,7 @@ pub(super) fn merged_messages(
             .collect()
     });
     let overlap = t_users.iter().position(|&(id, _)| fetched_ids.contains(id));
-    let (t_prefix, t_rest): (&[(&str, &ProseText)], &[(&str, &ProseText)]) = match overlap {
-        Some(split_at) => t_users.split_at(split_at),
-        None => (&[], &[]),
-    };
+    let (t_prefix, t_rest) = overlap.map_or((&[][..], &[][..]), |i| t_users.split_at(i));
     let cap = fetched.len().saturating_add(t_prefix.len()).saturating_add(t_rest.len());
     let mut all: Vec<(&str, Option<&ProseText>)> = Vec::with_capacity(cap);
     let mut index: HashMap<&str, usize> = HashMap::with_capacity(cap);
