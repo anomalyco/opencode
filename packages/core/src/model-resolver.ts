@@ -5,7 +5,6 @@ import {
   ai,
   type LanguageModel,
   type DecisionModel,
-  type EmbeddingModel,
   type ImageModel,
   type TranscriptionModel,
   type SpeechModel,
@@ -264,12 +263,11 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
     try: () => module.model(resolved.modelID ?? resolved.id, settings),
     catch: (cause) => constructionError(resolved, cause),
   })
-  if (!isRecord(built) || typeof built.kind !== "string") {
+  if (!isPackageModel(built))
     return yield* constructionError(
       resolved,
       new TypeError(`Provider package ${resolved.package ?? "unknown"} model() did not return a model`),
     )
-  }
   if (built.kind !== "language") return yield* unsupported(resolved)
   return yield* Effect.try({
     try: () => {
@@ -426,7 +424,9 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
 })
 
 type MediaModel = ImageModel | VideoModel | DecisionModel | TranscriptionModel | SpeechModel
-type BuiltModel = LanguageModel | MediaModel | EmbeddingModel
+type PackageModel = ReturnType<Provider.Package["model"]>
+
+const isPackageModel = (value: unknown): value is PackageModel => isRecord(value) && typeof value.kind === "string"
 
 /**
  * Builds an image, video, decision, transcription or speech model from its catalog package. The entrypoint
@@ -435,7 +435,7 @@ type BuiltModel = LanguageModel | MediaModel | EmbeddingModel
  */
 const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <Runtime extends MediaModel>(
   model: RuntimeInfo,
-  is: (model: BuiltModel) => model is Runtime,
+  is: (model: PackageModel) => model is Runtime,
   credential?: Credential.Value,
   dependencies?: Dependencies,
 ) {
@@ -445,6 +445,11 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
     try: () => module.model(resolved.modelID ?? resolved.id, settings),
     catch: (cause) => constructionError(resolved, cause),
   })
+  if (!isPackageModel(runtime))
+    return yield* constructionError(
+      resolved,
+      new TypeError(`Provider package ${resolved.package ?? "unknown"} model() did not return a model`),
+    )
   // Catalog and config compatibility tell a decision route how its host takes media, as chat does above.
   const mediaInput = resolved.compatibility?.mediaInput
   const adapted =
@@ -467,7 +472,7 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
 
 const byKind =
   <K extends MediaModel["kind"]>(kind: K) =>
-  (model: BuiltModel): model is Extract<MediaModel, { readonly kind: K }> =>
+  (model: PackageModel): model is Extract<MediaModel, { readonly kind: K }> =>
     model.kind === kind
 
 const constructionError = (model: RuntimeInfo, cause: unknown) =>

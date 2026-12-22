@@ -1,6 +1,7 @@
 import { Model } from "@opencode/schema/model"
 import { inheritedSettings } from "./model/inherit.js"
 import { Provider } from "./provider.js"
+import { ProviderPackages, type PackageKind } from "./provider-packages.js"
 import type { DeepMutable } from "./schema.js"
 import { Context, Effect, Layer, Schema, Stream } from "effect"
 import { and, desc, isNotNull, isNull } from "drizzle-orm"
@@ -235,7 +236,10 @@ const layer = Layer.effect(
         }
       | undefined
     // An unedited model keeps its shared definition object across rebuilds, so its merged output is reusable.
-    const merged = new WeakMap<Info, { provider: Provider.Info | undefined; model: Info }>()
+    const merged = new WeakMap<
+      Info,
+      { provider: Provider.Info | undefined; package: string | undefined; baseURL: string | undefined; model: Info }
+    >()
     const read = Effect.fn("Model.snapshot")(function* () {
       while (true) {
         const current = yield* providers.snapshot()
@@ -251,28 +255,49 @@ const layer = Layer.effect(
         const byProvider = new Map(
           Array.from(data.models, ([providerID, models]) => {
             const provider = current.records.get(providerID)?.provider
+            let byType: Map<Model.Type, { readonly package?: string; readonly baseURL?: string }> | undefined
+            const typeDefault = (type: Model.Type) => {
+              byType ??= new Map()
+              const hit = byType.get(type)
+              if (hit) return hit
+              const resolved = resolveTypeDefault(providerID, provider, models, type)
+              byType.set(type, resolved)
+              return resolved
+            }
             return [
               providerID,
               new Map(
                 Array.from(models, ([id, model]) => {
+                  const defaults = model.package === undefined ? typeDefault(model.type ?? "chat") : undefined
+                  const effectivePackage = model.package ?? defaults?.package
                   const reusable = merged.get(model)
-                  if (reusable && reusable.provider === provider) return [id, reusable.model]
+                  if (
+                    reusable &&
+                    reusable.provider === provider &&
+                    reusable.package === effectivePackage &&
+                    reusable.baseURL === defaults?.baseURL
+                  )
+                    return [id, reusable.model]
+                  const modelSettings =
+                    defaults?.baseURL !== undefined && model.settings?.baseURL === undefined
+                      ? { ...model.settings, baseURL: defaults.baseURL }
+                      : model.settings
                   const value = {
                     ...model,
                     ...(provider?.canonical === undefined ? {} : { canonical: provider.canonical }),
-                    package: model.package ?? provider?.package,
+                    package: effectivePackage,
                     compatibility:
                       provider?.compatibility === undefined
                         ? model.compatibility
                         : { ...provider.compatibility, ...model.compatibility },
                     settings: Provider.mergeOverlay(
-                      Provider.modelSettings(inheritedSettings(provider, model.package)),
-                      Provider.modelSettings(model.settings),
+                      Provider.modelSettings(inheritedSettings(provider, effectivePackage)),
+                      Provider.modelSettings(modelSettings),
                     ),
                     headers: Provider.mergeHeaders(provider?.headers, model.headers),
                     body: Provider.mergeOverlay(provider?.body, model.body),
                   } satisfies Info
-                  merged.set(model, { provider, model: value })
+                  merged.set(model, { provider, package: effectivePackage, baseURL: defaults?.baseURL, model: value })
                   return [id, value]
                 }),
               ),
@@ -406,11 +431,7 @@ export const node = makeLocationNode({
 
 // Signed out, only free OpenCode models are enabled. Clients default to the first available model, so keep
 // these free models ahead of each new free launch instead of letting release order pick the default.
-const PREFERRED_FREE = [
-  "big-pickle",
-  "deepseek-v4.1-flash-free",
-  "muse-spark-1.3-contributor-free",
-]
+const PREFERRED_FREE = ["big-pickle", "deepseek-v4.1-flash-free", "muse-spark-1.3-contributor-free"]
 
 function preferFree(models: Info[]) {
   const freeOnly = models.every(
@@ -451,3 +472,77 @@ export function parse(input: string): { providerID: Provider.ID; modelID: ID } {
 }
 
 export * as Model from "./model.js"
+
+const OPENAI_COMPATIBLE = "@opencode/ai/providers/openai-compatible"
+
+const OPENAI_COMPATIBLE_BY_TYPE: Partial<Record<Model.Type, string>> = {
+  chat: OPENAI_COMPATIBLE,
+  decision: "@opencode/ai/providers/openai-compatible/decisions",
+  embedding: "@opencode/ai/providers/openai-compatible/embeddings",
+  image: "@opencode/ai/providers/openai-compatible/images",
+  speech: "@opencode/ai/providers/openai-compatible/speech",
+  transcription: "@opencode/ai/providers/openai-compatible/transcriptions",
+}
+
+const EXPECTED_KIND: Partial<Record<Model.Type, PackageKind>> = {
+  chat: "language",
+  decision: "decision",
+  embedding: "embedding",
+  image: "image",
+  speech: "speech",
+  transcription: "transcription",
+  video: "video",
+}
+
+function mostCommonString(values: readonly string[], owner?: string) {
+  const counts = new Map<string, number>()
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
+  return [...counts].reduce<[string, number] | undefined>((best, entry) => {
+    if (!best || entry[1] > best[1]) return entry
+    if (entry[1] < best[1]) return best
+    if (owner) {
+      const ownDiff =
+        Number(ProviderPackages.get(entry[0])?.provider === owner) -
+        Number(ProviderPackages.get(best[0])?.provider === owner)
+      if (ownDiff > 0) return entry
+      if (ownDiff < 0) return best
+    }
+    return entry[0] < best[0] ? entry : best
+  }, undefined)?.[0]
+}
+
+function resolveTypeDefault(
+  providerID: Provider.ID,
+  provider: Provider.Info | undefined,
+  models: ReadonlyMap<ID, Info>,
+  type: Model.Type,
+): { readonly package?: string; readonly baseURL?: string } {
+  if (type === "realtime") return {}
+  if (type === "chat") return { package: provider?.package || OPENAI_COMPATIBLE }
+  const siblings = Array.from(models.values()).filter(
+    (item): item is Info & { readonly package: Provider.Package } =>
+      item.type === type && item.package !== undefined && item.package !== "",
+  )
+  if (siblings.length > 0) {
+    const pkg = mostCommonString(
+      siblings.map((item) => item.package),
+      provider?.canonical ?? providerID,
+    )
+    const matching = siblings.filter((item) => item.package === pkg)
+    const urls = matching.map((item) => item.settings?.baseURL)
+    const baseURL =
+      urls.length > 0 && urls.every((url): url is string => typeof url === "string")
+        ? mostCommonString(urls)
+        : undefined
+    return { package: pkg, baseURL }
+  }
+  const providerPkg = provider?.package
+  if (providerPkg) {
+    const spec = ProviderPackages.get(Provider.packageName(providerPkg))
+    if (!spec || spec.kind === EXPECTED_KIND[type]) return { package: providerPkg }
+    if (providerPkg === OPENAI_COMPATIBLE && OPENAI_COMPATIBLE_BY_TYPE[type])
+      return { package: OPENAI_COMPATIBLE_BY_TYPE[type] }
+    return { package: providerPkg }
+  }
+  return { package: OPENAI_COMPATIBLE_BY_TYPE[type] }
+}

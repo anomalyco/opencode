@@ -5,9 +5,10 @@ import {
   GENERATED_PROVIDER_PACKAGES,
   type AuthKind,
   type GeneratedProviderPackage,
+  type PackageKind,
 } from "./provider-packages.generated.js"
 
-export type { AuthKind, GeneratedProviderPackage }
+export type { AuthKind, GeneratedProviderPackage, PackageKind }
 export type Spec = GeneratedProviderPackage
 
 /**
@@ -19,10 +20,7 @@ export const aliases: Readonly<Record<string, string>> = {
 }
 
 /** Native `@opencode/ai/providers/*` entrypoints bundled with Core and loadable by name from config. */
-export const all: ReadonlySet<string> = new Set([
-  ...Object.keys(GENERATED_PROVIDER_PACKAGES),
-  ...Object.keys(aliases),
-])
+export const all: ReadonlySet<string> = new Set([...Object.keys(GENERATED_PROVIDER_PACKAGES), ...Object.keys(aliases)])
 
 function resolveExact(specifier: string | undefined): string | undefined {
   if (specifier === undefined) return undefined
