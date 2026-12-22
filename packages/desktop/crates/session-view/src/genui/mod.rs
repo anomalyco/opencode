@@ -163,10 +163,8 @@ pub fn find(body: &str, query: &str) -> Vec<Vec<Range<usize>>> { find_impl(body,
 /// Matches of `query` in a reply's text as drawn, using caller-supplied `find_md` on `wasm32`.
 #[cfg(target_arch = "wasm32")]
 pub fn find_with(body: &str, query: &str, find_md: MarkdownFindFn) -> Vec<Vec<Range<usize>>> {
-    #[cfg(not(rune_wasm_split))]
-    { find_impl(body, query, find_md) }
-    #[cfg(rune_wasm_split)]
-    { split_bridge::find(body, query, find_md) }
+    #[cfg(not(rune_wasm_split))] { find_impl(body, query, find_md) }
+    #[cfg(rune_wasm_split)] { split_bridge::find(body, query, find_md) }
 }
 
 fn find_impl(body: &str, query: &str, #[cfg(target_arch = "wasm32")] find_md: MarkdownFindFn) -> Vec<Vec<Range<usize>>> {
@@ -637,11 +635,12 @@ mod split_bridge {
     pub enum GenuiLoadState { #[default] Idle, Loading, Ready, Failed { stale: bool } }
 
     type ReplyInFn = fn(&dyn Any, &Pal, ReplyInArgs<'_>, &mut dyn FnMut() -> f32) -> Option<El>;
+    type FindFn = fn(&str, &str, MarkdownFindFn) -> Vec<Vec<Range<usize>>>;
 
     #[derive(Clone, Copy)]
     struct GenuiHooks {
         split: fn(&str, bool) -> Option<Vec<Seg>>,
-        find: fn(&str, &str, MarkdownFindFn) -> Vec<Vec<Range<usize>>>,
+        find: FindFn,
         reply_in: ReplyInFn,
         standalone: fn(&Pal, &str, f32, bool) -> Option<El>,
     }

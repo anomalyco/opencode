@@ -439,8 +439,8 @@ mod markdown_find_bridge {
         }
     }
 
-    pub(super) fn on_failed() {
-        split_bridge::mark_find_failed();
+    pub(super) fn on_failed(stale: bool) {
+        split_bridge::mark_find_failed(stale);
     }
 
     fn preload(s: &mut App, tx: &mut Tx) -> bool {
@@ -453,9 +453,9 @@ mod markdown_find_bridge {
         }
         let phase = s.kernel.slots.try_untracked(&FIND_SPLIT).map(|st| st.phase);
         match phase {
-            None | Some(LoadPhase::Idle) => split::preload(s, tx),
+            None | Some(LoadPhase::Idle | LoadPhase::Failed { stale: false }) => split::preload(s, tx),
             Some(LoadPhase::Requested { .. } | LoadPhase::Initialized) => {}
-            Some(LoadPhase::Failed { .. }) => split_bridge::mark_find_failed(),
+            Some(LoadPhase::Failed { stale: true }) => split_bridge::mark_find_failed(true),
         }
         false
     }

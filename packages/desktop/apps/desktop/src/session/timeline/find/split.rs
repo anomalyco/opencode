@@ -522,7 +522,7 @@ pub(crate) fn poll_load(s: &mut App, tx: &mut Tx) -> bool {
             }
         }
         Outcome::Failed { stale, show_toast } => {
-            super::markdown_find_bridge::on_failed();
+            super::markdown_find_bridge::on_failed(stale);
             if has_active_banner_in(s) {
                 blur_composer(s, tx);
                 park_pending_focus(s, tx);

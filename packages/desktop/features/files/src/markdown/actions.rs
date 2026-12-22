@@ -142,7 +142,7 @@ pub(super) fn sync_markdown_find(
         return true;
     }
     #[cfg(target_arch = "wasm32")]
-    let Some(find_md) = super::split_bridge::markdown_find_or_request() else {
+    let Some(find_md) = super::split_bridge::markdown_find_or_request(sid, path, &q) else {
         return false;
     };
     #[cfg(not(target_arch = "wasm32"))]
