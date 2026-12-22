@@ -1,6 +1,6 @@
 //! The running-work activity popover (`session-activity-panel`) above the composer capsule.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -24,6 +24,7 @@ const SEP_H: f32 = 9.0;
 thread_local! {
     static SPAN_W_CACHE: Cell<Option<(u64, f32)>> = const { Cell::new(None) };
     static LAST_HOVER_POINTER: Cell<Option<[f32; 2]>> = const { Cell::new(None) };
+    static LAST_HOVER_SESSION: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
 /// The capsule's list (`session-activity-panel`): a floating menu above the capsule, start
@@ -146,29 +147,43 @@ fn span_cache_key(stamp: (u64, u64), font_epoch: u64, system_fonts: bool, locale
     h.finish()
 }
 
-fn measure_span_raw(items: &[Running], media: &[jobs::Media]) -> f32 {
+fn measure_span_raw(items: &[Running], media: &[jobs::Media]) -> (f32, bool) {
+    let (mut max_w, mut all_finite) = (0.0f32, true);
     // Parley shapes an empty string as a synthetic space for caret metrics (`full_width()` > 0),
-    // so an unguarded `measure("")` would count a ghost width.
-    let text_w = |t: &str, style| if t.is_empty() { 0.0 } else { rune::text::measure(t, &[], style, None).0 };
-    // A named agent's badge and its gap, then the task: each row's own, with no shared column.
-    let label_w = items.iter().map(|it| {
+    // so an unguarded `measure("")` would count a ghost width. Check finiteness per measurement
+    // before `f32::max`, which otherwise silently discards an individual `NaN` against `0.0`.
+    for it in items {
         let name = subagent_name(it);
-        let badge = if name.is_empty() { 0.0 } else { shells_view::badge_w(&name) + 6.0 };
-        badge + text_w(&it.label, UI)
-    }).fold(0.0, f32::max);
-    // A media row's file name, then its model and progress 6 after it.
-    let media_w = |m: &jobs::Media| text_w(&m.file, shells_view::COMMAND) + shells_view::media_detail(m).map_or(0.0, |d| 6.0 + text_w(&d, UI));
-    label_w.max(media.iter().map(media_w).fold(0.0, f32::max))
+        let badge = if name.is_empty() { 0.0 } else {
+            let bw = shells_view::badge_w(&name);
+            all_finite &= bw.is_finite();
+            bw + 6.0
+        };
+        let lw = if it.label.is_empty() { 0.0 } else { rune::text::measure(&it.label, &[], UI, None).0 };
+        all_finite &= lw.is_finite();
+        max_w = max_w.max(badge + lw);
+    }
+    for m in media {
+        let fw = if m.file.is_empty() { 0.0 } else { rune::text::measure(&m.file, &[], shells_view::COMMAND, None).0 };
+        all_finite &= fw.is_finite();
+        let dw = shells_view::media_detail(m).map_or(0.0, |d| {
+            let w = if d.is_empty() { 0.0 } else { rune::text::measure(&d, &[], UI, None).0 };
+            all_finite &= w.is_finite();
+            6.0 + w
+        });
+        max_w = max_w.max(fw + dw);
+    }
+    (max_w, all_finite && max_w.is_finite())
 }
 
 fn cached_span_w(items: &[Running], media: &[jobs::Media]) -> f32 {
-    let Some(stamp) = rune::text::metrics_stamp().filter(|_| shells_view_ready()) else { return measure_span_raw(items, media); };
+    let Some(stamp) = rune::text::metrics_stamp().filter(|_| shells_view_ready()) else { return measure_span_raw(items, media).0; };
     let (font_epoch, system_fonts) = (rune::text::font_epoch(), rune::text::system_fonts_enabled());
     let locale = (opencode_i18n::locale().id(), opencode_i18n::I18N.locale_revision());
     let key = span_cache_key(stamp, font_epoch, system_fonts, locale, items, media);
     if let Some(w) = SPAN_W_CACHE.try_with(Cell::get).ok().flatten().and_then(|(k, w)| (k == key).then_some(w)) { return w; }
-    let w = measure_span_raw(items, media);
-    let fresh = !w.is_nan()
+    let (w, all_finite) = measure_span_raw(items, media);
+    let fresh = all_finite
         && shells_view_ready()
         && rune::text::metrics_stamp() == Some(stamp)
         && rune::text::font_epoch() == font_epoch
@@ -261,15 +276,25 @@ fn prefetch_on_visible(host: &mut dyn SubagentsHost, id: &str, on: bool, tx: &mu
     if on { host.prefetch_session(id); }
 }
 
-/// Prefetches a row only on real pointer motion across finite window coordinates, skipping
-/// stationary or duplicate moves synthesized while rows scroll beneath the cursor.
+/// Prefetches a row once per hover transition across finite window coordinates, skipping
+/// stationary or duplicate moves during scrolling and repeated moves within the same row.
 fn prefetch_on_pointer_move(host: &mut dyn SubagentsHost, id: &str, ev: PointerEvent, tx: &mut Tx) {
     tx.live_only();
     let at = [ev.window_x, ev.window_y];
     if !at[0].is_finite() || !at[1].is_finite() { return; }
-    if LAST_HOVER_POINTER.try_with(|c| c.replace(Some(at)) != Some(at)).unwrap_or(false) {
-        host.prefetch_session(id);
-    }
+    if !LAST_HOVER_POINTER.try_with(|c| c.replace(Some(at)) != Some(at)).unwrap_or(false) { return; }
+    let scope = host.server_scope();
+    let changed = LAST_HOVER_SESSION
+        .try_with(|c| {
+            let Ok(mut slot) = c.try_borrow_mut() else { return false };
+            if slot.as_ref().is_some_and(|(sc, sid)| sid.as_str() == id && host.same_server_scope(sc, scope)) {
+                return false;
+            }
+            *slot = Some((scope.to_owned(), id.to_owned()));
+            true
+        })
+        .unwrap_or(false);
+    if changed { host.prefetch_session(id); }
 }
 
 fn open_child_instant(host: &mut dyn SubagentsHost, parent: &str, child: &str, title: &str, agent: &str, tx: &mut Tx) {

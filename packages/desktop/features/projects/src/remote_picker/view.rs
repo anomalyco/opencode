@@ -411,6 +411,7 @@ fn tree_rows_version(o: &Open, b: &BrowsingTree, rows: &[(Dir, usize)], p: &Pal)
         .hash(&mut h);
     (
         rune::text::font_epoch(),
+        opencode_ui::style::settled_software(),
         opencode_i18n::locale().id(),
         opencode_i18n::I18N.locale_revision(),
         opencode_i18n::direction() as u8,
