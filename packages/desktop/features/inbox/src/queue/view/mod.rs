@@ -8,16 +8,17 @@ mod reveal;
 mod row;
 
 use std::any::TypeId;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_kit::model::{self, Inbox, InboxItem, PromptComment};
+use opencode_kit::model::{self, Delivery, Inbox, InboxItem, PromptComment};
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::Bind;
 use opencode_ui::odometer::odometer_reduced;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::UI_MED;
+use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{El, Key, KeyEvent, Tx, col, el, row as hrow, text};
 
 use super::QueueHost;
@@ -183,11 +184,61 @@ fn row_slot() -> El {
 
 struct VirtualQueueList {
     pal: Pal,
-    session: String,
+    session: Rc<str>,
     busy: bool,
-    keys: Rc<[String]>,
-    rows: Rc<[QueueRow]>,
-    ids: Rc<[String]>,
+    keys_version: u64,
+    rows: VirtualQueueRows,
+}
+
+enum VirtualQueueRows {
+    /// Idle queue machine: `Inbox::items` indices so `row_label` runs only for mounted rows.
+    Lazy(Rc<[usize]>),
+    /// Active queue-machine ops (`edit`/`reorder`/`undo`/`drag`/etc.): pre-projected rows.
+    Eager { keys: Rc<[String]>, rows: Rc<[QueueRow]>, ids: Rc<[String]> },
+}
+
+enum PanelRows {
+    Eager(Vec<QueueRow>),
+    Lazy { indices: Vec<usize>, keys_version: u64 },
+}
+
+fn emit_plain_slot_key(host: &dyn QueueHost, session: &str, indices: &[usize], k: usize, emit: &mut dyn FnMut(&str)) {
+    let Some(item) = indices.get(k).and_then(|&idx| host.inboxes().get(session).and_then(|i| i.items.get(idx))) else {
+        emit("");
+        return;
+    };
+    with_stack_key_parts(&["queued-", item.id.as_str(), "-row"], emit);
+}
+
+fn resolve_plain_row<'a>(host: &dyn QueueHost, session: &str, indices: &[usize], ids: &'a OnceCell<Box<[String]>>, k: usize) -> Option<(QueueRow, &'a [String])> {
+    let inbox = host.inboxes().get(session)?;
+    let item = inbox.items.get(*indices.get(k)?)?;
+    let row = row_label(item).into_row(item.id.clone(), false);
+    let ids: &[String] = ids.get_or_init(|| indices.iter().filter_map(|&idx| inbox.items.get(idx).map(|it| it.id.clone())).collect());
+    Some((row, ids))
+}
+
+fn plain_panel_rows(inbox: Option<&Inbox>) -> PanelRows {
+    let Some(inbox) = inbox else { return PanelRows::Eager(Vec::new()); };
+    let indices: Vec<usize> = inbox.items.iter().enumerate().filter_map(|(idx, item)| (item.delivery == Delivery::Queue).then_some(idx)).collect();
+    if fits(indices.len()) {
+        return PanelRows::Eager(indices.into_iter().filter_map(|idx| inbox.items.get(idx)).map(|item| row_label(item).into_row(item.id.clone(), false)).collect());
+    }
+    let mut h = DefaultHasher::new();
+    indices.len().hash(&mut h);
+    for &idx in &indices {
+        if let Some(item) = inbox.items.get(idx) {
+            with_stack_key_parts(&["queued-", item.id.as_str(), "-row"], |key| key.hash(&mut h));
+        }
+    }
+    PanelRows::Lazy { indices, keys_version: h.finish() }
+}
+
+fn hash_slot_keys(keys: &[String]) -> u64 {
+    let mut h = DefaultHasher::new();
+    keys.len().hash(&mut h);
+    for key in keys { key.as_str().hash(&mut h); }
+    h.finish()
 }
 
 trait QueuePanelOps {
@@ -204,16 +255,28 @@ impl<H: QueueHost + 'static> QueuePanelOps for H {
     }
 
     fn virtual_list(&self, list: El, spec: VirtualQueueList) -> El {
-        let VirtualQueueList { pal, session, busy, keys, rows, ids } = spec;
-        let n = rows.len();
-        let version = keys.clone();
-        list.virtual_rows_key_with(
-            n,
-            ROW_H,
-            move |_: &H, k, emit| emit(&keys[k]),
-            move |s: &H, k| row_slot().child(queue_row::<H>(&pal, &session, &rows[k], &ids, row_state(s, &session, &rows[k], k, busy))),
-        )
-        .virtual_rows_version(version)
+        let VirtualQueueList { pal, session, busy, keys_version, rows } = spec;
+        let list = match rows {
+            VirtualQueueRows::Lazy(indices) => {
+                let (key_session, key_indices, ids) = (Rc::clone(&session), Rc::clone(&indices), OnceCell::new());
+                list.virtual_rows_key_with(
+                    indices.len(),
+                    ROW_H,
+                    move |s: &H, k, emit| emit_plain_slot_key(s, &key_session, &key_indices, k, emit),
+                    move |s: &H, k| match resolve_plain_row(s, &session, &indices, &ids, k) {
+                        Some((row, ids)) => row_slot().child(queue_row::<H>(&pal, &session, &row, ids, row_state(s, &session, &row, k, busy))),
+                        None => row_slot(),
+                    },
+                )
+            }
+            VirtualQueueRows::Eager { keys, rows, ids } => list.virtual_rows_key_with(
+                rows.len(),
+                ROW_H,
+                move |_: &H, k, emit| emit(&keys[k]),
+                move |s: &H, k| row_slot().child(queue_row::<H>(&pal, &session, &rows[k], &ids, row_state(s, &session, &rows[k], k, busy))),
+            ),
+        };
+        list.virtual_rows_version(keys_version)
     }
 
     fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], st: RowState) -> El {
@@ -260,10 +323,11 @@ fn hash_inbox(inbox: Option<&Inbox>, dock_shown: bool, h: &mut DefaultHasher) {
     if dock_shown {
         return;
     }
-    // Hash queued items too because `Inbox::merge_listed` updates `items` without bumping `revision()`.
+    // Hash queued items and their absolute `Inbox::items` index because `Inbox::merge_listed`
+    // updates `items` without bumping `revision()`, and `VirtualQueueRows::Lazy` stores those indices.
     let mut count = 0usize;
-    for item in inbox.queued() {
-        (item.id.as_str(), item.text.as_str(), item.files.len()).hash(h);
+    for (idx, item) in inbox.items.iter().enumerate().filter(|(_, i)| i.delivery == Delivery::Queue) {
+        (idx, item.id.as_str(), item.text.as_str(), item.files.len()).hash(h);
         count += 1;
     }
     count.hash(h);
@@ -323,25 +387,24 @@ fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
     let reduced_motion = host.reduced_motion();
     let reveals = host.queue_reveals();
     let revision = inbox.map(Inbox::revision);
-    let cache_key = if ops_active || drag_active || card_flying {
-        None
-    } else {
-        rune::text::metrics_stamp().zip(panel_bypass_epoch())
-    };
-    let Some((metrics, bypass_epoch)) = cache_key else {
+    if ops_active || drag_active || card_flying {
         bump_panel_bypass_epoch();
         let rows = shown_rows(host, session);
         let dismissed = reveals.closing(session, revision, &rows);
         reveals.retain_session_rows(session, &rows, queue_ops);
-        return build_panel(host, p, session, busy, ops, rows, dismissed).key(PANEL_KEY);
-    };
+        return build_panel(host, p, session, busy, ops, PanelRows::Eager(rows), dismissed).key(PANEL_KEY);
+    }
+    let visible = if dock_shown { None } else { inbox };
     let (dismissed, reveals_empty) = if reveals.is_empty() {
         (false, true)
     } else {
-        let visible = if dock_shown { None } else { inbox };
         let dismissed = reveals.closing_plain(session, revision, visible);
         reveals.retain_session_plain(session, visible);
         (dismissed, reveals.is_empty())
+    };
+    let Some((metrics, bypass_epoch)) = rune::text::metrics_stamp().zip(panel_bypass_epoch()) else {
+        bump_panel_bypass_epoch();
+        return build_panel(host, p, session, busy, ops, plain_panel_rows(visible), dismissed).key(PANEL_KEY);
     };
     let ver = panel_version(
         &PanelInputs {
@@ -360,7 +423,7 @@ fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
     );
     // Omit `.key(...)` inside `build_panel`: `rune::memo` assigns `PANEL_KEY` without debug
     // `memo_key_replaced` warnings, and Rune's virtualizer remounts scrolled rows on its own.
-    rune::memo(PANEL_KEY, ver, || build_panel(host, p, session, busy, ops, shown_rows(host, session), dismissed))
+    rune::memo(PANEL_KEY, ver, || build_panel(host, p, session, busy, ops, plain_panel_rows(visible), dismissed))
 }
 
 /// Builds the unkeyed queue tray root; any new input read inside must be included in `panel_version`.
@@ -371,10 +434,10 @@ fn build_panel(
     session: &str,
     busy: bool,
     ops: &dyn QueuePanelOps,
-    rows: Vec<QueueRow>,
+    rows: PanelRows,
     dismissed: bool,
 ) -> El {
-    let queue_ops = host.queue_ops().get(session);
+    let n = match &rows { PanelRows::Eager(r) => r.len(), PanelRows::Lazy { indices, .. } => indices.len() };
     // Override the departing child only on the commit that removes it. The
     // shell owns the final tray; on earlier removals the list owns its slots.
     let retire = |parent: El| {
@@ -385,46 +448,45 @@ fn build_panel(
     };
     // Keep the hairline on the shrinking edge. Removing the shadow outright lets
     // an unrelated commit cut it off. Fade only the surface, never a flying row.
-    let fade = if host.reduced_motion() || !rows.is_empty() {
+    let fade = if host.reduced_motion() || n > 0 {
         rune::Anim::INSTANT
     } else {
         rune::Curve::tween(0.18, rune::Easing::LINEAR).into()
     };
     let surface = el().key("queue-surface").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .radius(10.0).fill(p.bg_base).box_shadow(Pal::ring_in(p.border))
-        .opacity(if rows.is_empty() { 0.0 } else { 1.0 })
+        .opacity(if n == 0 { 0.0 } else { 1.0 })
         .opacity_motion(fade)
         .inert().a11y_hidden();
     let shell = col().w_full().max_w(opencode_ui::style::dock_w()).radius(10.0).clip_soft(0.0).child(surface);
-    if rows.is_empty() {
+    if n == 0 {
         return retire(shell).h(0.0);
     }
-    let n = rows.len();
-    let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let make_virtual = |rows, keys_version| ops.virtual_list(
+        col().key("queue-list").w_full().growth(rune::GrowthSpec::default()),
+        VirtualQueueList { pal: *p, session: Rc::from(session), busy, keys_version, rows },
+    ).whole_rows();
     // Keep the same row keys when scrolling starts. Every scrollable queue
     // holds its visible row still when an earlier prompt leaves.
-    let slot_key = |r: &QueueRow| format!("{}-row", row_key(queue_ops, r));
-    let list = if !fits(n) {
-        let keys: Rc<[String]> = rows.iter().map(slot_key).collect();
-        ops.virtual_list(
-            col().key("queue-list").w_full().growth(rune::GrowthSpec::default()),
-            VirtualQueueList {
-                pal: *p,
-                session: session.to_owned(),
-                busy,
-                keys,
-                rows: Rc::<[QueueRow]>::from(rows),
-                ids: Rc::<[String]>::from(ids),
-            },
-        )
-        .whole_rows()
-    } else {
-        let mut list = col().key("queue-list").w_full();
-        for (k, r) in rows.iter().enumerate() {
-            let row = ops.row(p, session, r, &ids, row_state(host, session, r, k, busy));
-            list = list.child(row_slot().key(slot_key(r)).child(row));
+    let list = match rows {
+        PanelRows::Lazy { indices, keys_version } => make_virtual(VirtualQueueRows::Lazy(Rc::<[usize]>::from(indices)), keys_version),
+        PanelRows::Eager(rows) => {
+            let queue_ops = host.queue_ops().get(session);
+            let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+            let slot_key = |r: &QueueRow| format!("{}-row", row_key(queue_ops, r));
+            if !fits(n) {
+                let keys: Rc<[String]> = rows.iter().map(slot_key).collect();
+                let keys_version = hash_slot_keys(&keys);
+                make_virtual(VirtualQueueRows::Eager { keys, rows: Rc::<[QueueRow]>::from(rows), ids: Rc::<[String]>::from(ids) }, keys_version)
+            } else {
+                let mut list = col().key("queue-list").w_full();
+                for (k, r) in rows.iter().enumerate() {
+                    let row = ops.row(p, session, r, &ids, row_state(host, session, r, k, busy));
+                    list = list.child(row_slot().key(slot_key(r)).child(row));
+                }
+                list
+            }
         }
-        list
     };
     let list_h = (n as f32 * ROW_H).min(MAX_LIST_H);
     // `Transition::none()` retires the last departing row's words immediately on takeoff while
@@ -451,7 +513,9 @@ fn build_panel(
     // scroll range must clamp to zero before a fifth row can appear again.
     let viewport = col().key("queue-scroll").w_full().h(list_h)
         .scroll(rune::ScrollSpec { stick_bottom: false });
-    let viewport = if fits(n) { viewport } else { viewport.clip_fade_linear(0.0, 8.0, 0.0, 12.0) };
+    // Feather linear fades at paint time (0 pt when an edge has nothing hidden) without reading
+    // scroll offset in `view()`, leaving `vis.clip` unset for retained-layer `PoseOnly` scrolling.
+    let viewport = if fits(n) { viewport } else { viewport.scroll_fade(rune::ScrollFade::feather(8.0).with_end(rune::ScrollFade::feather(12.0))) };
     shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray.child(viewport.child(retire(list))))
 }
 
@@ -641,10 +705,15 @@ fn shown_rows(host: &dyn QueueHost, session: &str) -> Vec<QueueRow> {
     super::rows(host, session)
 }
 
+fn plain_overflows(host: &dyn QueueHost, session: &str) -> bool {
+    host.queue_ops().get(session).is_none_or(Queue::is_prunable)
+        && host.inboxes().get(session).is_some_and(|i| i.queued().enumerate().any(|(k, _)| !fits(k + 1)))
+}
+
 /// Only a stationary, fully visible tray has known launch destinations. A
 /// scroll list mounts clipped rows too, and a launch ignores all its clips.
 pub fn enqueue_target(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut Tx) -> Option<(String, rune::Live<f32>)> {
-    if !host.tray_flights(session) { return None; }
+    if !host.tray_flights(session) || plain_overflows(host, session) { return None; }
     let rows = shown_rows(host, session);
     let row = rows.iter().find(|r| r.id == id)?;
     let key = row_key(host.queue_ops().get(session), row);
@@ -660,6 +729,7 @@ fn ink_key(key: &str, row: &QueueRow, n: usize) -> Option<String> {
 
 /// Only a visible row can keep a file or text handoff alive.
 pub(super) fn flight_targets(host: &dyn QueueHost, session: &str) -> Vec<(String, bool)> {
+    if host.dock_shown() || plain_overflows(host, session) { return Vec::new(); }
     let rows = shown_rows(host, session);
     if !fits(rows.len()) { return Vec::new(); }
     let ops = host.queue_ops().get(session);
