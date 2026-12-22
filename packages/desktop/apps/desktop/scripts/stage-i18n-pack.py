@@ -8,6 +8,7 @@ import re
 import struct
 import sys
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 MAGIC = b"OCIP"
 VERSION = 1
@@ -60,20 +61,33 @@ def collect_locales(src: str) -> dict[str, list[str | None]]:
     return locales
 
 
+def compress_locale(entry: tuple[str, str, str]) -> tuple[bytes, bytes, bytes]:
+    locale_id, txt_path, spans_path = entry
+    with open(txt_path, "rb") as f:
+        txt_comp = deflate_raw(f.read())
+    with open(spans_path, "rb") as f:
+        spans_comp = deflate_raw(f.read())
+    return locale_id.encode("utf-8"), txt_comp, spans_comp
+
+
 def build_pack(src: str) -> bytes:
     locales = collect_locales(src)
-    items: list[tuple[bytes, bytes, bytes]] = []
+    entries: list[tuple[str, str, str]] = []
     for locale_id in sorted(locales.keys(), key=lambda s: s.encode("utf-8")):
         txt_path, spans_path = locales[locale_id]
         assert txt_path is not None and spans_path is not None
-        with open(txt_path, "rb") as f:
-            txt_comp = deflate_raw(f.read())
-        with open(spans_path, "rb") as f:
-            spans_comp = deflate_raw(f.read())
+        entries.append((locale_id, txt_path, spans_path))
+    max_workers = min(8, max(1, os.cpu_count() or 1))
+    if len(entries) <= 1 or max_workers == 1:
+        items = [compress_locale(entry) for entry in entries]
+    else:
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            items = list(executor.map(compress_locale, entries))
+    for id_b, txt_comp, spans_comp in items:
+        locale_id = id_b.decode("utf-8")
         for label, blob in (("txt", txt_comp), ("spans", spans_comp)):
             if not (1 <= len(blob) <= MAX_PAYLOAD_BYTES):
                 fail(f"{locale_id}.{label}: compressed size {len(blob)} out of bounds")
-        items.append((locale_id.encode("utf-8"), txt_comp, spans_comp))
 
     index_len = sum(1 + len(id_b) + SPAN_LEN for id_b, _, _ in items)
     if index_len > MAX_INDEX_BYTES:
