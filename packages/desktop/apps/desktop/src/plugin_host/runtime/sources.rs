@@ -55,15 +55,23 @@ pub(crate) fn register_host_chunks() {
 
 /// Pre-decodes every registered build-time `.psbc` host JS chunk off-thread so mounting the first
 /// plugin VM reuses decoded bytecode from `opencode_plugin_runtime::chunk` instead of decoding on
-/// the UI thread. Idempotent across concurrent calls, cleared on rest, and a no-op under
-/// `cfg(disk_builtins)` where `embedded::HOST_CHUNKS` is empty.
+/// the UI thread. Aborts immediately if `chunk`'s rest generation advances past `rest_gen`, is
+/// idempotent across concurrent calls, and is a no-op under `cfg(disk_builtins)` where
+/// `embedded::HOST_CHUNKS` is empty.
 #[cfg(not(target_arch = "wasm32"))]
-pub(in crate::plugin_host::runtime) fn prewarm_boot_host_chunks() {
+pub(in crate::plugin_host::runtime) fn prewarm_boot_host_chunks(
+    #[cfg_attr(disk_builtins, allow(unused_variables))] rest_gen: u64,
+) {
     #[cfg(not(disk_builtins))]
     {
+        if opencode_plugin_runtime::chunk::rest_generation() != rest_gen {
+            return;
+        }
         register_host_chunks();
         for &(name, _) in embedded::HOST_CHUNKS {
-            opencode_plugin_runtime::chunk::prewarm_precompiled(name);
+            if !opencode_plugin_runtime::chunk::prewarm_precompiled(name, rest_gen) {
+                break;
+            }
         }
     }
 }

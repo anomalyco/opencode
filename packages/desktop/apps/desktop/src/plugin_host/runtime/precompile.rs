@@ -468,6 +468,13 @@ mod imp {
         let embedded = matches!(origin, Origin::Embedded { .. });
         let extra: &'static [&'static str] = if embedded && mode == StartMode::DeferredBrowser { BROWSER_MOUNT_MODULES } else { &[] };
         let foreground = matches!(mode, StartMode::Loading | StartMode::DeferredBrowser);
+        let rest_gen = if foreground {
+            super::super::sources::register_host_chunks();
+            opencode_plugin_runtime::chunk::rest_generation()
+        } else {
+            0
+        };
+        #[cfg(all(bundle_assets, not(disk_builtins)))]
         let id_work = id.to_owned();
         let work = move || {
             #[cfg(all(bundle_assets, not(disk_builtins)))]
@@ -500,24 +507,13 @@ mod imp {
                 { Prepared { bundle, sources, catalogs } }
             });
             if compiled.is_some() && foreground {
-                super::super::sources::prewarm_boot_host_chunks();
-                if embedded {
-                    // Intern without calling `console::push` (thread-local `LINES`) off-thread;
-                    // the UI-thread `set_half_catalogs_and_intern_icons` call logs any rejections
-                    // once on mount and reuses the already-interned `OwnedIcon` entries.
-                    drop(script_origin.intern_icons(&id_work));
-                }
+                super::super::sources::prewarm_boot_host_chunks(rest_gen);
             }
             if let Some(f) = guard.0.take() {
                 f(compiled);
             }
         };
-        if foreground {
-            super::super::sources::register_host_chunks();
-            tasks::run_foreground(work);
-        } else {
-            tasks::run(work);
-        }
+        if foreground { tasks::run_foreground(work); } else { tasks::run(work); }
     }
 }
 
