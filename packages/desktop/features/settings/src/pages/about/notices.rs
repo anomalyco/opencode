@@ -52,7 +52,7 @@ opencode_kit::pack_raw_deflate!(packed, (if super::BUNDLE_NOTICES { "" } else { 
 pub struct NoticesState {
     pub open: bool,
     /// Sorted, deduplicated IDs of expanded license disclosures.
-    pub expanded: Vec<usize>,
+    expanded: Vec<usize>,
     #[cfg(target_arch = "wasm32")]
     rev: u64,
 }
