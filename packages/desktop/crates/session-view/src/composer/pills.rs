@@ -1,7 +1,15 @@
 //! Copy/paste preservation for composer mention pills in Rune's plain (`!is_rich()`) editor.
+//!
+//! Clipboard HTML carries only an opaque per-process token (`oc:<nonce>:<seq>:<idx>`) rather than
+//! raw pill IDs, so internal identifiers, filesystem paths, and heap-derived attachment keys never
+//! leave the process.
 
 use std::borrow::Cow;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use opencode_kit::prompt::{inline_attachment_key, path_attachment_key};
 use rune::{ClipboardContent, TextEdit, Tx};
@@ -9,8 +17,23 @@ use rune::{ClipboardContent, TextEdit, Tx};
 use super::ComposerHost;
 use super::ops::ComposerOps;
 
-/// Copies a plain composer selection with HTML whenever it wholly covers at least one pill, so
-/// Rune records its own-pills trust marker on native and `wasm32` without enabling rich editing.
+struct CopiedPills {
+    seq: u64,
+    plain_norm: String,
+    pills: Vec<(Range<usize>, String)>,
+}
+
+static NONCE: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0u8));
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
+static COPIED: Mutex<Option<CopiedPills>> = Mutex::new(None);
+
+fn store_copied(next: Option<CopiedPills>) {
+    *COPIED.lock().unwrap_or_else(PoisonError::into_inner) = next;
+}
+
+/// Copies a plain composer selection with opaque pill-token HTML whenever it wholly covers at
+/// least one pill, so Rune records its own-pills trust marker without enabling rich editing or
+/// leaking raw pill IDs to the OS clipboard.
 #[inline]
 pub(super) fn copy<S: ComposerHost>(s: &mut S, _cut: bool, _tx: &mut Tx) -> Option<ClipboardContent> {
     copy_inner(s)
@@ -18,56 +41,69 @@ pub(super) fn copy<S: ComposerHost>(s: &mut S, _cut: bool, _tx: &mut Tx) -> Opti
 
 #[inline(never)]
 fn copy_inner(s: &dyn ComposerOps) -> Option<ClipboardContent> {
-    if s.composer_shell_mode() {
-        return None;
-    }
     let edit = s.composer_edit();
-    if edit.is_rich() || edit.is_secure() || edit.has_extra_carets() {
-        return None;
-    }
     let (a, b) = edit.range();
-    if a >= b || !edit.pills().any(|(r, _)| a <= r.start && r.end <= b) {
+    let extra = edit.has_extra_carets();
+    if a >= b && !extra {
         return None;
     }
-    let html = edit.selected_html();
-    if !html.contains("<span data-pill=") {
+    if s.composer_shell_mode() || edit.is_rich() || edit.is_secure() || extra || a >= b {
+        store_copied(None);
         return None;
     }
-    Some(ClipboardContent::new(edit.selected()).with_html(html))
+    let raw_pills: Vec<(Range<usize>, String)> = edit
+        .pills()
+        .filter(|(r, _)| a <= r.start && r.end <= b)
+        .map(|(r, id)| ((r.start - a)..(r.end - a), id.to_owned()))
+        .collect();
+    if raw_pills.is_empty() {
+        store_copied(None);
+        return None;
+    }
+    let selected = edit.selected();
+    let (plain_norm, rel_pills) = normalize_crlf_with_pills(selected, raw_pills);
+    if rel_pills.is_empty() {
+        store_copied(None);
+        return None;
+    }
+    let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let opaque_html = build_opaque_html(&plain_norm, &rel_pills, *NONCE, seq);
+    store_copied(Some(CopiedPills { seq, plain_norm, pills: rel_pills }));
+    // Keep `selected` verbatim so Rune's `OwnPills` / `pill_copy` plain-text check matches.
+    Some(ClipboardContent::new(selected).with_html(opaque_html))
 }
 
-/// Restores app-owned mention pills from `html` while pasting `plain` verbatim (preserving spaces,
-/// tabs, and indentation) into a plain composer as a single undo step. Returns `false` when the
-/// caller should fall back to normal paste.
+/// Restores app-owned mention pills from the matching in-process copy snapshot while pasting
+/// `plain` verbatim into a plain composer as a single undo step. Returns `false` when the caller
+/// should fall back to normal paste.
 #[inline(never)]
 pub(super) fn paste_own_pills(s: &mut dyn ComposerOps, html: &str, plain: &str) -> bool {
     if plain.is_empty()
         || html.is_empty()
+        || !html.contains("data-pill=")
         || s.composer_shell_mode()
         || s.composer_edit().is_rich()
         || s.composer_edit().is_secure()
     {
         return false;
     }
-    let frag = TextEdit::from_html(html);
-    let frag_pills: Vec<(Range<usize>, &str)> = frag.pills().collect();
-    if frag_pills.is_empty() {
+    let clean_cow = normalize_crlf(plain);
+    let clean: &str = &clean_cow;
+    let (seq, pills) = {
+        let guard = COPIED.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(entry) = guard.as_ref() else { return false };
+        if entry.plain_norm.as_str() != clean {
+            return false;
+        }
+        (entry.seq, entry.pills.clone())
+    };
+    if !matches_opaque_html(html, seq, pills.len()) {
         return false;
     }
-    let clean_cow = normalize_newlines(plain);
-    let clean: &str = &clean_cow;
-    let aligned = if frag.text.as_str() == clean {
-        frag_pills
-    } else {
-        let Some(mapped) = align_pills(frag.text.as_str(), &frag_pills, clean) else {
-            return false;
-        };
-        mapped
-    };
 
     let mut prev_end = 0usize;
-    let mut kept: Vec<(Range<usize>, &str)> = Vec::with_capacity(aligned.len());
-    for (r, id) in aligned {
+    let mut kept: Vec<(Range<usize>, String)> = Vec::with_capacity(pills.len());
+    for (r, id) in pills {
         if r.start < prev_end
             || r.start >= r.end
             || r.end > clean.len()
@@ -108,181 +144,118 @@ fn has_attachment(s: &dyn ComposerOps, key: &str) -> bool {
         || s.composer_path_attachments().iter().any(|p| path_attachment_key(&p.path) == key)
 }
 
-fn normalize_newlines(s: &str) -> Cow<'_, str> {
-    if !s.contains('\r') {
+fn normalize_crlf(s: &str) -> Cow<'_, str> {
+    if !s.contains("\r\n") {
         return Cow::Borrowed(s);
     }
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            out.push('\n');
-        } else {
-            out.push(ch);
-        }
+    Cow::Owned(s.replace("\r\n", "\n"))
+}
+
+fn normalize_crlf_with_pills(
+    selected: &str,
+    pills: Vec<(Range<usize>, String)>,
+) -> (String, Vec<(Range<usize>, String)>) {
+    if !selected.contains("\r\n") {
+        return (selected.to_owned(), pills);
     }
-    Cow::Owned(out)
-}
-
-/// Matches `rune_edit`'s HTML parser whitespace collapsing: every whitespace char except NBSP.
-fn is_html_ws(ch: char) -> bool {
-    ch.is_whitespace() && ch != '\u{00a0}'
-}
-
-fn skip_ws_and_ctrl(s: &str, mut i: usize) -> (usize, bool) {
-    let mut saw_ws = false;
-    while let Some(ch) = s[i..].chars().next() {
-        if is_html_ws(ch) {
-            saw_ws = true;
-        } else if !ch.is_control() {
-            break;
-        }
-        i += ch.len_utf8();
-    }
-    (i, saw_ws)
-}
-
-fn skip_ctrl(s: &str, mut i: usize) -> usize {
-    while let Some(ch) = s[i..].chars().next() {
-        if !ch.is_control() || is_html_ws(ch) {
-            break;
-        }
-        i += ch.len_utf8();
-    }
-    i
-}
-
-fn line_spans(s: &str) -> Vec<(usize, &str)> {
-    let mut out = Vec::new();
+    let mut out = String::with_capacity(selected.len());
+    let mut dropped = Vec::new();
     let mut start = 0usize;
-    for line in s.split('\n') {
-        out.push((start, line));
-        start += line.len() + 1;
+    while let Some(rel) = selected[start..].find("\r\n") {
+        let cr = start + rel;
+        out.push_str(&selected[start..cr]);
+        dropped.push(cr);
+        out.push('\n');
+        start = cr + 2;
+    }
+    out.push_str(&selected[start..]);
+    let remap = |off: usize| off - dropped.partition_point(|&cr| cr < off);
+    let mapped = pills
+        .into_iter()
+        .filter_map(|(r, id)| {
+            let s = remap(r.start);
+            let e = remap(r.end);
+            (s < e).then_some((s..e, id))
+        })
+        .collect();
+    (out, mapped)
+}
+
+fn escape_html_text(s: &str, out: &mut String) {
+    let mut last = 0usize;
+    for (i, b) in s.bytes().enumerate() {
+        let esc = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            _ => continue,
+        };
+        out.push_str(&s[last..i]);
+        out.push_str(esc);
+        last = i + 1;
+    }
+    out.push_str(&s[last..]);
+}
+
+fn build_opaque_html(
+    plain_norm: &str,
+    pills: &[(Range<usize>, String)],
+    nonce: u64,
+    seq: u64,
+) -> String {
+    let prefix = format!("<span data-pill=\"oc:{nonce:x}:{seq}:");
+    let mut out = String::with_capacity(plain_norm.len() + pills.len() * (prefix.len() + 12) + 16);
+    let mut pi = 0usize;
+    let mut line_start = 0usize;
+    for line in plain_norm.split('\n') {
+        let line_end = line_start + line.len();
+        if line.is_empty() {
+            out.push_str("<p><br></p>");
+        } else {
+            out.push_str("<p>");
+            let mut at = line_start;
+            while pi < pills.len() && pills[pi].0.start < line_end {
+                let r = &pills[pi].0;
+                let end = r.end.min(line_end);
+                if r.start > at {
+                    escape_html_text(&plain_norm[at..r.start], &mut out);
+                }
+                if r.start >= at && end > r.start {
+                    out.push_str(&prefix);
+                    out.push_str(&pi.to_string());
+                    out.push_str("\">");
+                    escape_html_text(&plain_norm[r.start..end], &mut out);
+                    out.push_str("</span>");
+                    at = end;
+                }
+                pi += 1;
+            }
+            if at < line_end {
+                escape_html_text(&plain_norm[at..line_end], &mut out);
+            }
+            out.push_str("</p>");
+        }
+        line_start = line_end + 1;
     }
     out
 }
 
-fn align_pills<'a>(
-    frag: &str,
-    pills: &[(Range<usize>, &'a str)],
-    clean: &str,
-) -> Option<Vec<(Range<usize>, &'a str)>> {
-    let frag_lines = line_spans(frag);
-    let clean_lines = line_spans(clean);
-    let n = frag_lines.len();
-    let extra = clean_lines.len().checked_sub(n)?;
-    let lead_empty = clean_lines.first().is_some_and(|&(_, l)| l.is_empty());
-    let trail_empty = clean_lines.last().is_some_and(|&(_, l)| l.is_empty());
-    match extra {
-        0 => try_align_lines(&frag_lines, &clean_lines, pills),
-        1 => {
-            if trail_empty
-                && let Some(out) = try_align_lines(&frag_lines, &clean_lines[..n], pills)
-            {
-                return Some(out);
-            }
-            if lead_empty {
-                return try_align_lines(&frag_lines, &clean_lines[1..], pills);
-            }
-            None
-        }
-        2 if lead_empty && trail_empty => {
-            try_align_lines(&frag_lines, &clean_lines[1..1 + n], pills)
-        }
-        _ => None,
-    }
-}
-
-fn try_align_lines<'a>(
-    frag_lines: &[(usize, &str)],
-    clean_lines: &[(usize, &str)],
-    pills: &[(Range<usize>, &'a str)],
-) -> Option<Vec<(Range<usize>, &'a str)>> {
-    let mut out = Vec::with_capacity(pills.len());
-    let mut pi = 0usize;
-    for (&(f_off, f_line), &(c_off, c_line)) in frag_lines.iter().zip(clean_lines.iter()) {
-        let f_end = f_off + f_line.len();
-        let start_pi = pi;
-        while pi < pills.len() && pills[pi].0.end <= f_end {
-            if pills[pi].0.start < f_off {
-                return None;
-            }
-            pi += 1;
-        }
-        if !align_line(f_off, f_line, c_off, c_line, &pills[start_pi..pi], &mut out) {
-            return None;
-        }
-    }
-    (pi == pills.len()).then_some(out)
-}
-
-fn align_line<'a>(
-    f_off: usize,
-    f_line: &str,
-    c_off: usize,
-    c_line: &str,
-    line_pills: &[(Range<usize>, &'a str)],
-    out: &mut Vec<(Range<usize>, &'a str)>,
-) -> bool {
-    let mut c_idx = skip_ws_and_ctrl(c_line, 0).0;
-    let mut cur = 0usize;
-    let mut open: Option<usize> = None;
-
-    for (f_idx, f_ch) in f_line.char_indices() {
-        if let Some(start) = open {
-            let p_end = line_pills[cur].0.end - f_off;
-            if f_idx > p_end {
-                return false;
-            }
-            if f_idx == p_end {
-                if start >= c_idx {
-                    return false;
-                }
-                out.push((c_off + start..c_off + c_idx, line_pills[cur].1));
-                open = None;
-                cur += 1;
-            }
-        }
-        let ws = is_html_ws(f_ch);
-        if !ws {
-            c_idx = skip_ctrl(c_line, c_idx);
-        }
-        if open.is_none() && cur < line_pills.len() {
-            let p_start = line_pills[cur].0.start - f_off;
-            if f_idx > p_start {
-                return false;
-            }
-            if f_idx == p_start {
-                open = Some(c_idx);
-            }
-        }
-        if ws {
-            let (next, saw_ws) = skip_ws_and_ctrl(c_line, c_idx);
-            if !saw_ws {
-                return false;
-            }
-            c_idx = next;
-        } else {
-            let Some(c_ch) = c_line[c_idx..].chars().next() else {
-                return false;
-            };
-            if c_ch != f_ch {
-                return false;
-            }
-            c_idx += c_ch.len_utf8();
-        }
-    }
-
-    if let Some(start) = open {
-        let p_end = line_pills[cur].0.end - f_off;
-        if f_line.len() != p_end || start >= c_idx {
+fn matches_opaque_html(html: &str, seq: u64, expected_len: usize) -> bool {
+    let prefix = format!("oc:{:x}:{seq}:", *NONCE);
+    let frag = TextEdit::from_html(html);
+    let mut count = 0usize;
+    for (expected, (_, id)) in frag.pills().enumerate() {
+        let Some(rest) = id.strip_prefix(prefix.as_str()) else {
+            return false;
+        };
+        let canonical = !rest.is_empty()
+            && rest.bytes().all(|b| b.is_ascii_digit())
+            && (rest.len() == 1 || !rest.starts_with('0'));
+        if !canonical || rest.parse::<usize>().ok() != Some(expected) {
             return false;
         }
-        out.push((c_off + start..c_off + c_idx, line_pills[cur].1));
-        cur += 1;
+        count = expected + 1;
     }
-    cur == line_pills.len() && skip_ws_and_ctrl(c_line, c_idx).0 == c_line.len()
+    count == expected_len
 }
