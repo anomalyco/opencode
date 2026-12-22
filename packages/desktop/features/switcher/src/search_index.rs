@@ -119,10 +119,17 @@ pub enum HookLoadState {
     Failed { stale: bool },
 }
 
+/// Unindexed empty-query recency scan supplied by `switcher` so `session_search` keeps no static
+/// call edge into `snapshot::recent_sessions` (or its `insert_top_k` / sorting monomorphizations).
+type RecentSessionsFn = fn(&dyn SessionSearchHost, bool, usize) -> Vec<CachedHit>;
+
+#[cfg(target_arch = "wasm32")]
+type FindCachedFn = fn(&dyn SessionSearchHost, Scope, &str, usize, Option<RecentSessionsFn>) -> Arc<[CachedHit]>;
+
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy)]
 struct SearchIndexHooks {
-    find_cached: fn(&dyn SessionSearchHost, Scope, &str, usize) -> Arc<[CachedHit]>,
+    find_cached: FindCachedFn,
     is_building: fn(&dyn SessionSearchHost) -> bool,
 }
 
@@ -531,7 +538,13 @@ pub fn poll(host: &mut dyn SessionSearchHost, now: f64, tx: &mut Tx) -> bool {
 /// Shared handle to cached session ids for `q` in `scope`, with each one's score and recency:
 /// from the index as last built (a small list builds it here first). Uses `Arc` so [`SessionSearch`]
 /// keeps its `Send` auto-trait and callers share cached hits in `O(1)` without cloning `Box<str>` ids.
-fn find_sessions_cached_inner(host: &dyn SessionSearchHost, scope: Scope, q: &str, limit: usize) -> Arc<[CachedHit]> {
+fn find_sessions_cached_inner(
+    host: &dyn SessionSearchHost,
+    scope: Scope,
+    q: &str,
+    limit: usize,
+    recent: Option<RecentSessionsFn>,
+) -> Arc<[CachedHit]> {
     let ss = host.session_search();
     let version = session_version(host);
     let empty = q.trim().is_empty();
@@ -559,12 +572,18 @@ fn find_sessions_cached_inner(host: &dyn SessionSearchHost, scope: Scope, q: &st
     if let Some(hits) = cached {
         return hits;
     }
-    // The index borrow ends with this statement, so it never spans `recent_sessions`.
+    // The index borrow ends with this statement, so it never spans the recency fallback.
     let indexed = if use_built { ss.state.borrow().built().map(|b| b.query(&scope, q, limit)) } else { None };
     let hits: Arc<[CachedHit]> = Arc::from(match (indexed, &scope) {
         (Some(hits), _) => hits,
-        (None, Scope::Palette { archived }) if empty => recent_sessions(host, *archived, limit),
-        (None, Scope::CommandTitles | Scope::Sessions) if empty => recent_sessions(host, false, limit),
+        (None, Scope::Palette { archived }) if empty => {
+            let Some(fallback) = recent else { return Arc::from(Vec::new()) };
+            fallback(host, *archived, limit)
+        }
+        (None, Scope::CommandTitles | Scope::Sessions) if empty => {
+            let Some(fallback) = recent else { return Arc::from(Vec::new()) };
+            fallback(host, false, limit)
+        }
         (None, _) => Vec::new(),
     });
     let mut last = ss.last.borrow_mut();
@@ -575,13 +594,14 @@ fn find_sessions_cached_inner(host: &dyn SessionSearchHost, scope: Scope, q: &st
 
 /// Switcher-side cached query routed through the `wasm32` hook cell so `switcher.wasm` keeps
 /// no direct static edge into the index builder/query implementation; serves `recent_sessions`
-/// for empty queries while unloaded and schedules a chunk load on non-empty queries.
+/// for empty queries while unloaded, passes it as the fallback callback once loaded, and
+/// schedules a chunk load on non-empty queries.
 pub(crate) fn find_sessions_cached(host: &dyn SwitcherHost, scope: Scope, q: &str, limit: usize) -> Arc<[CachedHit]> {
     #[cfg(target_arch = "wasm32")]
     {
         let adapter = SwitcherSearchHost(host);
         if let Some(hooks) = HOOKS.with(Cell::get) {
-            return (hooks.find_cached)(&adapter, scope, q, limit);
+            return (hooks.find_cached)(&adapter, scope, q, limit, Some(recent_sessions));
         }
         let trimmed = q.trim();
         if trimmed.is_empty() {
@@ -599,13 +619,19 @@ pub(crate) fn find_sessions_cached(host: &dyn SwitcherHost, scope: Scope, q: &st
         Arc::from(Vec::new())
     }
     #[cfg(not(target_arch = "wasm32"))]
-    find_sessions_cached_inner(&SwitcherSearchHost(host), scope, q, limit)
+    find_sessions_cached_inner(&SwitcherSearchHost(host), scope, q, limit, Some(recent_sessions))
 }
 
 /// Session ids for `q` in `scope`, with each one's score and recency: from the index as last
-/// built (a small list builds it here first).
+/// built (a small list builds it here first). On `wasm32`, an unindexed empty query returns
+/// empty without invoking `recent_sessions` so the scan stays inside `switcher` (palette callers
+/// use `find_sessions_cached`, and `Scope::Home` already returns empty).
 pub fn find_sessions(host: &dyn SessionSearchHost, scope: Scope, q: &str, limit: usize) -> Vec<(i32, i64, Box<str>)> {
-    find_sessions_cached_inner(host, scope, q, limit).to_vec()
+    #[cfg(target_arch = "wasm32")]
+    let recent: Option<RecentSessionsFn> = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    let recent: Option<RecentSessionsFn> = Some(recent_sessions);
+    find_sessions_cached_inner(host, scope, q, limit, recent).to_vec()
 }
 
 /// `id`'s session as it is now, if it is still a root.
