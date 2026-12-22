@@ -12,6 +12,7 @@
 use std::any::TypeId;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
 
 use opencode_kit::model::{effort_label, is_default_effort};
 use opencode_search::case_fold::{contains_fold, lower_query};
@@ -19,7 +20,7 @@ use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover::{self as pop, LIST};
 use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
+use rune::{ColorSpan, El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
 
@@ -351,21 +352,26 @@ fn memo_model_row<S: PickerHost>(
 #[inline(never)]
 fn model_row_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, item: &Item, inputs: ModelRowInputs) -> El {
     let ModelRowInputs { lit, selected, starred, mark, budget, effort } = inputs;
-    let name = match mark {
-        Some(r) => rich(item.label.clone(), vec![Span::new(r.start, r.end).color(p.accent)]),
-        None => text(item.label.clone()),
+    let name = text(&item.label);
+    let name = if let Some(r) = mark
+        && r.start < r.end
+        && let (Ok(start), Ok(end)) = (u32::try_from(r.start), u32::try_from(r.end))
+    {
+        name.color_spans_shared(Rc::from([ColorSpan::new(start, end, p.accent)]))
+    } else {
+        name
     };
     // The Free group's header already says so (`select-dialog.tsx:1136`).
     let show_free_badge = item.free && item.group != FREE;
     let words = row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
         .child(name.key("label").font(UI).color(p.text).shrink().truncate())
         .children(starred.then(|| favorite_star(p)))
-        .children((!item.note.is_empty()).then(|| text(item.note.clone()).key("note").font(UI).color(p.faint).shrink().truncate()))
+        .children((!item.note.is_empty()).then(|| text(&item.note).key("note").font(UI).color(p.faint).shrink().truncate()))
         .children(show_free_badge.then(|| pop::badge(p, opencode_i18n::t!("model.tag.free"))))
         .children(item.latest.then(|| pop::badge(p, opencode_i18n::t!("model.tag.latest"))));
     let variant = effort.as_ref().map(|label| {
         row().key("variant").shrink().min_w(0.0).max_w(VARIANT_W).center_y()
-            .child(text(label.clone()).font(UI).color(p.muted).shrink().truncate())
+            .child(text(label.as_str()).font(UI).color(p.muted).shrink().truncate())
             .child(icon(&ic::CHEVRON_RIGHT, pop::SLOT).mirror_in_rtl().color(p.icon_muted).offset(0.0, 0.5))
     });
     // `Role::ListBoxOption` is a leaf in Rune's accessibility tree, so include budget, provider

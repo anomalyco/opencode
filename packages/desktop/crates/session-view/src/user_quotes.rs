@@ -7,11 +7,12 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use opencode_kit::model::{FileComment, NoteComment, PromptComment, Quote};
 use opencode_ui::metrics_cache::StampCache;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Color, El, Span, col, el, icon, rich, row, text};
+use rune::{Color, ColorSpan, El, col, el, icon, row, text};
 
 use crate::TimelineHost;
 use crate::palette::Pal;
@@ -449,7 +450,7 @@ fn note(p: &Pal, n: &NoteComment) -> El {
         .shrink()
         .child(icon(glyph, 14.0).color(p.muted))
         .child(
-            text(title.to_owned())
+            text(title)
                 .font(bubble_font(p.dark))
                 .color(p.muted)
                 .dir(rune::Direction::Ltr)
@@ -468,10 +469,14 @@ fn remark(p: &Pal, pending: bool, comment: &str) -> El {
     let mut at = 0;
     for word in comment.split_inclusive(char::is_whitespace) {
         let bare = word.trim_end();
-        if let Some(i) = bare.find('@').filter(|&i| bare.len() > i + 1) {
-            spans.push(Span::new(at + i, at + bare.len()).color(p.accent));
+        if let Some(i) = bare.find('@').filter(|&i| bare.len() > i + 1)
+            && let (Ok(start), Ok(end)) = (u32::try_from(at + i), u32::try_from(at + bare.len()))
+        {
+            spans.push(ColorSpan::new(start, end, p.accent));
         }
         at += word.len();
     }
-    readable(p, rich(comment.to_owned(), spans).key("comment").font(bubble_font(p.dark)).color(if pending { p.muted } else { p.text }).wrap_anywhere()).dir_by_paragraph()
+    let body = text(comment).key("comment").font(bubble_font(p.dark)).color(if pending { p.muted } else { p.text }).wrap_anywhere();
+    let body = if spans.is_empty() { body } else { body.color_spans_shared(Rc::from(spans)) };
+    readable(p, body).dir_by_paragraph()
 }
