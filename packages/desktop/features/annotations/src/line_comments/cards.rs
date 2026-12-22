@@ -385,8 +385,12 @@ pub fn remove_line_comment_card(host: &mut dyn LineCommentsHost, key: u64) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn ensure_session(lc: &mut LineComments, bucket: ServerKey, session: String) -> &mut super::SessionComments {
-    lc.by_server.entry(bucket).or_default().entry(session).or_default()
+fn ensure_session(
+    by_server: &mut std::collections::HashMap<ServerKey, std::collections::HashMap<String, super::SessionComments>>,
+    bucket: ServerKey,
+    session: String,
+) -> &mut super::SessionComments {
+    by_server.entry(bucket).or_default().entry(session).or_default()
 }
 
 #[cfg(target_arch = "wasm32")]

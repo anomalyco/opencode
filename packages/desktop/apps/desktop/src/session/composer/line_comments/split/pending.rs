@@ -36,7 +36,7 @@ use super::{ANNOTATIONS_SPLIT, is_pending_modal_open};
 use crate::palette::kit;
 use crate::surfaces::split::{
     ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, arm_deadline, reload_browser_page, skeleton_bar,
-    toast_load_failure,
+    slot_failed_stale, toast_load_failure,
 };
 use crate::widgets::{self, DialogKind, Fit};
 pub(super) use crate::surfaces::split::WakeGate;
@@ -44,15 +44,41 @@ use crate::{App, Route, Source};
 
 const MAX_PENDING_SERVERS: usize = 16;
 
+fn capture_deferred_origin(s: &mut App) -> (ActionOrigin, Option<String>) {
+    s.sync_history();
+    let _paused = rune::tracked::Paused::new();
+    let draft_dir = matches!(&*s.route, Route::Draft(_)).then(|| s.draft_dir().to_owned());
+    (ActionOrigin::capture(s), draft_dir)
+}
+
+fn matches_deferred(s: &App, origin: &ActionOrigin, draft_dir: Option<&str>, server: &ServerKey, tracked: bool) -> bool {
+    let check = || origin.matches_foreground(s)
+        && matches!(&*s.route, Route::Draft(_)).then(|| s.draft_dir()) == draft_dir
+        && s.is_active_comment_server(server);
+    if tracked { check() } else { let _paused = rune::tracked::Paused::new(); check() }
+}
+
 pub(super) struct PendingLcSelection {
     pub(super) origin: ActionOrigin,
+    draft_dir: Option<String>,
     pub(super) offer: selection::Offer,
+}
+impl PendingLcSelection {
+    pub(super) fn is_valid(&self, s: &App, tracked: bool) -> bool {
+        matches_deferred(s, &self.origin, self.draft_dir.as_deref(), &self.offer.spot.server, tracked)
+    }
 }
 
 pub(super) struct PendingLcHandoff {
     pub(super) origin: ActionOrigin,
+    draft_dir: Option<String>,
     pub(super) spot: Spot,
     pub(super) handoff: Handoff,
+}
+impl PendingLcHandoff {
+    pub(super) fn is_valid(&self, s: &App, tracked: bool) -> bool {
+        matches_deferred(s, &self.origin, self.draft_dir.as_deref(), &self.spot.server, tracked)
+    }
 }
 
 pub(super) struct ServerLcOps {
@@ -554,18 +580,28 @@ pub(super) fn line_comment_unloaded(s: &mut App, spot: &Spot, event: machine::Ev
     }
 }
 
+fn can_start_or_retry<T>(phase: LoadPhase, slot: &SplitSlot<T>) -> bool {
+    (phase == LoadPhase::Idle && slot.is_idle())
+        || (matches!(phase, LoadPhase::Failed { stale: false }) && slot_failed_stale(slot) == Some(false) && !slot.is_waiting_retry())
+}
+
 pub(super) fn record_lc_selection(s: &mut App, offer: selection::Offer, tx: &mut Tx) {
     if s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(super::ui_split::is_any_stale) { return; }
-    s.sync_history();
-    let origin = { let _paused = rune::tracked::Paused::new(); ActionOrigin::capture(s) };
+    let (origin, draft_dir) = capture_deferred_origin(s);
     let (load_ann, load_ui) = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
-        st.lazy.pending_lc_selection = Some(PendingLcSelection { origin, offer });
-        (st.phase == LoadPhase::Idle && st.slot.is_idle(), st.ui.phase == LoadPhase::Idle && st.ui.slot.is_idle())
+        st.lazy.pending_lc_selection = Some(PendingLcSelection { origin, draft_dir, offer });
+        (can_start_or_retry(st.phase, &st.slot), can_start_or_retry(st.ui.phase, &st.ui.slot))
     };
     s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
-    if load_ann { request_load(s, false, false, Some(&mut *tx)); }
-    if load_ui { super::ui_split::request_load(s, false, false, Some(tx)); }
+    start_deferred_loads(s, load_ann, load_ui, tx);
+}
+
+fn start_deferred_loads(s: &mut App, load_ann: bool, load_ui: bool, tx: &mut Tx) {
+    if load_ann { request_load(s, true, false, Some(&mut *tx)); }
+    if load_ui && !s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(super::ui_split::is_any_stale) {
+        super::ui_split::request_load(s, true, false, Some(tx));
+    }
 }
 
 pub(super) fn clear_pending_lc_selection(s: &mut App) {
@@ -580,16 +616,14 @@ pub(super) fn clear_pending_lc_selection(s: &mut App) {
 
 pub(super) fn record_lc_handoff(s: &mut App, spot: Spot, handoff: Handoff, tx: &mut Tx) {
     if s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(super::ui_split::is_any_stale) { return; }
-    s.sync_history();
-    let origin = { let _paused = rune::tracked::Paused::new(); ActionOrigin::capture(s) };
+    let (origin, draft_dir) = capture_deferred_origin(s);
     let (load_ann, load_ui) = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
-        st.lazy.pending_lc_handoff = Some(PendingLcHandoff { origin, spot, handoff });
-        (st.phase == LoadPhase::Idle && st.slot.is_idle(), st.ui.phase == LoadPhase::Idle && st.ui.slot.is_idle())
+        st.lazy.pending_lc_handoff = Some(PendingLcHandoff { origin, draft_dir, spot, handoff });
+        (can_start_or_retry(st.phase, &st.slot), can_start_or_retry(st.ui.phase, &st.ui.slot))
     };
     s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
-    if load_ann { request_load(s, false, false, Some(&mut *tx)); }
-    if load_ui { super::ui_split::request_load(s, false, false, Some(tx)); }
+    start_deferred_loads(s, load_ann, load_ui, tx);
 }
 
 pub(super) fn clear_pending_lc_handoff(s: &mut App) {

@@ -93,7 +93,7 @@ pub struct CardsHooks {
     pub add: fn(&mut dyn LineCommentsHost, &Spot, Range, String, bool, &mut Tx),
     pub update: fn(&mut dyn LineCommentsHost, &Spot, &str, Range, String, bool, &mut Tx),
     pub remove: fn(&mut dyn LineCommentsHost, &ServerKey, &str, &str),
-    pub ensure_session: fn(&mut LineComments, ServerKey, String) -> &mut SessionComments,
+    pub ensure_session: for<'a> fn(&'a mut HashMap<ServerKey, HashMap<String, SessionComments>>, ServerKey, String) -> &'a mut SessionComments,
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -138,7 +138,7 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
         #[cfg(not(target_arch = "wasm32"))]
         let session = lc.by_server.entry(bucket).or_default().entry(spot.session.clone()).or_default();
         #[cfg(target_arch = "wasm32")]
-        let session = (hooks.ensure_session)(lc, bucket, spot.session.clone());
+        let session = (hooks.ensure_session)(&mut lc.by_server, bucket, spot.session.clone());
         let modes = session.modes.entry(spot.surface).or_default();
         let had_loading = modes.values().filter(|m| is_loading_mode(m)).count();
         let (effects, changed) = if spot.surface == Surface::Narrow {

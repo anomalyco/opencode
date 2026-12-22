@@ -414,9 +414,6 @@ pub(crate) mod lazy {
 
     struct DropFlags { modal: bool, lcsel: bool, handoff: bool }
 
-    fn active_comment_server_untracked(s: &App, server: &ServerKey) -> bool {
-        let _paused = rune::tracked::Paused::new(); s.is_active_comment_server(server)
-    }
     pub(super) fn touch_annotations(s: &App) {
         if s.kernel.slots.contains(&crate::quote::QUOTE) { s.kernel.slots.touch(&crate::quote::QUOTE); }
         if s.kernel.slots.contains(&LINE_COMMENTS) { s.kernel.slots.touch(&LINE_COMMENTS); }
@@ -440,10 +437,8 @@ pub(crate) mod lazy {
     }
     pub(super) fn has_pending_lc_selection(s: &App) -> bool {
         let st = s.kernel.slots.get(&ANNOTATIONS_SPLIT);
-        st.lazy.pending_lc_selection.as_ref()
-            .is_some_and(|sel| sel.origin.matches_foreground(s) && s.is_active_comment_server(&sel.offer.spot.server))
-            || st.lazy.pending_lc_handoff.as_ref()
-                .is_some_and(|h| h.origin.matches_foreground(s) && s.is_active_comment_server(&h.spot.server))
+        st.lazy.pending_lc_selection.as_ref().is_some_and(|sel| sel.is_valid(s, true))
+            || st.lazy.pending_lc_handoff.as_ref().is_some_and(|h| h.is_valid(s, true))
     }
     pub(crate) fn pending_card_key(s: &App, want_quote: bool) -> Option<u64> {
         if want_quote { return None; }
@@ -622,8 +617,8 @@ pub(crate) mod lazy {
                 || (slot_failed_stale(&st.slot) == Some(true) && !matches!(st.phase, LoadPhase::Failed { stale: true })),
             DropFlags {
                 modal: st.lazy.active_modal().is_some_and(|c| !c.origin_valid(s, false)) || !st.lazy.active_modal_item_exists(s, false),
-                lcsel: st.lazy.pending_lc_selection.as_ref().is_some_and(|sel| !sel.origin.matches_foreground(s) || !active_comment_server_untracked(s, &sel.offer.spot.server)),
-                handoff: st.lazy.pending_lc_handoff.as_ref().is_some_and(|h| !h.origin.matches_foreground(s) || !active_comment_server_untracked(s, &h.spot.server)),
+                lcsel: st.lazy.pending_lc_selection.as_ref().is_some_and(|sel| !sel.is_valid(s, false)),
+                handoff: st.lazy.pending_lc_handoff.as_ref().is_some_and(|h| !h.is_valid(s, false)),
             },
             !st.lazy.pending_lc_ops.servers.is_empty(),
         )) else { return false };
@@ -749,15 +744,11 @@ pub(crate) mod lazy {
             s.kernel.slots.touch(&ANNOTATIONS_SPLIT); touch_annotations(s);
         }
         let mut replayed = dropped_stale;
-        if let Some(lc_sel) = lc_sel
-            && lc_sel.origin.matches_foreground(s) && s.is_active_comment_server(&lc_sel.offer.spot.server)
-        {
+        if let Some(lc_sel) = lc_sel && lc_sel.is_valid(s, false) {
             let now = tx.clock();
             replayed |= (module.lc_selection_dispatch)(s, selection::Event::Release(lc_sel.offer, now), tx);
         }
-        if let Some(h) = handoff
-            && h.origin.matches_foreground(s) && s.is_active_comment_server(&h.spot.server)
-        {
+        if let Some(h) = handoff && h.is_valid(s, false) {
             let n = Notes::from_spot(&h.spot);
             (module.notes.handoff)(&n, s, &h.spot.path, h.handoff, tx);
             replayed = true;
