@@ -1,4 +1,4 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("settings_models")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("settings", symbol = "settings_models")]`) for
 //! `opencode-feature-settings`' Models page (`pages::models::{view, poll_impl}` and the
 //! `pages::models::view` rendering/drag-paint builders).
 //!
@@ -6,11 +6,11 @@
 //! `pages::models::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32` builds
 //! install both `ModelsCoreOps` and hooks synchronously via [`install_eager`] before Frame 0; split
 //! `wasm32` builds fetch `ModelsCoreOps` synchronously from `settings` once loaded (via
-//! `#[rune::split("settings", symbol = "settings_models_core_ops")]`) so `settings_models` keeps no
-//! direct call edge into `settings`-owned helpers or `<App as SettingsHost>` / `<App as PopupHost>`
-//! vtables, wire [`setup_waker`] and [`on_close`] through `HookSplitSpec` (`HookMode::Retryable`,
-//! `StaleToast::Once`) with `0` new `App` fields, and only fetch `settings_models` when the user
-//! visits Settings › Models (including the `Page::Roles` fallback while Model roles is disabled).
+//! `#[rune::split("settings", symbol = "settings_models_core_ops")]`, kept for `feature.rs`'s
+//! [`install_core_when_loaded`] calls), wire [`setup_waker`] and [`on_close`] through
+//! `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`) with `0` new `App` fields, and
+//! request `settings_models` from `settings` only when the user visits Settings › Models
+//! (including the `Page::Roles` fallback while Model roles is disabled).
 //! `POPULAR`, `Folds`, `Reveal`, `ConsoleGroup`, `cancel_reveal`, `open_for_provider`,
 //! `console_group`, and `group_models` stay in `settings`.
 
@@ -157,7 +157,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("settings_models")]
+        #[rune::split("settings", symbol = "settings_models")]
         pub(super) async fn load_settings_models_module() -> HookModule {
             HookModule(install_hooks)
         }

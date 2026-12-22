@@ -46,9 +46,18 @@ pub(in crate::markdown) use tall::{
 };
 use super::{MdView, PreviewModeEvent, ReadWidth, is_markdown, is_prose, shows_rendered};
 use crate::code_paths::CodePaths;
-use crate::{FilesHost, SessionFiles, image};
+use crate::{FilesHost, FilesPane, SessionFiles, image};
 
 const MAX_PENDING_HEADING_BYTES: usize = 8192;
+
+/// Function pointer matching `rune_kit::markdown::find_with`, injected on `wasm32` from the `find`
+/// split chunk (or eagerly before Frame 0 on unsplit web) so `workspace_markdown` keeps no static
+/// reference to `rune_kit::markdown::find_with`.
+pub type MarkdownFindFn =
+    fn(&str, &str, rune_kit::markdown::Case, rune_kit::markdown::Dialect) -> Vec<Vec<Range<usize>>>;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum FindState { #[default] Idle, Requested, Ready, Failed { stale: bool } }
 
 /// Load lifecycle mirrored from `opencode-desktop`'s `workspace_markdown` split driver.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -116,6 +125,87 @@ thread_local! {
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
     static PENDING_HEADING: RefCell<Option<(String, String, String)>> = const { RefCell::new(None) };
+    static MARKDOWN_FIND: Cell<Option<MarkdownFindFn>> = const { Cell::new(None) };
+    static FIND_STATE: Cell<FindState> = const { Cell::new(FindState::Idle) };
+    static FIND_WAITING: Cell<bool> = const { Cell::new(false) };
+    static FIND_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
+    static LAST_FIND_ATTEMPT: RefCell<Option<(String, String, String)>> = const { RefCell::new(None) };
+}
+
+/// Returns `true` once `rune_kit::markdown::find_with` has been installed on this thread.
+#[inline]
+pub fn has_markdown_find() -> bool { MARKDOWN_FIND.get().is_some() }
+
+/// Returns `true` while rendered-Markdown find is awaiting a pending `find` chunk preload.
+#[inline]
+pub fn has_find_request() -> bool {
+    FIND_STATE.get() == FindState::Requested && MARKDOWN_FIND.get().is_none()
+}
+
+/// Registers the host wake callback used to preload `find` for rendered-Markdown find.
+pub fn register_find_wake(wake: fn()) {
+    if MARKDOWN_FIND.get().is_none() { FIND_WAKE.set(Some(wake)); }
+}
+
+/// Installs `rune_kit::markdown::find_with` (idempotent) and returns whether a rendered-Markdown
+/// find query was waiting for it.
+pub fn install_markdown_find(find_md: MarkdownFindFn) -> bool {
+    MARKDOWN_FIND.set(Some(find_md));
+    FIND_STATE.set(FindState::Ready);
+    FIND_WAKE.set(None);
+    LAST_FIND_ATTEMPT.with(|cell| *cell.borrow_mut() = None);
+    FIND_WAITING.replace(false)
+}
+
+/// Marks the `find` preload failed so repeated polls for the same query do not re-trigger
+/// requests; transient failures (`stale == false`) retry on a fresh query or explicit reopen/step,
+/// and a later successful [`install_markdown_find`] still promotes state to `Ready`.
+pub fn mark_find_failed(stale: bool) {
+    if MARKDOWN_FIND.get().is_none() { FIND_STATE.set(FindState::Failed { stale }); }
+}
+
+/// Clears a transient (`stale == false`) failed Markdown-find attempt so the next explicit search
+/// retries `find` preload without triggering a background wake by itself.
+pub(crate) fn clear_failed_find_attempt() {
+    if matches!(FIND_STATE.get(), FindState::Failed { stale: false }) {
+        FIND_STATE.set(FindState::Idle);
+        FIND_WAITING.set(false);
+        LAST_FIND_ATTEMPT.with(|cell| *cell.borrow_mut() = None);
+    }
+}
+
+/// Clears deferred rendered-Markdown find wake state when the window closes.
+pub fn reset_find_on_close() {
+    FIND_WAKE.set(None);
+    FIND_WAITING.set(false);
+    LAST_FIND_ATTEMPT.with(|cell| *cell.borrow_mut() = None);
+    if !matches!(FIND_STATE.get(), FindState::Ready | FindState::Failed { stale: true }) {
+        FIND_STATE.set(FindState::Idle);
+    }
+}
+
+/// Returns the currently shown `(session_id, path)` file tab from `pane`, if any.
+#[inline]
+pub fn shown_file(pane: &FilesPane) -> Option<(String, String)> { pane.shown.clone() }
+
+pub(super) fn markdown_find_or_request(sid: &str, path: &str, query: &str) -> Option<MarkdownFindFn> {
+    if let Some(find_md) = MARKDOWN_FIND.get() { return Some(find_md); }
+    FIND_WAITING.set(true);
+    let state = FIND_STATE.get();
+    if matches!(state, FindState::Failed { stale: true }) { return None; }
+    let same = LAST_FIND_ATTEMPT.with(|cell| {
+        cell.borrow().as_ref().is_some_and(|(s, p, q)| s == sid && p == path && q == query)
+    });
+    if !same {
+        LAST_FIND_ATTEMPT.with(|cell| {
+            *cell.borrow_mut() = Some((sid.to_owned(), path.to_owned(), query.to_owned()));
+        });
+    }
+    if state == FindState::Idle || (matches!(state, FindState::Failed { stale: false }) && !same) {
+        FIND_STATE.set(FindState::Requested);
+        if let Some(wake) = FIND_WAKE.get() { wake(); }
+    }
+    None
 }
 
 /// Registers host callbacks used to schedule chunk loads or reload after a stale-build failure.
@@ -255,6 +345,7 @@ pub fn toggle_rendered(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut
     let Some(ws) = host.files_mut().sessions.get_mut(sid) else { return };
     let currently_preview = shows_rendered(ws, path);
     if let Some(doc) = ws.docs.get_mut(path) { doc.set_find_open(false); }
+    if is_markdown(path) { clear_failed_find_attempt(); }
     if let Some(table) = ws.tables.get(path) { ws.table_find.forget(table); }
     if let Some(page) = ws.html.get(path) { ws.html_find.forget(page); }
     if let Some(drawing) = ws.shown_diagram(path) { ws.diagram_find.forget(&drawing); }
@@ -346,6 +437,13 @@ pub fn sync_rendered_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &
         return false;
     };
     if let Some(changed) = sync_non_md_find(ws, sid, path, &query, tx) { return changed; }
+    if query.is_empty() {
+        clear_failed_find_attempt();
+        if FIND_STATE.get() == FindState::Requested {
+            FIND_WAITING.set(false);
+            LAST_FIND_ATTEMPT.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
     if let Some(h) = HOOKS.get() {
         let Some(doc) = ws.docs.get(path) else { return false };
         let view = ws.md.entry(path.to_owned()).or_default();
@@ -368,6 +466,7 @@ pub fn file_find_step(host: &mut dyn FilesHost, sid: &str, path: &str, forward: 
         }
         return;
     }
+    if is_markdown(path) { clear_failed_find_attempt(); }
     sync_rendered_find(host, sid, path, tx);
     let Some(ws) = host.files_mut().sessions.get_mut(sid) else { return };
     if ws.shown_html(path).is_some() { ws.html_find.step(forward); ws.html_find.reveal(sid, path, tx); return; }

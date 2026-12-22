@@ -643,7 +643,10 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
 /// POSIX filenames containing `\` are never split or collapsed as path separators.
 fn resolve_listed_path(base: &str, raw: &str, windows: bool) -> String {
     if windows {
+        #[cfg(not(target_arch = "wasm32"))]
         return opencode_kit::servers::fs::absolute_path(raw, base);
+        #[cfg(target_arch = "wasm32")]
+        return crate::directory::picker_absolute_path(raw, base);
     }
     let mut stack: Vec<&str> = Vec::new();
     if !raw.starts_with('/') {
