@@ -221,7 +221,7 @@ fn sync_retry_slot(s: &App, idx: usize, due: Option<Instant>, now: Instant, tx: 
     let links = rune::Tracked::untracked(&s.services.server_links);
     let (bit, mask) = (1u8 << idx, links.wake_mask.get());
     if due.is_none() && mask & bit == 0 { return; }
-    let srv = s.checkout.active_untracked().as_str();
+    let (srv, clock) = (s.checkout.active_untracked().as_str(), tx.clock());
     let mut rw = links.retry_wakes.borrow_mut();
     let map = &mut rw.due[idx];
     match due {
@@ -230,13 +230,20 @@ fn sync_retry_slot(s: &App, idx: usize, due: Option<Instant>, now: Instant, tx: 
     }
     if prune_other { map.retain(|k, d| k.as_str() == srv || *d > now); }
     let Some(d) = map.values().copied().min() else {
-        rw.armed[idx] = None; links.wake_mask.set(mask & !bit); tx.cancel_wake(RETRY_WAKE_KEYS[idx]); return;
+        rw.armed[idx] = None; links.wake_mask.set(mask & !bit); drop(rw); tx.cancel_wake(RETRY_WAKE_KEYS[idx]); return;
     };
-    let clock = tx.clock();
     if rw.armed[idx].is_some_and(|(inst, clk)| inst == d && clock.is_finite() && clock + 0.005 < clk) { return; }
     let delay = d.saturating_duration_since(now); rw.armed[idx] = Some((d, clock + delay.as_secs_f64()));
-    links.wake_mask.set(mask | bit);
-    tx.wake_after_key(RETRY_WAKE_KEYS[idx], delay);
+    links.wake_mask.set(mask | bit); drop(rw); tx.wake_after_key(RETRY_WAKE_KEYS[idx], delay);
+}
+fn sync_retry_wakes(s: &App, live: bool, now: Instant, tx: &mut Tx, prune_other: bool) {
+    let dues = if live { rune::Tracked::untracked(&s.stops).active_sync.retry_dues() } else { [None; 3] };
+    for (idx, due) in dues.into_iter().enumerate() { sync_retry_slot(s, idx, due, now, tx, prune_other); }
+}
+/// Reconciles the checked-out server's retry wakes (including parked drains) without pruning others.
+pub(crate) fn sync_current_retry_wakes(s: &App, tx: &mut Tx) {
+    if rune::Tracked::untracked(&s.services.server_links).wake_mask.get() & 7 == 0 { return; }
+    sync_retry_wakes(s, matches!(rune::Tracked::untracked(&s.source), Source::Live { requests: Some(_), .. }), Instant::now(), tx, false);
 }
 
 /// Records `Request::Active` failure: retries transient errors with backoff; settles others (e.g. `404`).
@@ -588,10 +595,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             }
             if ask_active || ask_sessions || ask_projects { crate::windows::peer::touch(s); }
         }
-        if had_retry {
-            let dues = if live { rune::Tracked::untracked(&s.stops).active_sync.retry_dues() } else { [None; 3] };
-            for (idx, due) in dues.into_iter().enumerate() { sync_retry_slot(s, idx, due, now_inst, tx, true); }
-        }
+        if had_retry { sync_retry_wakes(s, live, now_inst, tx, true); }
     }
     changed
 }
