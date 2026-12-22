@@ -31,8 +31,18 @@ const MAX_CLOSED_SIDE_TABS: usize = 30;
 // it verbatim or with a `\u00XX` escape, so those rare rows fall back to `Value` for exact parity.
 const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 
+/// Installs the `v2.5.1` legacy browser-window migration hooks into [`super::legacy_bridge`].
+#[inline(never)]
+pub fn install() {
+    super::legacy_bridge::install(super::legacy_bridge::LegacyWebHooks {
+        maybe_migrate: maybe_migrate_legacy_browser_window,
+        rows_have_protected_data,
+        copy_missing_window_rows,
+    });
+}
+
 /// Whether `rows` holds a non-empty `tabs` JSON array.
-pub(super) fn rows_have_tabs(rows: &BTreeMap<String, Arc<str>>) -> bool {
+fn rows_have_tabs(rows: &BTreeMap<String, Arc<str>>) -> bool {
     rows.get("tabs").and_then(|raw| count_json_array(raw)).is_some_and(|n| n > 0)
 }
 fn rows_have_closed(rows: &BTreeMap<String, Arc<str>>) -> bool {
@@ -87,7 +97,7 @@ fn valid_session_id(id: &str) -> bool { !id.is_empty() && !id.contains(['/', '?'
 
 /// Whether `rows` holds non-empty `tabs.closed`, `tabs.info`, `side`, `tabs.recent`, or a
 /// non-Home `lastActiveUrl` that should not be discarded or overwritten by a sibling fallback.
-pub(super) fn rows_have_protected_data(rows: &BTreeMap<String, Arc<str>>) -> bool {
+fn rows_have_protected_data(rows: &BTreeMap<String, Arc<str>>) -> bool {
     rows_have_closed(rows)
         || rows.get("tabs.info").is_some_and(|r| !is_empty_json_object(r))
         || rows.get("side").is_some_and(|r| !is_empty_side(r))
@@ -98,7 +108,7 @@ pub(super) fn rows_have_protected_data(rows: &BTreeMap<String, Arc<str>>) -> boo
 /// Copies rows from `src` into `dst_id`, skipping keys that already carry non-empty data in
 /// `existing` so existing `tabs.closed`, `tabs.info`, `side`, `tabs.recent`, and other rows
 /// are preserved.
-pub(super) fn copy_missing_window_rows(dst_id: &str, existing: &BTreeMap<String, Arc<str>>, src: BTreeMap<String, Arc<str>>) {
+fn copy_missing_window_rows(dst_id: &str, existing: &BTreeMap<String, Arc<str>>, src: BTreeMap<String, Arc<str>>) {
     if src.is_empty() { return; }
     let dst_ns = opencode_storage::window_namespace(dst_id);
     for (k, v) in src {
@@ -119,7 +129,7 @@ pub(super) fn copy_missing_window_rows(dst_id: &str, existing: &BTreeMap<String,
 
 /// Copies and normalizes `opencode.window.browser.dat` into `opencode.window.<base_id>.dat` at
 /// most once per server hash. Returns `true` when open or closed tabs were written into `base_id`.
-pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_server: &str, hash: u64) -> bool {
+fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_server: &str, hash: u64) -> bool {
     if host::storage_in_memory() {
         return false;
     }

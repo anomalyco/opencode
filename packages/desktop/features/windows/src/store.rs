@@ -52,7 +52,7 @@ fn js_storage(prop: &str) -> Option<wasm_bindgen::JsValue> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn js_storage_get(prop: &str, key: &str) -> Option<String> {
+pub(super) fn js_storage_get(prop: &str, key: &str) -> Option<String> {
     use wasm_bindgen::JsCast;
     let store = js_storage(prop)?;
     let f: js_sys::Function = js_sys::Reflect::get(&store, &"getItem".into()).ok()?.dyn_into().ok()?;
@@ -60,7 +60,7 @@ fn js_storage_get(prop: &str, key: &str) -> Option<String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn js_storage_set(prop: &str, key: &str, value: &str) {
+pub(super) fn js_storage_set(prop: &str, key: &str, value: &str) {
     use wasm_bindgen::JsCast;
     let Some(store) = js_storage(prop) else { return };
     if let Ok(f) = js_sys::Reflect::get(&store, &"setItem".into()).and_then(JsCast::dyn_into::<js_sys::Function>) {
@@ -69,7 +69,7 @@ fn js_storage_set(prop: &str, key: &str, value: &str) {
 }
 
 #[cfg(target_arch = "wasm32")]
-struct LiveTabClaim { owner: String, seen: i64 }
+pub(super) struct LiveTabClaim { pub(super) owner: String, seen: i64 }
 
 #[cfg(target_arch = "wasm32")]
 impl serde::Serialize for LiveTabClaim {
@@ -83,7 +83,7 @@ impl serde::Serialize for LiveTabClaim {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn read_live_tabs(live_key: &str, now: i64) -> std::collections::BTreeMap<String, LiveTabClaim> {
+pub(super) fn read_live_tabs(live_key: &str, now: i64) -> std::collections::BTreeMap<String, LiveTabClaim> {
     use opencode_kit::json::lenient::{KeyStr, StrictLenientI64, StrictLenientString, strict_map};
     use std::collections::BTreeMap;
     struct ClaimEntry(Option<LiveTabClaim>);
@@ -218,7 +218,7 @@ fn parse_web_tab_history(raw: &str) -> Vec<HistoryItem> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn copy_window_rows(dst_id: &str, rows: std::collections::BTreeMap<String, std::sync::Arc<str>>) {
+pub(super) fn copy_window_rows(dst_id: &str, rows: std::collections::BTreeMap<String, std::sync::Arc<str>>) {
     if rows.is_empty() {
         return;
     }
@@ -249,10 +249,10 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
     // Skip migrating into `base_id` (and omit the marker) while `base_id` is owned by another
     // live tab (including a duplicated tab carrying `base_id` in `sessionStorage`) so migration
     // runs once `base_id` is uncontested without clobbering live state.
-    let migrated_legacy = if !live.contains_key(&base_id) {
-        super::legacy_web::maybe_migrate_legacy_browser_window(&base_id, canonical_server, hash)
+    let (legacy_hooks, migrated_legacy, pending_legacy) = if !live.contains_key(&base_id) {
+        super::legacy_bridge::try_migrate(&base_id, canonical_server, hash)
     } else {
-        false
+        (None, false, false)
     };
 
     // 1. Reload of this exact tab (and not a Duplicate Tab whose window ID is still live elsewhere).
@@ -260,22 +260,19 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
         && !live.contains_key(existing)
     {
         let mut target = existing.clone();
-        if migrated_legacy && existing != &base_id {
+        if migrated_legacy && existing != &base_id && let Some(hooks) = legacy_hooks {
             let existing_rows = host::storage_window_rows(existing);
-            if !super::legacy_web::rows_have_tabs(&existing_rows) {
-                if !live.contains_key(&base_id) && !super::legacy_web::rows_have_protected_data(&existing_rows) {
+            if !super::legacy_bridge::rows_have_items(&existing_rows, "tabs") {
+                if !live.contains_key(&base_id) && !(hooks.rows_have_protected_data)(&existing_rows) {
                     js_storage_set("sessionStorage", &ss_key, &base_id);
-                    target = base_id;
+                    target = base_id.clone();
                 } else {
-                    super::legacy_web::copy_missing_window_rows(
-                        existing,
-                        &existing_rows,
-                        host::storage_window_rows(&base_id),
-                    );
+                    (hooks.copy_missing_window_rows)(existing, &existing_rows, host::storage_window_rows(&base_id));
                 }
             }
         }
         claim_live_tab(&live_key, &target, &instance_id, now);
+        if pending_legacy { super::legacy_bridge::set_pending(super::legacy_bridge::PendingLegacy { base_id, canonical: canonical_server.to_owned(), hash, ss_key, live_key: live_key.clone(), instance_id: instance_id.clone(), chosen_id: target.clone(), was_existing: true, seed_source: None }); }
         install_live_tab_lifecycle(live_key, target.clone(), instance_id);
         return target;
     }
@@ -285,6 +282,7 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
     if ss_existing.is_none() && !live.contains_key(&base_id) {
         js_storage_set("sessionStorage", &ss_key, &base_id);
         claim_live_tab(&live_key, &base_id, &instance_id, now);
+        if pending_legacy { super::legacy_bridge::set_pending(super::legacy_bridge::PendingLegacy { base_id: base_id.clone(), canonical: canonical_server.to_owned(), hash, ss_key, live_key: live_key.clone(), instance_id: instance_id.clone(), chosen_id: base_id.clone(), was_existing: false, seed_source: None }); }
         install_live_tab_lifecycle(live_key, base_id.clone(), instance_id);
         return base_id;
     }
@@ -295,15 +293,16 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
     let tab_id = format!("{base_id}.{suffix}");
     js_storage_set("sessionStorage", &ss_key, &tab_id);
     claim_live_tab(&live_key, &tab_id, &instance_id, now);
-    install_live_tab_lifecycle(live_key.clone(), tab_id.clone(), instance_id);
+    install_live_tab_lifecycle(live_key.clone(), tab_id.clone(), instance_id.clone());
 
     // Seed initial tabs/layout from the duplicated tab (if Duplicate Tab) or last active server tab.
     let last_id = host::storage_text_fresh("opencode.settings", &last_key)
         .and_then(|s| serde_json::from_str::<String>(&s).ok().or(Some(s.to_string())))
         .filter(|s| !s.is_empty() && s != &tab_id);
     let source_id = ss_existing.as_deref().or(last_id.as_deref()).unwrap_or(&base_id);
+    if pending_legacy { super::legacy_bridge::set_pending(super::legacy_bridge::PendingLegacy { base_id: base_id.clone(), canonical: canonical_server.to_owned(), hash, ss_key, live_key, instance_id, chosen_id: tab_id.clone(), was_existing: false, seed_source: Some(source_id.to_owned()) }); return tab_id; }
     let mut seed_rows = host::storage_window_rows(source_id);
-    if migrated_legacy && source_id != base_id.as_str() && !super::legacy_web::rows_have_tabs(&seed_rows) {
+    if migrated_legacy && source_id != base_id.as_str() && !super::legacy_bridge::rows_have_items(&seed_rows, "tabs") {
         seed_rows = host::storage_window_rows(&base_id);
     }
     copy_window_rows(&tab_id, seed_rows);

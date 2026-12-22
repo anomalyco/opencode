@@ -39,6 +39,8 @@ pub(super) fn note_flushed(s: &mut App, force: bool) { imp::note_flushed(s, forc
 pub(super) fn poll_persist(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     imp::resume_if_visible(s, tx);
     if !s.persists() { return false; }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if imp::maybe_defer_for_legacy_web(s) { return false; }
     let is_settings = s.window.is_settings();
     let mut changed = s.tell_storage_notice();
     if !is_settings && !s.kernel.slots.untracked(&RESTORE).hydrated() { imp::note_unhydrated(); changed |= s.hydrate_restore(); }
@@ -179,6 +181,45 @@ mod lazy {
         static LAST_EMPTY_UNDO: RefCell<Option<EmptyUndoKey>> = const { RefCell::new(None) };
         static PLACES_GATE: Cell<Option<PlacesGate>> = const { Cell::new(None) };
         static UNLOADED_PERSIST: Cell<UnloadedPersist> = const { Cell::new(EMPTY_PERSIST) };
+        static LEGACY_WEB_STARTED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[allow(unused_braces)]
+    mod legacy_web_loader {
+        #[rune::split("restore_copies", symbol = "legacy_web_migrate")]
+        pub(super) async fn load_legacy_web() {
+            opencode_feature_windows::legacy_web::install();
+        }
+    }
+
+    /// Defers `restore.persist` while an unmigrated `v2.5.1` web profile fetches the lazy
+    /// `legacy_web_migrate` entrypoint from `restore_copies`, then flushes and reloads once if
+    /// rows were migrated (leaving window writes suppressed across `pagehide` so `on_quit` cannot
+    /// clobber them), or clears the pending gate and wakes `poll` to fail open.
+    pub(super) fn maybe_defer_for_legacy_web(s: &App) -> bool {
+        use opencode_feature_windows::legacy_bridge;
+        if !legacy_bridge::is_pending() {
+            return false;
+        }
+        if !LEGACY_WEB_STARTED.with(|started| started.replace(true)) {
+            let wake = Tracked::untracked(&s.waker).clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let loaded = legacy_web_loader::load_legacy_web().await.is_ok();
+                if legacy_bridge::finish(loaded) {
+                    let reload = legacy_bridge::claim_reload();
+                    let reason = if reload { opencode_storage::FlushReason::Close } else { opencode_storage::FlushReason::Hide };
+                    crate::storage::flush(reason, false);
+                    if reload && crate::plugin_host::runtime::engine::reload_browser_page() {
+                        return;
+                    }
+                }
+                legacy_bridge::clear_pending();
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        }
+        true
     }
 
     /// `Copy` vtable of plain function pointers returned across `#[rune::split("restore_snapshots")]`.

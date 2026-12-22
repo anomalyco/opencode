@@ -516,6 +516,10 @@ fn put(name: &str, key: &str, value: Option<Arc<str>>) {
 }
 
 fn put_raw(name: &str, key: &str, value: Option<Arc<str>>) {
+    #[cfg(target_arch = "wasm32")]
+    if name.starts_with("opencode.window.") && opencode_feature_windows::legacy_bridge::is_pending() {
+        return;
+    }
     with(
         |s| match &value {
             Some(v) => { s.state().set(name, key, v.clone()); }

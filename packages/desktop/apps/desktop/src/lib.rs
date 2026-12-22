@@ -300,6 +300,8 @@ pub(crate) fn init_features() {
         settings::init();
         #[cfg(feature = "office")]
         office::init();
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        opencode_feature_windows::legacy_web::install();
         #[cfg(not(target_arch = "wasm32"))]
         servers::init_sidecar();
     });
