@@ -229,9 +229,7 @@ pub fn ensure_workspace_files(host: &mut dyn FilesHost, session_id: &str) {
                 if let Some(table) = delimited::Table::parse(path, &text) {
                     ws.tables.insert(path.to_owned(), table.into());
                 }
-                if let Some(page) = html::Page::parse(path, &text) {
-                    ws.html.insert(path.to_owned(), page);
-                }
+                html::cache_or_defer_preview(&mut ws.html, &mut ws.evicted_previews, path, &text);
                 let doc = wrap.doc(path, &text);
                 v.insert(doc);
                 loaded_any = true;
@@ -466,6 +464,8 @@ pub fn read_file(host: &mut dyn FilesHost, sid: &str, path: &str, force: bool) {
     let Some(base) = host.live_server().map(|s| s.base.clone()) else { return };
     let Some(directory) = crate::data::read_directory(host, sid, path) else { return };
     if !bind_live_session_dir(host, sid, &base, &directory) { return; }
+    #[cfg(target_arch = "wasm32")]
+    if force && host.files().sessions.get(sid).is_none_or(|w| !w.is_forced_source(path)) { html::retry_if_failed(path); }
     let loaded = host.files().sessions.get(sid).and_then(|w| w.docs.get(path)).is_some_and(is_doc_loaded);
     if let Some(attempt) = host.files_mut().reads.ask(sid, path, force, loaded) {
         start_read(host, sid, path, attempt);
@@ -655,6 +655,8 @@ fn open_workspace_file_in_viewer(
     // Absolute paths and virtual files have no row in the session's tree.
     let outside = crate::data::is_outside(path);
     let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
+    #[cfg(target_arch = "wasm32")]
+    if !force_source { html::on_open_preview(ws, path); }
     ws.narrow = ws.narrow.step(narrow::NarrowFilesEvent::Opened);
     ws.push_recent(path);
     // Ensure parent folders in the tree are expanded so the active file highlights in context.

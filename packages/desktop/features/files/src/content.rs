@@ -100,6 +100,10 @@ pub(crate) enum Body {
     /// opened in forced source mode so huge SVGs never rasterize eagerly).
     Svg { text: Prepared, len: usize, image: Option<rune::Image> },
     Html(Prepared, Arc<html::Page>),
+    /// HTML read deferred on `wasm32` while `workspace_html` hooks were unloaded, so `land_read`
+    /// promotes it only if hooks arrive before landing without re-parsing empty/rejected HTML.
+    #[cfg(target_arch = "wasm32")]
+    DeferredHtml(Prepared),
     Table(Prepared, Arc<delimited::Table>),
     Binary(usize),
     /// A raster picture whose `Vec<u8> -> Arc<[u8]>` conversion, BLAKE3 hash, and decoder queue
@@ -134,6 +138,10 @@ impl Body {
             {
                 let plan = super::markdown::precompute_plan(sid, path, &text);
                 Body::Markdown(Prepared::new(text, find, prior), Box::new(plan))
+            }
+            #[cfg(target_arch = "wasm32")]
+            FilePayload::Text(text) if html::is_deferrable(path, &text) && !html::is_loaded() => {
+                Body::DeferredHtml(Prepared::new(text, find, prior))
             }
             FilePayload::Text(text) => Body::Text(Prepared::new(text, find, prior)),
             FilePayload::Html { source, document } => Body::Html(Prepared::new(source, find, prior), document),
