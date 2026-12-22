@@ -160,15 +160,13 @@ mod native {
         )
     }
 
-    fn strip_verbatim(path: &Path) -> PathBuf {
+    fn strip_verbatim(path: &Path) -> Cow<'_, Path> {
         #[cfg(windows)]
-        {
-            let s = path.to_string_lossy();
-            if let Some(rest) = s.strip_prefix(r"\\?\") {
-                return PathBuf::from(rest);
-            }
+        match path.to_string_lossy() {
+            Cow::Borrowed(s) => return Cow::Borrowed(Path::new(s.strip_prefix(r"\\?\").unwrap_or(s))),
+            Cow::Owned(s) => if let Some(rest) = s.strip_prefix(r"\\?\") { return Cow::Owned(PathBuf::from(rest)); },
         }
-        path.to_path_buf()
+        Cow::Borrowed(path)
     }
 
     #[cfg(windows)]
@@ -357,25 +355,26 @@ mod native {
 
     #[derive(Default)]
     struct WatchInbox {
-        queue: VecDeque<(u64, String)>,
-        set: HashSet<(u64, String)>,
+        queue: VecDeque<(u64, Arc<str>)>,
+        set: HashSet<(u64, Arc<str>)>,
     }
 
     impl WatchInbox {
         fn push_dedup(&mut self, id: u64, rel: String) -> bool {
+            let rel: Arc<str> = Arc::from(rel);
             if self.queue.len() >= MAX_PENDING {
                 if self.set.contains(&(id, rel)) {
                     return false;
                 }
                 // Emit a single root/rescan marker ("") instead of silently dropping events.
-                let marker = (id, String::new());
-                if self.set.insert(marker.clone()) {
-                    self.queue.push_back(marker);
+                let marker: Arc<str> = Arc::from("");
+                if self.set.insert((id, Arc::clone(&marker))) {
+                    self.queue.push_back((id, marker));
                     return true;
                 }
                 return false;
             }
-            if !self.set.insert((id, rel.clone())) {
+            if !self.set.insert((id, Arc::clone(&rel))) {
                 return false;
             }
             self.queue.push_back((id, rel));
@@ -432,7 +431,7 @@ mod native {
                 return (Vec::new(), false);
             }
             let mut popped = Vec::new();
-            let (has_more, retired_queue) = {
+            let has_more = {
                 let Ok(mut q) = self.inbox.lock() else {
                     return (Vec::new(), false);
                 };
@@ -441,37 +440,32 @@ mod native {
                     return (Vec::new(), false);
                 }
                 let entries = self.entries.borrow();
-                let mut kept = VecDeque::new();
                 let mut remaining_for_vm = false;
-                while let Some((id, rel)) = q.queue.pop_front() {
-                    let belongs = entries.get(&id).is_some_and(|e| e.vm == vm);
-                    if !belongs {
-                        if entries.contains_key(&id) {
-                            kept.push_back((id, rel));
-                        } else {
-                            q.set.remove(&(id, rel));
-                        }
+                for _ in 0..q.queue.len() {
+                    let Some((id, rel)) = q.queue.pop_front() else { break };
+                    let Some(entry) = entries.get(&id) else {
+                        q.set.remove(&(id, rel));
                         continue;
-                    }
-                    if popped.len() < MAX_DRAIN_PER_POLL {
-                        q.set.remove(&(id, rel.clone()));
+                    };
+                    if entry.vm != vm {
+                        q.queue.push_back((id, rel));
+                    } else if popped.len() < MAX_DRAIN_PER_POLL {
+                        q.set.remove(&(id, Arc::clone(&rel)));
                         popped.push((id, rel));
                     } else {
                         remaining_for_vm = true;
-                        kept.push_back((id, rel));
+                        q.queue.push_back((id, rel));
                     }
                 }
-                let old_queue = std::mem::replace(&mut q.queue, kept);
                 self.has_pending.store(!q.queue.is_empty(), Ordering::Release);
-                (remaining_for_vm, old_queue)
+                remaining_for_vm
             };
-            drop(retired_queue);
             let entries = self.entries.borrow();
             let mut out = Vec::with_capacity(popped.len());
             for (id, rel) in popped {
                 let Some(entry) = entries.get(&id).filter(|e| e.vm == vm) else { continue };
                 if entry.phase.lock().is_ok_and(|p| *p == WatchPhase::Watching) {
-                    out.push((entry.changed.clone(), Data::List(vec![Data::String(rel)])));
+                    out.push((entry.changed.clone(), Data::List(vec![Data::String(String::from(&*rel))])));
                 }
             }
             (out, has_more)
@@ -488,21 +482,16 @@ mod native {
                 }
                 keep
             });
-            if !removed.is_empty() {
-                let retired_queue = self.inbox.lock().ok().map(|mut q| {
-                    let mut kept = VecDeque::with_capacity(q.queue.len());
-                    while let Some((id, rel)) = q.queue.pop_front() {
-                        if removed.contains(&id) {
-                            q.set.remove(&(id, rel));
-                        } else {
-                            kept.push_back((id, rel));
-                        }
+            if !removed.is_empty() && let Ok(mut q) = self.inbox.lock() {
+                for _ in 0..q.queue.len() {
+                    let Some((id, rel)) = q.queue.pop_front() else { break };
+                    if removed.contains(&id) {
+                        q.set.remove(&(id, rel));
+                    } else {
+                        q.queue.push_back((id, rel));
                     }
-                    let old_queue = std::mem::replace(&mut q.queue, kept);
-                    self.has_pending.store(!q.queue.is_empty(), Ordering::Release);
-                    old_queue
-                });
-                drop(retired_queue);
+                }
+                self.has_pending.store(!q.queue.is_empty(), Ordering::Release);
             }
         }
 
@@ -624,12 +613,14 @@ mod native {
         _slots: LinuxSlots,
     }
 
+    /// True when `path` is under `root` with an ignored segment; false on `..` so callers canonicalize.
     fn has_ignored_component(root: &Path, path: &Path) -> bool {
         path.strip_prefix(root).ok().is_some_and(|rel| {
-            rel.components().any(|c| match c {
-                Component::Normal(s) => s.to_str().is_some_and(|n| IGNORED_DIRS.contains(&n)),
-                _ => false,
-            })
+            rel.components().try_fold(false, |ignored, c| match c {
+                Component::ParentDir => None,
+                Component::Normal(s) if s.to_str().is_some_and(|n| IGNORED_DIRS.contains(&n)) => Some(true),
+                _ => Some(ignored),
+            }).unwrap_or(false)
         })
     }
 
@@ -668,14 +659,16 @@ mod native {
         #[cfg(target_os = "linux")]
         let mut slots = LinuxSlots::default();
         let phase_cb = phase.clone();
-        let root_cb = canon_root.clone();
+        let lex_root_cb = strip_verbatim(&canon_root).into_owned();
+        let root_cb = canon_root;
         let Ok(mut rec) = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let Ok(ev) = res else { return };
-            if matches!(ev.kind, notify::EventKind::Access(_)) {
+            if matches!(ev.kind, notify::EventKind::Access(_)) || ev.paths.is_empty() {
                 return;
             }
-            let mut pushed = false;
+            let mut accepted = Vec::new();
             for p in ev.paths {
+                if skip_ignored && has_ignored_component(&lex_root_cb, &strip_verbatim(&p)) { continue; }
                 let Some(resolved) = resolve_event_path(&root_cb, &p) else { continue };
                 if skip_ignored && has_ignored_component(&root_cb, &resolved) {
                     continue;
@@ -685,17 +678,13 @@ mod native {
                 {
                     continue;
                 }
-                let Some(rel) = relative_slash(&root_cb, &resolved) else { continue };
-                let effect = phase_cb.lock().ok().and_then(|mut ph| step(&mut ph, WatchEvent::FsChanged(rel)));
-                if let Some(WatchEffect::EmitChanged(rel)) = effect {
-                    let lock = inbox.lock();
-                    if let Ok(mut q) = lock
-                        && q.push_dedup(id, rel)
-                    {
-                        has_pending.store(true, Ordering::Release);
-                        pushed = true;
-                    }
-                }
+                if let Some(rel) = relative_slash(&root_cb, &resolved) { accepted.push(rel); }
+            }
+            if accepted.is_empty() || !phase_cb.lock().is_ok_and(|p| *p == WatchPhase::Watching) { return; }
+            let mut pushed = false;
+            if let Ok(mut q) = inbox.lock() {
+                for rel in accepted { pushed |= q.push_dedup(id, rel); }
+                if pushed { has_pending.store(true, Ordering::Release); }
             }
             if pushed && let Some(w) = &waker {
                 w();

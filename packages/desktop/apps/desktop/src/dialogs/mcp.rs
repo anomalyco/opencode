@@ -126,10 +126,12 @@ pub(crate) fn before_mcp_dialog_open(s: &mut App) {
 }
 
 /// Restores composer focus after closing the MCP or sign-in dialog, without referencing `McpHost`.
-pub(crate) fn auto_focus_after_mcp(s: &mut App, tx: &Tx) {
-    if crate::auto_focus_composer(tx) {
-        let mcp = s.kernel.slots.get(&MCP);
-        s.composer.focused = s.has_composer() && !s.settings_open() && mcp.open.is_none() && mcp.sign_in.is_none() && mcp.sign_out.is_none();
+pub(crate) fn auto_focus_after_mcp(s: &mut App, tx: &mut Tx) {
+    let closed = { let mcp = s.kernel.slots.get(&MCP); mcp.open.is_none() && mcp.sign_in.is_none() && mcp.sign_out.is_none() };
+    if closed && s.has_composer() && !s.settings_open() {
+        crate::settings::focus_session_heading_or_composer(s, false, tx);
+    } else if crate::auto_focus_composer(tx) {
+        s.composer.focused = false;
     }
 }
 

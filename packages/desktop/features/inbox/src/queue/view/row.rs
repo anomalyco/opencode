@@ -298,11 +298,13 @@ fn queue_row_inner(
         )
     };
 
+    let active = st.editing || prep.flying || st.lifted || st.offset != 0.0;
     let row_el = ops.wire_focus_within(
         build_row_shell(
             p,
             st.key,
             st.editing,
+            active,
             prep.hover_entry,
             full_slot,
             left,

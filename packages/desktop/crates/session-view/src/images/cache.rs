@@ -109,17 +109,17 @@ pub(crate) fn display_scale() -> f32 { crate::scroller::device_scale().clamp(1.0
 
 #[cfg(not(target_arch = "wasm32"))]
 impl super::MediaStore {
-    /// Stage fixture bytes as `RefSlot::Held` so first render decodes at the real scale, tier, waker, and tile target.
-    pub(super) fn stage_fixture_media(&self, hash: &str, bytes: Option<Vec<u8>>) {
+    /// Stage pre-shared fixture bytes as `RefSlot::Held` without copying from a `Vec<u8>`.
+    pub fn stage_fixture_media_arc(&self, hash: &str, bytes: Option<Arc<[u8]>>) {
         let mut state = self.media.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(raw) = bytes else {
+        let Some(bytes) = bytes else {
             state.insert(hash.to_owned(), Fetched::Loading); drop(state);
             let prev = self.slot.refs.borrow_mut().remove(hash);
             self.slot.ref_sizes.borrow_mut().remove(hash); self.sync_fixtures.borrow_mut().remove(hash);
             if prev.is_some() { drop(prev); self.media.bump_version(); }
             return;
         };
-        let bytes: Arc<[u8]> = raw.into(); let size = dimensions(&bytes);
+        let size = dimensions(&bytes);
         state.insert(hash.to_owned(), Fetched::Ready(bytes.clone())); drop(state);
         let prev = self.slot.refs.borrow_mut().insert(hash.to_owned(), RefSlot::Held { bytes, size, last_used: self.slot.clock.next_tick(), last_frame: 0, live: Arc::new(()) }); drop(prev);
         let mut sizes = self.slot.ref_sizes.borrow_mut();
@@ -129,34 +129,10 @@ impl super::MediaStore {
         self.media.bump_version(); self.media.landed.store(true, std::sync::atomic::Ordering::Release);
     }
 
-    /// A newly landed ref has no slot yet. Read its header before choosing the
-    /// decode bucket, so the first frame uses the real aspect rather than the placeholder.
-    pub(super) fn gallery_size(&self, f: &opencode_kit::model::Attachment) -> (f32, f32) {
-        let Some(hash) = &f.media else { return self.thumbnail_size(f) };
-        if self.slot.ref_sizes.borrow().contains_key(hash) || self.slot.refs.borrow().contains_key(hash) {
-            return self.thumbnail_size(f);
-        }
-        if let Some(Fetched::Ready(bytes)) = self.fetched(f)
-            && let Some(size) = dimensions(&bytes)
-        {
-            let mut sizes = self.slot.ref_sizes.borrow_mut();
-            cap_map(&mut sizes);
-            sizes.insert(hash.clone(), size);
-        }
-        self.thumbnail_size(f)
+    /// Stage fixture bytes as `RefSlot::Held` so first render decodes at the real scale, tier, waker, and tile target.
+    pub(super) fn stage_fixture_media(&self, hash: &str, bytes: Option<Vec<u8>>) {
+        self.stage_fixture_media_arc(hash, bytes.map(Into::into));
     }
-}
-
-/// Cover the actual crop, not just the long side of the slot. Round up to
-/// 32-point steps so dragging a divider doesn't request a decode per pixel.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn tile_target([_, _, w, h]: super::bento::Tile, (sw, sh): (f32, f32), cap: f32) -> f32 {
-    let hi = if cap.is_finite() { cap.max(0.0) } else { 32.0 };
-    let lo = 32.0_f32.min(hi);
-    if !sw.is_finite() || !sh.is_finite() || sw <= 0.0 || sh <= 0.0 { return lo; }
-    let side = sw.max(sh) * (w / sw).max(h / sh);
-    if !side.is_finite() { return lo; }
-    ((side / 32.0).ceil() * 32.0).clamp(lo, hi)
 }
 
 /// Target device pixel side matching `rune_image::ImageCache::load_scaled`.
@@ -420,6 +396,14 @@ impl Upgrades {
         } else {
             self.0.borrow_mut().insert(key());
         }
+    }
+
+    /// Drops a settled synchronous-fixture ref from pending upgrade tracking so `poll` does not
+    /// bump `media.version()` on the following frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn forget_ref(&self, hash: &str) {
+        let mut keys = self.0.borrow_mut();
+        if !keys.is_empty() { keys.retain(|k| !matches!(k, TileKey::Ref(h) if h == hash)); }
     }
 
     pub(super) fn poll(&self, store: &super::MediaStore) -> bool {

@@ -1,23 +1,18 @@
 export * as ClaudeWebSearch from "./websearch.js"
 
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
+import type { Client } from "@modelcontextprotocol/client"
 import type { WebSearch } from "@opencode/plugin/effect"
+import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Effect, Option, Schema } from "effect"
+import { type Cause, Context, Effect, Layer, RcMap, Schema } from "effect"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
-import { ClaudeAgentError } from "../language-model/claude-agent-error.js"
+import { WebSearchMcp } from "../../../websearch/mcp.js"
 import type { ClaudeIO } from "./io.js"
+import { ClaudeProbe } from "./probe.js"
 import { ClaudeQueryOptions } from "./query-options.js"
-import { ClaudeSDK } from "./sdk.js"
 
-const SYSTEM = [
-  "You are a web search relay.",
-  "Call the WebSearch tool exactly once, with the user's message as the query, verbatim.",
-  "Do not answer from memory and do not call any other tool.",
-].join(" ")
-
-// What Claude Code reports after WebSearch: lists of links, with Claude's notes on them as plain strings
+// What Claude Code's WebSearch returns: lists of links, with Claude's notes on them as plain strings
 const Output = Schema.Struct({
   results: Schema.Array(
     Schema.Union([
@@ -26,66 +21,99 @@ const Output = Schema.Struct({
     ]),
   ),
 })
+const decodeOutput = Schema.decodeUnknownEffect(Schema.fromJsonString(Output))
 
-export const search = Effect.fn("ClaudeWebSearch.search")(function* (input: {
+// Searches share a claude only when all of this matches
+interface Launch {
   readonly executable: string
   readonly io: ClaudeIO.Interface
   readonly connection?: Readonly<Record<string, string>>
-  readonly query: string
-}) {
-  return yield* Effect.acquireUseRelease(
-    Effect.tryPromise(async () => {
-      const { query } = await ClaudeSDK.load()
-      // Claude Code lists every file under its working directory on startup, so searches get one that stays empty
-      const cwd = path.join(Global.Path.cache, "claude-websearch")
-      await mkdir(cwd, { recursive: true })
-      return query({
-        prompt: input.query,
-        options: {
-          ...ClaudeQueryOptions.base(input),
-          cwd,
-          // WebSearch returns page contents encrypted, so a model has to run it. The cheapest one is enough.
-          model: "haiku",
-          systemPrompt: SYSTEM,
-          thinking: { type: "disabled" },
-          tools: ["WebSearch"],
-          allowedTools: ["WebSearch"],
-          persistSession: false,
-          // The results arrive in the first turn. A second one would write an answer nobody reads, and the SDK waits up to
-          // 2 seconds for claude to exit before the search returns.
-          maxTurns: 1,
-        },
-      })
-    }),
-    (session) =>
-      Effect.tryPromise(async () => {
-        const failure = ClaudeAgentError.make()
-        for await (const message of session) {
-          const error = failure(message)
-          if (error) throw error
-          const found = results(message)
-          if (found) return found
-        }
-        throw new Error("Claude finished without searching the web")
-      }),
-    (session) => Effect.sync(() => session.close()),
-  ).pipe(
-    // opencode sets no limit on a search provider, so a stuck claude would hold the tool call forever
-    Effect.timeoutOrElse({
-      duration: "1 minute",
-      orElse: () => Effect.fail(new Error("Claude did not finish the web search within a minute")),
-    }),
-  )
-})
+}
 
-export function results(message: SDKMessage): WebSearch.Result[] | undefined {
-  if (message.type !== "user") return
-  const output = Schema.decodeUnknownOption(Output)(message.tool_use_result)
-  if (Option.isNone(output)) return
-  const found: WebSearch.Result[] = output.value.results.flatMap((item) =>
+interface Shared {
+  readonly client: Client
+  readonly drop: Effect.Effect<void>
+}
+
+export interface Interface {
+  readonly search: (launch: Launch, query: string) => Effect.Effect<WebSearch.Result[], unknown>
+}
+
+export class Service extends Context.Service<Service, Interface>()("@opencode/ClaudeWebSearch") {}
+
+// Global, so every Location shares one claude. Starting one per search uses far more CPU and memory.
+const layer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const clients: RcMap.RcMap<Launch, Shared, Cause.UnknownError> = yield* RcMap.make({
+      lookup: Effect.fnUntraced(function* (launch: Launch) {
+        const { Client } = yield* Effect.promise(() => import("@modelcontextprotocol/client"))
+        const client = new Client({ name: "opencode", version: "1" })
+        // Runs once, because later the map may already hold the claude that replaced this one
+        const drop = yield* Effect.cached(RcMap.invalidate(clients, launch))
+        client.onclose = () => Effect.runFork(drop)
+        yield* Effect.addFinalizer(() => Effect.promise(() => client.close()))
+        // Interruptible, so opencode can quit while claude is still starting
+        yield* Effect.tryPromise(async (signal) => client.connect(await transport(launch), { signal }))
+        return { client, drop }
+      }),
+      idleTimeToLive: "5 minutes",
+    })
+
+    return Service.of({
+      search: Effect.fn("ClaudeWebSearch.search")(function* (launch: Launch, query: string) {
+        const { client, drop } = yield* RcMap.get(clients, launch)
+        // Sent without a `mode`, which gets the extended search. The standard one is no faster and misses recent pages.
+        const reply = yield* Effect.tryPromise((signal) =>
+          client.callTool({ name: "WebSearch", arguments: { query } }, { signal }),
+        ).pipe(
+          // opencode sets no limit on a search provider, so a stuck claude would hold the tool call forever
+          Effect.timeoutOrElse({
+            duration: "1 minute",
+            orElse: () => Effect.fail(new Error("Claude did not finish the web search within a minute")),
+          }),
+          // The next search starts a new claude, in case this one is stuck. Searches still running on it can finish.
+          Effect.tapError(() => drop),
+        )
+        const text = reply.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n")
+        if (reply.isError)
+          return yield* new WebSearchMcp.ToolError({
+            message: text.includes("Please run /login")
+              ? ClaudeProbe.loginMessage(launch.connection?.CLAUDE_CONFIG_DIR)
+              : text,
+          })
+        return results(yield* decodeOutput(text))
+      }, Effect.scoped),
+    })
+  }),
+)
+
+export const node = makeGlobalNode({ service: Service, layer, deps: [] })
+
+async function transport(launch: Launch) {
+  // Claude Code lists every file under its working directory on startup, so searches get one that stays empty
+  const cwd = path.join(Global.Path.cache, "claude-websearch")
+  await mkdir(cwd, { recursive: true })
+  const env = Object.entries({
+    ...ClaudeQueryOptions.base(launch).env,
+    // WebSearch returns page contents encrypted, so a model has to read them. The cheapest one is enough.
+    ANTHROPIC_MODEL: "haiku",
+  }).filter((entry): entry is [string, string] => entry[1] !== undefined)
+  return launch.io.transport({
+    command: launch.executable,
+    // No settings files, because one can replace the model
+    args: ["--setting-sources=", "mcp", "serve"],
+    cwd,
+    env: Object.fromEntries(env),
+    stderr: "ignore",
+  })
+}
+
+function results(output: typeof Output.Type): WebSearch.Result[] {
+  const found: WebSearch.Result[] = output.results.flatMap((item) =>
     typeof item === "string" ? [] : item.content.map((link) => ({ url: link.url, title: link.title, time: {} })),
   )
-  const summary = output.value.results
+  const summary = output.results
     .flatMap((item) => (typeof item === "string" ? [item.trim()] : []))
     .filter(Boolean)
     .join("\n\n")

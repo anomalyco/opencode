@@ -497,17 +497,19 @@ pub(super) fn build_actions_row(
     if inert { actions.inert() } else { actions }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn build_row_shell(
     p: &Pal,
     key: String,
     editing: bool,
+    active: bool,
     hover_entry: Rc<RefCell<RowRevealEntry>>,
     full_slot: El,
     left: El,
     actions: El,
 ) -> El {
-    row()
+    let shell = row()
         .key(key)
         .role("listitem")
         .w_full()
@@ -517,8 +519,11 @@ pub(super) fn build_row_shell(
         .pr(4.0)
         .gap(8.0)
         .center_y()
-        .radius(6.0)
-        .clip_soft(0.0)
+        .radius(6.0);
+    // Keep `COMPOSITE | CUT` unconditional for stationary hover/focus word crossfades
+    // and instant mount/drop transitions; gate only `.clip_soft(0.0)` on `active`.
+    let shell = if active { shell.clip_soft(0.0) } else { shell };
+    shell
         .motion_intent(rune::MotionIntent::COMPOSITE | rune::MotionIntent::CUT)
         .fill(if editing {
             p.hover

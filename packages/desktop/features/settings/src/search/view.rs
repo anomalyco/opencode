@@ -131,13 +131,16 @@ fn field_inner(s: &dyn SettingsHost, p: &Pal, narrow: bool, ops: &dyn field_ops:
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .label_static(t!("settings.search.placeholder"));
-    let active_id = super::active(s)
+    let searching = super::active(s);
+    let active_id = searching
         .then(|| {
             let (list, _) = shown(s);
             (!list.is_empty()).then(|| format!("settings-result-{}", active_index(&list, s.settings_pages().find.highlighted.as_deref())))
         })
         .flatten();
+    let empty = searching && active_id.is_none();
     let input = opencode_ui::dialog::combobox_field(input, active_id);
+    let input = if empty { input.described_by("settings-search-empty") } else { input };
     field
         // `search.css`: the page rows below inset their icons 6; the other 2 goes after the icon,
         // so the text still starts where it did.

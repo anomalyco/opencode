@@ -229,6 +229,7 @@ fn activate_menu_item(
 pub(super) fn search_field_face(p: &Pal, search: &TextEdit) -> El {
     opencode_ui::style::field(search, UI)
         .key("manage-models-input")
+        .label_static(opencode_i18n::t!("dialog.model.search.placeholder"))
         .single_line()
         .grow(1.0)
         .shrink()

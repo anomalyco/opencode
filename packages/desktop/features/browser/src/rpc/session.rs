@@ -35,10 +35,10 @@ pub use captures::trim_cold_captures;
 #[cfg(feature = "perf-monitor")]
 pub(super) use captures::captures_estimated_bytes;
 pub(super) use captures::{
-    MAX_GLOBAL_IDLE_CAPTURE_BYTES, PreservedSessionCaptures,
-    drop_server_from_preserved, drop_tab_from_preserved, has_stale_preserved, is_idle_evictable,
-    offload_all_preserved, offload_files, offload_preserved, payload_bytes, prune_idle_captures,
-    prune_preserved, stash_preserved,
+    MAX_ACTIVE_DIAGNOSTICS_BYTES, MAX_GLOBAL_IDLE_CAPTURE_BYTES, PreservedSessionCaptures,
+    diagnostics_bytes, drop_server_from_preserved, drop_tab_from_preserved, has_stale_preserved,
+    is_diagnostics_evictable, is_idle_evictable, offload_all_preserved, offload_files,
+    offload_preserved, payload_bytes, prune_idle_captures, prune_preserved, stash_preserved,
 };
 pub(super) use outbound::outbound_results_version;
 use outbound::{OutboundMsg, OutboundWorker};
