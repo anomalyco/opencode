@@ -336,8 +336,7 @@ export function parseWorkspaceCargoToml(text) {
       else if (!WS_SAFE_HDR_RE.test(sec) && !PATCH_HDR_RE.test(sec)) return null;
       continue;
     }
-    if (!sec && /^(?:workspace|patch|replace)\b/.test(line)) return null;
-    if (sec === "workspace" && /^(?:package|dependencies)\b/.test(line)) return null;
+    if (!sec || (sec === "workspace" && /^["']?(?:package|dependencies)["']?\s*[.=]/.test(line))) return null;
     if (sec === "workspace.package") { wsPackage.push(line); continue; }
     if (sec === "workspace.dependencies" || sec.startsWith("patch.")) {
       const kv = BARE_KV_RE.exec(line);
@@ -369,9 +368,9 @@ export function isSafeLocalPatch(root, patch, lock, wsByName, wsByDir, forbidRe,
   if (!dirRes || dirRes === "missing" || !dirRes.st.isDirectory() || wsByDir.has(normalizeRoot(dirRes.full)) || cands?.length !== 1 || cands[0].source !== null) return false;
   const lockEntry = cands[0], lockDeps = new Set(lockEntry.dependencies.map((d) => d.split(" ")[0]));
   const manifest = readRegularText(root, `${relDir}/Cargo.toml`, realRoot); if (manifest === null) return false;
-  let sec = "", pkgName = null, pkgVer = null, subDep = null, subOpt = false, sawPkg = false, sawFeat = false;
-  const features = new Map(), optMissing = new Set();
-  const recordDep = (name, opt) => lockDeps.has(name) ? true : (opt ? (optMissing.add(name), true) : false);
+  let sec = null, pkgName = null, pkgVer = null, subDep = null, subOpt = false, sawPkg = false, sawFeat = false;
+  const features = new Map(), optDeps = new Set(), optMissing = new Set(), depHidden = new Set();
+  const recordDep = (name, opt) => { if (opt) optDeps.add(name); return lockDeps.has(name) ? true : (opt ? (optMissing.add(name), true) : false); };
   const flush = () => { const ok = !subDep || recordDep(subDep, subOpt); subDep = null; subOpt = false; return ok; };
   for (const raw of linesOf(manifest)) {
     const line = stripTomlComment(raw); if (line === null) return false; if (!line) continue;
@@ -386,9 +385,9 @@ export function isSafeLocalPatch(root, patch, lock, wsByName, wsByDir, forbidRe,
       if (dm?.[1]) { if (wsByName.has(dm[1]) || forbidRe.test(dm[1])) return false; subDep = dm[1]; }
       continue;
     }
-    if (!sec && /^(?:package|features|target|(?:build-|dev-)?dependencies|patch|replace)\b/.test(line)) return false;
+    if (sec === null) return false;
     if (sec === "package") { const kv = BARE_KV_RE.exec(line); if (kv?.[1] === "name") pkgName = unquoteToml(kv[2]); else if (kv?.[1] === "version") pkgVer = unquoteToml(kv[2]); }
-    else if (sec === "features") { const kv = BARE_KV_RE.exec(line), arr = kv ? parseTomlStringArray(kv[2], true) : null; if (!arr || features.has(kv[1])) return false; features.set(kv[1], arr); }
+    else if (sec === "features") { const kv = BARE_KV_RE.exec(line), arr = kv ? parseTomlStringArray(kv[2], true) : null; if (!arr || features.has(kv[1])) return false; features.set(kv[1], arr); for (const it of arr) if (it.startsWith("dep:")) depHidden.add(it.slice(4)); }
     else if (subDep) { const kv = BARE_KV_RE.exec(line); if (!kv || UNSAFE_PATCH_DEP_KEY.test(kv[1])) return false; if (kv[1] === "optional" && kv[2].trim() === "true") subOpt = true; }
     else if (DEP_SEC_RE.test(sec)) {
       const kv = BARE_KV_RE.exec(line); if (!kv || wsByName.has(kv[1]) || forbidRe.test(kv[1])) return false;
@@ -399,11 +398,12 @@ export function isSafeLocalPatch(root, patch, lock, wsByName, wsByDir, forbidRe,
   }
   if (!flush() || pkgName !== lockEntry.name || pkgVer !== lockEntry.version) return false;
   const enabled = new Set(features.has("default") ? ["default"] : []);
-  for (const f of wsFeatures) { if (!features.has(f) && !lockDeps.has(f)) return false; enabled.add(f); }
+  const isImplicitFeat = (f) => optDeps.has(f) && !depHidden.has(f) && lockDeps.has(f);
+  for (const f of wsFeatures) { if (!features.has(f) && !isImplicitFeat(f)) return false; enabled.add(f); }
   for (let i = 0, q = [...enabled]; i < q.length; i++) for (const item of features.get(q[i]) ?? []) {
     const target = item.replace(/^dep:/, "").split("/")[0].replace(/\?$/, "");
-    if (optMissing.has(target)) return false;
-    if (!item.includes("/") && !item.startsWith("dep:") && !enabled.has(target)) { enabled.add(target); q.push(target); }
+    if (optMissing.has(target) || (item.startsWith("dep:") && !optDeps.has(target))) return false;
+    if (!item.includes("/") && !item.startsWith("dep:")) { if (!features.has(target) && !isImplicitFeat(target)) return false; if (!enabled.has(target)) { enabled.add(target); q.push(target); } }
   }
   return true;
 }
