@@ -132,7 +132,8 @@ fn list<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, open: &Dialog, tall: b
     let search_input = dlg::combobox_field(
         dlg::compact_search_field_colored(&open.search, p, "mcp-search", placeholder, p.faint).label_static(placeholder),
         active.as_deref().map(|n| format!("mcp-row-{n}")),
-    )
+    );
+    let search_input = if servers.is_empty() { search_input.described_by("mcp-empty") } else { search_input }
         .on_edit_opt(|s: &mut H| s.mcp_mut().search_mut())
         .on_input_change(|s: &mut H, tx: &mut Tx| crate::clear_active(s, tx))
         .on_input_key(|s: &mut H, ev, tx| crate::key(s, ev, tx));
