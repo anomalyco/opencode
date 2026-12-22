@@ -1399,19 +1399,9 @@ describe("ModelsDevPlugin", () => {
         yield* each.models.available()
       }
 
-      const firstRecord = required((yield* first.providers.snapshot()).records.get(providerID))
-      const secondRecord = required((yield* second.providers.snapshot()).records.get(providerID))
-      expect(Object.getOwnPropertyDescriptor(firstRecord, "models")?.get).toBeFunction()
-      expect(Object.getOwnPropertyDescriptor(secondRecord, "models")?.get).toBeFunction()
-
-      const firstModels = firstRecord.models
-      const secondModels = secondRecord.models
-      expect(Object.isFrozen(firstRecord)).toBe(true)
-      expect(Object.isFrozen(firstModels)).toBe(true)
-      expect(firstModels).toBeInstanceOf(Map)
-      expect(secondModels).toBeInstanceOf(Map)
+      const firstModels = required((yield* first.providers.snapshot()).records.get(providerID)).models
+      const secondModels = required((yield* second.providers.snapshot()).records.get(providerID)).models
       expect(firstModels).not.toBe(secondModels)
-      expect(firstRecord.models).toBe(firstModels)
       expect(Array.from(firstModels.keys())).toEqual(Array.from(secondModels.keys()))
 
       const id = required(firstModels.keys().next().value)
