@@ -124,7 +124,7 @@ pub fn step_rail(mode: &mut RailMode, ev: RailEvent) -> RailEffects {
     step_rail_impl(mode, ev)
 }
 
-pub(super) fn step_rail_impl(mode: &mut RailMode, ev: RailEvent) -> RailEffects {
+fn step_rail_impl(mode: &mut RailMode, ev: RailEvent) -> RailEffects {
     match ev {
         RailEvent::Press { frac, row } => {
             *mode = RailMode::Scrubbing { frac, last_row: row };
@@ -169,12 +169,19 @@ pub(super) fn step_rail_impl(mode: &mut RailMode, ev: RailEvent) -> RailEffects 
     }
 }
 
+#[cfg(target_arch = "wasm32")] const GATE_PENDING: u8 = 1;
+#[cfg(target_arch = "wasm32")] const GATE_WIDE: u8 = 2;
+#[cfg(target_arch = "wasm32")] const GATE_OVERFLOW: u8 = 4;
+#[cfg(target_arch = "wasm32")] const GATE_READY: u8 = GATE_PENDING | GATE_WIDE | GATE_OVERFLOW;
+
 /// Shared 180 Hz scroll-driven viewport lens handle updated directly from
 /// [`rune_kit::diff::DiffView::on_scroll_offset`] with zero view rebuilds.
 pub(crate) struct ViewportLive {
     pub(super) rail_h: Cell<f32>,
     last_scroll: Cell<Option<(f32, f32, f32)>>,
     pub(super) thumb_rect: Live<[f32; 4]>,
+    #[cfg(target_arch = "wasm32")]
+    gate: Cell<u8>,
 }
 
 impl Default for ViewportLive {
@@ -183,6 +190,8 @@ impl Default for ViewportLive {
             rail_h: Cell::new(0.0),
             last_scroll: Cell::new(None),
             thumb_rect: Live::new([1.0, 0.0, RAIL_W - 2.0, 0.0]),
+            #[cfg(target_arch = "wasm32")]
+            gate: Cell::new(0),
         }
     }
 }
@@ -212,7 +221,33 @@ impl ViewportLive {
             0.0
         };
         self.last_scroll.set(Some((off_y, max_y, view_y)));
+        #[cfg(target_arch = "wasm32")]
+        if view_y > 0.0 && max_y > crate::LINE_H {
+            self.note_gate(GATE_OVERFLOW, true);
+        }
         self.apply_scroll(off_y, max_y, view_y, false);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn clear_gate(&self) { self.gate.set(0); }
+
+    #[cfg(target_arch = "wasm32")]
+    fn arm_gate(&self, wide: bool, overflow: bool) {
+        self.gate.set(GATE_PENDING | if wide { GATE_WIDE } else { 0 } | if overflow { GATE_OVERFLOW } else { 0 });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn note_gate(&self, bit: u8, ok: bool) {
+        let cur = self.gate.get();
+        if (cur & GATE_PENDING) == 0 { return; }
+        if !ok { self.gate.set(0); return; }
+        let next = cur | bit;
+        if next == GATE_READY {
+            self.gate.set(0);
+            split_bridge::on_eligible_ready();
+        } else {
+            self.gate.set(next);
+        }
     }
 
     fn apply_scroll(&self, off_y: f32, max_y: f32, view_y: f32, snap: bool) {
@@ -274,8 +309,6 @@ pub struct DiffOverview {
     mode: RailMode,
     scrub: Option<ScrubDrag>,
     view_w: Cell<f32>,
-    #[cfg(target_arch = "wasm32")]
-    awaiting_width: Cell<bool>,
     overflowing: Cell<Option<bool>>,
     viewport: Rc<ViewportLive>,
 }
@@ -287,8 +320,6 @@ impl Default for DiffOverview {
             mode: RailMode::Idle,
             scrub: None,
             view_w: Cell::new(0.0),
-            #[cfg(target_arch = "wasm32")]
-            awaiting_width: Cell::new(false),
             overflowing: Cell::new(None),
             viewport: Rc::new(ViewportLive::default()),
         }
@@ -296,7 +327,7 @@ impl Default for DiffOverview {
 }
 
 impl DiffOverview {
-    pub(super) fn with_cache<R>(&self, f: impl FnOnce(Option<&OverviewIndex>) -> R) -> R {
+    fn with_cache<R>(&self, f: impl FnOnce(Option<&OverviewIndex>) -> R) -> R {
         let borrow = self.cache.borrow();
         #[cfg(not(target_arch = "wasm32"))]
         let idx = borrow.as_ref();
@@ -324,20 +355,20 @@ impl DiffOverview {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn clear_unloaded(&mut self) {
+    fn clear_unloaded(&mut self) {
         self.scrub = None;
         self.mode = RailMode::Idle;
-        self.awaiting_width.set(false);
         self.overflowing.set(None);
+        self.viewport.clear_gate();
         self.viewport.last_scroll.set(None);
     }
 
-    pub(super) fn clear_impl(&mut self) {
+    fn clear_impl(&mut self) {
         self.cache.borrow_mut().take();
         self.scrub = None;
         let _effects = step_rail_impl(&mut self.mode, RailEvent::Reset);
         #[cfg(target_arch = "wasm32")]
-        self.awaiting_width.set(false);
+        self.viewport.clear_gate();
         self.overflowing.set(None);
         ops::viewport_clear(&self.viewport);
     }
@@ -355,11 +386,11 @@ impl DiffOverview {
         self.estimated_bytes_impl()
     }
 
-    pub(super) fn estimated_bytes_impl(&self) -> usize {
+    fn estimated_bytes_impl(&self) -> usize {
         #[cfg(target_arch = "wasm32")]
         let boxed = size_of::<OverviewIndex>();
         #[cfg(not(target_arch = "wasm32"))]
-        let boxed = 0;
+        let boxed = 0usize;
         self.with_cache(|idx| idx.map_or(0, |c| boxed.saturating_add(c.estimated_bytes())))
     }
 
@@ -376,11 +407,7 @@ impl DiffOverview {
         }
         let prev = self.view_w.replace(w);
         #[cfg(target_arch = "wasm32")]
-        if prev == 0.0 && w >= MIN_VIEW_W && self.awaiting_width.replace(false) {
-            split_bridge::on_width_ready();
-        } else if w < MIN_VIEW_W {
-            self.awaiting_width.set(false);
-        }
+        self.viewport.note_gate(GATE_WIDE, w >= MIN_VIEW_W);
         (prev > 0.0 && prev < MIN_VIEW_W) != (w < MIN_VIEW_W)
     }
 
@@ -389,13 +416,13 @@ impl DiffOverview {
     /// auto-show or auto-hide the rail cleanly.
     pub(crate) fn on_visible_rows_changed(&self, rows: Range<usize>, total: usize) -> bool {
         #[cfg(target_arch = "wasm32")]
-        if total < MIN_OVERVIEW_ROWS { self.awaiting_width.set(false); }
+        if total < MIN_OVERVIEW_ROWS { self.viewport.clear_gate(); }
         if rows.is_empty() || total < MIN_OVERVIEW_ROWS {
             return false;
         }
         let now_overflow = rows.start > 0 || rows.end < total;
         #[cfg(target_arch = "wasm32")]
-        if !now_overflow { self.awaiting_width.set(false); }
+        self.viewport.note_gate(GATE_OVERFLOW, now_overflow);
         let prev = self.overflowing.replace(Some(now_overflow));
         prev != Some(now_overflow)
     }
@@ -452,7 +479,7 @@ impl DiffOverview {
     }
 
     #[inline(never)]
-    pub(super) fn ensure_index_inner(
+    fn ensure_index_inner(
         &self,
         doc: &DiffDocState,
         saved_comments_version: Option<SavedCommentsVersion<'_>>,
@@ -665,7 +692,7 @@ pub fn jump_to_row(doc: &mut DiffDocState, row: usize, tx: &mut Tx) {
     jump_to_row_impl(doc, row, tx);
 }
 
-pub(super) fn jump_to_row_impl(doc: &mut DiffDocState, row: usize, tx: &mut Tx) {
+fn jump_to_row_impl(doc: &mut DiffDocState, row: usize, tx: &mut Tx) {
     let total = ops::row_count(&doc.state);
     if total == 0 { return; }
     let target = row.min(total - 1);

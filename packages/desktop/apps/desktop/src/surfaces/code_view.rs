@@ -489,13 +489,5 @@ mod overview_imp {
 
     pub(super) fn on_close(s: &mut App) {
         SPEC.on_close(s);
-        if !matches!(
-            split_bridge::load_state(),
-            DiffOverviewLoadState::Ready | DiffOverviewLoadState::Failed { stale: true }
-        ) && let Some(driver) = s.kernel.slots.try_get_mut_untracked(&DIFF_OVERVIEW_SPLIT)
-        {
-            driver.disarm();
-            *driver = HookSplitDriver::default();
-        }
     }
 }

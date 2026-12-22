@@ -187,16 +187,16 @@ pub fn set_load_state(next: DiffOverviewLoadState) {
     READY_GEN.with(Tracked::touch);
 }
 
-/// Clears pending requests and transient unsettled state when the host window closes.
+/// Clears pending requests and transient per-window render tracking when the host closes
+/// without regressing `LOAD_STATE` while the driver preserves its shared in-flight `SplitSlot`.
 pub fn reset_on_close() {
     LOAD_REQ.set(false);
     RETRY_REQ.set(false);
     DEFERRED_RENDERED.set(false);
     ACTIVE_MOUNTS.set(0);
-    RETRY_ON_MOUNT.set(false);
     HOST_WAKE.set(None);
-    if !matches!(LOAD_STATE.get(), DiffOverviewLoadState::Ready | DiffOverviewLoadState::Failed { stale: true }) {
-        LOAD_STATE.set(DiffOverviewLoadState::Idle);
+    if matches!(LOAD_STATE.get(), DiffOverviewLoadState::Failed { stale: false }) {
+        RETRY_ON_MOUNT.set(true);
     }
 }
 
@@ -265,7 +265,7 @@ fn request_retry() {
     }
 }
 
-pub(super) fn on_width_ready() {
+pub(super) fn on_eligible_ready() {
     if HOOKS.get().is_some() { return; }
     match LOAD_STATE.get() {
         DiffOverviewLoadState::Idle => { DEFERRED_RENDERED.set(true); request_load(); }
@@ -278,10 +278,10 @@ pub(super) fn on_width_ready() {
     }
 }
 
-fn on_spacer_mount(measured: bool) {
+fn on_spacer_mount(eligible_now: bool) {
     if HOOKS.get().is_some() { return; }
     ACTIVE_MOUNTS.set(ACTIVE_MOUNTS.get().saturating_add(1));
-    if measured
+    if eligible_now
         && matches!(LOAD_STATE.get(), DiffOverviewLoadState::Failed { stale: false })
         && RETRY_ON_MOUNT.replace(false)
     {
@@ -312,47 +312,78 @@ fn build_spacer(p: &Pal, root_key: &str, sticky_cap: bool, collapsed: bool) -> E
     rail.w(RAIL_W).h_full().children(cap).child(track)
 }
 
+// One-shot host-width seed when a fresh `DiffOverview` attaches to an already-mounted host key
+// (e.g. `std::mem::replace` on Review refresh, where unchanged geometry suppresses `on_layout_tx`).
+fn seed_host_width(doc: &DiffDocState, root_key: &str) -> f32 {
+    let view_w = doc.overview.view_w.get();
+    if view_w > 0.0 { return view_w; }
+    if let Some(w) = with_prefixed_key(root_key, "-overview-host", |hk| rune::memo::layout_with(hk, |r| r[2]))
+        && w.is_finite()
+        && w > 0.0
+    {
+        doc.overview.view_w.set(w);
+        return w;
+    }
+    view_w
+}
+
 #[inline(never)]
 fn build_unloaded_rail(doc: &DiffDocState, p: &Pal, root_key: &str, sticky_cap: bool) -> Option<(El, bool)> {
     let total = state_ops::row_count(&doc.state);
     if total < MIN_OVERVIEW_ROWS {
-        doc.overview.awaiting_width.set(false);
+        doc.overview.viewport.clear_gate();
         return None;
     }
     let vis = state_ops::visible_rows(&doc.state);
-    if !vis.is_empty() && vis.start == 0 && vis.end >= total {
-        doc.overview.awaiting_width.set(false);
+    let overflow_confirmed = if vis.is_empty() {
+        // `DiffState::show_only` and fresh documents reset `visible_rows` to `0..0`; wait for
+        // `on_visible_rows_changed` / `on_scroll` to confirm overflow before fetching.
+        doc.overview.overflowing.set(None);
+        false
+    } else if vis.start == 0 && vis.end >= total {
+        doc.overview.overflowing.set(Some(false));
+        doc.overview.viewport.clear_gate();
         return None;
-    }
-    let view_w = doc.overview.view_w.get();
+    } else {
+        doc.overview.overflowing.set(Some(true));
+        true
+    };
+    let view_w = seed_host_width(doc, root_key);
     if view_w > 0.0 && view_w < MIN_VIEW_W {
-        doc.overview.awaiting_width.set(false);
+        doc.overview.viewport.clear_gate();
         return None;
     }
     let state = LOAD_STATE.get();
     if matches!(state, DiffOverviewLoadState::Ready | DiffOverviewLoadState::Failed { stale: true }) {
-        doc.overview.awaiting_width.set(false);
+        doc.overview.viewport.clear_gate();
         return None;
     }
-    let measured = view_w >= MIN_VIEW_W;
-    doc.overview.awaiting_width.set(!measured);
+    let wide = view_w >= MIN_VIEW_W;
+    let eligible_now = wide && overflow_confirmed;
+    if eligible_now {
+        doc.overview.viewport.clear_gate();
+    } else {
+        doc.overview.viewport.arm_gate(wide, overflow_confirmed);
+    }
     subscribe_ready();
     DEFERRED_RENDERED.set(true);
     let collapsed = match state {
-        DiffOverviewLoadState::Idle => { if measured { request_load(); } false }
+        DiffOverviewLoadState::Idle => { if eligible_now { request_load(); } false }
         DiffOverviewLoadState::Loading => false,
         DiffOverviewLoadState::Failed { stale: false } => {
-            let retrying = RETRY_REQ.get() || (measured && RETRY_ON_MOUNT.replace(false)) || (!measured && RETRY_ON_MOUNT.get());
-            if retrying && measured { request_retry(); }
+            let retrying = RETRY_REQ.get()
+                || (eligible_now && RETRY_ON_MOUNT.replace(false))
+                || (!eligible_now && RETRY_ON_MOUNT.get());
+            if retrying && eligible_now { request_retry(); }
             !retrying
         }
         DiffOverviewLoadState::Failed { stale: true } | DiffOverviewLoadState::Ready => true,
     };
-    Some((build_spacer(p, root_key, sticky_cap, collapsed), measured))
+    Some((build_spacer(p, root_key, sticky_cap, collapsed), eligible_now))
 }
 
-fn wire_spacer_lifecycle<S: 'static>(rail: El, measured: bool) -> El {
-    let rail = if measured {
+fn wire_spacer_lifecycle<S: 'static>(rail: El, eligible_now: bool) -> El {
+    let rail = if eligible_now {
         rail.on_mount(|_: &mut S, tx: &mut Tx| { tx.live_only(); on_spacer_mount(true); })
     } else {
         rail.on_mount(|_: &mut S, tx: &mut Tx| { tx.live_only(); on_spacer_mount(false); })
