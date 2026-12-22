@@ -7,8 +7,6 @@
 //! `TerminalSession` drop glue stay out of `app_bg.wasm`. On native desktop and unsplit `-Dev`
 //! web builds, [`ready_module`] returns the eagerly built `Copy` vtable synchronously in zero frames.
 
-#[cfg(target_arch = "wasm32")]
-mod overlays;
 mod vtable;
 
 pub(crate) use self::vtable::TerminalSurfaceModule;
@@ -136,8 +134,6 @@ pub(crate) struct TerminalSurfaceSplit {
     pending_persisted_server: Option<String>,
     pending_connections: u32,
     failure_toast_shown: bool,
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    waker: Option<Waker>,
     phase: LoadPhase,
 }
 
@@ -149,8 +145,6 @@ impl Default for TerminalSurfaceSplit {
             pending_persisted_server: None,
             pending_connections: 0,
             failure_toast_shown: false,
-            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-            waker: None,
             phase: LoadPhase::Idle,
         }
     }
@@ -158,10 +152,6 @@ impl Default for TerminalSurfaceSplit {
 
 impl TerminalSurfaceSplit {
     pub(crate) fn set_waker(&mut self, waker: Waker) {
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            self.waker = Some(waker.clone());
-        }
         self.slot.set_waker(waker);
     }
 
@@ -192,8 +182,6 @@ fn eager_module() -> TerminalSurfaceModule {
 /// Synchronously initializes hooks and `TERMINAL` state on native desktop and unsplit `-Dev` builds.
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) fn init_eager(s: &mut App) {
-    #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
-    overlays::install_eager();
     let m = eager_module();
     (m.init_state)(s);
     s.kernel.slots.get_or_default_mut_untracked(&TERMINAL_SURFACE_SPLIT).phase = LoadPhase::Initialized;
@@ -203,7 +191,10 @@ pub(super) fn register_global_hooks() {
     let _ = PERSIST_FLUSH.set(feat::persist::flush);
     let _ = SET_CUSTOM_FONT.set(feat::set_custom_font);
     #[cfg(target_arch = "wasm32")]
-    feat::split_bridge::install_core_for::<App>();
+    {
+        feat::split_bridge::install_core_for::<App>();
+        feat::split_bridge::install_for::<App>();
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -225,7 +216,6 @@ pub(crate) fn split_needs_poll(s: &App) -> bool {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         s.kernel.slots.try_untracked(&TERMINAL_SURFACE_SPLIT).is_some_and(TerminalSurfaceSplit::needs_poll)
-            || overlays::needs_poll()
     }
 }
 
@@ -315,19 +305,11 @@ fn retain_pending(s: &mut App, reason: &str, mut keep: impl FnMut(&PendingTermin
 /// Cancels all pending terminal open/show/select actions, rejecting queued `OpenAsync` promises.
 pub(crate) fn cancel_pending_opens(s: &mut App, reason: &str) {
     let _ = retain_pending(s, reason, |a| !a.is_open_or_show());
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    overlays::cancel_ephemeral(s, None);
 }
 
 /// Cancels pending opens on Escape when no other overlay/layer consumed it.
 pub(crate) fn cancel_on_escape(s: &mut App) -> bool {
-    let cancelled = retain_pending(s, "Terminal open cancelled", |a| !a.is_open_or_show()) > 0;
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    {
-        cancelled || overlays::cancel_on_escape(s)
-    }
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    cancelled
+    retain_pending(s, "Terminal open cancelled", |a| !a.is_open_or_show()) > 0
 }
 
 /// Cancels all pending terminal actions tied to a removed/replaced server.
@@ -340,8 +322,6 @@ pub(crate) fn cancel_for_server(s: &mut App, key: &ServerKey, reason: &str) {
         }
         st.clear_requested_if_idle();
     }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    overlays::cancel_for_server(s, key);
 }
 
 /// Drops pending opens for a closing terminal tab and queues its close if the chunk is loading/restoring.
@@ -450,15 +430,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             Outcome::Ready { became_ready, module: m, persisted, conns, actions } => {
                 if became_ready {
                     (m.init_state)(s);
-                    if let Some(waker) = s
-                        .kernel
-                        .slots
-                        .try_get_mut_untracked(&TERMINAL_SURFACE_SPLIT)
-                        .and_then(|st| st.waker.take())
-                        .or_else(|| rune::Tracked::untracked(&s.waker).clone())
-                    {
-                        overlays::setup_waker(s, waker);
-                    }
                     crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
                 }
                 if conns > 0 { (m.bump_connections)(s, conns); }
@@ -496,10 +467,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 pub(crate) fn poll_system(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = poll(s, tx);
     if let Some(m) = ready_module(s) {
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            changed |= overlays::poll_if_requested(s, tx);
-        }
         changed |= (m.poll_panel)(s, tx);
     }
     changed
@@ -563,8 +530,6 @@ pub(crate) fn render_overlay(s: &App, cx: &mut Cx<App>, which: TerminalOverlay) 
 }
 pub(crate) fn dismiss_overlay(s: &mut App, tx: &mut Tx, which: TerminalOverlay) {
     if let Some(m) = ready_module(s) { (m.dismiss_overlay)(s, tx, which); }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    overlays::on_close_if_idle(s, Some(tx));
 }
 pub(crate) fn is_quiet(s: &App) -> bool { !split_needs_poll(s) && ready_module(s).is_none_or(|m| (m.is_quiet)(s)) }
 pub(crate) fn is_dirty(s: &App) -> bool { split_needs_poll(s) || ready_module(s).is_some_and(|m| (m.is_dirty)(s)) }
