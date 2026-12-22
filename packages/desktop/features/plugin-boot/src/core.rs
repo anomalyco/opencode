@@ -109,6 +109,8 @@ pub fn setup(host: &mut dyn PluginBootHost, waker: Waker) {
     if start_now && let Some(plan) = first {
         host.run(BootAction::BootAppHalves(plan.app_only));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    precompile_deferred_browser(host, known);
     // A desktop side panel open on New tab lists the sleeping built-ins' entries from their
     // records (`first_screen`): those go to sleep before this frame, not after it.
     if !host.query(HostQuery::Narrow)
@@ -201,6 +203,51 @@ fn start_later(host: &mut dyn PluginBootHost) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn is_headless_sync(host: &dyn PluginBootHost) -> bool {
     host.query(HostQuery::Headless) && !host.query(HostQuery::Realtime)
+}
+
+/// When `"browser"` stays deferred in `boot.later()` while the active session displays a visible
+/// `browser:*` tab on a live native window, adopts its cached dormant record (if records are
+/// known) and kicks off off-thread precompilation in parallel with frame 0 layout/paint.
+#[cfg(not(target_arch = "wasm32"))]
+fn precompile_deferred_browser(host: &mut dyn PluginBootHost, known: bool) {
+    if host.query(HostQuery::Headless)
+        || host.query(HostQuery::SettingsOpen)
+        || !host.boot(ReadMode::Untracked).later().iter().any(|f| f.manifest.id == "browser")
+    {
+        return;
+    }
+    let Some(sid) = host.text(TextQuery::ActiveSessionId).map(str::to_owned) else {
+        return;
+    };
+    if !host
+        .string_list(StringListQuery::VisibleTabPlugins(&sid))
+        .iter()
+        .any(|id| id == "browser")
+    {
+        return;
+    }
+    // `precompile::start` only compiles entries already listed as `Life::Dormant`, so doze
+    // `"browser"` from its cached record without starting its VM when records are known.
+    if known && !host.query(HostQuery::PluginsEager) {
+        let queued = host.boot_mut().take_later();
+        let mut keep = Vec::with_capacity(queued.len());
+        let mut to_doze = Vec::new();
+        for found in queued {
+            if found.manifest.id == "browser"
+                && let Some(record) =
+                    host.take_dormant_record(&found.manifest.id, &found.origin, found.tier)
+            {
+                to_doze.push((found, record));
+            } else {
+                keep.push(found);
+            }
+        }
+        host.boot_mut().set_later(keep);
+        for (found, record) in to_doze {
+            adopt_one(host, found, Some(record), None);
+        }
+    }
+    host.run(BootAction::PrecompileDormant("browser"));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

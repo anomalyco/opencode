@@ -1,9 +1,11 @@
 //! Side-strip and `SideState` panel helpers backing [`super::super::host::BrowserSurfaceHost`].
 
 use std::collections::HashSet;
+use std::sync::Mutex;
 
 use opencode_kit::servers::ServerKey;
-use rune::{Tracked, Tx};
+use opencode_ui::palette::Pal;
+use rune::{El, Tracked, Tx, col, el, row};
 use rustc_hash::FxHashMap;
 
 use crate::App;
@@ -12,13 +14,184 @@ use crate::panels::tabs::{
     session_tab_pane,
 };
 use crate::panels::{
-    CloseTabGuardEvent, SESSION_PANES, SIDE, SessionPane, SessionSideState, SessionTabs,
-    panel_key, split_panel_key,
+    CloseTabGuardEvent, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SESSION_PANES, SIDE,
+    SessionPane, SessionSideState, SessionTabs, panel_key, split_panel_key,
 };
+use crate::plugin_host::Life;
 
 use super::super::host::BrowserPaneTarget;
 use super::super::{BrowserPane, PLUGIN};
 use super::{from_session_pane, to_session_pane};
+
+/// Window ids (`Tracked::id(&app.plugins)`) with an in-flight one-shot fallback wake queued.
+static BROWSER_FALLBACK_WAKE: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+struct BrowserFallbackWakeGuard(u64);
+
+impl Drop for BrowserFallbackWakeGuard {
+    fn drop(&mut self) {
+        let mut pending = BROWSER_FALLBACK_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|&id| id != self.0);
+    }
+}
+
+fn schedule_browser_fallback_wake(app: &App) {
+    if !crate::headless() || crate::realtime() || crate::flag("--no-plugins") {
+        return;
+    }
+    let plugins = Tracked::untracked(&app.plugins);
+    if plugins.is_disabled(PLUGIN) {
+        return;
+    }
+    let can_wake = match plugins.find(PLUGIN).map(|i| &plugins.list[i]) {
+        Some(p) => matches!(p.life, Life::Dormant),
+        None => plugins.is_deferred(PLUGIN),
+    };
+    if !can_wake {
+        return;
+    }
+    let win = Tracked::id(&app.plugins);
+    {
+        let mut pending = BROWSER_FALLBACK_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.contains(&win) {
+            return;
+        }
+        pending.push(win);
+    }
+    let guard = BrowserFallbackWakeGuard(win);
+    app.later(Box::new(move |app: &mut App, _: &mut Tx| {
+        let _guard = guard;
+        let _ = crate::plugin_host::ensure_plugin_running(app, PLUGIN);
+    }));
+}
+
+fn browser_toolbar_skeleton(p: &Pal) -> El {
+    let pill = |key: &'static str| {
+        el().key(key).w(24.0).h(24.0).radius(6.0).fill(p.layer2).a11y_hidden()
+    };
+    col()
+        .key("browser-fallback-bar-frame")
+        .w_full()
+        .child(
+            row()
+                .key("browser-fallback-bar")
+                .w_full()
+                .h(35.0)
+                .px(12.0)
+                .gap(8.0)
+                .center_y()
+                .fill(p.bg_base)
+                .child(
+                    row()
+                        .gap(4.0)
+                        .center_y()
+                        .child(pill("browser-fallback-back"))
+                        .child(pill("browser-fallback-forward"))
+                        .child(pill("browser-fallback-reload")),
+                )
+                .child(
+                    el().key("browser-fallback-address")
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .h(24.0)
+                        .radius(6.0)
+                        .fill(p.layer2)
+                        .a11y_hidden(),
+                )
+                .child(pill("browser-fallback-options")),
+        )
+        .child(el().w_full().h(1.0).fill(p.border_muted).a11y_hidden())
+}
+
+impl App {
+    /// Whether the native pre-boot browser panel fallback should answer for `"browser"`.
+    /// Subscribes to `self.plugins` while active so `view_app` and `resolve_side_region`
+    /// re-render as soon as `"browser"` finishes booting or is disabled.
+    pub(crate) fn browser_panel_fallback_active(&self) -> bool {
+        if crate::flag("--no-plugins") {
+            return false;
+        }
+        let plugins = Tracked::untracked(&self.plugins);
+        if plugins.is_disabled(PLUGIN) {
+            return false;
+        }
+        let pending = match plugins.find(PLUGIN).map(|i| &plugins.list[i]) {
+            Some(p) => {
+                !p.running() && matches!(p.life, Life::Discovered | Life::Dormant | Life::Loading)
+            }
+            None => plugins.is_deferred(PLUGIN),
+        };
+        if !pending {
+            return false;
+        }
+        let _ = &*self.plugins;
+        true
+    }
+
+    /// Builds `PanelTabDesc` entries directly from `BrowserHost` while `"browser"` has not yet
+    /// finished booting, matching `plugins/browser/tabs.js` titles and icon.
+    pub(crate) fn browser_fallback_panel_list(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> {
+        let host = &self.workspace_panes.browser.host;
+        ctx.open_ids
+            .iter()
+            .map(|id| {
+                let title: String = match id
+                    .parse::<u64>()
+                    .ok()
+                    .and_then(|tab_id| host.tab(tab_id).map(|tab| (tab_id, tab)))
+                {
+                    Some((tab_id, _)) if self.browser_tab_unnamed(tab_id) => {
+                        opencode_i18n::t!("plugin.browser.tab.new").into()
+                    }
+                    Some((_, tab)) => tab.label(),
+                    None => opencode_i18n::t!("plugin.browser.tab.title").into(),
+                };
+                PanelTabDesc::new(id.as_str(), title)
+                    .icon(&rune_theme_opencode::icons::GLOBE)
+                    .group(PLUGIN)
+                    .fallback()
+            })
+            .collect()
+    }
+
+    /// Renders a lightweight 36 pt toolbar skeleton above the real native browser surface while
+    /// `"browser"` boots, queueing a one-shot wake on non-realtime headless multi-frame runs.
+    pub(crate) fn browser_fallback_panel_render(&self, p: &Pal, ctx: &PanelViewCtx<'_>) -> El {
+        if ctx.visible {
+            schedule_browser_fallback_wake(self);
+        }
+        let _panel_slot =
+            super::super::view::begin_panel_render(from_session_pane(ctx.pane), ctx.mobile);
+        let surface_id =
+            super::super::view::surface_instance_id(0, PLUGIN, "", Some("browser-page"));
+        let surface = ctx
+            .tab
+            .id
+            .parse::<u64>()
+            .ok()
+            .and_then(|tab_id| {
+                super::super::view::surface(self, p, surface_id, tab_id, ctx.env_scale)
+            })
+            .unwrap_or_else(|| col().key("browser-no-page").grow(1.0).w_full());
+        let toolbar = (!self.browser_unsupported()).then(|| browser_toolbar_skeleton(p));
+        col()
+            .key("browser-fallback-pane")
+            .w_full()
+            .h_full()
+            .fill(p.bg_base)
+            .children(toolbar)
+            .child(
+                col()
+                    .key("panel-body")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .clip_soft(0.0)
+                    .child(surface),
+            )
+    }
+}
 
 #[inline]
 fn pane_is_open(pane: SessionPane, side_open: bool, bottom_open: bool) -> bool {
