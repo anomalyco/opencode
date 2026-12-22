@@ -16,7 +16,7 @@ use crate::ghostty::encode::{KeyEncoder, MouseEncoder};
 use crate::ghostty::render::RenderScratch;
 use crate::ghostty::{self, CallbackState, OwnedTerminal, TerminalString};
 use crate::theme::TerminalTheme;
-use crate::types::{BgSpan, FindView, GridPoint, HyperlinkView, RenderedCell, ScrollOp, TerminalRow, VtEvent};
+use crate::types::{BgSpan, FindHit, FindView, GridPoint, HyperlinkView, RenderedCell, ScrollOp, TerminalRow, VtEvent};
 
 /// Standard `libghostty-vt` page size (`Page.layout(std_capacity).total_size` = 392 KiB).
 const GHOSTTY_STD_PAGE_BYTES: usize = 392 * 1024;
@@ -509,8 +509,8 @@ impl VtCore {
         self.trim_row_cache();
     }
 
-    /// Whether off-screen `row_cache`, row-extraction scratch buffers, an idle search handle, or
-    /// empty callback scratch queues hold reclaimable state.
+    /// Whether off-screen `row_cache`, row-extraction scratch buffers, cached find state, search
+    /// handles/scratch, or empty callback scratch queues hold reclaimable state.
     pub(crate) fn has_cached_rows(&self) -> bool {
         let cb = self.cb();
         !self.row_cache.is_empty()
@@ -519,7 +519,9 @@ impl VtCore {
             || self.bg_scratch.capacity() > 0
             || self.text_scratch.capacity() > 0
             || self.grapheme_overflow.capacity() > 0
+            || self.last_find.is_some()
             || self.term.has_idle_search()
+            || self.term.search_scratch_bytes() > 0
             || (cb.pty_writes.is_empty() && cb.pty_writes.capacity() > 0)
             || (cb.events.is_empty() && cb.events.capacity() > 0)
     }
@@ -605,7 +607,15 @@ impl VtCore {
                     .saturating_mul(std::mem::size_of::<BgSpan>()),
             )
             .saturating_add(self.text_scratch.capacity())
-            .saturating_add(self.grapheme_overflow.capacity());
+            .saturating_add(self.grapheme_overflow.capacity())
+            .saturating_add(self.last_find.as_ref().map_or(0, |cached| {
+                cached
+                    .view
+                    .hits
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<FindHit>())
+            }))
+            .saturating_add(self.term.search_scratch_bytes());
         debug_assert_eq!(
             self.row_cache_bytes,
             self.row_cache

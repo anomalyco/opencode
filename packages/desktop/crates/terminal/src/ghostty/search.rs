@@ -7,17 +7,20 @@ use std::ptr::NonNull;
 use super::{OwnedRaw, OwnedTerminal, SelectionRef};
 use crate::ffi::{self, *};
 
-/// Maximum retained `GhosttySelection` scratch capacity kept across needle changes.
+/// Maximum retained `GhosttySelection` scratch capacity kept across snapshots and needle changes.
 const MAX_SCRATCH_CAP: usize = 1024;
 
-/// Inputs that uniquely determine the result of `ffi::ghostty_search_run`.
+/// Inputs that uniquely determine the result of `ffi::ghostty_search_run`, including viewport
+/// position because `libghostty-vt` computes viewport matches during the last run feed.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct SearchRunKey {
+pub(super) struct SearchRunKey {
     written: u64,
     search_gen: u64,
     grid_gen: u64,
     cols: u16,
     rows: u16,
+    scrollbar_offset: u64,
+    scrollbar_total: u64,
 }
 
 /// Typed owning handle for a `GhosttySearch` created via `ghostty_search_new`.
@@ -62,21 +65,29 @@ impl SearchHandle {
             scratch.resize(cap, GhosttySelection::default());
         }
         let (rc, count) = self.read_viewport_matches(scratch);
-        if rc == GHOSTTY_SUCCESS {
+        let ok = if rc == GHOSTTY_SUCCESS {
             scratch.truncate(count.min(scratch.len()));
-            return true;
-        }
-        scratch.clear();
-        if rc == GHOSTTY_OUT_OF_SPACE && count > 0 {
-            scratch.resize(count, GhosttySelection::default());
-            let (rc2, filled) = self.read_viewport_matches(scratch);
-            if rc2 == GHOSTTY_SUCCESS {
-                scratch.truncate(filled.min(scratch.len()));
-                return true;
-            }
+            true
+        } else {
             scratch.clear();
+            if rc == GHOSTTY_OUT_OF_SPACE && count > 0 {
+                scratch.resize(count, GhosttySelection::default());
+                let (rc2, filled) = self.read_viewport_matches(scratch);
+                if rc2 == GHOSTTY_SUCCESS {
+                    scratch.truncate(filled.min(scratch.len()));
+                    true
+                } else {
+                    scratch.clear();
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if scratch.capacity() > MAX_SCRATCH_CAP && scratch.len() <= MAX_SCRATCH_CAP {
+            scratch.shrink_to(MAX_SCRATCH_CAP);
         }
-        false
+        ok
     }
 }
 
@@ -264,6 +275,17 @@ impl OwnedTerminal {
         matches!(self.search, SearchState::Idle { .. })
     }
 
+    /// Approximate Rust-heap bytes retained by the active search's viewport-match scratch buffer.
+    #[inline]
+    pub(crate) fn search_scratch_bytes(&self) -> usize {
+        match &self.search {
+            SearchState::Active { scratch, .. } => scratch
+                .capacity()
+                .saturating_mul(std::mem::size_of::<GhosttySelection>()),
+            SearchState::Uninit | SearchState::Idle { .. } => 0,
+        }
+    }
+
     /// Frees an inactive (`Idle`) `GhosttySearch` handle so idle terminals release its C buffers.
     /// Active searches remain attached.
     pub(crate) fn release_idle_search(&mut self) {
@@ -330,15 +352,18 @@ impl OwnedTerminal {
         }
     }
 
-    /// Catches the live search up with the terminal when `(written, grid_gen, cols, rows)` or
-    /// `search_gen` changed, then returns a lifetime-bound view over the current totals, selected
-    /// match, and viewport matches backed by the search state's reusable scratch buffer.
+    /// Catches the live search up with the terminal when `(written, search_gen, grid_gen, cols,
+    /// rows, scrollbar_offset, scrollbar_total)` changed, then returns a lifetime-bound view over
+    /// the current totals, selected match, and viewport matches backed by the reusable scratch
+    /// buffer.
     pub(crate) fn find_snapshot(
         &mut self,
         written: u64,
         grid_gen: u64,
         cols: u16,
         rows: u16,
+        scrollbar_offset: u64,
+        scrollbar_total: u64,
     ) -> Option<SearchSnapshot<'_>> {
         let SearchState::Active {
             handle,
@@ -356,6 +381,8 @@ impl OwnedTerminal {
             grid_gen,
             cols,
             rows,
+            scrollbar_offset,
+            scrollbar_total,
         };
         let need_run = *last_run != Some(run_key);
         let mut total = 0usize;
@@ -384,10 +411,11 @@ impl OwnedTerminal {
             ) == GHOSTTY_SUCCESS;
             (ran_ok, has_index, has_selected)
         };
-        if need_run && ran_ok {
-            *last_run = Some(run_key);
-        }
         let matches_ok = handle.fill_viewport_matches(scratch);
+        let complete = ran_ok && matches_ok;
+        // Record `last_run` only after both the run and viewport-match read succeed; on read
+        // failure `libghostty-vt` can drop internal results and needs a fresh feed to recover.
+        *last_run = complete.then_some(run_key);
         let term: &OwnedTerminal = self;
         let viewport_matches = match &term.search {
             SearchState::Active { scratch, .. } => scratch.as_slice(),
@@ -399,7 +427,7 @@ impl OwnedTerminal {
             selected_index: has_index.then_some(index),
             selected_match: has_selected.then_some(selected),
             viewport_matches,
-            complete: ran_ok && matches_ok,
+            complete,
         })
     }
 }

@@ -12,11 +12,15 @@ use crate::types::{FindHit, FindView};
 impl VtCore {
     /// Starts finding `needle` (ASCII letters match either case), or stops with `None` or "".
     pub fn find(&mut self, needle: Option<&str>) {
-        self.last_find = None;
+        let had_find_heap = self.last_find.take().is_some_and(|c| c.view.hits.capacity() > 0);
+        let prev_scratch = self.term.search_scratch_bytes();
         self.snapshot_dirty = SnapshotDirty::Dirty;
         if self.term.find_set_needle(needle) {
             // The newest match is the one to show first, as a find bar opened at the prompt does.
             self.find_step(true);
+        }
+        if had_find_heap || self.term.search_scratch_bytes() != prev_scratch {
+            self.cache_bytes_dirty = true;
         }
     }
 
@@ -24,7 +28,9 @@ impl VtCore {
     /// and scrolls it into view.
     pub fn find_step(&mut self, older: bool) {
         if self.term.find_select(older) {
-            self.last_find = None;
+            if self.last_find.take().is_some_and(|c| c.view.hits.capacity() > 0) {
+                self.cache_bytes_dirty = true;
+            }
             self.snapshot_dirty = SnapshotDirty::Dirty;
         }
     }
@@ -39,7 +45,9 @@ impl VtCore {
         scroll_total: u64,
     ) -> Option<FindView> {
         let Some(search_gen) = self.term.find_gen() else {
-            self.last_find = None;
+            if self.last_find.take().is_some_and(|c| c.view.hits.capacity() > 0) {
+                self.cache_bytes_dirty = true;
+            }
             return None;
         };
         let key = FindCacheKey {
@@ -56,7 +64,19 @@ impl VtCore {
         {
             return Some(cached.view.clone());
         }
-        let Some(snap) = self.term.find_snapshot(self.written, self.grid_gen, cols, rows) else {
+        let prev_find_cap = self.last_find.as_ref().map_or(0, |c| c.view.hits.capacity());
+        let prev_scratch = self.term.search_scratch_bytes();
+        let Some(snap) = self.term.find_snapshot(
+            self.written,
+            self.grid_gen,
+            cols,
+            rows,
+            scroll_offset,
+            scroll_total,
+        ) else {
+            if prev_find_cap > 0 || self.term.search_scratch_bytes() != prev_scratch {
+                self.cache_bytes_dirty = true;
+            }
             self.last_find = None;
             return None;
         };
@@ -89,7 +109,12 @@ impl VtCore {
             selected: snap.selected_index(),
             hits,
         };
-        self.last_find = complete.then(|| CachedFind { key, view: view.clone() });
+        let next_find = complete.then(|| CachedFind { key, view: view.clone() });
+        let next_find_cap = next_find.as_ref().map_or(0, |c| c.view.hits.capacity());
+        self.last_find = next_find;
+        if next_find_cap != prev_find_cap || self.term.search_scratch_bytes() != prev_scratch {
+            self.cache_bytes_dirty = true;
+        }
         Some(view)
     }
 }
