@@ -35,7 +35,7 @@ use crate::types::{
     KeyInput, MouseInput, ScrollOp, SelectionOp, TerminalRow, TerminalSnapshot, VtEvent,
 };
 
-pub(crate) use self::host::{ensure_loaded, status, subscribe};
+pub(crate) use self::host::{ensure_loaded, status, subscribe, total_guest_scratch_bytes};
 pub(crate) use self::state::{FrameCap, LoadStatus};
 
 const KEEP_SCRATCH_CAP: usize = 64 * 1024;
@@ -110,6 +110,11 @@ impl WasmVtCore {
     /// run out of memory, or emitted malformed wire bytes.
     pub(crate) fn failed_error(&self) -> Option<&'static str> {
         self.inst.is_poisoned().then_some(ENGINE_FAILED)
+    }
+
+    /// Bytes currently held by this instance's reusable 64 KiB guest staging slab (off host heap).
+    pub fn guest_scratch_bytes(&self) -> usize {
+        self.inst.scratch_bytes()
     }
 
     fn read_required_out(&self, len: Option<i32>) -> Vec<u8> {

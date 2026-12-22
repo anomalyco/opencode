@@ -40,11 +40,11 @@ extern "C" {
 }
 
 // Thin, stateless JS bridge: all loader/timeout lifecycle stays in Rust (`ModuleMachine`,
-// `FetchTimeoutGuard`). `fetchAndCompileWasm` reads the bounded response directly on the JS heap
-// (zero-copy when the stream delivers a single chunk) and compiles via `WebAssembly.compile`
-// regardless of `Content-Type` (still rejecting HTML). The `call*`, `writeGuest`, and `readGuest`
-// wrappers pass primitive Wasm scalars without per-argument `JsValue` boxing and re-read
-// `memory.buffer` on every access so `memory.grow` can never expose a detached `ArrayBuffer`.
+// `FetchTimeoutGuard`). `fetchWasmBytes` reads the bounded response directly on the JS heap
+// (zero-copy for single-chunk streams) and returns an opaque `Uint8Array` so Rust can drop
+// `FetchTimeoutGuard` before calling `compileWasmBytes`. The `call*`, `writeGuest`,
+// `resolveOutPtr`, and `readGuest` wrappers pass primitive Wasm scalars without per-argument
+// `JsValue` boxing and re-read `memory.buffer` on every access across `memory.grow`.
 #[wasm_bindgen(inline_js = r#"
 function cancelQuiet(target) {
   if (!target || typeof target.cancel !== 'function') return;
@@ -53,43 +53,31 @@ function cancelQuiet(target) {
     if (p && typeof p.catch === 'function') p.catch(() => {});
   } catch {}
 }
-
-function releaseQuiet(reader) {
-  try {
-    reader.releaseLock();
-  } catch {}
-}
-
+function releaseQuiet(reader) { try { reader.releaseLock(); } catch {} }
 function isHtmlMime(headers) {
   let raw;
-  try {
-    raw = headers.get('content-type');
-  } catch {
-    return false;
-  }
+  try { raw = headers.get('content-type'); } catch { return false; }
   if (raw === null) return false;
   const semi = raw.indexOf(';');
   const mime = (semi < 0 ? raw : raw.slice(0, semi)).trim().toLowerCase();
   return mime === 'text/html' || mime === 'application/xhtml+xml';
 }
-
 function exceedsDeclaredLength(headers, maxBytes) {
   let raw;
-  try {
-    raw = headers.get('content-length');
-  } catch {
-    return false;
-  }
+  try { raw = headers.get('content-length'); } catch { return false; }
   if (raw === null) return false;
+  const limit = BigInt(maxBytes);
   const parts = raw.split(',');
   for (let i = 0; i < parts.length; i++) {
     const s = parts[i].trim();
-    if (/^\d+$/.test(s) && Number(s) > maxBytes) return true;
+    if (!/^\+?[0-9]+$/.test(s)) continue;
+    const val = BigInt(s);
+    if (val <= 18446744073709551615n && val > limit) return true;
   }
   return false;
 }
-
-export async function readResponseBounded(response, maxBytes, signal) {
+async function readResponseBounded(response, maxBytes, controller) {
+  const signal = controller ? controller.signal : undefined;
   if (signal && signal.aborted) {
     cancelQuiet(response.body);
     return null;
@@ -97,66 +85,39 @@ export async function readResponseBounded(response, maxBytes, signal) {
   const body = response.body;
   if (!body) {
     let buf;
-    try {
-      buf = await response.arrayBuffer();
-    } catch {
-      return null;
-    }
-    if ((signal && signal.aborted) || !(buf instanceof ArrayBuffer) || buf.byteLength > maxBytes) {
-      return null;
-    }
+    try { buf = await response.arrayBuffer(); } catch { return null; }
+    if ((signal && signal.aborted) || !(buf instanceof ArrayBuffer) || buf.byteLength > maxBytes) return null;
     return new Uint8Array(buf);
   }
   let reader;
-  try {
-    reader = body.getReader();
-  } catch {
-    return null;
-  }
-  let cancelled = false;
-  const cancelOnce = () => {
-    if (cancelled) return;
-    cancelled = true;
-    cancelQuiet(reader);
-  };
-  if (signal) signal.addEventListener('abort', cancelOnce, { once: true });
+  try { reader = body.getReader(); } catch { return null; }
+  const onAbort = () => cancelQuiet(reader);
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
   const chunks = [];
   let total = 0;
   try {
     for (;;) {
-      if (signal && signal.aborted) {
-        cancelOnce();
-        return null;
-      }
-      let step;
-      try {
-        step = await reader.read();
-      } catch {
-        cancelOnce();
-        return null;
-      }
-      if (signal && signal.aborted) {
-        cancelOnce();
-        return null;
-      }
+      if (signal && signal.aborted) return null;
+      const step = await reader.read();
+      if (signal && signal.aborted) return null;
       if (step && step.done) break;
       const value = step ? step.value : undefined;
       if (value === undefined || value === null) continue;
-      if (!(value instanceof Uint8Array)) {
-        cancelOnce();
-        return null;
-      }
+      if (!(value instanceof Uint8Array)) throw new Error('non-bytes');
       const n = value.byteLength;
       if (n === 0) continue;
       if (n > maxBytes - total) {
-        cancelOnce();
-        return null;
+        if (controller) controller.abort();
+        throw new Error('overflow');
       }
       total += n;
       chunks.push(value);
     }
+  } catch {
+    if (!(signal && signal.aborted)) cancelQuiet(reader);
+    return null;
   } finally {
-    if (signal) signal.removeEventListener('abort', cancelOnce);
+    if (signal) signal.removeEventListener('abort', onAbort);
     releaseQuiet(reader);
   }
   if (chunks.length === 0) return new Uint8Array(0);
@@ -164,58 +125,39 @@ export async function readResponseBounded(response, maxBytes, signal) {
   const out = new Uint8Array(total);
   let at = 0;
   for (let i = 0; i < chunks.length; i++) {
-    const chunk = chunks[i];
-    out.set(chunk, at);
-    at += chunk.byteLength;
+    out.set(chunks[i], at);
+    at += chunks[i].byteLength;
   }
   return out;
 }
-
-export async function fetchAndCompileWasm(url, minBytes, maxBytes, controller) {
+export async function fetchWasmBytes(url, minBytes, maxBytes, controller) {
   const signal = controller ? controller.signal : undefined;
   if (signal && signal.aborted) return null;
   const init = signal ? { method: 'GET', mode: 'cors', signal } : { method: 'GET', mode: 'cors' };
   let response;
-  try {
-    response = await fetch(url, init);
-  } catch {
-    return null;
-  }
-  if (signal && signal.aborted) {
-    cancelQuiet(response.body);
-    return null;
-  }
-  if (!response.ok) {
-    cancelQuiet(response.body);
-    return null;
-  }
+  try { response = await fetch(url, init); } catch { return null; }
+  if (signal && signal.aborted) { cancelQuiet(response.body); return null; }
+  if (!response.ok) { cancelQuiet(response.body); return null; }
   if (isHtmlMime(response.headers) || exceedsDeclaredLength(response.headers, maxBytes)) {
     if (controller) controller.abort();
     cancelQuiet(response.body);
     return null;
   }
-  const bytes = await readResponseBounded(response, maxBytes, signal);
-  if (!bytes) {
-    if (controller && !(signal && signal.aborted)) controller.abort();
-    return null;
-  }
+  const bytes = await readResponseBounded(response, maxBytes, controller);
   if (
+    !bytes ||
     bytes.byteLength < minBytes ||
     bytes.byteLength < 4 ||
     bytes[0] !== 0x00 ||
     bytes[1] !== 0x61 ||
     bytes[2] !== 0x73 ||
     bytes[3] !== 0x6d
-  ) {
-    return null;
-  }
-  try {
-    return await WebAssembly.compile(bytes);
-  } catch {
-    return null;
-  }
+  ) return null;
+  return bytes;
 }
-
+export async function compileWasmBytes(bytes) {
+  try { return await WebAssembly.compile(bytes); } catch { return null; }
+}
 export function writeGuest(memory, ptr, src) {
   const buf = memory.buffer;
   const p = ptr >>> 0;
@@ -224,22 +166,15 @@ export function writeGuest(memory, ptr, src) {
   new Uint8Array(buf, p, n).set(src);
   return true;
 }
-
 export function resolveOutPtr(memory, outPtrFn, len) {
   let raw;
-  try {
-    raw = outPtrFn();
-  } catch {
-    return -1;
-  }
+  try { raw = outPtrFn(); } catch { return -1; }
   if ((raw | 0) !== raw) return -1;
   const buf = memory.buffer;
   const p = raw >>> 0;
   const n = len >>> 0;
-  if (p > buf.byteLength || n > buf.byteLength - p) return -1;
-  return p;
+  return p > buf.byteLength || n > buf.byteLength - p ? -1 : p;
 }
-
 export function readGuest(memory, ptr, dst) {
   const buf = memory.buffer;
   const p = ptr >>> 0;
@@ -248,43 +183,21 @@ export function readGuest(memory, ptr, dst) {
   dst.set(new Uint8Array(buf, p, n));
   return true;
 }
-
-export function call0I32(f) {
-  try { const n = f(); return (n | 0) === n ? n : NaN; } catch { return NaN; }
-}
-export function call1I32(f, a0) {
-  try { const n = f(a0); return (n | 0) === n ? n : NaN; } catch { return NaN; }
-}
-export function call2I32(f, a0, a1) {
-  try { const n = f(a0, a1); return (n | 0) === n ? n : NaN; } catch { return NaN; }
-}
-export function call3F64I32(f, a0, a1, a2) {
-  try { const n = f(a0, a1, a2); return (n | 0) === n ? n : NaN; } catch { return NaN; }
-}
-export function callVoid0(f) {
-  try { f(); return true; } catch { return false; }
-}
-export function callVoid1(f, a0) {
-  try { f(a0); return true; } catch { return false; }
-}
-export function callVoid2(f, a0, a1) {
-  try { f(a0, a1); return true; } catch { return false; }
-}
-export function callVoid3(f, a0, a1, a2) {
-  try { f(a0, a1, a2); return true; } catch { return false; }
-}
-export function callVoid4(f, a0, a1, a2, a3) {
-  try { f(a0, a1, a2, a3); return true; } catch { return false; }
-}
+export function call0I32(f) { try { const n = f(); return (n | 0) === n ? n : NaN; } catch { return NaN; } }
+export function call1I32(f, a0) { try { const n = f(a0); return (n | 0) === n ? n : NaN; } catch { return NaN; } }
+export function call2I32(f, a0, a1) { try { const n = f(a0, a1); return (n | 0) === n ? n : NaN; } catch { return NaN; } }
+export function call3F64I32(f, a0, a1, a2) { try { const n = f(a0, a1, a2); return (n | 0) === n ? n : NaN; } catch { return NaN; } }
+export function callVoid0(f) { try { f(); return true; } catch { return false; } }
+export function callVoid1(f, a0) { try { f(a0); return true; } catch { return false; } }
+export function callVoid2(f, a0, a1) { try { f(a0, a1); return true; } catch { return false; } }
+export function callVoid3(f, a0, a1, a2) { try { f(a0, a1, a2); return true; } catch { return false; } }
+export function callVoid4(f, a0, a1, a2, a3) { try { f(a0, a1, a2, a3); return true; } catch { return false; } }
 "#)]
 extern "C" {
-    #[wasm_bindgen(js_name = fetchAndCompileWasm)]
-    fn fetch_and_compile_wasm(
-        url: &str,
-        min_bytes: u32,
-        max_bytes: u32,
-        controller: Option<&AbortController>,
-    ) -> Promise;
+    #[wasm_bindgen(js_name = fetchWasmBytes)]
+    fn fetch_wasm_bytes(url: &str, min_bytes: u32, max_bytes: u32, controller: Option<&AbortController>) -> Promise;
+    #[wasm_bindgen(js_name = compileWasmBytes)]
+    fn compile_wasm_bytes(bytes: &JsValue) -> Promise;
     #[wasm_bindgen(js_name = writeGuest)]
     fn write_guest_js(memory: &WebAssembly::Memory, ptr: u32, src: &[u8]) -> bool;
     #[wasm_bindgen(js_name = resolveOutPtr)]
@@ -314,6 +227,20 @@ extern "C" {
 thread_local! {
     static LOADER: RefCell<ModuleMachine<WebAssembly::Module>> = const { RefCell::new(ModuleMachine::new()) };
     static WAITERS: RefCell<Vec<Weak<SocketWait>>> = const { RefCell::new(Vec::new()) };
+    static LIVE_GUEST_SCRATCH_BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn record_scratch_alloc() {
+    LIVE_GUEST_SCRATCH_BYTES.with(|c| c.set(c.get().saturating_add(GUEST_SCRATCH_CAP as usize)));
+}
+
+fn record_scratch_free() {
+    LIVE_GUEST_SCRATCH_BYTES.with(|c| c.set(c.get().saturating_sub(GUEST_SCRATCH_CAP as usize)));
+}
+
+/// Total bytes held in live per-instance 64 KiB `terminal.wasm` guest scratch slabs.
+pub(crate) fn total_guest_scratch_bytes() -> usize {
+    LIVE_GUEST_SCRATCH_BYTES.with(Cell::get)
 }
 
 /// Starts fetching `terminal.wasm` if unloaded or previously failed (explicit user/session retry),
@@ -471,14 +398,19 @@ fn validate_compiled_module(module: &WebAssembly::Module) -> bool {
 async fn fetch_and_compile(url: String) -> Option<WebAssembly::Module> {
     let window = web_sys::window()?;
     let timeout = FetchTimeoutGuard::new(&window, FETCH_TIMEOUT_MS);
-    let promise = fetch_and_compile_wasm(
+    let bytes_promise = fetch_wasm_bytes(
         &url,
         MIN_WASM_BYTES as u32,
         MAX_WASM_BYTES as u32,
         timeout.as_ref().map(|guard| &guard.controller),
     );
-    let module: WebAssembly::Module = JsFuture::from(promise).await.ok()?.dyn_into().ok()?;
+    let bytes = JsFuture::from(bytes_promise).await.ok()?;
     drop(timeout);
+    if bytes.is_null() || bytes.is_undefined() {
+        return None;
+    }
+    let module: WebAssembly::Module =
+        JsFuture::from(compile_wasm_bytes(&bytes)).await.ok()?.dyn_into().ok()?;
     validate_compiled_module(&module).then_some(module)
 }
 
@@ -541,6 +473,11 @@ pub(super) struct GuestInstance {
 impl Drop for GuestInstance {
     fn drop(&mut self) {
         self.release_scratch();
+        // Poisoned instances skip calling guest `dealloc`; the browser reclaims the entire
+        // linear memory once `WebAssembly.Instance` drops, so still clear the live byte tally.
+        if !matches!(self.scratch.replace(ScratchSlab::Empty), ScratchSlab::Empty) {
+            record_scratch_free();
+        }
     }
 }
 
@@ -620,23 +557,30 @@ impl Drop for GuestBuf<'_> {
 }
 
 impl GuestInstance {
-    pub(super) fn is_poisoned(&self) -> bool {
-        self.poisoned.get()
-    }
-
-    pub(super) fn poison(&self) {
-        self.poisoned.set(true);
-    }
+    pub(super) fn is_poisoned(&self) -> bool { self.poisoned.get() }
+    pub(super) fn poison(&self) { self.poisoned.set(true); }
 
     pub(super) fn has_scratch(&self) -> bool {
-        !matches!(self.scratch.get(), ScratchSlab::Empty)
+        !self.poisoned.get() && !matches!(self.scratch.get(), ScratchSlab::Empty)
+    }
+
+    pub(super) fn scratch_bytes(&self) -> usize {
+        match self.scratch.get() {
+            ScratchSlab::Empty => 0,
+            ScratchSlab::Idle { .. } | ScratchSlab::InUse => GUEST_SCRATCH_CAP as usize,
+        }
     }
 
     /// Frees the idle 64 KiB guest scratch slab on idle cache trim or instance drop.
     pub(super) fn release_scratch(&self) {
-        if let ScratchSlab::Idle { ptr } = self.scratch.get() {
+        if !self.poisoned.get()
+            && let ScratchSlab::Idle { ptr } = self.scratch.get()
+        {
             self.scratch.set(ScratchSlab::Empty);
-            if !self.poisoned.get() && !call_void2_js(&self.dealloc, ptr, GUEST_SCRATCH_CAP) {
+            if call_void2_js(&self.dealloc, ptr, GUEST_SCRATCH_CAP) {
+                record_scratch_free();
+            } else {
+                self.scratch.set(ScratchSlab::Idle { ptr });
                 self.poison();
             }
         }
@@ -645,10 +589,7 @@ impl GuestInstance {
     fn alloc_raw(&self, len: u32) -> Option<u32> {
         match decode_i32(call1_i32_js(&self.alloc, len)).map(|v| v as u32) {
             Some(ptr) if ptr != 0 => Some(ptr),
-            _ => {
-                self.poison();
-                None
-            }
+            _ => { self.poison(); None }
         }
     }
 
@@ -669,6 +610,7 @@ impl GuestInstance {
                 ScratchSlab::Empty => {
                     let ptr = self.alloc_raw(GUEST_SCRATCH_CAP)?;
                     self.scratch.set(ScratchSlab::InUse);
+                    record_scratch_alloc();
                     (BufKind::Scratch, ptr)
                 }
                 ScratchSlab::InUse => (BufKind::Owned, self.alloc_raw(len)?),
@@ -746,33 +688,23 @@ impl GuestInstance {
     }
 
     pub(super) fn call_void0(&self, f: &Function) {
-        if !self.poisoned.get() && !call_void0_js(f) {
-            self.poison();
-        }
+        if !self.poisoned.get() && !call_void0_js(f) { self.poison(); }
     }
 
     pub(super) fn call_void1(&self, f: &Function, a0: u32) {
-        if !self.poisoned.get() && !call_void1_js(f, a0) {
-            self.poison();
-        }
+        if !self.poisoned.get() && !call_void1_js(f, a0) { self.poison(); }
     }
 
     pub(super) fn call_void2(&self, f: &Function, a0: u32, a1: u32) {
-        if !self.poisoned.get() && !call_void2_js(f, a0, a1) {
-            self.poison();
-        }
+        if !self.poisoned.get() && !call_void2_js(f, a0, a1) { self.poison(); }
     }
 
     pub(super) fn call_void3(&self, f: &Function, a0: u32, a1: u32, a2: u32) {
-        if !self.poisoned.get() && !call_void3_js(f, a0, a1, a2) {
-            self.poison();
-        }
+        if !self.poisoned.get() && !call_void3_js(f, a0, a1, a2) { self.poison(); }
     }
 
     pub(super) fn call_void4(&self, f: &Function, a0: u32, a1: u32, a2: u32, a3: u32) {
-        if !self.poisoned.get() && !call_void4_js(f, a0, a1, a2, a3) {
-            self.poison();
-        }
+        if !self.poisoned.get() && !call_void4_js(f, a0, a1, a2, a3) { self.poison(); }
     }
 }
 
