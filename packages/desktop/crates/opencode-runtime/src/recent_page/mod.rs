@@ -193,7 +193,7 @@ pub fn listed_policy(incoming_len: usize, parked_zero_tab: bool) -> (PrunePolicy
 pub struct PreparedList {
     pub incoming_len: usize,
     pub verify: Vec<String>,
-    pub evicted: FxHashSet<SharedStr>,
+    pub evicted: HashSet<SharedStr>,
     pub track_evicted: bool,
     /// Replaced or vanished-and-closed rows moved out of `sessions` (reusing its allocation) so
     /// hosts can defer proportional deallocation off the UI thread.
@@ -242,7 +242,7 @@ pub fn prepare_listed(
     let new_oldest = recent_page.range.map(|(min, _)| min);
     recent_reload.step(Event::Listed, now);
     let track_evicted = recent_page.has_sends_or_receipts();
-    let mut evicted: FxHashSet<SharedStr> = FxHashSet::default();
+    let mut evicted: HashSet<SharedStr> = HashSet::new();
     let mut verify = Vec::new();
     discarded.retain_mut(|old| {
         if recent_page.entries.contains_key(old.id.as_str()) {
@@ -274,7 +274,7 @@ pub fn prepare_listed(
 pub fn apply_keep_mask(
     list: &mut Vec<SessionInfo>,
     keep: &[bool],
-    evicted: &mut FxHashSet<SharedStr>,
+    evicted: &mut HashSet<SharedStr>,
     track_evicted: bool,
     mut discarded: Option<&mut Vec<SessionInfo>>,
 ) -> bool {
@@ -303,7 +303,7 @@ pub fn apply_keep_mask(
 pub fn prune_recent_page_entries(
     recent_page: &mut Tracked<Page>,
     sessions: &Tracked<Vec<SessionInfo>>,
-    evicted: &FxHashSet<SharedStr>,
+    evicted: &HashSet<SharedStr>,
 ) -> bool {
     let (prune_entries, prune_sends, prune_receipts) = {
         let page = Tracked::untracked(recent_page);
@@ -338,7 +338,7 @@ pub fn finish_listed_page(
     recent_page: &mut Tracked<Page>,
     recent_reload: &mut Reload,
     sessions: &Tracked<Vec<SessionInfo>>,
-    evicted: &FxHashSet<SharedStr>,
+    evicted: &HashSet<SharedStr>,
     truncate_if_parked: Option<bool>,
     now: Instant,
 ) {
@@ -368,7 +368,7 @@ pub fn commit_reclaim_prune(
     now: Instant,
 ) {
     let track_evicted = Tracked::untracked(recent_page).has_sends_or_receipts();
-    let mut evicted: FxHashSet<SharedStr> = FxHashSet::default();
+    let mut evicted: HashSet<SharedStr> = HashSet::new();
     // Keep retain and shrink as two separate `DerefMut`s to match the exact `Tracked::version`
     // bump count of `sessions.retain(...)` followed by `shrink_sessions_vec(&mut sessions, ...)`.
     let evicted_root = apply_keep_mask(&mut **sessions, keep, &mut evicted, track_evicted, None);
