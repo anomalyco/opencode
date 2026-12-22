@@ -2,7 +2,8 @@
 //!
 //! Fetches `terminal.wasm` anchored to `app.js`'s `import.meta.url` with `?v=<build>` read from
 //! `<script id="page">`, validates `Content-Type`, bounded size, `\0asm` header, exact required
-//! exports, and zero host imports, and instantiates one fresh `WebAssembly.Instance` per
+//! exports, and zero host imports directly on the JS heap before compiling (avoiding the transient
+//! JS -> Rust `Vec<u8>` -> JS round-trip), and instantiates one fresh `WebAssembly.Instance` per
 //! `WasmVtCore` so closing a terminal drops the `WebAssembly.Instance` references and lets the
 //! browser reclaim its linear memory.
 
@@ -13,30 +14,301 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 
-use js_sys::{ArrayBuffer, Function, Object, Promise, Reflect, Uint8Array, WebAssembly};
+use js_sys::{Function, Object, Promise, Reflect, WebAssembly};
 use rune_core::web_promise::{JsFuture, spawn_local};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
-use web_sys::{
-    AbortController, AbortSignal, Headers, ReadableStreamDefaultReader, RequestInit, RequestMode,
-    Response, Url, Window,
-};
+use web_sys::{AbortController, Url, Window};
 
 use super::state::{
     ALL_EXPORTS_MASK, LoadStatus, MAX_WASM_BYTES, MIN_WASM_BYTES, ModuleEffect, ModuleEvent,
-    ModuleMachine, TERMINAL_WASM_FILE, is_valid_wasm_header, required_export_bit,
+    ModuleMachine, TERMINAL_WASM_FILE, required_export_bit,
 };
 use super::wire::MAX_WIRE_BYTES;
 use crate::inbox::SocketWait;
 
 /// Timeout for fetching and streaming `terminal.wasm` (30 s).
 const FETCH_TIMEOUT_MS: i32 = 30_000;
+/// Fixed capacity of the lazily allocated, per-instance reusable guest input staging slab.
+const GUEST_SCRATCH_CAP: u32 = 64 * 1024;
 
 #[wasm_bindgen]
 extern "C" {
     /// URL of `app.js`, beside which `scripts/web.ps1` stages `terminal.wasm`.
     #[wasm_bindgen(thread_local_v2, js_namespace = ["import", "meta"], js_name = url)]
     static MODULE_URL: String;
+}
+
+// Thin, stateless JS bridge: all loader/timeout lifecycle stays in Rust (`ModuleMachine`,
+// `FetchTimeoutGuard`). `fetchAndCompileWasm` reads the bounded response directly on the JS heap
+// (zero-copy when the stream delivers a single chunk) and compiles via `WebAssembly.compile`
+// regardless of `Content-Type` (still rejecting HTML). The `call*`, `writeGuest`, and `readGuest`
+// wrappers pass primitive Wasm scalars without per-argument `JsValue` boxing and re-read
+// `memory.buffer` on every access so `memory.grow` can never expose a detached `ArrayBuffer`.
+#[wasm_bindgen(inline_js = r#"
+function cancelQuiet(target) {
+  if (!target || typeof target.cancel !== 'function') return;
+  try {
+    const p = target.cancel();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch {}
+}
+
+function releaseQuiet(reader) {
+  try {
+    reader.releaseLock();
+  } catch {}
+}
+
+function isHtmlMime(headers) {
+  let raw;
+  try {
+    raw = headers.get('content-type');
+  } catch {
+    return false;
+  }
+  if (raw === null) return false;
+  const semi = raw.indexOf(';');
+  const mime = (semi < 0 ? raw : raw.slice(0, semi)).trim().toLowerCase();
+  return mime === 'text/html' || mime === 'application/xhtml+xml';
+}
+
+function exceedsDeclaredLength(headers, maxBytes) {
+  let raw;
+  try {
+    raw = headers.get('content-length');
+  } catch {
+    return false;
+  }
+  if (raw === null) return false;
+  const parts = raw.split(',');
+  for (let i = 0; i < parts.length; i++) {
+    const s = parts[i].trim();
+    if (/^\d+$/.test(s) && Number(s) > maxBytes) return true;
+  }
+  return false;
+}
+
+export async function readResponseBounded(response, maxBytes, signal) {
+  if (signal && signal.aborted) {
+    cancelQuiet(response.body);
+    return null;
+  }
+  const body = response.body;
+  if (!body) {
+    let buf;
+    try {
+      buf = await response.arrayBuffer();
+    } catch {
+      return null;
+    }
+    if ((signal && signal.aborted) || !(buf instanceof ArrayBuffer) || buf.byteLength > maxBytes) {
+      return null;
+    }
+    return new Uint8Array(buf);
+  }
+  let reader;
+  try {
+    reader = body.getReader();
+  } catch {
+    return null;
+  }
+  let cancelled = false;
+  const cancelOnce = () => {
+    if (cancelled) return;
+    cancelled = true;
+    cancelQuiet(reader);
+  };
+  if (signal) signal.addEventListener('abort', cancelOnce, { once: true });
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      if (signal && signal.aborted) {
+        cancelOnce();
+        return null;
+      }
+      let step;
+      try {
+        step = await reader.read();
+      } catch {
+        cancelOnce();
+        return null;
+      }
+      if (signal && signal.aborted) {
+        cancelOnce();
+        return null;
+      }
+      if (step && step.done) break;
+      const value = step ? step.value : undefined;
+      if (value === undefined || value === null) continue;
+      if (!(value instanceof Uint8Array)) {
+        cancelOnce();
+        return null;
+      }
+      const n = value.byteLength;
+      if (n === 0) continue;
+      if (n > maxBytes - total) {
+        cancelOnce();
+        return null;
+      }
+      total += n;
+      chunks.push(value);
+    }
+  } finally {
+    if (signal) signal.removeEventListener('abort', cancelOnce);
+    releaseQuiet(reader);
+  }
+  if (chunks.length === 0) return new Uint8Array(0);
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out;
+}
+
+export async function fetchAndCompileWasm(url, minBytes, maxBytes, controller) {
+  const signal = controller ? controller.signal : undefined;
+  if (signal && signal.aborted) return null;
+  const init = signal ? { method: 'GET', mode: 'cors', signal } : { method: 'GET', mode: 'cors' };
+  let response;
+  try {
+    response = await fetch(url, init);
+  } catch {
+    return null;
+  }
+  if (signal && signal.aborted) {
+    cancelQuiet(response.body);
+    return null;
+  }
+  if (!response.ok) {
+    cancelQuiet(response.body);
+    return null;
+  }
+  if (isHtmlMime(response.headers) || exceedsDeclaredLength(response.headers, maxBytes)) {
+    if (controller) controller.abort();
+    cancelQuiet(response.body);
+    return null;
+  }
+  const bytes = await readResponseBounded(response, maxBytes, signal);
+  if (!bytes) {
+    if (controller && !(signal && signal.aborted)) controller.abort();
+    return null;
+  }
+  if (
+    bytes.byteLength < minBytes ||
+    bytes.byteLength < 4 ||
+    bytes[0] !== 0x00 ||
+    bytes[1] !== 0x61 ||
+    bytes[2] !== 0x73 ||
+    bytes[3] !== 0x6d
+  ) {
+    return null;
+  }
+  try {
+    return await WebAssembly.compile(bytes);
+  } catch {
+    return null;
+  }
+}
+
+export function writeGuest(memory, ptr, src) {
+  const buf = memory.buffer;
+  const p = ptr >>> 0;
+  const n = src.byteLength;
+  if (p > buf.byteLength || n > buf.byteLength - p) return false;
+  new Uint8Array(buf, p, n).set(src);
+  return true;
+}
+
+export function resolveOutPtr(memory, outPtrFn, len) {
+  let raw;
+  try {
+    raw = outPtrFn();
+  } catch {
+    return -1;
+  }
+  if ((raw | 0) !== raw) return -1;
+  const buf = memory.buffer;
+  const p = raw >>> 0;
+  const n = len >>> 0;
+  if (p > buf.byteLength || n > buf.byteLength - p) return -1;
+  return p;
+}
+
+export function readGuest(memory, ptr, dst) {
+  const buf = memory.buffer;
+  const p = ptr >>> 0;
+  const n = dst.byteLength;
+  if (p > buf.byteLength || n > buf.byteLength - p) return false;
+  dst.set(new Uint8Array(buf, p, n));
+  return true;
+}
+
+export function call0I32(f) {
+  try { const n = f(); return (n | 0) === n ? n : NaN; } catch { return NaN; }
+}
+export function call1I32(f, a0) {
+  try { const n = f(a0); return (n | 0) === n ? n : NaN; } catch { return NaN; }
+}
+export function call2I32(f, a0, a1) {
+  try { const n = f(a0, a1); return (n | 0) === n ? n : NaN; } catch { return NaN; }
+}
+export function call3F64I32(f, a0, a1, a2) {
+  try { const n = f(a0, a1, a2); return (n | 0) === n ? n : NaN; } catch { return NaN; }
+}
+export function callVoid0(f) {
+  try { f(); return true; } catch { return false; }
+}
+export function callVoid1(f, a0) {
+  try { f(a0); return true; } catch { return false; }
+}
+export function callVoid2(f, a0, a1) {
+  try { f(a0, a1); return true; } catch { return false; }
+}
+export function callVoid3(f, a0, a1, a2) {
+  try { f(a0, a1, a2); return true; } catch { return false; }
+}
+export function callVoid4(f, a0, a1, a2, a3) {
+  try { f(a0, a1, a2, a3); return true; } catch { return false; }
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = fetchAndCompileWasm)]
+    fn fetch_and_compile_wasm(
+        url: &str,
+        min_bytes: u32,
+        max_bytes: u32,
+        controller: Option<&AbortController>,
+    ) -> Promise;
+    #[wasm_bindgen(js_name = writeGuest)]
+    fn write_guest_js(memory: &WebAssembly::Memory, ptr: u32, src: &[u8]) -> bool;
+    #[wasm_bindgen(js_name = resolveOutPtr)]
+    fn resolve_out_ptr_js(memory: &WebAssembly::Memory, out_ptr: &Function, len: u32) -> f64;
+    #[wasm_bindgen(js_name = readGuest)]
+    fn read_guest_js(memory: &WebAssembly::Memory, ptr: u32, dst: &mut [u8]) -> bool;
+    #[wasm_bindgen(js_name = call0I32)]
+    fn call0_i32_js(f: &Function) -> f64;
+    #[wasm_bindgen(js_name = call1I32)]
+    fn call1_i32_js(f: &Function, a0: u32) -> f64;
+    #[wasm_bindgen(js_name = call2I32)]
+    fn call2_i32_js(f: &Function, a0: u32, a1: u32) -> f64;
+    #[wasm_bindgen(js_name = call3F64I32)]
+    fn call3_f64_i32_js(f: &Function, a0: u32, a1: u32, a2: f64) -> f64;
+    #[wasm_bindgen(js_name = callVoid0)]
+    fn call_void0_js(f: &Function) -> bool;
+    #[wasm_bindgen(js_name = callVoid1)]
+    fn call_void1_js(f: &Function, a0: u32) -> bool;
+    #[wasm_bindgen(js_name = callVoid2)]
+    fn call_void2_js(f: &Function, a0: u32, a1: u32) -> bool;
+    #[wasm_bindgen(js_name = callVoid3)]
+    fn call_void3_js(f: &Function, a0: u32, a1: u32, a2: u32) -> bool;
+    #[wasm_bindgen(js_name = callVoid4)]
+    fn call_void4_js(f: &Function, a0: u32, a1: u32, a2: u32, a3: u32) -> bool;
 }
 
 thread_local! {
@@ -167,14 +439,6 @@ impl FetchTimeoutGuard {
         });
         Some(Self { window: window.clone(), timer_id, controller, _on_timeout: on_timeout })
     }
-
-    fn signal(&self) -> AbortSignal {
-        self.controller.signal()
-    }
-
-    fn abort(&self) {
-        self.controller.abort();
-    }
 }
 
 impl Drop for FetchTimeoutGuard {
@@ -204,137 +468,17 @@ fn validate_compiled_module(module: &WebAssembly::Module) -> bool {
     mask == ALL_EXPORTS_MASK
 }
 
-fn ignore_rejection(promise: Promise<JsValue>) {
-    spawn_boxed(Box::pin(async move {
-        drop(JsFuture::from(promise).await);
-    }));
-}
-
-fn cancel_body(response: &Response) {
-    if let Some(body) = response.body() {
-        ignore_rejection(body.cancel().unchecked_into());
-    }
-}
-
-fn cancel_reader(reader: &ReadableStreamDefaultReader) {
-    ignore_rejection(reader.cancel().unchecked_into());
-    reader.release_lock();
-}
-
-fn is_html_mime(headers: &Headers) -> bool {
-    let Ok(Some(raw)) = headers.get("content-type") else {
-        return false;
-    };
-    let mime = raw.split_once(';').map_or(raw.as_str(), |(head, _)| head).trim();
-    mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml")
-}
-
-fn declared_content_length(headers: &Headers) -> Option<u64> {
-    let Ok(Some(raw)) = headers.get("content-length") else {
-        return None;
-    };
-    raw.split(',').filter_map(|p| p.trim().parse::<u64>().ok()).max()
-}
-
-async fn read_response_bounded(
-    response: &Response,
-    timeout: Option<&FetchTimeoutGuard>,
-) -> Option<Vec<u8>> {
-    let signal = timeout.map(FetchTimeoutGuard::signal);
-    if signal.as_ref().is_some_and(AbortSignal::aborted) {
-        cancel_body(response);
-        return None;
-    }
-    let Some(body) = response.body() else {
-        let buf: ArrayBuffer = JsFuture::from(response.array_buffer().ok()?).await.ok()?.dyn_into().ok()?;
-        let total = buf.byte_length() as usize;
-        if signal.as_ref().is_some_and(AbortSignal::aborted) || !(MIN_WASM_BYTES..=MAX_WASM_BYTES).contains(&total) {
-            return None;
-        }
-        let mut out = vec![0u8; total];
-        Uint8Array::new(&buf).copy_to(&mut out);
-        return Some(out);
-    };
-    let reader: ReadableStreamDefaultReader = body.get_reader().dyn_into().ok()?;
-    let done_key = JsValue::from_str("done");
-    let value_key = JsValue::from_str("value");
-    let mut out = Vec::new();
-    loop {
-        if signal.as_ref().is_some_and(AbortSignal::aborted) {
-            cancel_reader(&reader);
-            return None;
-        }
-        let Ok(chunk_val) = JsFuture::from(reader.read()).await else {
-            cancel_reader(&reader);
-            return None;
-        };
-        if Reflect::get(&chunk_val, &done_key).ok().and_then(|v| v.as_bool()).unwrap_or(false) {
-            reader.release_lock();
-            return Some(out);
-        }
-        let Ok(val) = Reflect::get(&chunk_val, &value_key) else {
-            cancel_reader(&reader);
-            return None;
-        };
-        if val.is_undefined() || val.is_null() {
-            continue;
-        }
-        let Ok(chunk) = val.dyn_into::<Uint8Array>() else {
-            cancel_reader(&reader);
-            return None;
-        };
-        let n = chunk.length() as usize;
-        if out.len().saturating_add(n) > MAX_WASM_BYTES {
-            if let Some(guard) = timeout { guard.abort(); }
-            cancel_reader(&reader);
-            return None;
-        }
-        if n > 0 {
-            let prev = out.len();
-            out.resize(prev + n, 0);
-            chunk.copy_to(&mut out[prev..]);
-        }
-    }
-}
-
 async fn fetch_and_compile(url: String) -> Option<WebAssembly::Module> {
     let window = web_sys::window()?;
     let timeout = FetchTimeoutGuard::new(&window, FETCH_TIMEOUT_MS);
-    let init = RequestInit::new();
-    init.set_method("GET");
-    init.set_mode(RequestMode::Cors);
-    if let Some(ref guard) = timeout {
-        let signal = guard.signal();
-        init.set_signal(Some(&signal));
-    }
-
-    let response: Response = JsFuture::from(window.fetch_with_str_and_init(&url, &init)).await.ok()?.dyn_into().ok()?;
-    if !response.ok() {
-        cancel_body(&response);
-        return None;
-    }
-    let headers = response.headers();
-    if is_html_mime(&headers) {
-        if let Some(ref guard) = timeout { guard.abort(); }
-        cancel_body(&response);
-        return None;
-    }
-
-    // Reject oversized declared payloads early, then always read through the bounded stream
-    // reader so compressed or chunked responses cannot bypass the `MAX_WASM_BYTES` decoded cap.
-    if declared_content_length(&headers).is_some_and(|len| len > MAX_WASM_BYTES as u64) {
-        if let Some(ref guard) = timeout { guard.abort(); }
-        cancel_body(&response);
-        return None;
-    }
-
-    let bytes = read_response_bounded(&response, timeout.as_ref()).await?;
+    let promise = fetch_and_compile_wasm(
+        &url,
+        MIN_WASM_BYTES as u32,
+        MAX_WASM_BYTES as u32,
+        timeout.as_ref().map(|guard| &guard.controller),
+    );
+    let module: WebAssembly::Module = JsFuture::from(promise).await.ok()?.dyn_into().ok()?;
     drop(timeout);
-    if !is_valid_wasm_header(&bytes) {
-        return None;
-    }
-    let js_bytes = Uint8Array::from(bytes.as_slice());
-    let module: WebAssembly::Module = JsFuture::from(WebAssembly::compile(js_bytes.as_ref())).await.ok()?.dyn_into().ok()?;
     validate_compiled_module(&module).then_some(module)
 }
 
@@ -342,9 +486,26 @@ fn export_fn(exports: &Object, name: &str) -> Option<Function> {
     Reflect::get(exports, &JsValue::from_str(name)).ok()?.dyn_into().ok()
 }
 
+/// Explicit lifecycle of the single reusable 64 KiB guest input staging slab.
+#[derive(Clone, Copy, Default)]
+enum ScratchSlab {
+    #[default]
+    Empty,
+    Idle { ptr: u32 },
+    InUse,
+}
+
+#[derive(Clone, Copy)]
+enum BufKind {
+    Empty,
+    Scratch,
+    Owned,
+}
+
 /// Dedicated `terminal.wasm` instance owned exclusively by one `WasmVtCore` (`TerminalSession`).
 pub(super) struct GuestInstance {
     poisoned: Cell<bool>,
+    scratch: Cell<ScratchSlab>,
     memory: WebAssembly::Memory,
     alloc: Function,
     dealloc: Function,
@@ -377,6 +538,12 @@ pub(super) struct GuestInstance {
     pub(super) term_snapshot: Function,
 }
 
+impl Drop for GuestInstance {
+    fn drop(&mut self) {
+        self.release_scratch();
+    }
+}
+
 /// Instantiates a fresh zero-import `WebAssembly.Instance` from the compiled `terminal.wasm`.
 pub(super) fn instantiate() -> Result<GuestInstance, String> {
     let module = LOADER
@@ -395,6 +562,7 @@ pub(super) fn instantiate() -> Result<GuestInstance, String> {
     };
     Ok(GuestInstance {
         poisoned: Cell::new(false),
+        scratch: Cell::new(ScratchSlab::Empty),
         memory,
         alloc: get("alloc")?,
         dealloc: get("dealloc")?,
@@ -430,17 +598,23 @@ pub(super) fn instantiate() -> Result<GuestInstance, String> {
 
 pub(super) struct GuestBuf<'a> {
     inst: &'a GuestInstance,
+    kind: BufKind,
     pub(super) ptr: u32,
     pub(super) len: u32,
 }
 
 impl Drop for GuestBuf<'_> {
     fn drop(&mut self) {
-        if self.ptr != 0
-            && self.len != 0
-            && self.inst.dealloc.call2(&JsValue::UNDEFINED, &js_u32(self.ptr), &js_u32(self.len)).is_err()
-        {
-            self.inst.poisoned.set(true);
+        match self.kind {
+            BufKind::Empty => {}
+            BufKind::Scratch => self.inst.scratch.set(ScratchSlab::Idle { ptr: self.ptr }),
+            BufKind::Owned => {
+                if !self.inst.poisoned.get()
+                    && !call_void2_js(&self.inst.dealloc, self.ptr, self.len)
+                {
+                    self.inst.poison();
+                }
+            }
         }
     }
 }
@@ -454,35 +628,59 @@ impl GuestInstance {
         self.poisoned.set(true);
     }
 
+    pub(super) fn has_scratch(&self) -> bool {
+        !matches!(self.scratch.get(), ScratchSlab::Empty)
+    }
+
+    /// Frees the idle 64 KiB guest scratch slab on idle cache trim or instance drop.
+    pub(super) fn release_scratch(&self) {
+        if let ScratchSlab::Idle { ptr } = self.scratch.get() {
+            self.scratch.set(ScratchSlab::Empty);
+            if !self.poisoned.get() && !call_void2_js(&self.dealloc, ptr, GUEST_SCRATCH_CAP) {
+                self.poison();
+            }
+        }
+    }
+
+    fn alloc_raw(&self, len: u32) -> Option<u32> {
+        match decode_i32(call1_i32_js(&self.alloc, len)).map(|v| v as u32) {
+            Some(ptr) if ptr != 0 => Some(ptr),
+            _ => {
+                self.poison();
+                None
+            }
+        }
+    }
+
     pub(super) fn stage(&self, bytes: &[u8]) -> Option<GuestBuf<'_>> {
         if self.poisoned.get() || bytes.len() > MAX_WIRE_BYTES {
             return None;
         }
         if bytes.is_empty() {
-            return Some(GuestBuf { inst: self, ptr: 0, len: 0 });
+            return Some(GuestBuf { inst: self, kind: BufKind::Empty, ptr: 0, len: 0 });
         }
         let len = u32::try_from(bytes.len()).ok()?;
-        let ptr = self.alloc.call1(&JsValue::UNDEFINED, &js_u32(len)).ok().and_then(to_u32);
-        let Some(ptr) = ptr else {
-            self.poison();
-            return None;
+        let (kind, ptr) = if len <= GUEST_SCRATCH_CAP {
+            match self.scratch.get() {
+                ScratchSlab::Idle { ptr } => {
+                    self.scratch.set(ScratchSlab::InUse);
+                    (BufKind::Scratch, ptr)
+                }
+                ScratchSlab::Empty => {
+                    let ptr = self.alloc_raw(GUEST_SCRATCH_CAP)?;
+                    self.scratch.set(ScratchSlab::InUse);
+                    (BufKind::Scratch, ptr)
+                }
+                ScratchSlab::InUse => (BufKind::Owned, self.alloc_raw(len)?),
+            }
+        } else {
+            (BufKind::Owned, self.alloc_raw(len)?)
         };
-        if ptr == 0 {
+        let guard = GuestBuf { inst: self, kind, ptr, len };
+        if ptr.checked_add(len).is_none() || !write_guest_js(&self.memory, ptr, bytes) {
             self.poison();
             return None;
         }
-        let guard = GuestBuf { inst: self, ptr, len };
-        let Some(end) = ptr.checked_add(len) else {
-            self.poison();
-            return None;
-        };
-        // Re-read `memory.buffer()` on every call so a `memory.grow` never leaves a detached view.
-        let view = Uint8Array::new(&self.memory.buffer());
-        if end > view.length() {
-            self.poison();
-            return None;
-        }
-        view.subarray(ptr, end).copy_from(bytes);
         Some(guard)
     }
 
@@ -499,21 +697,18 @@ impl GuestInstance {
             self.poison();
             return false;
         }
-        let Some(ptr) = self.out_ptr.call0(&JsValue::UNDEFINED).ok().and_then(to_u32) else {
-            self.poison();
-            return false;
-        };
-        let Some(end) = ptr.checked_add(len as u32) else {
-            self.poison();
-            return false;
-        };
-        let view = Uint8Array::new(&self.memory.buffer());
-        if end > view.length() {
+        let raw_ptr = resolve_out_ptr_js(&self.memory, &self.out_ptr, len as u32);
+        if !(0.0..=f64::from(u32::MAX)).contains(&raw_ptr) {
             self.poison();
             return false;
         }
+        let ptr = raw_ptr as u32;
         out.resize(n, 0);
-        view.subarray(ptr, end).copy_to(out);
+        if !read_guest_js(&self.memory, ptr, out) {
+            out.clear();
+            self.poison();
+            return false;
+        }
         true
     }
 
@@ -524,74 +719,63 @@ impl GuestInstance {
 
     pub(super) fn call0_i32(&self, f: &Function) -> Option<i32> {
         if self.poisoned.get() { return None; }
-        let res = f.call0(&JsValue::UNDEFINED).ok().and_then(to_i32);
+        let res = decode_i32(call0_i32_js(f));
         if res.is_none() { self.poison(); }
         res
     }
 
     pub(super) fn call1_i32(&self, f: &Function, a0: u32) -> Option<i32> {
         if self.poisoned.get() { return None; }
-        let res = f.call1(&JsValue::UNDEFINED, &js_u32(a0)).ok().and_then(to_i32);
+        let res = decode_i32(call1_i32_js(f, a0));
         if res.is_none() { self.poison(); }
         res
     }
 
     pub(super) fn call2_i32(&self, f: &Function, a0: u32, a1: u32) -> Option<i32> {
         if self.poisoned.get() { return None; }
-        let res = f.call2(&JsValue::UNDEFINED, &js_u32(a0), &js_u32(a1)).ok().and_then(to_i32);
+        let res = decode_i32(call2_i32_js(f, a0, a1));
         if res.is_none() { self.poison(); }
         res
     }
 
     pub(super) fn call3_f64_i32(&self, f: &Function, a0: u32, a1: u32, a2: f64) -> Option<i32> {
         if self.poisoned.get() { return None; }
-        let res = f.call3(&JsValue::UNDEFINED, &js_u32(a0), &js_u32(a1), &JsValue::from_f64(a2)).ok().and_then(to_i32);
+        let res = decode_i32(call3_f64_i32_js(f, a0, a1, a2));
         if res.is_none() { self.poison(); }
         res
     }
 
     pub(super) fn call_void0(&self, f: &Function) {
-        if !self.poisoned.get() && f.call0(&JsValue::UNDEFINED).is_err() {
+        if !self.poisoned.get() && !call_void0_js(f) {
             self.poison();
         }
     }
 
     pub(super) fn call_void1(&self, f: &Function, a0: u32) {
-        if !self.poisoned.get() && f.call1(&JsValue::UNDEFINED, &js_u32(a0)).is_err() {
+        if !self.poisoned.get() && !call_void1_js(f, a0) {
             self.poison();
         }
     }
 
     pub(super) fn call_void2(&self, f: &Function, a0: u32, a1: u32) {
-        if !self.poisoned.get() && f.call2(&JsValue::UNDEFINED, &js_u32(a0), &js_u32(a1)).is_err() {
+        if !self.poisoned.get() && !call_void2_js(f, a0, a1) {
             self.poison();
         }
     }
 
     pub(super) fn call_void3(&self, f: &Function, a0: u32, a1: u32, a2: u32) {
-        if !self.poisoned.get() && f.call3(&JsValue::UNDEFINED, &js_u32(a0), &js_u32(a1), &js_u32(a2)).is_err() {
+        if !self.poisoned.get() && !call_void3_js(f, a0, a1, a2) {
             self.poison();
         }
     }
 
     pub(super) fn call_void4(&self, f: &Function, a0: u32, a1: u32, a2: u32, a3: u32) {
-        if !self.poisoned.get() && f.call4(&JsValue::UNDEFINED, &js_u32(a0), &js_u32(a1), &js_u32(a2), &js_u32(a3)).is_err() {
+        if !self.poisoned.get() && !call_void4_js(f, a0, a1, a2, a3) {
             self.poison();
         }
     }
 }
 
-fn js_u32(v: u32) -> JsValue {
-    JsValue::from_f64(f64::from(v))
-}
-
-fn to_u32(val: JsValue) -> Option<u32> {
-    let n = val.as_f64()?;
-    n.is_finite().then_some(n as i64 as u32)
-}
-
-fn to_i32(val: JsValue) -> Option<i32> {
-    let n = val.as_f64()?;
-    (n.is_finite() && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX) && n.fract() == 0.0)
-        .then_some(n as i32)
+fn decode_i32(val: f64) -> Option<i32> {
+    val.is_finite().then_some(val as i32)
 }

@@ -240,6 +240,7 @@ impl WasmVtCore {
 
     pub(crate) fn has_cached_rows(&self) -> bool {
         self.guest_cache_warm
+            || self.inst.has_scratch()
             || !self.row_cache.is_empty()
             || self.in_buf.capacity() > KEEP_SCRATCH_CAP
             || self.out_buf.capacity() > KEEP_SCRATCH_CAP
@@ -247,6 +248,7 @@ impl WasmVtCore {
 
     pub(crate) fn trim_row_cache(&mut self) {
         self.inst.call_void0(&self.inst.term_trim_cache);
+        self.inst.release_scratch();
         self.row_cache.clear();
         if self.in_buf.capacity() > 0 {
             self.in_buf = Vec::new();
