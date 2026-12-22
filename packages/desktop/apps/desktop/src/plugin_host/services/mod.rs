@@ -570,7 +570,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::DiffTotals(session) => super::native::diff::totals_version(app, session).hash(&mut h),
         Dep::DiffTree(session) => (super::native::diff::tree_version(app, session), app.kernel.slots.version(&super::native::tree::PLUGIN_TREE_HANDLES)).hash(&mut h),
         Dep::DiffMeta(session) => super::native::diff::meta_version(app, session).hash(&mut h),
-        Dep::NarrowReview(session) => (super::native::diff::narrow_version(app, session), opencode_ui::style::a11y_active()).hash(&mut h),
+        Dep::NarrowReview(session) => super::native::diff::narrow_version(app, session).hash(&mut h),
         Dep::Files(session) => super::native::files::version(app, session).hash(&mut h),
         Dep::FilesMissing(session, path) => {
             super::native::files::missing_version(app, session, path).hash(&mut h)
