@@ -7,6 +7,7 @@ import { Document, type Entry } from "@opencode/schema/config"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { Money } from "@opencode/schema/money"
 import { Effect } from "effect"
+import { isDeepStrictEqual } from "node:util"
 import { Config } from "../../config.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
@@ -54,6 +55,8 @@ export const Plugin = define({
         {
           readonly providerID: string
           readonly models: ReadonlyMap<string, { readonly inherit: boolean; readonly base?: Model.Info }>
+          /** The source provider's package before this config overrode it, which inherited variants are spelled for. */
+          readonly sourcePackage: string | undefined
         }
       >(),
     }
@@ -61,7 +64,7 @@ export const Plugin = define({
       const next: typeof sources.models = new Map()
       for (const [id, item] of configuredProviders(loaded.entries)) {
         const providerID = id
-        const { current, source, changed } = overlayProvider(providers, providerID, item)
+        const { current, source, changed, sourcePackage } = overlayProvider(providers, providerID, item)
         const named = item.identity
         if (named)
           providers.update(providerID, (provider) => {
@@ -88,7 +91,15 @@ export const Plugin = define({
               providers.models.update(providerID, id, (model) => {
                 delete model.settings?.baseURL
               })
-        next.set(item, { providerID, models: definitions })
+        // Catalog models without a package of their own follow the provider's, so their variants are spelled for the
+        // package this config replaces. Configured models are respelled in the model transform below.
+        if (item.package !== undefined && item.package !== sourcePackage)
+          for (const [id, model] of providers.get(providerID)?.models ?? [])
+            if (!definitions.has(id) && model.package === undefined && model.variants.length > 0)
+              providers.models.update(providerID, id, (model) => {
+                model.variants = respell(model, sourcePackage, item.package)
+              })
+        next.set(item, { providerID, models: definitions, sourcePackage })
       }
       for (const [item, definition] of next) {
         for (const [id, config] of Object.entries(item.models ?? {})) {
@@ -131,10 +142,12 @@ export const Plugin = define({
           )
           // Inherited variants are spelled for the base model's package, so a package override needs fresh ones.
           // A base without variants has no reasoning support to respell.
+          // Compare effective packages: a model without its own package uses its provider's.
           const repackaged =
             source?.base !== undefined &&
             source.base.variants.length > 0 &&
-            models.get(providerID, id)?.package !== source.base.package
+            (models.get(providerID, id)?.package ?? models.provider.get(providerID)?.provider.package) !==
+              (source.base.package ?? definition.sourcePackage)
           if (
             config.variants === undefined &&
             config.capabilities?.reasoning === undefined &&
@@ -142,12 +155,10 @@ export const Plugin = define({
             ((!source?.base && !hadVariants) || repackaged)
           )
             models.update(providerID, id, (model) => {
-              model.variants = [
-                ...Variant.resolve({
-                  ...model,
-                  package: model.package ?? models.provider.get(providerID)?.provider.package,
-                }),
-              ]
+              const pkg = models.provider.get(providerID)?.provider.package
+              model.variants = repackaged
+                ? respell(model, source?.base?.package ?? definition.sourcePackage, pkg)
+                : [...Variant.resolve({ ...model, package: model.package ?? pkg })]
             })
         }
       }
@@ -198,6 +209,7 @@ function overlayProvider(
 ) {
   const current = providers.get(providerID)
   const source = providers.get(item.canonical ?? current?.provider.canonical ?? providerID)
+  const sourcePackage = source?.provider.package
   const changed = item.canonical !== undefined && item.canonical !== current?.provider.canonical
   providers.update(providerID, (provider) => {
     if (changed && source && source.provider !== provider)
@@ -215,8 +227,38 @@ function overlayProvider(
     if (item.headers !== undefined) provider.headers = Provider.mergeHeaders(provider.headers, item.headers)
     if (item.body !== undefined) provider.body = Provider.mergeOverlay(provider.body, item.body)
   })
-  return { current, source, changed }
+  return { current, source, changed, sourcePackage }
 }
+
+/**
+ * Spells a model's existing reasoning variants for another package, keeping the levels it offers. Only IDs the old
+ * package spelled as effort levels carry over: IDs from a token budget or a toggle (such as `max` or `none`) are not
+ * efforts, so they fall back to the new package's defaults.
+ */
+function respell(model: Model.Info, from: string | undefined, to: string | undefined) {
+  const ids = model.variants.map((variant) => variant.id as string)
+  // A model-level override already set `model.package`, so the old spelling uses only the old effective package.
+  const resolve = (pkg: string | undefined, supports?: readonly Variant.Support[]) => [
+    ...Variant.resolve({ ...model, package: pkg }, supports),
+  ]
+  const target = model.package ?? to
+  if (ids.length === 2 && ids.includes("none") && ids.includes("thinking")) return resolve(target, [{ type: "toggle" }])
+  const spelled = resolve(from, [{ type: "effort", values: ids }])
+  const levels = model.variants
+    .filter((variant) => {
+      const effort = spelled.find((item) => item.id === variant.id)
+      return effort !== undefined && isDeepStrictEqual(overlayOf(effort), overlayOf(variant))
+    })
+    .map((variant) => variant.id as string)
+  const respelled = levels.length > 0 ? resolve(target, [{ type: "effort", values: levels }]) : []
+  return respelled.length > 0 ? respelled : resolve(target)
+}
+
+const overlayOf = (variant: Model.Info["variants"][number]) => ({
+  settings: variant.settings,
+  headers: variant.headers,
+  body: variant.body,
+})
 
 /** Applies one configured model, first resetting it to `inherit.base` when it starts again from the catalog. */
 function overlay(
