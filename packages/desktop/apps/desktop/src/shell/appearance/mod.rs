@@ -14,8 +14,10 @@ pub mod language;
 pub mod renderer;
 pub mod text_rendering;
 
-#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+#[cfg(target_os = "macos")]
 pub use renderer::effective_launch_renderer;
+#[cfg(target_arch = "wasm32")]
+pub use renderer::effective_launch_cpu_first;
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::{confirm_renderer_frame, disarm_gpu_probe_on_quit};
 pub use renderer::{
