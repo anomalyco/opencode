@@ -6,10 +6,10 @@
 
 use rune::{El, Icon, Shadow, TextStyle, Tx, col, el, icon, row, text};
 use crate::palette::Pal;
-use crate::virtual_key::format_index_key;
+use crate::virtual_key::{format_index_key, with_prefixed_key};
 
 use super::keys::key;
-use super::menu::{Entry, Menu, row_key};
+use super::menu::{Entry, Menu};
 use super::state::{choose, choose_sub, hover_row, moved, open_sub};
 use super::view::takes_focus;
 use super::{PopupHost, SubOpen};
@@ -38,14 +38,14 @@ pub(super) fn root<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<
         // other item in the menu is highlighted.
         let lit = active == Some(n) || (active.is_none() && sub.is_some_and(|o| o.at == n));
         match entry {
-            Entry::Item(i) => item(p, &row_key(&i.id), &i.title, &i.keycaps, i.enabled, lit)
+            Entry::Item(i) => with_prefixed_key("popup-item-", &i.id, |k| item(p, k, &i.title, &i.keycaps, i.enabled, lit))
                 .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| hover_row(s, 0, n, inside, tx))
                 .on_press(move |s: &mut S, tx: &mut Tx| choose(s, n, tx)),
-            Entry::Sub(sub) if sub.enabled => item(p, &row_key(&sub.id), &sub.title, &[], true, lit)
+            Entry::Sub(sub) if sub.enabled => with_prefixed_key("popup-item-", &sub.id, |k| item(p, k, &sub.title, &[], true, lit))
                 .child(icon(&CHEVRON, 16.0).key("chevron").color(p.standard.icon).mirror_in_rtl())
                 .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| hover_row(s, 0, n, inside, tx))
                 .on_press(move |s: &mut S, tx: &mut Tx| open_sub(s, n, false, tx)),
-            Entry::Sub(sub) => item(p, &row_key(&sub.id), &sub.title, &[], false, false)
+            Entry::Sub(sub) => with_prefixed_key("popup-item-", &sub.id, |k| item(p, k, &sub.title, &[], false, false))
                 .child(icon(&CHEVRON, 16.0).key("chevron").color(p.standard.icon).mirror_in_rtl()),
             Entry::Separator => rule(p, n, hair),
             Entry::Group(title) => heading(p, n, title),
@@ -58,14 +58,28 @@ pub(super) fn root<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<
         .focusable(true)
         .tab_index(-1)
         .no_focus_ring()
-        .on_key(|s: &mut S, ev, tx: &mut Tx| key(s, ev, tx))
-        .children(rows.collect::<Vec<_>>())
+        .on_key(|s: &mut S, ev: &rune::KeyEvent, tx: &mut Tx| {
+            // Let plain F10 reach `El::on_menu_bar_key` so a second press toggles the app menu
+            // closed; when no handler accepts it, `overlay_key` still consumes it via `popup::key`.
+            #[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
+            {
+                let ext = tx.key_modifier_state();
+                if ev.key == rune::Key::Function(10)
+                    && ev.mods == rune::Mods::default()
+                    && !(ext.alt_graph() || ext.hyper() || ext.xkb_meta())
+                {
+                    return false;
+                }
+            }
+            key(s, ev, tx)
+        })
+        .children(rows)
 }
 
 /// A submenu, row `active` lit.
 pub(super) fn sub<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<usize>, hair: f32) -> El {
     let rows = menu.entries.iter().enumerate().map(|(m, entry)| match entry {
-        Entry::Item(i) => item(p, &row_key(&i.id), &i.title, &i.keycaps, i.enabled, active == Some(m))
+        Entry::Item(i) => with_prefixed_key("popup-item-", &i.id, |k| item(p, k, &i.title, &i.keycaps, i.enabled, active == Some(m)))
             .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| hover_row(s, 1, m, inside, tx))
             .on_press(move |s: &mut S, tx: &mut Tx| choose_sub(s, m, tx)),
         Entry::Separator => rule(p, m, hair),
@@ -74,7 +88,7 @@ pub(super) fn sub<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<u
         Entry::Sub(_) => el(),
     });
     let w = (2.0 * (PAD + hair) + menu.entries.iter().map(row_w).fold(0.0, f32::max)).max(SUB_MIN_W);
-    surface::<S>(p, "popup-submenu", menu, hair).w(w).on_pointer_move_local(|s: &mut S, e: rune::PointerEvent, tx: &mut Tx| moved(s, [e.window_x, e.window_y], tx)).children(rows.collect::<Vec<_>>())
+    surface::<S>(p, "popup-submenu", menu, hair).w(w).on_pointer_move_local(|s: &mut S, e: rune::PointerEvent, tx: &mut Tx| moved(s, [e.window_x, e.window_y], tx)).children(rows)
 }
 
 /// A row's width with nothing to squeeze it: its label, its shortcut 8 pt after, and its padding.
@@ -90,7 +104,13 @@ fn row_w(entry: &Entry) -> f32 {
         }
 }
 
+#[inline]
 fn surface<S: 'static>(p: &Pal, key: &str, menu: &Menu, hair: f32) -> El {
+    surface_shell(p, key, menu, hair).on_press(|_: &mut S| {})
+}
+
+#[inline(never)]
+fn surface_shell(p: &Pal, key: &str, menu: &Menu, hair: f32) -> El {
     let shadow = |y, blur, spread, light, dark| Shadow {
         y,
         blur,
@@ -99,7 +119,7 @@ fn surface<S: 'static>(p: &Pal, key: &str, menu: &Menu, hair: f32) -> El {
         ..Shadow::default()
     };
     col()
-        .key(key.to_owned())
+        .key(key)
         .role("menu")
         .label(menu.label.clone())
         .padding(PAD + hair)
@@ -115,7 +135,6 @@ fn surface<S: 'static>(p: &Pal, key: &str, menu: &Menu, hair: f32) -> El {
         .transition(rune::Transition::none())
         .motion(rune::Spring::NONE)
         .instant_changes()
-        .on_press(|_: &mut S| {})
 }
 
 /// A row: its label, and a shortcut at its end. A disabled one is faint and neither lights nor
@@ -129,16 +148,16 @@ fn item(p: &Pal, key: &str, title: &str, keycaps: &[String], enabled: bool, lit:
         crate::keycap::Tone::Row
     };
     let r = row()
-        .key(key.to_owned())
+        .key(key)
         .role("menuitem")
-        .label(title.to_owned())
+        .label(title)
         .h(ROW_H)
         .px(ROW_X)
         .gap(GAP)
         .center_y()
         .radius(ROW_RADIUS)
         .fill(if lit && enabled { p.standard.hover } else { rune::Color::TRANSPARENT })
-        .child(text(title.to_owned()).key("label").font(LABEL).color(if enabled { p.standard.text } else { p.standard.weak }).grow(1.0))
+        .child(text(title).key("label").font(LABEL).color(if enabled { p.standard.text } else { p.standard.weak }).grow(1.0))
         .children((!keycaps.is_empty()).then(|| crate::keycap::chord(p, keycaps, crate::keycap::Size::Md, tone).key("shortcut")));
     if enabled { takes_focus(r) } else { r.disabled(true) }
 }
@@ -152,7 +171,7 @@ fn heading(p: &Pal, n: usize, title: &str) -> El {
         .h(ROW_H)
         .px(ROW_X)
         .center_y()
-        .child(text(title.to_owned()).font(LABEL).color(p.standard.weak))
+        .child(text(title).font(LABEL).color(p.standard.weak))
 }
 
 /// A one-pixel rule across the whole surface, 4 pt above and below.

@@ -7,6 +7,7 @@
 //! identically across lanes.
 
 mod blit;
+mod cpu;
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use rune::NativeSurface;
@@ -114,9 +115,35 @@ pub struct OfficeCompositor {
     /// Explicit synchronization state for macOS Mach-port arrival and bounded Metal release polls.
     #[cfg(target_os = "macos")]
     mac_sync: MacSyncState,
+    /// Per-frame RGBA8 bitmap snapshots held between `prepare_cpu` and `finish_cpu`.
+    cpu_targets: Vec<(u32, registry::PageDraw)>,
+    /// Whether this compositor currently holds a CPU Office consumer registration in `gpu_lane`.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    cpu_consumer_active: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl Drop for OfficeCompositor {
+    fn drop(&mut self) {
+        self.release_cpu_consumer();
+    }
 }
 
 impl OfficeCompositor {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    pub(super) fn set_cpu_consumer_active(&self, active: bool) {
+        let prev = self.cpu_consumer_active.swap(active, std::sync::atomic::Ordering::AcqRel);
+        if prev != active && crate::gpu_lane::set_cpu_consumer(active) {
+            registry::invalidate_pending_gpu();
+        }
+    }
+
+    /// Releases this compositor's active CPU Office consumer registration, if held.
+    pub fn release_cpu_consumer(&self) {
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        self.set_cpu_consumer_active(false);
+    }
+
     /// Only while a page or sheet slot is on screen: otherwise the window's frame is Rune's own.
     pub fn draws_own(&self) -> bool {
         matches!(self.gpu, Some(Ok(_)))
@@ -151,6 +178,8 @@ impl OfficeCompositor {
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         import: &mut dyn FnMut(&NativeSurface) -> SurfaceImportResult,
     ) -> bool {
+        self.cpu_targets.clear();
+        self.release_cpu_consumer();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let max_dim = device.limits().max_texture_dimension_2d;

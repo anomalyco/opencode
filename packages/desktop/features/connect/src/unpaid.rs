@@ -10,7 +10,7 @@ use opencode_ui::dialog::DialogSize;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use rune::{
-    Color, Cx, El, Key, KeyEvent, Mods, Spring, TextStyle, Transition, Tx, col, el, icon, row,
+    Color, Cx, El, Key, KeyEvent, Spring, TextStyle, Transition, Tx, col, el, icon, row,
     spacer, text,
 };
 use rune_theme_opencode::icons as ic;
@@ -167,63 +167,91 @@ pub fn close(host: &mut dyn ConnectHost, tx: &mut Tx) {
     crate::apply_modal(host, ModalEvent::CloseUnpaid, tx);
 }
 
-fn activate(host: &mut dyn ConnectHost, target: Target, tx: &mut Tx) {
-    match target {
-        Target::Model { provider, id, .. } => {
-            host.select_free_model(&provider, &id, tx);
-            close(host, tx);
+enum KeyOutcome {
+    Ignored,
+    Handled,
+    OpenConnect(Option<String>),
+}
+
+#[inline(never)]
+fn key_inner(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> KeyOutcome {
+    let Some(active) = host.connect().unpaid_active() else {
+        return KeyOutcome::Ignored;
+    };
+    let list = targets(host);
+    if ev.key == Key::Escape {
+        close(host, tx);
+    } else if !list.is_empty()
+        && !tx.key_modifier_state().hyper()
+        && !tx.key_modifier_state().xkb_meta()
+        && let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx)
+    {
+        let n = list.len();
+        let focused = tx.focused();
+        let current = focused
+            .and_then(|key| list.iter().position(|t| t.matches_key(key)))
+            .or_else(|| {
+                (focused != Some("unpaid-models-close"))
+                    .then_some(active)
+                    .flatten()
+            });
+        let next = match (current, step > 0) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        };
+        tx.instant();
+        if let Modal::Unpaid { active } = &mut host.connect_mut().modal {
+            *active = Some(next);
         }
-        Target::Provider(id) => crate::open(host, Some(&id), false, tx),
-        Target::AllProviders => crate::open(host, None, false, tx),
+        if let Some(next_key) = list.get(next).map(Target::element_key) {
+            tx.scroll_into_view_in("unpaid-models-scroll", next_key.clone());
+            tx.focus_in("unpaid-models-dialog", next_key, true);
+        }
+    } else if ev.key == Key::Enter
+        && let Some(target) = active.and_then(|i| list.into_iter().nth(i))
+    {
+        match target {
+            Target::Model { provider, id, .. } => {
+                host.select_free_model(&provider, &id, tx);
+                close(host, tx);
+            }
+            Target::Provider(id) => return KeyOutcome::OpenConnect(Some(id)),
+            Target::AllProviders => return KeyOutcome::OpenConnect(None),
+        }
     }
+    KeyOutcome::Handled
 }
 
 /// Esc closes; Up/Down cycle through free models and provider cards; Enter activates.
 pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(active) = host.connect().unpaid_active() else {
-        return false;
-    };
-    let list = targets(host);
-    match ev.key {
-        Key::Escape => close(host, tx),
-        Key::Down | Key::Up
-            if ev.mods == Mods::default()
-                && !tx.key_modifier_state().hyper()
-                && !tx.key_modifier_state().xkb_meta()
-                && !list.is_empty() =>
-        {
-            let n = list.len();
-            let focused = tx.focused();
-            let current = focused
-                .and_then(|key| list.iter().position(|t| t.matches_key(key)))
-                .or_else(|| {
-                    (focused != Some("unpaid-models-close"))
-                        .then_some(active)
-                        .flatten()
-                });
-            let next = match (current, ev.key == Key::Down) {
-                (None, true) => 0,
-                (None, false) => n - 1,
-                (Some(i), true) => (i + 1) % n,
-                (Some(i), false) => (i + n - 1) % n,
-            };
-            tx.instant();
-            if let Modal::Unpaid { active } = &mut host.connect_mut().modal {
-                *active = Some(next);
-            }
-            if let Some(next_key) = list.get(next).map(Target::element_key) {
-                tx.scroll_into_view_in("unpaid-models-scroll", next_key.clone());
-                tx.focus_in("unpaid-models-dialog", next_key, true);
-            }
+    match key_inner(host, ev, tx) {
+        KeyOutcome::Ignored => false,
+        KeyOutcome::Handled => true,
+        KeyOutcome::OpenConnect(id) => {
+            crate::open(host, id.as_deref(), false, tx);
+            true
         }
-        Key::Enter => {
-            if let Some(target) = active.and_then(|i| list.into_iter().nth(i)) {
-                activate(host, target, tx);
-            }
-        }
-        _ => {}
     }
-    true
+}
+
+/// Like [`key`], delegating provider-card and "view more providers" activation to `open_connect`
+/// so split WebAssembly hosts avoid a direct edge into `crate::open`.
+pub fn key_with<H: ConnectHost + 'static>(
+    host: &mut H,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+    open_connect: fn(&mut H, Option<&str>, &mut Tx),
+) -> bool {
+    match key_inner(host, ev, tx) {
+        KeyOutcome::Ignored => false,
+        KeyOutcome::Handled => true,
+        KeyOutcome::OpenConnect(id) => {
+            open_connect(host, id.as_deref(), tx);
+            true
+        }
+    }
 }
 
 /// Modal overlay layer for the unpaid free-model picker (`DialogSize::Large`, content fit).
@@ -233,6 +261,20 @@ pub fn layer<H: ConnectHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     }
     let win = ui::dialog_window(s, cx);
     dialog(s, p, win)
+}
+
+/// Like [`layer`], delegating provider-card and "view more providers" presses to `open_connect`.
+pub fn layer_with<H: ConnectHost + 'static>(
+    s: &H,
+    p: &Pal,
+    cx: &Cx<H>,
+    open_connect: fn(&mut H, Option<&str>, &mut Tx),
+) -> Vec<El> {
+    if !s.connect().is_unpaid_open() {
+        return Vec::new();
+    }
+    let win = ui::dialog_window(s, cx);
+    dialog_with(s, p, win, open_connect)
 }
 
 struct DialogHooks<'a> {
@@ -497,6 +539,17 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
 }
 
 pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
+    dialog_with(s, p, win, |s, id, tx| crate::open(s, id, false, tx))
+}
+
+/// Like [`dialog`], delegating provider-card and "view more providers" presses to `open_connect`
+/// so split WebAssembly hosts avoid a direct edge into `crate::open`.
+pub fn dialog_with<H: ConnectHost + 'static>(
+    s: &H,
+    p: &Pal,
+    win: [f32; 2],
+    open_connect: fn(&mut H, Option<&str>, &mut Tx),
+) -> Vec<El> {
     let close_btn = |btn: El| btn.on_press(|s: &mut H, tx: &mut Tx| close(s, tx));
     let model_row = |r: El, provider: String, id: String| {
         r.on_press(move |s: &mut H, tx: &mut Tx| {
@@ -505,9 +558,9 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
         })
     };
     let provider_card = |card: El, pick_id: String| {
-        card.on_press(move |s: &mut H, tx: &mut Tx| crate::open(s, Some(&pick_id), false, tx))
+        card.on_press(move |s: &mut H, tx: &mut Tx| open_connect(s, Some(&pick_id), tx))
     };
-    let more_btn = |btn: El| btn.on_press(|s: &mut H, tx: &mut Tx| crate::open(s, None, false, tx));
+    let more_btn = |btn: El| btn.on_press(move |s: &mut H, tx: &mut Tx| open_connect(s, None, tx));
     let scroll = |outer: El, inner: El| {
         opencode_ui::scroller::scroller("unpaid-models-scroll").build::<H>(p, outer, inner)
     };

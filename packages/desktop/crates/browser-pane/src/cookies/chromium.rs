@@ -15,37 +15,45 @@ use ring::pbkdf2;
 
 use super::aes128::decrypt_cbc_pkcs7;
 use super::database::{SnapshotScratch, snapshot_database};
+use super::electron::is_probe_cookie_row;
 use super::format::chromium_time;
+use super::sources::zeroize_bytes;
 use super::{CookieHost, CookieRead, ImportFailure};
 use crate::protocol::{CookieSameSite, WireCookie};
 
 #[derive(Clone)]
 pub enum ChromiumKey {
     Gcm([u8; 32]),
-    Cbc { v10: [u8; 16], v11: Option<[u8; 16]> },
+    Cbc { v10: [u8; 16], v11: Vec<[u8; 16]> },
+}
+
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+#[derive(Default, Clone, Copy, Debug)]
+pub(super) struct ChromiumDecryptStats {
+    pub v10_decrypted: usize,
+    pub v11_seen: usize,
+    pub v11_decrypted: usize,
 }
 
 impl Drop for ChromiumKey {
     fn drop(&mut self) {
         match self {
-            Self::Gcm(k) => {
-                for b in k.iter_mut() {
-                    *b = 0;
-                }
-            }
+            Self::Gcm(k) => zeroize_bytes(k),
             Self::Cbc { v10, v11 } => {
-                for b in v10.iter_mut() {
-                    *b = 0;
-                }
-                if let Some(k) = v11 {
-                    for b in k.iter_mut() {
-                        *b = 0;
-                    }
+                zeroize_bytes(v10);
+                v11.resize(v11.capacity(), [0u8; 16]);
+                for k in v11.iter_mut() {
+                    zeroize_bytes(k);
                 }
             }
         }
-        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
     }
+}
+
+fn wipe_vec(buf: &mut Vec<u8>) {
+    buf.resize(buf.capacity(), 0);
+    zeroize_bytes(buf.as_mut_slice());
+    buf.clear();
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -80,6 +88,59 @@ pub fn derive_cbc_key(password: &[u8], iterations: u32) -> [u8; 16] {
 
 /// Decrypts one Chromium `encrypted_value` blob, stripping the DB v24+ `SHA256(host)` prefix.
 pub fn decrypt_chromium(encrypted: &[u8], key: &ChromiumKey, host: &str) -> Decrypted {
+    let mut preferred = 0usize;
+    decrypt_chromium_with_meta(encrypted, key, host, 0, &mut preferred)
+}
+
+fn decrypt_v11(
+    ciphertext: &[u8],
+    candidates: &[[u8; 16]],
+    host: &str,
+    meta_version: i64,
+    preferred_idx: &mut usize,
+) -> Decrypted {
+    if candidates.is_empty() {
+        return Decrypted::Failed;
+    }
+    let host_hash = digest(&SHA256, host.as_bytes());
+    let start = (*preferred_idx).min(candidates.len() - 1);
+    let mut fallback: Option<(usize, String)> = None;
+    for offset in 0..candidates.len() {
+        let idx = (start + offset) % candidates.len();
+        let Some(mut plain) = decrypt_cbc_pkcs7(&candidates[idx], &[0x20u8; 16], ciphertext) else {
+            continue;
+        };
+        if plain.len() >= 32 && plain[..32] == *host_hash.as_ref() {
+            if let Ok(value) = std::str::from_utf8(&plain[32..]) {
+                let owned = value.to_owned();
+                wipe_vec(&mut plain);
+                *preferred_idx = idx;
+                return Decrypted::Value(owned);
+            }
+        } else if meta_version < 24
+            && fallback.is_none()
+            && !plain.iter().any(u8::is_ascii_control)
+            && let Ok(value) = std::str::from_utf8(&plain)
+        {
+            fallback = Some((idx, value.to_owned()));
+        }
+        wipe_vec(&mut plain);
+    }
+    if let Some((idx, owned)) = fallback {
+        *preferred_idx = idx;
+        Decrypted::Value(owned)
+    } else {
+        Decrypted::Failed
+    }
+}
+
+fn decrypt_chromium_with_meta(
+    encrypted: &[u8],
+    key: &ChromiumKey,
+    host: &str,
+    meta_version: i64,
+    preferred_v11_idx: &mut usize,
+) -> Decrypted {
     if encrypted.len() < 3 {
         return Decrypted::Failed;
     }
@@ -93,18 +154,13 @@ pub fn decrypt_chromium(encrypted: &[u8], key: &ChromiumKey, host: &str) -> Decr
     let bytes = match key {
         ChromiumKey::Gcm(raw_key) => decrypt_gcm(raw_key, encrypted),
         ChromiumKey::Cbc { v10, v11 } => {
-            let secret = if prefix == b"v11" {
-                match v11 {
-                    Some(k) => k,
-                    None => return Decrypted::Failed,
-                }
-            } else {
-                v10
-            };
-            decrypt_cbc_pkcs7(secret, &[0x20u8; 16], &encrypted[3..])
+            if prefix == b"v11" {
+                return decrypt_v11(&encrypted[3..], v11, host, meta_version, preferred_v11_idx);
+            }
+            decrypt_cbc_pkcs7(v10, &[0x20u8; 16], &encrypted[3..])
         }
     };
-    let Some(plain) = bytes else {
+    let Some(mut plain) = bytes else {
         return Decrypted::Failed;
     };
     let host_hash = digest(&SHA256, host.as_bytes());
@@ -113,10 +169,12 @@ pub fn decrypt_chromium(encrypted: &[u8], key: &ChromiumKey, host: &str) -> Decr
     } else {
         &plain[..]
     };
-    match String::from_utf8(text_bytes.to_vec()) {
-        Ok(value) => Decrypted::Value(value),
+    let result = match std::str::from_utf8(text_bytes) {
+        Ok(value) => Decrypted::Value(value.to_owned()),
         Err(_) => Decrypted::Failed,
-    }
+    };
+    wipe_vec(&mut plain);
+    result
 }
 
 fn decrypt_gcm(raw_key: &[u8; 32], encrypted: &[u8]) -> Option<Vec<u8>> {
@@ -128,8 +186,12 @@ fn decrypt_gcm(raw_key: &[u8; 32], encrypted: &[u8]) -> Option<Vec<u8>> {
     let key = LessSafeKey::new(unbound);
     let nonce = Nonce::try_assume_unique_for_key(&encrypted[3..15]).ok()?;
     let mut in_out = encrypted[15..].to_vec();
-    let plain = key.open_in_place(nonce, Aad::empty(), &mut in_out).ok()?;
-    Some(plain.to_vec())
+    let plain = key
+        .open_in_place(nonce, Aad::empty(), &mut in_out)
+        .ok()
+        .map(|p| p.to_vec());
+    wipe_vec(&mut in_out);
+    plain
 }
 
 /// Reads only the plain-text host & timestamp columns for the Choose-sites list (zero decryption,
@@ -196,6 +258,26 @@ where
         scratch,
         keep.as_mut().map(|f| f as &mut dyn FnMut(&str) -> bool),
     )
+    .map(|(read, _)| read)
+}
+
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+#[inline]
+pub(super) fn read_chromium_cookies_with_stats<F>(
+    database: &Path,
+    key: &ChromiumKey,
+    scratch: &SnapshotScratch,
+    mut keep: Option<F>,
+) -> Result<(CookieRead, ChromiumDecryptStats), ImportFailure>
+where
+    F: FnMut(&str) -> bool,
+{
+    read_chromium_cookies_in(
+        database,
+        key,
+        scratch,
+        keep.as_mut().map(|f| f as &mut dyn FnMut(&str) -> bool),
+    )
 }
 
 #[inline(never)]
@@ -204,8 +286,8 @@ fn read_chromium_cookies_in(
     key: &ChromiumKey,
     scratch: &SnapshotScratch,
     mut keep: Option<&mut dyn FnMut(&str) -> bool>,
-) -> Result<CookieRead, ImportFailure> {
-    let (rows, damaged) = snapshot_database(database, scratch, |conn| {
+) -> Result<(CookieRead, ChromiumDecryptStats), ImportFailure> {
+    let (rows, damaged, meta_version) = snapshot_database(database, scratch, |conn| {
         let mut stmt = conn.prepare(&format!(
             "SELECT host_key, name, value, encrypted_value, path, expires_utc, \
                     has_expires, is_secure, is_httponly, samesite, top_frame_site_key \
@@ -236,7 +318,15 @@ fn read_chromium_cookies_in(
             .query_map([], |row| row.get::<_, Option<String>>(0))?
             .collect::<Result<Vec<_>, _>>()?;
 
-        Ok((good, bad))
+        let version: i64 = conn
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'version'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+
+        Ok((good, bad, version))
     })?;
 
     let mut failed = 0u32;
@@ -257,6 +347,8 @@ fn read_chromium_cookies_in(
         failed,
         skipped: 0,
     };
+    let mut stats = ChromiumDecryptStats::default();
+    let mut preferred_v11_idx = 0usize;
 
     for row in rows {
         if let Some(pred) = keep.as_mut()
@@ -272,13 +364,33 @@ fn read_chromium_cookies_in(
             out.skipped = out.skipped.saturating_add(1);
             continue;
         }
-        let val = if !row.value.is_empty() || row.encrypted_value.is_empty() {
+        let is_probe = is_probe_cookie_row(&row.host_key, &row.name);
+        let has_plain = !row.value.is_empty() || row.encrypted_value.is_empty();
+        let count_v10 = !is_probe && !has_plain && row.encrypted_value.starts_with(b"v10");
+        let count_v11 = !is_probe && !has_plain && row.encrypted_value.starts_with(b"v11");
+        if count_v11 {
+            stats.v11_seen = stats.v11_seen.saturating_add(1);
+        }
+        let val = if has_plain {
             Decrypted::Value(row.value)
         } else {
-            decrypt_chromium(&row.encrypted_value, key, &row.host_key)
+            decrypt_chromium_with_meta(
+                &row.encrypted_value,
+                key,
+                &row.host_key,
+                meta_version,
+                &mut preferred_v11_idx,
+            )
         };
         let value = match val {
-            Decrypted::Value(v) => v,
+            Decrypted::Value(v) => {
+                if count_v11 {
+                    stats.v11_decrypted = stats.v11_decrypted.saturating_add(1);
+                } else if count_v10 {
+                    stats.v10_decrypted = stats.v10_decrypted.saturating_add(1);
+                }
+                v
+            }
             Decrypted::Protected => {
                 out.protected = out.protected.saturating_add(1);
                 continue;
@@ -314,5 +426,5 @@ fn read_chromium_cookies_in(
         });
     }
 
-    Ok(out)
+    Ok((out, stats))
 }

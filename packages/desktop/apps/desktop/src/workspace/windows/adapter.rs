@@ -73,6 +73,7 @@ fn scale_arg() -> Option<f32> {
 fn on_window_removed(id: &str) {
     OPEN_APPS.with(|a| a.borrow_mut().retain(|(k, _)| k != id));
     pages::remove_window(id);
+    crate::servers::health::remove_window(id);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -560,6 +561,7 @@ impl App {
     }
 
     /// ⌥⇧⌘W and File › Close All.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn close_all_windows(&mut self, tx: &mut Tx) {
         ensure_env();
         close::close_all_windows(self, tx);
@@ -567,15 +569,13 @@ impl App {
 
     /// Quits the app across all windows, bypassing `close_to_tray` while honoring the first-quit
     /// background-service notice.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn quit(&mut self, tx: &mut Tx) {
-        #[cfg(not(target_arch = "wasm32"))]
         if crate::background_notice::holds_quit(self, tx) {
             self.reveal();
         } else {
             tx.quit();
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = tx;
     }
 
     /// A menu item acts in this window: bring it back first if hidden.

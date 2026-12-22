@@ -381,6 +381,14 @@ pub(crate) fn prune_files_impl(s: &mut App, mode: SweepMode) {
 /// Trims cold `TurnDiffs` entries after an untracked `has_trimmable` pre-check so clean windows
 /// never bump `Tracked<TurnDiffs>`.
 pub(super) fn trim_turn_diffs(s: &mut App, mode: SweepMode) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { trim_turn_diffs_impl(s, mode); }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { super::maintenance::split::trim_turn_diffs(s, mode); }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn trim_turn_diffs_impl(s: &mut App, mode: SweepMode) {
     let full_rest = mode.is_full_rest();
     let active_sid = match Tracked::untracked(&s.route) {
         Route::Session { id, .. } => Some(id.as_str()),
@@ -437,8 +445,17 @@ pub(super) fn trim_session_view_tls_active(s: &App, kept_ids: &HashSet<String>) 
 /// while online) — each gated by an untracked pre-check so clean windows never bump tracked slots.
 pub(super) fn trim_caches_post_sweep(s: &mut App, mode: SweepMode) {
     trim_restore(s, mode);
+    crate::attachments::undo::trim(s);
     trim_catalog(s, mode);
     trim_home_project_sessions(s, mode);
+    #[cfg(target_os = "windows")]
+    {
+        let win_id = &Tracked::untracked(&s.window).id;
+        let force = mode.is_full_rest()
+            && !crate::windows::any_other_window_unreported(win_id)
+            && !crate::windows::any_other_live_window(win_id);
+        crate::sounds::trim_decoded(force);
+    }
 }
 
 fn is_server_live(s: &App, server: &opencode_kit::servers::ServerKey) -> bool {

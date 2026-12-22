@@ -223,14 +223,6 @@ impl PanelsHost for App {
         crate::plugin_host::blur_fields(self);
     }
 
-    fn resolve_closed_icon(&self, key: &str, name: Option<&str>) -> rune::IconSource {
-        let Some(name) = name else {
-            return opencode_feature_panels::icon_by_name(None).into();
-        };
-        let plugin = key.split_once(':').map_or("", |(p, _)| p);
-        crate::plugin_host::icons::resolve(plugin, name)
-    }
-
     fn plugin_surfaces_version(&self) -> u64 {
         if let PollSurfaces::Ready(ver, sv) = POLL_SURFACES.get() {
             POLL_SURFACES.set(PollSurfaces::Empty);
@@ -741,6 +733,7 @@ impl Feature<App> for PanelsFeature {
             .register_slot(&crate::session_cost::COST_BUMPS);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.panel_menus")
+                .with_is_open(|s| !matches!(s.kernel.slots.get(&SIDE).menu, SideMenu::Closed))
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     view::context_menus(s, p)
@@ -749,6 +742,7 @@ impl Feature<App> for PanelsFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.panel_drag")
+                .with_is_open(|s| matches!(s.kernel.slots.get(&SIDE).pane_drag.state, drag::PaneDragState::Dragging { .. }))
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     drag::layer(s, p).into_iter().collect()

@@ -190,7 +190,7 @@ impl svc_bindings::menu::Service for MenuHost {
     }
 }
 
-struct LayoutHost(Rc<str>);
+struct LayoutHost(Rc<str>, Option<std::sync::Arc<str>>);
 
 impl LayoutHost {
     fn ask(&self, req: Request) -> JsResult<()> {
@@ -269,6 +269,9 @@ impl svc_bindings::layout::Service for LayoutHost {
 
     fn stored_panels(&self, _ctx: &mut HostCtx<'_>, session_id: Option<String>) -> JsResult<Encoded<Vec<String>>> {
         with_app("Layout.StoredPanels", |app| {
+            if !super::origin_matches_app(self.1.as_deref(), app) {
+                return Ok(Vec::new().into());
+            }
             let sid = session_id.as_deref().or(app.active_session_id()).unwrap_or_default().to_owned();
             let root = app.panel_root(&sid);
             let list: Vec<String> = app
@@ -319,19 +322,25 @@ impl svc_bindings::layout::Service for LayoutHost {
     }
 
     fn new_draft(&self, _ctx: &mut HostCtx<'_>, directory: String, prompt: Option<String>) -> JsResult<()> {
-        self.ask(Request::NewDraft { directory, prompt: prompt.unwrap_or_default() })
+        let prompt = prompt.unwrap_or_default();
+        if let Some(origin) = self.1.as_deref() {
+            return self.ask(Request::OpenDraft { server: Some(super::session_peer::origin_server_key(origin).as_str().to_owned()), directory, prompt });
+        }
+        self.ask(Request::NewDraft { directory, prompt })
     }
 
     fn open_draft(&self, _ctx: &mut HostCtx<'_>, spec: spec::DraftSpec) -> JsResult<()> {
-        self.ask(Request::OpenDraft {
-            server: spec.server_key,
-            directory: spec.directory,
-            prompt: spec.prompt.unwrap_or_default(),
-        })
+        let Some(target) = super::session_peer::scoped_server_key(self.1.as_deref(), spec.server_key.as_deref().filter(|s| !s.is_empty())) else {
+            return Err(super::JsError::runtime("Remote plugin cannot target another server"));
+        };
+        self.ask(Request::OpenDraft { server: target.map(|k| k.as_str().to_owned()), directory: spec.directory, prompt: spec.prompt.unwrap_or_default() })
     }
 
     fn open_project(&self, _ctx: &mut HostCtx<'_>, server_key: String, title: Option<String>) -> JsResult<()> {
-        self.ask(Request::OpenProject { server: server_key, title: title.unwrap_or_default() })
+        let Some(target) = super::session_peer::scoped_server_key(self.1.as_deref(), Some(server_key.as_str()).filter(|s| !s.is_empty())) else {
+            return Err(super::JsError::runtime("Remote plugin cannot target another server"));
+        };
+        self.ask(Request::OpenProject { server: target.map_or(server_key, |k| k.as_str().to_owned()), title: title.unwrap_or_default() })
     }
 
     fn narrow(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
@@ -400,10 +409,11 @@ impl svc_bindings::layout::Service for LayoutHost {
     }
 }
 
-struct LinksHost(Rc<str>);
+struct LinksHost(Rc<str>, Option<std::sync::Arc<str>>);
 
 impl svc_bindings::links::Service for LinksHost {
     fn open(&self, ctx: &mut HostCtx<'_>, link: spec::Link) -> JsResult<bool> {
+        super::require_active_server(self.1.as_deref(), "Links.Open")?;
         #[cfg(not(target_arch = "wasm32"))]
         let (tool_sid, in_flight) = super::super::commands::current_tool_scope(ctx);
         #[cfg(target_arch = "wasm32")]
@@ -417,10 +427,17 @@ impl svc_bindings::links::Service for LinksHost {
     }
 
     fn exists(&self, _ctx: &mut HostCtx<'_>, link: spec::Link) -> JsResult<bool> {
-        if let Some(handled) = cx::with_app(|app| super::super::commands::link_handler_exists(app, &link.href)).flatten() {
+        let origin = self.1.as_deref();
+        if let Some(handled) = cx::with_app(|app| {
+            super::origin_matches_app(origin, app)
+                .then(|| super::super::commands::link_handler_exists(app, &link.href))
+                .flatten()
+        })
+        .flatten()
+        {
             return Ok(handled);
         }
-        if browser_policy::is_raw_unc_href(&link.href) {
+        if !super::can_reveal_for_origin(origin) || browser_policy::is_raw_unc_href(&link.href) {
             return Ok(false);
         }
         let path = if browser_policy::is_file_scheme(&link.href) {
@@ -494,8 +511,18 @@ struct CommandsHost(Rc<crate::plugin_host::plugin::Half>);
 impl svc_bindings::commands::Service for CommandsHost {
     fn run(&self, _ctx: &mut HostCtx<'_>, id: String, input: Option<String>) -> JsResult<bool> {
         if !opencode_plugin_runtime::capabilities::is_privileged_tier(self.0.tier) {
-            let own = self.0.contribs.borrow().commands.iter().any(|c| c.key == id);
-            if own {
+            super::require_active_server(self.0.server.as_deref(), "Commands.Run")?;
+            let reserved = id.starts_with("server:") || id == "automations.open" || id == "session.export";
+            let declares_own = !reserved && self.0.contribs.borrow().commands.iter().any(|c| c.key == id);
+            let shadowed = declares_own && cx::with_app(|app| {
+                app.kernel.commands.get(&id).is_some()
+                    || app.plugins.listed().any(|(_, p)| {
+                        opencode_plugin_runtime::capabilities::is_privileged_tier(p.tier)
+                            && p.half.contribs.borrow().commands.iter().any(|c| c.key == id)
+                    })
+            })
+            .unwrap_or(true);
+            if declares_own && !shadowed {
                 cx::ask(&self.0.id, Request::RunCommand { id, input });
                 return Ok(true);
             }
@@ -548,8 +575,8 @@ pub(super) fn register_menu(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, p
     svc_bindings::menu::register(ctx, obj, half, Rc::new(MenuHost(plugin)))
 }
 
-pub(super) fn register_layout(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>) -> JsResult<()> {
-    svc_bindings::layout::register(ctx, obj, half, Rc::new(LayoutHost(plugin)))?;
+pub(super) fn register_layout(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>, server: Option<std::sync::Arc<str>>) -> JsResult<()> {
+    svc_bindings::layout::register(ctx, obj, half, Rc::new(LayoutHost(plugin, server)))?;
     // Handwritten opt-out (`rust: false`): `PanelSidebar.move` (`packages/plugin/src/gui/solid.ts`)
     // leniently delegates any string to `Side::parse`.
     method(ctx, obj, svc_bindings::layout::KEY_MOVE_PANEL_SIDEBAR.as_str(), |ctx, args| {
@@ -566,8 +593,8 @@ pub(super) fn register_layout(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half,
     Ok(())
 }
 
-pub(super) fn register_links(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>) -> JsResult<()> {
-    svc_bindings::links::register(ctx, obj, half, Rc::new(LinksHost(plugin)))
+pub(super) fn register_links(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>, server: Option<std::sync::Arc<str>>) -> JsResult<()> {
+    svc_bindings::links::register(ctx, obj, half, Rc::new(LinksHost(plugin, server)))
 }
 
 pub(super) fn register_commands(

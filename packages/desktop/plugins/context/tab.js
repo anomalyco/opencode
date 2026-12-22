@@ -78,7 +78,7 @@ function newState() {
         lastLoaded: Object.create(null),
         lastSid: "",
         _derived: null,
-        _mapCache: null,
+        _mapTreeCache: null,
         _binsCache: null,
     };
 }
@@ -298,7 +298,7 @@ function panel(env, view, props) {
                     ? (narrowTok ? `${prefix}${analyze.fmtTok(activeTok)}` : `${prefix}${analyze.fmtTok(activeTok)} / ${analyze.fmtTok(snap.limit)}`)
                     : "";
                 return ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-                    ui.row({ align: "center", gap: 0, help: heroHelp, shrink: true, minW: 0 }, compact([
+                    ui.row({ align: "center", gap: 0, help: heroHelp, shrink: true, minW: 0, clip: true }, compact([
                         ui.progressCircle({ appearance: "indicator", size: 16, strokeWidth: 2, percentage: pctNum, overlay: "surface-press" }),
                         hGap(7),
                         ui.text(activePct != null ? `${prefix}${activePct}%` : `${prefix}${analyze.fmtTok(activeTok)}`, {

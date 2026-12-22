@@ -1,9 +1,9 @@
 //! Narrow descendant-subagent activity and metadata stamps for session-page regions.
 
-use std::hash::{Hash, Hasher};
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::Tracked;
-use rustc_hash::FxHasher;
 
 use super::tls::{
     SubagentChildrenEntry, SubagentChildrenKey, TranscriptRefsKey,
@@ -54,6 +54,8 @@ pub(super) struct ChildActivity {
     pub(super) job: bool,
     pub(super) clock: ChildClock,
     pub(super) running: bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    ready: bool,
 }
 
 fn subagent_clock_context_for_tiles(s: &App, shown: &str, tiles: bool) -> ClockContext {
@@ -164,28 +166,117 @@ pub(super) fn subagent_session_clock(
     SessionClock::Tier(ctx.timer, rows.parent_timer_tier_stamp_in(scope, shown))
 }
 
-/// Computes per-child activity for subagent rows, gating `rows.polled_ms()` strictly on
-/// `Rolling` or assistive mode and hashing only the width tier for `LiveText` timers.
-pub(super) fn child_activity(s: &App, id: &str, ctx: ClockContext) -> ChildActivity {
-    use crate::agent_rows::AgentRowsHost;
-    let rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
-    let scope = AgentRowsHost::server_scope(s);
-    let job = s.child_job_running(id);
-    let running = job
-        || rows.is_child_running_in(scope, id)
-        || rune::Tracked::untracked(&s.running).contains(id);
-    let clock = if !running || !ctx.visible {
-        ChildClock::Off
-    } else if ctx.polled {
-        ChildClock::Polled(rows.polled_ms())
-    } else {
-        ChildClock::Tier(ctx.timer, rows.child_timer_tier_in(scope, id))
-    };
-    ChildActivity {
-        stamp: rows.child_stamp_in(scope, id),
-        job,
-        clock,
-        running,
+const INLINE_JOB_CAP: usize = 6;
+
+/// Running `JobKind::Subagent` child session IDs snapshotted once per stamp pass so descendant
+/// and transcript-ref loops stay `O(D + J)` instead of `O(D × J)`, with zero heap allocation
+/// for up to `INLINE_JOB_CAP` concurrent subagent jobs.
+enum RunningSubagentJobs<'a> {
+    Empty,
+    Inline([&'a str; INLINE_JOB_CAP], usize),
+    Set(HashSet<&'a str>),
+}
+
+impl<'a> RunningSubagentJobs<'a> {
+    fn collect(s: &'a App) -> Self {
+        let mut jobs = Self::Empty;
+        for j in s.running_jobs_untracked() {
+            if let opencode_kit::model::JobKind::Subagent { child_session_id, .. } = &j.kind {
+                jobs.insert(child_session_id.as_str());
+            }
+        }
+        jobs
+    }
+
+    fn insert(&mut self, id: &'a str) {
+        match self {
+            Self::Empty => {
+                let mut buf = [""; INLINE_JOB_CAP];
+                buf[0] = id;
+                *self = Self::Inline(buf, 1);
+            }
+            Self::Inline(buf, len) => {
+                if buf[..*len].contains(&id) {
+                    return;
+                }
+                if *len < INLINE_JOB_CAP {
+                    buf[*len] = id;
+                    *len += 1;
+                } else {
+                    let mut set = HashSet::with_capacity(INLINE_JOB_CAP * 2);
+                    set.extend(buf.iter().copied());
+                    set.insert(id);
+                    *self = Self::Set(set);
+                }
+            }
+            Self::Set(set) => {
+                set.insert(id);
+            }
+        }
+    }
+
+    #[inline]
+    fn contains(&self, id: &str) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Inline(buf, len) => buf[..*len].contains(&id),
+            Self::Set(set) => set.contains(id),
+        }
+    }
+}
+
+/// Hoisted per-pass state for per-child activity stamping across descendants and referenced IDs.
+pub(super) struct ChildActivityCtx<'a> {
+    rows: &'a crate::agent_rows::Live,
+    scope: &'a str,
+    running: &'a HashSet<String>,
+    jobs: RunningSubagentJobs<'a>,
+    clock: ClockContext,
+    polled_ms: Option<i64>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    ready: bool,
+}
+
+impl<'a> ChildActivityCtx<'a> {
+    /// Captures `AGENT_ROWS`, `s.running`, `polled_ms`, and running subagent job IDs once ahead
+    /// of a descendant or transcript-ref stamp loop.
+    pub(super) fn new(s: &'a App, scope: &'a str, clock: ClockContext) -> Self {
+        let rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
+        Self {
+            rows,
+            scope,
+            running: Tracked::untracked(&s.running),
+            jobs: RunningSubagentJobs::collect(s),
+            clock,
+            polled_ms: (clock.visible && clock.polled).then(|| rows.polled_ms()).flatten(),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            ready: crate::todos::split::ready_module(s).is_some(),
+        }
+    }
+
+    /// Computes per-child activity for subagent rows, gating `rows.polled_ms()` strictly on
+    /// `Rolling` or assistive mode and hashing only the width tier for `LiveText` timers.
+    #[inline]
+    pub(super) fn activity(&self, id: &str) -> ChildActivity {
+        let job = self.jobs.contains(id);
+        let running = job
+            || (!self.running.is_empty() && self.running.contains(id))
+            || self.rows.is_child_running_in(self.scope, id);
+        let clock = if !running || !self.clock.visible {
+            ChildClock::Off
+        } else if self.clock.polled {
+            ChildClock::Polled(self.polled_ms)
+        } else {
+            ChildClock::Tier(self.clock.timer, self.rows.child_timer_tier_in(self.scope, id))
+        };
+        ChildActivity {
+            stamp: self.rows.child_stamp_in(self.scope, id),
+            job,
+            clock,
+            running,
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            ready: self.ready,
+        }
     }
 }
 
@@ -300,11 +391,13 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
         }
         let t_ver = (Tracked::id(&s.transcripts), Tracked::version(&s.transcripts));
         entry.model_less.clear();
-        let mut h = FxHasher::default();
+        let act_ctx = ChildActivityCtx::new(s, scope, clock);
+        // Keep SipHash (`DefaultHasher`) for untrusted server/session strings (opencode#74213).
+        let mut h = DefaultHasher::new();
         entry.indices.len().hash(&mut h);
         for &i in &entry.indices {
             if let Some(info) = sessions.get(i) {
-                let act = child_activity(s, &info.id, clock);
+                let act = act_ctx.activity(&info.id);
                 if tiles {
                     // A child can acquire its model after its row first appears.
                     if let Some(m) = info.model.as_deref().filter(|m| !m.id.is_empty()) {

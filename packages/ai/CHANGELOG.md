@@ -10,6 +10,8 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Added
 
+- **Anthropic Messages and Bedrock Converse:** added `"titles"` and `"updates"` to the `thinking.display` type and attached the `thinking-display-titles-2026-12-01` beta only when `thinking.display` is `"titles"`.
+- **Decisions:** Azure OpenAI and Google Vertex AI now expose `decision()` and dedicated `/decisions` package entrypoints.
 - **Meta video:** Muse Video 2 (`muse-video-2.0`) generates video through `{ api: "meta-video" }` on `meta()` or `@opencode/ai/providers/meta/videos`. `start` and image references go to `reference_images`, video and audio references to `reference_videos` and `reference_audios`, `aspect` to `ratio`, and other `native` keys such as `previous_video` pass through. The result's `/videos/{id}/content` URL downloads with the API key, and a host's reported `usage.cost`, such as OpenCode's inference, becomes the cost.
 - **OpenAI Transcription:** OpenCode's `jeff-asr` accepts `timestamps: "segment"` or `"word"`, requesting `verbose_json` and returning timed segments and words.
 - **Bedrock Converse:** user messages and tool results now accept inline audio and `s3://` audio URLs.
@@ -18,7 +20,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 - **Bedrock Converse:** user messages and tool results now accept inline video and `s3://` video URLs.
 - **Promise and Effect entry points:** `@opencode/ai` returns Promises and `AsyncIterable`s with no Effect types in its public surface. `@opencode/ai/effect` exposes the same `ai` namespaces, method names, provider functions, model records, and error types using `Effect`, `Stream`, and `Duration.Input` time options. Extraction and realtime voice live in `@opencode/ai/experimental` (Effect-only).
 - **Client lifecycle:** `AI.make({ fetch, middleware, webSocket })` creates an isolated Promise client that can be closed with `dispose()` or `await using`.
-- **Providers and modalities:** `@opencode/ai/providers` exports 38 provider functions covering 31 language, 16 image, 13 embedding, 11 decision, 9 speech, 8 transcription, and 8 video providers. `openai`, `anthropic`, and `opencode` bundle their models.dev chat catalogs so `model(id)` uses catalog APIs, limits, costs, and capabilities.
+- **Providers and modalities:** `@opencode/ai/providers` exports 38 provider functions covering 31 language, 16 image, 13 embedding, 13 decision, 9 speech, 8 transcription, and 8 video providers. `openai`, `anthropic`, and `opencode` bundle their models.dev chat catalogs so `model(id)` uses catalog APIs, limits, costs, and capabilities.
 - **Google Interactions images:** select `{ api: "interactions-images" }` on `google()`, `googleVertex()`, or `opencode()` (or import `@opencode/ai/providers/google/interactions-images` or `@opencode/ai/providers/google-vertex/interactions-images`) for background-polled image generation (`generate`, `stream`, `start`, `status`, `result`, `cancel`) and stateful edits via `native.previous_interaction_id`.
 - **New media providers:** added DeepInfra images (`@opencode/ai/providers/deepinfra/images`), xAI speech (`@opencode/ai/providers/xai/speech`), and OpenCode speech (`@opencode/ai/providers/opencode/speech`), which sends `language` to OpenCode's inference.
 - **Pooled WebSockets for OpenAI Responses:** stream over one open socket per session via `{ webSocket: { session } }`, with `AI.make({ webSocket: true })`, configurable `WebSocket.pool({ rotateAfter, closeIdleAfter, fallback, onEvent, onHandshake, onSend, onReceive })`, and Effect `WebSocket.layer(...)` / `WebSocket.pool(...)`. Pools rotate sockets before OpenAI's 60-minute limit (55 minutes by default), close idle sockets when `closeIdleAfter` is set, enforce a 16 MiB incoming frame limit, and fall back to HTTP on connection failures or close code 1009.
@@ -56,7 +58,10 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Anthropic Messages:** `stop_reason: "schema_enforcement_failed"` now maps to `"error"` and fails the stream with a retryable `AIError.Provider` (`incomplete-stream`, code `schema_enforcement_failed`) instead of completing with `"unknown"`.
+- **OpenAI Chat:** models that need an assistant turn after a tool (Mistral's templates) get the `Done.` bridge before a system update sent as a user message, and consecutive user messages merge into one, as strict templates reject both. A parallel call that reuses another's stream `index` with a new `id` (Ollama) stays a separate call instead of joining the first one's arguments.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
+- **Amazon Bedrock:** `apiKey: false` sends no credential (no bearer token, no SigV4 signature) and keeps the caller's `authorization` header, instead of failing with `bearer is not a function`.
 - Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
 - Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.
 - **Open Responses:** the shared parser now streams raw reasoning as `response.reasoning_text.delta` events arrive instead of waiting for `response.reasoning_text.done`.

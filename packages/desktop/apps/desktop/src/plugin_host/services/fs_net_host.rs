@@ -56,6 +56,8 @@ pub(super) struct Caller<'a> {
     pub(super) id: &'a Rc<str>,
     pub(super) tier: Tier,
     pub(super) capabilities: CapabilitySet,
+    /// Originating server key for remote package plugins (None for local or built-in plugins).
+    pub(super) server: Option<&'a str>,
 }
 
 impl Caller<'_> {

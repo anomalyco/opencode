@@ -285,8 +285,6 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
         let _ = write;
         false
     }
-    /// Triggers a `/api/project` refresh request on the active live server.
-    fn request_projects(&self) {}
     /// Retries server health probes and offline launch reconnection.
     fn retry_servers(&mut self, tx: &mut Tx) {
         let _ = tx;

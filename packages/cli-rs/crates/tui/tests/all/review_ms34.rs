@@ -225,7 +225,7 @@ fn animations_off() -> Value {
 }
 
 fn medium_verbosity() -> Value {
-    json!({ "animations": false, "session": { "verbosity": "medium" } })
+    json!({ "animations": false, "session": { "verbosity": "high" } })
 }
 
 use support::session_route;

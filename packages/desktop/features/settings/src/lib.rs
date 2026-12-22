@@ -38,9 +38,10 @@ pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute
 pub use preferences::{PreferenceKey, PreferenceRow};
 pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
-    CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, TERMINAL_FONTS, TabLayout,
-    TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, step_zoom,
+    CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TabLayout,
+    TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, matches_font_name, step_zoom,
 };
+use types::{PLATFORM_FONT_FAMILY, sanitize_font_name};
 
 pub const OVERLAY_ID: &str = "dialog.settings";
 pub const PROVIDER_REMOVAL_OVERLAY_ID: &str = "dialog.settings.provider_removal";
@@ -74,6 +75,7 @@ pub struct Settings {
     /// Desktop's colour theme id (`opencode_ui::themes`); `oc-2` is OpenCode's own.
     pub theme: String,
     pub reduce_motion: ReduceMotion,
+    pub screen_reader: ScreenReaderMode,
     /// Appearance › Text rendering: how Rune rasterises text ([`TextRenderer`]).
     pub text_renderer: TextRenderer,
     /// Appearance › Renderer: whether Rune draws on the GPU, CPU, or picks automatically ([`Renderer`]).
@@ -118,6 +120,9 @@ pub struct Settings {
     pub sources: Option<bool>,
     /// Experimental › Find previews (`findPreviews`, default false): hover match count to preview.
     pub find_previews: Option<bool>,
+    /// Experimental › Unified search (`unifiedSearch`, on by default in dev builds): one Search
+    /// dialog with type tabs, a typed project filter and project drill-in.
+    pub unified_search: Option<bool>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
     /// of typing the layout's character. Off by default.
     pub terminal_option_meta: bool,
@@ -135,8 +140,8 @@ pub struct Settings {
     pub start_in: StartIn,
     /// Which checkout of the current project a new session uses (`workspaces.worktree`).
     pub worktree: Worktree,
-    /// Where each project's last session started (`workspaces.lastUsed`): `"default"` (its main
-    /// checkout or an existing worktree) or `"workspace"` (a new worktree).
+    /// Where each project's last session started: "default" for main or a worktree directory.
+    /// Older versions recorded only "workspace" for a worktree.
     pub last_used: BTreeMap<String, String>,
     /// What Enter does while the agent works (`general.followUpBehavior`).
     pub follow_up: FollowUp,
@@ -198,6 +203,7 @@ impl Default for Settings {
             project_auto_accept: BTreeMap::new(),
             theme: opencode_ui::themes::DEFAULT.into(),
             reduce_motion: ReduceMotion::default(),
+            screen_reader: ScreenReaderMode::default(),
             text_renderer: TextRenderer::default(),
             renderer: Renderer::default(),
             terminal_font: 3,
@@ -219,6 +225,7 @@ impl Default for Settings {
             timeline_tiles: None,
             sources: None,
             find_previews: None,
+            unified_search: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
             terminal_leader_key: None,
@@ -271,8 +278,15 @@ impl Settings {
             if let Some(on) = self.timeline_tiles { m.insert("timelineTiles".into(), json!(on)); }
             if let Some(on) = self.sources { m.insert("sources".into(), json!(on)); }
             if let Some(on) = self.find_previews { m.insert("findPreviews".into(), json!(on)); }
+            if let Some(on) = self.unified_search { m.insert("unifiedSearch".into(), json!(on)); }
         }
         v
+    }
+
+    /// Effective screen-reader mode after applying any cached `OPENCODE_ACCESSIBILITY` override.
+    #[inline]
+    pub fn effective_screen_reader_mode(&self) -> ScreenReaderMode {
+        ScreenReaderMode::env_override().unwrap_or(self.screen_reader)
     }
 
     /// Configured terminal leader chord, if set and valid (`terminal.leaderKey`).
@@ -281,7 +295,7 @@ impl Settings {
     }
 
     fn to_json_base(&self) -> Value {
-        let mut m = Map::with_capacity(43);
+        let mut m = Map::with_capacity(44);
         m.insert("showAgentPicker".into(), json!(self.show_agent));
         m.insert("appearance".into(), json!(self.scheme.name()));
         m.insert("foldUserMessages".into(), json!(self.fold_user));
@@ -290,6 +304,7 @@ impl Settings {
         m.insert("permissions".into(), json!({ "autoApprove": self.auto_accept, "projects": self.project_auto_accept }));
         m.insert("theme".into(), json!(self.theme));
         m.insert("reduceMotion".into(), json!(self.reduce_motion.name()));
+        m.insert("screenReader".into(), json!(self.screen_reader.name()));
         m.insert("textRenderer".into(), json!(self.text_renderer.name()));
         m.insert("renderer".into(), json!(self.renderer.name()));
         m.insert("terminalFont".into(), json!(self.terminal_font));
@@ -340,6 +355,7 @@ impl Settings {
             project_auto_accept: v["permissions"]["projects"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_bool()?))).collect()).unwrap_or_default(),
             theme: theme_id(v["theme"].as_str().unwrap_or_default()),
             reduce_motion: ReduceMotion::parse(v["reduceMotion"].as_str()),
+            screen_reader: ScreenReaderMode::parse(v["screenReader"].as_str()),
             text_renderer: TextRenderer::parse(v["textRenderer"].as_str()),
             renderer: Renderer::parse(v["renderer"].as_str()),
             terminal_font: v["terminalFont"].as_u64().map_or(3, |i| (i as usize).min(TERMINAL_FONTS.len() - 1)),
@@ -365,6 +381,7 @@ impl Settings {
             timeline_tiles: v["timelineTiles"].as_bool(),
             sources: v["sources"].as_bool(),
             find_previews: v["findPreviews"].as_bool(),
+            unified_search: v["unifiedSearch"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: strings(&v["terminal"]["marks"]),
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),
@@ -382,6 +399,7 @@ impl Settings {
                         .filter_map(|(k, v)| match v.as_str()? {
                             "default" | "local" => Some((k.clone(), "default".to_owned())),
                             "workspace" => Some((k.clone(), "workspace".to_owned())),
+                            dir if opencode_kit::path::is_absolute(dir) => Some((k.clone(), dir.to_owned())),
                             _ => None,
                         })
                         .collect()
@@ -504,14 +522,28 @@ impl Settings {
 }
 
 /// The sans and mono font family lists `settings` picks, as `AppSpec::families` and
-/// `Tx::set_font_families` take them: a typed family before the default.
+/// `Tx::set_font_families` take them: a typed family before the default (with Rune's browser
+/// platform face ahead of the bundled fallback on `wasm32`, where system-font discovery is empty
+/// and installed client fonts resolve through Canvas 2D).
 pub fn families(settings: &Settings) -> (String, String) {
-    let pick = |custom: &str, chosen: &Font, base: &Font| {
-        if custom.is_empty() { chosen.family.to_owned() } else { format!("{}, {}", css_family(custom), base.family) }
+    let pick = |fonts: &[Font], index: usize, custom: &str| {
+        let clean = sanitize_font_name(custom);
+        if clean.is_empty() {
+            return fonts[index.min(fonts.len() - 1)].family.to_owned();
+        }
+        if let Some(preset) = fonts.iter().find(|f| matches_font_name(f.name, &clean)) {
+            return preset.family.to_owned();
+        }
+        let family = css_family(&clean);
+        if cfg!(target_arch = "wasm32") {
+            format!("{family}, \"{PLATFORM_FONT_FAMILY}\", {}", fonts[0].family)
+        } else {
+            format!("{family}, {}", fonts[0].family)
+        }
     };
     (
-        pick(&settings.ui_font_name, &UI_FONTS[settings.ui_font.min(UI_FONTS.len() - 1)], &UI_FONTS[0]),
-        pick(&settings.code_font_name, &CODE_FONTS[settings.code_font.min(CODE_FONTS.len() - 1)], &CODE_FONTS[0]),
+        pick(&UI_FONTS, settings.ui_font, &settings.ui_font_name),
+        pick(&CODE_FONTS, settings.code_font, &settings.code_font_name),
     )
 }
 
@@ -538,10 +570,15 @@ fn is_valid_theme_id(id: &str) -> bool {
 /// selection until custom/plugin themes register (`packages/ui/src/theme/context.tsx:460-462`).
 fn theme_id(id: &str) -> String {
     let trimmed = id.trim();
-    if trimmed.is_empty() || trimmed == opencode_ui::themes::CONTRAST {
+    if trimmed.is_empty()
+        || trimmed == opencode_ui::themes::DEFAULT
+        || trimmed == opencode_ui::themes::CONTRAST
+    {
         return opencode_ui::themes::DEFAULT.to_owned();
     }
-    if opencode_ui::themes::all().iter().any(|t| t.id == trimmed) || is_valid_theme_id(trimmed) {
+    // Check syntax before calling `themes::all()` so persisted valid ids do not parse the bundled
+    // themes catalog on startup (while still accepting any already-registered id outside that rule).
+    if is_valid_theme_id(trimmed) || opencode_ui::themes::all().iter().any(|t| t.id == trimmed) {
         return trimmed.to_owned();
     }
     opencode_ui::themes::DEFAULT.to_owned()

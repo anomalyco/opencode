@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,16 +25,28 @@ pub use content::{Content, ContentEffect, ContentEvent, FileLineSelection};
 pub use find::{DocFind, DocFindEvent};
 pub(crate) use find::{FileMatch, Slab, collect_file_matches};
 
+/// Shared immutable path buffer (`Rc<str>`) exposing `capacity()` for
+/// `file::cache::CodeDocState::resident_bytes` so `CodeDocState` retains one `Rc<str>` without
+/// editing `file/cache.rs`.
+pub(super) struct SharedPath(Rc<str>);
+
+impl SharedPath {
+    #[inline]
+    pub(super) fn capacity(&self) -> usize {
+        self.0.len()
+    }
+}
+
 /// Shared code-document state rendered by [`CodeViewer`](super::CodeViewer).
 pub struct CodeDocState {
-    pub(super) path: String,
+    pub(super) path: SharedPath,
     pub(super) lang: Option<&'static str>,
     pub(super) source: SourceLines,
     pub(super) content: Content,
     wrap: bool,
     /// The text ends with a newline: the empty line after it shows numbered.
-    trailing: bool,
-    digits: u32,
+    pub(super) trailing: bool,
+    pub(super) digits: u32,
     /// Monotonic identity per logical line, preserved across unchanged prefixes and suffixes.
     pub(super) line_ids: LineIds,
     /// Band index range whose lines were 100% replaced on reload, formatted as `"cbn{lid}"`.
@@ -62,6 +75,8 @@ pub struct CodeDocState {
     pub(super) slab: Slab,
     /// Compact `12 B` hits sorted by `(line, start)` for `O(log M)` per-line `partition_point`.
     pub(super) matches: Vec<FileMatch>,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) deferred_refind: bool,
     pub(crate) scroll: crate::ScrollMetrics,
     /// The rows' laid-out heights, for a drag down the numbers.
     pub(crate) heights: LineHeights,
@@ -75,6 +90,9 @@ pub struct CodeDocState {
     /// Counts Find's open, close, query and step transitions, so a `PoseOnly` scroll key
     /// (`CodeDocState::pose_scroll_key`) never replays rows lit for an earlier find state.
     pub(super) pose_epoch: u32,
+    /// Cached bounded-window `max_cols` for unwrapped `content_width`, keyed by
+    /// `(content_id, pose_epoch)` so steady frames skip rescanning up to 2.09 MB of lines.
+    pub(super) max_cols_cache: Cell<Option<(u64, u32, u32)>>,
 }
 
 impl Default for CodeDocState {
@@ -86,7 +104,7 @@ impl Default for CodeDocState {
 impl std::fmt::Debug for CodeDocState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CodeDocState")
-            .field("path", &self.path)
+            .field("path", &self.path())
             .field("lines", &self.source.len())
             .finish()
     }
@@ -100,7 +118,7 @@ impl CodeDocState {
     fn from_path(path: String, content: &str) -> Self {
         let lang = lang_for_path(&path);
         let mut s = Self {
-            path,
+            path: SharedPath(Rc::from(path)),
             lang,
             source: SourceLines::default(),
             content: Content::Loading,
@@ -127,6 +145,8 @@ impl CodeDocState {
             find: DocFind::Closed,
             slab: Slab::Absent,
             matches: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            deferred_refind: false,
             scroll: Default::default(),
             heights: LineHeights::default(),
             rev: 1,
@@ -134,6 +154,7 @@ impl CodeDocState {
             cursor: 1,
             hovered_line: None,
             pose_epoch: 0,
+            max_cols_cache: Cell::new(None),
         };
         if !content.is_empty() {
             s.set_text(content);
@@ -166,7 +187,7 @@ impl CodeDocState {
         self.slab = Slab::Absent;
         self.prepare_slab();
         self.recompute_matches();
-        self.bump_keys();
+        self.bump_keys_impl();
     }
 
     /// Snapshot for [`Prepared::new`], so a background read keeps unchanged line identities and
@@ -177,7 +198,7 @@ impl CodeDocState {
             trailing: self.trailing,
             line_ids: self.line_ids.clone(),
             lang: self.lang,
-            mounted: self.mounted_range(),
+            mounted: self.mounted_range_impl(),
             doc_id: Some(self.syntax_doc.id()),
             content_id: self.content_id,
         }
@@ -188,8 +209,22 @@ impl CodeDocState {
     /// lines and the scroll stay, Find keeps its query and lights the first match again
     /// (`pierre/file-find-machine.ts`, `refresh.requested` with `reset`), without scrolling, and
     /// unchanged highlight chunks and row identities carry across.
-    pub fn refresh(&mut self, mut prepared: Prepared) {
-        let _ = self.content.step(ContentEvent::LoadedText { size: prepared.source.text().len() });
+    pub fn refresh(&mut self, prepared: Prepared) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::split_bridge::refresh(self, prepared);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.refresh_impl(prepared);
+    }
+
+    pub(super) fn refresh_impl(&mut self, mut prepared: Prepared) {
+        let loaded_size = prepared.source.text().len();
+        #[cfg(target_arch = "wasm32")]
+        crate::core_ops::file_step_loaded_text(self, loaded_size);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.step_loaded_text_impl(loaded_size);
         self.trailing = prepared.trailing;
         self.adopt_prepared_session(&mut prepared);
         *self.recent.get_mut() = None;
@@ -205,7 +240,10 @@ impl CodeDocState {
             self.sync_fallback_count(&cache);
             cache.iter().filter_map(|(&c, ch)| ch.is_pending().then_some(c)).max()
         };
-        self.heights.retain_prefix(prepared.prefix_rows);
+        #[cfg(target_arch = "wasm32")]
+        crate::core_ops::file_retain_heights_prefix(self, prepared.prefix_rows);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.retain_heights_prefix_impl(prepared.prefix_rows);
         // The old text, its folded copy, matches and evicted chunks are let go on a worker when
         // large: freeing a big file's is itself proportional to its size.
         let large = self.source.len() > 512 || !stale_chunks.is_empty();
@@ -232,12 +270,12 @@ impl CodeDocState {
                     self.matches = find.matches;
                 } else {
                     // The query changed during the read: found again as a keystroke finds.
-                    self.recompute_matches();
+                    self.recompute_matches_impl();
                 }
             }
             _ => {
                 self.prepare_slab();
-                self.recompute_matches();
+                self.recompute_matches_impl();
             }
         }
         self.bump_keys();
@@ -292,7 +330,25 @@ impl CodeDocState {
         self.mounted_cur.set((lo.min(n), hi.max(n)));
     }
 
+    pub(crate) fn step_loaded_text_impl(&mut self, size: usize) {
+        let _ = self.content.step(ContentEvent::LoadedText { size });
+    }
+
+    pub(crate) fn retain_heights_prefix_impl(&self, prefix: u32) {
+        self.heights.retain_prefix(prefix);
+    }
+
+    #[inline]
     pub(crate) fn mounted_range(&self) -> (u32, u32) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return crate::core_ops::file_mounted_range(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.mounted_range_impl()
+    }
+
+    pub(crate) fn mounted_range_impl(&self) -> (u32, u32) {
         [self.mounted_cur.get(), self.mounted_prev.get()]
             .into_iter()
             .find(|r| r.1 > 0)
@@ -352,7 +408,11 @@ impl CodeDocState {
             self.cursor_in_view.set(true);
             self.hovered_line = None;
             self.matches = Vec::new();
-            self.bump_keys();
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.deferred_refind = false;
+            }
+            self.bump_keys_impl();
         }
     }
 
@@ -360,18 +420,49 @@ impl CodeDocState {
     pub fn set_missing(&mut self) { self.step_content(ContentEvent::Missing); }
     /// Its read failed (not a missing file): shown as `what`, `why`; a reopen reads it again.
     pub fn set_failed(&mut self, what: String, why: String) { self.step_content(ContentEvent::Failed { what, why }); }
+    #[inline]
     pub fn content(&self) -> &Content { &self.content }
     /// The loaded file's size in bytes (0 while loading, missing, or failed).
+    #[inline]
     pub fn size_bytes(&self) -> usize { self.content.size_bytes() }
 
-    fn bump_keys(&mut self) {
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(super) fn find_query_str(&self) -> &str {
+        self.find.query()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(super) fn restart_find(&mut self) {
+        self.find.restart();
+    }
+
+    #[inline]
+    pub(super) fn bump_keys(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::core_ops::file_bump_keys(self);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.bump_keys_impl();
+    }
+
+    pub(crate) fn bump_keys_impl(&mut self) {
         self.rev += 1;
         static KEYS: AtomicU64 = AtomicU64::new(1);
         self.keys_rev = KEYS.fetch_add(1, Ordering::Relaxed);
+        self.max_cols_cache.set(None);
     }
 
-    pub fn path(&self) -> &str { &self.path }
+    #[inline]
+    pub fn path(&self) -> &str { &self.path.0 }
+
+    #[inline]
+    pub(crate) fn path_rc(&self) -> Rc<str> { Rc::clone(&self.path.0) }
     /// The whole file.
+    #[inline]
     pub fn text(&self) -> &str { self.source.text() }
 
     /// Up, Down, Home, End, Page Up and Page Down on a focused line: the cursor moves, takes
@@ -401,12 +492,27 @@ impl CodeDocState {
         true
     }
 
+    #[inline]
     pub fn line_count(&self) -> usize { self.lines() as usize }
-    fn lines(&self) -> u32 { self.source.len() + u32::from(self.trailing) }
-    pub fn line(&self, n: u32) -> Option<&str> { self.source.line(n).or((self.trailing && n == self.lines()).then_some("")) }
+    #[inline]
+    pub(super) fn lines(&self) -> u32 { self.source.len() + u32::from(self.trailing) }
+    #[inline]
+    pub fn line(&self, n: u32) -> Option<&str> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return crate::core_ops::file_line(self, n);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.line_impl(n)
+    }
+    pub(crate) fn line_impl(&self, n: u32) -> Option<&str> { self.source.line(n).or((self.trailing && n == self.lines()).then_some("")) }
+    #[inline]
     pub fn digits(&self) -> u32 { self.digits }
+    #[inline]
     pub fn columns(&self) -> u32 { self.source.columns() }
+    #[inline]
     pub fn wide_columns(&self) -> u32 { self.source.wide_columns() }
+    #[inline]
     pub fn wrap(&self) -> bool { self.wrap }
 
     pub fn set_wrap(&mut self, wrap: bool) {
@@ -417,17 +523,38 @@ impl CodeDocState {
         }
     }
 
-    pub fn selection(&self) -> Option<FileLineSelection> { self.lines.selected().map(FileLineSelection::from) }
+    #[inline]
+    pub fn selection(&self) -> Option<FileLineSelection> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return crate::core_ops::file_selection(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.selection_impl()
+    }
+
+    pub(crate) fn selection_impl(&self) -> Option<FileLineSelection> { self.lines.selected().map(FileLineSelection::from) }
 
     /// Selects `sel`, ending any press on the line numbers.
     pub fn set_selection(&mut self, sel: Option<FileLineSelection>) {
-        if self.selection() != sel || self.lines.tracking() {
-            self.step_lines(LineEvent::Set(sel.map(Lines::from)));
+        if self.selection_impl() != sel || self.lines.tracking() {
+            self.step_lines_impl(LineEvent::Set(sel.map(Lines::from)));
         }
     }
 
     /// Steps the line-selection gesture; a change of the selected lines redraws the rows.
+    #[inline]
     fn step_lines(&mut self, event: LineEvent<u32>) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::core_ops::file_step_lines(self, event);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.step_lines_impl(event);
+    }
+
+    pub(crate) fn step_lines_impl(&mut self, event: LineEvent<u32>) {
         let before = self.lines.selected();
         let _ = self.lines.step(event, |&n| Some(n));
         if self.lines.selected() != before {
@@ -436,7 +563,7 @@ impl CodeDocState {
     }
 
     pub fn selected_text(&self) -> Option<String> {
-        let (a, b) = self.selection()?.ordered();
+        let (a, b) = self.selection_impl()?.ordered();
         // Two O(1) passes over the line index: size exactly, then copy once (no `Vec<&str>`).
         let cap = (a..=b).map(|n| self.source.line(n).map_or(0, str::len) + 1).sum::<usize>();
         let mut out = String::with_capacity(cap.saturating_sub(1));
@@ -478,7 +605,17 @@ impl CodeDocState {
     }
 
     /// A press or drag on the line numbers is in progress (rune-kit's line-selection gesture).
+    #[inline]
     pub(super) fn line_gesture_active(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return crate::core_ops::file_line_gesture_active(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.line_gesture_active_impl()
+    }
+
+    pub(crate) fn line_gesture_active_impl(&self) -> bool {
         self.lines.tracking()
     }
 
@@ -500,7 +637,18 @@ impl CodeDocState {
     pub(crate) fn release_line(&mut self) { self.step_lines(LineEvent::Release); }
     pub(crate) fn cancel_line(&mut self) { self.step_lines(LineEvent::Cancel); }
 
+    #[inline]
     pub fn scroll_to_line(&mut self, scroll_key: &str, line: u32, select: bool, tx: &mut Tx) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::core_ops::file_scroll_to_line(self, scroll_key, line, select, tx);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.scroll_to_line_impl(scroll_key, line, select, tx);
+    }
+
+    pub(crate) fn scroll_to_line_impl(&mut self, scroll_key: &str, line: u32, select: bool, tx: &mut Tx) {
         if self.source.is_empty() {
             return;
         }
@@ -515,9 +663,9 @@ impl CodeDocState {
 
     /// [`Self::scroll_to_line`] at `start`, selecting `start..=end`.
     pub fn scroll_to_lines(&mut self, scroll_key: &str, start: u32, end: u32, tx: &mut Tx) {
-        self.scroll_to_line(scroll_key, start, true, tx);
+        self.scroll_to_line_impl(scroll_key, start, true, tx);
         let lines = self.lines();
-        if let Some(sel) = self.selection() {
+        if let Some(sel) = self.selection_impl() {
             self.set_selection(Some(FileLineSelection { end: end.clamp(sel.start, lines.max(sel.start)), ..sel }));
         }
     }
@@ -557,7 +705,7 @@ impl CodeDocState {
                 self.set_find_open(false);
                 return true;
             }
-            if self.selection().is_some() {
+            if self.selection_impl().is_some() {
                 tx.instant();
                 self.set_selection(None);
                 return true;
@@ -573,4 +721,5 @@ impl CodeDocState {
     }
 }
 
-fn digits_for(count: usize) -> u32 { (count.max(1).ilog10() + 1).max(3) }
+#[inline]
+pub(super) fn digits_for(count: usize) -> u32 { (count.max(1).ilog10() + 1).max(3) }

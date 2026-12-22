@@ -28,11 +28,11 @@ use self::side::{
     sync_side_restore, sync_side_restore_native,
 };
 use crate::state::{
-    DRAFT_PERSIST_WAKE_KEY, Digest, DraftPersistDebounce, DraftPersistDebounceEffect,
-    DraftPersistDebounceEvent, PersistDebounce, PersistDebounceEffect, PersistDebounceEvent,
-    PreviewRouteDebounce, RouteDraftDebounce, RouteDraftDebounceEffect, RouteDraftDebounceEvent,
-    digest_str, digest_value, organize_expanded_sorted,
+    DRAFT_PERSIST_WAKE_KEY, Digest, DraftPersistDebounceEffect, DraftPersistDebounceEvent,
+    PersistDebounce, PersistDebounceEffect, PersistDebounceEvent, RouteDraftDebounce,
+    RouteDraftDebounceEffect, RouteDraftDebounceEvent, digest_str, digest_value, organize_expanded_sorted,
 };
+use crate::wake::{self, RESTORE_PERSIST_WAKE_KEY, RESTORE_ROUTE_DRAFT_WAKE_KEY};
 use crate::{GLOBAL, RestoreHost, RestoreRoute, RestoreVersions, doc, draft_doc, hydrated};
 
 /// The page as Desktop's last active URL keeps it (`route-storage.ts`): Settings, while open, is
@@ -422,7 +422,7 @@ fn flush_drafts_debounced(
         let event = RouteDraftDebounceEvent::RouteDirty { route: v.route, composer: composer_key(*v), now };
         match step_cell(&host.restore().route_draft_debounce, event, RouteDraftDebounce::step) {
             RouteDraftDebounceEffect::Skip => return,
-            RouteDraftDebounceEffect::WakeAt(at) => { tx.wake_at(at); return; }
+            RouteDraftDebounceEffect::WakeAt(at) => { host.restore().undo.route_draft_wake.arm_at(tx, RESTORE_ROUTE_DRAFT_WAKE_KEY, at); return; }
             RouteDraftDebounceEffect::FlushNow => {}
         }
     } else {
@@ -460,6 +460,7 @@ fn step_active_draft_debounce(
     now: f64, server: impl FnOnce() -> opencode_kit::servers::ServerKey, tx: &mut rune::Tx,
 ) -> bool {
     RouteDraftDebounce::reset(&r.route_draft_debounce);
+    r.undo.route_draft_wake.cancel(tx, RESTORE_ROUTE_DRAFT_WAKE_KEY);
     if composer_key(prev) == composer { r.reset_draft_debounce(); return false; }
     if !r.draft_debounce.get().is_pending() { *r.pending_draft_server.borrow_mut() = Some(server()); }
     let mut state = r.draft_debounce.get();
@@ -553,10 +554,7 @@ fn prepare_debounced_restore(
     };
     match step_cell(&host.restore().debounce, event, PersistDebounce::step) {
         PersistDebounceEffect::Skip => DebouncedOutcome::Done(Some(v)),
-        PersistDebounceEffect::WakeAt(at) => {
-            tx.wake_at(at);
-            DebouncedOutcome::Done(Some(v))
-        }
+        PersistDebounceEffect::WakeAt(at) => { host.restore().undo.persist_wake.arm_at(tx, RESTORE_PERSIST_WAKE_KEY, at); DebouncedOutcome::Done(Some(v)) }
         PersistDebounceEffect::FlushNow => DebouncedOutcome::Flush(v),
     }
 }
@@ -567,13 +565,12 @@ fn poll_restore_debounced_with(
     tx: &mut rune::Tx,
     versions: Option<RestoreVersions>,
 ) -> Option<RestoreVersions> {
-    match prepare_debounced_restore(host, now, tx, versions) {
+    let out = match prepare_debounced_restore(host, now, tx, versions) {
         DebouncedOutcome::Done(v) => v,
-        DebouncedOutcome::Flush(v) => {
-            poll_restore_versioned(host, v, false);
-            host.restore_versions()
-        }
-    }
+        DebouncedOutcome::Flush(v) => { poll_restore_versioned(host, v, false); host.restore_versions() }
+    };
+    wake::sync_persist(host.restore(), tx);
+    out
 }
 
 fn persist_tick_is_clean(host: &dyn RestoreHost, versions: Option<RestoreVersions>) -> bool {
@@ -600,11 +597,12 @@ pub fn poll_persist_tick(
     is_settings: bool,
 ) -> bool {
     let mut versions = host.restore_versions();
-    if !is_settings && !persist_tick_is_clean(host, versions) {
-        versions = poll_restore_debounced_with(host, now, tx, versions);
+    if !is_settings {
+        if persist_tick_is_clean(host, versions) { wake::sync_persist(host.restore(), tx); }
+        else { versions = poll_restore_debounced_with(host, now, tx, versions); }
     }
     crate::preview::poll_preview_with(host, false, versions);
-    crate::copies::poll_copies(host, tx)
+    crate::copies_ops::poll_copies(host, tx)
 }
 
 /// Returns `true` when any draft attachment blob read has arrived or a deferred queue-edit
@@ -636,29 +634,7 @@ pub fn clean_tick_next_due(
     {
         return None;
     }
-    fn tighten(next_due: &mut f64, now: f64, limit: f64) -> Option<()> {
-        if !limit.is_finite() || now >= limit { return None; }
-        *next_due = next_due.min(limit);
-        Some(())
-    }
-    let mut next_due = f64::INFINITY;
-    if !is_settings {
-        if let PersistDebounce::Pending { due, wake_armed, .. } = r.debounce.get() {
-            tighten(&mut next_due, now, due.min(wake_armed) - 1e-5)?;
-        }
-        if let RouteDraftDebounce::Pending { due, wake_armed, .. } = r.route_draft_debounce.get() {
-            tighten(&mut next_due, now, due.min(wake_armed) - 1e-5)?;
-        }
-        if let DraftPersistDebounce::Pending { due, wake_armed, .. } = r.draft_debounce.get() {
-            tighten(&mut next_due, now, due.min(wake_armed) - 1e-5)?;
-        }
-    }
-    match r.preview_debounce.get() {
-        PreviewRouteDebounce::Unseen => return None,
-        PreviewRouteDebounce::Settled { .. } => {}
-        PreviewRouteDebounce::Waiting { due, .. } => tighten(&mut next_due, now, due - 2e-4)?,
-    }
-    Some(next_due)
+    wake::next_debounce_due(r, now, is_settings)
 }
 
 /// Like [`poll_persist_tick`], using [`RestoreSideHost`] for zero-`Value` native `SideState`
@@ -671,21 +647,18 @@ pub fn poll_persist_tick_side(
 ) -> bool {
     let mut versions = host.restore_versions();
     let aborted_side = !is_settings && host.has_aborted_side_writes();
-    if !is_settings && (!persist_tick_is_clean(host.as_restore_host(), versions) || aborted_side) {
-        versions = match prepare_debounced_restore(host.as_restore_host_mut(), now, tx, versions) {
-            DebouncedOutcome::Done(Some(v)) if aborted_side && !host.side_resizing() => {
-                poll_restore_versioned_side(host, v, false);
-                host.restore_versions()
-            }
-            DebouncedOutcome::Done(v) => v,
-            DebouncedOutcome::Flush(v) => {
-                poll_restore_versioned_side(host, v, false);
-                host.restore_versions()
-            }
-        };
+    if !is_settings {
+        if !persist_tick_is_clean(host.as_restore_host(), versions) || aborted_side {
+            versions = match prepare_debounced_restore(host.as_restore_host_mut(), now, tx, versions) {
+                DebouncedOutcome::Done(Some(v)) if aborted_side && !host.side_resizing() => { poll_restore_versioned_side(host, v, false); host.restore_versions() }
+                DebouncedOutcome::Done(v) => v,
+                DebouncedOutcome::Flush(v) => { poll_restore_versioned_side(host, v, false); host.restore_versions() }
+            };
+        }
+        wake::sync_persist(host.restore(), tx);
     }
     crate::preview::poll_preview_with_side(host, false, versions);
-    crate::copies::poll_copies(host.as_restore_host_mut(), tx)
+    crate::copies_ops::poll_copies(host.as_restore_host_mut(), tx)
 }
 
 /// Immediate or forced persistence using [`RestoreSideHost`]'s native `SideState` boundary.
@@ -711,6 +684,30 @@ pub fn poll_restore(host: &mut dyn RestoreHost) {
 /// resize drag is active (used on visibility hide, window close, and app quit).
 pub fn poll_restore_now(host: &mut dyn RestoreHost) {
     poll_restore_mode(host, true);
+}
+
+fn flush_persisted_with(host: &mut dyn RestoreHost, flush_snapshots: fn(&mut dyn RestoreHost)) {
+    if !host.persists() { return; }
+    host.leave_queue_edits();
+    let _shown = crate::show_draft(host);
+    let _hydrated = crate::hydrate_restore(host);
+    poll_restore_now(host);
+    crate::places::flush_places(host);
+    flush_snapshots(host);
+    host.flush_persisted_terminals();
+}
+
+/// Flushes persisted state on window close, running `flush_snapshots` when `host.persists()`.
+pub fn save_on_close_with(host: &mut dyn RestoreHost, flush_snapshots: fn(&mut dyn RestoreHost)) {
+    host.before_close(); host.commit_pending_undos();
+    flush_persisted_with(host, flush_snapshots);
+    host.after_close(); host.storage_flush(opencode_storage::FlushReason::Close, false);
+}
+
+/// Flushes persisted state on app quit, running `flush_snapshots` when `host.persists()`.
+pub fn save_on_quit_with(host: &mut dyn RestoreHost, flush_snapshots: fn(&mut dyn RestoreHost)) {
+    host.commit_pending_undos(); flush_persisted_with(host, flush_snapshots);
+    host.notify_quitting(); host.after_quit();
 }
 
 fn poll_restore_mode(host: &mut dyn RestoreHost, now: bool) {

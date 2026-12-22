@@ -8,10 +8,11 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{PoisonError, RwLock};
-
-use rustc_hash::FxHashSet;
 
 /// Permissive watch mode: every session is treated as watched without locking `watched`.
 const WATCH_ALL: u8 = 0;
@@ -28,13 +29,18 @@ const WATCHED_SHRINK_TRIGGER: usize = 64;
 /// Shared, thread-safe gate controlling whether SSE workers copy lossless raw JSON slices and
 /// pre-scan/compress tool payloads for a stream.
 ///
-/// Lock-ordering invariant: `watched` is a leaf lock, acquired only for brief O(1) lookups or
-/// batch set updates and never nested with `REACTOR`, `WAITERS`, `Stream::track`, `Fan`, or
-/// `SubQueue`.
+/// Lock-ordering invariant: `watched` is a strict leaf lock that never acquires another lock, and
+/// `watched` itself is never nested with `REACTOR`, `WAITERS`, `Stream::track`, or `SubQueue`.
+/// During post-coalesce `session.tool.progress` preparation under `Fan`, `EventHub` enters and
+/// releases `watched` before acquiring `SubQueue` for delivery (`Fan -> watched`, then
+/// `Fan -> SubQueue`, with no reverse edge).
 pub struct SseStreamFilter {
     wants_mask: AtomicU8,
     watch_mode: AtomicU8,
-    watched: RwLock<FxHashSet<Box<str>>>,
+    defer_tool_progress_prep: AtomicBool,
+    #[cfg(not(target_arch = "wasm32"))]
+    tool_names_bytes: AtomicUsize,
+    watched: RwLock<HashSet<Box<str>>>,
 }
 
 impl Default for SseStreamFilter {
@@ -59,7 +65,10 @@ impl SseStreamFilter {
         Self {
             wants_mask: AtomicU8::new(Self::ALL_WANTS),
             watch_mode: AtomicU8::new(WATCH_ALL),
-            watched: RwLock::new(FxHashSet::default()),
+            defer_tool_progress_prep: AtomicBool::new(false),
+            #[cfg(not(target_arch = "wasm32"))]
+            tool_names_bytes: AtomicUsize::new(0),
+            watched: RwLock::new(HashSet::new()),
         }
     }
 
@@ -76,6 +85,27 @@ impl SseStreamFilter {
     #[inline]
     pub fn wants_part_lifecycle_data(&self) -> bool {
         (self.wants_mask.load(Ordering::Acquire) & Self::PART_LIFECYCLE_DATA) != 0
+    }
+
+    /// Returns `true` when the owning `EventHub` scans surviving `session.tool.progress` payloads
+    /// after batch coalescing instead of eagerly preparing every parsed frame.
+    #[inline]
+    pub(in crate::client) fn defers_tool_progress_prep(&self) -> bool {
+        self.defer_tool_progress_prep.load(Ordering::Acquire)
+    }
+
+    /// Opts this stream into post-coalesce `session.tool.progress` preparation inside `EventHub`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn enable_deferred_tool_progress_prep(&self) {
+        self.defer_tool_progress_prep.store(true, Ordering::Release);
+    }
+
+    /// Records the approximate heap bytes held by `EventHub`'s mirrored active tool-name cache.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn set_tool_names_bytes(&self, bytes: usize) {
+        self.tool_names_bytes.store(bytes, Ordering::Relaxed);
     }
 
     /// Updates the raw-data demand bitmask when its value changes.
@@ -108,7 +138,7 @@ impl SseStreamFilter {
     /// remain watched.
     #[inline]
     pub fn replace_watched<'a>(&self, ids: impl IntoIterator<Item = &'a str>) {
-        let mut next = FxHashSet::default();
+        let mut next = HashSet::new();
         for id in ids {
             if !id.is_empty() {
                 next.insert(id);
@@ -117,7 +147,7 @@ impl SseStreamFilter {
         self.replace_watched_set(next);
     }
 
-    fn replace_watched_set(&self, mut next: FxHashSet<&str>) {
+    fn replace_watched_set(&self, mut next: HashSet<&str>) {
         let mut set = self.watched.write().unwrap_or_else(PoisonError::into_inner);
         if next.is_empty() {
             set.clear();
@@ -156,25 +186,36 @@ impl SseStreamFilter {
         }
     }
 
-    /// Non-blocking approximate heap bytes retained by the watched-session set.
+    /// Non-blocking approximate heap bytes retained by the watched-session set and mirrored hub
+    /// tool-name cache.
     pub fn estimated_bytes(&self) -> usize {
-        let Ok(set) = self.watched.try_read() else {
-            return 0;
+        let watched_bytes = match self.watched.try_read() {
+            Ok(set) => {
+                let cap = set.capacity();
+                let table = if cap == 0 {
+                    0
+                } else {
+                    let raw = cap
+                        .saturating_mul(8)
+                        .saturating_add(6)
+                        .saturating_div(7)
+                        .max(4);
+                    let buckets = raw.checked_next_power_of_two().unwrap_or(raw);
+                    buckets
+                        .saturating_mul(size_of::<Box<str>>().saturating_add(1))
+                        .saturating_add(16)
+                };
+                set.iter().fold(table, |acc, s| acc.saturating_add(s.len()))
+            }
+            Err(_) => 0,
         };
-        let cap = set.capacity();
-        let table = if cap == 0 {
-            0
-        } else {
-            let raw = cap
-                .saturating_mul(8)
-                .saturating_add(6)
-                .saturating_div(7)
-                .max(4);
-            let buckets = raw.checked_next_power_of_two().unwrap_or(raw);
-            buckets
-                .saturating_mul(size_of::<Box<str>>().saturating_add(1))
-                .saturating_add(16)
-        };
-        set.iter().fold(table, |acc, s| acc.saturating_add(s.len()))
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            watched_bytes.saturating_add(self.tool_names_bytes.load(Ordering::Relaxed))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            watched_bytes
+        }
     }
 }

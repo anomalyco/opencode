@@ -15,9 +15,9 @@ use crate::App;
 use crate::session_menu::{Spot, Target};
 use crate::view::sidebar::row_motion::{self, GLIDE};
 use crate::view::sidebar::section_head::{self, FADE, fade};
-use crate::view::{INSTANT, UI_MED};
+use crate::view::UI_MED;
 
-mod design;
+pub(crate) mod design;
 mod items;
 mod nesting;
 mod pinned;
@@ -44,6 +44,7 @@ pub(super) fn render_row(
     under_project: bool,
     under_server: bool,
     actions: &[RowAction],
+    virtual_band: bool,
 ) -> El {
     let el = match r {
         Row::Draft(d) => render_draft_row(s, p, d, selected, pos, size),
@@ -66,7 +67,7 @@ pub(super) fn render_row(
     // Every move, between sections, to or from the pins, or a jump within a section, mounts the
     // row under a new key: it fades out where it was and in where it lands, as Manual's rows do
     // (`row_motion`), while its slots fold.
-    el.transition(row_motion::fade(*s.appearance_state.reduced_motion))
+    el.transition(if virtual_band { rune::Transition::none() } else { row_motion::fade(*s.appearance_state.reduced_motion) })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -88,7 +89,7 @@ pub(super) fn render_section_rows(
             Row::Session(sr) => Some(sr.depth),
             Row::Draft(_) => None,
         });
-        let row_el = render_row(s, p, r, selected == Some(r.selection_key()), next_depth, idx + 1, size, shown, servers, under_project, under_server, actions);
+        let row_el = render_row(s, p, r, selected == Some(r.selection_key()), next_depth, idx + 1, size, shown, servers, under_project, under_server, actions, false);
         list = list.child(slot(s, el().key(r.vkey(&sec.id)).w_full().child(row_el)));
     }
     list
@@ -328,7 +329,10 @@ fn render_session_row(
             let age_label = age.map(AgeBucket::format);
             let slot_age = design.slot_age(age_label.as_deref(), mark.is_some() || has_draft);
             let slot_w = slot_age.map_or(16.0, |a| slot_age_width(a).max(16.0));
-            let trail = slot_w + if draft_beside { 22.0 } else { 0.0 };
+            // An empty status column takes no room, so an idle title fades out at the row's end
+            // instead of a blank column's width before it, as pinned rows do (`row/pinned.rs`).
+            let status_empty = slot_age.is_none() && mark.is_none() && !has_draft;
+            let trail = if status_empty { 0.0 } else { slot_w + 6.0 + if draft_beside { 22.0 } else { 0.0 } };
             let always_show_actions = act_count > 0 && (marked || hover_none);
             let hover_actions = act_count > 0 && !always_show_actions;
             // On touch (`hover_none`), inline actions stay visible; keep the status mark beside them
@@ -338,7 +342,7 @@ fn render_session_row(
             let end_clear = if keep_status {
                 0.0
             } else {
-                (actions_clear(act_count) - STATUS_OVERHANG - trail - 6.0).max(0.0)
+                (actions_clear(act_count) - STATUS_OVERHANG - trail).max(0.0)
             };
             let inline = inline_actions(p, sr, actions, always_show_actions, 16.0);
             let highlighted = selected || multi_selected;
@@ -376,14 +380,14 @@ fn render_session_row(
             };
             // Status sits in one column at the row's end, on the first line: the activity ring while
             // working, a dot when unread (blue), waiting on you (yellow) or failed (red), or the muted
-            // bell. Every row reserves it; on hover the actions replace it and the time beside it.
+            // bell. On hover the actions replace it and the time beside it.
             let line1 = row()
                 .key("line1")
                 .w_full()
                 .gap(6.0)
                 .center_y()
                 .child(space)
-                .child({
+                .children((!status_empty).then(|| {
                     // Never shrinks: a long title squeezing it moved the title's end under the actions.
                     let trail = row()
                         .key("trail")
@@ -404,7 +408,7 @@ fn render_session_row(
                         _ if hover_actions => trail.group_opacity(1.0, 0.0),
                         _ => trail,
                     }
-                })
+                }))
                 .children(inline);
             let line2 = design.second_line(p, &info.project_name, server_label.as_deref(), age_label.as_deref(), meta);
             let hidden = sr.hidden_until_reply.then(|| fade(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint), SUB_META));
@@ -435,7 +439,6 @@ fn render_session_row(
                 .radius(6.0)
                 .focus_inset(p)
                 .hover_group_focus()
-                .hover_motion(INSTANT, INSTANT)
                 .fill(if highlighted || marked { p.pressed } else { Color::TRANSPARENT })
                 .hover(if highlighted { p.pressed } else { p.hover })
                 .press(p.pressed)

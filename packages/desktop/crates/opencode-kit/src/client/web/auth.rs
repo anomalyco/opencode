@@ -9,6 +9,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use super::backoff::with_idle;
 use super::{INFO_FETCH_TIMEOUT, ProbePolicy, cancel_body, probe_info_cached};
+use crate::async_task::{BoxFuture, spawn_async};
 use crate::client::Server;
 use crate::servers::probe::{clear_intercepted, note_intercepted};
 use crate::wire_error::is_json;
@@ -123,73 +124,77 @@ fn notify_page_auth_rejected(base: &str, auth: Option<&str>) {
 
 fn cancel_reader(reader: &web_sys::ReadableStreamDefaultReader) {
     let cancel = reader.cancel();
-    wasm_bindgen_futures::spawn_local(async move {
+    drop(spawn_async("web-cancel-reader", async move {
         let _ = JsFuture::from(cancel).await;
-    });
+    }));
 }
 
-async fn read_auth_body_bounded(
-    resp: &web_sys::Response,
+#[cold]
+#[inline(never)]
+fn read_auth_body_bounded<'a>(
+    resp: &'a web_sys::Response,
     timeout: Duration,
-    abort: &web_sys::AbortController,
-) -> Option<Vec<u8>> {
-    if resp
-        .headers()
-        .get("content-length")
-        .ok()
-        .flatten()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .is_some_and(|n| n > MAX_AUTH_BODY_BYTES as u64)
-    {
-        cancel_body(resp);
-        return None;
-    }
-    let Some(body) = resp.body() else {
-        return Some(Vec::new());
-    };
-    let Ok(reader) = body
-        .get_reader()
-        .dyn_into::<web_sys::ReadableStreamDefaultReader>()
-    else {
-        cancel_body(resp);
-        return None;
-    };
-    let deadline = Instant::now() + timeout;
-    let mut out = Vec::new();
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            cancel_reader(&reader);
-            return None;
-        }
-        let Ok(chunk) = with_idle(reader.read(), remaining, abort).await else {
-            cancel_reader(&reader);
-            return None;
-        };
-        if js_sys::Reflect::get(&chunk, &JsValue::from_str("done"))
+    abort: &'a web_sys::AbortController,
+) -> BoxFuture<'a, Option<Vec<u8>>> {
+    Box::pin(async move {
+        if resp
+            .headers()
+            .get("content-length")
             .ok()
-            .and_then(|d| d.as_bool())
-            .unwrap_or(true)
+            .flatten()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .is_some_and(|n| n > MAX_AUTH_BODY_BYTES as u64)
         {
-            return Some(out);
+            cancel_body(resp);
+            return None;
         }
-        let Ok(data) = js_sys::Reflect::get(&chunk, &JsValue::from_str("value"))
-            .and_then(|v| v.dyn_into::<js_sys::Uint8Array>())
+        let Some(body) = resp.body() else {
+            return Some(Vec::new());
+        };
+        let Ok(reader) = body
+            .get_reader()
+            .dyn_into::<web_sys::ReadableStreamDefaultReader>()
         else {
-            cancel_reader(&reader);
+            cancel_body(resp);
             return None;
         };
-        let len = data.length() as usize;
-        if out.len().saturating_add(len) > MAX_AUTH_BODY_BYTES {
-            cancel_reader(&reader);
-            return None;
+        let deadline = Instant::now() + timeout;
+        let mut out = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                cancel_reader(&reader);
+                return None;
+            }
+            let Ok(chunk) = with_idle(reader.read(), remaining, abort).await else {
+                cancel_reader(&reader);
+                return None;
+            };
+            if js_sys::Reflect::get(&chunk, &JsValue::from_str("done"))
+                .ok()
+                .and_then(|d| d.as_bool())
+                .unwrap_or(true)
+            {
+                return Some(out);
+            }
+            let Ok(data) = js_sys::Reflect::get(&chunk, &JsValue::from_str("value"))
+                .and_then(|v| v.dyn_into::<js_sys::Uint8Array>())
+            else {
+                cancel_reader(&reader);
+                return None;
+            };
+            let len = data.length() as usize;
+            if out.len().saturating_add(len) > MAX_AUTH_BODY_BYTES {
+                cancel_reader(&reader);
+                return None;
+            }
+            if len > 0 {
+                let start = out.len();
+                out.resize(start + len, 0);
+                data.copy_to(&mut out[start..]);
+            }
         }
-        if len > 0 {
-            let start = out.len();
-            out.resize(start + len, 0);
-            data.copy_to(&mut out[start..]);
-        }
-    }
+    })
 }
 
 /// Centralized runtime `401`/`403` handler shared across all `wasm32` response paths (HTTP
@@ -207,6 +212,8 @@ async fn read_auth_body_bounded(
 /// - Confirmed `403` from any other endpoint and bodyless JSON `HEAD` `401`/`403` responses
 ///   confirm `(base, auth)` via a fresh `GET /api/info` probe (never recursing into `HEAD`)
 ///   before revoking stored credentials.
+#[cold]
+#[inline(never)]
 pub(in crate::client) fn handle_auth_response(server: &Server, resp: AuthResponse<'_>) -> bool {
     if !matches!(resp.status, 401 | 403) {
         return false;
@@ -223,10 +230,10 @@ pub(in crate::client) fn handle_auth_response(server: &Server, resp: AuthRespons
         }
         AuthClassification::ConfirmedOpenCode | AuthClassification::AmbiguousHead => {
             let server = server.clone();
-            wasm_bindgen_futures::spawn_local(async move {
+            drop(spawn_async("web-auth-probe", async move {
                 let _ =
                     probe_info_cached(&server, INFO_FETCH_TIMEOUT, ProbePolicy::Fresh, None).await;
-            });
+            }));
             false
         }
     }
@@ -235,45 +242,49 @@ pub(in crate::client) fn handle_auth_response(server: &Server, resp: AuthRespons
 /// Inspects a `web_sys::Response` for `401`/`403`, reading at most [`MAX_AUTH_BODY_BYTES`] only
 /// when headers could belong to an OpenCode JSON error response (cancelling otherwise), and
 /// delegates to [`handle_auth_response`]. Returns `true` when classified as proxy-intercepted.
-pub(in crate::client) async fn handle_fetch_auth_response(
-    server: &Server,
-    resp: &web_sys::Response,
+#[cold]
+#[inline(never)]
+pub(in crate::client) fn handle_fetch_auth_response<'a>(
+    server: &'a Server,
+    resp: &'a web_sys::Response,
     from_info: bool,
     timeout: Duration,
-    abort: &web_sys::AbortController,
-) -> bool {
-    let status = resp.status();
-    if !matches!(status, 401 | 403) {
-        return false;
-    }
-    let redirected = resp.redirected() || resp.type_() == web_sys::ResponseType::Opaqueredirect;
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let www_authenticate = resp.headers().get("www-authenticate").ok().flatten();
-    let buffered =
-        if headers_may_be_opencode(redirected, &content_type, www_authenticate.as_deref()) {
-            read_auth_body_bounded(resp, timeout, abort).await
-        } else {
-            cancel_body(resp);
-            None
+    abort: &'a web_sys::AbortController,
+) -> BoxFuture<'a, bool> {
+    Box::pin(async move {
+        let status = resp.status();
+        if !matches!(status, 401 | 403) {
+            return false;
+        }
+        let redirected = resp.redirected() || resp.type_() == web_sys::ResponseType::Opaqueredirect;
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let www_authenticate = resp.headers().get("www-authenticate").ok().flatten();
+        let buffered =
+            if headers_may_be_opencode(redirected, &content_type, www_authenticate.as_deref()) {
+                read_auth_body_bounded(resp, timeout, abort).await
+            } else {
+                cancel_body(resp);
+                None
+            };
+        let body = match buffered.as_deref() {
+            Some(bytes) => AuthBody::Bytes(bytes),
+            None => AuthBody::Unreadable,
         };
-    let body = match buffered.as_deref() {
-        Some(bytes) => AuthBody::Bytes(bytes),
-        None => AuthBody::Unreadable,
-    };
-    handle_auth_response(
-        server,
-        AuthResponse {
-            status,
-            from_info,
-            redirected,
-            content_type: &content_type,
-            www_authenticate: www_authenticate.as_deref(),
-            body,
-        },
-    )
+        handle_auth_response(
+            server,
+            AuthResponse {
+                status,
+                from_info,
+                redirected,
+                content_type: &content_type,
+                www_authenticate: www_authenticate.as_deref(),
+                body,
+            },
+        )
+    })
 }

@@ -2,6 +2,18 @@
 //! ready, but the session didn't move into it. Keep it, delete it, or move the session again.
 //! What it does follows Desktop's `workspace-move-machine.ts`: every move and delete carries an
 //! attempt, so a late answer can't reach a dialog opened since.
+//!
+//! On split `wasm32` builds (`all(target_arch = "wasm32", rune_wasm_split)`), `view` and `key`
+//! (and their modal UI helpers) sit behind `#[rune::split("shell_dialogs")]` in [`split`]
+//! alongside `shell/navigation/layout_editor`, while `move_into`, `keep`, and the recovery state
+//! machine stay eager so moving into a new worktree never waits on or drops behind a chunk load.
+
+// `deny` instead of `forbid`: `split` expands `#[rune::split]` with `#[allow(unsafe_code)]` under
+// `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod split;
 
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
@@ -176,8 +188,11 @@ fn sync_overlay(s: &mut App, was_open: bool) {
     let now_open = s.location.recovery.as_ref().and_then(dialog).is_some();
     if !was_open && now_open {
         opencode_kernel::AppOverlays::on_overlay_opened(s, OVERLAY_ID, None);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        split::request_move_load(s);
     } else if was_open && !now_open {
         opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID);
+        on_move_closed(s, None);
     }
 }
 
@@ -193,6 +208,7 @@ fn clear_for(s: &mut App, server: &ServerKey) {
     s.location.recovery = None;
     if was_open {
         opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID);
+        on_move_closed(s, None);
     }
 }
 
@@ -343,13 +359,30 @@ fn dialog(r: &Recovery) -> Option<Attempt> {
     }
 }
 
+/// Whether the move-recovery dialog is currently open.
+pub(crate) fn is_open(s: &App) -> bool {
+    s.location.recovery.as_ref().and_then(dialog).is_some()
+}
+
 /// Keep worktree, Esc, the close cross or a press outside: the worktree stays, and so does the
 /// session. A retry or delete still running toasts if it fails.
 pub(crate) fn keep(s: &mut App, tx: &mut Tx) {
     let Some(attempt) = s.location.recovery.as_ref().and_then(dialog) else { return };
     tx.instant();
     recovery_step(s, Event::Dismissed { attempt });
+    on_move_closed(s, Some(tx));
 }
+
+/// Cancels any pending `shell_dialogs` split wake after external recovery teardown (such as server removal).
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(crate) fn on_move_closed(s: &mut App, tx: Option<&mut Tx>) {
+    split::on_move_closed(s, tx);
+}
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+pub(crate) fn on_move_closed(_s: &mut App, _tx: Option<&mut Tx>) {}
 
 /// Retry: moves the session into the worktree again, unless it's running or busy.
 fn retry(s: &mut App, tx: &mut Tx) {
@@ -379,6 +412,23 @@ fn remove(s: &mut App, tx: &mut Tx) {
 
 /// Esc keeps the worktree; Enter retries.
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        key_impl(s, ev, tx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if rune::Tracked::untracked(&s.location).recovery.as_ref().and_then(dialog).is_none() {
+            return false;
+        }
+        if let Some(m) = split::ready_module(s) {
+            return (m.move_recovery_key)(s, ev, tx);
+        }
+        split::move_pending_key(s, ev, tx)
+    }
+}
+
+fn key_impl(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.location.recovery.as_ref().and_then(dialog).is_none() {
         return false;
     }
@@ -389,9 +439,27 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     true
 }
+
 /// The dialog over the scrim (`Dialog fit`): its title and what happened, then Keep worktree,
 /// Delete worktree and Retry, below the server's error when it gave one.
 pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        view_impl(s, p, cx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if s.location.recovery.as_ref().and_then(dialog).is_none() {
+            return Vec::new();
+        }
+        if let Some(m) = split::ready_tracked(s) {
+            return (m.move_recovery_view)(s, p, cx);
+        }
+        split::render_move_recovery(s, p, cx)
+    }
+}
+
+fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let Some(r) = &s.location.recovery else { return vec![] };
     // `workspaceDialogView`: the latest failure, kept while a retry or delete runs.
     let (reason, retrying, removing) = match &r.state {
@@ -439,7 +507,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         again = again.label_with(spinning(t!("plugin.details.retry"), None));
     }
     let actions = row().key("move-recovery-actions").w_full().gap(8.0).justify_end()
-        .child(button(t!("plugin.details.move.recovery.keep"), ButtonVariant::Ghost).on_press(keep).build(&kit(p)).key("move-recovery-keep"))
+        .child(button(t!("plugin.details.move.recovery.keep"), ButtonVariant::Ghost).on_press(keep).build(&kit(p)).key("move-recovery-keep").autofocus())
         .child(delete.build(&kit(p)).key("move-recovery-delete"))
         .child(again.build(&kit(p)).key("move-recovery-retry"));
     let body = match error {

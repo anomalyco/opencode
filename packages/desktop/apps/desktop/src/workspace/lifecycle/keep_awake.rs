@@ -20,6 +20,11 @@
 //!   normally while preventing macOS App Nap and idle system sleep while local agents or browser RPC
 //!   commands are actively running.
 //!
+//! Sessions blocked on a pending human permission or form request (such as an unanswered
+//! `question`), stray `"global"` MCP elicitation prompts, and servers whose link is in a terminal
+//! unreachable state (`Offline`, `SignedOut`, `Incompatible`, `Intercepted`) do not hold the
+//! guard, while independent running background subagents still do.
+//!
 //! Releases the guard immediately as soon as all local active runs and browser RPC work settle to
 //! idle (or when the window closes) so battery is never drained at rest. Multiple windows refcount
 //! independent system guards cleanly via OS/Rune assertion refcounting.
@@ -33,8 +38,11 @@ pub static KEEP_AWAKE: Slot<ActivityKeepAwake> = Slot::new();
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
     use std::cell::{Cell, RefCell};
+    use std::collections::{HashMap, HashSet};
 
+    use opencode_kit::model::Inbox;
     use opencode_kit::servers::ServerKey;
+    use opencode_kit::servers::link::Link;
     use opencode_servers::ServerConn;
     use rune::{KeepAwakeError, KeepAwakeGuard, Tracked};
 
@@ -87,6 +95,7 @@ mod imp {
         inboxes: (u64, u64),
         requests: (u64, u64),
         checkout: (u64, u64),
+        server_links: (u64, u64),
         parked_rpc: u64,
         browser_rpc_ver: u64,
     }
@@ -223,6 +232,7 @@ mod imp {
                 inboxes: (0, 0),
                 requests: (0, 0),
                 checkout: (0, 0),
+                server_links: (0, 0),
                 parked_rpc: 0,
                 browser_rpc_ver: 0,
             };
@@ -243,9 +253,46 @@ mod imp {
             inboxes,
             requests,
             checkout: cell(s.checkout.tracked()),
+            server_links: cell(&s.services.server_links),
             parked_rpc: s.checkout.parked_browser_rpc_stamp(),
             browser_rpc_ver: s.kernel.slots.version(&crate::surfaces::browser::rpc::BROWSER_RPC),
         }
+    }
+
+    /// Whether `sid` has a pending human permission or form request in `requests`.
+    #[inline]
+    fn has_pending_request(requests: &HashSet<(String, String)>, sid: &str) -> bool {
+        !requests.is_empty() && requests.iter().any(|(session, _)| session == sid)
+    }
+
+    /// Whether `running` or queued steering/compaction `inboxes` contain any session not blocked
+    /// on a pending permission or form prompt in `requests`.
+    ///
+    /// `requests` holds pending human prompts (not in-flight RPCs), so non-empty `requests` (such
+    /// as stray `"global"` MCP elicitations) never counts as active work on its own. Running
+    /// background subagents carry their own session ids in `running`, so only the blocked session
+    /// is excluded while its subagents keep inhibiting sleep.
+    pub(crate) fn has_unblocked_session_work(
+        running: &HashSet<String>,
+        inboxes: &HashMap<String, Inbox>,
+        requests: &HashSet<(String, String)>,
+    ) -> bool {
+        running.iter().any(|sid| !has_pending_request(requests, sid))
+            || inboxes.iter().any(|(sid, inbox)| {
+                (inbox.steering().next().is_some() || inbox.compaction.is_some())
+                    && !has_pending_request(requests, sid)
+            })
+    }
+
+    /// Whether `key`'s server link is in a terminal state where cached session activity must not
+    /// keep the machine awake. Transient states (`Online`, `Connecting`, `Reopening`, `Suspect`,
+    /// `Slow`) keep holding so brief hiccups do not drop the assertion mid-tool.
+    #[inline]
+    fn is_link_terminal(s: &App, key: &ServerKey) -> bool {
+        matches!(
+            Tracked::untracked(&s.services.server_links).state(key.as_str()),
+            Link::Offline { .. } | Link::SignedOut | Link::Incompatible | Link::Intercepted { .. }
+        )
     }
 
     fn has_active_work(s: &App, live: bool, active_local: bool) -> bool {
@@ -253,11 +300,12 @@ mod imp {
             return false;
         }
         if active_local
-            && (!Tracked::untracked(&s.running).is_empty()
-                || !Tracked::untracked(&s.requests).is_empty()
-                || Tracked::untracked(&s.inboxes)
-                    .values()
-                    .any(|i| i.steering().next().is_some() || i.compaction.is_some()))
+            && !is_link_terminal(s, s.checkout.active_untracked())
+            && has_unblocked_session_work(
+                Tracked::untracked(&s.running),
+                Tracked::untracked(&s.inboxes),
+                Tracked::untracked(&s.requests),
+            )
         {
             return true;
         }
@@ -266,7 +314,9 @@ mod imp {
         {
             return true;
         }
-        if s.checkout.has_parked_active_work_where(is_local_server) {
+        if s.checkout.has_parked_keep_awake_work_where(|key, source| {
+            is_local_server(key, source) && !is_link_terminal(s, key)
+        }) {
             return true;
         }
         crate::surfaces::browser::rpc::has_active_rpc_work(s)
@@ -292,6 +342,8 @@ mod imp {
             && active_local
             && matches!(*slot.state.borrow(), HoldState::Held(_))
             && !Tracked::untracked(&s.running).is_empty()
+            && Tracked::untracked(&s.requests).is_empty()
+            && !is_link_terminal(s, s.checkout.active_untracked())
         {
             return false;
         }
@@ -341,4 +393,6 @@ mod imp {
     pub fn on_close(_: &mut App) {}
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use imp::has_unblocked_session_work;
 pub use imp::{ActivityKeepAwake, on_close, poll};

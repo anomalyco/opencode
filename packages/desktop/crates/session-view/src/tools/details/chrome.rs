@@ -15,7 +15,7 @@ use super::{
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
 use crate::scroller::{border_width, device_scale};
-use crate::style::{INSTANT, TOOL_CODE, activity_ring_sized};
+use crate::style::{TOOL_CODE, activity_ring_sized};
 use opencode_kit::model::ToolStatus;
 
 pub(super) struct SheetSize {
@@ -231,7 +231,6 @@ pub(super) fn close_button_face(p: &Pal) -> El {
         .hover_group_focus()
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(&rune_theme_opencode::icons::CLOSE, 16.0).color(p.icon_muted).group_color(p.icon))
 }
 
@@ -268,7 +267,7 @@ pub(super) fn fold_face(p: &Pal, sp: &SheetPal, key: &'static str, label: &'stat
     row()
         .key(key).role("button").expanded(open).label_static(label)
         .w_full().h(FOLD_H).px(12.0).gap(8.0).center_y().fill(sp.chrome)
-        .focus_default(p).hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
+        .focus_default(p).hover(p.hover).press(p.pressed)
         .child(el().w(14.0).center().child(icon(glyph, 12.0).color(p.icon_muted)))
         .child(text(label).font(STATUS_FONT).color(p.text))
 }

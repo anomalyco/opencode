@@ -4,7 +4,7 @@
 //! `Request::Pending` reads once shared index resync completes, and reconciles alerts to at most
 //! one notification per newly actionable unread session and one audio clip per tick.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use opencode_kit::model::{OptTimestamp, Pending, Project, SessionInfo};
@@ -14,13 +14,12 @@ use opencode_runtime::machines::resync::{
     self as machine, Effect, LockMask, Obstruction, PowerKind, ResumeProbe,
 };
 use rune::{Tracked, Tx, WakeKey};
-use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::batch::{STREAM_BACKLOG, phase_stats, take_phase};
 use crate::{App, Route, windows};
 
 const MAX_BASELINE: usize = 256;
-const RESYNC_TIMEOUT_WAKE_KEY: WakeKey = WakeKey::new(0x7265_7379_6e63_746f);
+const RESYNC_TIMEOUT_WAKE_KEY: WakeKey = WakeKey::new(0x7265_7379_6e63_7430);
 
 type Event = machine::Event<GapBaseline, crate::sounds::ResyncSoundPriority>;
 pub(super) type ResidentMeta = (String, i64, OptTimestamp, OptTimestamp, Option<String>);
@@ -35,8 +34,8 @@ struct SessionSnap {
 
 #[derive(Default)]
 pub(super) struct GapBaseline {
-    sessions: FxHashMap<String, SessionSnap>,
-    request_ids: FxHashSet<String>,
+    sessions: HashMap<String, SessionSnap>,
+    request_ids: HashSet<String>,
     /// True when more than `MAX_BASELINE` pending requests existed at gap entry so omitted
     /// pre-existing requests never falsely alert as newly arrived.
     requests_truncated: bool,
@@ -84,10 +83,19 @@ impl GapBaseline {
             .map(|ms| ms.max(0) as u64)
             .max()
             .unwrap_or_else(|| crate::wall_ms().max(0) as u64);
+        let open_tabs: Option<HashSet<&str>> = (tabs.len() > 8 && sessions.len() > 8).then(|| {
+            tabs.iter()
+                .filter(|t| !t.is_draft() && t.server == *srv)
+                .map(|t| t.id.as_str())
+                .collect()
+        });
+        let has_tab = |sid: &str| match &open_tabs {
+            Some(set) => set.contains(sid),
+            None => tabs.iter().any(|t| !t.is_draft() && t.server == *srv && t.id == sid),
+        };
         for i in sessions.iter() {
-            if (running.contains(i.id.as_str())
-                || transcripts.contains_key(i.id.as_str())
-                || tabs.iter().any(|t| !t.is_draft() && t.server == *srv && t.id == i.id))
+            let sid = i.id.as_str();
+            if (running.contains(sid) || transcripts.contains_key(sid) || has_tab(sid))
                 && !out.insert_session(i, running)
             {
                 break;
@@ -384,12 +392,22 @@ fn reconcile_alerts(s: &mut App, server: &ServerKey, mut baseline: GapBaseline, 
         };
         let new_sessions: Vec<(String, bool, i64)> = {
             let (sessions, running) = (Tracked::untracked(&s.sessions), Tracked::untracked(&s.running));
+            let running_parents: Option<HashSet<&str>> = (sessions.len() > 16 && !running.is_empty()).then(|| {
+                sessions
+                    .iter()
+                    .filter_map(|c| c.parent.as_deref().filter(|_| running.contains(c.id.as_str())))
+                    .collect()
+            });
             sessions
                 .iter()
                 .filter_map(|info| {
                     if info.parent.is_some()
                         || running.contains(info.id.as_str())
-                        || sessions.iter().any(|c| c.parent.as_deref() == Some(info.id.as_str()) && running.contains(c.id.as_str()))
+                        || (!running.is_empty()
+                            && running_parents.as_ref().map_or_else(
+                                || sessions.iter().any(|c| c.parent.as_deref() == Some(info.id.as_str()) && running.contains(c.id.as_str())),
+                                |parents| parents.contains(info.id.as_str()),
+                            ))
                     {
                         return None;
                     }
@@ -410,7 +428,7 @@ fn reconcile_alerts(s: &mut App, server: &ServerKey, mut baseline: GapBaseline, 
                 })
                 .collect()
         };
-        let mut notified: FxHashSet<String> = FxHashSet::default();
+        let mut notified: HashSet<String> = HashSet::new();
         for p in &new_reqs {
             let target = s.root_of(p.session()).to_owned();
             if !notified.contains(&target) && crate::notifications::notify_resync_request(s, p) {
@@ -527,6 +545,11 @@ pub(crate) fn on_power(s: &mut App, event: rune::PowerEvent, tx: &mut Tx) {
         Some(tx),
         Event::Power { kind, mono_secs, wall_ms, probes, now: rune::time::Instant::now() },
     );
+    match kind {
+        PowerKind::WillSleep => windows::peer::set_sleeping(s, true),
+        PowerKind::DidWake => windows::peer::set_sleeping(s, false),
+        PowerKind::Lock { .. } => {}
+    }
 }
 
 fn on_obstruction(s: &mut App, flag: u8, active: bool, tx: Option<&mut Tx>) {
@@ -541,6 +564,7 @@ fn on_obstruction(s: &mut App, flag: u8, active: bool, tx: Option<&mut Tx>) {
         Vec::new()
     };
     dispatch_event(s, tx, Event::Obstruction { flag, active, probes });
+    windows::peer::set_obstruction(s, flag, active);
 }
 
 pub(crate) fn on_visibility(s: &mut App, shown: bool, tx: &mut Tx) {
@@ -675,20 +699,20 @@ pub(super) fn apply_pending_kind(
                 _ => false,
             }
     };
-    let to_drop: Vec<String> = s
-        .requests
-        .iter()
-        .filter(|(sid, id)| {
+    let item_ids: Option<HashSet<&str>> = (items.len() > 16).then(|| items.iter().map(Pending::id).collect());
+    let in_items = |id: &str| item_ids.as_ref().map_or_else(|| items.iter().any(|i| i.id() == id), |set| set.contains(id));
+    let mut to_drop: Vec<String> = {
+        let (pending, mut by_id, mut hits) = (s.pending.as_slice(), None, 0usize);
+        s.requests.iter().filter(|(sid, id)| {
             sid == session
-                && !items.iter().any(|i| i.id() == id)
+                && !in_items(id)
                 && !s.request_reads.arrived_after(id, epoch)
-                && match s.pending.iter().find(|p| p.id() == id) {
-                    Some(p) => matches_kind(p) && matches_dir(p),
-                    None => session != "global" && (!id.starts_with("per")) == is_form,
-                }
-        })
-        .map(|(_, id)| id.clone())
-        .collect();
+                && crate::session::meta::status::lookup_pending_indexed(
+                    pending, id, &mut hits, &mut by_id, |p| matches_kind(p) && matches_dir(p),
+                )
+                .unwrap_or_else(|| session != "global" && (!id.starts_with("per")) == is_form)
+        }).map(|(_, id)| id.clone()).collect()
+    };
     let mut changed = false;
     let mut dropped: Vec<String> = s
         .pending
@@ -697,7 +721,7 @@ pub(super) fn apply_pending_kind(
             p.session() == session
                 && matches_kind(p)
                 && matches_dir(p)
-                && !items.iter().any(|i| i.id() == p.id())
+                && !in_items(p.id())
                 && !s.request_reads.arrived_after(p.id(), epoch)
         })
         .map(|p| p.id().to_owned())
@@ -708,16 +732,28 @@ pub(super) fn apply_pending_kind(
             p.session() != session
                 || !matches_kind(p)
                 || !matches_dir(p)
-                || items.iter().any(|i| i.id() == p.id())
+                || in_items(p.id())
                 || reads.arrived_after(p.id(), epoch)
         });
         changed = true;
     }
+    drop(item_ids);
     if !to_drop.is_empty() {
-        s.requests.retain(|(sid, id)| sid != session || !to_drop.iter().any(|d| d == id));
-        for id in to_drop {
-            if !dropped.iter().any(|d| d == &id) {
-                dropped.push(id);
+        {
+            let drop_set: Option<HashSet<&str>> = (to_drop.len() > 16).then(|| to_drop.iter().map(String::as_str).collect());
+            s.requests.retain(|(sid, id)| {
+                sid != session || !drop_set.as_ref().map_or_else(|| to_drop.contains(id), |set| set.contains(id.as_str()))
+            });
+        }
+        if dropped.len() > 16 || to_drop.len() > 16 {
+            {
+                let seen: HashSet<&str> = dropped.iter().map(String::as_str).collect();
+                to_drop.retain(|id| !seen.contains(id.as_str()));
+            }
+            dropped.extend(to_drop);
+        } else {
+            for id in to_drop {
+                if !dropped.contains(&id) { dropped.push(id); }
             }
         }
         changed = true;
@@ -730,7 +766,18 @@ pub(super) fn apply_pending_kind(
         s.remove_permission_sent(id);
         crate::notifications::answered(s, id);
     }
+    let mut seen: Option<HashSet<String>> = (items.len() > 2 && s.pending.len() + items.len() > 16)
+        .then(|| s.pending.iter().map(|p| p.id().to_owned()).collect());
     for p in items {
+        if let Some(set) = seen.as_mut() {
+            if set.contains(p.id()) {
+                if !s.kernel.slots.get(&crate::permission::PERMISSION_SENT).for_server(s.checkout.active_untracked()).replied(p.id()) {
+                    changed |= s.requests.insert((p.session().to_owned(), p.id().to_owned()));
+                }
+                continue;
+            }
+            set.insert(p.id().to_owned());
+        }
         changed |= s.add_pending(p);
     }
     changed

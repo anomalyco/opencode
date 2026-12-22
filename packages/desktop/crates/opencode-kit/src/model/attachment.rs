@@ -381,13 +381,13 @@ struct UserFileEntry {
     phase: OrphanPhase,
 }
 
-static USER_FILE_STORE: OnceLock<RwLock<FxHashMap<String, UserFileEntry>>> = OnceLock::new();
+static USER_FILE_STORE: OnceLock<RwLock<HashMap<String, UserFileEntry>>> = OnceLock::new();
 static USER_FILE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static EMPTY_FILES: OnceLock<Arc<[Attachment]>> = OnceLock::new();
 
 /// User messages' files, by message id. `Message::User` has no field for them, so apps that
 /// build one as a literal keep compiling; `parse_message` fills this and apps read it.
-fn user_file_store() -> &'static RwLock<FxHashMap<String, UserFileEntry>> {
+fn user_file_store() -> &'static RwLock<HashMap<String, UserFileEntry>> {
     USER_FILE_STORE.get_or_init(Default::default)
 }
 

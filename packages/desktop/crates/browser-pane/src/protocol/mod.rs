@@ -1,5 +1,118 @@
 //! Line-delimited JSON wire protocol between `crates/browser-pane` and `opencode-browser-engine`.
 
+use std::borrow::Cow;
+
+use rune::{Cursor, KeyPlatform, Mods, PointerButton};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+struct TypeTag<'a> {
+    #[serde(rename = "type", borrow)]
+    ty: Cow<'a, str>,
+}
+
+/// Defines a `"type"`-tagged `snake_case` IPC enum for the host-to-engine direction,
+/// emitting only Serde's `Serialize` layout without a reverse `from_json_slice` decoder.
+macro_rules! define_type_tagged_serialize_enum {
+    (
+        $(#[$enum_meta:meta])*
+        $vis:vis enum $name:ident {
+            $(
+                $(#[$var_meta:meta])*
+                $tag:literal => $var:ident $({
+                    $(
+                        $(#[$field_meta:meta])*
+                        $field:ident : $ty:ty
+                    ),* $(,)?
+                })?
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$enum_meta])*
+        #[serde(tag = "type", rename_all = "snake_case")]
+        $vis enum $name {
+            $(
+                $(#[$var_meta])*
+                $var $({
+                    $(
+                        $(#[$field_meta])*
+                        $field: $ty,
+                    )*
+                })?,
+            )*
+        }
+    };
+}
+
+/// Defines a `"type"`-tagged `snake_case` IPC enum for the engine-to-host direction,
+/// decoding from `&[u8]` via a borrowed tag peek (avoiding `ContentDeserializer`) without
+/// emitting a reverse `Serialize` impl. Field-level Serde options use `@serde(...)` after any
+/// `///` or `#[...]` attributes so they attach only to the generated `Fields` helper structs.
+macro_rules! define_type_tagged_deserialize_enum {
+    (
+        $(#[$enum_meta:meta])*
+        $vis:vis enum $name:ident {
+            $(
+                $(#[$var_meta:meta])*
+                $tag:literal => $var:ident $({
+                    $(
+                        $(#[$field_meta:meta])*
+                        $(@serde($($field_serde:tt)*))?
+                        $field:ident : $ty:ty
+                    ),* $(,)?
+                })?
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$enum_meta])*
+        $vis enum $name {
+            $(
+                $(#[$var_meta])*
+                $var $({
+                    $(
+                        $(#[$field_meta])*
+                        $field: $ty,
+                    )*
+                })?,
+            )*
+        }
+
+        impl $name {
+            /// Decodes a `"type"`-tagged JSON object directly into its variant without
+            /// buffering through Serde's internal `ContentDeserializer`.
+            pub fn from_json_slice(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+                const VARIANTS: &[&str] = &[$($tag),*];
+                let text = core::str::from_utf8(bytes)
+                    .map_err(<serde_json::Error as serde::de::Error>::custom)?;
+                let peek: super::TypeTag<'_> = serde_json::from_str(text)?;
+                match peek.ty.as_ref() {
+                    $(
+                        $tag => define_type_tagged_deserialize_enum!(
+                            @decode $name, $var, text,
+                            $({ $($(#[serde($($field_serde)*)])? $field: $ty),* })?
+                        ),
+                    )*
+                    other => Err(serde::de::Error::unknown_variant(other, VARIANTS)),
+                }
+            }
+        }
+    };
+    (
+        @decode $name:ident, $var:ident, $text:expr,
+        { $($(#[$field_meta:meta])* $field:ident : $ty:ty),* $(,)? }
+    ) => {{
+        #[derive(serde::Deserialize)]
+        struct Fields {
+            $($(#[$field_meta])* $field: $ty,)*
+        }
+        let decoded: Fields = serde_json::from_str($text)?;
+        Ok($name::$var { $($field: decoded.$field),* })
+    }};
+    (@decode $name:ident, $var:ident, $_text:expr,) => {
+        Ok($name::$var)
+    };
+}
+
 mod engine;
 mod host;
 mod types;
@@ -11,9 +124,6 @@ pub use types::{
     ExtensionMenuGroup, ExtensionMenuItem, ExtensionMenuItemKind, PageContextMenu, PageDialog,
     PermissionKind, PermissionPrompt, RemoteProxyConfig, SitePermissionEntry,
 };
-
-use rune::{Cursor, KeyPlatform, Mods, PointerButton};
-use serde::{Deserialize, Serialize};
 
 /// Chromium reports starts even for sources without a corresponding stop signal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +176,7 @@ pub fn pack_mods(m: Mods) -> u8 {
     bits
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PointerBtn {
     #[default]
@@ -175,7 +285,7 @@ pub enum RemoteScope {
     Workspace,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PreviewSpec {
     Local { root: String, document: String },

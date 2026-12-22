@@ -4,6 +4,7 @@
 //! draft-undo entrypoint in this crate operates on non-generic `&dyn RestoreHost` /
 //! `&mut dyn RestoreHost`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -12,12 +13,24 @@ use opencode_kit::model::{Attachment, PromptComment, Transcript};
 use opencode_servers::tabs::ClosedTab;
 use opencode_kit::servers::{ServerKey, TabKey};
 use opencode_storage::{FlushReason, Lookup, Storage};
-use rune::{TextEdit, Tx};
+use rune::{TextEdit, Tx, WakeKey};
 use serde_json::{Map, Value};
 use opencode_runtime::composer_mode::Mode;
 use opencode_ui::scroller::Place;
 
 use crate::{ContextFile, OrganizeState, Restore, RestoreRoute, RestoreTab, RestoreVersions, StorageNotice, places};
+
+/// Even static `WakeKey` (`b"place_wp"`, LSB `0`, disjoint from `cold_pack`'s odd `| 1` keys)
+/// armed for the active returning place's exact give-up deadline.
+pub const PLACE_WAIT_WAKE_KEY: WakeKey = WakeKey::new(0x706c_6163_655f_7770);
+
+/// Cancels [`PLACE_WAIT_WAKE_KEY`] when `host` currently has one armed, leaving `tx` untouched
+/// when already disarmed so idle polls and immediate lands do not allocate `TxCold`.
+pub fn cancel_place_wait_wake(host: &dyn RestoreHost, tx: &mut Tx) {
+    if host.place_wait_wake().is_none_or(|slot| slot.take().is_some()) {
+        tx.cancel_wake(PLACE_WAIT_WAKE_KEY);
+    }
+}
 
 /// Object-safe host boundary for window restoration, composer draft parking and blob persistence,
 /// timeline places, boot previews, offline transcript copies, and draft undo history.
@@ -28,6 +41,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn restore(&self) -> &Restore;
     /// Per-window restoration state (tracked write — callers only invoke when mutating).
     fn restore_mut(&mut self) -> &mut Restore;
+    /// Per-window restoration state (untracked write — used when updating only `shown` cursor
+    /// fields on an empty-to-empty switch so `RESTORE` subscribers and stamps stay invariant).
+    fn restore_mut_untracked(&mut self) -> &mut Restore {
+        self.restore_mut()
+    }
     /// Read-only monotonic version tuple of all inputs persisted by [`crate::poll_restore`].
     /// Returning `Some` replaces per-frame collection hashing with O(1) version comparisons and
     /// dirty-group persistence; `None` falls back to [`crate::persist::restore_stamp`].
@@ -189,6 +207,8 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     ) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)> {
         None
     }
+    /// Whether `session` has an active or parked queued-prompt edit on any server.
+    fn has_queue_edit(&self, _session: &str) -> bool { false }
     /// Whether any cross-server queue drafts are currently parked outside `Restore`.
     fn has_parked_queue_drafts(&self) -> bool { false }
     /// Appends `(server, session, text, mode, parked)` for each parked cross-server queue draft.
@@ -289,8 +309,14 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn place_due_row(&self, _id: &str) -> Option<&str> { None }
     /// Lands session `id`'s pending saved place (`session_view::jump::Ends::land`).
     fn land_place(&mut self, _id: &str, _tx: &mut Tx) {}
-    /// Advances the wait timer for session `id`'s pending place (`session_view::jump::Ends::wait`).
-    fn wait_place(&mut self, _id: &str, _now: f64) -> bool { false }
+    /// Advances the wait timer for session `id`'s pending place
+    /// (`session_view::jump::Ends::wait_deadline`), returning the exact finite give-up deadline
+    /// (`> now`) while waiting, or `None` once given up or not due.
+    fn wait_place(&mut self, _id: &str, _now: f64) -> Option<f64> { None }
+    /// Per-window armed deadline cell for [`PLACE_WAIT_WAKE_KEY`], letting callers skip redundant
+    /// `Tx::wake_at_key` / `Tx::cancel_wake` calls (and `TxCold` allocation) when unchanged or
+    /// already disarmed. Returning `None` always forwards directly to `tx`.
+    fn place_wait_wake(&self) -> Option<&Cell<Option<f64>>> { None }
     /// Current saved scroll place `(row, at)` for session `id` (`session_view::jump::Ends::place`).
     fn timeline_place(&self, _id: &str) -> Option<(String, f32)> { None }
     /// Persisted scroll places for `sessions` (`session_view::jump::Ends::places`).

@@ -48,8 +48,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // Track the routed session id via signal instead of calling `Sessions.Routed()` inside
     // `panel.doc` so per-session renders never acquire an unintended `Dep::Routed` subscription.
-    Sessions.RoutedChanged.Connect(() => {
-        const s = Sessions.Routed();
+    Sessions.RoutedChanged.Connect((s) => {
         env.routedId = s != null ? s.id : null;
     });
 

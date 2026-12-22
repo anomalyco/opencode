@@ -25,8 +25,121 @@ use super::{
     active_open_browser_tab_id, clear_auth_for_tab, pane_modal_key,
 };
 
+fn toggle_dialog_stop(app: &mut dyn BrowserSurfaceHost, tab_id: u64, dialog_id: u64, tx: &mut Tx) {
+    activate_prompt_tab(app, tab_id, tx);
+    if app.prompts_untracked().dialogs.get(&tab_id).is_some_and(|f| f.id == dialog_id)
+        && let Some(form) = app.prompts_mut().dialogs.get_mut(&tab_id)
+    {
+        form.stop = !form.stop;
+    }
+}
+
+mod ops {
+    use rune::{El, TextEdit, Tx, col};
+    use rune_kit::ButtonVariant;
+
+    use super::{
+        AUTH_PASS_KEY, AUTH_USER_KEY, BrowserSurfaceHost, PROMPT_INPUT_KEY, Pal,
+        answer_auth_if_armed, answer_dialog_if_armed, modal_frame, pane_modal_key, prompt_input,
+        toggle_dialog_stop,
+    };
+
+    pub(super) struct ModalBtn<'a> {
+        pub k: &'a rune_kit::Kit,
+        pub label: &'a str,
+        pub variant: ButtonVariant,
+        pub tab_id: u64,
+        pub id: u64,
+    }
+
+    pub(super) trait ModalOps: 'static {
+        fn msg_scroller(&self, p: &Pal, tab_id: u64, content: El) -> El;
+        fn dialog_input(&self, edit: &TextEdit, label: &str, pk: (&Pal, &rune_kit::Kit), ids: (u64, u64)) -> El;
+        fn auth_user_input(&self, edit: &TextEdit, label: &str, pk: (&Pal, &rune_kit::Kit), ids: (u64, u64)) -> El;
+        fn auth_pass_input(&self, edit: &TextEdit, label: &str, pk: (&Pal, &rune_kit::Kit), ids: (u64, u64)) -> El;
+        fn wire_stop_toggle(&self, toggle: El, tab_id: u64, dialog_id: u64) -> El;
+        fn dialog_btn(&self, btn: ModalBtn<'_>, accept: bool, read_input: bool) -> El;
+        fn auth_btn(&self, btn: ModalBtn<'_>, submit: bool) -> El;
+        fn frame(&self, p: &Pal, tab_id: u64, keys: (&'static str, &'static str), title: String, body: El) -> El;
+    }
+
+    const _: Option<&dyn ModalOps> = None;
+
+    impl<H: BrowserSurfaceHost + 'static> ModalOps for H {
+        fn msg_scroller(&self, p: &Pal, tab_id: u64, content: El) -> El {
+            opencode_ui::scroller::scroller(pane_modal_key("browser-prompt-msg", tab_id))
+                .build::<H>(p, col().w_full().max_h(160.0), content)
+        }
+        fn dialog_input(&self, edit: &TextEdit, label: &str, pk: (&Pal, &rune_kit::Kit), (tab_id, dialog_id): (u64, u64)) -> El {
+            prompt_input(
+                edit, label, false,
+                move |app: &mut H| {
+                    if !app.prompts_untracked().dialogs.get(&tab_id).is_some_and(|f| f.id == dialog_id) {
+                        return None;
+                    }
+                    app.prompts_mut().dialogs.get_mut(&tab_id).map(|f| &mut f.input)
+                },
+                move |app: &mut H, _: &mut Tx| answer_dialog_if_armed(app, tab_id, dialog_id, true, true),
+                pk, (tab_id, PROMPT_INPUT_KEY),
+            )
+        }
+        fn auth_user_input(&self, edit: &TextEdit, label: &str, pk: (&Pal, &rune_kit::Kit), (tab_id, auth_id): (u64, u64)) -> El {
+            prompt_input(
+                edit, label, false,
+                move |app: &mut H| {
+                    if !app.prompts_untracked().auths.get(&tab_id).is_some_and(|f| f.id == auth_id) {
+                        return None;
+                    }
+                    app.prompts_mut().auths.get_mut(&tab_id).map(|f| &mut f.user)
+                },
+                move |_: &mut H, tx: &mut Tx| {
+                    tx.focus(pane_modal_key(AUTH_PASS_KEY, tab_id), true);
+                },
+                pk, (tab_id, AUTH_USER_KEY),
+            )
+        }
+        fn auth_pass_input(&self, edit: &TextEdit, label: &str, pk: (&Pal, &rune_kit::Kit), (tab_id, auth_id): (u64, u64)) -> El {
+            prompt_input(
+                edit, label, true,
+                move |app: &mut H| {
+                    if !app.prompts_untracked().auths.get(&tab_id).is_some_and(|f| f.id == auth_id) {
+                        return None;
+                    }
+                    app.prompts_mut().auths.get_mut(&tab_id).map(|f| &mut f.pass)
+                },
+                move |app: &mut H, _: &mut Tx| answer_auth_if_armed(app, tab_id, auth_id, true),
+                pk, (tab_id, AUTH_PASS_KEY),
+            )
+        }
+        fn wire_stop_toggle(&self, toggle: El, tab_id: u64, dialog_id: u64) -> El {
+            toggle.on_press(move |app: &mut H, tx: &mut Tx| toggle_dialog_stop(app, tab_id, dialog_id, tx))
+        }
+        fn dialog_btn(&self, btn: ModalBtn<'_>, accept: bool, read_input: bool) -> El {
+            let (tab_id, dialog_id) = (btn.tab_id, btn.id);
+            opencode_ui::widgets::button(btn.label, btn.variant)
+                .on_press(move |app: &mut H| answer_dialog_if_armed(app, tab_id, dialog_id, accept, read_input))
+                .build(btn.k)
+        }
+        fn auth_btn(&self, btn: ModalBtn<'_>, submit: bool) -> El {
+            let (tab_id, auth_id) = (btn.tab_id, btn.id);
+            opencode_ui::widgets::button(btn.label, btn.variant)
+                .on_press(move |app: &mut H| answer_auth_if_armed(app, tab_id, auth_id, submit))
+                .build(btn.k)
+        }
+        fn frame(&self, p: &Pal, tab_id: u64, (key, refocus_key): (&'static str, &'static str), title: String, body: El) -> El {
+            modal_frame::<H>(p, tab_id, key, refocus_key, title, body)
+        }
+    }
+}
+
 /// Centered in-pane modal (JS dialog or HTTP auth) rendered over the page surface.
+#[inline]
 pub fn view_modal<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -> Option<El> {
+    view_modal_inner(s, s, p, tab_id)
+}
+
+#[inline(never)]
+fn view_modal_inner(s: &dyn BrowserSurfaceHost, ops: &dyn ops::ModalOps, p: &Pal, tab_id: u64) -> Option<El> {
     let tab = s.browser().host.tab(tab_id)?;
     let k = &kit(p);
     let ui = s.prompts();
@@ -57,19 +170,16 @@ pub fn view_modal<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) 
                 body = body.child(text(message).font(opencode_ui::widgets::BODY).color(p.muted).wrap());
             } else {
                 // Scrollable bounded page text (`prompts.tsx:434`: `max-h-[160px] overflow-y-auto`).
-                body = body.child(
-                    opencode_ui::scroller::scroller(pane_modal_key("browser-prompt-msg", tab_id))
-                        .build::<H>(
-                            p,
-                            col().w_full().max_h(160.0),
-                            text(message)
-                                .font(opencode_ui::widgets::BODY)
-                                .color(p.text)
-                                .wrap_anywhere()
-                                .selectable(true)
-                                .selection_style(p.field_selection),
-                        ),
-                );
+                body = body.child(ops.msg_scroller(
+                    p,
+                    tab_id,
+                    text(message)
+                        .font(opencode_ui::widgets::BODY)
+                        .color(p.text)
+                        .wrap_anywhere()
+                        .selectable(true)
+                        .selection_style(p.field_selection),
+                ));
             }
         }
         if kind == DialogKind::Prompt {
@@ -81,37 +191,24 @@ pub fn view_modal<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) 
                     &fallback
                 }
             };
-            body = body.child(prompt_input(
-                edit, t!("rune.browser.prompt.value"), false,
-                move |app: &mut H| {
-                    if !app.prompts_untracked().dialogs.get(&tab_id).is_some_and(|f| f.id == dialog_id) {
-                        return None;
-                    }
-                    app.prompts_mut().dialogs.get_mut(&tab_id).map(|f| &mut f.input)
-                },
-                move |app: &mut H, _: &mut Tx| answer_dialog_if_armed(app, tab_id, dialog_id, true, true),
-                (p, k), (tab_id, PROMPT_INPUT_KEY),
-            ));
+            body = body.child(ops.dialog_input(edit, t!("rune.browser.prompt.value"), (p, k), (tab_id, dialog_id)));
         }
 
         let mut start = row().gap(8.0).center_y().grow(1.0).shrink().min_w(0.0);
         if *repeat && !leave {
             let checked = dialog_form.is_some_and(|f| f.stop);
-            let toggle = row()
-                .key(pane_modal_key(PROMPT_STOP_KEY, tab_id))
-                .role("checkbox")
-                .checked(checked)
-                .focusable(true)
-                .focus_default(p)
-                .radius(4.0).label_static(t!("rune.browser.prompt.stop")).gap(8.0).center_y()
-                .on_press(move |app: &mut H, tx: &mut Tx| {
-                    activate_prompt_tab(app, tab_id, tx);
-                    if app.prompts_untracked().dialogs.get(&tab_id).is_some_and(|f| f.id == dialog_id)
-                        && let Some(form) = app.prompts_mut().dialogs.get_mut(&tab_id)
-                    {
-                        form.stop = !form.stop;
-                    }
-                })
+            let toggle = ops
+                .wire_stop_toggle(
+                    row()
+                        .key(pane_modal_key(PROMPT_STOP_KEY, tab_id))
+                        .role("checkbox")
+                        .checked(checked)
+                        .focusable(true)
+                        .focus_default(p)
+                        .radius(4.0).label_static(t!("rune.browser.prompt.stop")).gap(8.0).center_y(),
+                    tab_id,
+                    dialog_id,
+                )
                 .child(
                     el().w(14.0).h(14.0).radius(3.0)
                         .border(1.0, if checked { p.q.submit } else { p.border })
@@ -128,17 +225,13 @@ pub fn view_modal<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) 
         if kind != DialogKind::Alert {
             let cancel_label = if leave { t!("rune.browser.prompt.leave.stay") } else { t!("rune.browser.prompt.cancel") };
             footer = footer.child(
-                opencode_ui::widgets::button(cancel_label, ButtonVariant::Ghost)
-                    .on_press(move |app: &mut H| answer_dialog_if_armed(app, tab_id, dialog_id, false, false))
-                    .build(k)
+                ops.dialog_btn(ops::ModalBtn { k, label: cancel_label, variant: ButtonVariant::Ghost, tab_id, id: dialog_id }, false, false)
                     .key(pane_modal_key(PROMPT_CANCEL_KEY, tab_id)),
             );
         }
         let ok_label = if leave { t!("rune.browser.prompt.leave.leave") } else { t!("rune.browser.prompt.ok") };
         footer = footer.child(
-            opencode_ui::widgets::button(ok_label, ButtonVariant::Contrast)
-                .on_press(move |app: &mut H| answer_dialog_if_armed(app, tab_id, dialog_id, true, kind == DialogKind::Prompt))
-                .build(k)
+            ops.dialog_btn(ops::ModalBtn { k, label: ok_label, variant: ButtonVariant::Contrast, tab_id, id: dialog_id }, true, kind == DialogKind::Prompt)
                 .key(pane_modal_key(PROMPT_OK_KEY, tab_id)),
         );
         body = body.child(footer);
@@ -148,7 +241,7 @@ pub fn view_modal<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) 
             DialogKind::Alert => PROMPT_CARD_KEY,
             DialogKind::Confirm | DialogKind::Leave => PROMPT_CANCEL_KEY,
         };
-        return Some(modal_frame::<H>(p, tab_id, PROMPT_CARD_KEY, refocus, title, body));
+        return Some(ops.frame(p, tab_id, (PROMPT_CARD_KEY, refocus), title, body));
     }
 
     if let Some(queued) = tab.prompts.auth.active() {
@@ -192,49 +285,23 @@ pub fn view_modal<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) 
                 (&fallback, &fallback)
             }
         };
-        let user_field = prompt_input(
-            user_edit, t!("rune.browser.prompt.auth.username"), false,
-            move |app: &mut H| {
-                if !app.prompts_untracked().auths.get(&tab_id).is_some_and(|f| f.id == auth_id) {
-                    return None;
-                }
-                app.prompts_mut().auths.get_mut(&tab_id).map(|f| &mut f.user)
-            },
-            move |_: &mut H, tx: &mut Tx| {
-                tx.focus(pane_modal_key(AUTH_PASS_KEY, tab_id), true);
-            },
-            (p, k), (tab_id, AUTH_USER_KEY),
-        );
-        let pass_field = prompt_input(
-            pass_edit, t!("rune.browser.prompt.auth.password"), true,
-            move |app: &mut H| {
-                if !app.prompts_untracked().auths.get(&tab_id).is_some_and(|f| f.id == auth_id) {
-                    return None;
-                }
-                app.prompts_mut().auths.get_mut(&tab_id).map(|f| &mut f.pass)
-            },
-            move |app: &mut H, _: &mut Tx| answer_auth_if_armed(app, tab_id, auth_id, true),
-            (p, k), (tab_id, AUTH_PASS_KEY),
-        );
+        let user_field = ops.auth_user_input(user_edit, t!("rune.browser.prompt.auth.username"), (p, k), (tab_id, auth_id));
+        let pass_field = ops.auth_pass_input(pass_edit, t!("rune.browser.prompt.auth.password"), (p, k), (tab_id, auth_id));
         let start = row().gap(8.0).center_y().grow(1.0).shrink().min_w(0.0).children(waiting_badge(p, waiting));
         let footer = row()
             .w_full().gap(8.0).pt(4.0).center_y()
             .child(start)
             .child(
-                opencode_ui::widgets::button(t!("rune.browser.prompt.cancel"), ButtonVariant::Ghost)
-                    .on_press(move |app: &mut H| answer_auth_if_armed(app, tab_id, auth_id, false))
-                    .build(k)
+                ops.auth_btn(ops::ModalBtn { k, label: t!("rune.browser.prompt.cancel"), variant: ButtonVariant::Ghost, tab_id, id: auth_id }, false)
                     .key(pane_modal_key(AUTH_CANCEL_KEY, tab_id)),
             )
             .child(
-                opencode_ui::widgets::button(t!("rune.browser.prompt.auth.signIn"), ButtonVariant::Contrast)
-                    .on_press(move |app: &mut H| answer_auth_if_armed(app, tab_id, auth_id, true))
-                    .build(k)
+                ops.auth_btn(ops::ModalBtn { k, label: t!("rune.browser.prompt.auth.signIn"), variant: ButtonVariant::Contrast, tab_id, id: auth_id }, true)
                     .key(pane_modal_key(AUTH_SUBMIT_KEY, tab_id)),
             );
         body = body.child(user_field).child(pass_field).child(footer);
 
-        return Some(modal_frame::<H>(p, tab_id, AUTH_CARD_KEY, AUTH_USER_KEY, title, body));
+        return Some(ops.frame(p, tab_id, (AUTH_CARD_KEY, AUTH_USER_KEY), title, body));
     }
 
     None

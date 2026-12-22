@@ -655,18 +655,17 @@ fn park_dehydrated_at(host: &mut dyn RestoreHost, draft: String, slot: usize, me
 /// Every poll: drafts' new files go to be stored (and hashed) off the UI thread, and what the
 /// storage thread answered lands. True when a draft on screen changed.
 pub fn poll_draft_files(host: &mut dyn RestoreHost) -> bool {
-    let parked_inlines = crate::parked::all_parked_inlines(host.window_id());
-    let fresh: Vec<Arc<[u8]>> = {
+    let mut fresh: Vec<Arc<[u8]>> = Vec::new();
+    {
         let r = host.restore();
-        host.attach_files()
-            .iter()
-            .chain(r.parked.values().flat_map(|p| p.files.iter().filter_map(ParkedFile::as_loaded)))
-            .chain(parked_inlines.iter())
-            .filter(|f| f.media.is_none() && !f.bytes.is_empty())
-            .map(|f| f.bytes.clone())
-            .filter(|b| r.blobs.id(b).is_none() && !r.blobs.asked.contains(&address(b)))
-            .collect()
-    };
+        let mut push = |f: &Attachment| {
+            if f.media.is_none() && !f.bytes.is_empty() && r.blobs.id(&f.bytes).is_none()
+                && !r.blobs.asked.contains(&address(&f.bytes)) { fresh.push(Arc::clone(&f.bytes)); }
+        };
+        for f in host.attach_files() { push(f); }
+        for f in r.parked.values().flat_map(|p| p.files.iter().filter_map(ParkedFile::as_loaded)) { push(f); }
+        crate::parked::all_parked_inlines(host.window_id(), push);
+    }
     if !fresh.is_empty() {
         let wake = host.waker();
         for bytes in fresh {
@@ -692,10 +691,10 @@ pub fn poll_draft_files(host: &mut dyn RestoreHost) -> bool {
     }
     // Automatically re-hydrate stubs deferred while a queued-prompt edit owned the composer
     // once the edit ends (confirm, cancel, Escape, server-delivered, or leave_edit).
-    if let Some(shown_key) = host.restore().shown.clone()
-        && host.restore().blobs.has_deferred_queue_edit_for(&shown_key)
-        && host.active_queue_edit_stash(&shown_key).is_none()
-    {
+    let r = host.restore();
+    let shown_key = r.blobs.has_deferred_queue_edit().then_some(r.shown.as_deref()).flatten()
+        .filter(|&k| r.blobs.has_deferred_queue_edit_for(k) && host.active_queue_edit_stash(k).is_none()).map(str::to_owned);
+    if let Some(shown_key) = shown_key {
         let deferred = host.restore_mut().blobs.take_deferred_queue_edit(&shown_key);
         dispatch_blob_reads(host, &shown_key, deferred, false);
     }

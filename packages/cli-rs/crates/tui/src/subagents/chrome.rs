@@ -5,10 +5,12 @@
 //! prompt body's surface behind the session's `┃` spine, with the prompt box's half-cell caps above and below it, in
 //! the neutral border color so it never reads as an editable prompt: progress and identity (model and provider first,
 //! the agent last on a very wide row) on the left, and on the right the root's own footer surface (the context ring,
-//! tokens, cost and `⠖ N working`) mounted for this session, then the few keys that fit.
+//! tokens, cost and `⠖ N agents`) mounted for this session, then the few keys that fit.
 
-use opencode_plugin::slot;
-use opencode_tui_ui::motion::{ScannerOptions, ScannerStyle, Spinner, SpinnerColor, scanner_colors, scanner_frames};
+use std::cell::OnceCell;
+
+use opencode_plugin::{abi, slot};
+use opencode_tui_ui::motion::Spinner;
 
 use super::{Family, Glyph, cut, width};
 use crate::prelude::*;
@@ -26,7 +28,7 @@ const AGENT_WIDTH: u16 = 150;
 
 pub struct Chrome(Rc<Inner>);
 
-struct Inner {
+pub(crate) struct Inner {
     tui: Weak<Tui>,
     session: SessionID,
     child: Cell<bool>,
@@ -44,7 +46,10 @@ struct Inner {
     status_text: Text,
     spinner: RefCell<Option<Spinner>>,
     identity: Text,
-    /// The root's footer surface, mounted for this session: the context ring and `⠖ N working`.
+    /// Host slot for Quiet's scrolled-away Living 3×3 pill (lazy; hidden unless scrolled away and working).
+    pill_slot: View,
+    quiet_pill: OnceCell<Rc<crate::routes::session::quiet::Pill>>,
+    /// The root's footer surface, mounted for this session: the context ring and `⠖ N agents`.
     usage: View,
     footer: RefCell<Option<opencode_plugin::SlotMount>>,
     stop: Text,
@@ -113,10 +118,11 @@ impl Chrome {
             .overflow(Overflow::Hidden)
             .child(&status)
             .child(&identity);
+        let pill_slot = View::new(app).row().shrink(0.0).visible(false);
         let usage = View::new(app).row().shrink(0.0);
         let stop = Text::new(app, "").wrap(WrapMode::None).shrink(0.0).mouse_pointer(MousePointer::POINTER);
         let back = Text::new(app, "").wrap(WrapMode::None).shrink(0.0);
-        let right = View::new(app).row().gap(2).shrink(0.0).child(&usage).child(&stop).child(&back);
+        let right = View::new(app).row().gap(2).shrink(0.0).child(&pill_slot).child(&usage).child(&stop).child(&back);
         let strip = Strip::new(app, &left, &right);
         strip.paint(&tui.page());
         let inner = Rc::new(Inner {
@@ -135,6 +141,8 @@ impl Chrome {
             status_text,
             spinner: RefCell::default(),
             identity,
+            pill_slot,
+            quiet_pill: OnceCell::new(),
             usage,
             footer: RefCell::default(),
             stop,
@@ -189,6 +197,10 @@ impl Chrome {
         self.0.child.get()
     }
 
+    pub(crate) fn weak(&self) -> Weak<Inner> {
+        Rc::downgrade(&self.0)
+    }
+
     /// Reads the child's metadata (never another session's messages) when this family, its asks or the catalogs
     /// changed, and draws both rows when what they show changed.
     pub fn sync(&self, tui: &Tui, changes: &Changes, dock: bool) {
@@ -207,6 +219,15 @@ impl Chrome {
                     changes.sessions_with(state, bits).any(|id| state.root(id) == root)
                 }));
         if !relevant && inner.synced.get() {
+            if inner.child.get()
+                && changes.has(&inner.session, Touched::CONTENT | Touched::SHAPE)
+                && crate::routes::session::grouping::quiet(&tui.settings.info())
+                && crate::plugins::host::is_scrolled_away(tui, &inner.session)
+                && inner.sync_quiet_pill(tui, false)
+            {
+                inner.notify_footer(tui, &abi::Changed { local: true, ..abi::Changed::default() });
+                inner.render();
+            }
             return;
         }
         inner.synced.set(true);
@@ -238,11 +259,19 @@ impl Chrome {
             ..model
         });
         let child = model.is_some();
-        inner.child.set(child);
+        let was_child = inner.child.replace(child);
         inner.header.visible(child);
         inner.strip.root.visible(child);
         if child {
+            if !was_child {
+                crate::plugins::host::set_quiet_chrome(tui, Rc::downgrade(inner));
+            }
             inner.mount_footer(tui);
+        } else if was_child {
+            crate::plugins::host::clear_quiet_chrome(tui, &Rc::downgrade(inner));
+            if let Some(pill) = inner.quiet_pill.get() {
+                let _ = pill.hide_immediate();
+            }
         }
         // Nothing left to stop, or a dock over the strip, disarms `ctrl+d`.
         if dock || !model.as_ref().is_some_and(Model::running) {
@@ -253,6 +282,9 @@ impl Chrome {
         }
         if dock_changed || *inner.model.borrow() != model {
             *inner.model.borrow_mut() = model;
+            inner.render();
+        } else if child && inner.sync_quiet_pill(tui, false) {
+            inner.notify_footer(tui, &abi::Changed { local: true, ..abi::Changed::default() });
             inner.render();
         }
     }
@@ -278,7 +310,14 @@ impl Chrome {
 
 impl Drop for Chrome {
     fn drop(&mut self) {
+        if let Some(pill) = self.0.quiet_pill.get() {
+            let _ = pill.hide_immediate();
+        }
+        self.0.spinner.take();
         let Some(tui) = self.0.tui.upgrade() else { return };
+        if self.0.child.get() {
+            crate::plugins::host::clear_quiet_chrome(&tui, &Rc::downgrade(&self.0));
+        }
         if let Some(timer) = self.0.timer.take() {
             tui.app.cancel_timer(timer);
         }
@@ -408,10 +447,13 @@ impl Inner {
                 Err(error) => log::error!("subagent keymap layer: {error}"),
             }
         }
-        // The scanner follows the animations setting as the prompt's does.
-        let settings = tui.settings.subscribe(bind!(self, |inner, _| {
+        // The spinner and Quiet pill follow animations and verbosity settings as the prompt's do.
+        let settings = tui.settings.subscribe(bind!(self, |inner, tui| {
             inner.spinner.take();
+            inner.status.clear();
+            inner.status.add(&inner.status_text);
             inner.render();
+            inner.notify_footer(tui, &abi::Changed::everything());
         }));
         self.layers.borrow_mut().push(settings);
     }
@@ -484,10 +526,62 @@ impl Inner {
         }
     }
 
+    /// Updates the child strip's Quiet pill and plugin footer after a scroll handoff or debounced settle tick.
+    pub(crate) fn tell_footer(self: &Rc<Self>, tui: &Tui, changed: &abi::Changed) {
+        if !self.child.get() {
+            return;
+        }
+        let label_changed = self.sync_quiet_pill(tui, changed.local && !changed.all && !changed.size);
+        self.notify_footer(tui, changed);
+        if label_changed {
+            self.render();
+        }
+    }
+
+    fn notify_footer(&self, tui: &Tui, changed: &abi::Changed) {
+        if let Some(footer) = self.footer.borrow().as_ref() {
+            footer.sync(tui, Some(changed));
+        }
+    }
+
+    fn sync_quiet_pill(&self, tui: &Tui, scrolled: bool) -> bool {
+        if !self.child.get() || !crate::routes::session::grouping::quiet(&tui.settings.info()) {
+            return self.quiet_pill.get().is_some_and(|pill| pill.hide_immediate());
+        }
+        let away = crate::plugins::host::is_scrolled_away(tui, &self.session);
+        let (asks, busy, working) = tui.data.read(|state| {
+            let asks = self.dock.get() || crate::routes::session::quiet::asks(state, &self.session);
+            if asks {
+                return (true, crate::subagents::Busy::default(), None);
+            }
+            let busy = crate::subagents::Busy::read(state, &self.session);
+            let working = (!busy.any())
+                .then(|| crate::routes::session::quiet::working_status(tui, state, &self.session))
+                .flatten();
+            (false, busy, working)
+        });
+        if asks {
+            return self.quiet_pill.get().is_some_and(|pill| pill.hide_immediate());
+        }
+        if !(away && (busy.any() || working.is_some())) && self.quiet_pill.get().is_none() {
+            return false;
+        }
+        let theme = tui.page();
+        let bg =
+            crate::routes::session::quiet::resolve_background(tui, theme.decrease(&theme.background.raised.base, 1));
+        let pill = self
+            .quiet_pill
+            .get_or_init(|| crate::routes::session::quiet::Pill::new_on(tui, &theme, bg, &self.pill_slot));
+        pill.sync_on(&theme, bg, busy, working, away, scrolled)
+    }
+
     fn render(self: &Rc<Self>) {
         let Some(tui) = self.tui.upgrade() else { return };
         let Some(model) = self.model.borrow().clone() else { return };
         let theme = tui.page();
+        if self.sync_quiet_pill(&tui, false) {
+            self.notify_footer(&tui, &abi::Changed { local: true, ..abi::Changed::default() });
+        }
         let width = self.width();
         self.render_header(&tui, &theme, &model, width);
         self.render_strip(&tui, &theme, &model, width.saturating_sub((1 + INSET + RIGHT) as usize));
@@ -549,25 +643,26 @@ impl Inner {
 
     fn render_strip(self: &Rc<Self>, tui: &Tui, theme: &Theme, model: &Model, cols: usize) {
         let working = model.glyph == Glyph::Working;
+        let quiet = crate::routes::session::grouping::quiet(&tui.settings.info());
         let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
-        // Left: the scanner while it works, else a quiet state; then who runs it.
-        if working && self.spinner.borrow().is_none() {
-            let color = if animations {
-                scanner_colors(&scanner(theme.text.base))
-            } else {
-                SpinnerColor::from(theme.text.muted)
-            };
-            let spinner = Spinner::new(&tui.app)
-                .frames(&scanner_frames(&scanner(theme.border.base)))
-                .interval(Duration::from_millis(40))
-                .still("[⋯]")
-                .animations(animations)
-                .color(color);
-            self.status.clear();
-            self.status.add(&spinner);
-            *self.spinner.borrow_mut() = Some(spinner);
-        }
-        if !working {
+        // In Quiet, `quiet::Tail` (or the scrolled-away `quiet::Pill`) is the sole spinner; hide the left slot while
+        // working so the identity aligns directly with the transcript's prose column.
+        if working && quiet {
+            if self.spinner.borrow_mut().take().is_some() {
+                self.status.clear();
+                self.status.add(&self.status_text);
+            }
+            self.status.visible(false);
+        } else if working {
+            self.status.visible(true);
+            if self.spinner.borrow().is_none() {
+                let spinner = Spinner::new(&tui.app).animations(animations).color(theme.text.base);
+                self.status.clear();
+                self.status.add(&spinner);
+                *self.spinner.borrow_mut() = Some(spinner);
+            }
+        } else {
+            self.status.visible(true);
             if self.spinner.borrow_mut().take().is_some() {
                 self.status.clear();
                 self.status.add(&self.status_text);
@@ -614,10 +709,24 @@ impl Inner {
         };
         let spans_width = |spans: &[Span]| spans.iter().map(|span| width(&span.content)).sum::<usize>();
         // Left identity: model and variant, then the provider, then (very wide) the agent, while it fits beside the
-        // status and the right side (the footer surface takes about a ring, tokens and `⠖ N working`).
-        // The footer surface: about 10 cells of ring and tokens, and `⠖ N working` (13 with its gap) while any work.
-        let right = 10 + if model.below > 0 { 13 } else { 0 } + spans_width(&stop) + spans_width(&back) + 6;
-        let status = if working { 5 } else { width(model.glyph.symbol()) + 14 };
+        // status and the right side (the footer surface takes about a ring, tokens and `⠖ N agents`).
+        // The footer surface: about 10 cells of ring and tokens, and `⠖ N agents` (13 with its gap) while any work.
+        let pill_cols = if quiet {
+            let w = self.quiet_pill.get().map_or(0, |pill| pill.label_width());
+            if w > 0 { w + 2 } else { 0 }
+        } else if model.below > 0 {
+            13
+        } else {
+            0
+        };
+        let right = 10 + pill_cols + spans_width(&stop) + spans_width(&back) + 6;
+        let status = if working && quiet {
+            0
+        } else if working {
+            1
+        } else {
+            width(model.glyph.symbol()) + 14
+        };
         let room = cols.saturating_sub(right + status + 4);
         self.stop.visible(!stop.is_empty()).set_text(stop);
         self.back.set_text(back).mouse_pointer(opencode_tui_ui::click_pointer(!dock));
@@ -659,14 +768,4 @@ fn identity_spans(theme: &Theme, identity: &super::Identity, agent: Option<&str>
         spans.extend([Span::styled(" · ", muted), Span::styled(agent.to_owned(), muted)]);
     }
     spans
-}
-
-fn scanner(color: Color) -> ScannerOptions {
-    ScannerOptions {
-        style: ScannerStyle::Blocks,
-        width: 5,
-        inactive_factor: 0.6,
-        min_alpha: 0.3,
-        ..ScannerOptions::new(color)
-    }
 }

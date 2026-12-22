@@ -314,17 +314,13 @@ pub(crate) fn init_features() {
 /// unparsed until first PUA glyph) and open/`mmap` `CommitMono` files only when selected;
 /// browsers embed zero font bytes (`FONTS = &[]`), fetch WOFF2 `EAGER_FONT_URLS` before Frame 0
 /// (preloaded in `apps/web/index.html` in parallel with `app_bg.wasm`), and fetch WOFF2
-/// `LATE_FONTS` / `TERMINAL_FONTS` (plus on-demand CommitMono OTF cuts) after Frame 1 or on
-/// demand (`scripts/web.ps1`).
+/// `LATE_FONTS` / `TERMINAL_FONTS` after Frame 1 or on demand (`scripts/web.ps1`).
 macro_rules! define_fonts {
     (
-        eager: [$($e:literal),+],
-        eager_web: [$($w:literal),+],
-        italic: [$($i:literal),+],
-        italic_web: [$($iw:literal),+],
-        terminal: [$($t:literal),+],
-        terminal_web: [$($tw:literal),+],
-        commit: [$($c:literal),+]
+        eager: [$($e:literal),+], eager_web: [$($w:literal),+],
+        italic: [$($i:literal),+], italic_web: [$($iw:literal),+],
+        terminal: [$($t:literal),+], terminal_web: [$($tw:literal),+],
+        commit: [$($c:literal),+], commit_web: [$($cw:literal),+]
     ) => {
         #[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
         static FONTS: &[&[u8]] = &[
@@ -346,7 +342,7 @@ macro_rules! define_fonts {
         #[cfg(target_arch = "wasm32")]
         pub(crate) const EAGER_FONT_URLS: &[&str] = &[$(concat!("fonts/", $w),)+];
         #[cfg(target_arch = "wasm32")]
-        pub(crate) const LATE_FONTS: &[&str] = &[$(concat!("fonts/", $iw),)+ $(concat!("fonts/", $c),)+];
+        pub(crate) const LATE_FONTS: &[&str] = &[$(concat!("fonts/", $iw),)+ $(concat!("fonts/", $cw),)+];
         #[cfg(target_arch = "wasm32")]
         pub(crate) const TERMINAL_FONTS: &[&str] = &[$(concat!("fonts/", $tw),)+];
     };
@@ -358,7 +354,8 @@ define_fonts!(
     italic_web: ["OpenMono-Italic.woff2"],
     terminal: ["OpenMono-Icons.ttf"],
     terminal_web: ["OpenMono-Icons.woff2"],
-    commit: ["CommitMono-400-Regular.otf", "CommitMono-700-Regular.otf", "CommitMono-400-Italic.otf", "CommitMono-700-Italic.otf"]
+    commit: ["CommitMono-400-Regular.otf", "CommitMono-700-Regular.otf", "CommitMono-400-Italic.otf", "CommitMono-700-Italic.otf"],
+    commit_web: ["CommitMono-400-Regular.woff2", "CommitMono-700-Regular.woff2", "CommitMono-400-Italic.woff2", "CommitMono-700-Italic.woff2"]
 );
 #[cfg(all(not(target_arch = "wasm32"), bundle_assets))]
 fn map_font_files(files: &[&str]) -> Box<[&'static [u8]]> {
@@ -393,6 +390,7 @@ fn view_app(s: &App, cx: &mut rune::Cx<App>) -> rune::El {
 /// The app's spec: `init` makes its state (`App::new`, or `App::empty`).
 pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     init_features();
+    #[cfg(not(target_arch = "wasm32"))] rune::ImageCache::seed_default_svg_fonts_if_unset(fonts(), appearance::UI_FONTS[0].family);
     rune::text::set_face_weights(appearance::FACE_WEIGHTS);
     // Desktop's base.css sets `text-wrap-style: pretty` on every element.
     rune::text::set_pretty_wrap(true);
@@ -482,11 +480,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             // 2.2.7 Tabs through Home, Search sessions, New session, a reply's buttons and the
             // prompt, where AppKit's rule left only the prompt and the tab strip.
             .tab_visits_controls(true)
-            // On macOS, `launch_prewarm_effects()` returns `PrewarmEffects::NONE` so unused blur
-            // and isolation Metal PSOs compile lazily on first use. Elsewhere, prewarm
-            // `BACKDROP_BLUR | ISOLATION | LAYER_BLUR` off the UI thread at rest for hardware
-            // windows while skipping speculative effect prewarming on explicit CPU-only launches
-            // (under `Auto`, `SoftwareDeferred` windows do zero speculative prewarming).
+            // `launch_prewarm_effects()` returns `PrewarmEffects::NONE` so effect PSOs compile lazily.
             // On Linux/glibc, C libraries (Mesa/Vulkan, GLib/GIO, fontconfig) still allocate via
             // glibc while Rust uses mimalloc; opt in to Rune's off-UI-thread malloc_trim, which
             // runs both on `App::on_rest` and every 30 s of sustained active drawing via
@@ -505,6 +499,8 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     let app = app
         .virtual_row_cold_budget(NATIVE_VIRTUAL_ROW_COLD_BUDGET.0, NATIVE_VIRTUAL_ROW_COLD_BUDGET.1)
         .lazy_pua_fonts(lazy_pua_fonts())
+        .release_gpu_when_minimized(std::time::Duration::from_secs(30))
+        .release_gpu_when_closed()
         .on_open_files(diag_viewer::on_open_files);
     // Windows: a later launch's task flag from the Electron app's jump list (`deep_links::task`).
     #[cfg(windows)]
@@ -638,10 +634,9 @@ pub fn run_native() {
     #[cfg(windows)]
     deep_links::take_startup(rune::extra_args());
     glyph_masks::start();
-    // Warm the launch's actual saved theme and active polarity first on a background thread
-    // (skipping the unused polarity for explicit light/dark schemes and non-window `drive` runs).
-    if !drive {
-        std::thread::Builder::new().name("theme-warm".into()).spawn(appearance::warm_launch_theme).ok();
+    // Warm cached default `oc-2` inline; spawn `theme-warm` when uncached or non-default.
+    if !drive && !headless() {
+        appearance::spawn_or_warm_launch_theme();
     }
     opencode_kit::client::set_download_dir(dirs::downloads());
     // With `HARNESS_OPEN_EXTERNAL_LOG` set, a debug build or a headless run records every external
@@ -728,12 +723,13 @@ pub fn run_native() {
         .on_window_released(move |_| preview_rel.on_window_released());
     #[cfg(target_os = "macos")]
     let app = app.titlebar(view::saved_mac_titlebar());
-    let handle = app.handle();
+    let mut ready_handle = Some(app.handle());
     let mut motion_log = motion_log::Log::default();
     let display_hz = std::rc::Rc::new(std::cell::Cell::new(None::<f64>));
     let display_hz_enc = display_hz.clone();
     let app = app
         .on_ready(move |_| {
+            let Some(handle) = ready_handle.take() else { return };
             let wake = launch::inbox_waker(handle.clone());
             let browser = launch::browser_waker(handle.clone());
             handle.update_if(move |s, tx| {
@@ -774,9 +770,7 @@ pub fn run_native() {
         .on_close(|s, _| {
             plugin_host::on_app_before_quit(Some(s));
             s.workspace_panes.browser.host.shutdown_sidecar();
-            if let Ok(mut h) = s.workspace_panes.browser.history.try_borrow_mut() {
-                *h = None;
-            }
+            plugin_host::native::browser::history::flush_on_quit(s);
             plugin_host::dispose_window(s, opencode_plugin_spec::DisposeReason::Quit);
             plugin_host::aux_windows::close_all(s);
             plugin_host::native::embeds::close_all(s);

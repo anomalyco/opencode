@@ -54,9 +54,9 @@ use super::driver::{WasmPackGateEffect, WasmPackGateEvent, step_wasm_pack_gate};
 #[cfg(not(target_arch = "wasm32"))]
 use super::host::NativePackGate;
 use super::host::{ColdPackHost, Fingerprint, PackGuard, PageAction, SessionGuard, UnpackSync};
-use super::inspect::{
-    ColdPackInspector, TranscriptPackClass, has_running_descendant, is_line_draining,
-};
+#[cfg(target_arch = "wasm32")]
+use super::inspect::has_running_descendant;
+use super::inspect::{ColdPackInspector, TranscriptPackClass, is_line_draining};
 use super::near_top::due_row_cold_chunk;
 
 /// Hot message window kept uncompressed on idle background tabs (`0.00 ms` instant tab switch).
@@ -132,12 +132,35 @@ fn step_native_pack_gate(state: &mut NativePackGate, now: Instant, interactive: 
 /// cold-pack wake timers (one server entering `Settled` / `Rest` never cancels another's cooldown).
 const COLD_PACK_WAKE_SALT: u64 = 0x636f_6c64_7061_636b;
 
-fn cold_pack_wake_key(server: &ServerKey) -> WakeKey {
+pub(super) fn cold_pack_wake_key(server: &ServerKey) -> WakeKey {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let mut h = DefaultHasher::new();
     COLD_PACK_WAKE_SALT.hash(&mut h);
     server.hash(&mut h);
     WakeKey::new(h.finish() | 1)
+}
+
+/// Returns `true` while the active session `aid` has live, pending, unsettled, or line-draining
+/// work so `TabIdle::Active::idle_since` keeps resetting in both loaded and unloaded `wasm32`
+/// paths instead of skipping the `ACTIVE_IDLE` cooldown once the chunk loads.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn active_busy(host: &dyn ColdPackHost, aid: &str) -> bool {
+    active_busy_with(host, aid, || {
+        let refs = host.refs();
+        has_running_descendant(refs.sessions, refs.running, aid)
+    })
+}
+
+fn active_busy_with(host: &dyn ColdPackHost, aid: &str, has_descendant: impl FnOnce() -> bool) -> bool {
+    let refs = host.refs();
+    refs.running.contains(aid)
+        || has_descendant()
+        || host.session_guard(aid, SessionGuard::HasPendingStart)
+        || refs.transcripts.get(aid).is_some_and(|t| {
+            t.busy()
+                || t.has_unsettled_work(0..t.messages.len())
+                || is_line_draining(refs.line_hold, aid, &t.messages)
+        })
 }
 
 struct Candidate {
@@ -170,6 +193,11 @@ fn unpack_one_cold(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> bool {
 
 /// Unpacks every cold chunk for `id` (used for Ctrl+F, Jump to message, Fork, Rewind, nav).
 pub fn unpack_all_cold(host: &mut dyn ColdPackHost, id: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))] { unpack_all_cold_impl(host, id) }
+    #[cfg(target_arch = "wasm32")] { super::split::unpack_all_cold(host, id) }
+}
+
+pub(super) fn unpack_all_cold_impl(host: &mut dyn ColdPackHost, id: &str) -> bool {
     if !host.refs().transcripts.get(id).is_some_and(Transcript::has_cold) {
         return false;
     }
@@ -186,6 +214,11 @@ pub fn unpack_all_cold(host: &mut dyn ColdPackHost, id: &str) -> bool {
 /// start, or all cold chunks when `boundary` is absent from the cold directory so pre-revert
 /// turns remain visible instead of leaving a blank timeline).
 pub fn unpack_cold_for_revert(host: &mut dyn ColdPackHost, id: &str, boundary: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))] { unpack_cold_for_revert_impl(host, id, boundary) }
+    #[cfg(target_arch = "wasm32")] { super::split::unpack_cold_for_revert(host, id, boundary) }
+}
+
+pub(super) fn unpack_cold_for_revert_impl(host: &mut dyn ColdPackHost, id: &str, boundary: &str) -> bool {
     let needs = host
         .refs()
         .transcripts
@@ -225,6 +258,11 @@ fn return_unpack_start(chunks: &[ColdChunk], stop_idx: usize) -> Option<usize> {
 /// history a page at a time — giving up immediately only when live history is explicitly
 /// `Exhausted`.
 pub fn read_toward_place(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> bool {
+    #[cfg(not(target_arch = "wasm32"))] { read_toward_place_impl(host, id, tx) }
+    #[cfg(target_arch = "wasm32")] { super::split::read_toward_place(host, id, tx) }
+}
+
+pub(super) fn read_toward_place_impl(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> bool {
     let (is_due, target_idx, has_cold) = {
         let refs = host.refs();
         let is_due = refs.ends.due(id);
@@ -288,6 +326,11 @@ pub fn read_toward_place(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> 
 
 /// Unpack one cold chunk first, then use the same older-page request for Find and scrolling.
 pub fn read_older(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> bool {
+    #[cfg(not(target_arch = "wasm32"))] { read_older_impl(host, id, tx) }
+    #[cfg(target_arch = "wasm32")] { super::split::read_older(host, id, tx) }
+}
+
+pub(super) fn read_older_impl(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> bool {
     if unpack_one_cold(host, id, tx) {
         return true;
     }
@@ -348,6 +391,11 @@ pub fn load_older(host: &mut dyn ColdPackHost, tx: &mut Tx, landed_this_poll: bo
 /// thread via [`PackJobState`]; never touches the host's pages cell on no-op ticks and never
 /// arms perpetual idle wakes.
 pub fn poll_cold_pack(host: &mut dyn ColdPackHost, tx: &mut Tx) -> bool {
+    #[cfg(not(target_arch = "wasm32"))] { poll_cold_pack_impl(host, tx) }
+    #[cfg(target_arch = "wasm32")] { super::split::poll_cold_pack(host, tx) }
+}
+
+pub(super) fn poll_cold_pack_impl(host: &mut dyn ColdPackHost, tx: &mut Tx) -> bool {
     if host.guard(PackGuard::OpeningOrTraceHeld) {
         if host.refs().driver.borrow().needs_deferred_retry() {
             tx.wake_after_key(cold_pack_wake_key(host.active_server()), CHUNK_PACE);
@@ -413,28 +461,23 @@ pub fn poll_cold_pack(host: &mut dyn ColdPackHost, tx: &mut Tx) -> bool {
 
     let active_id: Option<String> = host.refs().active_session.map(str::to_owned);
     let unpacked = host.sync_unpacked(now, UNPACK_GRACE, UnpackSync::Collect);
-    {
+    let (chosen, mut next_due) = {
         let host: &dyn ColdPackHost = host;
         let refs = host.refs();
-        let active_busy = active_id.as_deref().is_some_and(|aid| {
-            refs.running.contains(aid)
-                || has_running_descendant(refs.sessions, refs.running, aid)
-                || host.session_guard(aid, SessionGuard::HasPendingStart)
-                || refs.transcripts.get(aid).is_some_and(|t| {
-                    t.busy()
-                        || t.has_unsettled_work(0..t.messages.len())
-                        || is_line_draining(refs.line_hold, aid, &t.messages)
-                })
+        let active_ref = active_id.as_deref();
+        let inspector = ColdPackInspector::capture_with_active(host, active_ref);
+        let busy = active_ref.is_some_and(|aid| {
+            active_busy_with(host, aid, || inspector.has_running_descendant(aid))
         });
         let mut driver = refs.driver.borrow_mut();
         for (id, at) in unpacked {
-            let is_active = active_id.as_deref() == Some(id.as_str());
+            let is_active = active_ref == Some(id.as_str());
             driver.note_unpacked(id, at, is_active);
         }
-        driver.sync_idle(refs.transcripts, active_id.as_deref(), active_busy, now);
-    }
-
-    let (chosen, mut next_due) = pick_cold_candidate(host, active_id.as_deref(), now);
+        driver.sync_idle(refs.transcripts, active_ref, busy, now);
+        drop(driver);
+        pick_cold_candidate(host, &inspector, active_ref, now)
+    };
     let mut active_packed = false;
     #[cfg(target_arch = "wasm32")]
     let chosen = match chosen {
@@ -544,7 +587,7 @@ fn finish_cold_pack_job(
     finish_cold_pack_phase(host, wake_key, Some(now + CHUNK_PACE), fp, now, active_packed, tx)
 }
 
-fn finish_cold_pack_phase(
+pub(super) fn finish_cold_pack_phase(
     host: &dyn ColdPackHost,
     wake_key: WakeKey,
     next_due: Option<Instant>,
@@ -660,11 +703,11 @@ fn apply_chunk(
 
 fn pick_cold_candidate(
     host: &dyn ColdPackHost,
+    inspector: &ColdPackInspector<'_>,
     active_id: Option<&str>,
     now: Instant,
 ) -> (Option<Candidate>, Option<Instant>) {
     let transcripts = host.refs().transcripts;
-    let inspector = ColdPackInspector::capture_with_active(host, active_id);
     let mut best_bg: Option<Candidate> = None;
     let mut active_cand: Option<Candidate> = None;
     let mut next_due: Option<Instant> = None;
@@ -716,7 +759,7 @@ fn pick_cold_candidate(
 }
 
 #[inline]
-fn apply_driver_effect(tx: &mut Tx, wake_key: WakeKey, effect: DriverEffect) {
+pub(super) fn apply_driver_effect(tx: &mut Tx, wake_key: WakeKey, effect: DriverEffect) {
     match effect {
         DriverEffect::WakeAfter(wait) => tx.wake_after_key(wake_key, wait),
         DriverEffect::CancelWake => tx.cancel_wake(wake_key),

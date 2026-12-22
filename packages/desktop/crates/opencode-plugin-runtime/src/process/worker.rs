@@ -13,14 +13,14 @@ use super::{
 pub(super) fn start(mut job: Job) {
     let mut detached_guard = std::mem::replace(&mut job.detached_guard, DetachedSpawnGuard::arm(false));
     let spec = &job.spec;
-    if job.ctl.life.lock().is_ok_and(|l| matches!(*l, Life::Cancelled(_))) {
+    if job.ctl.life.lock().is_ok_and(|s| matches!(s.life, Life::Cancelled(_))) {
         detached_guard.finish();
         job.ctl.step(LifeEvent::Exited);
         return job.send(Event::Exit { code: None, error: String::new() });
     }
     let resolved = RESOLVER.get().and_then(|resolve| resolve(&spec.program));
     // Re-check cancellation in case the resolver waited (e.g. login-shell probe or CLI staging).
-    if job.ctl.life.lock().is_ok_and(|l| matches!(*l, Life::Cancelled(_))) {
+    if job.ctl.life.lock().is_ok_and(|s| matches!(s.life, Life::Cancelled(_))) {
         detached_guard.finish();
         job.ctl.step(LifeEvent::Exited);
         return job.send(Event::Exit { code: None, error: String::new() });
@@ -149,14 +149,8 @@ pub(super) fn start(mut job: Job) {
     })
     .count();
     drop(read_done);
-    if let Some(after) = job.spec.timeout
-        && job.ctl.is_active()
-    {
-        let ctl = job.ctl.clone();
-        std::thread::Builder::new()
-            .name("plugin-process-timeout".into())
-            .spawn(move || ctl.wait_timeout(after))
-            .ok();
+    if let Some(after) = job.spec.timeout {
+        job.ctl.arm_timeout(after);
     }
     let waiter = job.clone();
     let spawned = std::thread::Builder::new().name("plugin-process-wait".into()).spawn(move || {

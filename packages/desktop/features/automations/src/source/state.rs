@@ -18,19 +18,27 @@ pub(super) enum WakeEvent {
     Sync { now: f64, want_due: Option<f64> },
 }
 
-pub(super) fn step_wake(state: &mut PollWake, event: WakeEvent) -> Option<f64> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum WakeEffect {
+    None,
+    Arm(f64),
+    Cancel,
+}
+
+pub(super) fn step_wake(state: &mut PollWake, event: WakeEvent) -> WakeEffect {
     let WakeEvent::Sync { now, want_due } = event;
     match (*state, want_due) {
-        (_, None) => {
+        (PollWake::Idle, None) => WakeEffect::None,
+        (PollWake::Armed { .. }, None) => {
             *state = PollWake::Idle;
-            None
+            WakeEffect::Cancel
         }
         (PollWake::Armed { due: prev }, Some(due)) if prev > now + 1e-6 && prev <= due + 1e-6 => {
-            None
+            WakeEffect::None
         }
         (_, Some(due)) => {
             *state = PollWake::Armed { due };
-            Some(due)
+            WakeEffect::Arm(due)
         }
     }
 }

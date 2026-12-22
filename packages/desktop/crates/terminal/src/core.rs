@@ -16,7 +16,7 @@ use crate::ghostty::encode::{KeyEncoder, MouseEncoder};
 use crate::ghostty::render::RenderScratch;
 use crate::ghostty::{self, CallbackState, OwnedTerminal, TerminalString};
 use crate::theme::TerminalTheme;
-use crate::types::{BgSpan, GridPoint, HyperlinkView, RenderedCell, ScrollOp, TerminalRow, VtEvent};
+use crate::types::{BgSpan, FindHit, FindView, GridPoint, HyperlinkView, RenderedCell, ScrollOp, TerminalRow, VtEvent};
 
 /// Standard `libghostty-vt` page size (`Page.layout(std_capacity).total_size` = 392 KiB).
 const GHOSTTY_STD_PAGE_BYTES: usize = 392 * 1024;
@@ -45,6 +45,24 @@ pub(crate) struct CachedHyperlinks {
     pub(crate) rows: u16,
     pub(crate) written: u64,
     pub(crate) view: Option<Arc<HyperlinkView>>,
+}
+
+/// Cache key for [`CachedFind`] covering terminal output, search state, layout, and scroll window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FindCacheKey {
+    pub(crate) written: u64,
+    pub(crate) search_gen: u64,
+    pub(crate) grid_gen: u64,
+    pub(crate) cols: u16,
+    pub(crate) rows: u16,
+    pub(crate) scroll_offset: u64,
+    pub(crate) scroll_total: u64,
+}
+
+/// Cached viewport [`FindView`] matching [`FindCacheKey`].
+pub(crate) struct CachedFind {
+    pub(crate) key: FindCacheKey,
+    pub(crate) view: FindView,
 }
 
 /// Computes `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES` to retain ~`scrollback_lines` (official
@@ -82,10 +100,13 @@ pub struct VtCore {
     pub(crate) has_selection: bool,
     pub(crate) snapshot_dirty: SnapshotDirty,
     pub(crate) row_cache: rune_core::HashMap<u128, Arc<TerminalRow>>,
+    pub(crate) row_cache_bytes: usize,
     pub(crate) row_lru: VecDeque<u128>,
     pub(crate) last_viewport_rows: Vec<Arc<TerminalRow>>,
     /// Reused across snapshots when no linked viewport row moved or changed; shared with the snapshot.
     pub(crate) last_hyperlinks: Option<CachedHyperlinks>,
+    /// Reused across snapshots while search, output, layout, and viewport scroll position stay fixed.
+    pub(crate) last_find: Option<CachedFind>,
     /// Reusable row-extraction scratch buffers (capped between snapshots and trimmed on idle).
     pub(crate) cells_scratch: Vec<RenderedCell>,
     pub(crate) bg_scratch: Vec<BgSpan>,
@@ -100,6 +121,8 @@ pub struct VtCore {
     scrollback_max_bytes: usize,
     /// Bytes fed so far: a program's output, a restored screen, a clear.
     pub(crate) written: u64,
+    /// Monotonic counter bumped on resize and screen clear to invalidate cached search runs.
+    pub(crate) grid_gen: u64,
     /// True when `row_cache`, `title`, or `pwd` changed since `worker_cache_bytes` was last synced.
     pub(crate) cache_bytes_dirty: bool,
     /// True when the previous VT chunk ended with `ESC` (`0x1b`) so a split RIS (`\x1bc`) is caught.
@@ -137,9 +160,11 @@ impl VtCore {
             has_selection: false,
             snapshot_dirty: SnapshotDirty::Dirty,
             row_cache: rune_core::HashMap::default(),
+            row_cache_bytes: 0,
             row_lru: VecDeque::new(),
             last_viewport_rows: Vec::new(),
             last_hyperlinks: None,
+            last_find: None,
             cells_scratch: Vec::new(),
             bg_scratch: Vec::new(),
             text_scratch: String::new(),
@@ -148,6 +173,7 @@ impl VtCore {
             scrollback_lines,
             scrollback_max_bytes: max_bytes,
             written: 0,
+            grid_gen: 0,
             cache_bytes_dirty: false,
             pending_esc: false,
         };
@@ -180,6 +206,7 @@ impl VtCore {
         self.theme = theme;
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
+        self.row_cache_bytes = 0;
         self.row_lru.clear();
         self.last_viewport_rows.clear();
         self.last_hyperlinks = None;
@@ -202,12 +229,13 @@ impl VtCore {
         let mut rest = bytes;
         while let Some((end, body)) = self.marks.next(rest) {
             self.feed_vt(&rest[..end]);
+            let body = body.as_bytes();
             let prompt_row = if body.first() == Some(&b'A') {
                 self.cursor_row_id()
             } else {
                 None
             };
-            if self.marks.step(&body, prompt_row) {
+            if self.marks.step(body, prompt_row) {
                 self.cache_bytes_dirty = true;
             }
             rest = &rest[end..];
@@ -238,17 +266,8 @@ impl VtCore {
 
     #[inline]
     fn contains_ris(&mut self, bytes: &[u8]) -> bool {
-        let mut found = self.pending_esc && bytes.first() == Some(&b'c');
-        let mut rest = bytes;
-        while !found && let Some(pos) = memchr::memchr(0x1b, rest) {
-            let next = pos + 1;
-            let Some(&b) = rest.get(next) else { break };
-            if b == b'c' {
-                found = true;
-                break;
-            }
-            rest = &rest[next..];
-        }
+        let found = (self.pending_esc && bytes.first() == Some(&b'c'))
+            || memchr::memmem::find(bytes, b"\x1bc").is_some();
         self.pending_esc = bytes.last() == Some(&0x1b);
         found
     }
@@ -323,11 +342,14 @@ impl VtCore {
         }
         self.term.resize(cols, rows, cw, ch);
         self.mouse.reset();
+        self.grid_gen = self.grid_gen.wrapping_add(1);
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
+        self.row_cache_bytes = 0;
         self.row_lru.clear();
         self.last_viewport_rows.clear();
         self.last_hyperlinks = None;
+        self.last_find = None;
         self.cache_bytes_dirty = true;
     }
 
@@ -468,6 +490,7 @@ impl VtCore {
         // VT parser (same as the prior `ED 3` clear): a split PTY escape sequence arriving
         // concurrently during active streaming output can still be interrupted by the injected ESC.
         self.written = self.written.saturating_add(seq.len() as u64);
+        self.grid_gen = self.grid_gen.wrapping_add(1);
         self.feed_vt(seq.as_bytes());
         let size = self.cb().size;
         let target = scrollback_max_bytes(self.scrollback_lines, size.columns, size.rows);
@@ -487,8 +510,8 @@ impl VtCore {
         self.trim_row_cache();
     }
 
-    /// Whether off-screen `row_cache`, row-extraction scratch buffers, an idle search handle, or
-    /// empty callback scratch queues hold reclaimable state.
+    /// Whether off-screen `row_cache`, row-extraction scratch buffers, cached find state, search
+    /// handles/scratch, or empty callback scratch queues hold reclaimable state.
     pub(crate) fn has_cached_rows(&self) -> bool {
         let cb = self.cb();
         !self.row_cache.is_empty()
@@ -497,7 +520,9 @@ impl VtCore {
             || self.bg_scratch.capacity() > 0
             || self.text_scratch.capacity() > 0
             || self.grapheme_overflow.capacity() > 0
+            || self.last_find.is_some()
             || self.term.has_idle_search()
+            || self.term.search_scratch_bytes() > 0
             || (cb.pty_writes.is_empty() && cb.pty_writes.capacity() > 0)
             || (cb.events.is_empty() && cb.events.capacity() > 0)
     }
@@ -509,6 +534,7 @@ impl VtCore {
         if !self.row_cache.is_empty() || self.row_cache.capacity() > 0 {
             self.row_cache.clear();
             self.row_cache.shrink_to(0);
+            self.row_cache_bytes = 0;
         }
         if !self.row_lru.is_empty() || self.row_lru.capacity() > 0 {
             self.row_lru.clear();
@@ -534,7 +560,9 @@ impl VtCore {
             self.last_viewport_rows.shrink_to_fit();
         }
         self.last_hyperlinks = None;
+        self.last_find = None;
         self.term.release_idle_search();
+        self.term.trim_search_scratch();
         self.cb_mut().trim_idle();
         self.cache_bytes_dirty = true;
     }
@@ -580,13 +608,24 @@ impl VtCore {
                     .saturating_mul(std::mem::size_of::<BgSpan>()),
             )
             .saturating_add(self.text_scratch.capacity())
-            .saturating_add(self.grapheme_overflow.capacity());
-        for row in self.row_cache.values() {
-            if !self.last_viewport_rows.iter().any(|v| Arc::ptr_eq(v, row)) {
-                total = total.saturating_add(row.estimated_bytes());
-            }
-        }
-        total
+            .saturating_add(self.grapheme_overflow.capacity())
+            .saturating_add(self.last_find.as_ref().map_or(0, |cached| {
+                cached
+                    .view
+                    .hits
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<FindHit>())
+            }))
+            .saturating_add(self.term.search_scratch_bytes());
+        debug_assert_eq!(
+            self.row_cache_bytes,
+            self.row_cache
+                .values()
+                .map(|r| r.estimated_bytes())
+                .fold(0, usize::saturating_add),
+        );
+        let shared = shared_row_bytes(&self.row_cache, &self.last_viewport_rows);
+        total.saturating_add(self.row_cache_bytes.saturating_sub(shared))
     }
 
     pub fn scroll(&mut self, op: ScrollOp) {
@@ -606,4 +645,45 @@ impl VtCore {
     pub(crate) fn reset_mouse(&mut self) {
         self.mouse.reset();
     }
+}
+
+fn shared_row_bytes(
+    map: &rune_core::HashMap<u128, Arc<TerminalRow>>,
+    rows: &[Arc<TerminalRow>],
+) -> usize {
+    if map.is_empty() || rows.is_empty() {
+        return 0;
+    }
+    let mut shared = 0usize;
+    let mut first: Option<u128> = None;
+    let mut seen: Option<rune_core::HashMap<u128, ()>> = None;
+    for row in rows {
+        let Some(cached) = map.get(&row.id) else {
+            continue;
+        };
+        if !Arc::ptr_eq(cached, row) {
+            continue;
+        }
+        let fresh = if let Some(set) = seen.as_mut() {
+            set.insert(row.id, ()).is_none()
+        } else if let Some(prev) = first {
+            if prev == row.id {
+                false
+            } else {
+                let mut set: rune_core::HashMap<u128, ()> = rune_core::HashMap::default();
+                set.reserve(rows.len());
+                set.insert(prev, ());
+                set.insert(row.id, ());
+                seen = Some(set);
+                true
+            }
+        } else {
+            first = Some(row.id);
+            true
+        };
+        if fresh {
+            shared = shared.saturating_add(cached.estimated_bytes());
+        }
+    }
+    shared
 }

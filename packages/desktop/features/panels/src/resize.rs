@@ -127,6 +127,15 @@ impl SideState {
         )
     }
 
+    /// Whether any width or height slot is waiting for its seeding frame to latch.
+    #[inline]
+    pub fn any_slot_arming(&self) -> bool {
+        let live = &self.live_size;
+        matches!(live.side_motion.phase.get(), SlotPhase::Arming(_))
+            || matches!(live.header_motion.phase.get(), SlotPhase::Arming(_))
+            || matches!(live.bottom_motion.phase.get(), SlotPhase::Arming(_))
+    }
+
     /// Total single-borrow resize-only mutations recorded on this `SideState`.
     /// Subtracting from `slots.version(&SIDE)` yields a structural version unchanged across pure resize drags.
     #[inline]
@@ -158,10 +167,12 @@ pub(crate) struct SlotFlight {
     pub target: f32,
     pub token: u64,
     pub session: u64,
+    pub seeded: bool,
 }
 
 pub(crate) struct SlotMotion {
     pub phase: Cell<SlotPhase>,
+    pub seeded_frame: Cell<u64>,
     pub settled: rune::Tracked<()>,
 }
 
@@ -169,6 +180,7 @@ impl SlotMotion {
     fn new(width: f32) -> std::rc::Rc<Self> {
         std::rc::Rc::new(Self {
             phase: Cell::new(SlotPhase::Resting(width)),
+            seeded_frame: Cell::new(0),
             settled: rune::Tracked::new(()),
         })
     }
@@ -280,11 +292,18 @@ impl LiveDragSizes {
     }
 }
 
+struct ResizeHooks<'a> {
+    get_resize: &'a dyn Fn(&SideState) -> &Resize,
+    set_phase: &'a mut dyn FnMut(&mut SideState, ResizePhase),
+    map_next: &'a mut dyn FnMut(f32) -> Option<f32>,
+    set_value: &'a mut dyn FnMut(&mut SessionSideState, Option<f32>),
+}
+
 fn write_session_value(
     side: &mut SideState,
     key: &str,
     val: Option<f32>,
-    set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
+    set_value: &mut dyn FnMut(&mut SessionSideState, Option<f32>),
 ) {
     if let Some(st) = side.sessions.get_mut(key) {
         set_value(st, val);
@@ -297,16 +316,16 @@ fn commit_phase(
     host: &mut dyn PanelsHost,
     phase_changed: bool,
     next_phase: ResizePhase,
-    get_resize_mut: impl FnOnce(&mut SideState) -> &mut Resize,
+    set_phase: &mut dyn FnMut(&mut SideState, ResizePhase),
     commit: Option<(String, Option<f32>)>,
-    set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
+    set_value: &mut dyn FnMut(&mut SessionSideState, Option<f32>),
 ) -> StepOutcome {
     if !phase_changed && commit.is_none() {
         return StepOutcome::Unchanged;
     }
     let side = host.side_mut();
     if phase_changed {
-        get_resize_mut(side).phase = next_phase;
+        set_phase(side, next_phase);
     }
     let root = commit.as_ref().map(|(k, _)| k.clone());
     if let Some((key, val)) = commit {
@@ -323,6 +342,7 @@ fn commit_phase(
 /// writes changed dimensions to `SideState::live_drag` via interior mutability so outer layout
 /// tracks the pointer continuously at 1 px without invalidating `resolve_side_region`,
 /// `side-body`, `bottom-body`, or `poll.panels_native`.
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step_resize_drag(
     host: &mut dyn PanelsHost,
@@ -334,14 +354,47 @@ pub(crate) fn step_resize_drag(
     map_next: impl FnOnce(f32) -> Option<f32>,
     set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
 ) -> StepOutcome {
-    let resize = get_resize(host.side());
+    let mut get_resize_mut = Some(get_resize_mut);
+    let mut map_next = Some(map_next);
+    let mut set_value = Some(set_value);
+    step_resize_drag_dyn(
+        host,
+        axis,
+        event,
+        stored,
+        ResizeHooks {
+            get_resize: &get_resize,
+            set_phase: &mut |side, phase| {
+                if let Some(f) = get_resize_mut.take() {
+                    f(side).phase = phase;
+                }
+            },
+            map_next: &mut |v| map_next.take().and_then(|f| f(v)),
+            set_value: &mut |st, val| {
+                if let Some(f) = set_value.take() {
+                    f(st, val);
+                }
+            },
+        },
+    )
+}
+
+#[inline(never)]
+fn step_resize_drag_dyn(
+    host: &mut dyn PanelsHost,
+    axis: DragAxis,
+    event: ResizeEvent,
+    stored: Option<f32>,
+    hooks: ResizeHooks<'_>,
+) -> StepOutcome {
+    let resize = (hooks.get_resize)(host.side());
     match event {
         ResizeEvent::Move { position, direction } => {
             if !resize.dragging() {
                 return StepOutcome::Unchanged;
             }
             let effects = resize.step_inner(SplitDragEvent::Moved { position }, &Resize::config(direction));
-            let Some(mapped) = effects.live().and_then(map_next) else {
+            let Some(mapped) = effects.live().and_then(hooks.map_next) else {
                 return StepOutcome::Unchanged;
             };
             let prev = {
@@ -356,7 +409,7 @@ pub(crate) fn step_resize_drag(
             };
             if let Some((prev_root, prev_val)) = prev {
                 let side = host.side_mut();
-                write_session_value(side, &prev_root, prev_val, set_value);
+                write_session_value(side, &prev_root, prev_val, hooks.set_value);
                 side.resize_only.record(Some(&prev_root));
                 return StepOutcome::Committed;
             }
@@ -376,7 +429,7 @@ pub(crate) fn step_resize_drag(
             resize.drag.set(fresh);
             resize.was.set(was_stored);
             let pending = host.side().live_drag.take(axis);
-            commit_phase(host, phase_changed, ResizePhase::Active, get_resize_mut, pending, set_value)
+            commit_phase(host, phase_changed, ResizePhase::Active, hooks.set_phase, pending, hooks.set_value)
         }
         ResizeEvent::Up { cancelled } => {
             let phase_changed = resize.phase != ResizePhase::Idle;
@@ -402,7 +455,7 @@ pub(crate) fn step_resize_drag(
                     .flatten(),
                 _ => pending,
             };
-            commit_phase(host, phase_changed, ResizePhase::Idle, get_resize_mut, commit, set_value)
+            commit_phase(host, phase_changed, ResizePhase::Idle, hooks.set_phase, commit, hooks.set_value)
         }
     }
 }

@@ -67,7 +67,7 @@ impl std::fmt::Write for StackKey {
 /// contains an embedded mandatory line-break character (`\r`, `\n`, VT, FF, NEL, U+2028, U+2029)
 /// that forces Parley onto extra visual lines even when soft-wrap is off.
 #[inline]
-pub(super) fn line_may_break_vertically(line: &str, max_bytes: usize) -> bool {
+pub(crate) fn line_may_break_vertically(line: &str, max_bytes: usize) -> bool {
     if line.len() > max_bytes {
         return true;
     }

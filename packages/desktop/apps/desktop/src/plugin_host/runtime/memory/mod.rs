@@ -417,6 +417,7 @@ fn collect_garbage_sweep(
         return false;
     }
     next_slot.vms.retain(|id, _| live_win.contains(id));
+    trim_pty_handles(app, mode == GcSweepMode::Maintenance, false);
     step_oversized_cursor(
         &mut next_slot.oversized_cursor,
         OversizedCursorEvent::Clamp { total: total_vms },
@@ -578,7 +579,37 @@ pub fn collect_garbage(app: &crate::App) {
     if let Some(eng) = super::engine::ready(app) { (eng.collect_garbage)(app); }
 }
 
+fn trim_pty_handles(app: &crate::App, clear_app_halves: bool, full_rest: bool) {
+    if !crate::plugin_host::native::terminal::has_cached_handles() {
+        return;
+    }
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    for p in plugins.list.iter() {
+        if let Some(vm) = p.script()
+            && !vm.is_entered()
+            && let Some(s) = super::engine::as_script(vm)
+        {
+            s.with_session(|sess| {
+                crate::plugin_host::native::terminal::trim_session(sess, Some(app), full_rest);
+            });
+        }
+    }
+    if clear_app_halves {
+        super::app_half::each(|a| {
+            if !a.script.is_entered()
+                && let Some(s) = super::engine::as_script(&*a.script)
+            {
+                s.with_session(|sess| {
+                    crate::plugin_host::native::terminal::trim_session(sess, None, full_rest);
+                });
+            }
+            None::<()>
+        });
+    }
+}
+
 pub(super) fn collect_garbage_impl(app: &crate::App) {
+    trim_pty_handles(app, true, true);
     for p in app.plugins.list.iter() { if let Some(s) = p.script().and_then(super::engine::as_script) { s.collect_garbage(); } }
     super::app_half::each(|a| { if let Some(s) = super::engine::as_script(&*a.script) { s.collect_garbage(); } None::<()> });
     crate::plugin_host::icons::trim();

@@ -45,6 +45,7 @@ pub(crate) fn restore_focus_on_window_return(s: &mut App, tx: &mut Tx) {
         || s.window.is_settings()
         || s.fixture_run.stage.is_some()
         || !crate::auto_focus_composer(tx)
+        || crate::speech::system_screen_reader_active(s, tx)
         || !s.takes_stray_keys()
         || !s.composer_mounted()
         || s.kernel.slots.get(&crate::add_menu::ADD_MENU).open()
@@ -66,15 +67,6 @@ pub(crate) fn restore_focus_on_window_return(s: &mut App, tx: &mut Tx) {
     tx.focus("prompt", false);
 }
 
-fn is_document_reading_key(key: &str) -> bool {
-    key == "timeline" || key == "html-document" || key.starts_with("mdf-") || key.starts_with("mdv-")
-}
-
-fn reading_surface_focused(tx: &Tx) -> bool {
-    tx.focused().is_some_and(|k| is_document_reading_key(k) || k == "rows" || k.starts_with("scroll-"))
-        || tx.focused_path().is_some_and(|p| p.split('/').any(is_document_reading_key))
-}
-
 /// Runs last in `keys::on_key`; true when the key went to the composer.
 pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.takes_stray_keys() {
@@ -93,17 +85,14 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if text.is_empty() || text == " " || text.chars().any(char::is_control) {
         return false;
     }
-    // While native assistive technology reads a document or caret-browsing surface, keep printable
-    // keys (such as NVDA quick-nav letters/digits) there instead of stealing focus to the
-    // composer, while preserving `/` for slash-command entry. Gate off `wasm32`, where Rune
-    // always reports `assistive_technology() == true` (and browser screen readers intercept
-    // browse-mode quick-nav keys before they reach the page), so Web users can still type to
-    // compose after clicking a reply.
-    if cfg!(not(target_arch = "wasm32"))
-        && text != "/"
-        && tx.assistive_technology()
-        && reading_surface_focused(tx)
-    {
+    // While an OS screen reader reads a document or caret-browsing surface, keep printable keys
+    // (such as NVDA/JAWS/Narrator/VoiceOver/Orca browse-mode quick-nav keys) there instead of
+    // stealing focus to the composer, while preserving `/` for slash-command entry. Use
+    // `system_screen_reader()` instead of `assistive_technology()` so non-screen-reader
+    // accessibility utilities (such as Raycast, Rectangle, or PowerToys) do not block typing;
+    // it also returns `false` on `wasm32`, where browser screen readers intercept browse-mode
+    // quick-nav keys before they reach the page. Explicit `ScreenReaderMode` overrides it.
+    if text != "/" && crate::speech::system_screen_reader_active(s, tx) {
         return false;
     }
     s.focus_for_stray_key(tx);
@@ -339,6 +328,8 @@ impl App {
     pub(crate) fn other_editor_active(&self) -> bool {
         self.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
             || self.kernel.slots.get(&crate::find::FIND).input.focused
+            || crate::find::split::is_loading_pending(self)
+            || crate::line_comments::split::is_pending_modal_open(self)
             || self.search.focused
             || crate::plugin_host::field_focused(self)
             || self.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()

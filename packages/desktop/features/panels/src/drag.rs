@@ -256,6 +256,26 @@ pub fn side_tab_gesture(
     d: &Drag,
     tx: &mut Tx,
 ) {
+    #[cfg(not(target_arch = "wasm32"))]
+    side_tab_gesture_impl(host, key, title, draggable, shown, d, tx);
+    #[cfg(target_arch = "wasm32")]
+    crate::split_bridge::side_tab_gesture(
+        host,
+        crate::split_bridge::TabGestureArgs { key, title, draggable, shown, drag: d },
+        tx,
+    );
+}
+
+#[inline(never)]
+pub(crate) fn side_tab_gesture_impl(
+    host: &mut dyn PanelsHost,
+    key: &str,
+    title: &str,
+    draggable: bool,
+    shown: bool,
+    d: &Drag,
+    tx: &mut Tx,
+) {
     let at = d.window_point();
     let session = host.active_session_id().unwrap_or_default().to_owned();
     let drawn = match d.phase {
@@ -303,6 +323,14 @@ pub fn note_zones(host: &dyn PanelsHost) {
     if !host.side().pane_drag.active() {
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    note_zones_impl(host);
+    #[cfg(target_arch = "wasm32")]
+    crate::split_bridge::note_zones(host);
+}
+
+#[inline(never)]
+pub(crate) fn note_zones_impl(host: &dyn PanelsHost) {
     let rect = |key: &str| rune::memo::layout(key);
     let reg = resolve_side_region(host);
     // The session row: the chat panel to the side region's end, 8 in from the window's.
@@ -339,6 +367,19 @@ pub fn note_zones(host: &dyn PanelsHost) {
 /// The floating layer a drag draws (`pane-drag-layer`): the drop target's bar or zone, and the
 /// dragged tab's title by the pointer.
 pub fn layer(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
+    if !matches!(host.side().pane_drag.state, PaneDragState::Dragging { .. }) {
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        layer_impl(host, p)
+    }
+    #[cfg(target_arch = "wasm32")]
+    crate::split_bridge::drag_layer(host, p)
+}
+
+#[inline(never)]
+pub(crate) fn layer_impl(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     let PaneDragState::Dragging { title, at, target, .. } = &host.side().pane_drag.state else { return None };
     let accent = p.v2.icon_accent;
     let mut layer = el().key("pane-drag-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert();

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use opencode_kit::model::{BrowserGrant, Inbox, Pending};
+use opencode_kit::model::{BrowserGrant, Inbox, Pending, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rustc_hash::FxHashSet;
@@ -12,6 +12,7 @@ use crate::App;
 use super::super::host::DeferredSubagentReadiness;
 
 const MAX_ANCESTOR_DEPTH: usize = 32;
+const SESSION_INDEX_THRESHOLD: usize = 16;
 
 /// Matches `App::inbox_busy` so parked `Delivery::Queue` items and synthetic waiting notices do
 /// not pin idle offscreen `browser-rpc-attach` threads.
@@ -156,6 +157,39 @@ pub(super) fn subtree_active_here(app: &App, sid: &str) -> bool {
         || Tracked::untracked(&app.requests).iter().any(|(x, _)| in_subtree(x))
 }
 
+/// Resolves `cur`'s parent from `sessions` (first entry wins), falling back to `states` only when
+/// `cur` is absent from `sessions` (`None`, never `Some(None)`). Lazily builds a transient SipHash
+/// index when `allow_index` is set and `sessions.len() > SESSION_INDEX_THRESHOLD`.
+fn parked_session_parent<'a>(
+    sessions: &'a [SessionInfo],
+    parent_index: &mut Option<HashMap<&'a str, Option<&'a str>>>,
+    allow_index: bool,
+    states: &'a crate::session_state::States,
+    srv: &str,
+    cur: &str,
+) -> Option<&'a str> {
+    let from_sessions = if let Some(index) = parent_index.as_ref() {
+        index.get(cur).copied()
+    } else if allow_index && sessions.len() > SESSION_INDEX_THRESHOLD {
+        let mut index = HashMap::with_capacity(sessions.len());
+        for info in sessions {
+            index.entry(info.id.as_str()).or_insert(info.parent.as_deref());
+        }
+        let found = index.get(cur).copied();
+        *parent_index = Some(index);
+        found
+    } else {
+        sessions
+            .iter()
+            .find(|s| s.id == cur)
+            .map(|info| info.parent.as_deref())
+    };
+    match from_sessions {
+        Some(parent) => parent,
+        None => states.parent(srv, cur),
+    }
+}
+
 pub(super) fn parked_subagent_deferred_readiness(
     app: &App,
     server: &ServerKey,
@@ -197,11 +231,12 @@ pub(super) fn parked_subagent_deferred_readiness(
         return DeferredSubagentReadiness::Drop;
     }
     let states = Tracked::untracked(&app.services.session_states);
+    let srv = server.as_str();
     crate::servers::runtime::with_parked_session_data(app, server, |sessions, _| {
         let is_child = match sessions.iter().find(|s| s.id == sid) {
             Some(info) => Some(info.parent.as_deref().is_some_and(|p| !p.is_empty() && p != sid)),
             None => states
-                .parent(server.as_str(), sid)
+                .parent(srv, sid)
                 .map(|p| !p.is_empty() && p != sid)
                 .or_else(|| (!sessions.is_empty()).then_some(false)),
         };
@@ -211,13 +246,19 @@ pub(super) fn parked_subagent_deferred_readiness(
         if !is_child {
             return DeferredSubagentReadiness::Drop;
         }
+        let multi_active = active_ids.len() > 1;
+        let mut parent_index = None;
         let descendant_active = active_ids.iter().any(|start| {
             let mut cur = start.as_str();
-            for _ in 0..MAX_ANCESTOR_DEPTH {
-                let parent = match sessions.iter().find(|s| s.id == cur) {
-                    Some(info) => info.parent.as_deref(),
-                    None => states.parent(server.as_str(), cur),
-                };
+            for hop in 0..MAX_ANCESTOR_DEPTH {
+                let parent = parked_session_parent(
+                    sessions,
+                    &mut parent_index,
+                    multi_active || hop > 0,
+                    states,
+                    srv,
+                    cur,
+                );
                 let Some(p) = parent.filter(|p| !p.is_empty() && *p != cur) else {
                     return false;
                 };

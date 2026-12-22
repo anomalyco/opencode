@@ -280,6 +280,7 @@ fn cert_queues_clean(
 
 /// Attempts an O(1) certified hit on `PollMode::Quiet` / `SameFrame` frames when every key,
 /// atomic wake sequence, interior-mutable queue, and `next_due_clock` deadline remains valid.
+/// Matches `step_poll_begin` by rejecting `input_waiting` only on same-frame follow-up polls.
 #[allow(clippy::too_many_arguments)]
 pub fn try_certified_hit(
     cert_state: &mut CadenceCertState,
@@ -298,13 +299,7 @@ pub fn try_certified_hit(
     let CadenceCertState::Certified(cert) = *cert_state else {
         return None;
     };
-    if !throttle
-        || dragging
-        || immediate_input
-        || input_waiting
-        || !now.is_finite()
-        || now >= cert.next_due_clock
-    {
+    if !throttle || dragging || immediate_input || !now.is_finite() || now >= cert.next_due_clock {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return None;
     }
@@ -319,7 +314,10 @@ pub fn try_certified_hit(
     }
     let same_frame = now.to_bits() == last_poll_at.to_bits();
     let want_mode = if same_frame { PollMode::SameFrame } else { PollMode::Quiet };
-    if want_mode != cert.mode || (want_mode == PollMode::Quiet && now < last_poll_at) {
+    if (same_frame && input_waiting)
+        || want_mode != cert.mode
+        || (want_mode == PollMode::Quiet && now < last_poll_at)
+    {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return None;
     }
@@ -362,7 +360,7 @@ pub fn try_certify(
         return;
     }
     let skip_mask = decision.skip_mask;
-    if decision.mode == PollMode::Quiet && !matches!(timeline_quiet, TimelineQuiet::Quiet { .. }) {
+    if !matches!(timeline_quiet, TimelineQuiet::Quiet { .. }) {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
@@ -377,7 +375,7 @@ pub fn try_certify(
         return;
     }
     let Some(mut next_due) = host
-        .cert_host_next_due(skip_mask, now, window_end, initial_due)
+        .cert_host_next_due(skip_mask, now, window_end, initial_due, tx.input_waiting())
         .filter(|&due| due.is_finite() && due > now)
     else {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);

@@ -142,16 +142,7 @@ pub fn heard(
     }
 
     if !applied.is_empty() {
-        let wake: Vec<_> = peer.members.borrow_mut().iter_mut().filter_map(|m| {
-            m.heard.extend(applied.iter().cloned());
-            if m.token != token {
-                m.unpolled_batches = m.unpolled_batches.saturating_add(1);
-                m.wake.clone()
-            } else {
-                None
-            }
-        }).collect();
-        wake.iter().for_each(|w| w());
+        super::wake::fan_out_heard(&peer, token, &applied);
     }
     let out = if bounded
         && items_applied >= 1
@@ -254,8 +245,8 @@ pub fn discard_server_backlog(s: &App) -> bool {
             } else {
                 m.view = super::View::Stale;
                 m.resync_owed = true;
-                if let Some(w) = &m.wake {
-                    wakes.push(w.clone());
+                if let Some(w) = super::wake::take_resync_wake(m) {
+                    wakes.push(w);
                 }
             }
         }

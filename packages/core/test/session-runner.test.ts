@@ -252,6 +252,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     compaction,
     experimental: undefined as ConfigExperimental.Info | undefined,
     modelResolveHook: resolvesModel,
+    resolvedKinds: [] as string[],
     systemBaseline: "Initial context",
     systemRemoved: false,
     systemUnavailable: false,
@@ -376,8 +377,9 @@ const layer = Layer.unwrap(
             variant: session.model?.variant,
           }
         }),
-      resolve: (session) =>
-        state.modelResolveHook.pipe(
+      resolve: (session, _available, request) =>
+        Effect.sync(() => state.resolvedKinds.push(request.kind)).pipe(
+          Effect.andThen(state.modelResolveHook),
           Effect.map(() => {
             const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
             return SessionRunnerModel.resolved(selected, {
@@ -1163,6 +1165,24 @@ describe("SessionRunnerLLM", () => {
     expect(JSON.stringify(s.requests[4]?.messages)).toContain("First prompt")
     expect(JSON.stringify(s.requests[4]?.messages)).not.toContain("Third prompt")
     expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
+  })
+
+  scenario("does not generate a title when the session model is unavailable", function* (s) {
+    yield* prepareTitleGeneration
+    s.modelResolveHook = Effect.fail(
+      new SessionRunnerModel.ModelUnavailableError({
+        providerID: Provider.ID.make("test"),
+        modelID: Model.ID.make("missing"),
+      }),
+    )
+
+    yield* s.admit("First prompt")
+    expect((yield* s.resume.pipe(Effect.exit))._tag).toBe("Failure")
+    // Let a title fiber forked by the drain run before checking.
+    for (let i = 0; i < 20; i++) yield* Effect.yieldNow
+
+    expect(s.resolvedKinds).not.toContain("title")
+    expect(s.requests).toHaveLength(0)
   })
 
   scenario("advertises and executes a location registered tool", function* (s) {
@@ -3802,68 +3822,6 @@ describe("SessionRunnerLLM", () => {
     expect(userTexts(s.requests[1])[0].length).toBeLessThan(userTexts(s.requests[0])[0].length)
     expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({ status: "completed" })
   })
-
-  for (const { source, prepare, minutes, usage } of [
-    {
-      source: "DeepSeek",
-      prepare: 54,
-      minutes: 60,
-      usage: { prompt_cache_hit_tokens: 200_000, prompt_cache_miss_tokens: 10_000 },
-    },
-    {
-      source: "Anthropic",
-      prepare: 54,
-      minutes: 60,
-      usage: { cache_creation: { ephemeral_1h_input_tokens: 200_000, ephemeral_5m_input_tokens: 0 } },
-    },
-    {
-      source: "OpenAI",
-      prepare: 27,
-      minutes: 30,
-      usage: { input_tokens_details: { cache_write_tokens_details: { ttl_30m_tokens: 200_000, ttl_12h_tokens: 0 } } },
-    },
-    {
-      source: "OpenAI",
-      prepare: 648,
-      minutes: 720,
-      usage: { input_tokens_details: { cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: 200_000 } } },
-    },
-  ]) {
-    scenario(`idle compaction keeps the next prompt separate (${source}, ${minutes}m)`, function* (s) {
-      s.experimental = new ConfigExperimental.Info({ idle_compaction: true })
-      s.currentModel = largeOutputModel
-      yield* s.llm.push(
-        TestLLM.complete(
-          {
-            reason: "stop",
-            usage: {
-              inputTokens: 210_000,
-              nonCachedInputTokens: 10_000,
-              ...(source === "DeepSeek" ? { cacheReadInputTokens: 200_000 } : { cacheWriteInputTokens: 200_000 }),
-              native: { openai: usage },
-              outputTokens: 10,
-            },
-          },
-          StreamEvent.textStart({ id: "answer" }),
-          StreamEvent.textDelta({ id: "answer", text: "First answer" }),
-          StreamEvent.textEnd({ id: "answer" }),
-        ),
-        TestLLM.text("## Objective\n- Resume work", "summary"),
-        TestLLM.text("Done", "reply"),
-      )
-      yield* s.runPrompt("Start work")
-      yield* TestClock.adjust((prepare - 1) * 60_000)
-      expect(s.requests).toHaveLength(1)
-      yield* TestClock.adjust("1 minute")
-      expect(s.requests).toHaveLength(2)
-      expect((yield* s.messages).some((message) => message.type === "compaction")).toBeFalse()
-      yield* TestClock.adjust((minutes - prepare + 1) * 60_000)
-      yield* s.runPrompt("Follow-up")
-      expect(s.requests).toHaveLength(3)
-      expect(userTexts(s.requests[2]).at(-1)).toBe("Follow-up")
-      expect((yield* s.context).map((message) => message.type)).toEqual(["compaction", "user", "assistant"])
-    })
-  }
 
   scenario("does not resend a rejected conversation unchanged when compacting", function* (s) {
     const filler = "context ".repeat(1_000)

@@ -38,18 +38,20 @@ pub fn truncate_width(text: &str, width: usize) -> String {
     if width == 1 {
         return "…".to_owned();
     }
-    let mut used = 0;
-    let mut out = String::new();
-    for grapheme in text.graphemes(true) {
-        let next = grapheme.width();
-        if used + next > width - 1 {
-            break;
-        }
-        used += next;
-        out.push_str(grapheme);
+    format!("{}…", take_width(text, width - 1))
+}
+
+/// `Locale.takeWidth`: the graphemes of `text` that fit in `width` cells.
+pub fn take_width(text: &str, width: usize) -> &str {
+    if width == 0 {
+        return "";
     }
-    out.push('…');
-    out
+    let mut used = 0;
+    let end = text.grapheme_indices(true).find_map(|(index, grapheme)| {
+        used += grapheme.width();
+        (used > width).then_some(index)
+    });
+    &text[..end.unwrap_or(text.len())]
 }
 
 /// `SessionTurn.cacheHitPercent`: `cache.read / (input + cache.read + cache.write) * 100`, or `None`
@@ -92,6 +94,13 @@ fn to_fixed_1(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn take_width_keeps_whole_graphemes_and_nothing_at_zero() {
+        assert_eq!(take_width("\u{301}a", 0), "");
+        assert_eq!(take_width("ab界c", 3), "ab");
+        assert_eq!(take_width("ab界c", 4), "ab界");
+    }
 
     #[test]
     fn duration_matches_locale_duration() {

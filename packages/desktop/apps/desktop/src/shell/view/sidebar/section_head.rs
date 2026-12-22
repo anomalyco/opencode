@@ -1,38 +1,39 @@
 //! The sidebar's shared section header and row-tone helpers: `Sessions` header (`list_header`),
 //! section headings (Recent's `navigation/list/section.rs` and
-//! Manual's `sections/header.rs`), and the project-group badge slot and inline chevron.
+//! Manual's `sections/header.rs`), and the project-group badge slot.
 
 use super::*;
 
 /// Uniform 13 pt / 440 UI type shared across top nav, `Sessions`, section/project headers, and
 /// session rows (`UI` from `opencode-ui`).
 pub(crate) const LABEL: TextStyle = UI;
-pub(crate) const H: f32 = 24.0;
-pub(crate) const RADIUS: f32 = 4.0;
+pub(crate) const H: f32 = 28.0;
+pub(crate) const RADIUS: f32 = 6.0;
 /// Whitespace separating global nav actions from `Sessions` (wider than `GROUP_GAP`).
 pub(crate) const NAV_GAP: f32 = 20.0;
-/// Space below the `Sessions` header (`list_header`), shared with Recent's virtualization offset.
-pub(crate) const LIST_HEADER_GAP: f32 = 8.0;
+/// Space below `list_header` (`Sessions` / `Projects`), matching `ROW_GAP` and Recent's
+/// `Projects` header gap so Manual and Recent lay out identically.
+pub(crate) const LIST_HEADER_GAP: f32 = 3.0;
 /// Space above every section after the first (matching `opencode_runtime::sections::model::SECTION_GAP`).
 pub(crate) const GROUP_GAP: f32 = 18.0;
-/// Tight gap between a project header and its first session (9:1 proximity against `GROUP_GAP`).
-pub(crate) const GROUP_BODY_GAP: f32 = 2.0;
+/// Gap between a project header and its first session (matches `ROW_GAP` so toggling grouping
+/// keeps row spacing steady).
+pub(crate) const GROUP_BODY_GAP: f32 = 3.0;
 /// The label's start, on the rows' own.
 pub(crate) const PAD_START: f32 = 8.0;
+/// Indent for rows nested under a leading-icon group header (project/server): aligns row text
+/// (`24 + 8 = 32 pt`) with the header's label (`8 + 16 + 4 + 4 = 32 pt`) clear of the guide rail.
+pub(crate) const GROUP_INDENT: f32 = 24.0;
 pub(crate) const GAP: f32 = 4.0;
 /// How wide text in the sidebar fades out where it doesn't fit (side tabs' titles), instead of an ellipsis.
 pub(crate) const FADE: f32 = 16.0;
 const COUNT: TextStyle = TextStyle::new(10.0, 440.0).lh(10.0);
 const COUNT_H: f32 = 14.0;
 
-/// Session row font: matches `UI` (`13 pt / 440`), nudging active white text down to `400` in dark
-/// mode to offset linear-light antialias bloom and halation on `#fafafa`.
-pub(crate) fn row_font(p: &Pal, active: bool) -> TextStyle {
-    if p.dark && active {
-        TextStyle { weight: 400.0, ..UI }
-    } else {
-        UI
-    }
+/// Session row font: uniform `UI` (`13 pt / 440`) across active and inactive rows so selecting
+/// a session never changes glyph widths or shifts text.
+pub(crate) fn row_font(_p: &Pal, _active: bool) -> TextStyle {
+    UI
 }
 
 /// Strictly two resting session inks: `p.muted` for inactive rows (idle, working, unread),
@@ -63,28 +64,9 @@ pub(crate) fn heading_ink(p: &Pal) -> Color {
     }
 }
 
-/// Collapsible section headers stay pill-free (badge lifts, label steps to `p.muted`, chevron fades in).
-pub(crate) fn header_hover() -> Color {
-    Color::TRANSPARENT
-}
-
-/// 16 pt leading slot for a project group: keeps `glyph` on the shared 16 pt icon grid, softening
-/// it to `0.75` opacity at rest and lifting to `1.0` on hover.
+/// 16 pt leading slot for a project group: keeps `glyph` on the shared 16 pt icon grid.
 pub(crate) fn project_badge_slot(glyph: El) -> El {
-    el().key("avatar").size(16.0, 16.0).center().child(glyph).group_opacity(0.75, 1.0)
-}
-
-/// Inline 12 pt disclosure chevron placed right after a project name (visible on hover, while
-/// `collapsed`, or at rest on touch devices where `hover_none` is true).
-pub(crate) fn inline_chevron(p: &Pal, collapsed: bool, hover_none: bool) -> El {
-    icon(&ic::CHEVRON_DOWN, 12.0)
-        .key("inline-chev")
-        .a11y_hidden()
-        .color(p.icon_faint)
-        .group_color(p.icon_muted)
-        .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
-        .mirror_in_rtl()
-        .group_opacity(if collapsed || hover_none { 1.0 } else { 0.0 }, 1.0)
+    el().key("avatar").size(16.0, 16.0).center().child(glyph)
 }
 
 /// `t` on one line, fading out over `FADE` where it runs past its box.
@@ -110,7 +92,6 @@ pub(crate) fn label(name: String, color: Color, lead: bool) -> El {
 /// `GLIDE`, fades in and out, and lights at once under the pointer.
 pub(crate) fn motion(head: El) -> El {
     head.hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .motion(super::row_motion::GLIDE)
         .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::row_motion::GLIDE, Spring::new(0.16, 0.0))))
 }
@@ -123,9 +104,38 @@ pub(crate) fn tail(slot: El) -> El {
 /// The end padding for `.pr` after a header's `tail`: its mark on the rows' status column.
 pub(crate) const PAD_END: f32 = 4.0;
 
-/// The list's own header, in either sort: quiet `Sessions` landmark with the List options button,
+/// Puts `end` (`tail`) and, with `options` (the list's first header), the List options button at
+/// `head`'s end, returning it and the end padding for `.pr`. The button goes before a `marked`
+/// end so the mark stays on the rows' status column; with none, the button takes that column
+/// (2 pt from the end) and the end, empty at rest, goes before it. Folded, the button shows only
+/// while the header is hovered or its menu is open.
+pub(crate) fn end(s: &App, p: &Pal, head: El, end: El, marked: bool, options: bool, collapsed: bool) -> (El, f32) {
+    use crate::shell::navigation::customize;
+    let on_hover = options && collapsed && !session_view::style::hover_none() && !s.popup.open_at(customize::ANCHOR);
+    let btn = options.then(|| if on_hover { customize::revealed_button(s, p).group_opacity(0.0, 1.0) } else { customize::button(s, p) });
+    let (lead_end, options, trail_end, pad_end) = match btn {
+        Some(btn) if marked => (None, Some(btn), Some(end), PAD_END),
+        Some(btn) => (Some(end), Some(btn), None, 2.0),
+        None => (None, None, Some(end), PAD_END),
+    };
+    (head.children(lead_end).children(options).children(trail_end), pad_end)
+}
+
+/// The list's own header (Manual sort, and Recent when no section header is present): quiet
+/// `Sessions` (or `Projects` when grouped by Project) landmark with the List options button,
 /// on the rows' status column (2 pt from the end), below the pins and above the sections.
 pub(crate) fn list_header(s: &App, p: &Pal) -> El {
+    let nav = &s.settings.new_navigation;
+    let by_project = if nav.recent_list() {
+        nav.group_by == opencode_feature_settings::new_navigation::GroupBy::Project
+    } else {
+        nav.manual_group_by == opencode_feature_settings::new_navigation::ManualGroupBy::Project
+    };
+    let title = if by_project {
+        opencode_i18n::t!("home.projects")
+    } else {
+        opencode_i18n::t!("navigation.view.sessions")
+    };
     row()
         .key("list-header")
         .w_full()
@@ -134,12 +144,40 @@ pub(crate) fn list_header(s: &App, p: &Pal) -> El {
         .pl(PAD_START)
         .pr(2.0)
         .center_y()
-        .child(label(opencode_i18n::t!("navigation.view.sessions").to_owned(), heading_ink(p), false))
+        .child(label(title.to_owned(), heading_ink(p), false))
         .child(el().grow(1.0))
         .child(crate::shell::navigation::customize::button(s, p))
 }
 
-/// [`count_badge`] while `collapsed`, unless List options › Show on row › Session count is off.
+/// Collapsible `Pinned` section header at the top of `pinned_area`, folded via `navigation::state`.
+pub(crate) fn pinned_header(s: &App, p: &Pal, collapsed: bool, count: usize) -> El {
+    motion(
+        row()
+            .key("pinned-header")
+            .role("button")
+            .label_static(opencode_i18n::t!("sidebar.recent.pinned"))
+            .expanded(!collapsed)
+            .w_full()
+            .h(H)
+            .pl(PAD_START)
+            .pr(PAD_END)
+            .gap(GAP)
+            .center_y()
+            .radius(RADIUS)
+            .hover(p.hover)
+            .focus_inset(p),
+    )
+    .on_press(|s: &mut App, _: &mut Tx| {
+        let c = &mut crate::shell::navigation::state_mut(s).collapsed;
+        if !c.remove("pinned") {
+            c.insert("pinned".to_owned());
+        }
+    })
+    .child(heading(opencode_i18n::t!("sidebar.recent.pinned").to_owned(), heading_ink(p), Some(p.muted), false))
+    .children(folded_count(s, p, collapsed, count))
+}
+
+/// [`count_badge`] while `collapsed`, unless List options › Show › Session count is off.
 pub(crate) fn folded_count(s: &App, p: &Pal, collapsed: bool, count: usize) -> Option<El> {
     (collapsed && s.settings.new_navigation.show_count).then(|| count_badge(p, count))
 }

@@ -376,32 +376,43 @@ impl ToolPayload {
         &self.0.summary
     }
 
-    pub fn output(&self, status: &ToolStatus) -> Option<Cow<'_, str>> {
-        let slot = match status {
+    /// Whether this payload carries a `content_output` slot (wire `content` text or
+    /// `opencode-kit.output`). When `false`, [`ToolSummary::has_clean_output`] and
+    /// [`ToolSummary::clean_output_lines`] were scanned from `meta_output` alone.
+    #[inline]
+    pub fn has_content_output(&self) -> bool {
+        self.0.tail.content_output().is_some()
+    }
+
+    #[inline]
+    fn output_slot(&self, status: &ToolStatus) -> Option<&ColdStr> {
+        match status {
             ToolStatus::Running => self.0.tail.meta_output(),
             _ => self.0.tail.content_output().or_else(|| self.0.tail.meta_output()),
-        };
-        slot.map(ColdStr::as_cow)
+        }
+    }
+
+    pub fn output(&self, status: &ToolStatus) -> Option<Cow<'_, str>> {
+        self.output_slot(status).map(ColdStr::as_cow)
+    }
+
+    /// Clones the backing `Arc<str>` for [`Self::output`] in O(1) when stored uncompressed
+    /// (`Plain` or `Incompressible`), returning `None` when absent, empty, or compressed.
+    #[inline]
+    pub fn output_arc(&self, status: &ToolStatus) -> Option<Arc<str>> {
+        self.output_slot(status).and_then(ColdStr::as_arc)
     }
 
     /// Bounded UTF-8 prefix of [`Self::output`] (at most `max_bytes` bytes), streaming only the
     /// leading bytes when compressed instead of inflating multi-MB payloads.
     pub fn output_prefix(&self, status: &ToolStatus, max_bytes: usize) -> Option<Cow<'_, str>> {
-        let slot = match status {
-            ToolStatus::Running => self.0.tail.meta_output(),
-            _ => self.0.tail.content_output().or_else(|| self.0.tail.meta_output()),
-        };
-        slot.map(|s| s.prefix(max_bytes))
+        self.output_slot(status).map(|s| s.prefix(max_bytes))
     }
 
     /// Uncompressed byte length of [`Self::output`] in O(1) without decompressing.
     #[inline]
     pub fn output_len(&self, status: &ToolStatus) -> usize {
-        let slot = match status {
-            ToolStatus::Running => self.0.tail.meta_output(),
-            _ => self.0.tail.content_output().or_else(|| self.0.tail.meta_output()),
-        };
-        slot.map_or(0, ColdStr::raw_len)
+        self.output_slot(status).map_or(0, ColdStr::raw_len)
     }
 
     /// Raw stored metadata JSON slice, decompressing on demand if cold.
@@ -463,8 +474,46 @@ impl ToolPayload {
 
     /// Targeted streaming extraction of `metadata.files[raw_index].patch` without building `Value`.
     pub fn file_patch(&self, raw_index: usize) -> Option<String> {
-        let raw = self.0.metadata.as_cow();
-        wire_scan::extract_file_patch(&raw, raw_index)
+        self.0.metadata.with_str(|raw| wire_scan::extract_file_patch(raw, raw_index))
+    }
+
+    /// Batched streaming extraction of `metadata.files[i].patch` for each index in `raw_indices`,
+    /// decompressing and scanning `metadata` once. Unsorted or duplicate indices are accepted and
+    /// returned in the caller's original order.
+    pub fn file_patches_for(&self, raw_indices: &[usize]) -> Vec<Option<String>> {
+        if raw_indices.is_empty() {
+            return Vec::new();
+        }
+        if let [raw_index] = *raw_indices {
+            return vec![self.file_patch(raw_index)];
+        }
+        if raw_indices.windows(2).all(|w| w[0] < w[1]) {
+            let mut out = vec![None; raw_indices.len()];
+            self.0.metadata.with_str(|raw| wire_scan::extract_file_patches(raw, raw_indices, &mut out));
+            return out;
+        }
+        let mut order: Vec<usize> = (0..raw_indices.len()).collect();
+        order.sort_unstable_by_key(|&i| raw_indices[i]);
+        let mut unique = Vec::with_capacity(raw_indices.len());
+        for &i in &order {
+            let idx = raw_indices[i];
+            if unique.last().copied() != Some(idx) {
+                unique.push(idx);
+            }
+        }
+        let mut extracted = vec![None; unique.len()];
+        self.0.metadata.with_str(|raw| wire_scan::extract_file_patches(raw, &unique, &mut extracted));
+        let mut out = vec![None; raw_indices.len()];
+        let mut u = 0usize;
+        for (k, &orig) in order.iter().enumerate() {
+            if order.get(k + 1).is_none_or(|&next| raw_indices[next] != raw_indices[orig]) {
+                out[orig] = extracted[u].take();
+                u += 1;
+            } else {
+                out[orig] = extracted[u].clone();
+            }
+        }
+        out
     }
 
     pub(super) fn write_preview(&self, w: &mut super::preview::W) {

@@ -8,12 +8,15 @@
 //! in `session::stamps::timeline_fx_stamp`, keeping unrelated resident tabs at 0% cross-tab memo
 //! invalidation.
 
+mod script_open;
+
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use opencode_kit::model::{Inbox, Transcript};
 use rune::Tx;
 
+use self::script_open::has_open_script_disclosure;
 use crate::app::{AGENT_HOVER, CODE_WRAP};
 use crate::{
     App, Route, Source, agent_rows, background, copied, diagram, disclosure, jump, line_reveal,
@@ -476,21 +479,6 @@ pub(super) fn turn_tail_extra_version<'a>(app: &'a App, session: &str) -> Option
 }
 
 #[inline]
-pub(super) fn secret_form_pending(
-    app: &App,
-    call_id: &str,
-    name: &str,
-) -> Option<session_view::dock::secret::PendingSecretForm> {
-    let _paused = rune::tracked::Paused::new();
-    app.pending_secret_form(call_id, name)
-}
-
-#[inline]
-pub(super) fn secret_draft<'a>(app: &'a App, form_id: &str) -> Option<&'a session_view::dock::secret::Draft> {
-    app.kernel.slots.untracked(&crate::question::QUESTION).secret.get(form_id)
-}
-
-#[inline]
 pub(super) fn code_links(
     app: &App,
     session: &str,
@@ -522,7 +510,7 @@ pub(super) fn composer_rim_card(app: &App) -> bool {
         .get(id)
         .is_some_and(|i| i.queued().next().is_some());
     let has_ops = app.kernel.slots.untracked(&crate::queue::QUEUE_OPS).has(app, id);
-    !((has_queued || has_ops) && !crate::queue::rows(app, id).is_empty())
+    !((has_queued || has_ops) && crate::queue::has_rows(app, id))
         && !crate::go_limit::shown_for(app, id)
 }
 
@@ -695,102 +683,4 @@ fn can_auto_read_script_file(app: &App, dir: Option<&str>, key: &str) -> bool {
         }),
         Source::Fixture => !rune::Tracked::untracked(&app.fixture_run.fixture).is_null(),
     }
-}
-
-fn script_change_in_transcript(t: &Transcript, change: &str) -> bool {
-    t.messages.iter().any(|m| {
-        let a: &opencode_kit::model::Assistant = match m {
-            opencode_kit::model::Message::Assistant(a) => a,
-            opencode_kit::model::Message::Note { step, .. } => step,
-            _ => return false,
-        };
-        let Some(rest) = change.strip_prefix(a.id.as_str()).and_then(|r| r.strip_prefix('-')) else {
-            return false;
-        };
-        a.parts.iter().any(|p| {
-            matches!(
-                p,
-                opencode_kit::model::Part::Tool(tp)
-                    if rest.strip_prefix(&*tp.id).is_some_and(|tail| tail.starts_with("-file-"))
-            )
-        })
-    })
-}
-
-/// True when any currently open script file disclosure in `session` still references `key`.
-fn has_open_script_disclosure(app: &App, session: &str, dir: Option<&str>, key: &str) -> bool {
-    let Some(t) = rune::Tracked::untracked(&app.transcripts).get(session) else {
-        return false;
-    };
-    let expanded = rune::Tracked::untracked(&app.timeline_fx.expanded);
-    if expanded.iter().any(|k| {
-        let Some((change, shown)) = k.strip_prefix("tool:").and_then(|r| r.split_once("/file:")) else {
-            return false;
-        };
-        change.contains("-file-")
-            && script_doc_path(shown, dir).as_deref() == Some(key)
-            && script_change_in_transcript(t, change)
-    }) {
-        return true;
-    }
-    if !rune::Tracked::untracked(&app.settings)
-        .timeline_detail
-        .expanded(session_view::detail::Category::Edit)
-    {
-        return false;
-    }
-    let mut run_discs: Vec<(&str, String, bool)> = Vec::new();
-    let flush = |run: &mut Vec<(&str, String, bool)>| {
-        run.drain(..).any(|(_, disc, has_lazy)| {
-            has_lazy && expanded.get(&disc).is_none_or(session_view::disclosure::Disclosure::is_open)
-        })
-    };
-    for m in &t.messages {
-        let a: &opencode_kit::model::Assistant = match m {
-            opencode_kit::model::Message::Assistant(a) => a,
-            opencode_kit::model::Message::Note { step, .. } => step,
-            _ => {
-                if flush(&mut run_discs) {
-                    return true;
-                }
-                continue;
-            }
-        };
-        for p in &a.parts {
-            let opencode_kit::model::Part::Tool(tp) = p else {
-                if flush(&mut run_discs) {
-                    return true;
-                }
-                continue;
-            };
-            let mut had_change = false;
-            for (raw_index, file) in session_view::activity::rules::script_change_summaries(
-                tp.name.as_str(),
-                &tp.status,
-                tp.payload.summary(),
-            ) {
-                had_change = true;
-                let expandable = file.is_card()
-                    || file.status != Some(opencode_kit::model::FileChangeStatus::Deleted);
-                if expandable && script_doc_path(&file.file, dir).as_deref() == Some(key) {
-                    let is_lazy = !file.is_card();
-                    match run_discs.iter_mut().find(|entry| entry.0 == &*file.file) {
-                        Some((_, _, has_lazy)) => *has_lazy |= is_lazy,
-                        None => {
-                            let shown = session_view::tools::relative(&file.file, dir);
-                            let disc = session_view::tools::sub_key(
-                                &session_view::tools::script::change_id(&a.id, &tp.id, raw_index),
-                                format!("file:{shown}"),
-                            );
-                            run_discs.push((&file.file, disc, is_lazy));
-                        }
-                    }
-                }
-            }
-            if (!had_change || tp.payload.summary().has_clean_output()) && flush(&mut run_discs) {
-                return true;
-            }
-        }
-    }
-    flush(&mut run_discs)
 }

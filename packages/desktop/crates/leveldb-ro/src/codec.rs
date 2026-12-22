@@ -12,7 +12,7 @@ const LOG_HEADER_SIZE: usize = 7;
 const CRC_MASK_DELTA: u32 = 0xa282_ead8;
 const CRC32C_POLY: u32 = 0x82f6_3b78;
 
-const CRC32C_TABLE: [u32; 256] = {
+static CRC32C_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
     let mut i = 0usize;
     while i < 256 {

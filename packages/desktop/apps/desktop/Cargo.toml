@@ -101,9 +101,11 @@ project-icon = { path = "../../crates/project-icon" }
 rune-knobs.workspace = true
 rune-notify.workspace = true
 rune-parts = { path = "../../crates/rune-parts", features = ["view"] }
-# The plugins (`plugin_host`), run on PsychoScript (JS). Precompiled-bytecode runtime only on
-# wasm32 (drops all 15 oxc_* crates from app_bg.wasm); native desktop re-enables `compiler` below.
-rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "serde"] }
+# The plugins (`plugin_host`) run on PsychoScript (JS). `compiler` stays on for wasm32 so web
+# can compile `./gui-experimental` packages fetched via `?include=files`; `engine.rs` splits
+# `Script`/`Compiled` behind `#[rune::split("psychoscript")]` (note: `rune split` keeps shared
+# `oxc_*` helpers exported from `main` when reachable across the boundary).
+rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
 rune-register.workspace = true
 rune = { workspace = true, features = ["split"] }
 rune-kit = { workspace = true, features = ["markdown", "mermaid", "math", "chart"] }
@@ -137,12 +139,11 @@ procwatch.workspace = true
 # (`office` `blit.wgsl`, `egg` `egg.wgsl`/`pins.wgsl`, and desktop plugin `Shaders`);
 # `metal-backend`/`metal-wgsl-compiler` (macOS), `dbus` (Linux), and `x11` (Linux/BSD) live in
 # their target-OS sections below.
-rune = { workspace = true, features = ["aat", "accessibility", "autohint", "avif", "bmp", "gif", "icc", "ico", "jpeg", "keys-overlay", "native-file-dialog", "png", "svg", "svg-raster", "tooling", "tt-hinting", "webp", "wgsl-compiler"] }
+rune = { workspace = true, features = ["aat", "accessibility", "autohint", "avif", "bmp", "gif", "icc", "ico", "jpeg", "keys-overlay", "native-file-dialog", "png", "svg", "svg-raster", "svg-text", "tooling", "tt-hinting", "webp", "wgsl-compiler"] }
 rune-codecs.workspace = true
 rune-deflate.workspace = true
 rune-jpeg.workspace = true
 rune-mac.workspace = true
-rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
 ureq = { workspace = true, features = ["rustls"] }
 # The build's identity everywhere; its install, uninstall and update registration on Windows.
 win-install = { path = "../../crates/win-install", default-features = false }

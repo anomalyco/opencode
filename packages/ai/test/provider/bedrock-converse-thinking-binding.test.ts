@@ -31,6 +31,8 @@ describe("Bedrock Converse thinking block binding", () => {
     "anthropic.claude-mythos-5-1",
     "us.anthropic.claude-opus-5-5",
     "global.anthropic.claude-sonnet-5-5",
+    "global.anthropic.claude-opus-5-6",
+    "global.anthropic.claude-sonnet-5-6",
     "anthropic.claude-opus-6",
   ]) {
     it.effect(`defaults adaptive thinking to drop_block with the beta for ${id}`, () =>
@@ -103,6 +105,35 @@ describe("Bedrock Converse thinking block binding", () => {
           }),
         ),
       ).toBeUndefined()
+    }),
+  )
+
+  it.effect("adds the thinking-titles beta only when display is titles", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* fields(
+          bedrock("global.anthropic.claude-opus-5-6", { thinking: { type: "adaptive", display: "titles" } }),
+        ),
+      ).toEqual({
+        thinking: { type: "adaptive", display: "titles", block_binding: binding },
+        anthropic_beta: ["thinking-binding-controls-2026-08-01", "thinking-display-titles-2026-12-01"],
+      })
+      expect(
+        yield* fields(
+          bedrock("global.anthropic.claude-opus-4-8", { thinking: { type: "adaptive", display: "titles" } }),
+        ),
+      ).toEqual({
+        thinking: { type: "adaptive", display: "titles" },
+        anthropic_beta: ["thinking-display-titles-2026-12-01"],
+      })
+      expect(
+        yield* fields(
+          bedrock("global.anthropic.claude-opus-5-6", { thinking: { type: "adaptive", display: "summarized" } }),
+        ),
+      ).toEqual({
+        thinking: { type: "adaptive", display: "summarized", block_binding: binding },
+        anthropic_beta: beta,
+      })
     }),
   )
 })

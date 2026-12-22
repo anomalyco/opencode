@@ -1,7 +1,22 @@
 //! Desktop host adapter for `opencode-feature-composer-input::attachments`
 //! (`features/composer-input`) and kernel registration for `ComposerInputFeature`.
+//!
+//! On split `wasm32` builds, the `opencode-feature-composer-input` runtime for attachments,
+//! dropzone rendering, slash commands, and suggestions (plus all four `dyn *Host` vtables)
+//! sits behind `#[rune::split("composer_input")]` in [`split`].
 
-pub use opencode_feature_composer_input::attachments::*;
+pub(crate) mod split;
+pub(crate) mod undo;
+
+pub use opencode_feature_composer_input::attachments::{
+    Attach, AttachMut, AttachQueue, AttachRef, AttachmentsHost, ContextFile, Copied, FailKind,
+    Failed, MAX_BYTES, MediaStore, PendingHandleEntry, PendingHandlePhase, PendingHandles,
+    PreparedImage, identity, inline_images, inputs, mime_for, name_of,
+    native_mime, native_mime_for, path_lines, prepare_images, push_unique, reconcile, uploads,
+    view_image, viewer,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use opencode_feature_composer_input::attachments::{attach_handles, from_path, head};
 
 use std::path::Path;
 
@@ -22,7 +37,19 @@ pub mod toast {
     use crate::App;
 
     pub fn card(s: &App, p: &Pal, content_shows: bool) -> El {
-        opencode_feature_composer_input::attachments::toast::card::<App>(s, p, content_shows)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        {
+            (super::split::eager_module().toast_card)(s, p, content_shows)
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = super::split::lazy::ready_tracked(s) {
+            (m.toast_card)(s, p, content_shows)
+        } else {
+            if !s.composer_ext.attach.uploads.is_empty() {
+                super::split::lazy::maybe_schedule_background_load(s);
+            }
+            rune::el().key("upload-toast-empty").inert()
+        }
     }
 }
 
@@ -130,21 +157,97 @@ impl AttachmentsHost for App {
 /// Matches Rune's 32 MiB encoded clipboard image limit (`rune_transfer::clipboard::MAX_IMAGE_BYTES`).
 const MAX_STAGED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
+#[cfg(target_arch = "wasm32")]
+pub fn attach_handles(s: &mut App, handles: Vec<rune::FileHandle>) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (split::eager_module().attach_handles)(s, handles);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = split::ready_module(s) {
+        (m.attach_handles)(s, handles);
+    } else {
+        split::actions::attach_handles(s, handles);
+    }
+}
+
+pub fn upload_clipboard(s: &mut App, name: String, mime: &str, bytes: Vec<u8>) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (split::eager_module().upload_clipboard)(s, name, mime, bytes);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = split::ready_module(s) {
+        (m.upload_clipboard)(s, name, mime, bytes);
+    } else {
+        split::actions::upload_clipboard(s, name, mime, bytes);
+    }
+}
+
+pub fn stage_incompatible_audio(s: &mut App) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        (split::eager_module().stage_incompatible_audio)(s)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = split::ready_module(s) {
+        (m.stage_incompatible_audio)(s)
+    } else {
+        split::actions::stage_incompatible_audio(s)
+    }
+}
+
+/// Whether any valid deferred attachment action is waiting for `composer_input` to load.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn has_pending_for_composer(s: &App) -> bool {
+    split::lazy::has_pending_attach(s)
+}
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+pub(crate) fn has_pending_for_composer(_s: &App) -> bool {
+    false
+}
+
 impl App {
     pub fn attach_path(&mut self, path: &Path) {
-        opencode_feature_composer_input::attachments::attach_path(self, path);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().attach_path)(self, path);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) {
+            (m.attach_path)(self, path);
+        } else {
+            split::actions::attach_path(self, path);
+        }
     }
 
     pub fn poll_uploads(&mut self, tx: &mut Tx) -> bool {
-        opencode_feature_composer_input::attachments::poll_uploads(self, tx)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        {
+            (split::eager_module().poll_uploads)(self, tx)
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            let split_changed = split::lazy::poll(self, tx);
+            let uploads_changed = split::ready_module(self).is_some_and(|m| (m.poll_uploads)(self, tx));
+            split_changed || uploads_changed
+        }
     }
 
     pub fn cancel_upload(&mut self, id: &str) {
-        opencode_feature_composer_input::attachments::cancel_upload(self, id);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().cancel_upload)(self, id);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) {
+            (m.cancel_upload)(self, id);
+        }
     }
 
     pub fn pick_attachment(&mut self, tx: &mut Tx) {
-        opencode_feature_composer_input::attachments::pick_attachment(self, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().pick_attachment)(self, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) {
+            (m.pick_attachment)(self, tx);
+        } else {
+            split::actions::pick_attachment(self, tx);
+        }
     }
 
     /// Uploads clipboard image bytes to the server's temp directory when the selected model does
@@ -212,8 +315,10 @@ impl Feature<App> for ComposerInputFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
+        builder.register_slot(&split::COMPOSER_INPUT_SPLIT);
         builder.register_slot(&SHIFT_HELD);
         builder.register_slot(&ALT_HELD);
+        builder.register_slot(&undo::REMOVALS);
         // The composer's commands, after the session's, as Desktop registers them (`composer/commands.tsx:111-161`,
         // mounted after `use-session-commands.tsx`): a palette query lists them in that order.
         builder.add_command(
@@ -378,32 +483,35 @@ impl Feature<App> for ComposerInputFeature {
             .bind_id(Bind::AddSelection.id())
             .when(App::can_add_selection),
         );
-        builder.register_overlay(
-            OverlayRegistration::<App>::new("overlay.slash")
-                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    crate::slash::commands_view(s, p, cx).into_iter().collect()
-                })
-                .above("overlay.mentions"),
-        );
+        let slash_overlay = OverlayRegistration::<App>::new("overlay.slash")
+            .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
+                split::render_slash_overlay(s, cx)
+            })
+            .above("overlay.mentions");
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let slash_overlay = slash_overlay
+            .with_is_open(split::lazy::is_slash_open)
+            .with_key_in(crate::overlays::key_band::POPUP, split::lazy::overlay_key)
+            .after_key("overlay.mentions")
+            .with_dismiss(split::lazy::dismiss_overlay);
+        builder.register_overlay(slash_overlay);
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.directory")
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    opencode_feature_composer_input::suggestions::directory::view::<App>(s, p, cx).into_iter().collect()
+                    split::render_directory_overlay(s, cx)
                 })
                 .above("overlay.slash"),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.history_suggestions")
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    crate::suggestions::history::view(s, p, cx).into_iter().collect()
+                    split::render_history_overlay(s, cx)
                 })
                 .above("overlay.directory"),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.add_menu")
+                .with_is_open(|s| s.kernel.slots.get(&crate::add_menu::ADD_MENU).open())
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     crate::add_menu::menu(s, p).into_iter().flatten().collect()
@@ -433,8 +541,16 @@ impl Feature<App> for ComposerInputFeature {
             .register_slot(&crate::add_menu::ADD_MENU);
         #[cfg(target_os = "windows")]
         builder.register_slot(&crate::session::composer::win_clipboard::PENDING);
-        builder.add_setup("composer_input.attach_waker", |s, waker| s.composer_ext.attach.set_waker(waker));
-        builder.add_setup("composer_input.slash_waker", |s, waker| s.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.set_waker(waker));
+        builder.add_setup("composer_input.attach_waker", |s, waker| {
+            s.composer_ext.attach.set_waker(waker.clone());
+            split::setup_waker(s, waker);
+        });
+        builder.add_setup("composer_input.slash_waker", |s, waker| {
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            s.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.set_waker(waker);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            split::lazy::store_slash_waker(s, waker);
+        });
         builder.schedule(
             crate::tick::stage::INGEST_SESSION_PRE,
             "composer_input.dropzone",

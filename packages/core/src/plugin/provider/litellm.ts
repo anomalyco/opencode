@@ -1,31 +1,35 @@
-import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
-import { define } from "@opencode/plugin/effect/plugin"
+import { AI } from "@opencode/ai/effect"
+import type { IntegrationEditor, IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
+import { define, type Context } from "@opencode/plugin/effect/plugin"
+import type { ProviderEditor } from "@opencode/plugin/effect/provider"
 import { Form } from "@opencode/schema/form"
-import { Cause, Clock, Deferred, Effect, Exit, Option, Result, Schema, Stream } from "effect"
+import { Cause, Clock, Deferred, Effect, Exit, Option, Result, Schema, Scope, Semaphore, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import type { ServerResponse } from "node:http"
 import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
+import { AIHttpClient } from "../../effect/app-node-platform.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
+import { acceptsLiteLLMToken, decodeSignIn, type SignIn } from "../../oauth/litellm.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
+import { gatewayURL } from "../../util/gateway-url.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredAPIKey, foldProvider } from "./configured.js"
-import { fetchModels, type Listed, Rejected } from "./discovery.js"
-import { fingerprint, gatewayURL } from "./gateway.js"
+import { applyDiscoveredModels, catalogModel, fetchModels, type Listed, listURL, Rejected } from "./discovery.js"
+import { fingerprint } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
-const providerID = Provider.ID.make("litellm")
-const integrationID = Integration.ID.make("litellm")
+const builtin = "litellm"
 const methodID = Integration.MethodID.make("browser")
 const modelPackage = "@opencode/ai/providers/openai-compatible"
 // LiteLLM's dashboard documents LITELLM_API_KEY; its own CLI and SDK read the LITELLM_PROXY_* names.
@@ -62,22 +66,9 @@ const decodeOAuthError = Schema.decodeUnknownOption(
     }),
   ),
 )
-// What renewing and revoking a sign-in need, kept on its credential.
-const SignIn = Schema.Struct({
-  baseURL: Schema.String,
-  clientID: Schema.String,
-  tokenEndpoint: Schema.String,
-  revocationEndpoint: Schema.String,
-  resource: Schema.String,
-  userID: Schema.optional(Schema.String),
-  teamID: Schema.optional(Schema.String),
-  teamName: Schema.optional(Schema.String),
-})
-type SignIn = typeof SignIn.Type
 const TeamInfo = Schema.Struct({
   team_info: Schema.Struct({ team_alias: Schema.optional(Schema.NullOr(Schema.String)) }),
 })
-const decodeSignIn = Schema.decodeUnknownOption(SignIn)
 const tooOld =
   "This LiteLLM proxy doesn't offer browser sign-in, which needs LiteLLM v1.99.0 or later. Connect with a LiteLLM API key instead."
 
@@ -109,19 +100,114 @@ const baseURLField = Form.StringField.make({
   required: true,
 })
 
+interface Gateway {
+  scope: Scope.Closeable
+  connect?: (editor: IntegrationEditor) => void
+  catalog?: (editor: ProviderEditor) => void
+}
+
 export const LiteLLMPlugin = define({
   id: "opencode.provider.litellm",
   effect: Effect.fn(function* (ctx) {
+    const config = yield* Effect.serviceOption(Config.Service)
+    const parent = yield* Effect.scope
+    const gateways = new Map<string, Gateway>()
+    // Keep the built-in transforms ahead of config's overlays when a gateway is added on reload.
+    yield* ctx.integration.transform((editor) => {
+      for (const gateway of gateways.values()) gateway.connect?.(editor)
+    })
+    yield* ctx.provider.transform((editor) => {
+      for (const [id, gateway] of gateways) {
+        if (id !== builtin)
+          editor.update(id, (provider) => {
+            provider.canonical = Provider.ID.make(builtin)
+            provider.integrationID = Integration.ID.make(id)
+            provider.package = modelPackage
+          })
+        gateway.catalog?.(editor)
+      }
+    })
+    const lock = yield* Semaphore.make(1)
+    const sync = lock.withPermit(
+      Effect.gen(function* () {
+        const entries = Option.isSome(config) ? yield* config.value.entries() : []
+        const ids = new Set([builtin])
+        for (const entry of entries) {
+          if (entry.type !== "document") continue
+          for (const [id, item] of Object.entries(entry.info.providers ?? {})) {
+            if (id === builtin || item.canonical === undefined) continue
+            if (item.canonical === builtin) ids.add(id)
+            else ids.delete(id)
+          }
+        }
+        if (gateways.size === ids.size && [...ids].every((id) => gateways.has(id))) return
+        for (const [id, gateway] of gateways) {
+          if (ids.has(id)) continue
+          gateways.delete(id)
+          yield* Scope.close(gateway.scope, Exit.void)
+        }
+        for (const id of ids) {
+          if (gateways.has(id)) continue
+          const gateway: Gateway = { scope: yield* Scope.fork(parent) }
+          gateways.set(id, gateway)
+          yield* register(ctx, id, gateway).pipe(
+            Scope.provide(gateway.scope),
+            Effect.onExit((exit) =>
+              Exit.isFailure(exit)
+                ? Scope.close(gateway.scope, exit).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        if (gateways.get(id) === gateway) gateways.delete(id)
+                      }),
+                    ),
+                  )
+                : Effect.void,
+            ),
+          )
+        }
+        yield* ctx.provider.reload()
+        yield* ctx.integration.reload()
+      }),
+    )
+    yield* ctx.event.subscribe({ types: ["config.updated"] }).pipe(
+      Stream.runForEach(() =>
+        sync.pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning("LiteLLM gateway sync failed", { cause }).pipe(Effect.asVoid),
+          ),
+        ),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* sync
+  }),
+} satisfies PluginInternal.InternalPlugin)
+
+function register(ctx: Context, id: string, gateway: Gateway) {
+  return Effect.gen(function* () {
+    const providerID = Provider.ID.make(id)
+    const integrationID = Integration.ID.make(id)
+    const fallback = () => (id === builtin ? baseURLEnv.map((name) => process.env[name]).find(Boolean) : undefined)
     const config = yield* Effect.serviceOption(Config.Service)
     const bus = yield* Bus.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
     const cache = yield* SharedCache.Service
     const client = yield* HttpClient.HttpClient
+    const ai = yield* AIHttpClient
     const readConfigured = Effect.fnUntraced(function* () {
       const entries = Option.isSome(config) ? yield* config.value.entries() : []
+      const folded = foldProvider(entries, providerID)
+      // Only the literal built-in provider ignores an explicit discovery source.
+      const discovery = id === builtin ? undefined : folded.discovery
+      const tls = discovery && Provider.tls(folded.settings ?? {})
       return {
-        ...foldProvider(entries, providerID),
+        ...folded,
+        discovery,
+        tls,
+        catalogKey: discovery && fingerprint(JSON.stringify([discovery, folded.settings?.baseURL, tls])),
         // The models config names, and the ones they point at.
         models: new Set(
           entries.flatMap((entry) =>
@@ -151,12 +237,10 @@ export const LiteLLMPlugin = define({
     })
 
     // Registered before the first discovery, so it already sees a key from LiteLLM's env variables.
-    yield* ctx.integration.transform((editor) => {
-      const preset =
-        gatewayURL(configured.settings?.baseURL, versionPath) ??
-        gatewayURL(baseURLEnv.map((name) => process.env[name]).find(Boolean), versionPath)
+    gateway.connect = (editor) => {
+      const preset = gatewayURL(configured.settings?.baseURL, versionPath) ?? gatewayURL(fallback(), versionPath)
       editor.update(integrationID, (integration) => {
-        integration.name = "LiteLLM"
+        integration.name = id === builtin ? "LiteLLM" : id
       })
       editor.method.update({
         integrationID,
@@ -172,7 +256,7 @@ export const LiteLLMPlugin = define({
             ctx.app,
             gatewayURL(configured.settings?.baseURL, versionPath) ??
               gatewayURL(answer.baseURL, versionPath) ??
-              gatewayURL(baseURLEnv.map((name) => process.env[name]).find(Boolean), versionPath),
+              gatewayURL(fallback(), versionPath),
           ),
         refresh: (value) => renew(client, ctx.app, value),
         revoke: (value) => revoke(client, ctx.app, value),
@@ -191,13 +275,19 @@ export const LiteLLMPlugin = define({
           form: preset ? undefined : Form.Fields.make([baseURLField]),
         },
       })
-      editor.method.update({ integrationID, method: { type: "env", names: keyEnv } })
-    })
+      if (id === builtin) editor.method.update({ integrationID, method: { type: "env", names: keyEnv } })
+    }
+    yield* ctx.integration.reload()
 
     const discovered = yield* ProviderRefresh.start({
       integrationID,
       initial: undefined as
-        | { readonly key: string; readonly baseURL: string; readonly models: readonly Listed[] }
+        | {
+            readonly key: string
+            readonly catalogKey?: string
+            readonly baseURL: string
+            readonly models: readonly Listed[]
+          }
         | undefined,
       active: ctx.integration.connection.active(integrationID),
       reload: ctx.provider.reload(),
@@ -243,12 +333,19 @@ export const LiteLLMPlugin = define({
         const credential = resolved.success
         // Config overlays the provider's settings after this plugin, so it also wins for discovery.
         const root = gatewayURL(
-          configured.settings?.baseURL ??
-            credential?.metadata?.baseURL ??
-            baseURLEnv.map((name) => process.env[name]).find(Boolean),
+          configured.settings?.baseURL ?? credential?.metadata?.baseURL ?? fallback(),
           versionPath,
         )
         if (!root) return { connection, value: undefined, poll: false }
+        if (!acceptsLiteLLMToken(credential, root, { id: providerID, canonical: builtin })) {
+          if (connection)
+            yield* ctx.integration.connection.status({
+              integrationID,
+              connection,
+              status: { status: "needs_auth", message: `Sign in to ${id} for its configured LiteLLM proxy.` },
+            })
+          return { connection, value: undefined, poll: false }
+        }
         const apiKey =
           credential?.type === "key"
             ? credential.key
@@ -257,7 +354,26 @@ export const LiteLLMPlugin = define({
               : request.apiKey
         // A sign-in's or identity's token changes on every renewal, but the user it names stays the same.
         const secret = named ? `identity:${named}` : credential?.type === "oauth" ? "sign-in" : fingerprint(apiKey)
-        const key = `litellm:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
+        // A custom catalog resolves paths against the configured URL, before LiteLLM normalizes its /v1 suffix.
+        const source = configured.discovery
+        const baseURL = new URL(
+          source && typeof configured.settings?.baseURL === "string"
+            ? configured.settings.baseURL.trim()
+            : `${root}/v1`,
+        )
+        const url = source ? listURL(source, baseURL) : `${root}/v1/model/info`
+        if (!url) return { connection, value: undefined, poll: false }
+        const tls = configured.tls
+        const catalogKey = configured.catalogKey
+        const key = [
+          "litellm",
+          id,
+          IntegrationConnection.key(connection) ?? "settings",
+          secret,
+          fingerprint(JSON.stringify(request.headers)),
+          root,
+          ...(catalogKey ? [catalogKey] : []),
+        ].join(":")
         // Like a chat request: the provider's headers, then the key's Authorization over them.
         const sent =
           named && credential?.type === "key"
@@ -276,11 +392,11 @@ export const LiteLLMPlugin = define({
             key,
             ...options,
             load: fetchModels(
-              client,
-              { source: { format: "litellm" }, url: `${root}/v1/model/info`, baseURL: new URL(`${root}/v1`) },
+              tls ? ai : client,
+              { source: source ?? { format: "litellm" }, url, baseURL },
               sent ?? {},
               ctx.app,
-            ),
+            ).pipe(Effect.provideService(AI.CurrentTls, tls)),
             keep: (error) => !(error instanceof Rejected),
           })
           .pipe(Effect.result)
@@ -301,7 +417,12 @@ export const LiteLLMPlugin = define({
         if (Result.isFailure(loaded)) return { connection, value: rejected ? undefined : previous, poll: true }
         return {
           connection,
-          value: { key, baseURL: `${root}/v1`, models: loaded.success.filter((item) => item.chat !== false) },
+          value: {
+            key,
+            catalogKey,
+            baseURL: `${root}/v1`,
+            models: loaded.success.filter((item) => item.chat !== false),
+          },
           poll: true,
         }
       }),
@@ -312,6 +433,7 @@ export const LiteLLMPlugin = define({
       const connection = yield* ctx.integration.connection.active(integrationID)
       return [
         gatewayURL(configured.settings?.baseURL, versionPath),
+        configured.catalogKey,
         request.identity,
         IntegrationConnection.key(connection),
         fingerprint(request.apiKey),
@@ -353,43 +475,90 @@ export const LiteLLMPlugin = define({
       Effect.forkScoped({ startImmediately: true }),
     )
 
-    yield* ctx.provider.transform((providers) => {
+    gateway.catalog = (providers) => {
       const state = discovered.current
-      if (!state || state.models.length === 0) return
+      if (!state || state.catalogKey !== configured.catalogKey || state.models.length === 0) return
       providers.update(providerID, (provider) => {
-        provider.name = "LiteLLM"
+        provider.name = id === builtin ? "LiteLLM" : id
         provider.integrationID = integrationID
         provider.package = modelPackage
         // Discovery succeeded, so the provider works without a stored key too, as a proxy without a master key does.
         provider.activation = "enabled"
         provider.settings = { ...provider.settings, baseURL: state.baseURL, provider: providerID }
       })
+      if (state.catalogKey) return applyDiscoveredModels(providers, providerID, state.models)
       for (const item of state.models) {
-        const vision = item.modalities?.includes("image") ?? false
-        const pdf = item.modalities?.includes("pdf") ?? false
+        // An exposed model name is often an alias, so the underlying target decides the catalog entry first.
+        const known = [item.upstream, ...(item.targets ?? []), item.id]
+          .filter((id): id is string => id !== undefined && id.length > 0)
+          .map((id) => catalogModel(providers, id, providerID))
+          .find((model) => model !== undefined)
+        if (known?.type !== undefined && known.type !== "chat" && !configured.models.has(item.id)) continue
         providers.models.update(providerID, item.id, (model) => {
           model.modelID = Model.ID.make(item.id)
-          model.name = item.id
-          // Tools and media stay off unless LiteLLM reports them, so a text-only model never receives an image. A model
-          // written in config keeps its own when LiteLLM can't report any, as it did before LiteLLM was built in.
-          if (!item.plain || !configured.models.has(item.id))
+          // The model picker searches the display name, so keep the proxy's alias alongside the catalog label.
+          model.name =
+            known && item.id !== known.id && item.id !== `${known.providerID}/${known.id}`
+              ? `${known.name} (${item.id})`
+              : (known?.name ?? item.id)
+          // LiteLLM's tools and media win, and what it doesn't report comes from models.dev. Without anyone's word on
+          // the model, tools stay off so a text-only model never receives an image. A model written in config keeps its
+          // own when LiteLLM can't report any, as it did before LiteLLM was built in.
+          if (!item.plain || !configured.models.has(item.id)) {
+            const reported = item.modalities?.filter((input) => input !== "text") ?? []
+            const inputs = item.modalities
+              ? ["text", ...reported]
+              : known
+                ? known.capabilities.input.filter(
+                    (input) =>
+                      !(model.package ?? modelPackage).endsWith("openai-compatible") ||
+                      input === "text" ||
+                      input === "image" ||
+                      (input === "pdf" && reported.includes("pdf")),
+                  )
+                : ["text" as const]
             model.capabilities = {
-              tools: item.tools ?? false,
-              input: ["text", ...(vision ? ["image"] : []), ...(pdf ? ["pdf"] : [])],
+              tools: item.tools ?? known?.capabilities.tools ?? false,
+              input: inputs,
               output: ["text"],
+              ...(known?.capabilities.temperature === undefined ? {} : { temperature: known.capabilities.temperature }),
             }
+          }
+          if (known) {
+            if (known.family) model.family = known.family
+            model.limit = { ...known.limit }
+            model.time = { ...known.time }
+            model.status = known.status
+          }
           if (item.context) model.limit.context = item.context
           if (item.output) model.limit.output = item.output
           if (item.cost) model.cost = [item.cost]
           // LiteLLM forwards Claude's `cache_control` breakpoints to Anthropic, Bedrock and Vertex.
           if ((item.upstream ?? item.id).toLowerCase().includes("claude"))
             model.compatibility = { cacheFormat: "anthropic", ...model.compatibility }
-          if (item.reasoning === true) model.variants = [...Variant.resolve({ ...model, package: modelPackage })]
+          const effort =
+            item.efforts ?? (known?.variants.length ? known.variants.map((variant) => variant.id) : undefined)
+          const reasoning = item.reasoning ?? effort !== undefined
+          model.variants = reasoning
+            ? [
+                ...Variant.resolve(
+                  { ...model, package: modelPackage },
+                  effort ? Variant.supports({ supported: true, effort }) : undefined,
+                ),
+              ]
+            : []
+          // The default only sticks when it names a variant that is offered, the generic ladder included.
+          if (
+            reasoning &&
+            item.defaultEffort !== undefined &&
+            model.variants.some((variant) => variant.id === item.defaultEffort)
+          )
+            model.settings = { ...model.settings, reasoningEffort: item.defaultEffort }
         })
       }
-    })
-  }),
-} satisfies PluginInternal.InternalPlugin)
+    }
+  })
+}
 
 function signIn(http: HttpClient.HttpClient, app: App.Info, root: string | undefined) {
   return Effect.gen(function* () {
@@ -412,7 +581,7 @@ function signIn(http: HttpClient.HttpClient, app: App.Info, root: string | undef
           response.writeHead(400, { "Content-Type": "text/html" }).end(OauthCallbackPage.error("Invalid OAuth state"))
           return
         }
-        const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
+        const error = url.searchParams.get("error_description") || url.searchParams.get("error")
         if (error) {
           response
             .writeHead(400, { "Content-Type": "text/html" })

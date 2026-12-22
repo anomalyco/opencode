@@ -8,7 +8,6 @@
 //! Session, Header, or Panels `region_with` caches.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -70,6 +69,17 @@ struct SurfaceVersionKey {
     include_titlebar_hover: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ComposerSurfacesKey {
+    plugins_id: u64,
+    plugins_ver: u64,
+    scope_epoch: u64,
+    contrib_epoch: u64,
+    vm_entry_gen: u64,
+    locale: usize,
+    reduced_motion: bool,
+}
+
 struct SurfaceVersionEntry {
     key: SurfaceVersionKey,
     version: u64,
@@ -95,7 +105,8 @@ thread_local! {
     static VERSION_CACHE: RefCell<[Option<SurfaceVersionEntry>; VERSION_CACHE_SLOTS]> = const {
         RefCell::new([const { None }; VERSION_CACHE_SLOTS])
     };
-    static SCOPE_INDEX: RefCell<VecDeque<ScopeIndexEntry>> = const { RefCell::new(VecDeque::new()) };
+    static COMPOSER_VERSION_CACHE: Cell<Option<(ComposerSurfacesKey, u64)>> = const { Cell::new(None) };
+    static SCOPE_INDEX: RefCell<Vec<ScopeIndexEntry>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Invalidates the per-pass [`surfaces_version_for`] cache after any plugin VM entry.
@@ -202,9 +213,9 @@ fn scope_indices(app: &App, scope: SurfaceScope) -> Option<Rc<[usize]>> {
             pos
         } else {
             if entries.len() >= CAP {
-                entries.pop_front();
+                entries.remove(0);
             }
-            entries.push_back(next);
+            entries.push(next);
             entries.len() - 1
         };
         entries[pos].by_scope[scope as usize].clone()
@@ -595,15 +606,27 @@ pub fn header_surfaces_version(app: &App) -> u64 {
 /// reduced motion, and slash-command contributions without monotonic `composer_pills`
 /// `surface_version` churn (per-session pills use `session_composer_pills_semantic_hash`).
 pub fn composer_surfaces_version(app: &App) -> u64 {
+    let scope = scope_epoch(SurfaceScope::Composer);
+    let contrib = super::contrib::epoch();
+    let locale = opencode_i18n::locale().id();
+    let reduced_motion = *app.appearance_state.reduced_motion;
+    let key = ComposerSurfacesKey {
+        plugins_id: rune::Tracked::id(&app.plugins),
+        plugins_ver: rune::Tracked::version(&app.plugins),
+        scope_epoch: scope,
+        contrib_epoch: contrib,
+        vm_entry_gen: VM_ENTRY_GEN.get(),
+        locale: opencode_i18n::I18N.locale_untracked(),
+        reduced_motion,
+    };
+    if let Some((cached, ver)) = COMPOSER_VERSION_CACHE.get()
+        && cached == key
+    {
+        return ver;
+    }
     let plugins = rune::Tracked::untracked(&app.plugins);
     let mut h = std::hash::DefaultHasher::new();
-    (
-        scope_epoch(SurfaceScope::Composer),
-        super::contrib::epoch(),
-        opencode_i18n::locale().id(),
-        *app.appearance_state.reduced_motion,
-    )
-        .hash(&mut h);
+    (scope, contrib, locale, reduced_motion).hash(&mut h);
     for p in plugins.list.iter() {
         let c = p.half.contribs.borrow();
         let mut has_slash = false;
@@ -625,7 +648,9 @@ pub fn composer_surfaces_version(app: &App) -> u64 {
             }
         }
     }
-    h.finish()
+    let ver = h.finish();
+    COMPOSER_VERSION_CACHE.set(Some((key, ver)));
+    ver
 }
 
 /// Deterministic per-session semantic hash of visible plugin composer pills for `session`,
@@ -675,13 +700,8 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
                 any_shown = true;
                 let open = matches!(
                     &plugins.overlay,
-                    Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
-                        if *pl_id == pl.half.id
-                            && *pill_id == cp_id
-                            && a.strip_prefix("plugin-pill-")
-                                .and_then(|rest| rest.strip_prefix(session))
-                                .and_then(|rest| rest.strip_prefix('-'))
-                                == Some(key)
+                    Overlay::PillMenu { plugin: pl_id, id: pill_id, scope, .. }
+                        if *pl_id == pl.half.id && *pill_id == cp_id && scope.as_str() == session
                 );
                 (
                     (i, pl.half.id.as_ref(), key, cp_id.as_str(), vm, has_menu, has_run, open),

@@ -186,15 +186,35 @@ fn ensure_confined_parent(canon_root: &Path, dir: &Path, create_dirs: bool) -> R
             if !to_create.starts_with(canon_root) {
                 return Err("parent directory escapes the active workspace".into());
             }
+            if !std::fs::metadata(&to_create).is_ok_and(|m| m.is_dir()) {
+                return Err("parent path is not a directory".into());
+            }
             for part in missing.into_iter().rev() {
                 to_create.push(part);
+                if !to_create.starts_with(canon_root) {
+                    return Err("parent directory escapes the active workspace".into());
+                }
+                if let Err(e) = std::fs::create_dir(&to_create)
+                    && e.kind() != std::io::ErrorKind::AlreadyExists
+                {
+                    return Err(io_fail("failed to create directories", &e));
+                }
+                let meta = std::fs::symlink_metadata(&to_create)
+                    .map_err(|e| io_fail("cannot inspect parent directory", &e))?;
+                if super::workspace_fs::is_symlink_or_reparse(&meta) {
+                    return Err("parent directory must not be a symlink".into());
+                }
+                if !meta.is_dir() {
+                    return Err("parent path is not a directory".into());
+                }
+                let canon = std::fs::canonicalize(&to_create)
+                    .map_err(|e| io_fail("cannot resolve parent directory", &e))?;
+                if !canon.starts_with(canon_root) {
+                    return Err("parent directory escapes the active workspace".into());
+                }
+                to_create = canon;
             }
-            if !to_create.starts_with(canon_root) {
-                return Err("parent directory escapes the active workspace".into());
-            }
-            std::fs::create_dir_all(&to_create).map_err(|e| io_fail("failed to create directories", &e))?;
-            let canon = std::fs::canonicalize(&to_create).map_err(|e| io_fail("cannot resolve parent directory", &e))?;
-            canon.starts_with(canon_root).then_some(canon).ok_or_else(|| "parent directory escapes the active workspace".into())
+            Ok(to_create)
         }
         Err(e) => Err(io_fail("cannot resolve parent directory", &e)),
     }

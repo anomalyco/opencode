@@ -227,6 +227,7 @@ impl<'a> DepDeduper<'a> {
             cx::Dep::TimelineTurns(s) => (11, s),
             cx::Dep::Comments(s) => (12, s),
             cx::Dep::DiffView(s) => (13, s),
+            cx::Dep::FilesTreeView(s) => (14, s),
             _ => return None,
         })
     }

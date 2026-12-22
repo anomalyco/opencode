@@ -78,7 +78,6 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
                 .focus_inset(p)
                 .hover(p.hover)
                 .press(p.pressed)
-                .hover_motion(INSTANT, INSTANT)
                 .on_press(|s: &mut App, tx: &mut Tx| s.clear_home_search(true, tx))
                 .child(icon(&ic::CLOSE, glyph).color(p.icon_muted)),
         );

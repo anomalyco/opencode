@@ -458,7 +458,8 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let narrow = a.flag("narrow");
         let width = a.number("width").unwrap_or(0.0) as f32;
         if is_workspace {
-            if narrow { cx::read(Dep::Files(sid.clone())); } else { cx::read(Dep::FilesTree(sid.clone())); }
+            if narrow { cx::read(Dep::Files(sid.clone())); }
+            cx::read(Dep::FilesTreeView(sid.clone()));
         }
         let pick = a.press_later("onSelect").map(|press| {
             Rc::new(move |r: El, path: String| press.attach(r, vec![("path", Data::String(path))]))
@@ -484,7 +485,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 
 pub(crate) fn expand_workspace_impl(s: &mut App, sid: &str, path: &str, open: bool) {
     if s.kernel.slots.get(&crate::files::FILES).sessions.get(sid).is_some_and(|w| w.expanded_dirs.contains(path)) != open {
-        s.toggle_workspace_dir(path);
+        crate::files::ops::toggle_workspace_dir_in(s, sid, path);
     }
 }
 
@@ -531,6 +532,7 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
         return crate::files::narrow::view(app, p, sid, &project, width, Some(notes));
     }
     let ws = app.kernel.slots.get(&crate::files::FILES).session_or_empty(sid);
+    super::files::queue_tree_load_if_needed(app, sid);
     if !ws.tree_load.is_ready() {
         return crate::files::view::tree_status_view::<App>(p, sid, ws.tree_load);
     }
@@ -600,15 +602,13 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
     crate::files::view::filtered_files_view_with_pick(app, p, sid, selected.as_deref(), filter, Some(kinds), pick)
 }
 
-/// The change letter of `kind` (`add`, `del`, `mix`) at a row's end.
-fn letter(p: &Pal, kind: &str) -> Option<El> {
-    let status = match kind {
-        "add" => FileStatus::Added,
-        "del" => FileStatus::Deleted,
-        "mix" => FileStatus::Modified,
-        _ => return None,
-    };
-    Some(chrome::change_letter(p, status))
+fn kind_status(kind: &str) -> Option<FileStatus> {
+    match kind {
+        "add" => Some(FileStatus::Added),
+        "del" => Some(FileStatus::Deleted),
+        "mix" => Some(FileStatus::Modified),
+        _ => None,
+    }
 }
 
 fn picked(row: El, pick: &Option<crate::files::split::TreePickAttach>, path: &str) -> El {
@@ -660,10 +660,14 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
                 let on = selected.as_deref() == Some(tr.id);
                 // Review uses the same `@pierre/trees` component (`12px`, weight `500`) as Files
                 // (`packages/gui-plugins/src/review/panel.tsx:473`, `file/pierre-tree.tsx:37, 79`).
-                let row = chrome::tree_row_in(&pal, node.name.as_str(), tr.depth, dir.then(|| sr.tree.is_expanded(tr.id)), glyph, on, chrome::PIERRE)
+                let status = (!dir).then(|| kinds.get(tr.id).and_then(|k| kind_status(k))).flatten();
+                let mut row = chrome::tree_row_in(&pal, node.name.as_str(), tr.depth, dir.then(|| sr.tree.is_expanded(tr.id)), glyph, on, chrome::PIERRE)
                     .position_in_set(i + 1, count)
-                    .children((!dir).then(|| kinds.get(tr.id).and_then(|k| letter(&pal, k).map(|l| l.ml(6.0)))).flatten())
+                    .children(status.map(|st| chrome::change_letter(&pal, st).ml(6.0)))
                     .children(sr.folder_label(tr.id).map(|label| text(label).font(MONO_COUNT).color(pal.faint).ml(6.0)));
+                if let Some(st) = status {
+                    row = row.label(format!("{}, {}", node.name, chrome::status_label(st)));
+                }
                 let row = if dir {
                     let sid = sid_rows.clone();
                     row.on_press(move |s: &mut App, tx: &mut Tx| {
@@ -751,9 +755,10 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
                 .radius(5.0)
                 .fill(if on { pal.row_active } else { Color::TRANSPARENT })
                 .hover(pal.hover)
-                .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
                 .role("option")
                 .checked(is_highlighted)
+                .focus_selected(is_highlighted)
+                .position_in_set(i + 1, found.len())
                 .child(icon(t.icon(), 16.0).color(if on { t.color(pal.dark) } else { pal.icon_muted }))
                 .child(text(opencode_ui::one_line::one_line(name).into_owned()).font(UI_SMALL).color(pal.text).shrink().min_w(0.0).truncate_fade());
             r = match dir {
@@ -773,10 +778,16 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
 fn counts(p: &Pal, adds: u32, dels: u32) -> El {
     let mut r = row().key("stats").gap(4.0).center_y();
     if adds > 0 {
-        r = r.child(rune::el::text_fmt(format_args!("+{adds}")).dir(rune::Direction::Ltr).font(MONO_COUNT).color(p.success));
+        let s = format!("+{adds}");
+        let len = s.len();
+        let spoken = format!("{adds} {}", opencode_i18n::t!("ui.sessionReview.change.added"));
+        r = r.child(text(s).dir(rune::Direction::Ltr).font(MONO_COUNT).color(p.success).a11y_replace(0..len, spoken));
     }
     if dels > 0 {
-        r = r.child(rune::el::text_fmt(format_args!("\u{2212}{dels}")).font(MONO_COUNT).color(p.danger));
+        let s = format!("\u{2212}{dels}");
+        let len = s.len();
+        let spoken = format!("{dels} {}", opencode_i18n::t!("ui.sessionReview.change.removed"));
+        r = r.child(text(s).font(MONO_COUNT).color(p.danger).a11y_replace(0..len, spoken));
     }
     r
 }

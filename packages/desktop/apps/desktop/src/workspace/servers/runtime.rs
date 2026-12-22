@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use opencode_kit::client::Server;
@@ -41,6 +42,7 @@ pub(crate) use super::adapter::{
 pub use super::adapter::{
     runtime_active as active, runtime_bind as bind, runtime_desired as desired,
     runtime_enter as enter, runtime_leave as leave, runtime_leave_all as leave_all,
+    runtime_list_saved as list_saved,
     runtime_moved as moved, runtime_poll as poll, runtime_poll_background as poll_background,
     runtime_switch as switch, with_server,
 };
@@ -133,7 +135,27 @@ fn same_endpoint(a: &Server, b: &Server) -> bool {
 }
 fn strip_scheme(url: &str) -> String { url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned() }
 
+/// Above this length, exact `ServerKey` scans switch to a SipHash `HashMap`/`HashSet`.
+const INDEX_THRESHOLD: usize = 8;
+
+/// First-occurrence SipHash index for exact `ServerKey` lookups (never `FxHash` on user/plugin keys).
+fn key_index<T>(items: &[T], key_of: impl Fn(&T) -> ServerKey) -> HashMap<ServerKey, usize> {
+    let mut index = HashMap::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        index.entry(key_of(item)).or_insert(idx);
+    }
+    index
+}
+
 fn sort_listed(listed: &mut [Listed], inputs: &[(ServerConn, String)]) {
+    if listed.len() <= 1 {
+        return;
+    }
+    if inputs.len() > INDEX_THRESHOLD {
+        let order = key_index(inputs, |(c, _)| c.key());
+        listed.sort_by_key(|l| order.get(&l.key).copied());
+        return;
+    }
     let order: Vec<ServerKey> = inputs.iter().map(|(c, _)| c.key()).collect();
     listed.sort_by_key(|l| order.iter().position(|k| *k == l.key));
 }
@@ -232,6 +254,61 @@ pub(crate) fn visit_parked_user_message_ids(host: &dyn ServerRuntimeHost, visit:
     }
 }
 
+/// Canonical outbox URL base on `wasm32` (`canonical_endpoint_url`, falling back to trimming
+/// trailing `/`); trims trailing `/` on native where endpoints are not case/port-aliased.
+pub(crate) fn canonical_outbox_base(url: &str) -> String {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(ca) = super::registry::canonical_endpoint_url(url) {
+        return ca;
+    }
+    url.trim_end_matches('/').to_owned()
+}
+
+/// Canonical outbox key for `key`, plus the canonical base URL (`Some`) strictly when it resolves
+/// to `"sidecar"` (used for the `"sidecar:<base>"` suffix and settlement markers). Non-sidecar
+/// HTTP connections stay on `key.as_str().trim_end_matches('/')` so distinct-auth aliases remain
+/// isolated and retain their pre-upgrade keys.
+pub(crate) fn canonical_outbox_endpoint(key: &ServerKey, fallback_base: &str) -> (ServerKey, Option<String>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    { (key.clone(), key.is_sidecar().then(|| canonical_outbox_base(fallback_base))) }
+    #[cfg(target_arch = "wasm32")]
+    RUNTIME.with_borrow(|r| {
+        let canon = r.canonical_peer_key(key);
+        if canon.is_sidecar() {
+            let url = r.listed.iter().find(|l| l.key.is_sidecar()).map(|l| l.server.base.as_str())
+                .or_else(|| r.sidecar.as_ref().map(|s| s.base.as_str()))
+                .unwrap_or(fallback_base);
+            return (canon.clone(), Some(canonical_outbox_base(url)));
+        }
+        let resolved = r.listed.iter().find(|l| l.key == *canon)
+            .and_then(|t| r.listed.iter().find(|o| super::registry::same_server_endpoint(&o.server, &t.server)))
+            .map_or_else(|| canon.clone(), |o| o.key.clone());
+        (resolved, None)
+    })
+}
+
+/// Collects trimmed URLs of saved `servers.json` entries targeting `server`'s endpoint with
+/// identical `auth_header()` credentials, plus whether any entry targets it with different auth.
+pub(crate) fn same_auth_saved_urls(server: &Server) -> (Vec<String>, bool) {
+    let mut urls = Vec::new();
+    let mut conflict = false;
+    let _ = super::any(|entry| {
+        if !same_endpoint_base(&entry.url, &server.base) { return false; }
+        let resolved = match entry.password.as_deref().filter(|p| !p.is_empty()) {
+            Some(pw) => Server::anonymous(&entry.url).with_basic_auth(entry.username.as_deref(), pw),
+            None => Server::anonymous(&entry.url),
+        };
+        if resolved.auth_header() != server.auth_header() {
+            conflict = true;
+        } else {
+            let clean = entry.url.trim_end_matches('/');
+            if !clean.is_empty() && !urls.iter().any(|u| u == clean) { urls.push(clean.to_owned()); }
+        }
+        false
+    });
+    (urls, conflict)
+}
+
 /// Whether `a` and `b` resolve to the same shared peer (alias-aware on `wasm32`).
 pub(crate) fn same_peer_key(a: &ServerKey, b: &ServerKey) -> bool {
     if a == b { return true; }
@@ -326,9 +403,15 @@ fn sync(host: &dyn ServerRuntimeHost) {
         apply(r, fx, own.as_ref());
         // A server that keeps its controller may still move (the sidecar, a plugin's port): its
         // connection follows, and the copy starts again on the new address.
+        let listed_idx = (r.listed.len() > INDEX_THRESHOLD && inputs.len() > 1)
+            .then(|| key_index(&r.listed, |l| l.key.clone()));
         for (conn, name) in &inputs {
             let key = conn.key();
-            let Some(l) = r.listed.iter_mut().find(|l| l.key == key) else { continue };
+            let pos = match &listed_idx {
+                Some(map) => map.get(&key).copied(),
+                None => r.listed.iter().position(|l| l.key == key),
+            };
+            let Some(l) = pos.and_then(|idx| r.listed.get_mut(idx)) else { continue };
             let server = server_for(conn, own.as_ref());
             if !same_endpoint(&server, &l.server) {
                 r.peers.remove(&key);
@@ -346,6 +429,8 @@ fn sync(host: &dyn ServerRuntimeHost) {
 /// Runs the controllers' effects: a disposed server leaves the listing and drops its copy (one
 /// that refused our credentials stays, signed out); a created one joins it.
 fn apply(r: &mut Runtime, fx: rune::machine::Effects<controllers::Effect>, own: Option<&Server>) {
+    let mut input_idx: Option<HashMap<ServerKey, usize>> = None;
+    let mut creates = 0usize;
     for effect in fx {
         match effect {
             // One that refused our credentials stays listed, signed out (Home's lock, the tab's
@@ -359,7 +444,13 @@ fn apply(r: &mut Runtime, fx: rune::machine::Effects<controllers::Effect>, own: 
                 }
             }
             controllers::Effect::Create { key, attempt, conn } => {
-                let name = r.inputs.iter().find(|(c, _)| c.key() == key).map(|(_, n)| n.clone()).unwrap_or_default();
+                creates = creates.saturating_add(1);
+                let pos = if r.inputs.len() > INDEX_THRESHOLD && creates > 1 {
+                    input_idx.get_or_insert_with(|| key_index(&r.inputs, |(c, _)| c.key())).get(&key).copied()
+                } else {
+                    r.inputs.iter().position(|(c, _)| c.key() == key)
+                };
+                let name = pos.and_then(|idx| r.inputs.get(idx)).map(|(_, n)| n.clone()).unwrap_or_default();
                 r.listed.retain(|l| l.key != key);
                 r.listed.push(Listed { key: key.clone(), attempt, server: server_for(&conn, own), conn, name, signed_out: false });
                 controllers::step(&mut r.controllers, controllers::Event::ControllerCreated { key, attempt });
@@ -478,7 +569,6 @@ pub(super) fn desired_host(host: &dyn ServerRuntimeHost) -> ServerKey {
 
 /// `App::turn_scope`: the turn starts checked out on the page's server.
 pub(super) fn enter_host(host: &mut dyn ServerRuntimeHost) {
-    #[cfg(not(target_arch = "wasm32"))]
     let mut switched = None;
     if host.is_live_untracked() {
         let stamp = {
@@ -492,15 +582,13 @@ pub(super) fn enter_host(host: &mut dyn ServerRuntimeHost) {
                 host.peer_enter(); snap::snap(host); host.peer_leave();
                 swap_to(host, &want, true);
                 host.turn_stamp_slot().enter.set(None);
-                #[cfg(not(target_arch = "wasm32"))]
-                { switched = Some(want); }
+                switched = Some(want);
             } else { host.turn_stamp_slot().enter.set(Some(stamp)); }
         }
     }
     set_current(&host.checkout().slot.active);
     host.peer_enter();
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(want) = switched && is_local_sidecar(&want) { host.retry_sidecar_plugins_if_failed(&want); }
+    if let Some(want) = switched { host.retry_sidecar_plugins_if_failed(&want); }
 }
 
 /// `App::turn_scope`: the turn ends; the copy goes back.
@@ -517,8 +605,7 @@ pub(super) fn switch_host(host: &mut dyn ServerRuntimeHost, key: &ServerKey) {
     if *key == host.checkout().slot.active || !host.is_live() { return; }
     host.prepare_server_switch(); snap::snap(host); host.peer_leave();
     swap_to(host, key, true); set_current(key); host.peer_enter(); host.finish_server_switch();
-    #[cfg(not(target_arch = "wasm32"))]
-    if is_local_sidecar(key) { host.retry_sidecar_plugins_if_failed(key); }
+    host.retry_sidecar_plugins_if_failed(key);
 }
 
 /// Temporarily checks out `key` for `with_server`, returning the prior active key to restore.
@@ -590,6 +677,15 @@ fn is_server_waiting(host: &dyn ServerRuntimeHost, key: &ServerKey) -> bool {
 }
 
 pub(super) static BG_SERVER_CURSOR: opencode_kernel::Slot<Cell<usize>> = opencode_kernel::Slot::new();
+
+/// Before a window's first frame: it gets its half of every other listed server, with what each
+/// last listed, so the frame groups their tabs and sessions as it will once they answer. They
+/// connect from the window's first poll (`Boot::Ready`).
+pub(super) fn list_saved_host(host: &mut dyn ServerRuntimeHost) {
+    if !host.is_live() { return; }
+    sync(host);
+    if refit::refit(host) { host.checkout_mut().state.synced = version(); }
+}
 
 /// `poll`: the listing's changes reach the window's halves and a waiting active server starts.
 pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {

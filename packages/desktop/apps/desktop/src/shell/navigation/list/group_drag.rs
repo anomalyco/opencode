@@ -10,7 +10,7 @@
 //! the groups it passes step aside, and letting go writes the new order. Escape or a lost gesture
 //! puts it back, and the click a drag ends with doesn't fold the group.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use opencode_kernel::{KernelBuilder, Slot};
 use rune::{Drag, El, Phase, Tx};
@@ -33,6 +33,20 @@ pub(crate) static GROUP_LIVE: Slot<GroupLive> = Slot::new();
 #[derive(Default)]
 pub(crate) struct GroupLive {
     rects: RefCell<FxHashMap<String, [f32; 4]>>,
+    /// Whether `list::view` is currently band-culling sections. While set, offscreen groups omit
+    /// `on_layout_tx` reports and previously visited ones would retain stale window-Y rects after
+    /// scrolling, so `lift_groups` reads complete list-local spans from `list::project_group_spans`.
+    banded: Cell<bool>,
+}
+
+/// Records whether `list::view` is band-culling sections, clearing cached window-Y rects when
+/// entering banded mode so stale scrolled-off coordinates cannot leak into a later unbanded lift.
+pub(super) fn set_banded(s: &App, banded: bool) {
+    let live = s.kernel.slots.untracked(&GROUP_LIVE);
+    let was_banded = live.banded.replace(banded);
+    if banded && !was_banded {
+        live.rects.borrow_mut().clear();
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -180,6 +194,9 @@ fn note_rect(s: &App, id: &str, rect: [f32; 4]) {
         return;
     }
     let live = s.kernel.slots.untracked(&GROUP_LIVE);
+    if live.banded.get() {
+        return;
+    }
     let mut rects = live.rects.borrow_mut();
     if rects.get(id) != Some(&rect) {
         rects.insert(id.to_owned(), rect);
@@ -243,17 +260,26 @@ pub(crate) fn on_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
     }
 }
 
-/// The groups with their blocks' tops and heights, from their last layout; while lifted the
-/// slots the lift took are used instead, so this only reads layout before the lift.
+/// The groups with their blocks' tops and heights, from their last layout when every group is
+/// mounted and measured, or complete list-local spans from `list::project_group_spans` while
+/// band-culling (or if any group has not yet reported a layout rect) so culled groups are never
+/// omitted from the saved drag order. While lifted the slots the lift took are used instead, so
+/// this only reads layout before the lift.
 fn lift_groups(s: &App) -> Vec<(String, [f32; 2])> {
     if matches!(s.kernel.slots.untracked(&GROUP_DRAG), GroupDrag::Lifted { .. }) {
         return Vec::new();
     }
+    if s.kernel.slots.untracked(&GROUP_LIVE).banded.get() {
+        return super::project_group_spans(s);
+    }
     let ids = group_ids(s);
-    let live = s.kernel.slots.untracked(&GROUP_LIVE);
-    let mut rects = live.rects.borrow_mut();
-    rects.retain(|id, _| ids.contains(id));
-    ids.into_iter().filter_map(|id| rects.get(&id).map(|r| (id, [r[1], r[3]]))).collect()
+    let out: Option<Vec<(String, [f32; 2])>> = {
+        let live = s.kernel.slots.untracked(&GROUP_LIVE);
+        let mut rects = live.rects.borrow_mut();
+        rects.retain(|id, _| ids.contains(id));
+        ids.into_iter().map(|id| rects.get(&id).map(|r| (id, [r[1], r[3]]))).collect()
+    };
+    out.unwrap_or_else(|| super::project_group_spans(s))
 }
 
 /// Group `id`'s block: reports where it lays out, follows the pointer above the other groups

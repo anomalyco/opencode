@@ -41,7 +41,8 @@ fn date_title(date: DateSection) -> &'static str {
     }
 }
 
-pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
+/// `options` puts the List options button at the header's right end (the first heading shown).
+pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bool) -> El {
     let Some(heading) = &sec.heading else {
         return with_prefixed_key("nav-sec-hdr-", &sec.id, |key| el().key(key).w_full());
     };
@@ -90,6 +91,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             menu_server.map(ServerKey::as_str),
             s.settings.new_navigation.show_count,
             session_view::style::hover_none(),
+            (options, options && s.popup.open_at(super::super::customize::ANCHOR)),
         )
             .hash(&mut h);
         if let Some((srv, pid)) = parked_proj {
@@ -134,9 +136,8 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         };
         let sec_id = sec.id.clone();
         // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): project
-        // avatar or server icon, followed by title and chevron.
+        // avatar or server icon, followed by title.
         let tray = matches!(heading, SectionHeading::Running);
-        let is_proj = matches!(heading, SectionHeading::Project { .. }) && !tray;
         let leading = match heading {
             SectionHeading::Project { project_id: Some(_), name, .. } => {
                 Some(section_head::project_badge_slot(crate::icons::badge(s, p, proj, name)))
@@ -150,11 +151,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         let label = title;
         let has_leading = leading.is_some();
         let running_group = tray || matches!(heading, SectionHeading::Status(StatusBucket::Running));
-        let hover_none = session_view::style::hover_none();
         let title_el = section_head::heading(label.clone(), section_head::heading_ink(p), (sec.collapsible && !tray).then_some(p.muted), has_leading);
-        let inline_chev = (is_proj && sec.collapsible).then(|| section_head::inline_chevron(p, sec.collapsed, hover_none));
-        // Collapsed project groups show their count badge beside the inline chevron, and their
-        // rolled-up status in the end slot, matching Manual's headers (`sections::header`).
+        // Collapsed sections show their count badge after their name, and their rolled-up status
+        // in the end slot, matching Manual's headers (`sections::header`).
         // Collapsed, Group by Status's Running keeps its name with only a spinner on the right.
         let status = if running_group {
             (sec.collapsed && sec.running > 0).then_some(TabItemStatus::Busy)
@@ -185,9 +184,10 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         // A header that can't fold (Group by Date's Today) is only its name (`SectionHeader`'s
         // fallback, `list.tsx`, `opencode#69418`).
         if sec.collapsible {
-            let hover_fill = if tray { p.hover } else { section_head::header_hover() };
-            hdr = hdr.role("button").hover(hover_fill).focus_inset(p);
+            hdr = hdr.role("button").hover(p.hover).focus_inset(p);
         }
+        let marked = status.is_some();
+        let hdr_end;
         if let SectionHeading::Project { shelf: Some(link), .. } = heading {
             let running = plural!("navigation.running", link.count);
             let shelf_id = sec.id.clone();
@@ -208,7 +208,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                 .child(spacer())
                 .child(text(running).font(section_head::LABEL).color(p.faint))
                 .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted));
-            hdr = hdr.child(end);
+            (hdr, hdr_end) = section_head::end(s, p, hdr, end, marked, options, sec.collapsed);
         } else {
             if sec.collapsible {
                 // Folding rides the list's growth springs: the rows close or open as the
@@ -226,16 +226,16 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             hdr = if tray {
                 hdr.child(title_el).child(section_head::count_badge(p, sec.hidden_sessions.len() + sec.rows.len())).child(spacer())
             } else {
-                hdr.children(leading).child(title_el).children(inline_chev).children(collapsed_count).child(spacer())
+                hdr.children(leading).child(title_el).children(collapsed_count).child(spacer())
             };
-            hdr = hdr.child(end);
+            (hdr, hdr_end) = section_head::end(s, p, hdr, end, marked, options && !tray, sec.collapsed);
         }
         // A project's group moves by its header (`group_drag`).
         if matches!(heading, SectionHeading::Project { .. }) {
             let drag_id = sec.id.clone();
             hdr = hdr.on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| super::group_drag::on_drag(s, &drag_id, d, tx));
         }
-        hdr = hdr.pr(section_head::PAD_END + if tray { crate::view::sidebar::INSET_END + crate::view::sidebar::GAP_ROOM } else { 0.0 });
+        hdr = hdr.pr(hdr_end + if tray { crate::view::sidebar::INSET_END + crate::view::sidebar::GAP_ROOM } else { 0.0 });
         if let Some(server) = menu_server {
             let server = server.clone();
             let unread = Rc::clone(&sec.unread);

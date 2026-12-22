@@ -193,7 +193,8 @@ fn capture_quiet_stamp(s: &App, tx: &Tx) -> QuietStamp {
     let side = crate::panels::structural_version(s);
     let flags = u8::from(s.settings_open())
         | (u8::from(s.plugins.window_blurred.get()) << 1)
-        | (u8::from(s.narrow()) << 2);
+        | (u8::from(s.narrow()) << 2)
+        | (u8::from(tx.window_visible()) << 3);
     QuietStamp {
         cells: [
             Tracked::version(&s.route),
@@ -477,7 +478,7 @@ fn capture_timeline_quiet_input(s: &App, now: f64) -> TimelineQuietInput {
     TimelineQuietInput { busy, stamp }
 }
 
-/// Evaluates narrow untracked quiet-mode predicates (called strictly on `PollMode::Quiet` ticks,
+/// Evaluates narrow untracked quiet-mode predicates (called on `PollMode::{Quiet, Drag, SameFrame}` ticks,
 /// never on `Full` ticks) so idle background subsystems step down to `12.5 Hz` during pure
 /// scrolling while any active animation, turn, lightbox, popup, terminal output, or overlay runs
 /// at full frame rate.
@@ -625,8 +626,9 @@ impl TickCadenceHost for App {
         now: f64,
         window_end: f64,
         next_due: f64,
+        input_waiting: bool,
     ) -> Option<f64> {
-        cert::cert_host_next_due(self, skip_mask, now, window_end, next_due)
+        cert::cert_host_next_due(self, skip_mask, now, window_end, next_due, input_waiting)
     }
 
     fn ensure_wrapped_waker(
@@ -662,5 +664,10 @@ impl TickCadenceHost for App {
     #[cfg(not(target_arch = "wasm32"))]
     fn has_same_tick_browser_events(&self) -> bool {
         browser::has_same_tick_browser_events(self)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_pending_updater_wake(&self) -> bool {
+        crate::updater::has_pending_wake()
     }
 }

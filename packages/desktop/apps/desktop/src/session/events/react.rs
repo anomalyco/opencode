@@ -313,7 +313,9 @@ impl App {
                 | "session.step.streamed"
                 | "session.tool.progress"
         ) {
-            crate::speech::event(self, ty, data, sid);
+            if matches!(ty, "session.text.delta" | "session.step.streamed") {
+                crate::speech::event(self, ty, data, sid);
+            }
             let shows_family = (ty == "session.text.delta").then(|| {
                 let shows = self.shows_transcript(sid);
                 if shows {
@@ -365,7 +367,7 @@ impl App {
             changed |= done.inbox | landed;
             crate::background::admitted(self, ty, data, sid);
         }
-        if done.transcript && matches!(ty, "session.user.message" | "session.prompted") && !sid.is_empty() {
+        if matches!(ty, "session.user.message" | "session.prompted") && !sid.is_empty() {
             crate::queue::prompt_delivered_landed(self, sid, data["messageID"].as_str().unwrap_or(""), done.inbox);
         }
         if ty.starts_with("shell.") {
@@ -485,14 +487,14 @@ impl App {
         }
         if ty == "plugin.updated" {
             crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::PluginUpdated(data["eventLocation"]["directory"].as_str()));
+            let srv = servers::runtime::active(self).clone();
+            crate::plugin_host::on_sidecar_plugins_updated(self, &srv);
         }
         #[cfg(not(target_arch = "wasm32"))]
         match ty {
             "plugin.updated" => {
-                // `active(self)` also resolves to the parked server during `servers::runtime::poll_background`.
                 let srv = servers::runtime::active(self).clone();
                 crate::surfaces::browser::rpc::on_plugin_updated(self, &srv);
-                crate::plugin_host::on_sidecar_plugins_updated(self, &srv);
             }
             t if t == opencode_kit::browser_rpc::CONTROL_EVENT => {
                 let srv = servers::runtime::active(self).clone();

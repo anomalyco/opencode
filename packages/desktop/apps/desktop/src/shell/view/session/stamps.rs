@@ -1,14 +1,20 @@
 //! Narrow untracked session/transcript/subagent stamps for the session page regions.
 
 mod children;
+mod scan;
 mod tls;
 
 use std::hash::{Hash, Hasher};
 
 use rustc_hash::FxHasher;
 
-use children::child_activity;
+use children::ChildActivityCtx;
 pub(super) use children::subagent_children_stamp;
+use scan::{
+    ColdAnchor, MEDIA_FILES, MEDIA_GALLERY, MEDIA_MD, MEDIA_VIDEO, ScanAnchor, ScanDelta,
+    push_ref_id, resolve_scan_delta, scan_prose_full, scan_prose_refs, scan_reasoning_refs,
+    scan_ref_text, scan_tail_text, scan_tool_refs, scan_window_start, update_scan_anchor,
+};
 #[cfg(feature = "perf-monitor")]
 pub(crate) use tls::estimated_bytes;
 pub(crate) use tls::rest_trim;
@@ -160,58 +166,14 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
 /// Narrow stamp of non-descendant sessions referenced directly by `shown`'s transcript or pending
 /// inbox items (`@session:ses_…` mentions, inline `ses_…` chips, fork-copied subagent tool call
 /// `subagent_session()` IDs, and finished-notice child IDs). Incrementally scans changed messages
-/// via `transcript_changed_from` and tracks per-part append cursors on the trailing streaming
+/// via `transcript_change_since` and tracks per-part append cursors on the trailing streaming
 /// assistant step so steady deltas inspect only the newly appended suffix (+48 B boundary overlap);
 /// returns `0` in O(1) when no cross-session links exist and falls back on >64 refs.
 pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
     use opencode_kit::model::{Message, NoticeKind, Part};
     const CAP: usize = 32;
-    const MAX_IDS: usize = 64;
-    // Covers `@session:ses_` (13 B) + max 32 B id body + preceding UTF-8 boundary char.
-    const OVERLAP_BYTES: usize = 48;
-    fn scan_window_start(text: &str, prev_len: usize) -> usize {
-        let mut win = text.floor_char_boundary(prev_len.saturating_sub(OVERLAP_BYTES));
-        // Walk back past any ASCII alphanumeric run and `@session:` / `ses_` prefix so an
-        // arbitrarily long `@session:ses_<alnum+>` mention is never split across a delta.
-        let bytes = text.as_bytes();
-        while win > 0 && bytes[win - 1].is_ascii_alphanumeric() {
-            win -= 1;
-        }
-        text.floor_char_boundary(win.saturating_sub(16))
-    }
-    fn push_id(ids: &mut Vec<String>, overflow: &mut bool, shown: &str, sid: &str) {
-        if *overflow || sid.is_empty() || sid == shown || ids.iter().any(|x| x == sid) {
-            return;
-        }
-        if ids.len() >= MAX_IDS {
-            *overflow = true;
-            ids.clear();
-            ids.shrink_to_fit();
-        } else {
-            ids.push(sid.to_owned());
-        }
-    }
-    fn scan_text(ids: &mut Vec<String>, overflow: &mut bool, shown: &str, text: &str) {
-        if *overflow || !text.contains("ses_") {
-            return;
-        }
-        for (_, sid) in opencode_kit::mention::session_tokens(text) {
-            push_id(ids, overflow, shown, sid);
-        }
-        for (_, sid) in opencode_kit::mention::find_session_ids(text) {
-            push_id(ids, overflow, shown, sid);
-        }
-    }
-    fn scan_tool(ids: &mut Vec<String>, overflow: &mut bool, shown: &str, tool: &opencode_kit::model::ToolPart) {
-        let sum = tool.payload.summary();
-        if let Some(sid) = sum.subagent_session() {
-            push_id(ids, overflow, shown, sid);
-        } else if let Some(err) = sum.error() {
-            scan_text(ids, overflow, shown, err);
-        }
-    }
-    fn hash_ref(s: &App, sid: &str, clock: children::ClockContext, h: &mut FxHasher) {
-        let act = child_activity(s, sid, clock);
+    fn hash_ref(s: &App, sid: &str, act_ctx: &ChildActivityCtx<'_>, h: &mut FxHasher) {
+        let act = act_ctx.activity(sid);
         (sid, crate::session_state::is_missing(s, sid), act).hash(h);
         if let Some(i) = s.session_untracked(sid) {
             let live = act.running || {
@@ -258,21 +220,19 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
             let idx = match pos {
                 Some(i) if entries[i].own_ver == own_ver && entries[i].msg_len == t.messages.len() => i,
                 existing => {
-                    let (prepended, from) = existing
-                        .filter(|&i| t.messages.len() >= entries[i].msg_len)
-                        .and_then(|i| s.transcript_change_since(shown, entries[i].own_ver))
-                        .unwrap_or((0, 0));
-                    let shift = existing.filter(|&i| {
-                        prepended > 0 && from > prepended && !entries[i].first_id.is_empty()
-                            && t.messages.get(prepended).is_some_and(|m| m.id() == entries[i].first_id)
-                            && entries[i].msg_len.checked_add(prepended).is_some_and(|n| {
-                                if from == usize::MAX { t.messages.len() == n } else { t.messages.len() >= n }
-                            })
-                    }).map_or(0, |_| prepended);
-                    let from = if shift > 0 || prepended == 0 { from } else { 0 };
+                    let delta = existing.map_or(ScanDelta::Full, |i| {
+                        let e = &entries[i];
+                        let anchor = ScanAnchor { own_ver: e.own_ver, msg_len: e.msg_len, first_id: &e.first_id, cold: e.cold };
+                        resolve_scan_delta(t, anchor, own_ver, s.transcript_change_since(shown, e.own_ver))
+                    });
+                    let (shift, from, is_full) = match delta {
+                        ScanDelta::Full => (0, 0, true),
+                        ScanDelta::ColdPacked => (0, t.messages.len(), false),
+                        ScanDelta::Incremental { shift, from } => (shift, from, false),
+                    };
                     let idx = match existing {
                         Some(i) => {
-                            if shift == 0 && from == 0 {
+                            if is_full {
                                 if !entries[i].ids.is_empty() {
                                     entries[i].ids.clear();
                                     entries[i].ids_rev = entries[i].ids_rev.wrapping_add(1);
@@ -290,9 +250,10 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                             }
                             entries.push_back(RefCacheEntry {
                                 t_cell_id, shown: shown.to_owned(), own_ver: 0, msg_len: 0,
-                                first_id: String::new(), overflow: false, ids: Vec::new(), ids_rev: 0,
-                                tail_msg_id: String::new(), tail_cursors: Vec::new(), stamp_key: None,
-                                stamp_scope: String::new(), stamp_active: String::new(), cached_stamp: 0,
+                                first_id: String::new(), cold: ColdAnchor::default(), overflow: false,
+                                ids: Vec::new(), ids_rev: 0, tail_msg_id: String::new(),
+                                tail_cursors: Vec::new(), stamp_key: None, stamp_scope: String::new(),
+                                stamp_active: String::new(), cached_stamp: 0,
                             });
                             entries.len() - 1
                         }
@@ -318,7 +279,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                             break;
                         }
                         match msg {
-                            Message::User { text, .. } => { if text.may_have_session_id() { text.with_str(|s| scan_text(&mut entry.ids, &mut entry.overflow, shown, s)); } }
+                            Message::User { text, .. } => scan_prose_refs(&mut entry.ids, &mut entry.overflow, shown, text),
                             Message::Assistant(a) if last_mi == Some(mi) => {
                                 if !reuse_tail || a.parts.len() < entry.tail_cursors.len() {
                                     entry.tail_msg_id.clear();
@@ -339,10 +300,10 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                                         continue;
                                     }
                                     #[allow(clippy::too_many_arguments)]
-                                    fn scan_tail<'t>(
+                                    fn scan_tail(
                                         ids: &mut Vec<String>, overflow: &mut bool, shown: &str,
                                         pi: usize, part_gen: u64, prev: Option<TailCursor>, epoch: u64,
-                                        live: Option<&str>, may_have: bool, cow: impl FnOnce() -> std::borrow::Cow<'t, str>,
+                                        live: Option<&str>, scan_settled: impl FnOnce(&mut Vec<String>, &mut bool),
                                     ) -> TailCursor {
                                         if let Some(live) = live {
                                             if let Some(c) = prev && epoch != 0 && c.append_epoch == epoch && live.len() >= c.scanned_bytes {
@@ -350,24 +311,24 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                                                     let tail = &live[scan_window_start(live, c.scanned_bytes)..];
                                                     if tail.contains("ses_") {
                                                         // Fence-independent scan so a fence/backtick opening before `win` cannot hide a new ID.
-                                                        for (_, sid) in opencode_kit::mention::session_tokens(tail) { push_id(ids, overflow, shown, sid); }
-                                                        for (_, sid) in opencode_kit::mention::plain_session_mentions(tail) { push_id(ids, overflow, shown, sid); }
+                                                        for (_, sid) in opencode_kit::mention::session_tokens(tail) { push_ref_id(ids, overflow, shown, sid); }
+                                                        for (_, sid) in opencode_kit::mention::plain_session_mentions(tail) { push_ref_id(ids, overflow, shown, sid); }
                                                     }
                                                 }
                                             } else {
-                                                scan_text(ids, overflow, shown, live);
+                                                scan_ref_text(ids, overflow, shown, live);
                                             }
                                             TailCursor { part_idx: pi as u32, part_gen, append_epoch: epoch, scanned_bytes: live.len() }
                                         } else {
-                                            if may_have { scan_text(ids, overflow, shown, &cow()); }
+                                            scan_settled(ids, overflow);
                                             TailCursor { part_idx: pi as u32, part_gen, append_epoch: 0, scanned_bytes: 0 }
                                         }
                                     }
                                     let next_cursor = match part {
-                                        Part::Text { text } => scan_tail(&mut entry.ids, &mut entry.overflow, shown, pi, part_gen, prev, t.text_append_proof(mi, pi).map_or(0, |p| p.epoch.get()), text.as_live_str(), text.may_have_session_id(), || text.as_cow()),
-                                        Part::Reasoning { text, .. } => scan_tail(&mut entry.ids, &mut entry.overflow, shown, pi, part_gen, prev, t.reasoning_append_proof(mi, pi).map_or(0, |p| p.epoch.get()), text.as_live_str(), text.may_have_session_id(), || text.as_cow()),
+                                        Part::Text { text } => scan_tail(&mut entry.ids, &mut entry.overflow, shown, pi, part_gen, prev, t.text_append_proof(mi, pi).map_or(0, |p| p.epoch.get()), text.as_live_str(), |ids, ov| scan_prose_refs(ids, ov, shown, text)),
+                                        Part::Reasoning { text, .. } => scan_tail(&mut entry.ids, &mut entry.overflow, shown, pi, part_gen, prev, t.reasoning_append_proof(mi, pi).map_or(0, |p| p.epoch.get()), text.as_live_str(), |ids, ov| scan_reasoning_refs(ids, ov, shown, text)),
                                         Part::Tool(tool) => {
-                                            scan_tool(&mut entry.ids, &mut entry.overflow, shown, tool);
+                                            scan_tool_refs(&mut entry.ids, &mut entry.overflow, shown, tool);
                                             TailCursor { part_idx: pi as u32, part_gen, append_epoch: 0, scanned_bytes: 0 }
                                         }
                                     };
@@ -381,24 +342,16 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                             Message::Assistant(a) => {
                                 for part in &a.parts {
                                     match part {
-                                        Part::Text { text } => {
-                                            if text.may_have_session_id() {
-                                                scan_text(&mut entry.ids, &mut entry.overflow, shown, &text.as_cow());
-                                            }
-                                        }
-                                        Part::Reasoning { text, .. } => {
-                                            if text.may_have_session_id() {
-                                                scan_text(&mut entry.ids, &mut entry.overflow, shown, &text.as_cow());
-                                            }
-                                        }
-                                        Part::Tool(tool) => scan_tool(&mut entry.ids, &mut entry.overflow, shown, tool),
+                                        Part::Text { text } => scan_prose_refs(&mut entry.ids, &mut entry.overflow, shown, text),
+                                        Part::Reasoning { text, .. } => scan_reasoning_refs(&mut entry.ids, &mut entry.overflow, shown, text),
+                                        Part::Tool(tool) => scan_tool_refs(&mut entry.ids, &mut entry.overflow, shown, tool),
                                     }
                                 }
                             }
                             Message::Note { step, .. } => {
                                 for part in &step.parts {
                                     if let Part::Tool(tool) = part {
-                                        scan_tool(&mut entry.ids, &mut entry.overflow, shown, tool);
+                                        scan_tool_refs(&mut entry.ids, &mut entry.overflow, shown, tool);
                                     }
                                 }
                             }
@@ -406,7 +359,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                                 if let NoticeKind::Finished(f) = &n.kind
                                     && let Some(cid) = f.child.as_deref()
                                 {
-                                    push_id(&mut entry.ids, &mut entry.overflow, shown, cid);
+                                    push_ref_id(&mut entry.ids, &mut entry.overflow, shown, cid);
                                 }
                             }
                             Message::Compaction(_) => {}
@@ -419,8 +372,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                     if entry.overflow {
                         entry.stamp_key = None;
                     }
-                    let first = t.messages.first().map_or("", Message::id);
-                    if entry.first_id != first { entry.first_id.clear(); entry.first_id.push_str(first); }
+                    update_scan_anchor(t, &mut entry.first_id, &mut entry.cold);
                     entry.own_ver = own_ver;
                     entry.msg_len = t.messages.len();
                     idx
@@ -448,14 +400,15 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
             }
         }
         let ids_ref: &[String] = ref_idx.map_or(&[], |i| entries[i].ids.as_slice());
+        let act_ctx = ChildActivityCtx::new(s, scope, clock);
         let mut h = FxHasher::default();
         false.hash(&mut h);
         for sid in ids_ref {
-            hash_ref(s, sid, clock, &mut h);
+            hash_ref(s, sid, &act_ctx, &mut h);
         }
         for sid in inbox_ids {
             if !ids_ref.iter().any(|x| x == sid) {
-                hash_ref(s, sid, clock, &mut h);
+                hash_ref(s, sid, &act_ctx, &mut h);
             }
         }
         let stamp = h.finish();
@@ -474,7 +427,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
 /// `timeline-fade-{shown}` and its memoized virtual rows (`expanded`, `copied`, `working`,
 /// `line_hold`, `diagram`, `media_store`, `ends` `at_end`/`due`, `stops`, `starts`, liveness,
 /// `pending`, `inboxes`, `turn_diffs`, `opening` partial output, `CODE_WRAP`, `FIND`, `REWIND`,
-/// `QUOTE`, `AGENT_HOVER`, `tool_open`, `background`, `unsent`, and `QUESTION` secret drafts).
+/// `QUOTE`, `AGENT_HOVER`, `tool_open`, `background`, and `unsent`).
 ///
 /// Computed outside `session-content-*`, `timeline-area`, and `timeline-fade-*` so toggling a
 /// disclosure, copying, streaming, or scrolling in Tab B changes zero bits for resident Tab A
@@ -499,27 +452,24 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     // Read `s.pending` through `Tracked` so reactivity is preserved while skipping `pending_for`
     // (zero `Vec` allocation and zero lineage walk) whenever no pending requests exist.
     let pending_empty = s.pending.is_empty();
-    let (live, executing, waiting, pending_stamp, has_secret_form) = {
+    let (live, executing, waiting, pending_stamp) = {
         let _paused = rune::tracked::Paused::new();
-        let (pending_stamp, secret) = if pending_empty {
-            (0, false)
+        let pending_stamp = if pending_empty {
+            0
         } else {
             let family = s.pending_for(shown);
             let mut ph = FxHasher::default();
             family.len().hash(&mut ph);
-            let mut secret = false;
             for p in &family {
                 (p.id(), p.session(), std::mem::discriminant(*p)).hash(&mut ph);
-                if matches!(p, opencode_kit::model::Pending::Form { .. }) { secret = true; }
             }
-            (if family.is_empty() { 0 } else { ph.finish() }, secret)
+            if family.is_empty() { 0 } else { ph.finish() }
         };
         (
             session_view::TimelineHost::is_session_live(s, shown),
             session_view::TimelineHost::is_session_executing(s, shown),
             session_view::TimelineHost::session_waiting(s, shown),
             pending_stamp,
-            secret,
         )
     };
     // `timeline-fade` only depends on `at_end` during unprojected tail slicing or active `Working`;
@@ -572,11 +522,6 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
             0
         }
     };
-    let secret_ver = if has_secret_form {
-        s.kernel.slots.version(&crate::question::QUESTION)
-    } else {
-        0
-    };
     let agent_rows_live = live.then(|| {
         let ar = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
         let clock = children::subagent_session_clock(s, shown, ar);
@@ -588,7 +533,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
         (media_id, media_content, at_end, due, clamped_sticky),
         (stopped, stop_pending, start_label, live, executing, waiting, pending_stamp),
         (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver),
-        (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, secret_ver, agent_rows_live),
+        (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, agent_rows_live),
     )
         .hash(&mut h);
     h.finish()
@@ -629,10 +574,6 @@ fn session_inbox_stamp(s: &App, shown: &str) -> u64 {
     })
 }
 
-const MEDIA_FILES: u8 = 1 << 0;
-const MEDIA_MD: u8 = 1 << 1;
-const MEDIA_VIDEO: u8 = 1 << 2;
-const MEDIA_GALLERY: u8 = 1 << 3;
 const FOLLOW_SHELL_CAP: usize = 64;
 
 fn scan_tool_part(tool: &opencode_kit::model::ToolPart, e: &mut SessionScanEntry) {
@@ -672,18 +613,21 @@ fn user_files_stamp(messages: &[opencode_kit::model::Message]) -> (bool, u64) {
 }
 
 /// Incremental per-session transcript metadata cache (media channels + followable shell IDs).
-/// Uses `transcript_changed_from` so streaming ticks inspect only newly added/updated messages and
-/// live parts without rescanning or decompressing settled history.
+/// Uses `transcript_change_since` and cold-chunk anchors so streaming ticks, pagination prepends,
+/// and prefix-only cold packs inspect only newly added/updated messages and live parts.
 fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEntry) -> R) -> R {
     use opencode_kit::model::{Message, Part, prompt_extras_generation};
     const CAP: usize = 32;
     let (t_cell_id, own_ver, extras_gen) = (rune::Tracked::id(&s.transcripts), s.own_transcript_version(shown), prompt_extras_generation());
+    let want_gallery = rune::Tracked::untracked(&s.settings).transcript_media();
     let transcript = rune::Tracked::untracked(&s.transcripts).get(shown);
     let msg_len = transcript.map_or(0, |t| t.messages.len());
     with_session_scan_cache_mut(|entries| {
         let pos = entries.iter().position(|e| e.t_cell_id == t_cell_id && e.shown == shown);
         let idx = match pos {
-            Some(i) if entries[i].own_ver == own_ver && entries[i].msg_len == msg_len && entries[i].extras_gen == extras_gen => {
+            Some(i) if entries[i].own_ver == own_ver && entries[i].msg_len == msg_len && entries[i].extras_gen == extras_gen
+                && (!want_gallery || entries[i].gallery_scanned || entries[i].media_flags & (MEDIA_GALLERY | MEDIA_VIDEO) != 0) =>
+            {
                 return f(&mut entries[i]);
             }
             Some(i) => i,
@@ -698,17 +642,25 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
             *e = SessionScanEntry { t_cell_id, shown: std::mem::take(&mut e.shown), own_ver, extras_gen, last_follow_ver: u64::MAX, ..Default::default() };
             return f(e);
         };
-        let same_len = pos.is_some() && t.messages.len() == e.msg_len;
-        let from = (pos.is_some() && t.messages.len() >= e.msg_len)
-            .then(|| s.transcript_changed_from(shown, e.own_ver)).flatten().unwrap_or(0).min(t.messages.len());
-        if from == 0 {
-            e.media_flags = 0; e.files_stamp = 0; e.tail_msg_id.clear(); e.tail_settled_parts = 0; e.follow_shells.clear(); e.follow_overflow = false; e.last_follow_ver = u64::MAX;
+        let need_gallery = pos.is_some() && want_gallery && !e.gallery_scanned && e.media_flags & (MEDIA_GALLERY | MEDIA_VIDEO) == 0;
+        let delta = if pos.is_some() && !need_gallery {
+            let anchor = ScanAnchor { own_ver: e.own_ver, msg_len: e.msg_len, first_id: &e.first_id, cold: e.cold };
+            resolve_scan_delta(t, anchor, own_ver, s.transcript_change_since(shown, e.own_ver))
+        } else {
+            ScanDelta::Full
+        };
+        let (shift, from, is_full, cold_packed) = match delta {
+            ScanDelta::Full => (0, 0, true, false),
+            ScanDelta::ColdPacked => (0, t.messages.len(), false, true),
+            ScanDelta::Incremental { shift, from } => (shift, from, false, false),
+        };
+        if is_full {
+            e.media_flags = 0; e.files_stamp = 0; e.gallery_scanned = false; e.tail_msg_id.clear(); e.tail_part_gens.clear(); e.tail_text = None; e.follow_shells.clear(); e.follow_overflow = false; e.last_follow_ver = u64::MAX;
         }
-        let need_files = pos.is_none()
-            || from == 0
-            || e.extras_gen != extras_gen
-            || !same_len
-            || t.messages[from..].iter().any(|m| matches!(m, Message::User { .. }));
+        let start = from.min(t.messages.len());
+        let same_len = pos.is_some() && t.messages.len() == e.msg_len;
+        let need_files = pos.is_none() || is_full || e.extras_gen != extras_gen
+            || (!cold_packed && (!same_len || t.messages[start..].iter().any(|m| matches!(m, Message::User { .. }))));
         if need_files {
             let (has_files, stamp) = user_files_stamp(&t.messages);
             if has_files { e.media_flags |= MEDIA_FILES; }
@@ -716,38 +668,42 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
         }
         let prev_shells = (e.follow_shells.len(), e.follow_overflow);
         let last_mi = t.messages.len().checked_sub(1);
-        let skip_tail = if same_len && last_mi.is_some_and(|l| from == l && t.messages[l].id() == e.tail_msg_id) { e.tail_settled_parts } else { 0 };
-        if let Some(l) = last_mi { if e.tail_msg_id != t.messages[l].id() { e.tail_msg_id.clear(); e.tail_msg_id.push_str(t.messages[l].id()); e.tail_settled_parts = 0; } } else { e.tail_msg_id.clear(); e.tail_settled_parts = 0; }
-        for (off, m) in t.messages[from..].iter().enumerate() {
-            let is_last = Some(from + off) == last_mi;
+        let reuse_tail = !is_full && !cold_packed && e.msg_len.checked_add(shift) == Some(t.messages.len())
+            && last_mi.is_some_and(|l| start == l && !e.tail_msg_id.is_empty() && t.messages[l].id() == e.tail_msg_id);
+        if start < t.messages.len() && !reuse_tail { e.tail_part_gens.clear(); e.tail_text = None; e.tail_msg_id.clear(); if let Some(l) = last_mi { e.tail_msg_id.push_str(t.messages[l].id()); } }
+        let rest = t.messages[start..].iter().enumerate().map(|(off, m)| (start + off, m));
+        for (mi, m) in t.messages[..shift].iter().enumerate().chain(rest) {
+            let is_last = Some(mi) == last_mi;
+            if is_last && !matches!(m, Message::Assistant(_)) { e.tail_part_gens.clear(); e.tail_text = None; }
             match m {
                 Message::User { text, .. } => {
                     if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url() || text.may_have_www()) {
                         e.media_flags |= MEDIA_MD;
                     }
                 }
-                Message::Assistant(a) => {
-                    let mut settled_prefix = if is_last { skip_tail.min(a.parts.len()) } else { 0 };
-                    for (pi, part) in a.parts.iter().enumerate().skip(settled_prefix) {
+                Message::Assistant(a) if is_last => {
+                    let completed = a.completed.is_some();
+                    if a.parts.len() < e.tail_part_gens.len() { e.tail_part_gens.clear(); e.tail_text = None; }
+                    for (pi, part) in a.parts.iter().enumerate() {
+                        let part_gen = if matches!(part, Part::Reasoning { .. }) { 0 } else { a.part_gen(pi).map_or(0, |g| (g.get() << 1) | u64::from(matches!(part, Part::Text { text } if text.is_settled() || completed))) };
+                        if part_gen != 0 && e.tail_part_gens.get(pi).copied() == Some(part_gen) { continue; }
+                        if !matches!(part, Part::Text { .. }) && e.tail_text.is_some_and(|c| c.part_idx == pi) { e.tail_text = None; }
                         match part {
-                            Part::Text { text } => {
-                                if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url()) { e.media_flags |= MEDIA_MD; }
-                                if e.media_flags & MEDIA_VIDEO == 0 && text.may_have_video_link() {
-                                    e.media_flags |= MEDIA_VIDEO;
-                                }
-                                if e.media_flags & MEDIA_GALLERY == 0
-                                    && text.may_have_inline_media()
-                                    && text.with_str(session_view::media::parse::has_media_mentions)
-                                {
-                                    e.media_flags |= MEDIA_GALLERY;
-                                }
-                                if is_last && pi == settled_prefix && text.as_live_str().is_none() { settled_prefix += 1; }
-                            }
-                            Part::Tool(tool) => { scan_tool_part(tool, e); }
+                            Part::Text { text } => scan_tail_text(text, (!completed).then(|| t.text_append_proof(mi, pi)).flatten(), pi, want_gallery, &mut e.media_flags, &mut e.tail_text),
+                            Part::Tool(tool) => scan_tool_part(tool, e),
+                            Part::Reasoning { .. } => {}
+                        }
+                        if pi < e.tail_part_gens.len() { e.tail_part_gens[pi] = part_gen; } else { e.tail_part_gens.push(part_gen); }
+                    }
+                }
+                Message::Assistant(a) => {
+                    for part in &a.parts {
+                        match part {
+                            Part::Text { text } => scan_prose_full(text, want_gallery, &mut e.media_flags),
+                            Part::Tool(tool) => scan_tool_part(tool, e),
                             Part::Reasoning { .. } => {}
                         }
                     }
-                    if is_last { e.tail_settled_parts = settled_prefix; }
                 }
                 Message::Note { step, .. } => {
                     for part in &step.parts { if let Part::Tool(tool) = part { scan_tool_part(tool, e); } }
@@ -755,7 +711,10 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
                 Message::Compaction(_) | Message::Notice(_) => {}
             }
         }
+        if is_full { e.gallery_scanned = want_gallery; }
+        else if !want_gallery && (shift > 0 || start < t.messages.len()) { e.gallery_scanned = false; }
         if (e.follow_shells.len(), e.follow_overflow) != prev_shells { e.last_follow_ver = u64::MAX; }
+        update_scan_anchor(t, &mut e.first_id, &mut e.cold);
         e.own_ver = own_ver; e.msg_len = t.messages.len(); e.extras_gen = extras_gen;
         f(e)
     })

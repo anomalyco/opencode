@@ -14,6 +14,7 @@ impl App {
         crate::model_prefs::ensure_prompt_history(self);
         let (entry, shell) = PromptHistory::capture(&self.composer, self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell());
         send(self);
+        crate::attachments::undo::trim(self);
         self.kernel.slots.get_mut(&PROMPTS).record_if_sent(&self.composer, entry, shell);
     }
 }

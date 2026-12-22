@@ -23,6 +23,21 @@ fn refused(args: std::fmt::Arguments<'_>) -> String {
     std::fmt::format(args)
 }
 
+#[cfg(feature = "knobs")]
+const KNOBS_LIST_SCHEMA: &str = r#"{"type":"object","properties":{"group":{"type":"string","description":"Only this panel group (case-insensitive), e.g. \"Global\", \"Experimental\", \"Timeline\"."},"query":{"type":"string","description":"Only knobs whose group, name, label or description contains this text (case-insensitive)."},"modifiedOnly":{"type":"boolean","description":"Only knobs moved off their default (default false)."}},"additionalProperties":false}"#;
+#[cfg(feature = "knobs")]
+const KNOBS_SET_SCHEMA: &str = r#"{"type":"object","properties":{"changes":{"type":"array","minItems":1,"description":"One entry per knob to move.","items":{"type":"object","properties":{"group":{"type":"string","description":"The knob's panel group, when its name appears in more than one."},"name":{"type":"string","description":"The knob's name as knobs_list reports it, or its panel label."},"value":{"type":["number","boolean","string"],"description":"A number within the knob's range, true/false for a switch, or a choice's label or 0-based index."}},"required":["name","value"],"additionalProperties":false}}},"required":["changes"],"additionalProperties":false}"#;
+#[cfg(feature = "knobs")]
+const KNOBS_RESET_SCHEMA: &str = r#"{"type":"object","properties":{"group":{"type":"string","description":"The group to reset, or the group name is in."},"name":{"type":"string","description":"One knob's name or panel label."},"all":{"type":"boolean","description":"Reset every knob in every group (default false)."}},"additionalProperties":false}"#;
+const SETTINGS_GET_SCHEMA: &str = r#"{"type":"object","properties":{"section":{"type":"string","description":"Return just this dot-separated key path of the live settings, e.g. \"appearance\" or \"workspaces.startIn\"."}},"additionalProperties":false}"#;
+const SETTINGS_SET_SCHEMA: &str = r#"{"type":"object","properties":{"patch":{"type":"object","minProperties":1,"description":"Writable settings keys from settings_get and their new values; a nested object merges into the live value."}},"required":["patch"],"additionalProperties":false}"#;
+
+fn schema(raw: &str) -> Value {
+    let parsed = serde_json::from_str::<Value>(raw);
+    debug_assert!(parsed.is_ok(), "invalid app_control tool schema: {:?}", parsed.as_ref().err());
+    parsed.unwrap_or_else(|_| Value::Object(Map::new()))
+}
+
 /// The host's MCP tools, listed with the plugins' own (`tools.rune.*` in Code Mode).
 pub fn tools() -> Vec<McpTool> {
     let mut list = Vec::with_capacity(5);
@@ -31,86 +46,29 @@ pub fn tools() -> Vec<McpTool> {
         McpTool::new(
             "knobs_list",
             "List OpenCode (Rune)'s live ⌥⇧⌘K knobs: every panel group with each knob's kind, current value, default, range or choices, and whether it is modified. Reads the running window, so it is what the person sees.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "group": { "type": "string", "description": "Only this panel group (case-insensitive), e.g. \"Global\", \"Experimental\", \"Timeline\"." },
-                    "query": { "type": "string", "description": "Only knobs whose group, name, label or description contains this text (case-insensitive)." },
-                    "modifiedOnly": { "type": "boolean", "description": "Only knobs moved off their default (default false)." }
-                },
-                "additionalProperties": false
-            }),
+            schema(KNOBS_LIST_SCHEMA),
         ),
         McpTool::new(
             "knobs_set",
             "Set OpenCode (Rune)'s live ⌥⇧⌘K knobs by name, the same ones the panel edits: numbers are clamped to their range, switches take true/false, and choices take a label or a 0-based index. Each change persists, syncs Settings-mirrored experiments and readable tables, and repaints exactly as a click in the panel does.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "changes": {
-                        "type": "array",
-                        "minItems": 1,
-                        "description": "One entry per knob to move.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "group": { "type": "string", "description": "The knob's panel group, when its name appears in more than one." },
-                                "name": { "type": "string", "description": "The knob's name as knobs_list reports it, or its panel label." },
-                                "value": {
-                                    "type": ["number", "boolean", "string"],
-                                    "description": "A number within the knob's range, true/false for a switch, or a choice's label or 0-based index."
-                                }
-                            },
-                            "required": ["name", "value"],
-                            "additionalProperties": false
-                        }
-                    }
-                },
-                "required": ["changes"],
-                "additionalProperties": false
-            }),
+            schema(KNOBS_SET_SCHEMA),
         ),
         McpTool::new(
             "knobs_reset",
             "Reset one OpenCode (Rune) live knob, every knob in a group, or all knobs to their defaults, saving and repainting as the panel's Reset does.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "group": { "type": "string", "description": "The group to reset, or the group name is in." },
-                    "name": { "type": "string", "description": "One knob's name or panel label." },
-                    "all": { "type": "boolean", "description": "Reset every knob in every group (default false)." }
-                },
-                "additionalProperties": false
-            }),
+            schema(KNOBS_RESET_SCHEMA),
         ),
     ]);
     list.extend([
         McpTool::new(
             "settings_get",
             "Read OpenCode (Rune)'s live allowlisted settings as structured JSON, with effective defaults populated and non-local server scopes redacted. Pass section to get one dot-separated key path alone.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "section": { "type": "string", "description": "Return just this dot-separated key path of the live settings, e.g. \"appearance\" or \"workspaces.startIn\"." }
-                },
-                "additionalProperties": false
-            }),
+            schema(SETTINGS_GET_SCHEMA),
         ),
         McpTool::new(
             "settings_set",
             "Change OpenCode (Rune)'s settings with a JSON merge patch of settings_get's writable keys, through the same path Settings' pages use, so saving and live window updates follow. Pass null for \"language\" to reset to system default. Permission approval policy (\"permissions\"), keyboard shortcuts (\"keybinds\", \"terminal.leaderKey\"), credentials, and remote server addresses cannot be written.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "patch": {
-                        "type": "object",
-                        "minProperties": 1,
-                        "description": "Writable settings keys from settings_get and their new values; a nested object merges into the live value."
-                    }
-                },
-                "required": ["patch"],
-                "additionalProperties": false
-            }),
+            schema(SETTINGS_SET_SCHEMA),
         ),
     ]);
     list
@@ -289,7 +247,7 @@ fn validate_patch_sections(patch: &Map<String, Value>) -> Result<(), String> {
     }
     if let Some(last_used) = patch.get("workspaces").and_then(|w| w.get("lastUsed")) {
         let Some(entries) = last_used.as_object() else {
-            return Err("workspaces.lastUsed: expected an object mapping local project keys to \"default\" or \"workspace\".".to_owned());
+            return Err("workspaces.lastUsed: expected an object mapping local project keys to \"default\", \"workspace\" or a worktree path.".to_owned());
         };
         for key in entries.keys() {
             if !is_local_project_key(key) {

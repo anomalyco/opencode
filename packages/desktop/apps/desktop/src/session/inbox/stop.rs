@@ -14,6 +14,7 @@ use opencode_runtime::machines::stop::{Effect, Event, Readiness, StopMachine};
 use rune::machine::Attempt;
 use serde_json::json;
 
+use crate::send_failed::State as SendState;
 use crate::{App, Route, Source};
 
 /// How long the fixture's server takes to confirm one.
@@ -71,29 +72,75 @@ impl App {
         // The fixture and the storybook answer as a server would, a little later.
         let fixture = self.fixture_run.stage.is_some() || matches!(*self.source, Source::Fixture);
         let now = *self.now_ms;
+        if let Some((prompt, already_started)) = self.in_flight_prompt_to_hold(&sid, fixture) {
+            self.stops.step(&sid, Event::Hold {
+                now,
+                prompt: Some(prompt),
+                started: already_started.then_some(now),
+            });
+            if already_started && rune::Tracked::untracked(&self.running).contains(&sid) {
+                self.running.remove(&sid);
+            }
+            self.tail_moves(&sid);
+            crate::speech::note_stopping(self, &sid);
+            crate::windows::peer::touch(self);
+            return;
+        }
         let prompt = self.transcripts.get(&sid).and_then(|t| t.messages.iter().rev().find_map(|m| match m {
             Message::User { id, .. } => Some(id.clone()),
             _ => None,
         }));
         for effect in self.stops.step(&sid, Event::Pressed { now, prompt }) {
             let Effect::Interrupt(attempt) = effect else { continue };
-            let asked = if fixture {
-                self.fixture_interrupt(&sid);
-                true
-            } else {
-                let ticket = Ticket { kind: TicketKind::Stop, session: sid.clone(), attempt: attempt.0 };
-                self.write(Write::Tracked { ticket, write: Box::new(Write::Interrupt(sid.clone())) })
-            };
-            if asked {
-                self.running.remove(&sid);
-                // Working goes and the turn's actions turn back to Send: glide them.
-                self.tail_moves(&sid);
-            } else {
-                self.stops.step(&sid, Event::Forgotten);
-            }
+            self.send_interrupt(&sid, attempt, fixture);
         }
         if fixture {
             self.wake_at_playback();
+        }
+    }
+
+    /// Returns `(prompt_id, already_started)` when an unpromoted idle send (checked first so a
+    /// pending follow-up steer or `execution.started` cannot bypass the hold) is still `Sending`
+    /// or `Accepted`, or — when none is tracked — when `sid` is idle and its last settled user
+    /// prompt is still `Sending` or `Accepted`.
+    fn in_flight_prompt_to_hold(&mut self, sid: &str, fixture: bool) -> Option<(String, bool)> {
+        if fixture {
+            return None;
+        }
+        let running = self.running.contains(sid);
+        if let Some(idle_pid) = rune::Tracked::untracked(&self.stops).idle_send(sid).map(str::to_owned) {
+            if matches!(self.unsent.state(&idle_pid), Some(SendState::Sending | SendState::Accepted)) {
+                return Some((idle_pid, running));
+            }
+            self.stops.clear_idle_send(sid, Some(&idle_pid));
+        }
+        if !running
+            && !self.inbox_busy(sid)
+            && let Some(Message::User { id, .. }) = self.last_settled_for(sid)
+            && matches!(self.unsent.state(id), Some(SendState::Sending | SendState::Accepted))
+        {
+            return Some((id.clone(), false));
+        }
+        None
+    }
+
+    fn send_interrupt(&mut self, sid: &str, attempt: Attempt, fixture: bool) {
+        let asked = if fixture {
+            self.fixture_interrupt(sid);
+            true
+        } else {
+            let ticket = Ticket { kind: TicketKind::Stop, session: sid.to_owned(), attempt: attempt.0 };
+            self.write(Write::Tracked { ticket, write: Box::new(Write::Interrupt(sid.to_owned())) })
+        };
+        if asked {
+            if rune::Tracked::untracked(&self.running).contains(sid) {
+                self.running.remove(sid);
+            }
+            // Working goes and the turn's actions turn back to Send: glide them.
+            self.tail_moves(sid);
+            crate::speech::note_stopping(self, sid);
+        } else {
+            self.stops.step(sid, Event::Forgotten);
         }
     }
 
@@ -187,9 +234,62 @@ pub fn acknowledged(s: &mut App, sid: &str, attempt: u32, interrupted: bool) {
     }
 }
 
-/// The server ended `sid`'s run.
+/// The server ended `sid`'s run. Drops a started hold only when its prompt is no longer
+/// `Sending` or `Accepted`, so an unrelated subagent execution ending cannot discard the hold.
 pub fn confirmed(s: &mut App, sid: &str) {
+    let drop_pid = {
+        let stops = rune::Tracked::untracked(&s.stops);
+        if stops.has_started_hold(sid)
+            && stops.held_prompt(sid).is_none_or(|pid| {
+                !matches!(
+                    rune::Tracked::untracked(&s.unsent).state(pid),
+                    Some(SendState::Sending | SendState::Accepted),
+                )
+            })
+        {
+            Some(stops.held_prompt(sid).map(str::to_owned))
+        } else {
+            None
+        }
+    };
+    if let Some(pid) = drop_pid {
+        s.stops.step(sid, Event::SendFailed);
+        if let Some(pid) = pid.as_deref() {
+            s.stops.clear_idle_send(sid, Some(pid));
+        }
+        s.tail_moves(sid);
+        crate::windows::peer::touch(s);
+        return;
+    }
     s.stops.step(sid, Event::Confirmed);
+}
+
+/// Sends a held stop's interrupt once its matching in-flight prompt is promoted.
+pub(crate) fn send_settled(s: &mut App, sid: &str, prompt_id: &str) {
+    if rune::Tracked::untracked(&s.stops).has_idle_send(sid, Some(prompt_id)) {
+        s.stops.clear_idle_send(sid, Some(prompt_id));
+    }
+    if !rune::Tracked::untracked(&s.stops).holding(sid, prompt_id) {
+        return;
+    }
+    let now = *s.now_ms;
+    for effect in s.stops.step(sid, Event::SendSettled { now }) {
+        let Effect::Interrupt(attempt) = effect else { continue };
+        s.send_interrupt(sid, attempt, false);
+    }
+}
+
+/// Drops a held stop silently when its in-flight prompt is definitely rejected, cancelled, or never sent.
+pub(crate) fn send_failed(s: &mut App, sid: &str, prompt_id: &str) {
+    if rune::Tracked::untracked(&s.stops).has_idle_send(sid, Some(prompt_id)) {
+        s.stops.clear_idle_send(sid, Some(prompt_id));
+    }
+    if !rune::Tracked::untracked(&s.stops).holding(sid, prompt_id) {
+        return;
+    }
+    s.stops.step(sid, Event::SendFailed);
+    s.tail_moves(sid);
+    crate::windows::peer::touch(s);
 }
 
 /// Stop `attempt`'s interrupt failed (`Incoming::Settled`): when it's still the session's stop,
@@ -217,13 +317,31 @@ pub fn poll(s: &mut App) -> bool {
     let (due, closing) = stops.due_and_closing(now);
     let mut late = false;
     for sid in due {
+        let held_prompt = rune::Tracked::untracked(&s.stops).held_prompt(&sid).map(str::to_owned);
         for effect in s.stops.step(&sid, Event::Due { now }) {
-            if effect == (Effect::Resume { failed: false }) {
-                late = true;
-                s.running.insert(sid.clone());
-                s.tail_moves(&sid);
-                let why = if crate::reconnect::down(s) { opencode_i18n::t!("rune.stop.unreachable") } else { opencode_i18n::t!("rune.stop.unconfirmed") };
-                crate::status_toast::fail(s, why, "");
+            match effect {
+                Effect::Resume { failed: false } => {
+                    late = true;
+                    s.running.insert(sid.clone());
+                    s.tail_moves(&sid);
+                    let why = if crate::reconnect::down(s) { opencode_i18n::t!("rune.stop.unreachable") } else { opencode_i18n::t!("rune.stop.unconfirmed") };
+                    crate::status_toast::fail(s, why, "");
+                }
+                Effect::HoldExpired => {
+                    late = true;
+                    s.tail_moves(&sid);
+                    let still_in_flight = held_prompt.as_deref().is_some_and(|pid| {
+                        matches!(
+                            rune::Tracked::untracked(&s.unsent).state(pid),
+                            Some(SendState::Sending | SendState::Accepted | SendState::Unconfirmed),
+                        )
+                    });
+                    if still_in_flight {
+                        let why = if crate::reconnect::down(s) { opencode_i18n::t!("rune.stop.unreachable") } else { opencode_i18n::t!("rune.stop.unconfirmed") };
+                        crate::status_toast::fail(s, why, "");
+                    }
+                }
+                Effect::Interrupt(_) | Effect::Resume { failed: true } => {}
             }
         }
     }

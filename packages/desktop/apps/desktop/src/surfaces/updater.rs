@@ -8,19 +8,23 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub use opencode_feature_updater::{
     BuildInfo, DiagnosticSnapshot, Polled, StateView, Updater, UpdaterConfig, UpdaterHost,
-    arm_relaunch_on_quit, diagnostic_snapshot, finish_quit, handoff_quit, installs_on_quit, poll,
-    poll_owed, read_store_diagnostic_with, shared_enabled, supports_install_on_quit,
+    arm_relaunch_on_quit, diagnostic_snapshot, finish_quit, flush_quit_timing, handoff_quit,
+    installs_on_quit, mark_quit_timing, mark_quit_timing_once, poll, poll_owed,
+    read_store_diagnostic_with, shared_enabled, supports_install_on_quit, wake_seq,
 };
 
-#[cfg(target_arch = "wasm32")]
-pub fn shared_enabled() -> bool {
-    false
-}
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub(crate) fn has_pending_wake() -> bool { opencode_feature_updater::has_pending_wake() || PENDING_DIALOG_INSTALL.load(std::sync::atomic::Ordering::Acquire) }
 
 #[cfg(target_arch = "wasm32")]
-pub fn supports_install_on_quit(_: &App) -> bool {
-    false
-}
+pub fn shared_enabled() -> bool { false }
+#[cfg(target_arch = "wasm32")]
+pub fn supports_install_on_quit(_: &App) -> bool { false }
+#[cfg(target_arch = "wasm32")]
+pub fn wake_seq() -> u64 { 0 }
+#[cfg(target_arch = "wasm32")]
+pub fn handoff_quit() -> bool { false }
 
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Feature, KernelBuilder};
@@ -220,6 +224,7 @@ pub fn check_with_dialog(s: &mut App) {
                         let _guard = guard;
                         if dialog::confirm(&ready_title, &body, &restart_label, &later_label) {
                             PENDING_DIALOG_INSTALL.store(true, Ordering::Release);
+                            opencode_feature_updater::note_wake();
                             if let Some(w) = waker {
                                 w();
                             }
@@ -233,6 +238,7 @@ pub fn check_with_dialog(s: &mut App) {
                         let _guard = guard;
                         if dialog::confirm(&avail_title, &body, &download_label, &later_label) {
                             PENDING_DIALOG_INSTALL.store(true, Ordering::Release);
+                            opencode_feature_updater::note_wake();
                             if let Some(w) = waker {
                                 w();
                             }
@@ -259,23 +265,14 @@ thread_local! {
     static INSTALL_ON_QUIT_STORE_VER: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(serde::Deserialize)]
-struct EnabledPref {
-    enabled: Option<bool>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn parse_enabled_obj(raw: &str) -> Option<bool> {
-    serde_json::from_str::<EnabledPref>(raw).ok()?.enabled
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn parse_bool_pref(raw: &str) -> Option<bool> {
     match raw.trim_matches([' ', '\t', '\n', '\r']) {
         "true" => Some(true),
         "false" => Some(false),
-        trimmed => parse_enabled_obj(trimmed),
+        trimmed if trimmed.starts_with('{') => {
+            serde_json::from_str::<serde_json::Value>(trimmed).ok()?.as_object()?.get("enabled")?.as_bool()
+        }
+        _ => None,
     }
 }
 
@@ -459,6 +456,7 @@ pub(crate) fn menu_item() -> MenuItem {
 }
 
 /// The words of the app menu's `item`; `None` keeps the plugin's own (Check for Updates…).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn menu_label(item: &MenuItem) -> Option<String> {
     Some(match item {
         MenuItem::Check => return None,
@@ -470,15 +468,16 @@ pub(crate) fn menu_label(item: &MenuItem) -> Option<String> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn sanitize_label(raw: &str) -> String {
     raw.trim().chars().filter(|c| !c.is_control()).take(64).collect()
 }
 
 /// The app menu's Check for Updates… item was chosen: Restart to Update installs, Download
 /// Update opens the download, and the rest checks or brings the check's toast back.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run_menu(s: &mut App) {
     match menu_item() {
-        #[cfg(not(target_arch = "wasm32"))]
         MenuItem::Restart(_) | MenuItem::Download(_) if !opencode_feature_updater::is_suppressed() => progress::install(s),
         _ => check_with_dialog(s),
     }
@@ -502,23 +501,67 @@ pub(crate) fn pending_version_untracked(s: &App) -> Option<String> {
     }
 }
 
-/// Whether the updater's window half still needs to run its startup What's New check for this
-/// build version (`plugins/updater/init.js` `seen` vs `App.Version`). Once `seen.version`
-/// matches `build_version()`, the window half has zero launch work and stays dormant until an
-/// update becomes pill-visible/installed, Settings opens, or a manual check runs.
-pub(crate) fn needs_whats_new() -> bool {
-    #[derive(serde::Deserialize)]
-    struct SeenPref {
-        version: Option<String>,
+/// Mirrors `whatsnew.isDevVersion` in `plugins/updater/whatsnew.js`.
+fn is_dev_version(version: &str) -> bool {
+    let trimmed = version.trim();
+    let stripped = trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed);
+    if stripped.is_empty() { return false; }
+    let lower = stripped.to_ascii_lowercase();
+    if lower.strip_prefix("0.0.0").is_some_and(|r| r.is_empty() || r.starts_with(['-', '~'])) {
+        return true;
     }
-    let version = build_version().trim();
-    if version.is_empty() {
-        return false;
-    }
-    let seen = crate::plugin_host::stores::text("updater", "plugin.updater", "seen")
-        .and_then(|raw| serde_json::from_str::<SeenPref>(&raw).ok()?.version);
-    seen.as_deref().map(str::trim) != Some(version)
+    let bytes = lower.as_bytes();
+    let sep = |b: u8| matches!(b, b'-' | b'.' | b'~' | b'+');
+    ["dev", "alpha", "canary", "nightly"].into_iter().any(|tag| {
+        let mut start = 0;
+        while let Some(rel) = lower[start..].find(tag) {
+            let i = start + rel;
+            if (i == 0 || sep(bytes[i - 1]))
+                && bytes.get(i + tag.len()).is_none_or(|&b| sep(b) || b.is_ascii_digit())
+            {
+                return true;
+            }
+            start = i + 1;
+        }
+        false
+    })
 }
+
+fn whats_new_needed(settle: bool) -> bool {
+    let version = build_version().trim();
+    if version.is_empty() { return false; }
+    if !crate::plugin_host::stores::answers_for("updater") { return true; }
+    let raw = crate::plugin_host::stores::text("updater", "plugin.updater", "seen");
+    let parsed = raw.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+    let obj = parsed.as_ref().and_then(serde_json::Value::as_object);
+    let prev_ver = obj.and_then(|o| o.get("version")).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    if prev_ver == Some(version) { return false; }
+    let notes_on = crate::plugin_host::stores::text("updater", "plugin.updater", "releaseNotes")
+        .and_then(|s| parse_bool_pref(&s))
+        .unwrap_or(true);
+    if prev_ver.is_some() && notes_on && build_channel() != "dev" && !is_dev_version(version) {
+        return true;
+    }
+    if settle {
+        let json = match obj.and_then(|o| o.get("tag")).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            Some(tag) => serde_json::json!({ "version": version, "tag": tag }).to_string(),
+            None => serde_json::json!({ "version": version }).to_string(),
+        };
+        if crate::plugin_host::stores::set("plugin.updater", "seen", json) {
+            crate::plugin_host::services::store::store_changed("updater", "seen");
+        }
+    }
+    false
+}
+
+/// Read-only check for whether the updater's window half still needs to fetch What's New
+/// (`seen` vs `App.Version`), mirroring `plugins/updater/init.js`.
+pub(crate) fn needs_whats_new() -> bool { whats_new_needed(false) }
+
+/// Like [`needs_whats_new`], and when `plugin.updater` is hydrated on a no-fetch path (first run,
+/// release notes off, `dev` channel, or dev/prerelease version), writes `seen` natively
+/// (preserving any non-empty `tag`) so an enabled dormant `updater` stays at `Wait::FirstUse`.
+pub(crate) fn settle_whats_new() -> bool { whats_new_needed(true) }
 
 /// Running version shown in Settings › About (bundle version once reported, else build version).
 pub(crate) fn display_version(s: &App) -> String {
@@ -546,11 +589,8 @@ pub mod apply {
         super::init();
         #[cfg(windows)]
         {
-            // The helper is the new version's own executable (a hard link to it): what it reads of
-            // itself while it waits for the old version to exit is in memory when it starts the new one.
-            if std::env::args().nth(1).as_deref() == Some("--apply-update") {
-                rune::handoff::warm_image_pages();
-            }
+            // Leave standby image warming to `rune-update`'s supervisor; premature unchunked
+            // `PrefetchVirtualMemory` here stalls helper entry / exit wait by ~150-207 ms on Windows.
             opencode_feature_updater::apply::run_if_asked_with(crate::dirs::data, crate::launch::product);
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -727,21 +767,16 @@ impl Feature<App> for UpdaterFeature {
                 });
             }
             let polled = poll(s, tx);
-            if polled != Polled::Unchanged {
-                progress::changed(s, tx);
-            }
+            if polled == Polled::Changed && handoff_quit() { return true; }
+            if polled != Polled::Unchanged { progress::changed(s, tx); }
             // Only the view or an answer moves what plugins hear: progress stays with the toast,
             // the pill and Settings › Updates.
             if polled == Polled::Changed {
                 let state = state_record(s);
                 let mut notice = s.kernel.slots.untracked(&UPDATER_NOTICE).clone();
                 let effect = step_installed_notice(&mut notice, InstalledNoticeEvent::StateChanged(state.as_ref()));
-                if notice != *s.kernel.slots.untracked(&UPDATER_NOTICE) {
-                    *s.kernel.slots.get_mut(&UPDATER_NOTICE) = notice;
-                }
-                if effect == InstalledNoticeEffect::Wake {
-                    crate::plugin_host::notify_updater_state_changed(s, tx);
-                }
+                if notice != *s.kernel.slots.untracked(&UPDATER_NOTICE) { *s.kernel.slots.get_mut(&UPDATER_NOTICE) = notice; }
+                if effect == InstalledNoticeEffect::Wake { crate::plugin_host::notify_updater_state_changed(s, tx); }
             }
             polled != Polled::Unchanged
         });

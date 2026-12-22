@@ -21,6 +21,7 @@
 //!   entries, at launch and in a launch handed to the running app, until Rune's own list replaces it.
 
 use rune::Tx;
+#[cfg(not(target_arch = "wasm32"))]
 use rune::machine::Effects;
 
 mod dialog;
@@ -30,22 +31,27 @@ mod session;
 #[cfg(windows)]
 mod task;
 
-pub(crate) use dialog::{asking, decline_current, dialog, key};
+pub(crate) use dialog::{asking, decline_current, decline_current_ready, dialog, dialog_ready, key};
 pub(crate) use session::LOOKUPS;
+#[cfg(not(target_arch = "wasm32"))]
 use session::{open_session, poll_session_lookups};
 #[cfg(windows)]
 pub(crate) use task::{open_args, take_startup};
 #[cfg(not(target_arch = "wasm32"))]
 use parse::{Jump, console_return, jump, project};
 
+use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::Source;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::reconnect::ServerId;
-use crate::{App, Source};
 
 /// Overlay stack identifier for the deep-link folder confirmation dialog.
 pub const DEEP_LINK_OVERLAY_ID: &str = "dialog.deep_link_open";
 
 /// A folder link waiting for confirmation or for its server: the folder an `open-project` /
 /// `new-session` link names, on the app's own server (`FolderDeepLink`, `machine.ts:8-10`).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
     pub server: ServerId,
@@ -55,6 +61,7 @@ pub struct Queued {
 }
 
 /// Incoming deep link routed through the delivery machine (`DeepLink`, `machine.ts:8-14`).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeepLink {
     Folder(Queued),
@@ -62,12 +69,14 @@ pub enum DeepLink {
 }
 
 /// Explicit confirmation phase for incoming folder deep links (`deep-links/machine.ts:16-23`).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeepLinkConfirm {
     Idle { attempt: u64 },
     Asking { attempt: u64, link: Queued, queued: Vec<Queued> },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for DeepLinkConfirm {
     fn default() -> Self {
         Self::Idle { attempt: 0 }
@@ -77,6 +86,7 @@ impl Default for DeepLinkConfirm {
 /// Links the system handed the app: folder links confirm one at a time, while session links
 /// bypass confirmation; both wait until the window and server are ready (`machine.ts`,
 /// `opencode#65803`, `opencode#64180`).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeepLinks {
     confirm: DeepLinkConfirm,
@@ -87,6 +97,7 @@ pub struct DeepLinks {
 }
 
 /// A `new-session` link's prompt on its way to the session the link opens.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq)]
 struct Pending {
     dir: String,
@@ -97,6 +108,7 @@ struct Pending {
     before: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub enum DeepLinkEvent {
     Received(DeepLink),
     Accepted { attempt: u64 },
@@ -105,6 +117,7 @@ pub enum DeepLinkEvent {
     Ready { server: ServerId },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeepLinkEffect {
     /// The window comes forward, as Desktop's `window.focus` command.
@@ -115,6 +128,7 @@ pub enum DeepLinkEffect {
     OpenSession { session_id: String },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DeepLinks {
     /// Approximate heap bytes owned by queued/asking deep links and pending prompt handoffs.
     #[cfg(feature = "perf-monitor")]
@@ -151,7 +165,13 @@ impl DeepLinks {
         total
     }
 
+    #[inline]
     pub fn step(&mut self, event: DeepLinkEvent, ready: impl Fn(&str) -> bool) -> Effects<DeepLinkEffect> {
+        self.step_inner(event, &ready)
+    }
+
+    #[inline(never)]
+    fn step_inner(&mut self, event: DeepLinkEvent, ready: &dyn Fn(&str) -> bool) -> Effects<DeepLinkEffect> {
         let mut effects = Effects::none();
         match event {
             DeepLinkEvent::Received(DeepLink::Folder(link)) => {
@@ -233,6 +253,7 @@ impl DeepLinks {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn advance_confirm(attempt: u64, mut queued: Vec<Queued>) -> DeepLinkConfirm {
     if queued.is_empty() {
         DeepLinkConfirm::Idle { attempt }
@@ -363,11 +384,8 @@ fn run_jump(s: &mut App, jump: Jump, tx: &mut Tx) {
     }
 }
 
-/// `App::on_open_url`: browsers deliver query parameters via `apps/web`, never OS URL schemes.
-#[cfg(target_arch = "wasm32")]
-pub fn open(_: &mut App, _: &str, _: &mut Tx) {}
-
 /// Whether any incoming deep link, prompt handoff, session lookup, or jump-list task is pending.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_pending(s: &App) -> bool {
     if s.services.deep_links.is_waiting()
         || s.services.deep_links.asking().is_some()
@@ -375,7 +393,6 @@ pub(crate) fn has_pending(s: &App) -> bool {
     {
         return true;
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if s.kernel.slots.try_untracked(&LOOKUPS).is_some_and(session::SessionLookups::is_active) {
         return true;
     }
@@ -388,7 +405,13 @@ pub(crate) fn has_pending(s: &App) -> bool {
 
 /// Opens accepted links waiting for a server once it connects (from `poll`), and completes
 /// in-flight cross-server session deep-link probes.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn drain(s: &mut App, tx: &mut Tx) -> bool {
+    (crate::location_missing::split::eager_module().deep_links_drain)(s, tx)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn drain_ready(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = type_prompt(s) | poll_session_lookups(s, tx);
     #[cfg(windows)]
     {
@@ -407,16 +430,17 @@ pub fn drain(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run(s: &mut App, effects: Effects<DeepLinkEffect>, tx: &mut Tx) -> bool {
     let mut changed = false;
     for effect in effects {
         match effect {
-            #[cfg(not(target_arch = "wasm32"))]
             DeepLinkEffect::Focus if s.live() => rune_notify::bring_to_front(),
             DeepLinkEffect::Focus => {}
             DeepLinkEffect::Open { server, dir, prompt } => {
+                let key = opencode_kit::servers::ServerKey::new(&server);
                 s.close_settings();
-                crate::servers::runtime::switch(s, &opencode_kit::servers::ServerKey::new(&server));
+                crate::servers::runtime::switch(s, &key);
                 let before = match &*s.route {
                     crate::Route::Session { id, .. } => Some(id.clone()),
                     _ => None,
@@ -444,6 +468,7 @@ fn server_of(_: &App) -> Option<ServerId> {
 /// The servers the window has a half of that can take writes, gated on restore hydration in live
 /// mode so links opened at startup aren't replaced when saved tabs hydrate
 /// (`packages/app/src/shell/deep-links/deep-links.tsx:35-42`, `opencode#64180`).
+#[cfg(not(target_arch = "wasm32"))]
 fn ready_servers(s: &mut App) -> Vec<ServerId> {
     if s.live() && !s.kernel.slots.get(&crate::restore::RESTORE).hydrated() {
         return Vec::new();
@@ -455,6 +480,7 @@ fn ready_servers(s: &mut App) -> Vec<ServerId> {
 /// A `new-session` link's prompt goes into the composer of the session it opened, once that
 /// session shows (the project opens through the server first). Dropped after 30 s, or when the
 /// composer already holds something.
+#[cfg(not(target_arch = "wasm32"))]
 fn type_prompt(s: &mut App) -> bool {
     let Some(Pending { dir, prompt, at, before }) = s.services.deep_links.prompt.clone() else { return false };
     if *s.clock - at > 30.0 {
@@ -473,6 +499,72 @@ fn type_prompt(s: &mut App) -> bool {
     *s.composer = rune::TextEdit::new(prompt);
     true
 }
+
+/// Links the system handed the app (always empty on `wasm32`, where browsers deliver query
+/// parameters via `apps/web` rather than OS URL schemes).
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeepLinks;
+
+#[cfg(all(target_arch = "wasm32", any(feature = "perf-monitor", rune_wasm_split)))]
+impl DeepLinks {
+    #[cfg(feature = "perf-monitor")]
+    #[inline]
+    pub(crate) const fn estimated_bytes(&self) -> usize {
+        0
+    }
+
+    #[cfg(rune_wasm_split)]
+    #[inline]
+    pub(crate) const fn has_waiting_or_prompt(&self) -> bool {
+        false
+    }
+}
+
+/// `App::on_open_url`: browsers deliver query parameters via `apps/web`, never OS URL schemes.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn open(_: &mut App, _: &str, _: &mut Tx) {}
+
+/// Whether any incoming deep link, prompt handoff, session lookup, or jump-list task is pending.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) const fn has_pending(_: &App) -> bool {
+    false
+}
+
+/// Opens accepted links waiting for a server once it connects (no-op on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn drain(_: &mut App, _: &mut Tx) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn drain_ready(_: &mut App, _: &mut Tx) -> bool {
+    false
+}
+
+// Keep `location_missing::split`'s `composer_guards` vtable fields and split-only lazy helpers
+// referenced on `wasm32` without editing `location_missing/split/*` (zero runtime code).
+#[cfg(target_arch = "wasm32")]
+const _: () = {
+    fn keep_vtable(m: crate::location_missing::split::ComposerGuardsModule) {
+        let _dialog = m.deep_links_dialog;
+        let _decline = m.deep_links_decline_current;
+        let _drain = m.deep_links_drain;
+    }
+    let _keep = keep_vtable;
+};
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+const _: () = {
+    let _pending = crate::location_missing::split::lazy::has_pending_deep_link;
+    let _drain = crate::location_missing::split::lazy::request_deep_links_drain;
+    let _dialog = crate::location_missing::split::lazy::render_deep_link_dialog;
+    let _allowed = crate::location_missing::split::lazy::server_key_allowed;
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod scenes {

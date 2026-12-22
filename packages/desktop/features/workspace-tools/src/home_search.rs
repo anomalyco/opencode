@@ -5,6 +5,7 @@
 //! - ↑ / ↓ step through matching rows, ↩ opens the highlighted session, Esc clears and blurs; a
 //!   press outside the search clears it too, while Tab only moves focus on.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use opencode_kit::async_task::AsyncLatest;
@@ -13,7 +14,7 @@ use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::{Highlight, cycle};
 use rune::machine::Attempt;
-use rune::{Key, KeyEvent, TextEdit, Tx, Waker};
+use rune::{Key, KeyEvent, TextEdit, Tx, WakeKey, Waker};
 
 use crate::home_project_sessions::{SyncNeed, Target};
 use crate::remote_search::{RemoteSearch, RemoteTarget, RemoteTargetRef};
@@ -28,6 +29,26 @@ pub const HOME_SESSION_LIMIT: usize = 64;
 /// Per-directory index limit (`HOME_SESSION_INDEX_LIMIT = HOME_SESSION_LIMIT + SESSION_RECENT_LIMIT`,
 /// `packages/app/src/home/sessions/index.ts:18`, `global-sync/types.ts:46`).
 pub const HOME_SESSION_INDEX_LIMIT: usize = HOME_SESSION_LIMIT + 50;
+
+/// Unique even ASCII `WakeKey` (`b"hm_srch0"`, LSB `0`) for Home exact-ID lookup timeouts.
+const HOME_SEARCH_WAKE_KEY: WakeKey = WakeKey::new(0x686d_5f73_7263_6830);
+/// Unique even ASCII `WakeKey` (`b"hm_rmte0"`, LSB `0`) for Home remote title-search debounces.
+const HOME_REMOTE_WAKE_KEY: WakeKey = WakeKey::new(0x686d_5f72_6d74_6530);
+
+fn sync_wake(slot: &Cell<Option<f64>>, key: WakeKey, due: Option<f64>, tx: &mut Tx) {
+    if let Some(at) = due.filter(|d| d.is_finite()) {
+        let clock = tx.clock();
+        if slot.get().is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits()) {
+            return;
+        }
+        slot.set(Some(at));
+        tx.wake_at_key(key, at);
+        return;
+    }
+    if slot.take().is_some() {
+        tx.cancel_wake(key);
+    }
+}
 
 /// Whether a session title belongs to an automation folded away from Home's main list (`flow: …`).
 pub fn is_automation(title: &str) -> bool {
@@ -142,6 +163,8 @@ pub struct HomeSearch {
     pub project_sessions: crate::home_project_sessions::ProjectSessions,
     /// Debounced server-side title search across all sessions (`homeSessionSearchQuery`, `opencode#68892`).
     pub remote_search: crate::remote_search::RemoteSearch,
+    search_wake: Cell<Option<f64>>,
+    remote_wake: Cell<Option<f64>>,
 }
 
 impl Default for HomeSearch {
@@ -156,6 +179,8 @@ impl Default for HomeSearch {
             lookup: AsyncLatest::default(),
             project_sessions: crate::home_project_sessions::ProjectSessions::default(),
             remote_search: crate::remote_search::RemoteSearch::default(),
+            search_wake: Cell::new(None),
+            remote_wake: Cell::new(None),
         }
     }
 }
@@ -286,9 +311,8 @@ fn home_search_step(host: &mut dyn HomeSearchHost, event: Event<'_>, tx: &mut Tx
     }
     let hs = host.home_search_mut();
     hs.loaded = hs.search.exact().cloned().into_iter().collect();
-    if let Some(due) = hs.search.due() {
-        tx.wake_at(due);
-    }
+    sync_wake(&hs.search_wake, HOME_SEARCH_WAKE_KEY, hs.search.due(), tx);
+    sync_wake(&hs.remote_wake, HOME_REMOTE_WAKE_KEY, hs.remote_search.due(), tx);
 }
 
 /// A person's root sessions Home lists for `selected` project, newest first: at most
@@ -353,15 +377,18 @@ pub fn home_search_results<'a>(host: &'a dyn HomeSearchHost, selected: Option<&P
             }
         }
     }
-    // Then the sessions only their messages match (full text), each with its line of context.
+    // Then the sessions full text found, each with its line of context: any whose title holds the
+    // query ahead of those only their messages match.
+    let mut text_only: Vec<&'a SessionInfo> = Vec::new();
     for r in host.fulltext_home_rows() {
-        if !records.iter().any(|s| s.id == r.session)
+        if !records.iter().chain(&text_only).any(|s| s.id == r.session)
             && let Some(s) = host.search_session(&r.session).or(r.fallback.as_ref())
             && selected.is_none_or(|proj| host.session_in_project(s, proj))
         {
-            records.push(s);
+            if fold.fold(&s.title).contains(&needle) { records.push(s) } else { text_only.push(s) }
         }
     }
+    records.extend(text_only);
     match host
         .home_search()
         .search
@@ -446,22 +473,25 @@ pub fn home_search_key(host: &mut dyn HomeSearchHost, ev: &KeyEvent, tx: &mut Tx
             return true;
         }
     }
-    if !m.alt && !m.cmd && !m.ctrl && home_search_open(host) {
-        let selected = host.home_selected().cloned();
-        let ids: Vec<String> = home_search_results(host, selected.as_ref()).into_iter().map(|s| s.id.to_string()).collect();
-        match ev.key {
-            Key::Down | Key::Up if !m.shift && !ids.is_empty() => {
-                let active = home_search_active(host, &ids);
-                let from = ids.iter().position(|id| Some(id) == active.as_ref());
-                let next = cycle(ids.len(), from, if ev.key == Key::Down { 1 } else { -1 });
-                let picked = ids[next].clone();
-                host.home_search_mut().activate(picked.clone());
-                host.prefetch_session(&picked);
-                tx.instant();
-                tx.scroll_into_view_in("home-search-list", format!("sr-{picked}"));
-                return true;
-            }
-            Key::Enter if !m.shift => {
+    if home_search_open(host) {
+        let nav_step = opencode_ui::popover::nav_step_tx(ev, false, tx);
+        let is_enter = !m.alt && !m.cmd && !m.ctrl && !m.shift && ev.key == Key::Enter;
+        if nav_step.is_some() || is_enter {
+            let selected = host.home_selected().cloned();
+            let ids: Vec<String> = home_search_results(host, selected.as_ref()).into_iter().map(|s| s.id.to_string()).collect();
+            if let Some(step) = nav_step {
+                if !ids.is_empty() {
+                    let active = home_search_active(host, &ids);
+                    let from = ids.iter().position(|id| Some(id) == active.as_ref());
+                    let next = cycle(ids.len(), from, step);
+                    let picked = ids[next].clone();
+                    host.home_search_mut().activate(picked.clone());
+                    host.prefetch_session(&picked);
+                    tx.instant();
+                    tx.scroll_into_view_in("home-search-list", format!("sr-{picked}"));
+                    return true;
+                }
+            } else {
                 if let Some(id) = home_search_active(host, &ids) {
                     if host.session(&id).is_none()
                         && let Some(ses) = host
@@ -478,7 +508,6 @@ pub fn home_search_key(host: &mut dyn HomeSearchHost, ev: &KeyEvent, tx: &mut Tx
                 }
                 return true;
             }
-            _ => {}
         }
     }
     host.handle_fallback_key(ev, tx)
@@ -527,9 +556,15 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
             home_search_step(host, Event::Closed, tx);
             host.home_search_mut().search = Search::default();
         }
+        let hs = host.home_search();
+        sync_wake(&hs.search_wake, HOME_SEARCH_WAKE_KEY, None, tx);
+        sync_wake(&hs.remote_wake, HOME_REMOTE_WAKE_KEY, None, tx);
         return changed;
     }
     if host.settings_open() {
+        let hs = host.home_search();
+        sync_wake(&hs.search_wake, HOME_SEARCH_WAKE_KEY, None, tx);
+        sync_wake(&hs.remote_wake, HOME_REMOTE_WAKE_KEY, None, tx);
         return changed;
     }
     // Focus anywhere in the search keeps it open; leaving it by the keys keeps its text, a
@@ -643,9 +678,8 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
-    if let Some(d) = host.home_search().remote_search.due() {
-        tx.wake_at(d);
-    }
+    let hs = host.home_search();
+    sync_wake(&hs.remote_wake, HOME_REMOTE_WAKE_KEY, hs.remote_search.due(), tx);
     let needs_tick = plan.due.is_some_and(|d| now + 1e-9 >= d);
     if plan.scope.is_some() || needs_tick {
         let before = host.home_search().search.mark();
@@ -656,8 +690,8 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
             home_search_step(host, Event::Tick { now }, tx);
         }
         changed |= host.home_search().search.mark() != before;
-    } else if let Some(d) = plan.due {
-        tx.wake_at(d);
+    } else {
+        sync_wake(&host.home_search().search_wake, HOME_SEARCH_WAKE_KEY, plan.due, tx);
     }
     changed
 }

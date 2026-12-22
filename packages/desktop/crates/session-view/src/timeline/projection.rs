@@ -18,10 +18,12 @@ use opencode_kit::model::{self, Message, NoticeKind, Part, Transcript};
 
 mod assemble;
 mod host;
+mod iter;
 
-use self::assemble::{HeightsMeta, assemble};
+use self::assemble::{HeightsMeta, assemble, can_fill, next_first_step, prev_boundary};
 pub(super) use self::assemble::shifted;
 pub(super) use self::host::ProjectHost;
+pub use self::iter::ProjectionIter;
 use self::host::{Global, GlobalRef, Tail, TailRef, global_of, needs_host_waiting, tail_of};
 use super::lru::{OwnedSessionKey, SessionKey, SessionLru};
 use super::span::{self, Inputs, MsgIx, SpanOut};
@@ -30,8 +32,13 @@ use crate::TimelineHost;
 
 /// How many messages a span holds at least, above the newest.
 const SPAN: usize = 1500;
-/// How many messages the first build of a session projects, newest first: its first screens.
-const FIRST: usize = 300;
+/// Minimum messages the first build of a bottom-pinned session projects, newest first.
+pub(super) const FIRST: usize = 48;
+/// Ceiling on partial Frame-0 messages when consecutive turns collapse into very few rows.
+const FIRST_MAX: usize = 300;
+/// Minimum projected rows aimed for on Frame 0 so short or collapsed turns fill the viewport.
+const FIRST_ROWS: usize = 32;
+const _: () = assert!(FIRST > 0 && FIRST <= FIRST_MAX && SPAN > 0);
 
 /// Mutable turn-wide bounds and liveness shared across all chunks of a turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +61,7 @@ pub struct Projection {
     /// Per-turn `(start, end, live)` sorted ascending by `start`.
     pub(super) turns: Vec<TurnMeta>,
     older: bool,
+    pub(super) partial: bool,
     /// Which projection made the rows: a virtual list keeps the keys of the last commit given
     /// the same one (`El::virtual_rows_version`).
     pub generation: u64,
@@ -65,63 +73,6 @@ pub struct Projection {
     /// Row index strictly preceding the active turn's trailing open/streaming assistant step and
     /// `TurnTail`, extending `stamp_cache` eligibility to completed prefix rows inside a busy turn.
     pub stamp_settled_rows: usize,
-}
-
-impl Projection {
-    pub fn len(&self) -> usize { self.len }
-    pub fn is_empty(&self) -> bool { self.len == 0 }
-    pub fn iter(&self) -> impl Iterator<Item = &RowSpec> { (0..self.len).filter_map(|i| self.get(i)) }
-
-    pub fn get(&self, i: usize) -> Option<&RowSpec> {
-        self.seams.binary_search_by_key(&i, |(at, _)| *at).ok().map(|k| &*self.seams[k].1).or_else(|| self.base(i))
-    }
-
-    /// Last row whose key equals `key`, walking chunk slices and seam overrides directly in
-    /// reverse in `O(rows_visited)` without per-index binary searches.
-    pub(crate) fn rfind_key(&self, key: &str) -> Option<&RowSpec> {
-        let mut seam = self.seams.len();
-        for (chunk, &base) in self.spans.iter().zip(&self.starts).rev() {
-            let end = base + chunk.len();
-            while seam > 0 && self.seams[seam - 1].0 >= end {
-                seam -= 1;
-            }
-            if seam == 0 || self.seams[seam - 1].0 < base {
-                if let Some(row) = chunk.iter().rev().find(|r| r.key == key) {
-                    return Some(row);
-                }
-                continue;
-            }
-            for (off, row) in chunk.iter().enumerate().rev() {
-                let effective = if seam > 0 && self.seams[seam - 1].0 == base + off {
-                    seam -= 1;
-                    &*self.seams[seam].1
-                } else {
-                    row
-                };
-                if effective.key == key {
-                    return Some(effective);
-                }
-            }
-        }
-        None
-    }
-
-    /// Current `(end, live)` for the turn starting at message `start`, falling back to
-    /// `(default_end, default_live)` when absent.
-    #[inline]
-    pub fn turn_bounds(&self, start: usize, default_end: usize, default_live: bool) -> (usize, bool) {
-        if let Some(last) = self.turns.last() && last.start == start { return (last.end, last.live); }
-        match self.turns.binary_search_by_key(&start, |m| m.start) {
-            Ok(i) => (self.turns[i].end, self.turns[i].live),
-            Err(_) => (default_end, default_live),
-        }
-    }
-
-    /// Row `i` as its chunk projected it.
-    fn base(&self, i: usize) -> Option<&RowSpec> {
-        let k = self.starts.partition_point(|&s| s <= i).checked_sub(1)?;
-        self.spans[k].get(i - self.starts[k])
-    }
 }
 
 /// A span above the newest: its messages, their stamp, and its projected chunks/turns.
@@ -146,7 +97,7 @@ pub(super) struct Session {
     /// The first projected message's id: where it stands now says how many messages landed
     /// above it (an older page).
     pub(super) top: Option<String>,
-    fork_at: Option<usize>,
+    pub(super) fork_at: Option<usize>,
     pub(super) rows: Rc<Projection>,
     heights_generation: u64,
     /// Global [`WANTED`] stamp when this session was last built or completed.
@@ -167,7 +118,7 @@ pub(super) enum Fill {
 }
 
 impl Session {
-    fn top(&self) -> usize {
+    pub(super) fn top(&self) -> usize {
         self.spans.first().map_or(self.newest.0.start, |s| s.range.start)
     }
 
@@ -359,24 +310,30 @@ fn rebuild_projection_miss_cold(
 }
 
 /// A session's projection afresh: its newest span, then older ones, all of them, or (`partial`)
-/// until [`FIRST`] messages show, [`poll`] projecting the rest on the next frame.
+/// until at least [`FIRST`] messages and [`FIRST_ROWS`] rows show (capped at [`FIRST_MAX`]),
+/// [`poll`] projecting the rest on subsequent frames.
 #[inline(never)]
 fn first(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, global: Global, version: u64, tail: Tail, partial: bool) -> Session {
-    let messages = &t.messages[..inp.shown()];
-    let start = newest_start(t, inp.shown(), 0, inp.hint_footer);
-    let newest = (start..inp.shown(), span::project_with(host, t, inp, start..inp.shown(), true));
+    let shown = inp.shown();
+    let messages = &t.messages[..shown];
+    let start = newest_start(t, shown, 0, inp.hint_footer);
+    let newest = (start..shown, span::project_with(host, t, inp, start..shown, true));
     let mut spans = Vec::new();
+    let mut rows: usize = if partial { newest.1.chunks.iter().map(|c| c.len()).sum() } else { 0 };
     let mut top = start;
-    while top > 0 && (!partial || inp.shown() - top < FIRST) {
-        let range = older(messages, top, if partial { FIRST } else { SPAN });
+    while top > 0 {
+        let Some(step) = next_first_step(partial, shown - top, rows) else { break };
+        let range = older(t, shown, top, step);
         top = range.start;
-        spans.push(project_kept(host, t, inp, range));
+        let kept = project_kept(host, t, inp, range);
+        if partial { rows += kept.out.chunks.iter().map(|c| c.len()).sum::<usize>(); }
+        spans.push(kept);
     }
     spans.reverse();
     stamp_all(t, inp, &mut spans);
     let top = messages.get(top).map(|m| m.id().to_owned());
     let mut newest_shapes = Vec::new();
-    refresh_shapes(t, inp, start..inp.shown(), 0, &mut newest_shapes);
+    refresh_shapes(t, inp, start..shown, 0, &mut newest_shapes);
     assemble(t, inp, Session { global, version, tail, spans, newest, newest_shapes, top, fork_at: inp.fork_at(), rows: Rc::default(), heights_generation: next_heights_generation(), wanted_gen: 0, fill: Fill::Idle })
 }
 
@@ -439,11 +396,11 @@ fn update(
             && dirty_from > by
             && !messages[..by].iter().any(|m| matches!(m, Message::Note { .. }));
         prepended_by = if verified_prepend { by } else { 0 };
-        seam_run_open = verified_prepend && span::run_at(t, by, fork_at).is_some();
+        seam_run_open = verified_prepend && span::has_open_run(t, by, fork_at);
         let from = if verified_prepend || (by == 0 && change_by == 0) { dirty_from } else { 0 };
         dirty = from;
         for sp in &mut k.spans[prepended_spans..] {
-            let sp_from = if verified_prepend && ((sp.range.start == by && !was_older) || (seam_run_open && !has_run_barrier(t, by, sp.range.start, fork_at))) {
+            let sp_from = if verified_prepend && ((sp.range.start == by && !was_older) || (seam_run_open && inp.turn_diffs() && !has_run_barrier(t, by, sp.range.start, fork_at))) {
                 0
             } else {
                 from
@@ -519,8 +476,8 @@ fn update(
     if k.spans.is_empty() {
         super::lru::sync_opt_str(&mut k.top, messages.get(start).map(Message::id));
     }
-    let older = inp.older() || k.top() > 0;
-    if !structure_dirty && k.rows.heights_generation == k.heights_generation && k.rows.older == older {
+    let (partial, older) = (k.top() > 0, inp.older() || k.top() > 0);
+    if !structure_dirty && k.rows.heights_generation == k.heights_generation && k.rows.older == older && k.rows.partial == partial {
         return Ok(k);
     }
     Ok(assemble(t, inp, k))
@@ -537,7 +494,7 @@ fn fill(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, mut k: Session
         _ => (k.top(), Vec::new()),
     };
     if top > 0 {
-        let range = older(messages, top, SPAN);
+        let range = older(t, inp.shown(), top, SPAN);
         top = range.start;
         climbed.extend(project_stamped(host, t, inp, range));
     }
@@ -559,33 +516,16 @@ fn next_heights_generation() -> u64 { let n = HEIGHTS_GENERATION.get().wrapping_
 fn newest_start(t: &Transcript, shown: usize, from: usize, hint: Option<MsgIx>) -> usize {
     // Keep the temporary footer out of frozen history. At fade end the
     // next prompt can split the span normally, dropping the empty footer.
-    let messages = &t.messages[..shown];
-    let mut cursor = hint.map_or(shown, |i| i.get().saturating_add(1)).min(shown);
-    let min = from.saturating_add(1);
-    while cursor > min {
-        let Some(c) = t.prev_user_at_or_before(cursor - 1).filter(|&c| c > from) else {
-            break;
-        };
-        // Only the first prompt of a consecutive run can satisfy `span::boundary`.
-        let mut first = c;
-        while first > from && matches!(messages[first - 1], Message::User { .. }) {
-            first -= 1;
-        }
-        if first == from {
-            break;
-        }
-        if span::boundary(messages, first) {
-            return first;
-        }
-        cursor = first;
-    }
-    from
+    let cursor = hint.map_or(shown, |i| i.get().saturating_add(1)).min(shown);
+    prev_boundary(t, &t.messages[..shown], from, cursor)
 }
 
 /// The span just above message `top`: from the latest prompt a span can start at, at or above
 /// `size` messages up, else from the transcript's start.
-fn older(messages: &[Message], top: usize, size: usize) -> Range<usize> {
-    (1..=top.saturating_sub(size)).rev().find(|&c| span::boundary(messages, c)).unwrap_or(0)..top
+fn older(t: &Transcript, shown: usize, top: usize, size: usize) -> Range<usize> {
+    let limit = top.saturating_sub(size);
+    let start = if limit == 0 { 0 } else { prev_boundary(t, &t.messages[..shown], 0, limit.saturating_add(1).min(shown)) };
+    start..top
 }
 
 #[inline(never)]
@@ -621,7 +561,9 @@ fn span_stamp(t: &Transcript, inp: &Inputs, r: &Range<usize>, from: usize) -> Op
     let end = if r.end < messages.len() { super::delivery::end(0..0, &[], messages, r.end, &inp.detail) } else { r.end };
     if end <= from { return None; }
     let mut h = hasher();
-    (span::run_at(t, r.start, inp.fork_at()), r.start > 0 || inp.older()).hash(&mut h);
+    let has_idle = r.start > 0 && inp.turn_diffs() && t.prev_idle_before(r.end).is_some_and(|i| i >= r.start);
+    let span_run = if has_idle { span::run_at(t, r.start, inp.fork_at()) } else { None };
+    (span_run, r.start > 0 || inp.older()).hash(&mut h);
     for i in r.start..end.min(messages.len()) {
         shape(t, inp.shown(), i, &inp.detail, inp.full_codemode(), inp.flatten_code_mode()).hash(&mut h);
     }
@@ -655,7 +597,7 @@ fn shape(t: &Transcript, shown: usize, mi: usize, detail: &crate::detail::Detail
         for (pi, p) in a.parts.iter().enumerate() {
             match p {
                 Part::Text { text } => {
-                    if let Some(live) = text.as_live_str() {
+                    if !text.is_settled() && let Some(live) = text.as_live_str() {
                         let proof = t.text_append_proof(mi, pi);
                         if proof.is_some() && a.completed.is_none() {
                             super::row_height::text_scan(a.part_gen(pi), proof, live, true);
@@ -670,7 +612,7 @@ fn shape(t: &Transcript, shown: usize, mi: usize, detail: &crate::detail::Detail
                             facts.urls,
                         ).hash(h);
                     } else {
-                        // Compressed settled prose is immutable; hash cached `(len, content_hash)` in O(1).
+                        // Settled prose is immutable; hash cached `(len, content_hash)` in O(1).
                         (0u8, 1u8, text.is_blank(), text.len(), text.content_hash()).hash(h);
                     }
                 }
@@ -710,7 +652,13 @@ fn shape(t: &Transcript, shown: usize, mi: usize, detail: &crate::detail::Detail
                 _ => {}
             }
         }
-        Message::Compaction(c) => (4u8, &c.id, crate::compaction::pieces(c).iter().map(|p| p.key("")).collect::<Vec<_>>()).hash(&mut h),
+        Message::Compaction(c) => {
+            let pieces = crate::compaction::pieces(c);
+            (4u8, &c.id, pieces.len()).hash(&mut h);
+            for p in pieces {
+                p.hash(&mut h);
+            }
+        }
     }
     h.finish()
 }
@@ -780,15 +728,16 @@ fn poll_ops(s: &dyn ops::ProjectionOps, tx: &mut rune::Tx) -> bool {
     if !is_climbing_at(source_id, id, version) {
         return false;
     }
-    let mut filled = false;
+    let (mut filled, mut wake) = (false, false);
     s.visit_transcript(id, &mut |t| {
         let Some(k) = take_session(source_id, id) else { return };
+        wake = true;
         let inp = s.read_inputs(t);
+        if !can_fill(&k, t, &inp, &global_of(&inp, s.fold_user_messages(), s.sources_enabled())) { bump_wanted(); filled = true; return; }
         let changed_from = |since: u64| s.transcript_changed_from(&t.session, since);
         filled = finish_poll(&ProjectHost::for_span(s, t, &inp, false, &changed_from), t, &inp, k, id);
     });
-    // Climbing: the next frame projects the next span; nothing shows changed yet.
-    tx.wake_after(std::time::Duration::ZERO);
+    if wake { tx.wake_after(std::time::Duration::ZERO); }
     filled
 }
 

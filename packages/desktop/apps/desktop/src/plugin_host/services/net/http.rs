@@ -7,7 +7,7 @@ use opencode_plugin_runtime::bindings::{
 };
 use opencode_plugin_spec as spec;
 
-use opencode_plugin_runtime::js::{Completer, Data, HostCtx, JsError, JsResult, bytes_of, json_to_data, map};
+use opencode_plugin_runtime::js::{Completer, Data, HostCtx, JsError, JsResult, bytes_of, json_into_data, map};
 
 const MAX_HTTP_TEXT_BYTES: u64 = 16 << 20;
 const MAX_HTTP_BINARY_BYTES: u64 = 64 << 20;
@@ -39,7 +39,7 @@ impl http_binding::Service for HttpHost {
         };
         let req = request.data;
         let done = done.into_raw();
-        opencode_plugin_runtime::tasks::run_async(async move { send(&req, req_bytes, done).await });
+        opencode_plugin_runtime::tasks::run_async(send(req, req_bytes, done));
         Ok(())
     }
 }
@@ -108,28 +108,22 @@ fn pooled_agent(url: &str) -> &'static ureq::Agent {
     }
 }
 
-async fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer) {
-    if !done.is_live() {
-        return;
-    }
-    let timeout = r
-        .timeout
+#[cfg(target_arch = "wasm32")]
+type HttpResp = ureq::Response;
+#[cfg(not(target_arch = "wasm32"))]
+type HttpResp = ureq::http::Response<ureq::Body>;
+
+fn parse_timeout(r: &spec::HttpRequest) -> Duration {
+    r.timeout
         .filter(|t| t.is_finite())
         .and_then(|t| {
             Duration::try_from_secs_f64(t.clamp(MIN_HTTP_TIMEOUT_S, MAX_HTTP_TIMEOUT_S)).ok()
         })
-        .unwrap_or(DEFAULT_HTTP_TIMEOUT);
-    #[cfg(not(target_arch = "wasm32"))]
-    let agent = pooled_agent(&r.url);
-    #[cfg(target_arch = "wasm32")]
-    let agent_owned = net_trust::build_agent(
-        net_trust::with_external_buffers(net_trust::agent_config())
-            .timeout_global(Some(timeout))
-            .http_status_as_error(false)
-            .build(),
-    );
-    #[cfg(target_arch = "wasm32")]
-    let agent = &agent_owned;
+        .unwrap_or(DEFAULT_HTTP_TIMEOUT)
+}
+
+#[inline(never)]
+fn build_request_builder(r: &spec::HttpRequest) -> ureq::http::request::Builder {
     let method = r.method.map_or("GET", |m| m.as_str());
     let mut req = ureq::http::Request::builder().method(method).uri(r.url.as_str());
     #[cfg(not(target_arch = "wasm32"))]
@@ -152,58 +146,83 @@ async fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer
             .encode(format!("{}:{}", auth.user, auth.password));
         req = req.header("authorization", format!("Basic {token}"));
     }
-    #[cfg(target_arch = "wasm32")]
-    type Resp = ureq::Response;
-    #[cfg(not(target_arch = "wasm32"))]
-    type Resp = ureq::http::Response<ureq::Body>;
-    async fn exec<B: ureq::AsSendBody>(
-        agent: &ureq::Agent,
-        req: Result<ureq::http::Request<B>, ureq::http::Error>,
-        timeout: Duration,
-    ) -> Result<Result<Resp, ureq::Error>, ureq::http::Error> {
-        let req = req?;
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = timeout;
-            Ok(agent.run_async(req).await)
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let req = if timeout == DEFAULT_HTTP_TIMEOUT {
-                req
-            } else {
-                agent.configure_request(req).timeout_global(Some(timeout)).build()
-            };
-            Ok(agent.run(req))
-        }
-    }
-    let sent = if let Some(bytes) = req_bytes {
-        exec(agent, req.body(bytes), timeout).await
+    req
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn start_web_request(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>) -> Result<ureq::SendFuture, String> {
+    let agent = net_trust::build_agent(
+        net_trust::with_external_buffers(net_trust::agent_config())
+            .timeout_global(Some(parse_timeout(r)))
+            .http_status_as_error(false)
+            .build(),
+    );
+    let mut req = build_request_builder(r);
+    let body = if let Some(bytes) = req_bytes {
+        bytes
     } else if let Some(json) = &r.json {
         req = req.header("content-type", "application/json");
-        exec(agent, req.body(json.to_string()), timeout).await
+        json.to_string().into_bytes()
     } else if let Some(body) = &r.body {
-        exec(agent, req.body(body.clone()), timeout).await
+        body.as_bytes().to_vec()
     } else {
-        exec(agent, req.body(()), timeout).await
+        Vec::new()
     };
-    let failed = |e: String| {
-        map([
-            ("ok", Data::Bool(false)),
-            ("status", Data::Integer(0)),
-            ("headers", Data::Map(Default::default())),
-            ("text", Data::String(String::new())),
-            ("error", Data::String(e)),
-        ])
+    let req = req.body(body).map_err(|e| e.to_string())?;
+    Ok(agent.run_async(req))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn exec_native<B: ureq::AsSendBody>(
+    agent: &ureq::Agent,
+    req: Result<ureq::http::Request<B>, ureq::http::Error>,
+    timeout: Duration,
+) -> Result<HttpResp, String> {
+    let req = req.map_err(|e| e.to_string())?;
+    let req = if timeout == DEFAULT_HTTP_TIMEOUT {
+        req
+    } else {
+        agent.configure_request(req).timeout_global(Some(timeout)).build()
     };
+    agent.run(req).map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn run_native_request(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>) -> Result<HttpResp, String> {
+    let timeout = parse_timeout(r);
+    let agent = pooled_agent(&r.url);
+    let req = build_request_builder(r);
+    if let Some(bytes) = req_bytes {
+        exec_native(agent, req.body(bytes), timeout)
+    } else if let Some(json) = &r.json {
+        exec_native(agent, req.header("content-type", "application/json").body(json.to_string()), timeout)
+    } else if let Some(body) = &r.body {
+        exec_native(agent, req.body(body.clone()), timeout)
+    } else {
+        exec_native(agent, req.body(()), timeout)
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn failed_response(error: String) -> Data {
+    map([
+        ("ok", Data::Bool(false)),
+        ("status", Data::Integer(0)),
+        ("headers", Data::Map(Default::default())),
+        ("text", Data::String(String::new())),
+        ("error", Data::String(error)),
+    ])
+}
+
+#[inline(never)]
+fn complete_http_response(sent: Result<HttpResp, String>, is_bytes: bool, done: Completer) {
     let mut resp = match sent {
-        Ok(Ok(resp)) => resp,
-        Ok(Err(e)) => {
-            done.complete(failed(e.to_string()));
-            return;
-        }
+        Ok(resp) => resp,
         Err(e) => {
-            done.complete(failed(e.to_string()));
+            done.complete(failed_response(e));
             return;
         }
     };
@@ -213,14 +232,14 @@ async fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer
         .iter()
         .map(|(k, v)| (k.as_str().to_owned(), Data::String(v.to_str().unwrap_or_default().to_owned())))
         .collect();
-    if r.response_type == Some(spec::HttpResponseType::Bytes) {
+    if is_bytes {
         let declared = resp
             .headers()
             .get("content-length")
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<u64>().ok());
         if declared.is_some_and(|n| n > MAX_HTTP_BINARY_BYTES) {
-            done.complete(failed("response exceeds 64 MiB limit".into()));
+            done.complete(failed_response("response exceeds 64 MiB limit".into()));
             return;
         }
         if !done.is_live() {
@@ -238,11 +257,11 @@ async fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer
                 match done.try_complete(response) {
                     Ok(()) | Err(rune_psychoscript::CompleteError::Closed) => {}
                     Err(rune_psychoscript::CompleteError::BudgetExceeded { completer, .. }) => {
-                        completer.complete(failed("binary response buffer budget exceeded".into()));
+                        completer.complete(failed_response("binary response buffer budget exceeded".into()));
                     }
                 }
             }
-            Err(e) => done.complete(failed(e.to_string())),
+            Err(e) => done.complete(failed_response(e.to_string())),
         }
         return;
     }
@@ -257,11 +276,30 @@ async fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer
                     ("ok", Data::Bool((200..300).contains(&status))),
                     ("status", Data::Integer(i64::from(status))),
                     ("headers", Data::Map(headers)),
-                    ("json", json.as_ref().map_or(Data::Nil, json_to_data)),
+                    ("json", json.map_or(Data::Nil, json_into_data)),
                     ("text", Data::String(text)),
                 ])
             }
-            Err(e) => failed(e.to_string()),
+            Err(e) => failed_response(e.to_string()),
         },
     );
+}
+
+async fn send(r: spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer) {
+    if !done.is_live() {
+        return;
+    }
+    let is_bytes = r.response_type == Some(spec::HttpResponseType::Bytes);
+    #[cfg(target_arch = "wasm32")]
+    let sent = {
+        let prepared = start_web_request(&r, req_bytes);
+        drop(r);
+        match prepared {
+            Ok(fut) => fut.await.map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let sent = run_native_request(&r, req_bytes);
+    complete_http_response(sent, is_bytes, done);
 }

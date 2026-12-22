@@ -24,7 +24,6 @@ use opencode_storage::Lookup;
 use rune::{Tracked, Tx};
 use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{Compiled, Data, ErrorKind, JsVal, Script, Sources};
-use serde_json::Value;
 
 use super::super::boot::{self, save_record};
 use super::super::engine::{self, PollVmsArgs};
@@ -69,12 +68,29 @@ struct BadgeScopeKey {
     source: (u64, u64), sessions: (u64, u64), checkout: (u64, u64),
 }
 
-/// Per-window untracked badge-scope & running-VM count cache (registered in `PluginHostFeature::register`).
+/// Unique even ASCII `WakeKey` (`b"askp_rtp"`, LSB `0`) for deferred `askpass` wake retries.
+#[cfg(not(target_arch = "wasm32"))]
+const ASKPASS_RETRY_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x6173_6b70_5f72_7470);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Default)]
+enum AskpassRetryWake {
+    #[default]
+    Idle,
+    Armed { due: rune::time::Instant, due_clock: f64 },
+    ArmedRelative,
+}
+
+/// Per-window untracked badge-scope, running-VM count, and `askpass` retry-wake state
+/// (registered in `PluginHostFeature::register`).
 #[derive(Default)]
 pub(crate) struct BadgeScopeStamp {
     badge: Cell<Option<BadgeScopeKey>>,
     /// Cached `(plugins_id, plugins_ver, contrib_epoch, running_vm_count)`.
     running_vms: Cell<(u64, u64, u64, u32)>,
+    /// Per-window armed state for [`ASKPASS_RETRY_WAKE_KEY`].
+    #[cfg(not(target_arch = "wasm32"))]
+    askpass_retry_wake: Cell<AskpassRetryWake>,
 }
 
 pub(crate) static BADGE_SCOPE_STAMP: opencode_kernel::Slot<BadgeScopeStamp> = opencode_kernel::Slot::new();
@@ -107,7 +123,7 @@ fn plugin_summary(p: &Plugin) -> PluginSummary {
     };
     PluginSummary {
         tier: p.tier, life, trust_allows: p.trust.allows(), trust_granting: matches!(p.trust, Trust::Granting { .. }),
-        has_app_manifest: p.manifest.app.is_some(), has_stores: !p.manifest.stores.is_empty(), has_origin_dir: p.origin.dir().is_some(),
+        has_app_manifest: p.manifest.app.is_some(), has_stores: !p.manifest.stores.is_empty(), has_origin_dir: p.origin.dir().is_some() && p.half.server.is_none(),
     }
 }
 
@@ -138,17 +154,73 @@ pub(super) fn running_vm_count(app: &App) -> u32 {
 /// the boot packet and `stores::load` hydrating `plugin.debug` (which wakes `debug` in
 /// `boot::start_later` if `visible: true` was saved).
 pub(in crate::plugin_host::runtime) fn debug_bar_shown() -> bool {
+    // Matches `opencode_storage::plugin_namespace("debug")` without allocating.
+    const DEBUG_NS: &str = "plugin.debug";
+    #[cfg(not(target_arch = "wasm32"))]
+    static ENV_MEMORY_LOG: OnceLock<bool> = OnceLock::new();
+    #[derive(serde::Deserialize)]
+    struct BarVisible {
+        #[serde(default)]
+        visible: bool,
+    }
     if services::diag::memory_log_active() { return true; }
     #[cfg(not(target_arch = "wasm32"))]
-    if std::env::var_os("OPENCODE_DESKTOP_MEMORY_LOG").is_some_and(|v| !v.is_empty()) { return true; }
-    let ns = opencode_storage::plugin_namespace("debug");
-    let value = match crate::storage::plugin_value(&ns, "bar") {
-        Lookup::Pending => crate::storage::boot_packet().map_or(Lookup::Pending, |b| b.plugin_value(&ns, "bar")),
+    if *ENV_MEMORY_LOG.get_or_init(|| {
+        std::env::var_os("OPENCODE_DESKTOP_MEMORY_LOG").is_some_and(|v| !v.is_empty())
+    }) {
+        return true;
+    }
+    let value = match crate::storage::plugin_value(DEBUG_NS, "bar") {
+        Lookup::Pending => crate::storage::boot_packet().map_or(Lookup::Pending, |b| b.plugin_value(DEBUG_NS, "bar")),
         ready => ready,
     };
     match value {
         Lookup::Pending => false,
-        Lookup::Ready(v) => v.and_then(|v| serde_json::from_str::<Value>(&v).ok()).and_then(|v| v.get("visible")?.as_bool()).unwrap_or(false),
+        Lookup::Ready(v) => v.is_some_and(|v| {
+            v.trim_ascii_start().starts_with('{')
+                && serde_json::from_str::<BarVisible>(&v).is_ok_and(|bar| bar.visible)
+        }),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sync_askpass_retry_wake(app: &App, due: Option<rune::time::Instant>, tx: &mut Tx) {
+    let cell = app.kernel.slots.try_untracked(&BADGE_SCOPE_STAMP).map(|s| &s.askpass_retry_wake);
+    let Some(due) = due else {
+        match cell {
+            Some(c) if matches!(c.get(), AskpassRetryWake::Idle) => {}
+            Some(c) => {
+                c.set(AskpassRetryWake::Idle);
+                tx.cancel_wake(ASKPASS_RETRY_WAKE_KEY);
+            }
+            None => tx.cancel_wake(ASKPASS_RETRY_WAKE_KEY),
+        }
+        return;
+    };
+    let now = rune::time::Instant::now();
+    let clock = tx.clock();
+    let delay = due.saturating_duration_since(now);
+    let due_clock = clock + delay.as_secs_f64();
+    let finite = clock.is_finite() && due_clock.is_finite();
+    if let Some(c) = cell
+        && finite
+        && due > now
+        && let AskpassRetryWake::Armed { due: prev_due, due_clock: prev_clock } = c.get()
+        && prev_due == due
+        && prev_clock > clock
+    {
+        return;
+    }
+    if finite {
+        if let Some(c) = cell {
+            c.set(AskpassRetryWake::Armed { due, due_clock });
+        }
+        tx.wake_at_key(ASKPASS_RETRY_WAKE_KEY, due_clock);
+    } else {
+        if let Some(c) = cell {
+            c.set(AskpassRetryWake::ArmedRelative);
+        }
+        tx.wake_after_key(ASKPASS_RETRY_WAKE_KEY, delay);
     }
 }
 
@@ -191,10 +263,10 @@ pub(in crate::plugin_host::runtime) fn on_native_loading_ready(app: &mut App, id
     let Some(i) = plugins.find(id) else { return };
     let p = &plugins.list[i];
     if !matches!(p.life, Life::Loading) || !origin_key.matches(&p.origin) { return; }
-    let can_start = !plugins.disabled.contains(id)
+    let can_start = !plugins.is_disabled(id)
         && !sync::has_pending_teardown(id)
         && p.trust.allows()
-        && (p.manifest.stores.is_empty() || stores::answers_for(id));
+        && (p.manifest.stores.is_empty() || stores::answers_for(&plugins.store_key(id)));
     if can_start {
         match precompile::arm_loading_wait(app, id, origin_key, rune::time::now()) {
             precompile::LoadingWaitAction::StartNow => {}
@@ -245,9 +317,9 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::PluginHotFlag => crate::flag("--plugin-hot"),
         Q::PluginsEagerFlag => crate::flag("--plugins-eager"),
         #[cfg(target_os = "macos")] Q::AnyOtherLiveWindow => App::any_other_live_window(app),
-        Q::IsDisabled(id) => app.plugins.disabled.contains(id),
-        Q::StoreAnswersFor(id) => stores::answers_for(id),
-        Q::StoreAnswersForAt(i) => stores::answers_for(&app.plugins.list[i].manifest.id),
+        Q::IsDisabled(id) => app.plugins.is_disabled(id),
+        Q::StoreAnswersFor(id) => stores::answers_for(&app.plugins.store_key(id)),
+        Q::StoreAnswersForAt(i) => stores::answers_for(&app.plugins.store_key(&app.plugins.list[i].manifest.id)),
         Q::StoreHasKey { plugin, ns, key } => stores::text(plugin, ns, key).is_some(),
         Q::AppHalfRuns(id) => app_half::runs(id),
         #[cfg(not(target_arch = "wasm32"))] Q::AppHalfIsPackage(id) => app_half::find(id).is_some_and(|a| a.half.tier == Tier::Package),
@@ -312,18 +384,18 @@ impl PluginLifecycleHost for App {
             A::PollProjectRequest(tx) => project_request::poll(self, tx),
             A::StepFlyoutAimDue { attempt, tx } => requests::step_flyout(self, None, FlyoutEvent::AimDue { attempt }, tx),
             A::CarryOutRequests { tx, limit } => requests::carry_out_bounded(self, tx, limit),
-            A::SyncContrib => contrib::sync(self),
+            A::SyncContrib => { contrib::sync(self); crate::keymap::sync_ignored_overrides(self); }
             A::DormantForget(id) => dormant::forget(self, id),
             A::DormantNoteStarted(i) => dormant::note_started(self, i),
             A::WakeDormantUse(id) => { let _ = dormant::wake(self, id, dormant::Why::Use); }
-            A::InsertDisabled(id) => { self.plugins.disabled.insert(id.to_owned()); }
-            A::RemoveDisabled(id) => { self.plugins.disabled.remove(id); }
+            A::InsertDisabled(id) => { let k = self.plugins.record_key(id).into_owned(); self.plugins.disabled.insert(k); }
+            A::RemoveDisabled(id) => { let k = self.plugins.record_key(id).into_owned(); self.plugins.disabled.remove(&k); }
             A::StepTrust { index, event } => step_trust(self, index, event),
             A::StepTrustLocal { index, event } => step_trust_local(self, index, event),
             A::SetLifeDisabled(i) => self.plugins.list[i].life = Life::Disabled,
             A::SetLifeAwaitingTrust(i) => self.plugins.list[i].life = Life::AwaitingTrust,
             A::CancelRestart(id) => self.plugins.restarts.due.retain(|(k, _)| k != id),
-            #[cfg(not(target_arch = "wasm32"))] A::RemovePlugin(i) => { self.plugins.list.remove(i); }
+            A::RemovePlugin(i) => { self.plugins.list.remove(i); }
             #[cfg(not(target_arch = "wasm32"))] A::NotifyBrowserPluginChanged(id) => if id == crate::surfaces::browser::PLUGIN { crate::surfaces::browser::rpc::on_browser_plugin_changed(self); },
             A::ClearPrecompiledAt(i) => { let h: &mut PluginHost = &mut self.plugins; h.list[i].precompiled = None; h.dormant.precompile.clear(&h.list[i].manifest.id); }
             A::RequestPackageReloadAt(i) => { let p = &self.plugins.list[i]; let (id, dir) = (p.manifest.id.clone(), p.origin.dir().map(Path::to_path_buf)); sidecar::request_package_reload(self, &id, dir); }
@@ -372,14 +444,11 @@ impl PluginLifecycleHost for App {
             R::ForgetServerSources(id) => server_sources::forget(id),
             #[cfg(not(target_arch = "wasm32"))] R::OnPackageTeardownCompleted => sidecar::on_package_teardown_completed(),
             #[cfg(not(target_arch = "wasm32"))] R::BumpAndWakeAllWindows => { bump(); crate::windows::wake_all_windows(); }
-            #[cfg(not(target_arch = "wasm32"))] R::ClearPrecompile(id) => precompile::clear(self, id),
+            R::ClearPrecompile(id) => precompile::clear(self, id),
             #[cfg(not(target_arch = "wasm32"))] R::CommitAppliedPackageVersion { id, target_ver } => sidecar::commit_applied_version(self, id, target_ver),
             #[cfg(not(target_arch = "wasm32"))] R::SettlePendingImageDecodes => {
                 let pending = self.plugins.shared.images.borrow().pending_decodes();
-                if !pending.is_empty() {
-                    let deadline = rune::time::now() + Duration::from_millis(2500);
-                    while !pending.iter().all(rune::Image::is_ready) && rune::time::now() < deadline { std::thread::sleep(Duration::from_millis(2)); }
-                }
+                if !pending.is_empty() { services::images::wait_for_decodes(&pending); }
             }
             #[cfg(feature = "alloc-sites")] R::PublishMemoryVms => memory::publish_vms(self),
             R::SaveRecord(id) => save_record(self, id, None),
@@ -406,13 +475,14 @@ impl PluginLifecycleHost for App {
         let list = &self.plugins.list;
         match query {
             FindPlugin::Id(id) => self.plugins.find(id),
-            #[cfg(not(target_arch = "wasm32"))] FindPlugin::Package(id) => list.iter().position(|p| p.manifest.id == id && p.tier == Tier::Package),
+            FindPlugin::Package(id) => list.iter().position(|p| p.manifest.id == id && p.tier == Tier::Package),
             #[cfg(not(target_arch = "wasm32"))] FindPlugin::Dir { id, dir } => list.iter().position(|p| p.manifest.id == id && !matches!(p.life, Life::Refused(_)) && p.origin.dir() == Some(dir)),
             FindPlugin::Instance { id, half_instance, origin_dir } => list.iter().position(|p| p.manifest.id == id && p.half.instance_id == half_instance && !matches!(p.life, Life::Refused(_)) && p.origin.dir() == origin_dir),
             #[cfg(not(target_arch = "wasm32"))] FindPlugin::PackageInstance { id, half_instance, origin_dir } => list.iter().position(|p| p.manifest.id == id && p.tier == Tier::Package && p.half.instance_id == half_instance && p.running() && p.trust.allows() && p.origin.dir() == origin_dir),
         }
     }
     fn plugin_id(&self, index: usize) -> &str { &self.plugins.list[index].manifest.id }
+    #[cfg(not(target_arch = "wasm32"))] fn plugin_server(&self, id: &str) -> Option<String> { self.plugins.find(id).and_then(|i| self.plugins.list[i].half.server.as_deref()).map(str::to_owned) }
     fn plugin_summary(&self, index: usize) -> Option<PluginSummary> { self.plugins.list.get(index).map(plugin_summary) }
     fn step_life(&mut self, index: usize, event: LifeEvent) -> StepLifeResult {
         #[cfg(target_arch = "wasm32")] let was_loading = matches!(self.plugins.list[index].life, Life::Loading);
@@ -434,7 +504,17 @@ impl PluginLifecycleHost for App {
     }
     fn check_zero_vm_quiescent(&self, now: f64, tx: &Tx) -> bool { poll_state::check_zero_vm_quiescent(self, now, tx) }
     fn check_quiescent(&self, snap: PollSnap, tx: &mut Tx) -> bool { poll_state::check_quiescent(self, to_poll_snap(snap), tx) }
-    fn settle_poll(&self, snap: PollSnap, changed: bool, asked: bool, dormant_serviced: bool, tx: &mut Tx) { poll_state::settle(self, to_poll_snap(snap), changed, asked, dormant_serviced, tx); }
+    fn settle_poll(&self, snap: PollSnap, changed: bool, asked: bool, dormant_serviced: bool, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(due) = services::askpass::next_retry_deadline()
+            && due <= rune::time::Instant::now()
+        {
+            services::askpass::retry_pending_wakes();
+        }
+        poll_state::settle(self, to_poll_snap(snap), changed, asked, dormant_serviced, tx);
+        #[cfg(not(target_arch = "wasm32"))]
+        sync_askpass_retry_wake(self, services::askpass::next_retry_deadline(), tx);
+    }
     fn poll_media_untracked(&self) -> PollMediaBatch {
         let (img_changed, media_changed, audio_levels, video_changes) = poll_state::poll_media(plugins_untracked(self));
         PollMediaBatch { img_changed, media_changed, audio_levels, video_changes }
@@ -487,7 +567,8 @@ impl PluginLifecycleHost for App {
         let plugins = plugins_untracked(self);
         let origin_key = plugins.find(&id).map(|i| app_half::OriginKey::from_origin(&plugins.list[i].origin));
         if origin_key.is_some() { precompile::start_for_loading(self, &id, rune::time::now()); }
-        stores::load(self, vec![id.clone()], false, move |app, tx| match origin_key {
+        let store_key = plugins.store_key(&id).into_owned();
+        stores::load(self, vec![store_key], false, move |app, tx| match origin_key {
             Some(key) => on_native_loading_ready(app, &id, &key, tx),
             None => super::start::on_native_store_loaded(app, &id, tx),
         });
@@ -500,8 +581,8 @@ impl PluginLifecycleHost for App {
     }
     #[cfg(target_arch = "wasm32")] fn begin_psbc_load(&mut self, id: &str) -> u64 { psbc_web::begin_load(self, id) }
     #[cfg(target_arch = "wasm32")] fn load_store_wasm_async(&self, id: String, activation_gen: u64) {
-        let sid = id.clone();
-        stores::load(self, vec![id], false, move |app, tx| psbc_web::on_async_ready(app, &sid, activation_gen, None, tx));
+        let store_key = self.plugins.store_key(&id).into_owned();
+        stores::load(self, vec![store_key], false, move |app, tx| psbc_web::on_async_ready(app, &id, activation_gen, None, tx));
     }
     #[cfg(target_arch = "wasm32")] fn ensure_psbc_loaded_async(&self, id: String, activation_gen: u64) {
         let (deliver, pid) = (App::deliverer(self), id.clone());
@@ -558,8 +639,10 @@ impl PluginLifecycleVmHost for App {
             VA::ClearTransientUi { index, only_prompts, tx } => {
                 let id = self.plugins.list[index].half.id.clone();
                 ui::tooltip::clear_plugin(self, &id);
-                ui::dnd::clear_plugin(self, &id);
-                ui::split_pane::clear_plugin(self, &id);
+                if let Some(eng) = engine::ready(self) {
+                    (eng.dnd_clear_plugin)(self, &id);
+                    (eng.split_pane_clear_plugin)(self, &id);
+                }
                 cx::cancel_plugin_requests(self, &id, only_prompts);
                 ui::prompt_dialog::cancel_plugin(self, &id, tx);
             }
@@ -655,7 +738,7 @@ impl PluginLifecycleVmHost for App {
     fn clone_start_inputs(&mut self, index: usize, take_precompiled: bool) -> StartInputs {
         let precompiled = if take_precompiled { self.plugins.list[index].precompiled.take().and_then(|c| engine::clone_compiled(&c)) } else { self.plugins.list[index].precompiled.as_ref().and_then(engine::clone_compiled) };
         let p = &self.plugins.list[index];
-        StartInputs { manifest: p.manifest.clone(), origin: p.origin.clone(), tier: p.tier, precompiled, options: p.half.options.borrow().clone(), provenance: p.half.provenance.borrow().clone() }
+        StartInputs { manifest: p.manifest.clone(), origin: p.origin.clone(), tier: p.tier, precompiled, options: p.half.options.borrow().clone(), provenance: p.half.provenance.borrow().clone(), server: p.half.server.clone() }
     }
     fn resolve_app_half(&self, id: &str, origin: &Origin, precompiled: Option<Compiled>, entry: &str) -> ResolvedStart { precompile::resolve_app_half(self, id, origin, precompiled, entry) }
     fn origin_scripts(&self, id: &str, origin: &Origin, folder: &str, entry: &str) -> Sources { precompile::origin_scripts(id, origin, folder, entry) }
@@ -663,7 +746,7 @@ impl PluginLifecycleVmHost for App {
     fn set_half_catalogs_and_intern_icons(&self, index: usize, catalogs: Catalogs, origin: &Origin) { let p = &self.plugins.list[index]; *p.half.catalogs.borrow_mut() = catalogs; sources::intern_origin_icons(&p.manifest.id, origin); }
     fn app_half_compiled_for(&self, id: &str, origin: &Origin) -> Option<Compiled> { app_half::compiled_for(id, origin) }
     fn app_half_upgrade_compiled(&self, id: &str, origin: &Origin, compiled: &Compiled) -> bool { app_half::upgrade_compiled(id, origin, compiled) }
-    fn ensure_app_half(&self, r: AppHalfEnsure<'_>) { app_half::ensure(self, r.tier, r.manifest, r.catalogs, r.origin, r.sources, r.compiled, r.options, r.provenance); }
+    fn ensure_app_half(&self, r: AppHalfEnsure<'_>) { app_half::ensure(self, r.tier, r.manifest, r.catalogs, r.origin, r.sources, r.compiled, r.options, r.provenance, r.server); }
     fn spawn_plugin_script(&self, index: usize, id: &str, sources: Sources, compiled: Option<Compiled>) -> SpawnedScript {
         let options = vm::options(self.plugins.list[index].half.clone());
         let script = cx::enter(self, || match compiled { Some(c) => Script::with_compiled(id, sources, c, options), None => Script::with_options(id, sources, options) });

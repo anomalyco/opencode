@@ -31,7 +31,7 @@ impl<H: Hasher> std::io::Write for HashWriter<'_, H> {
 
 fn hash_json<T: serde::Serialize + ?Sized>(v: &T, h: &mut impl Hasher) -> Option<()> {
     0u8.hash(h);
-    serde_json::to_writer(HashWriter(h), v).ok()
+    opencode_kit::json::to_writer_dyn(&mut HashWriter(h), v).ok()
 }
 
 fn hash_draft_tab_key(
