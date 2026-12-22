@@ -51,7 +51,7 @@ pub(crate) fn default_body_limit(url: &str) -> u64 {
     }
 }
 
-/// Effective byte cap passed into `body.js`'s `boundedBody` / `readAhead`.
+/// Effective byte cap passed into `body.js`'s `boundedBody` / `fetch.js`'s `readAhead`.
 pub(crate) fn effective_limit(url: &str, explicit: Option<u64>) -> u64 {
     match explicit {
         Some(u64::MAX) | None => default_body_limit(url),
@@ -59,7 +59,7 @@ pub(crate) fn effective_limit(url: &str, explicit: Option<u64>) -> u64 {
     }
 }
 
-/// Converts a Rust byte cap into the optional JS `maxBytes` argument for `readAhead`.
+/// Converts a Rust byte cap into the optional JS `maxBytes` argument for `fetch.js`'s `readAhead`.
 pub(crate) fn js_limit_arg(limit: u64) -> Option<f64> {
     (limit < u64::MAX).then(|| limit.min(MAX_JS_SAFE_INT) as f64)
 }
@@ -154,13 +154,15 @@ pub(crate) fn parse_answer(done: &JsValue, manual_redirect: bool, method: &str, 
         return RawAnswer { status: 302, headers: Vec::new(), bytes: Vec::new(), exceeded: None };
     }
     let status = done.status().unwrap_or(0.0) as u16;
-    let headers = into_array(done.headers())
-        .iter()
-        .filter_map(|pair| {
-            let pair = into_array(pair);
-            Some((pair.get(0).as_string()?.to_ascii_lowercase(), pair.get(1).as_string()?))
-        })
-        .collect();
+    let raw_headers = into_array(done.headers());
+    let len = raw_headers.length();
+    let mut headers = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        let pair = into_array(raw_headers.get(i));
+        if let (Some(name), Some(value)) = (pair.get(0).as_string(), pair.get(1).as_string()) {
+            headers.push((name.to_ascii_lowercase(), value));
+        }
+    }
     let bytes = match done.body().dyn_into::<js_sys::Uint8Array>() {
         Ok(arr) => arr.to_vec(),
         Err(other) => js_sys::Uint8Array::new(&other).to_vec(),

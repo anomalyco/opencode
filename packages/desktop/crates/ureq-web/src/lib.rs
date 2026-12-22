@@ -14,7 +14,7 @@ mod limits;
 mod started;
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::fmt;
 use std::future::Future;
 use std::io::{Cursor, Read};
@@ -441,9 +441,18 @@ const FLAG_CACHE_NO_CACHE: u8 = 2 << 2;
 
 #[wasm_bindgen::prelude::wasm_bindgen(module = "/src/body.js")]
 extern "C" {
-    /// Builds `Request`, invokes `fetch`, and resolves to `boundedBody(...)` in one bridge call.
+    /// Returns the shared `boundedBody` handle so `fetch.js` stays free of relative imports.
+    #[wasm_bindgen(js_name = boundedBodyRef)]
+    fn bounded_body_ref_js() -> js_sys::Function;
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(module = "/src/fetch.js")]
+extern "C" {
+    /// Builds `Request`, invokes `fetch`, and resolves to `reader(...)` in one bridge call.
+    #[allow(clippy::too_many_arguments)]
     #[wasm_bindgen(js_name = fetchBounded, catch)]
     fn fetch_bounded_js(
+        reader: &js_sys::Function,
         method: &str,
         url: &str,
         headers: Option<&str>,
@@ -456,12 +465,17 @@ extern "C" {
     /// Builds a GET `Request`, invokes `fetch`, and returns a `{ promise, done }` prefetch entry.
     #[wasm_bindgen(js_name = startFetch, catch)]
     fn start_fetch_js(
+        reader: &js_sys::Function,
         url: &str,
         headers: Option<&str>,
         signal: Option<&web_sys::AbortSignal>,
         flags: u8,
         max_bytes: Option<f64>,
     ) -> Result<started::StartedEntry, JsValue>;
+}
+
+thread_local! {
+    static BOUNDED_BODY: OnceCell<js_sys::Function> = const { OnceCell::new() };
 }
 
 fn request_flags(method: &str, url: &str, manual_redirect: bool, omit_credentials: bool) -> u8 {
@@ -481,7 +495,7 @@ fn request_flags(method: &str, url: &str, manual_redirect: bool, omit_credential
 }
 
 /// Encodes `(name, value)` pairs as UTF-16 code-unit length-prefixed `<len>:<text>` records so
-/// `body.js` rebuilds `Headers` via `append` (preserving duplicates and invalid-header errors)
+/// `fetch.js` rebuilds `Headers` via `append` (preserving duplicates and invalid-header errors)
 /// without per-header Wasm-to-JS calls.
 fn encode_headers(headers: &[(&str, &str)]) -> Option<String> {
     if headers.is_empty() {
@@ -508,8 +522,8 @@ fn push_js_len_prefixed(out: &mut String, s: &str) {
             break;
         }
     }
-    for &b in &buf[i..] {
-        out.push(b as char);
+    if let Ok(digits) = std::str::from_utf8(&buf[i..]) {
+        out.push_str(digits);
     }
     out.push(':');
     out.push_str(s);
@@ -523,7 +537,7 @@ pub(crate) fn start_fetch_entry(
 ) -> Result<started::StartedEntry, JsValue> {
     let encoded = encode_headers(headers);
     let flags = request_flags("GET", url, true, false);
-    start_fetch_js(url, encoded.as_deref(), signal, flags, max_bytes)
+    BOUNDED_BODY.with(|cell| start_fetch_js(cell.get_or_init(bounded_body_ref_js), url, encoded.as_deref(), signal, flags, max_bytes))
 }
 
 /// Clears a timeout timer on settlement or drop, before freeing any JS callback closure it holds.
@@ -614,7 +628,9 @@ async fn fetch_async(method: &str, url: &str, headers: &[(&str, &str)], body: Op
     let result = {
         let encoded = encode_headers(headers);
         let flags = request_flags(method, url, opts.manual_redirect, opts.omit_credentials);
-        fetch_bounded_js(method, url, encoded.as_deref(), body, Some(&abort.signal()), flags, js_limit_arg(requested_limit))
+        BOUNDED_BODY.with(|cell| {
+            fetch_bounded_js(cell.get_or_init(bounded_body_ref_js), method, url, encoded.as_deref(), body, Some(&abort.signal()), flags, js_limit_arg(requested_limit))
+        })
     };
     let Ok(result) = result else {
         return Err(Error::Io(CONN_FAILED.to_owned()));
