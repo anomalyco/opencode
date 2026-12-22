@@ -484,7 +484,7 @@ pub(crate) fn searching(host: &dyn SwitcherHost) -> bool {
     // A source that hasn't heard the typed query yet is about to search it.
     let sessions = asks_sessions(host, q) && (sw.sessions.query() != Some(q) || sw.sessions.loading());
     // A large list's index is still building for a typed query.
-    let index = sw.mode != SwitcherMode::Commands && !(sw.mode == SwitcherMode::QuickOpen && host.unified_search()) && !q.trim().is_empty() && search_index::is_building(host);
+    let index = sw.mode != SwitcherMode::Commands && !(sw.mode == SwitcherMode::QuickOpen && host.unified_search()) && !q.trim().is_empty() && search_index::is_building_for_switcher(host);
     let files = files_session(host).is_some() && {
         let clean = parse_path_and_line(q).0;
         !clean.is_empty() && (sw.files.query() != Some(clean.as_str()) || sw.files.loading())
