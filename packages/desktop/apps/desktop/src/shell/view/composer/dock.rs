@@ -423,7 +423,7 @@ fn composer_body_hash(
         (s.narrow(), s.layout.narrow.sm(), opencode_ui::style::a11y_active()),
         session_view::scroller::device_scale().to_bits(),
         crate::keymap::overrides::version(),
-        (crate::speech::listening(s), dictation_stamp(s), s.settings.spellcheck),
+        (crate::speech::listening(s), dictation_stamp(s), crate::voice_call::toolbar_stamp(s), s.settings.spellcheck),
     )
         .hash(&mut h);
     (

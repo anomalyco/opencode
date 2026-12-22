@@ -1,4 +1,4 @@
-//! Settings › Experimental (`settings/experimental/experimental.tsx`): Rune's own Readability, Styled menus (macOS) and Snooze tabs; then the host's Developer section (Rewind).
+//! Settings › Experimental (`settings/experimental/experimental.tsx`): Rune's own Readability, Styled menus (macOS), Snooze tabs and Voice calls; then the host's Developer section (Rewind).
 
 use opencode_i18n::{key, t};
 use opencode_ui::palette::Pal;
@@ -105,6 +105,9 @@ pub const PREFERENCES: &[PreferenceRow] = &[
     exp_switch("settings-unified-search", "unified-search-switch", key!("rune.settings.experimental.row.unifiedSearch.title"), key!("rune.settings.experimental.row.unifiedSearch.description"), Settings::unified_search, |x, on| x.unified_search = Some(on), "unified search palette sessions projects commands archived tabs filter"),
     #[cfg(target_os = "macos")]
     exp_switch("settings-styled-menus", "styled-menus-switch", key!("rune.settings.experimental.row.styledMenus.title"), key!("rune.settings.experimental.row.styledMenus.description"), Settings::styled_menus, |x, on| x.styled_menus = Some(on), "styled menus drawn popover native nsmenu context menu"),
+    #[cfg(not(target_arch = "wasm32"))]
+    exp_switch("settings-voice-calls", "voice-calls-switch", key!("rune.settings.experimental.row.voiceCall.title"), key!("rune.settings.experimental.row.voiceCall.description"), Settings::voice_calls, |x, on| x.voice_calls = Some(on), "voice call phone speak talk microphone speech")
+        .visible(|_, s| s.voice_calls_available()),
 ];
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
@@ -123,6 +126,11 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         );
         let insert_at = usize::from(rows.first().is_some_and(|(k, _)| *k == "settings-question-composer"));
         rows.insert(insert_at, ("settings-mcp-apps", row));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.settings().voice_calls() && s.voice_calls_available() {
+        let delete = super::ghost_button::<H>(p, "voice-models-delete", t!("rune.settings.voiceModels.delete"), None, false, true, |host, tx| host.remove_voice_models(tx));
+        rows.push(("settings-voice-models", crate::setting(p, "settings-voice-models", t!("rune.settings.voiceModels.title"), t!("rune.settings.voiceModels.description"), delete)));
     }
     let developer = s.developer_section(p).map(|section| super::revealable(s, p, "record-glitches", 0.0, section));
     let body = col()

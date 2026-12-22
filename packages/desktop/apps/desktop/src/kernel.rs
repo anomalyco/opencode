@@ -239,6 +239,8 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::connect::ConnectFeature);
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::dictation::DictationFeature);
+    #[cfg(not(target_arch = "wasm32"))]
+    b.with_feature(&crate::voice_call::VoiceCallFeature);
     b.with_feature(&crate::files::FilesFeature);
     b.with_feature(&crate::find::FindFeature);
     b.with_feature(&crate::free_limit::FreeLimitFeature);

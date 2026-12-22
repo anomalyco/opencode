@@ -199,6 +199,11 @@ impl crate::Settings {
         self.snooze_tabs.unwrap_or(false)
     }
 
+    /// Experimental › Voice calls: a call button beside the message box (off by default).
+    pub fn voice_calls(&self) -> bool {
+        self.voice_calls.unwrap_or(false)
+    }
+
     /// Experimental › New Code Mode timeline (`general.newCodeModeTimeline`, `opencode#67515`):
     /// flatten Code Mode scripts into native timeline rows even when `full_codemode` is on (on by
     /// default unless turned off).
