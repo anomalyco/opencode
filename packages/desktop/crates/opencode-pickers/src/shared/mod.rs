@@ -80,7 +80,7 @@ pub(super) struct ParsedModels {
     /// Promotion metadata (`experimental.promotion`) by `provider:id`.
     promotions: HashMap<Box<str>, ModelPromotion>,
     /// Model family strings (`family`) by `provider:id`, used for maker icons.
-    families: FxHashMap<Box<str>, Arc<str>>,
+    families: HashMap<Box<str>, Arc<str>>,
 }
 
 #[inline]
@@ -117,7 +117,7 @@ impl ParsedModels {
             speeds: HashMap::new(),
             speeds_by_base: HashMap::new(),
             promotions: HashMap::new(),
-            families: FxHashMap::default(),
+            families: HashMap::new(),
         };
         out.rebuild_index(None);
         out
@@ -128,13 +128,14 @@ impl ParsedModels {
         meta_updates: Vec<StreamedModelMeta>,
         speeds: FxHashMap<Box<str>, ModelSpeed>,
         promotions: FxHashMap<Box<str>, ModelPromotion>,
-        mut families: FxHashMap<Box<str>, Arc<str>>,
+        families: FxHashMap<Box<str>, Arc<str>>,
         providers_cid: u64,
     ) -> Self {
         let mut out = Self::from_models(models, providers_cid);
         out.apply_streamed_meta(meta_updates);
         let mut speeds: HashMap<Box<str>, ModelSpeed> = speeds.into_iter().collect();
         let mut promotions: HashMap<Box<str>, ModelPromotion> = promotions.into_iter().collect();
+        let mut families: HashMap<Box<str>, Arc<str>> = families.into_iter().collect();
         speeds.shrink_to_fit();
         promotions.shrink_to_fit();
         families.shrink_to_fit();

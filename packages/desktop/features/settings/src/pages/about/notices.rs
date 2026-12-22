@@ -46,8 +46,10 @@ const BUNDLE_NOTICES: bool = {
     (cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux")) && bundle_assets) || linux_packaged
 };
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), debug_assertions))]
 const RAW_NOTICES: &str = if BUNDLE_NOTICES { "" } else { include_str!("../../../../../THIRD_PARTY_NOTICES.md") };
+#[cfg(all(not(target_arch = "wasm32"), not(debug_assertions)))]
+opencode_kit::pack_raw_deflate!(packed, (if super::BUNDLE_NOTICES { "" } else { include_str!("../../../../../THIRD_PARTY_NOTICES.md") }).as_bytes());
 
 /// Whether the Third-party notices dialog is open and which license disclosures are expanded.
 #[derive(Default)]
@@ -180,7 +182,12 @@ fn load_bundled_notices() -> Vec<Section> {
 #[cfg(not(target_arch = "wasm32"))]
 fn sections() -> &'static [Section] {
     static PARSED: OnceLock<Vec<Section>> = OnceLock::new();
-    PARSED.get_or_init(|| if BUNDLE_NOTICES { load_bundled_notices() } else { parse_notices(RAW_NOTICES) })
+    PARSED.get_or_init(|| if BUNDLE_NOTICES { load_bundled_notices() } else {
+        #[cfg(debug_assertions)]
+        { parse_notices(RAW_NOTICES) }
+        #[cfg(not(debug_assertions))]
+        { opencode_kit::json::decompress_raw_utf8_exact(&packed::DATA, packed::RAW_LEN).map_or_else(Vec::new, |s| parse_notices(&s)) }
+    })
 }
 
 #[cfg(target_arch = "wasm32")]

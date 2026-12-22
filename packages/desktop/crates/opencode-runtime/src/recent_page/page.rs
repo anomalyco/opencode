@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash};
 
 use opencode_kit::model::{SessionInfo, SharedStr};
-use rustc_hash::FxHashSet;
 
 use super::SHRINK_HEADROOM;
 
@@ -361,7 +360,7 @@ impl Page {
         (prune_sends, prune_receipts)
     }
 
-    pub(super) fn prune_dead_entries(&mut self, live: &FxHashSet<SharedStr>) {
+    pub(super) fn prune_dead_entries(&mut self, live: &HashSet<SharedStr>) {
         self.entries.retain(|id, _| live.contains(id));
         shrink_map(&mut self.entries);
     }

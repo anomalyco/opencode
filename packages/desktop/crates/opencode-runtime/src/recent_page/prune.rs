@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
 use opencode_kit::model::SessionInfo;
-use rustc_hash::FxHashSet;
 
 /// High-water retention ceiling for total `ServerData::sessions` rows after merging a fresh
 /// newest-500 page. Protected rows and the separate [`MAX_RETAINED_ROOTS`] active-root budget are
@@ -116,8 +115,7 @@ pub fn has_ancestor_in<'s, 'k, S: BuildHasher>(
         };
         cur = p;
     }
-    let mut seen: FxHashSet<&str> =
-        FxHashSet::with_capacity_and_hasher(INLINE_CAP * 2, Default::default());
+    let mut seen: HashSet<&str> = HashSet::with_capacity(INLINE_CAP * 2);
     seen.extend(inline);
     loop {
         if seeds.contains(cur) {

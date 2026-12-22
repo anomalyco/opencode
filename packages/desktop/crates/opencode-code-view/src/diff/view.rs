@@ -414,8 +414,26 @@ pub(super) fn prefixed_row_key<'a>(prefix: Option<&str>, raw: &'a str, buf: &'a 
 }
 
 fn flat_offset(doc: &DiffDocState) -> usize { usize::from(doc.hide_file_headers && doc.row_meta(0).is_some_and(|m| m.kind == DiffRowKind::FileHeader)) }
-pub fn row_count(doc: &DiffDocState) -> usize { doc.row_count().saturating_sub(flat_offset(doc)) }
-pub fn row_key_into<'a>(doc: &DiffDocState, i: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> { state_row_key_into(doc, i + flat_offset(doc), buf) }
+#[inline]
+pub fn row_count(doc: &DiffDocState) -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return super::split_bridge::row_count(doc);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    row_count_impl(doc)
+}
+pub(super) fn row_count_impl(doc: &DiffDocState) -> usize { doc.row_count().saturating_sub(flat_offset(doc)) }
+#[inline]
+pub fn row_key_into<'a>(doc: &DiffDocState, i: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return super::split_bridge::row_key_into(doc, i, buf);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    row_key_into_impl(doc, i, buf)
+}
+pub(super) fn row_key_into_impl<'a>(doc: &DiffDocState, i: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> { state_row_key_into(doc, i + flat_offset(doc), buf) }
 
 fn format_row_key_into(m: DiffRowMeta, buf: &mut [u8; 32]) -> Option<&str> {
     let written = {
@@ -440,7 +458,16 @@ fn state_row_key_into<'a>(doc: &DiffDocState, state_idx: usize, buf: &'a mut [u8
     format_row_key_into(doc.row_meta(state_idx)?, buf)
 }
 
+#[inline]
 pub fn row_base_height(doc: &DiffDocState, i: usize) -> f32 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return super::split_bridge::row_base_height(doc, i);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    row_base_height_impl(doc, i)
+}
+pub(super) fn row_base_height_impl(doc: &DiffDocState, i: usize) -> f32 {
     match doc.row_meta(i + flat_offset(doc)).map(|m| m.kind) { Some(DiffRowKind::FileHeader) => HEADER_H, Some(DiffRowKind::FileNote) => NOTE_H, Some(DiffRowKind::Gap(_)) => GAP_H, _ => LINE_H }
 }
 
