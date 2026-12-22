@@ -158,7 +158,7 @@ export const httpFailure = (input: {
       rateLimit: rateLimitDetails(headers),
       cause: input.cause,
       http:
-        input.status === undefined || input.url === undefined
+        input.status === undefined || input.url === undefined || !standardStatus(input.status)
           ? undefined
           : new HttpContext({ url: input.url, status: input.status, headers }),
     }),
@@ -193,6 +193,10 @@ const bodyTimeoutError = (
 // A response with one of these statuses has no body to re-wrap.
 const NO_BODY = new Set([101, 204, 205, 304])
 
+// RFC 9110 defines statuses 100-599; some proxies still send others, such as 999, which neither `HttpContext` nor a
+// web `Response` accepts.
+const standardStatus = (status: number) => status >= 100 && status <= 599
+
 /**
  * Re-wraps the body behind the chunk and whole-request limits, so every way of reading it (`stream`, `text`, `json`,
  * `formData`, ...) fails cleanly once it stalls.
@@ -205,7 +209,11 @@ const withBodyTimeouts = (
     readonly deadline: number | undefined
   },
 ): Effect.Effect<HttpClientResponse.HttpClientResponse> => {
-  if (NO_BODY.has(raw.status) || (!Duration.isFinite(limits.chunk) && limits.deadline === undefined))
+  if (
+    NO_BODY.has(raw.status) ||
+    !standardStatus(raw.status) ||
+    (!Duration.isFinite(limits.chunk) && limits.deadline === undefined)
+  )
     return Effect.succeed(raw)
   const chunked = raw.stream.pipe(
     Stream.catchIf(
