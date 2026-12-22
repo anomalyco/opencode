@@ -176,7 +176,6 @@ export const docsSections: DocsSection[] = [
           { title: "Providers", slug: "console/providers" },
           { title: "Web search", slug: "console/websearch" },
           { title: "Go", slug: "console/go" },
-          { title: "Gateways", slug: "console/gateways" },
         ],
       },
       {
@@ -202,6 +201,7 @@ export const docsSections: DocsSection[] = [
           { title: "Videos", slug: "console/api/videos" },
           { title: "Batches", slug: "console/api/batches" },
           { title: "AI SDK", slug: "console/api/ai-sdk" },
+          { title: "Gateways", slug: "console/gateways" },
           { title: "Providers", slug: "console/api/providers" },
           { title: "Usage export", slug: "console/api/usage-export" },
           { title: "Budget policies", slug: "console/api/budget-policies" },
