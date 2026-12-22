@@ -158,8 +158,12 @@ export function gitPrefix(root) {
 }
 
 const cmpUtf8 = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
-const ANY_DEP_SEC_RE = /^(?:target\.[^\]]+\.)?(?:build-)?dependencies(?:\.|$)/;
-const DEP_SEC_RE = /^(?:target\.[^\]]+\.)?(?:build-)?dependencies(?:\.([A-Za-z0-9_-]+))?$/;
+const PROFILE_HDR = "profile\\.[A-Za-z0-9_-]+(?:\\.build-override|\\.package\\.(?:[A-Za-z0-9_-]+|\"\\*\"))?";
+const WS_SAFE_HDR_RE = new RegExp(`^(?:workspace(?:\\.lints\\.[A-Za-z0-9_-]+|\\.lints|\\.metadata(?:\\.[A-Za-z0-9_-]+)*)?|${PROFILE_HDR})$`);
+const PATCH_HDR_RE = /^patch\.(?:[A-Za-z0-9_-]+|"[^"\\\s]+"|'[^'\s]+')$/;
+const TGT_PFX = "(?:target\\.(?:[A-Za-z0-9_-]+|'[^'\\r\\n]+'|\"[^\"\\\\\\r\\n]+\")\\.)?";
+const DEP_SEC_RE = new RegExp(`^${TGT_PFX}(?:build-)?dependencies(?:\\.([A-Za-z0-9_-]+))?$`);
+const PKG_SAFE_HDR_RE = new RegExp(`^(?:package(?:\\.metadata(?:\\.[A-Za-z0-9_-]+)*)?|lib|features|badges|lints(?:\\.[A-Za-z0-9_-]+)?|${PROFILE_HDR}|${TGT_PFX}dev-dependencies(?:\\.[A-Za-z0-9_-]+)?)$`);
 const BARE_KV_RE = /^([A-Za-z0-9_-]+)\s*=\s*(.+)$/;
 const UNSAFE_PATCH_DEP_KEY = /^(?:path|git|workspace|package)$/;
 const linesOf = (text) => text.replace(/^\uFEFF/, "").split(/\r?\n/);
@@ -241,19 +245,36 @@ function parseInlineTable(raw) {
     const ch = inner[i];
     if (quote) { if (quote === '"' && ch === "\\") i++; else if (ch === quote) quote = ""; }
     else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === "{") dp++;
-    else if (ch === "}" && --dp < 0) return null;
-    else if (ch === "[") db++;
-    else if (ch === "]" && --db < 0) return null;
-    else if (ch === "," && dp === 0 && db === 0) { if (!push(inner.slice(start, i))) return null; start = i + 1; }
+    else if (ch === "{") dp++; else if (ch === "}" && --dp < 0) return null;
+    else if (ch === "[") db++; else if (ch === "]" && --db < 0) return null;
+    else if (ch === "," && !dp && !db) { if (!push(inner.slice(start, i))) return null; start = i + 1; }
   }
   return quote || dp || db || !push(inner.slice(start)) ? null : map;
+}
+
+function parseTomlStringArray(raw, nonEmpty = false) {
+  const s = raw.trim();
+  if (!s.startsWith("[") || !s.endsWith("]")) return null;
+  const inner = s.slice(1, -1).trim(), out = [];
+  let i = 0, needComma = false;
+  while (i < inner.length) {
+    while (i < inner.length && /\s/.test(inner[i])) i++;
+    if (i >= inner.length) break;
+    if (needComma) { if (inner[i++] !== ",") return null; needComma = false; continue; }
+    const q = inner[i]; if (q !== '"' && q !== "'") return null;
+    let j = i + 1;
+    while (j < inner.length && inner[j] !== q) j += q === '"' && inner[j] === "\\" ? 2 : 1;
+    const val = j < inner.length ? unquoteToml(inner.slice(i, j + 1)) : null;
+    if (val === null || (nonEmpty && !val)) return null;
+    out.push(val); i = j + 1; needComma = true;
+  }
+  return out;
 }
 
 // Strict Cargo.lock parser keyed by (name, version, source); returns null on duplicates/errors.
 export function parseCargoLock(text) {
   const byKey = new Map(), byName = new Map(), byNameVer = new Map();
-  let cur = null, inDeps = false, sawVer = false;
+  let cur = null, inDeps = false, depsEnd = false, sawVer = false;
   const add = (m, k, v) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); };
   const commit = () => {
     if (!cur) return true;
@@ -264,27 +285,25 @@ export function parseCargoLock(text) {
     cur = null; return true;
   };
   for (const raw of linesOf(text)) {
-    const line = stripTomlComment(raw);
-    if (line === null) return null;
-    if (!line) continue;
+    const line = stripTomlComment(raw); if (line === null) return null; if (!line) continue;
     if (inDeps) {
-      if (line === "]") { inDeps = false; continue; }
-      const item = unquoteToml(line.endsWith(",") ? line.slice(0, -1) : line);
+      if (line === "]") { inDeps = false; depsEnd = false; continue; }
+      if (depsEnd) return null;
+      const comma = line.endsWith(","), item = unquoteToml(comma ? line.slice(0, -1) : line);
       if (!item) return null;
-      cur.dependencies.push(item); continue;
+      cur.dependencies.push(item); depsEnd = !comma; continue;
     }
     if (line === "[[package]]") { if (!commit()) return null; cur = { name: null, version: null, source: null, checksum: null, dependencies: [], hasDeps: false }; continue; }
     if (line.startsWith("[")) return null;
     if (!cur) { if (/^version\s*=\s*[1-4]$/.test(line) && !sawVer) { sawVer = true; continue; } return null; }
-    const m = /^(name|version|source|checksum|dependencies)\s*=\s*(.+)$/.exec(line);
-    if (!m) return null;
+    const m = /^(name|version|source|checksum|dependencies)\s*=\s*(.+)$/.exec(line); if (!m) return null;
     const [, k, v] = m;
     if (k === "dependencies") {
       if (cur.hasDeps || !v.startsWith("[")) return null;
       cur.hasDeps = true;
-      if (v === "[") { inDeps = true; continue; }
-      if (!v.endsWith("]")) return null;
-      for (const part of v.slice(1, -1).split(",")) { if (!part.trim()) continue; const it = unquoteToml(part); if (!it) return null; cur.dependencies.push(it); }
+      if (v === "[") { inDeps = true; depsEnd = false; continue; }
+      const arr = parseTomlStringArray(v, true); if (!arr) return null;
+      cur.dependencies.push(...arr);
     } else { const val = cur[k] === null ? unquoteToml(v) : null; if (val === null) return null; cur[k] = val; }
   }
   return !inDeps && commit() && byKey.size > 0 ? { byKey, byName, byNameVer } : null;
@@ -308,14 +327,13 @@ export function parseWorkspaceCargoToml(text) {
     if (line === null) return null;
     if (!line) continue;
     if (line.startsWith("[")) {
-      const hm = /^\[\s*([^\[\]]+)\s*\]$/.exec(line);
-      if (!hm) { if (/^\[\[\s*(?:workspace\.(?:package|dependencies)|patch|replace)\b/.test(line)) return null; sec = ""; continue; }
-      sec = hm[1].trim();
+      const hm = /^\[([^\[\]]+)\]$/.exec(line);
+      if (!hm) return null;
+      sec = hm[1];
       if (sec === "workspace.package") { if (sawPkg) return null; sawPkg = true; }
       else if (sec === "workspace.dependencies") { if (sawDeps) return null; sawDeps = true; }
-      else if (sec.startsWith("workspace.package.") || sec.startsWith("workspace.dependencies.") || sec === "patch") return null;
       else if (sec === "replace" || sec.startsWith("replace.")) hasReplace = true;
-      else if (sec.startsWith("patch.") && !/^patch\.(?:[A-Za-z0-9_-]+|"[^"\\]+"|'[^']+')$/.test(sec)) return null;
+      else if (!WS_SAFE_HDR_RE.test(sec) && !PATCH_HDR_RE.test(sec)) return null;
       continue;
     }
     if (!sec && /^(?:workspace|patch|replace)\b/.test(line)) return null;
@@ -342,57 +360,59 @@ export function parseWorkspaceCargoToml(text) {
 }
 
 // Verifies a `[patch.*]` entry is a simple local path patch already locked with `source = null`.
-export function isSafeLocalPatch(root, patch, lock, wsByName, wsByDir, forbidRe) {
+export function isSafeLocalPatch(root, patch, lock, wsByName, wsByDir, forbidRe, wsFeatures = []) {
   if (!patch.pathOnly || patch.key !== patch.pkgName || wsByName.has(patch.key) || forbidRe.test(patch.key)) return false;
   const relDir = patch.path.replace(/\\/g, "/").replace(/\/+$/, "");
   if (!relDir || relDir.startsWith("/") || relDir.split("/").includes("..")) return false;
   let realRoot; try { realRoot = realpathSync(root); } catch { return false; }
-  const dirRes = checkCanonicalPath(root, realRoot, relDir);
-  if (!dirRes || dirRes === "missing" || !dirRes.st.isDirectory() || wsByDir.has(normalizeRoot(dirRes.full))) return false;
-  const cands = lock.byName.get(patch.pkgName);
-  if (cands?.length !== 1 || cands[0].source !== null) return false;
+  const dirRes = checkCanonicalPath(root, realRoot, relDir), cands = lock.byName.get(patch.pkgName);
+  if (!dirRes || dirRes === "missing" || !dirRes.st.isDirectory() || wsByDir.has(normalizeRoot(dirRes.full)) || cands?.length !== 1 || cands[0].source !== null) return false;
   const lockEntry = cands[0], lockDeps = new Set(lockEntry.dependencies.map((d) => d.split(" ")[0]));
-  const manifest = readRegularText(root, `${relDir}/Cargo.toml`, realRoot);
-  if (manifest === null) return false;
-  let sec = "", pkgName = null, pkgVer = null, subDep = null, subOpt = false;
-  const flush = () => { const ok = !subDep || subOpt || lockDeps.has(subDep); subDep = null; subOpt = false; return ok; };
+  const manifest = readRegularText(root, `${relDir}/Cargo.toml`, realRoot); if (manifest === null) return false;
+  let sec = "", pkgName = null, pkgVer = null, subDep = null, subOpt = false, sawPkg = false, sawFeat = false;
+  const features = new Map(), optMissing = new Set();
+  const recordDep = (name, opt) => lockDeps.has(name) ? true : (opt ? (optMissing.add(name), true) : false);
+  const flush = () => { const ok = !subDep || recordDep(subDep, subOpt); subDep = null; subOpt = false; return ok; };
   for (const raw of linesOf(manifest)) {
-    const line = stripTomlComment(raw);
-    if (line === null) return false;
-    if (!line) continue;
+    const line = stripTomlComment(raw); if (line === null) return false; if (!line) continue;
     if (line.startsWith("[")) {
       if (!flush()) return false;
-      sec = /^\[\s*([^\[\]]+)\s*\]$/.exec(line)?.[1].trim() ?? "";
-      const dm = DEP_SEC_RE.exec(sec);
-      if (ANY_DEP_SEC_RE.test(sec) && !dm) return false;
+      if (/^\[\[(?:bin|example|test|bench)\]\]$/.test(line)) { sec = ""; continue; }
+      const hm = /^\[([^\[\]]+)\]$/.exec(line); if (!hm) return false;
+      sec = hm[1]; const dm = DEP_SEC_RE.exec(sec);
+      if (!dm && !PKG_SAFE_HDR_RE.test(sec)) return false;
+      if (sec === "package") { if (sawPkg) return false; sawPkg = true; }
+      else if (sec === "features") { if (sawFeat) return false; sawFeat = true; }
       if (dm?.[1]) { if (wsByName.has(dm[1]) || forbidRe.test(dm[1])) return false; subDep = dm[1]; }
       continue;
     }
-    if (sec === "package") {
-      const kv = BARE_KV_RE.exec(line);
-      if (kv?.[1] === "name") pkgName = unquoteToml(kv[2]);
-      else if (kv?.[1] === "version") pkgVer = unquoteToml(kv[2]);
-    } else if (subDep) {
-      const kv = BARE_KV_RE.exec(line);
-      if (!kv || UNSAFE_PATCH_DEP_KEY.test(kv[1])) return false;
-      if (kv[1] === "optional" && kv[2].trim() === "true") subOpt = true;
-    } else if (DEP_SEC_RE.test(sec)) {
-      const kv = BARE_KV_RE.exec(line);
-      if (!kv || wsByName.has(kv[1]) || forbidRe.test(kv[1])) return false;
+    if (!sec && /^(?:package|features|target|(?:build-|dev-)?dependencies|patch|replace)\b/.test(line)) return false;
+    if (sec === "package") { const kv = BARE_KV_RE.exec(line); if (kv?.[1] === "name") pkgName = unquoteToml(kv[2]); else if (kv?.[1] === "version") pkgVer = unquoteToml(kv[2]); }
+    else if (sec === "features") { const kv = BARE_KV_RE.exec(line), arr = kv ? parseTomlStringArray(kv[2], true) : null; if (!arr || features.has(kv[1])) return false; features.set(kv[1], arr); }
+    else if (subDep) { const kv = BARE_KV_RE.exec(line); if (!kv || UNSAFE_PATCH_DEP_KEY.test(kv[1])) return false; if (kv[1] === "optional" && kv[2].trim() === "true") subOpt = true; }
+    else if (DEP_SEC_RE.test(sec)) {
+      const kv = BARE_KV_RE.exec(line); if (!kv || wsByName.has(kv[1]) || forbidRe.test(kv[1])) return false;
       const tbl = kv[2].startsWith("{") ? parseInlineTable(kv[2]) : null;
       if ((kv[2].startsWith("{") && !tbl) || (tbl && [...tbl.keys()].some((k) => UNSAFE_PATCH_DEP_KEY.test(k)))) return false;
-      if (tbl?.get("optional") !== "true" && !lockDeps.has(kv[1])) return false;
+      if (!recordDep(kv[1], tbl?.get("optional") === "true")) return false;
     }
   }
-  return flush() && pkgName === lockEntry.name && pkgVer === lockEntry.version;
+  if (!flush() || pkgName !== lockEntry.name || pkgVer !== lockEntry.version) return false;
+  const enabled = new Set(features.has("default") ? ["default"] : []);
+  for (const f of wsFeatures) { if (!features.has(f) && !lockDeps.has(f)) return false; enabled.add(f); }
+  for (let i = 0, q = [...enabled]; i < q.length; i++) for (const item of features.get(q[i]) ?? []) {
+    const target = item.replace(/^dep:/, "").split("/")[0].replace(/\?$/, "");
+    if (optMissing.has(target)) return false;
+    if (!item.includes("/") && !item.startsWith("dep:") && !enabled.has(target)) { enabled.add(target); q.push(target); }
+  }
+  return true;
 }
 
 // Plugin-spec SHA-256 over direct files plus its sorted Cargo.lock transitive closure,
 // [workspace.package], and matched [workspace.dependencies] (failing closed to null).
 export function hashPluginSpecDigest(root, crateName, relPaths) {
   let realRoot; try { realRoot = realpathSync(root); } catch { return null; }
-  const lockText = readRegularText(root, "Cargo.lock", realRoot);
-  const tomlText = readRegularText(root, "Cargo.toml", realRoot);
+  const lockText = readRegularText(root, "Cargo.lock", realRoot), tomlText = readRegularText(root, "Cargo.toml", realRoot);
   const lock = lockText !== null ? parseCargoLock(lockText) : null;
   const ws = tomlText !== null ? parseWorkspaceCargoToml(tomlText) : null;
   if (!lock || !ws || ws.hasReplace) return null;

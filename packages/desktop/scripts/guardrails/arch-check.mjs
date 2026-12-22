@@ -266,7 +266,7 @@ function buildEdges(meta, pkgById, wsMeta, wsByDir, wsByName) {
 // external closure in Cargo.lock (plus [patch.*]/[replace] and excluded path deps), falling
 // back to `--all-features` on any missing/ambiguous entry, unsafe patch, or edge reaching a
 // workspace member (or `rune`/`rune-*` from opencode-search).
-function needsFullResolve(adj, wsMeta, wsByName, wsByDir) {
+function needsFullResolve(adj, pkgById, wsMeta, wsByName, wsByDir) {
   const lockText = readRegularText(root, "Cargo.lock");
   const tomlText = readRegularText(root, "Cargo.toml");
   if (lockText === null || tomlText === null) return true;
@@ -274,7 +274,8 @@ function needsFullResolve(adj, wsMeta, wsByName, wsByDir) {
   const wsToml = parseWorkspaceCargoToml(tomlText);
   if (!lock || !wsToml || wsToml.hasReplace) return true;
   for (const patch of wsToml.patches) {
-    if (!isSafeLocalPatch(root, patch, lock, wsByName, wsByDir, RUNE_CRATE_RE)) return true;
+    const wsFeats = [...wsMeta.keys()].flatMap((id) => pkgById.get(id).dependencies.filter((d) => (d.kind ?? "normal") !== "dev" && d.name === patch.pkgName).flatMap((d) => d.features ?? []));
+    if (!isSafeLocalPatch(root, patch, lock, wsByName, wsByDir, RUNE_CRATE_RE, wsFeats)) return true;
   }
   const searchWs = new Set();
   const search = wsByName.get("opencode-search");
@@ -331,7 +332,7 @@ function needsFullResolve(adj, wsMeta, wsByName, wsByDir) {
 let meta = loadCargoMetadata(["--no-deps"]);
 let { pkgById, wsMeta, wsByName, wsByDir } = buildWorkspaceIndex(meta);
 let adj = buildEdges(meta, pkgById, wsMeta, wsByDir, wsByName);
-if (needsFullResolve(adj, wsMeta, wsByName, wsByDir)) {
+if (needsFullResolve(adj, pkgById, wsMeta, wsByName, wsByDir)) {
   meta = loadCargoMetadata(["--all-features"]);
   ({ pkgById, wsMeta, wsByName, wsByDir } = buildWorkspaceIndex(meta));
   adj = buildEdges(meta, pkgById, wsMeta, wsByDir, wsByName);
