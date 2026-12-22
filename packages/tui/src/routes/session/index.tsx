@@ -1686,7 +1686,7 @@ export function Session(props: {
           }
 
           const filepath = path.join(
-            options.location === "temp" ? tmpdir() : paths.cwd,
+            options.location === "temp" ? tmpdir() : (sessionData.location?.directory ?? paths.cwd),
             `session-${crypto.randomUUID()}.${options.format === "markdown" ? "md" : "json"}`,
           )
           await writeExport(filepath, content)
