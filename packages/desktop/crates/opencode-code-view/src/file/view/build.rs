@@ -359,16 +359,25 @@ fn row_inner(
     let (notes_version, quiet) = (meta.notes_version, meta.quiet);
     let has_notes = ops.has_notes();
     let annotated = !omit_gutter_text && has_notes && !meta.pose_quiet && ops.has_annotations(n);
+    let needs_height = !omit_gutter_text
+        && (st.wrap()
+            || annotated
+            || line_may_break_vertically(
+                st.line(n).unwrap_or(""),
+                super::MAX_SHAPED_LINE_BYTES,
+            ));
     let commented = has_notes && ops.commented(n);
     let selected = st.selection().is_some_and(|sel| sel.contains(n)) || commented;
     // Find lights rows by what each holds, so a key rebuilds only rows whose matches moved.
     let matches = super::row_matches_hash(st, n);
     let lid = st.line_id(n);
     let hl_hash = st.highlight_hash(n);
-    // `memo` stamps its id onto the returned root `El`, so unannotated rows memoize directly
-    // under `"cl{n}"` (skipping the wrapper `col()` while preserving `cl{n}` focus/scroll keys);
-    // annotated rows stay under `"cr{lid}"` so `line` keeps `"cl{n}"` beside `annotation_row`.
-    let row_memo_key = if annotated { StackKey::row(lid) } else { StackKey::line(n) };
+    // `memo` stamps its id onto the returned root `El`. Fixed-height unannotated rows memoize
+    // directly under `"cl{n}"` (skipping the wrapper `col()` while preserving `cl{n}` focus/scroll
+    // keys). Rows that measure height or carry annotations stay wrapped under `"cr{lid}"` so
+    // `line` keeps `"cl{n}"` beside `annotation_row` and in-place edits allocate a fresh `NodeId`
+    // (re-firing `on_layout_tx` after `retain_heights_prefix` even when rect/scale stay unchanged).
+    let row_memo_key = if needs_height { StackKey::row(lid) } else { StackKey::line(n) };
     let cursor = st.clamped_cursor() == n;
     let tab_stop = cursor && meta.cursor_in_view;
     let hovered = st.hovered_line() == Some(n);
@@ -383,7 +392,18 @@ fn row_inner(
             hl_hash,
             matches,
             notes_version,
-            (st.wrap(), meta.sticky_x, meta.a11y_active, selected, quiet, cursor, tab_stop, hovered, omit_gutter_text),
+            (
+                st.wrap(),
+                meta.sticky_x,
+                meta.a11y_active,
+                selected,
+                quiet,
+                cursor,
+                tab_stop,
+                hovered,
+                omit_gutter_text,
+                annotated,
+            ),
         ),
         || {
             let items = if annotated { ops.annotations(n) } else { Vec::new() };
@@ -395,32 +415,26 @@ fn row_inner(
                 ops,
             );
             let line = line_stop_inner(meta, st, n, tab_stop, line, ops);
-            let line = if has_notes { line.transition(Transition::none()) } else { line };
-            let needs_height = !omit_gutter_text
-                && (st.wrap()
-                    || !items.is_empty()
-                    || line_may_break_vertically(
-                        st.line(n).unwrap_or(""),
-                        super::MAX_SHAPED_LINE_BYTES,
-                    ));
-            let row_el = if annotated {
-                let mut wrap_row = col()
-                    .w_full()
-                    .transition(Transition::none())
-                    .child(line.key(super::line_key_rc(n)));
-                if !items.is_empty() {
-                    let gutter_w = meta.look.number_w(st.digits());
-                    wrap_row = wrap_row.child(crate::notes::annotation_row(&meta.pal, gutter_w, items));
-                }
-                wrap_row
+            let line = if has_notes && (!needs_height || annotated) {
+                line.transition(Transition::none())
             } else {
                 line
             };
             if needs_height {
-                ops.wire_report_height(row_el, n)
+                let line_key = super::line_key_rc(n);
+                let mut wrap_row = col().w_full();
+                if annotated {
+                    wrap_row = wrap_row.transition(Transition::none()).focus_return(&*line_key);
+                }
+                wrap_row = wrap_row.child(line.key(line_key));
+                if !items.is_empty() {
+                    let gutter_w = meta.look.number_w(st.digits());
+                    wrap_row = wrap_row.child(crate::notes::annotation_row(&meta.pal, gutter_w, items));
+                }
+                ops.wire_report_height(wrap_row, n)
             } else {
                 st.heights.remove(n);
-                row_el
+                line
             }
         },
     )
