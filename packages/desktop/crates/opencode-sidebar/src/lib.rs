@@ -10,12 +10,14 @@
 #![forbid(unsafe_code)]
 
 mod order;
+mod sections;
 
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
 pub use order::arrange;
+pub use sections::{Copies, Section, ServerChange, Wanted, arrange_sections, delete, is_deleted, pass_on, sections};
 
 /// The space's name on every server.
 pub const SPACE: &str = "sidebar";
@@ -83,8 +85,7 @@ pub fn items(server: &str, entries: &Entries, fact: &str) -> Vec<Item> {
         if is_off(&value) {
             continue;
         }
-        let order = value.get("order").and_then(Value::as_str).filter(|o| order::valid(o)).unwrap_or_default();
-        found.push(Item { server: server.to_owned(), id: id.to_owned(), order: order.to_owned() });
+        found.push(Item { server: server.to_owned(), id: id.to_owned(), order: order::of(&value, "order") });
     }
     found
 }

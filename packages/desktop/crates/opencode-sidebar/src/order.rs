@@ -1,13 +1,17 @@
 //! Order strings: a list's items sort by them, and one always fits between two others, so moving
 //! an item changes only that item.
 
+use serde_json::{Map, Value};
+
 use crate::Item;
 
 const DIGITS: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
-/// Whether an order from the server is one this can place items around.
-pub(crate) fn valid(order: &str) -> bool {
-    order.bytes().all(|b| DIGITS.contains(&b))
+/// The order in `value`'s `field`, or the first there is when it's not one this can place items
+/// around.
+pub(crate) fn of(value: &Map<String, Value>, field: &str) -> String {
+    let order = value.get(field).and_then(Value::as_str).unwrap_or_default();
+    if order.bytes().all(|b| DIGITS.contains(&b)) { order.to_owned() } else { String::new() }
 }
 
 fn digit(order: &str, at: usize) -> Option<usize> {
@@ -74,13 +78,15 @@ fn place(list: &[Item], index: usize) -> Placed {
     }
     Placed { order, moved }
 }
+
 /// The edits that turn the sorted `list` into `wanted`, as items with new orders. Moving one item
 /// gives one edit, whichever way it moved.
 pub fn arrange(list: &[Item], wanted: &[(&str, &str)]) -> Vec<Item> {
     let is = |item: &Item, want: (&str, &str)| item.server == want.0 && item.id == want.1;
     let mut now: Vec<Item> = Vec::new();
     for item in list {
-        if wanted.iter().any(|want| is(item, *want)) {
+        // Nothing sorts before an item without an order, so it is placed like a new one.
+        if !item.order.is_empty() && wanted.iter().any(|want| is(item, *want)) {
             now.push(item.clone());
         }
     }

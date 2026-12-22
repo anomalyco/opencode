@@ -1,6 +1,6 @@
 //! Experimental › Sync sidebar: every app connected to a server shows the same sidebar. The server
 //! keeps it in one space (`opencode_sidebar` has the format and the rules), and this follows that
-//! space on every listed server. Pinned sessions are the first part of it (`pins`).
+//! space on every listed server. Pinned sessions (`pins`) and sections (`sections`) sync so far.
 //!
 //! The first time a server is followed, what this app has and the shared sidebar lacks is added to
 //! it. From then on the shared one decides. Edits show at once, wait here until the server has
@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod pins;
+mod sections;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -17,7 +18,7 @@ use std::rc::{Rc, Weak};
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::client::{Space, SpaceCopy, SpaceWritten};
 use opencode_kit::servers::ServerKey;
-use opencode_sidebar::{Change, Entries, SPACE};
+use opencode_sidebar::{Change, Copies, Entries, SPACE};
 use serde_json::{Value, json};
 
 use crate::App;
@@ -25,6 +26,7 @@ use crate::servers::runtime;
 use crate::windows::peer::ServerPeer;
 
 pub use pins::{before, changed};
+pub use sections::changed as sections_changed;
 
 const GLOBAL: &str = "opencode.global.dat";
 /// What each followed server last held, and the edits it doesn't have yet.
@@ -82,6 +84,8 @@ struct Shared {
     version: u64,
     /// The version in storage.
     saved: u64,
+    /// The version `pass_on` last looked at.
+    passed: u64,
 }
 
 enum Sync {
@@ -99,6 +103,11 @@ fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
         Sync::On(shared) => Some(f(shared)),
         Sync::Off => None,
     })
+}
+
+/// Whether the sidebar syncs.
+pub fn on() -> bool {
+    with_shared(|_| ()).is_some()
 }
 
 pub struct SidebarSyncFeature;
@@ -122,14 +131,21 @@ fn poll(s: &mut App) -> bool {
     switch(s);
     let now = *s.now_ms;
     let new = with_shared(|shared| {
-        shared.link();
+        shared.keep_links();
         shared.hear(now)
     });
     let Some(new) = new else { return false };
     for server in new {
-        pins::join(s, server, now);
+        // What the window keeps may not be read yet.
+        s.hydrate_deferred_launch();
+        with_shared(|shared| shared.add(&server));
+        pins::join(s, &server, now);
+        sections::join(s, &server, now);
     }
-    with_shared(Shared::send);
+    with_shared(|shared| {
+        shared.pass_on();
+        shared.send();
+    });
     follow(s)
 }
 
@@ -162,7 +178,10 @@ fn follow(s: &mut App) -> bool {
     if s.persists() {
         with_shared(Shared::save);
     }
-    pins::follow(s)
+    // As in `poll`: what isn't read yet would be lost.
+    s.hydrate_deferred_launch();
+    let pins = pins::follow(s);
+    sections::follow(s) || pins
 }
 
 impl Shared {
@@ -173,7 +192,7 @@ impl Shared {
             servers.insert(ServerKey::new(key), from_json(saved));
         }
         // Versions start above what a window that never followed shows.
-        Shared { servers, links: Vec::new(), linked: None, version: 1, saved: 1 }
+        Shared { servers, links: Vec::new(), linked: None, version: 1, saved: 1, passed: 0 }
     }
 
     fn save(&mut self) {
@@ -186,7 +205,7 @@ impl Shared {
     }
 
     /// Keeps one link for each listed server's stream.
-    fn link(&mut self) {
+    fn keep_links(&mut self) {
         let version = runtime::version();
         if self.linked == Some(version) && self.links.iter().all(|l| l.peer.strong_count() > 0) {
             return;
@@ -260,6 +279,29 @@ impl Shared {
             }
         }
         new
+    }
+
+    /// Follows `server` from now on.
+    fn add(&mut self, server: &ServerKey) {
+        let Some(copy) = self.links.iter().find(|l| l.key == *server).and_then(|l| l.space.copy()) else { return };
+        self.servers.insert(server.clone(), Joined { copy: copy.clone(), waiting: Vec::new() });
+        self.version += 1;
+    }
+
+    /// Every server's copy with its waiting edits on top.
+    fn copies(&self) -> Copies {
+        self.servers.iter().map(|(server, joined)| (server.as_str().to_owned(), joined.shown())).collect()
+    }
+
+    /// Brings servers with an older copy of a section up to date.
+    fn pass_on(&mut self) {
+        if self.passed == self.version || self.servers.len() < 2 {
+            return;
+        }
+        for (server, change) in opencode_sidebar::pass_on(&self.copies()) {
+            self.edit(&ServerKey::new(&server), vec![change]);
+        }
+        self.passed = self.version;
     }
 
     /// Adds edits of `server`'s sidebar.

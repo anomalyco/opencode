@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use opencode_kit::servers::ServerKey;
 use opencode_sidebar::{Change, Item};
 
-use super::{Joined, Shared, with_shared};
+use super::{Shared, with_shared};
 use crate::App;
 use crate::tabs::pins::{self, PinRef};
 
@@ -88,17 +88,12 @@ pub fn changed(s: &App, before: &[PinRef]) {
 
 /// The first time `server` is followed: pins of it that the shared sidebar knows nothing of go in.
 /// One that another app unpinned stays unpinned.
-pub(super) fn join(s: &mut App, server: ServerKey, now: i64) {
-    // The window's stored pins may not be read yet.
-    s.hydrate_deferred_launch();
+pub(super) fn join(s: &App, server: &ServerKey, now: i64) {
     let mine = pinned(s);
     with_shared(|shared| {
-        let Some(copy) = shared.links.iter().find(|l| l.key == server).and_then(|l| l.space.copy()) else { return };
-        let copy = copy.clone();
-        let unknown = |pin: &PinRef| pin.server == server && !copy.entries.contains_key(&opencode_sidebar::session_key(&pin.session_id, FACT));
+        let Some(joined) = shared.servers.get(server) else { return };
+        let unknown = |pin: &PinRef| pin.server == *server && !joined.copy.entries.contains_key(&opencode_sidebar::session_key(&pin.session_id, FACT));
         let missing: Vec<PinRef> = mine.iter().filter(|pin| unknown(pin)).cloned().collect();
-        shared.servers.insert(server.clone(), Joined { copy, waiting: Vec::new() });
-        shared.version += 1;
         let list = shared.pins();
         let wanted = merge(&list, &mine, |pin| missing.contains(pin));
         shared.arrange_pins(&list, &wanted, now);
@@ -108,8 +103,6 @@ pub(super) fn join(s: &mut App, server: ServerKey, now: i64) {
 /// Shows the shared pins in the window. Pins of a server that isn't followed stay, in place.
 /// Whether anything changed.
 pub(super) fn follow(s: &mut App) -> bool {
-    // As in `join`: pins not read yet would be lost.
-    s.hydrate_deferred_launch();
     let mine = pinned(s);
     let next = with_shared(|shared| (!shared.servers.is_empty()).then(|| merge(&shared.pins(), &mine, |pin| !shared.servers.contains_key(&pin.server))));
     let Some(Some(next)) = next else { return false };
