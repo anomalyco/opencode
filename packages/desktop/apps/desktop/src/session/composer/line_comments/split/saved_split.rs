@@ -3,7 +3,7 @@
 //! and dirty storage writeback.
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop calls
-//! `saved::poll_impl` directly, and unsplit `-Dev` web builds install `SavedCoreOps` and
+//! `saved::poll_with(host, ())` directly, and unsplit `-Dev` web builds install `SavedCoreOps` and
 //! `SavedHooks` eagerly before Frame 0 alongside `CardsHooks`. Per-window state lives inside
 //! [`ANNOTATIONS_SPLIT`] and shares its `App::deliverer()`-backed poll waker (`0` new `App`
 //! fields, `0` extra `StateSlots`, `0` explicitly declared `WakeKey`s — `slot(...)` mints its wake
@@ -130,21 +130,28 @@ pub(super) fn sync_demand(s: &mut App, tx: Option<&mut Tx>) {
     if !s.persists() { return; }
     install_core_when_loaded();
     if saved_bridge::is_ready() { return; }
-    let (checked, mut checked_empty, ann_stale, phase, last_seq, attempted_rows) = s
+    let bridge_stale = saved_bridge::is_stale();
+    let (checked, mut checked_empty, ann_stale, slot_stale, phase, last_seq, attempted_rows) = s
         .kernel
         .slots
         .try_untracked(&ANNOTATIONS_SPLIT)
-        .map_or((false, false, false, LoadPhase::Idle, 0, false), |st| {
+        .map_or((false, false, false, false, LoadPhase::Idle, 0, false), |st| {
             (
                 st.lazy.saved_checked,
                 st.lazy.saved_checked_empty,
                 is_slot_stale(st),
+                slot_failed_stale(&st.saved.slot) == Some(true),
                 st.saved.phase,
                 st.saved.last_attempted_seq,
                 st.saved.attempted_for_rows,
             )
         });
-    if ann_stale || matches!(phase, LoadPhase::Initialized | LoadPhase::Failed { stale: true }) {
+    if phase == LoadPhase::Initialized {
+        return;
+    }
+    let saved_stale = bridge_stale || slot_stale || matches!(phase, LoadPhase::Failed { stale: true });
+    if ann_stale || saved_stale {
+        handle_stale_demand(s, bridge_stale, saved_stale, phase);
         return;
     }
     let storage_ready = crate::storage::is_ready();
@@ -179,6 +186,36 @@ pub(super) fn sync_demand(s: &mut App, tx: Option<&mut Tx>) {
         st.saved.attempted_for_rows |= has_rows;
     }
     request_load(s, allow_retry, tx);
+}
+
+fn handle_stale_demand(s: &mut App, bridge_stale: bool, saved_stale: bool, phase: LoadPhase) {
+    let mut synced = false;
+    if saved_stale {
+        if !bridge_stale {
+            saved_bridge::set_state(LoadState::Failed { stale: true });
+        }
+        if !matches!(phase, LoadPhase::Failed { stale: true }) {
+            let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
+            st.saved.phase = LoadPhase::Failed { stale: true };
+            st.saved.wake_gate.disarm();
+            synced = true;
+        }
+    }
+    let has_dirty = s
+        .kernel
+        .slots
+        .try_untracked(&LINE_COMMENTS)
+        .is_some_and(LineComments::saved_has_dirty);
+    let show_toast = has_dirty && {
+        let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
+        !std::mem::replace(&mut st.lazy.stale_toast_shown, true)
+    };
+    if synced {
+        s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
+    }
+    if show_toast {
+        toast_load_failure(s, SURFACE_NAME, true);
+    }
 }
 
 fn request_load(s: &mut App, allow_retry: bool, mut tx: Option<&mut Tx>) {
@@ -285,11 +322,13 @@ fn step_slot(s: &mut App, tx: &mut Tx) -> (bool, Outcome) {
         st.saved.last_attempted_seq = seq;
         let next_phase = LoadPhase::Failed { stale };
         let transitioned = st.saved.phase != next_phase;
-        let show_toast = stale && transitioned && !st.lazy.stale_toast_shown && has_dirty;
+        let show_toast = stale && !st.lazy.stale_toast_shown && has_dirty;
         if transitioned {
             st.saved.phase = next_phase;
-            st.lazy.stale_toast_shown |= show_toast;
             saved_bridge::set_state(LoadState::Failed { stale });
+        }
+        if show_toast {
+            st.lazy.stale_toast_shown = true;
         }
         return (changed || transitioned, Outcome::Failed { stale, show_toast });
     }

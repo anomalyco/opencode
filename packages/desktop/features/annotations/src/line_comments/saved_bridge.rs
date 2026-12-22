@@ -4,7 +4,7 @@
 //!
 //! Compiled strictly under `target_arch = "wasm32"` because `opencode-feature-annotations` has no
 //! `build.rs` check-cfg for split web builds. Native builds bypass this module completely and
-//! call `saved::poll_impl` directly. Unsplit web builds install both [`SavedCoreOps`] and the live
+//! call `saved::poll_with(host, ())` directly. Unsplit web builds install both [`SavedCoreOps`] and the live
 //! hooks synchronously before Frame 0; split web builds install [`SavedCoreOps`] strictly inside
 //! `annotations` (`install_core_for::<App>` / `annotations_saved_core_ops`) and call [`install`]
 //! exclusively from `annotations_saved` so `<App as LineCommentsHost>` and shared map helpers stay
@@ -70,12 +70,18 @@ pub fn is_ready() -> bool {
     HOOKS.get().is_some() && CORE_OPS.get().is_some()
 }
 
+/// Whether a prior `annotations_saved` load failed with a stale-build error on this thread.
+#[inline]
+pub fn is_stale() -> bool {
+    matches!(LOAD_STATE.get(), LoadState::Failed { stale: true })
+}
+
 /// Updates the mirrored loader phase, preserving terminal `Ready` and stale-build states.
 pub fn set_state(next: LoadState) {
     let cur = LOAD_STATE.get();
     if cur == next
         || is_ready()
-        || (matches!(cur, LoadState::Failed { stale: true }) && next != LoadState::Ready)
+        || (is_stale() && next != LoadState::Ready)
         || (next == LoadState::Ready && !is_ready())
     {
         return;
@@ -151,7 +157,7 @@ pub fn poll_any(host: &mut dyn Any) -> bool {
 ///
 /// Preserves installed hooks, core ops, `Ready`, and terminal stale-build failure state.
 pub fn reset_on_close() {
-    if is_ready() || matches!(LOAD_STATE.get(), LoadState::Failed { stale: true }) {
+    if is_ready() || is_stale() {
         return;
     }
     LOAD_STATE.set(LoadState::Idle);
