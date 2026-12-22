@@ -58,7 +58,18 @@ pub(super) fn root<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<
         .focusable(true)
         .tab_index(-1)
         .no_focus_ring()
-        .on_key(|s: &mut S, ev, tx: &mut Tx| key(s, ev, tx))
+        .on_key(|s: &mut S, ev: &rune::KeyEvent, tx: &mut Tx| {
+            // Let plain F10 reach `El::on_menu_bar_key` so a second press toggles the app menu
+            // closed; when no handler accepts it, `overlay_key` still consumes it via `popup::key`.
+            #[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
+            if ev.key == rune::Key::Function(10)
+                && ev.mods == rune::Mods::default()
+                && !(tx.key_modifier_state().hyper() || tx.key_modifier_state().xkb_meta())
+            {
+                return false;
+            }
+            key(s, ev, tx)
+        })
         .children(rows.collect::<Vec<_>>())
 }
 
