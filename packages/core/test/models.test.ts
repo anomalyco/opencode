@@ -3,7 +3,7 @@ import { describe, expect, setSystemTime, spyOn, test } from "bun:test"
 import { gen, property } from "@anomaly/tear/pbt"
 import { propTest } from "@anomaly/tear/pbt/bun"
 import { Money } from "@opencode/schema/money"
-import { Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
+import { Clock, Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -1908,6 +1908,50 @@ describe("ModelsDev Service", () => {
       // retryTransient retries 5xx, so calls may be > 1.
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBeGreaterThanOrEqual(1)
+    }),
+  )
+
+  const wrapClock = (base: Clock.Clock, monotonicTimeNanosUnsafe: () => bigint): Clock.Clock => ({
+    currentTimeMillisUnsafe: () => base.currentTimeMillisUnsafe(),
+    currentTimeMillis: base.currentTimeMillis,
+    currentTimeNanosUnsafe: () => base.currentTimeNanosUnsafe(),
+    currentTimeNanos: base.currentTimeNanos,
+    monotonicTimeNanosUnsafe,
+    monotonicTimeNanos: Effect.sync(monotonicTimeNanosUnsafe),
+    sleep: (duration) => base.sleep(duration),
+  })
+
+  it.live("refresh() yields to the event loop between normalization slices", () =>
+    Effect.gen(function* () {
+      const smallBody = JSON.stringify({ ...fixture, ...fixture2 })
+      const cache = makeCache()
+      writeCache(cache, fixture, 0)
+      const initialEntry = cache.values.get(cacheKey)
+      const state = yield* Ref.make<MockState>({ ...initialState, body: smallBody })
+      const order: string[] = []
+      let calls = 0
+      let cacheUntouchedAtMacro = false
+      const clock = wrapClock(yield* Clock.Clock, () => {
+        calls++
+        if (calls === 1) order.push("start")
+        if (calls === 2) {
+          order.push("before-yield")
+          queueMicrotask(() => order.push("micro"))
+          setImmediate(() => {
+            order.push("macro")
+            cacheUntouchedAtMacro = cache.values.get(cacheKey) === initialEntry
+          })
+        }
+        if (calls === 3) order.push("after-yield")
+        return BigInt(calls) * 4_000_000n
+      })
+
+      yield* ModelsDev.Service.use((svc) => svc.refresh(true).pipe(Effect.provideService(Clock.Clock, clock))).pipe(
+        Effect.provide(buildLayer(state, cache)),
+      )
+
+      expect(order.slice(0, 5)).toEqual(["start", "before-yield", "micro", "macro", "after-yield"])
+      expect(cacheUntouchedAtMacro).toBe(true)
     }),
   )
 
