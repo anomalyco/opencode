@@ -165,7 +165,13 @@ impl DeepLinks {
         total
     }
 
+    #[inline]
     pub fn step(&mut self, event: DeepLinkEvent, ready: impl Fn(&str) -> bool) -> Effects<DeepLinkEffect> {
+        self.step_inner(event, &ready)
+    }
+
+    #[inline(never)]
+    fn step_inner(&mut self, event: DeepLinkEvent, ready: &dyn Fn(&str) -> bool) -> Effects<DeepLinkEffect> {
         let mut effects = Effects::none();
         match event {
             DeepLinkEvent::Received(DeepLink::Folder(link)) => {
