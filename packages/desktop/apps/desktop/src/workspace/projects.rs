@@ -552,6 +552,7 @@ pub(crate) fn open_settings_project_impl(s: &mut App, dir: &str, tx: &mut Tx) {
     );
 }
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) fn spawn_job_impl(s: &mut App, job: ProjectsJob) {
     use opencode_feature_projects::{apply_reply, execute_import, execute_local, execute_remote};
     match job {
