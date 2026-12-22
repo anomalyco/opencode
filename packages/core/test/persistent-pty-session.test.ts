@@ -278,6 +278,30 @@ const layer = (daemon: { readonly options: PersistentPty.Options }) =>
     ],
   )
 
+describe("PersistentPty command caching", () => {
+  it.live("skips redundant get round-trips for control on known terminals", () =>
+    Effect.gen(function* () {
+      const daemon = yield* fakeDaemon()
+      yield* Effect.gen(function* () {
+        const pty = yield* PersistentPty.Service
+        const directory = yield* tmpdirScoped()
+        const sessionID = Session.ID.make("ses_cache")
+        const terminal = yield* pty.create(sessionID, { args: [], cwd: directory.path, title: "cached", env: {} })
+        const before = daemon.ops.length
+
+        yield* pty.control(terminal.id, "att", 90, 30)
+        yield* pty.control(terminal.id, "att", 100, 35)
+
+        expect(daemon.ops.slice(before)).toEqual(["control", "control"])
+        const invalid = Pty.ID.make("pty_not_persistent")
+        expect(yield* Effect.flip(pty.control(invalid, "att", 80, 24))).toEqual(
+          new PersistentPty.NotFoundError({ ptyID: invalid }),
+        )
+      }).pipe(Effect.provide(layer(daemon)))
+    }),
+  )
+})
+
 describe("PersistentPty handoff", () => {
   it.live("prepares a handoff more than once on the same owner connection", () =>
     Effect.gen(function* () {
