@@ -508,27 +508,3 @@ pub(super) fn search_sessions<'a>(
     }
     top.into_items(host, untitled)
 }
-
-/// Top-`SESSIONS` local root sessions for an empty `@` query on `wasm32` before
-/// `mentions_search` loads, avoiding `BaseSessions`, `Ranker`, `case_fold`, and `fuzzysort`.
-#[cfg(target_arch = "wasm32")]
-pub(super) fn empty_sessions(
-    host: &dyn MentionsHost,
-    host_sessions: &[SessionInfo],
-    found: &[SessionInfo],
-    route: Option<&str>,
-    directory: &str,
-) -> Vec<Item> {
-    let project = host.project_id_at(directory);
-    let is_local = |s: &SessionInfo| {
-        project.as_deref().is_none_or(|id| id == s.project.as_str()) || s.directory.as_str() == directory
-    };
-    let untitled = opencode_i18n::t!("rune.session.untitled");
-    let mut top = TopSessions::new();
-    for s in dedup_roots_map(host_sessions, found, |s| Some(s.id.as_str()) != route && session_id_ok(&s.id)).into_values() {
-        if is_local(s) {
-            consider(&mut top, host, s, true, 0, None);
-        }
-    }
-    top.into_items(host, untitled)
-}
