@@ -111,7 +111,9 @@ pub fn step(state: &mut Dropzone, event: Event) -> Option<Effect> {
     Some(effect)
 }
 
-fn apply(was_leaving: bool, effect: Option<Effect>, tx: &mut Tx) -> bool {
+/// Applies a [`step`] effect to `tx`, keying the exit wake under `DROPZONE_WAKE_KEY` and
+/// cancelling it whenever a transition leaves [`Dropzone::Leaving`].
+pub fn apply_effect(was_leaving: bool, effect: Option<Effect>, tx: &mut Tx) -> bool {
     match effect {
         Some(Effect::Fade) => {
             if was_leaving {
@@ -145,14 +147,14 @@ pub fn hover(host: &mut dyn DropzoneHost, over: bool, tx: &mut Tx) {
     } else {
         Event::Leave { now: tx.clock(), input: host.attachment_input() }
     };
-    apply(was_leaving, step(host.dropzone_mut(), event), tx);
+    apply_effect(was_leaving, step(host.dropzone_mut(), event), tx);
 }
 
 /// The drop's hover ends in the same commit, which lands the chips at once; the overlay keeps
 /// showing through it and fades from [`poll`].
 pub fn drop(host: &mut dyn DropzoneHost, paths: &[PathBuf], tx: &mut Tx) {
     let was_leaving = matches!(host.dropzone(), Dropzone::Leaving { .. });
-    apply(was_leaving, step(host.dropzone_mut(), Event::Dropped), tx);
+    apply_effect(was_leaving, step(host.dropzone_mut(), Event::Dropped), tx);
     if !paths.is_empty() {
         tx.follow_edge();
     }
@@ -173,7 +175,7 @@ pub fn poll(host: &mut dyn DropzoneHost, tx: &mut Tx) -> bool {
         Dropzone::Landed => Event::Settled { now, input: host.attachment_input() },
         _ => Event::Tick { now },
     };
-    apply(was_leaving, step(host.dropzone_mut(), event), tx)
+    apply_effect(was_leaving, step(host.dropzone_mut(), event), tx)
 }
 
 /// The overlay's words for what the model reads (`dropzone.tsx:15-23`).
