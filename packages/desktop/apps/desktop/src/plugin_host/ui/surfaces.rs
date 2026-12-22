@@ -265,6 +265,7 @@ fn hash_dep_unprobed(app: &App, plugins: &crate::plugin_host::PluginHost, dep: &
         }
         cx::Dep::ComposerText => rune::Tracked::untracked(&app.composer).text.hash(h),
         cx::Dep::Locale => opencode_i18n::locale().id().hash(h),
+        cx::Dep::NarrowReview(_) => (services::dep_version(app, dep), opencode_ui::style::a11y_active()).hash(h),
         other => services::dep_version(app, other).hash(h),
     }
 }

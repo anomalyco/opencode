@@ -12,6 +12,7 @@ mod gutter;
 
 use build::{CodeBuildOps, CodeRowOps, CodeTrace, CodeViewMeta};
 use gutter::StackKey;
+pub(crate) use gutter::line_may_break_vertically;
 use super::pose::PoseRoute;
 use super::state::{CodeDocState, Content, FileMatch};
 use crate::notes::LineNotes;
@@ -21,7 +22,7 @@ use crate::{CodeLook, LINE_H, TraceHooks, expand_tabs};
 /// single-line files never allocate ~80 MB in the text shaper. Oversized lines window around the
 /// active Find match when present; full raw lines stay untouched in `SourceLines` for gutter line
 /// selection copy, whole-line text `selection_copy`, and Find.
-const MAX_SHAPED_LINE_BYTES: usize = 4096;
+pub(crate) const MAX_SHAPED_LINE_BYTES: usize = 4096;
 /// Line-count ceiling for exact bounded-window `content_width` measurement when a file contains
 /// lines exceeding `MAX_SHAPED_LINE_BYTES`.
 const EXACT_WIDTH_SCAN_MAX_LINES: usize = 512;
