@@ -654,8 +654,10 @@ fn store_stream_entry(mut e: StreamHeadingEntry, bytes: &[u8]) {
 fn find_heading_hint(bytes: &[u8], min_level: u8) -> Option<usize> {
     if min_level <= 2 { memchr::memchr2(b'#', b'=', bytes) } else { memchr::memchr3(b'#', b'=', b'-', bytes) }
 }
-fn lf_after(bytes: &[u8], i: usize) -> Option<usize> {
-    if bytes[i] == b'\n' { Some(i + 1) } else if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') { Some(i + 2) } else { None }
+/// Returns the offset after a confirmed CommonMark §2.1 line ending (`\n`, `\r\n`, or bare `\r`
+/// followed by a non-`\n` byte); returns `None` for a trailing `\r` at EOF pending CRLF.
+fn eol_after(bytes: &[u8], i: usize) -> Option<usize> {
+    if bytes[i] == b'\n' { Some(i + 1) } else if bytes[i] == b'\r' && i + 1 < bytes.len() { Some(i + 1 + usize::from(bytes[i + 1] == b'\n')) } else { None }
 }
 fn classify_taint_tail(line: &[u8], min_level: u8) -> (usize, TaintTail) {
     let mut i = 0;
@@ -689,20 +691,19 @@ fn advance_tainted(bytes: &[u8], min_level: u8, mode: &mut ScanMode, committed: 
         match tail {
             TaintTail::Dead => {
                 let Some(rel) = memchr::memchr2(b'\n', b'\r', &bytes[checked..]) else { return store(mode, cur, bytes.len(), tail, HeadingScan::Exact(min_level)); };
-                let Some(next) = lf_after(bytes, checked + rel) else { return store(mode, cur, checked + rel, tail, taint_scan(bytes, checked + rel + 1, min_level)); };
+                let Some(next) = eol_after(bytes, checked + rel) else { return store(mode, cur, checked + rel, tail, HeadingScan::Exact(min_level)); };
                 *committed = next; cur = next; checked = next; tail = TaintTail::Clean;
             }
             TaintTail::AtxSpace => {
                 while checked < bytes.len() && matches!(bytes[checked], b' ' | b'\t') { checked += 1; }
                 let Some(&b) = bytes.get(checked) else { return store(mode, cur, checked, tail, HeadingScan::Exact(min_level)); };
-                if let Some(next) = lf_after(bytes, checked) { *committed = next; cur = next; checked = next; tail = TaintTail::Clean; }
-                else if b == b'\r' { return store(mode, cur, checked, tail, taint_scan(bytes, checked + 1, min_level)); }
-                else { return store(mode, cur, checked, tail, HeadingScan::Fallback); }
+                if let Some(next) = eol_after(bytes, checked) { *committed = next; cur = next; checked = next; tail = TaintTail::Clean; }
+                else { return store(mode, cur, checked, tail, if b == b'\r' { HeadingScan::Exact(min_level) } else { HeadingScan::Fallback }); }
             }
             TaintTail::DashSpace => {
                 while checked < bytes.len() && matches!(bytes[checked], b' ' | b'\t') { checked += 1; }
                 let Some(&b) = bytes.get(checked) else { return store(mode, cur, checked, tail, HeadingScan::Fallback); };
-                if let Some(next) = lf_after(bytes, checked) { *mode = ScanMode::Fallback; *committed = next; return HeadingScan::Fallback; }
+                if let Some(next) = eol_after(bytes, checked) { *mode = ScanMode::Fallback; *committed = next; return HeadingScan::Fallback; }
                 if b == b'\r' { return store(mode, cur, checked, tail, HeadingScan::Fallback); }
                 cur = checked; tail = TaintTail::Clean;
             }
@@ -710,7 +711,7 @@ fn advance_tainted(bytes: &[u8], min_level: u8, mode: &mut ScanMode, committed: 
                 while let Some(&b) = bytes.get(checked) {
                     if b == ch && !after_ws { checked += 1; }
                     else if matches!(b, b' ' | b'\t') { after_ws = true; checked += 1; }
-                    else if let Some(next) = lf_after(bytes, checked) { *mode = ScanMode::Fallback; *committed = next; return HeadingScan::Fallback; }
+                    else if let Some(next) = eol_after(bytes, checked) { *mode = ScanMode::Fallback; *committed = next; return HeadingScan::Fallback; }
                     else if b == b'\r' { return store(mode, cur, checked, TaintTail::Setext(ch, after_ws), HeadingScan::Fallback); }
                     else { checked += 1; tail = TaintTail::Dead; break; }
                 }
@@ -718,17 +719,18 @@ fn advance_tainted(bytes: &[u8], min_level: u8, mode: &mut ScanMode, committed: 
             }
             TaintTail::Clean | TaintTail::Open => {
                 let Some(rel) = find_heading_hint(&bytes[checked..], min_level) else {
-                    if let Some(nl) = memchr::memrchr(b'\n', &bytes[checked..]) { *committed = checked + nl + 1; cur = *committed; checked = *committed; }
-                    let end = memchr::memchr(b'\r', &bytes[checked..]).map_or(bytes.len(), |cr| checked + cr);
-                    return store(mode, cur, end, TaintTail::Clean, HeadingScan::Exact(min_level));
+                    let lim = (bytes.len() - usize::from(bytes.last() == Some(&b'\r'))).max(checked);
+                    if let Some(nl) = memchr::memrchr2(b'\n', b'\r', &bytes[checked..lim]) { *committed = checked + nl + 1; cur = *committed; }
+                    return store(mode, cur, lim, TaintTail::Clean, HeadingScan::Exact(min_level));
                 };
-                if let Some(nl) = memchr::memrchr(b'\n', &bytes[checked..checked + rel]) { *committed = checked + nl + 1; cur = *committed; checked = *committed; }
+                if let Some(nl) = memchr::memrchr2(b'\n', b'\r', &bytes[checked..checked + rel]) { *committed = checked + nl + 1; cur = *committed; checked = *committed; }
                 let Some((_, end, next)) = next_line(bytes, checked) else { return store(mode, cur, cur, TaintTail::Clean, HeadingScan::Exact(min_level)); };
-                if next > end && bytes[next - 1] == b'\n' {
+                if next > end && (bytes[next - 1] == b'\n' || next < bytes.len()) {
                     if line_has_heading_candidate(&bytes[cur..end], min_level) { *mode = ScanMode::Fallback; *committed = next; return HeadingScan::Fallback; }
                     *committed = next; cur = next; checked = next; tail = TaintTail::Clean;
                 } else if next > end {
-                    return store(mode, cur, cur, TaintTail::Clean, taint_scan(bytes, cur, min_level));
+                    if line_has_heading_candidate(&bytes[cur..end], min_level) { return store(mode, cur, cur, TaintTail::Clean, HeadingScan::Fallback); }
+                    return store(mode, cur, end, TaintTail::Dead, HeadingScan::Exact(min_level));
                 } else {
                     let (step, next_tail) = classify_taint_tail(&bytes[cur..], min_level);
                     if matches!(next_tail, TaintTail::Open) {
