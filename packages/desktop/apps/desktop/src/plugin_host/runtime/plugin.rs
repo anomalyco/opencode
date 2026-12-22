@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use opencode_plugin_runtime::capabilities::{
@@ -23,13 +23,19 @@ use crate::plugin_host::cx::Dep;
 use crate::plugin_host::{Hot, Life, Origin, Tier, Trust};
 
 static NEXT_HALF_INSTANCE: AtomicU64 = AtomicU64::new(1);
-static RESOURCE_RECOVERY_GEN: AtomicU64 = AtomicU64::new(0);
+static NEXT_RECOVERY_GEN: AtomicU64 = AtomicU64::new(1);
+static SERVER_RECOVERY_GEN: LazyLock<Mutex<FxHashMap<String, u64>>> = LazyLock::new(Mutex::default);
 
-/// Monotonic counter incremented whenever server resources are cleared or retried on connect,
-/// reconnect, or teardown so late failures from earlier in-flight fetches are dropped instead of
-/// sticking as `Ticket::Failed`.
-pub(in crate::plugin_host) fn resource_recovery_gen() -> u64 {
-    RESOURCE_RECOVERY_GEN.load(Ordering::Acquire)
+/// Current monotonic recovery generation for `server` (`0` until retried), updated on connect or
+/// reconnect and removed on teardown so late failures from earlier in-flight fetches are dropped
+/// only for the recovering server.
+pub(in crate::plugin_host) fn resource_recovery_gen(server: &str) -> u64 {
+    SERVER_RECOVERY_GEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(server)
+        .copied()
+        .unwrap_or(0)
 }
 
 /// Identifies the exact plugin half and recovery generation that started a `Server.Resource` fetch.
@@ -41,11 +47,11 @@ pub(in crate::plugin_host) struct ResourceOrigin {
 }
 
 impl ResourceOrigin {
-    pub(in crate::plugin_host) fn capture(half: &Half) -> Self {
+    pub(in crate::plugin_host) fn capture(half: &Half, server: &str) -> Self {
         Self {
             window: half.kind == Kind::Window,
             instance_id: half.instance_id,
-            started_gen: resource_recovery_gen(),
+            started_gen: resource_recovery_gen(server),
         }
     }
 }
@@ -672,7 +678,8 @@ pub(in crate::plugin_host) fn drop_stale_failed_resource(
     attempt: u64,
     started_gen: u64,
 ) -> bool {
-    if started_gen == resource_recovery_gen() {
+    let server = key.split_once('\n').map_or(key, |(s, _)| s);
+    if started_gen == resource_recovery_gen(server) {
         return false;
     }
     let matches_attempt = map
@@ -695,7 +702,20 @@ pub(crate) fn clear_server_resources(
     server: &opencode_kit::servers::ServerKey,
     failed_only: bool,
 ) -> bool {
-    RESOURCE_RECOVERY_GEN.fetch_add(1, Ordering::AcqRel);
+    let srv = server.as_str();
+    {
+        let mut gens = SERVER_RECOVERY_GEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if failed_only {
+            let next = NEXT_RECOVERY_GEN.fetch_add(1, Ordering::Relaxed);
+            if let Some(slot) = gens.get_mut(srv) {
+                *slot = next;
+            } else {
+                gens.insert(srv.to_owned(), next);
+            }
+        } else {
+            gens.remove(srv);
+        }
+    }
     let prefix = format!("{server}\n");
     let drop_from = |half: &Half| -> bool {
         let Ok(mut resources) = half.resources.try_borrow_mut() else {
@@ -716,11 +736,9 @@ pub(crate) fn clear_server_resources(
     for p in &rune::Tracked::untracked(&app.plugins).list {
         cleared |= drop_from(&p.half);
     }
-    if server.is_sidecar() {
-        let halves = super::app_half::each(|a| Some(a.half.clone()));
-        for half in &halves {
-            cleared |= drop_from(half);
-        }
+    let halves = super::app_half::each(|a| Some(a.half.clone()));
+    for half in &halves {
+        cleared |= drop_from(half);
     }
     if cleared {
         crate::plugin_host::bump_all_scopes();

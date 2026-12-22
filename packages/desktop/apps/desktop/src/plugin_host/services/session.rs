@@ -566,7 +566,7 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             }
             for TicketEffect::Fetch(asked) in effects {
                 let resolve_local = target.is_sidecar();
-                let origin = crate::plugin_host::plugin::ResourceOrigin::capture(&half);
+                let origin = crate::plugin_host::plugin::ResourceOrigin::capture(&half, target.as_str());
                 let (plugin, path, key) = (plugin.to_string(), path.clone(), key.clone());
                 let finish = move |answer: Result<Fetched, String>| -> crate::jobs::Apply {
                     Box::new(move |s: &mut App, tx: &mut Tx| land(s, &plugin, origin, &key, asked, answer, tx))
