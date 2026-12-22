@@ -542,19 +542,7 @@ impl FilesHost for App {
 
 
     fn review_file_status(&self, sid: &str, path: &str) -> Option<FileStatus> {
-        let live_base = self.live_server_ref().map(|s| s.base.as_str());
-        self.kernel
-            .slots
-            .get(&crate::review::REVIEW)
-            .session_for(sid, live_base)
-            .and_then(|sr| match sr.tree.get(path) {
-                Some(n) if !n.dir => n.data.as_ref().map(|m| m.status),
-                // `FileTree::build_entries` keeps the directory node at `a` when `sr.meta` holds
-                // both file `a` and descendant `a/b` (with `compact_folders(false)`), so fall back
-                // to `sr.meta` only on directory hits while keeping normal files and misses O(1).
-                Some(_) => sr.meta.iter().find(|m| m.path == path).map(|m| m.status),
-                None => None,
-            })
+        split::ready_review_module(self).and_then(|m| (m.review_file_status)(self, sid, path))
     }
 
     fn on_markdown_selection_change(&mut self, sid: &str, path: &str, scroll_key: &str, selection: MarkdownSelection<'_>, tx: &mut Tx) {

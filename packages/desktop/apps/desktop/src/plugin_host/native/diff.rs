@@ -97,10 +97,10 @@ impl binding::Service for DiffServiceHost {
         let sid = s.session_id;
         with_app("Diff.Open", |app| {
             let full = app.review_surface_visible();
-            let ready = crate::files::split::ready_module(app);
+            let ready = crate::files::split::ready_review_module(app);
             let needs = match ready {
                 Some(m) => !(m.diff_has_read_scope)(app, &sid, mode, full),
-                None => !crate::files::split::is_failed(app),
+                None => !crate::files::split::is_review_failed(app),
             };
             if needs {
                 let id = sid.clone();
@@ -135,7 +135,7 @@ impl binding::Service for DiffServiceHost {
                 cx::read(Dep::DiffMeta(sid.to_owned()));
                 ensure_loaded_for_summary(app, sid);
             }
-            let ready = crate::files::split::ready_module(app);
+            let ready = crate::files::split::ready_review_module(app);
             let (count, added, removed) = (!sid.is_empty())
                 .then(|| ready.map(|m| (m.diff_totals)(app, sid)))
                 .flatten()
@@ -143,7 +143,7 @@ impl binding::Service for DiffServiceHost {
             let st = if sid.is_empty() {
                 spec::DiffStatus::Ready
             } else {
-                let fallback = if crate::files::split::is_failed(app) { "error" } else { "loading" };
+                let fallback = if crate::files::split::is_review_failed(app) { "error" } else { "loading" };
                 let raw = ready.map_or(fallback, |m| (m.diff_status)(app, sid));
                 spec::DiffStatus::parse(raw).unwrap_or(spec::DiffStatus::Loading)
             };
@@ -177,7 +177,7 @@ impl binding::Service for DiffServiceHost {
             cx::read(Dep::DiffTree(sid.to_owned()));
             cx::read(Dep::DiffTotals(sid.to_owned()));
             ensure_loaded_for_summary(app, sid);
-            Ok(crate::files::split::ready_module(app)
+            Ok(crate::files::split::ready_review_module(app)
                 .map_or_else(Vec::new, |m| (m.diff_files)(app, sid))
                 .into())
         })
@@ -193,9 +193,9 @@ impl binding::Service for DiffServiceHost {
 }
 
 fn ensure_loaded_for_summary(app: &App, sid: &str) {
-    let should = match crate::files::split::ready_module(app) {
+    let should = match crate::files::split::ready_review_module(app) {
         Some(m) => !(m.diff_has_session)(app, sid),
-        None => !crate::files::split::is_failed(app),
+        None => !crate::files::split::is_review_failed(app),
     };
     if app.session(sid).is_some() && should {
         let id = sid.to_owned();
@@ -270,24 +270,24 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
     let obj = ctx.new_object(16);
     set_str_field(ctx, obj, "sessionId", sid);
 
-    doc_get(ctx, obj, sid, "Totals", Dep::DiffTotals, |app, id| crate::files::split::ready_module(app).map_or((0, 0, 0), |m| (m.diff_totals)(app, id)), |ctx, (files, added, removed)| {
+    doc_get(ctx, obj, sid, "Totals", Dep::DiffTotals, |app, id| crate::files::split::ready_review_module(app).map_or((0, 0, 0), |m| (m.diff_totals)(app, id)), |ctx, (files, added, removed)| {
         data_to_val(ctx, &map([
             ("files", Data::Integer(files as i64)),
             ("added", Data::Integer(i64::from(added))),
             ("removed", Data::Integer(i64::from(removed))),
         ]))
     });
-    doc_get(ctx, obj, sid, "Files", Dep::Diff, |app, id| crate::files::split::ready_module(app).map_or_else(Vec::new, |m| (m.diff_files)(app, id)), |ctx, list| list.encode_val(ctx));
-    doc_get(ctx, obj, sid, "Source", Dep::DiffMeta, |app, id| crate::files::split::ready_module(app).map_or(ChangeMode::Git, |m| (m.diff_source)(app, id)).name(), |ctx, s| ctx.new_str(s));
-    doc_get(ctx, obj, sid, "Sources", Dep::DiffMeta, |app, id| crate::files::split::ready_module(app).map_or(&[] as &[ChangeMode], |m| (m.diff_sources)(app, id)), |ctx, modes| {
+    doc_get(ctx, obj, sid, "Files", Dep::Diff, |app, id| crate::files::split::ready_review_module(app).map_or_else(Vec::new, |m| (m.diff_files)(app, id)), |ctx, list| list.encode_val(ctx));
+    doc_get(ctx, obj, sid, "Source", Dep::DiffMeta, |app, id| crate::files::split::ready_review_module(app).map_or(ChangeMode::Git, |m| (m.diff_source)(app, id)).name(), |ctx, s| ctx.new_str(s));
+    doc_get(ctx, obj, sid, "Sources", Dep::DiffMeta, |app, id| crate::files::split::ready_review_module(app).map_or(&[] as &[ChangeMode], |m| (m.diff_sources)(app, id)), |ctx, modes| {
         let list: Vec<Data> = modes.iter().map(|m| Data::String(m.name().into())).collect();
         data_to_val(ctx, &Data::List(list))
     });
-    doc_get(ctx, obj, sid, "Status", Dep::DiffMeta, |app, id| crate::files::split::ready_module(app).map_or(if crate::files::split::is_failed(app) { "error" } else { "loading" }, |m| (m.diff_status)(app, id)), |ctx, s| ctx.new_str(s));
-    doc_get(ctx, obj, sid, "Error", Dep::DiffMeta, |app, id| crate::files::split::ready_module(app).and_then(|m| (m.diff_error)(app, id)), |ctx, err| opt_str_val(ctx, err.as_deref()));
-    doc_get(ctx, obj, sid, "Loading", Dep::DiffMeta, |app, id| crate::files::split::ready_module(app).map_or(if crate::files::split::is_failed(app) { "error" } else { "loading" }, |m| (m.diff_status)(app, id)) == "loading", |_, b| Val::bool(b));
-    doc_get(ctx, obj, sid, "Version", Dep::Diff, |app, id| crate::files::split::ready_module(app).map_or(0, |m| (m.diff_stamp)(app, id)) as f64, |_, v| Val::num(v));
-    doc_get(ctx, obj, sid, "Active", Dep::DiffMeta, |app, id| crate::files::split::ready_module(app).and_then(|m| (m.diff_active)(app, id)), |ctx, a| opt_str_val(ctx, a.as_deref()));
+    doc_get(ctx, obj, sid, "Status", Dep::DiffMeta, |app, id| crate::files::split::ready_review_module(app).map_or(if crate::files::split::is_review_failed(app) { "error" } else { "loading" }, |m| (m.diff_status)(app, id)), |ctx, s| ctx.new_str(s));
+    doc_get(ctx, obj, sid, "Error", Dep::DiffMeta, |app, id| crate::files::split::ready_review_module(app).and_then(|m| (m.diff_error)(app, id)), |ctx, err| opt_str_val(ctx, err.as_deref()));
+    doc_get(ctx, obj, sid, "Loading", Dep::DiffMeta, |app, id| crate::files::split::ready_review_module(app).map_or(if crate::files::split::is_review_failed(app) { "error" } else { "loading" }, |m| (m.diff_status)(app, id)) == "loading", |_, b| Val::bool(b));
+    doc_get(ctx, obj, sid, "Version", Dep::Diff, |app, id| crate::files::split::ready_review_module(app).map_or(0, |m| (m.diff_stamp)(app, id)) as f64, |_, v| Val::num(v));
+    doc_get(ctx, obj, sid, "Active", Dep::DiffMeta, |app, id| crate::files::split::ready_review_module(app).and_then(|m| (m.diff_active)(app, id)), |ctx, a| opt_str_val(ctx, a.as_deref()));
 
     let id = sid.to_owned();
     method(ctx, obj, "Focus", move |ctx, args| {
