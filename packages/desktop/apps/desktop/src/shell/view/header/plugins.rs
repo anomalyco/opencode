@@ -84,8 +84,8 @@ fn with_header_plugins<R>(s: &App, f: impl FnOnce(&HeaderPluginsEntry) -> R) -> 
 fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
     const CAP: usize = 4;
     thread_local! {
-        static CACHE: std::cell::RefCell<std::collections::VecDeque<HeaderPluginsEntry>> =
-            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+        static CACHE: std::cell::RefCell<Vec<HeaderPluginsEntry>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
     let plugins_id = rune::Tracked::id(&s.plugins);
     let plugins_ver = rune::Tracked::version(&s.plugins);
@@ -142,9 +142,9 @@ fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
             pos
         } else {
             if entries.len() >= CAP {
-                entries.pop_front();
+                entries.remove(0);
             }
-            entries.push_back(next);
+            entries.push(next);
             entries.len() - 1
         };
         f(&entries[idx]);
