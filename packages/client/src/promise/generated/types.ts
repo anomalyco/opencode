@@ -79,6 +79,8 @@ export type FileDiffInfo = {
   more?: true
 }
 
+export type SessionMute = { until?: number }
+
 export type SessionsCursor = string
 
 export type SessionActive = { type: "running" }
@@ -1663,6 +1665,26 @@ export type SessionUnarchived = {
   data: { sessionID: SessionID }
 }
 
+export type SessionMuteUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.mute.updated"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; mute: SessionMute | null }
+}
+
+export type SessionUnreadUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.unread.updated"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; unread: boolean }
+}
+
 export type SessionDeleted = {
   id: EventID
   created: number
@@ -2902,6 +2924,7 @@ export type SessionInfo = {
   metadata?: SessionMetadata
   permissions?: PermissionRuleset
   revert?: SessionRevert
+  experimental?: { mute: SessionMute | null; unread: boolean }
   location: LocationPublicRef
 }
 
@@ -3499,6 +3522,8 @@ export type SessionEventDurable =
   | SessionViewed
   | SessionArchived
   | SessionUnarchived
+  | SessionMuteUpdated
+  | SessionUnreadUpdated
   | SessionDeleted
   | SessionForked
   | SessionInboxDelivered
@@ -3558,6 +3583,8 @@ export type V2Event =
   | SessionViewed
   | SessionArchived
   | SessionUnarchived
+  | SessionMuteUpdated
+  | SessionUnreadUpdated
   | SessionUsageUpdated
   | SessionDeleted
   | SessionForked
@@ -4119,6 +4146,9 @@ export type SessionUpdateInput = {
     | ReadonlyArray<{ readonly action: string; readonly resource: string; readonly effect: "allow" | "deny" | "ask" }>
     | undefined
   readonly archived?: boolean | undefined
+  readonly experimental?:
+    | { readonly mute?: { readonly until?: number } | null | undefined; readonly unread?: boolean | undefined }
+    | undefined
 }
 
 export type SessionUpdateOutput = void
@@ -4610,6 +4640,7 @@ export type ExperimentalSessionImportInput = {
         readonly more?: true
       }>
     }
+    readonly experimental?: { readonly mute: { readonly until?: number } | null; readonly unread: boolean }
     readonly location: { readonly directory: string }
   }
   readonly messages: ReadonlyArray<JsonValue>
@@ -5226,6 +5257,8 @@ export type EventSubscribeInput = {
         | "session.viewed"
         | "session.archived"
         | "session.unarchived"
+        | "session.mute.updated"
+        | "session.unread.updated"
         | "session.usage.updated"
         | "session.deleted"
         | "session.forked"

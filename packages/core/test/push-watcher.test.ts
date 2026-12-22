@@ -364,6 +364,38 @@ describe("PushWatcher", () => {
       ])
     }),
   )
+  it.live("stays silent for a muted session and its subagents until the mute ends", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const key = yield* phone()
+      const parent = sessions.get(parentID)!
+      yield* Effect.addFinalizer(() => Effect.sync(() => sessions.set(parentID, parent)))
+      const ask = (id: string) =>
+        bus.publish(Permission.Event.Asked, {
+          id: Permission.ID.make(id),
+          sessionID: childID,
+          action: "bash",
+          resources: ["git push"],
+        })
+      const finish = Effect.fn(function* (sessionID: Session.ID) {
+        yield* step(sessionID)
+        yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID })
+      })
+
+      sessions.set(parentID, { ...parent, experimental: { mute: {}, unread: false } })
+      yield* finish(parentID)
+      yield* ask("per_muted")
+      yield* finish(idleID)
+      yield* waitUntil(Effect.sync(() => boxes.length === 1))
+
+      sessions.set(parentID, { ...parent, experimental: { mute: { until: 1 }, unread: false } })
+      yield* ask("per_ended")
+      yield* waitUntil(Effect.sync(() => boxes.length === 2))
+
+      expect(boxes.map((box) => open(key, box).id)).toEqual([idleID, "per_ended"])
+    }),
+  )
+
   it.live("clears a notification once it is answered, interrupted or followed by a new prompt", () =>
     Effect.gen(function* () {
       const bus = yield* Bus.Service

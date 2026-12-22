@@ -1144,6 +1144,20 @@ export function createData(config: CreateDataInput) {
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, "time", "archived", undefined)
         return
+      case "session.mute.updated":
+        if (store.session.info[event.data.sessionID])
+          setStore("session", "info", event.data.sessionID, "experimental", (value) => ({
+            unread: value?.unread ?? false,
+            mute: event.data.mute,
+          }))
+        return
+      case "session.unread.updated":
+        if (store.session.info[event.data.sessionID])
+          setStore("session", "info", event.data.sessionID, "experimental", (value) => ({
+            mute: value?.mute ?? null,
+            unread: event.data.unread,
+          }))
+        return
       case "session.moved": {
         const move = {
           location: event.data.location,

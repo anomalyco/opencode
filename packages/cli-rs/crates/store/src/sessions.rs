@@ -803,6 +803,14 @@ impl State {
         self.edit_info(id, |info| info.time.archived = archived);
     }
 
+    pub(crate) fn on_mute(&mut self, data: &SessionMuteUpdatedData) {
+        self.edit_info(&data.session_id, |info| info.experimental.get_or_insert_default().mute = data.mute.clone());
+    }
+
+    pub(crate) fn on_unread(&mut self, data: &SessionUnreadUpdatedData) {
+        self.edit_info(&data.session_id, |info| info.experimental.get_or_insert_default().unread = data.unread);
+    }
+
     pub(crate) fn on_revert_staged(&mut self, data: &SessionRevertStagedData) {
         self.edit_info(&data.session_id, |info| info.revert = Some(data.revert.clone()));
     }

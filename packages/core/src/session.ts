@@ -220,6 +220,11 @@ export interface Interface {
     sessionID: SessionSchema.ID
     permissions: Permission.Ruleset
   }) => Effect.Effect<void, NotFoundError>
+  readonly setMute: (input: {
+    sessionID: SessionSchema.ID
+    mute: SessionSchema.Mute | null
+  }) => Effect.Effect<void, NotFoundError>
+  readonly setUnread: (input: { sessionID: SessionSchema.ID; unread: boolean }) => Effect.Effect<void, NotFoundError>
   /** Experimental: the Session's working directory, if one was set. */
   readonly cwd: (sessionID: SessionSchema.ID) => Effect.Effect<Environment.Place | undefined, NotFoundError>
   /** Experimental: set or clear the Session's working directory; undefined clears it. */
@@ -557,6 +562,8 @@ const layer = Layer.effect(
       unarchive: sessions.operations.unarchive,
       setMetadata: (input) => sessions.operations.setMetadata(input.sessionID, input),
       setPermissions: (input) => sessions.operations.setPermissions(input.sessionID, input),
+      setMute: (input) => sessions.operations.setMute(input.sessionID, input),
+      setUnread: (input) => sessions.operations.setUnread(input.sessionID, input),
       cwd: Effect.fn("Session.cwd")(function* (sessionID) {
         yield* result.get(sessionID)
         return yield* SessionCwd.read(db, sessionID)

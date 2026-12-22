@@ -404,6 +404,8 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`idle_outcome\` text,
           \`time_compacting\` integer,
           \`time_archived\` integer,
+          \`mute\` text,
+          \`unread\` integer DEFAULT false NOT NULL,
           \`time_suspended\` integer,
           \`resume_attempts\` integer DEFAULT 0 NOT NULL,
           \`doorbell\` integer DEFAULT false NOT NULL,

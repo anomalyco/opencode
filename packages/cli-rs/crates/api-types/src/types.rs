@@ -775,6 +775,19 @@ pub struct SessionRevert {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionMute {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionInfoExperimental {
+    #[serde(default)]
+    pub mute: Option<SessionMute>,
+    pub unread: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionInfo {
     pub id: SessionID,
     #[serde(rename = "parentID", default, skip_serializing_if = "Option::is_none")]
@@ -803,6 +816,8 @@ pub struct SessionInfo {
     pub permissions: Option<PermissionRuleset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revert: Option<SessionRevert>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<SessionInfoExperimental>,
     pub location: LocationPublicRef,
 }
 
@@ -886,6 +901,14 @@ pub struct SessionSwitchModelInput {
     pub model: ModelRef,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionUpdateInputExperimental {
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub mute: Option<Option<SessionMute>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<bool>,
+}
+
 /// Input of `Client::session_update`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionUpdateInput {
@@ -894,6 +917,7 @@ pub struct SessionUpdateInput {
     pub metadata: Option<SessionMetadata>,
     pub permissions: Option<PermissionRuleset>,
     pub archived: Option<bool>,
+    pub experimental: Option<SessionUpdateInputExperimental>,
 }
 
 literal_enum! {
@@ -3831,6 +3855,49 @@ pub struct SessionUnarchived {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionMuteUpdatedData {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    #[serde(default)]
+    pub mute: Option<SessionMute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionMuteUpdated {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::SessionMuteUpdated,
+    pub durable: SessionCreatedDurable,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: SessionMuteUpdatedData,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionUnreadUpdatedData {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    pub unread: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionUnreadUpdated {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::SessionUnreadUpdated,
+    pub durable: SessionCreatedDurable,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: SessionUnreadUpdatedData,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionDeletedDurable {
     #[serde(rename = "aggregateID")]
     pub aggregate_id: String,
@@ -4958,6 +5025,8 @@ pub enum SessionEventDurable {
     SessionViewed(SessionViewed),
     SessionArchived(SessionArchived),
     SessionUnarchived(SessionUnarchived),
+    SessionMuteUpdated(SessionMuteUpdated),
+    SessionUnreadUpdated(SessionUnreadUpdated),
     SessionDeleted(SessionDeleted),
     SessionForked(SessionForked),
     SessionInboxDelivered(SessionInboxDelivered),
@@ -5020,6 +5089,8 @@ impl SessionEventDurable {
             Some("session.viewed") => raw.variant().map(Self::SessionViewed),
             Some("session.archived") => raw.variant().map(Self::SessionArchived),
             Some("session.unarchived") => raw.variant().map(Self::SessionUnarchived),
+            Some("session.mute.updated") => raw.variant().map(Self::SessionMuteUpdated),
+            Some("session.unread.updated") => raw.variant().map(Self::SessionUnreadUpdated),
             Some("session.deleted") => raw.variant().map(Self::SessionDeleted),
             Some("session.forked") => raw.variant().map(Self::SessionForked),
             Some("session.inbox.delivered") => raw.variant().map(Self::SessionInboxDelivered),
@@ -5078,6 +5149,8 @@ impl SessionEventDurable {
             Self::SessionViewed(value) => value.r#type.as_str(),
             Self::SessionArchived(value) => value.r#type.as_str(),
             Self::SessionUnarchived(value) => value.r#type.as_str(),
+            Self::SessionMuteUpdated(value) => value.r#type.as_str(),
+            Self::SessionUnreadUpdated(value) => value.r#type.as_str(),
             Self::SessionDeleted(value) => value.r#type.as_str(),
             Self::SessionForked(value) => value.r#type.as_str(),
             Self::SessionInboxDelivered(value) => value.r#type.as_str(),
@@ -5134,6 +5207,8 @@ impl SessionEventDurable {
             Self::SessionViewed(value) => value.id.as_str(),
             Self::SessionArchived(value) => value.id.as_str(),
             Self::SessionUnarchived(value) => value.id.as_str(),
+            Self::SessionMuteUpdated(value) => value.id.as_str(),
+            Self::SessionUnreadUpdated(value) => value.id.as_str(),
             Self::SessionDeleted(value) => value.id.as_str(),
             Self::SessionForked(value) => value.id.as_str(),
             Self::SessionInboxDelivered(value) => value.id.as_str(),
@@ -5190,6 +5265,8 @@ impl SessionEventDurable {
             Self::SessionViewed(value) => value.created,
             Self::SessionArchived(value) => value.created,
             Self::SessionUnarchived(value) => value.created,
+            Self::SessionMuteUpdated(value) => value.created,
+            Self::SessionUnreadUpdated(value) => value.created,
             Self::SessionDeleted(value) => value.created,
             Self::SessionForked(value) => value.created,
             Self::SessionInboxDelivered(value) => value.created,
@@ -5246,6 +5323,8 @@ impl SessionEventDurable {
             Self::SessionViewed(value) => value.metadata.as_ref(),
             Self::SessionArchived(value) => value.metadata.as_ref(),
             Self::SessionUnarchived(value) => value.metadata.as_ref(),
+            Self::SessionMuteUpdated(value) => value.metadata.as_ref(),
+            Self::SessionUnreadUpdated(value) => value.metadata.as_ref(),
             Self::SessionDeleted(value) => value.metadata.as_ref(),
             Self::SessionForked(value) => value.metadata.as_ref(),
             Self::SessionInboxDelivered(value) => value.metadata.as_ref(),
@@ -5302,6 +5381,8 @@ impl SessionEventDurable {
             Self::SessionViewed(value) => value.durable.aggregate_id.as_str(),
             Self::SessionArchived(value) => value.durable.aggregate_id.as_str(),
             Self::SessionUnarchived(value) => value.durable.aggregate_id.as_str(),
+            Self::SessionMuteUpdated(value) => value.durable.aggregate_id.as_str(),
+            Self::SessionUnreadUpdated(value) => value.durable.aggregate_id.as_str(),
             Self::SessionDeleted(value) => value.durable.aggregate_id.as_str(),
             Self::SessionForked(value) => value.durable.aggregate_id.as_str(),
             Self::SessionInboxDelivered(value) => value.durable.aggregate_id.as_str(),
@@ -5360,6 +5441,8 @@ impl SessionEventDurable {
             Self::SessionViewed(value) => value.durable.seq,
             Self::SessionArchived(value) => value.durable.seq,
             Self::SessionUnarchived(value) => value.durable.seq,
+            Self::SessionMuteUpdated(value) => value.durable.seq,
+            Self::SessionUnreadUpdated(value) => value.durable.seq,
             Self::SessionDeleted(value) => value.durable.seq,
             Self::SessionForked(value) => value.durable.seq,
             Self::SessionInboxDelivered(value) => value.durable.seq,
@@ -5418,6 +5501,8 @@ impl SessionEventDurable {
             Self::SessionViewed(value) => value.durable.version,
             Self::SessionArchived(value) => value.durable.version,
             Self::SessionUnarchived(value) => value.durable.version,
+            Self::SessionMuteUpdated(value) => value.durable.version,
+            Self::SessionUnreadUpdated(value) => value.durable.version,
             Self::SessionDeleted(value) => value.durable.version,
             Self::SessionForked(value) => value.durable.version,
             Self::SessionInboxDelivered(value) => value.durable.version,
@@ -5476,6 +5561,8 @@ impl SessionEventDurable {
             Self::SessionViewed(value) => value.location.as_ref(),
             Self::SessionArchived(value) => value.location.as_ref(),
             Self::SessionUnarchived(value) => value.location.as_ref(),
+            Self::SessionMuteUpdated(value) => value.location.as_ref(),
+            Self::SessionUnreadUpdated(value) => value.location.as_ref(),
             Self::SessionDeleted(value) => value.location.as_ref(),
             Self::SessionForked(value) => value.location.as_ref(),
             Self::SessionInboxDelivered(value) => value.location.as_ref(),
@@ -5532,6 +5619,8 @@ impl SessionEventDurable {
             Self::SessionViewed(value) => value.data.session_id.as_str(),
             Self::SessionArchived(value) => value.data.session_id.as_str(),
             Self::SessionUnarchived(value) => value.data.session_id.as_str(),
+            Self::SessionMuteUpdated(value) => value.data.session_id.as_str(),
+            Self::SessionUnreadUpdated(value) => value.data.session_id.as_str(),
             Self::SessionDeleted(value) => value.data.session_id.as_str(),
             Self::SessionForked(value) => value.data.session_id.as_str(),
             Self::SessionInboxDelivered(value) => value.data.session_id.as_str(),
@@ -5616,6 +5705,8 @@ impl SessionLogItem {
             | Some("session.viewed")
             | Some("session.archived")
             | Some("session.unarchived")
+            | Some("session.mute.updated")
+            | Some("session.unread.updated")
             | Some("session.deleted")
             | Some("session.forked")
             | Some("session.inbox.delivered")
@@ -10264,6 +10355,8 @@ pub enum V2Event {
     SessionViewed(SessionViewed),
     SessionArchived(SessionArchived),
     SessionUnarchived(SessionUnarchived),
+    SessionMuteUpdated(SessionMuteUpdated),
+    SessionUnreadUpdated(SessionUnreadUpdated),
     SessionUsageUpdated(SessionUsageUpdated),
     SessionDeleted(SessionDeleted),
     SessionForked(SessionForked),
@@ -10386,6 +10479,8 @@ impl V2Event {
             Some("session.viewed") => raw.variant().map(Self::SessionViewed),
             Some("session.archived") => raw.variant().map(Self::SessionArchived),
             Some("session.unarchived") => raw.variant().map(Self::SessionUnarchived),
+            Some("session.mute.updated") => raw.variant().map(Self::SessionMuteUpdated),
+            Some("session.unread.updated") => raw.variant().map(Self::SessionUnreadUpdated),
             Some("session.usage.updated") => raw.variant().map(Self::SessionUsageUpdated),
             Some("session.deleted") => raw.variant().map(Self::SessionDeleted),
             Some("session.forked") => raw.variant().map(Self::SessionForked),
@@ -10504,6 +10599,8 @@ impl V2Event {
             Self::SessionViewed(value) => value.r#type.as_str(),
             Self::SessionArchived(value) => value.r#type.as_str(),
             Self::SessionUnarchived(value) => value.r#type.as_str(),
+            Self::SessionMuteUpdated(value) => value.r#type.as_str(),
+            Self::SessionUnreadUpdated(value) => value.r#type.as_str(),
             Self::SessionUsageUpdated(value) => value.r#type.as_str(),
             Self::SessionDeleted(value) => value.r#type.as_str(),
             Self::SessionForked(value) => value.r#type.as_str(),
@@ -10620,6 +10717,8 @@ impl V2Event {
             Self::SessionViewed(value) => value.id.as_str(),
             Self::SessionArchived(value) => value.id.as_str(),
             Self::SessionUnarchived(value) => value.id.as_str(),
+            Self::SessionMuteUpdated(value) => value.id.as_str(),
+            Self::SessionUnreadUpdated(value) => value.id.as_str(),
             Self::SessionUsageUpdated(value) => value.id.as_str(),
             Self::SessionDeleted(value) => value.id.as_str(),
             Self::SessionForked(value) => value.id.as_str(),
@@ -10736,6 +10835,8 @@ impl V2Event {
             Self::SessionViewed(value) => Some(value.created),
             Self::SessionArchived(value) => Some(value.created),
             Self::SessionUnarchived(value) => Some(value.created),
+            Self::SessionMuteUpdated(value) => Some(value.created),
+            Self::SessionUnreadUpdated(value) => Some(value.created),
             Self::SessionUsageUpdated(value) => Some(value.created),
             Self::SessionDeleted(value) => Some(value.created),
             Self::SessionForked(value) => Some(value.created),
@@ -10851,6 +10952,8 @@ impl V2Event {
             Self::SessionViewed(value) => value.metadata.as_ref(),
             Self::SessionArchived(value) => value.metadata.as_ref(),
             Self::SessionUnarchived(value) => value.metadata.as_ref(),
+            Self::SessionMuteUpdated(value) => value.metadata.as_ref(),
+            Self::SessionUnreadUpdated(value) => value.metadata.as_ref(),
             Self::SessionUsageUpdated(value) => value.metadata.as_ref(),
             Self::SessionDeleted(value) => value.metadata.as_ref(),
             Self::SessionForked(value) => value.metadata.as_ref(),
@@ -10959,6 +11062,8 @@ impl V2Event {
             Self::SessionViewed(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionArchived(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionUnarchived(value) => Some(value.durable.aggregate_id.as_str()),
+            Self::SessionMuteUpdated(value) => Some(value.durable.aggregate_id.as_str()),
+            Self::SessionUnreadUpdated(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionDeleted(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionForked(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionInboxDelivered(value) => Some(value.durable.aggregate_id.as_str()),
@@ -11075,6 +11180,8 @@ impl V2Event {
             Self::SessionViewed(value) => Some(value.durable.seq),
             Self::SessionArchived(value) => Some(value.durable.seq),
             Self::SessionUnarchived(value) => Some(value.durable.seq),
+            Self::SessionMuteUpdated(value) => Some(value.durable.seq),
+            Self::SessionUnreadUpdated(value) => Some(value.durable.seq),
             Self::SessionDeleted(value) => Some(value.durable.seq),
             Self::SessionForked(value) => Some(value.durable.seq),
             Self::SessionInboxDelivered(value) => Some(value.durable.seq),
@@ -11191,6 +11298,8 @@ impl V2Event {
             Self::SessionViewed(value) => Some(value.durable.version),
             Self::SessionArchived(value) => Some(value.durable.version),
             Self::SessionUnarchived(value) => Some(value.durable.version),
+            Self::SessionMuteUpdated(value) => Some(value.durable.version),
+            Self::SessionUnreadUpdated(value) => Some(value.durable.version),
             Self::SessionDeleted(value) => Some(value.durable.version),
             Self::SessionForked(value) => Some(value.durable.version),
             Self::SessionInboxDelivered(value) => Some(value.durable.version),
@@ -11317,6 +11426,8 @@ pub enum EventKind {
     SessionViewed,
     SessionArchived,
     SessionUnarchived,
+    SessionMuteUpdated,
+    SessionUnreadUpdated,
     SessionUsageUpdated,
     SessionDeleted,
     SessionForked,
@@ -11413,7 +11524,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// How many kinds there are, `Unknown` included.
-    pub const COUNT: usize = 110;
+    pub const COUNT: usize = 112;
 
     /// The kind an event whose `type` is `tag` decodes to.
     pub fn from_tag(tag: &str) -> Self {
@@ -11436,6 +11547,8 @@ impl EventKind {
             "session.viewed" => Self::SessionViewed,
             "session.archived" => Self::SessionArchived,
             "session.unarchived" => Self::SessionUnarchived,
+            "session.mute.updated" => Self::SessionMuteUpdated,
+            "session.unread.updated" => Self::SessionUnreadUpdated,
             "session.usage.updated" => Self::SessionUsageUpdated,
             "session.deleted" => Self::SessionDeleted,
             "session.forked" => Self::SessionForked,
@@ -11559,6 +11672,8 @@ impl V2Event {
             Self::SessionViewed(_) => EventKind::SessionViewed,
             Self::SessionArchived(_) => EventKind::SessionArchived,
             Self::SessionUnarchived(_) => EventKind::SessionUnarchived,
+            Self::SessionMuteUpdated(_) => EventKind::SessionMuteUpdated,
+            Self::SessionUnreadUpdated(_) => EventKind::SessionUnreadUpdated,
             Self::SessionUsageUpdated(_) => EventKind::SessionUsageUpdated,
             Self::SessionDeleted(_) => EventKind::SessionDeleted,
             Self::SessionForked(_) => EventKind::SessionForked,
@@ -15928,22 +16043,23 @@ pub mod tag {
         SessionInstructionsUpdated = "session.instructions.updated",
         SessionMessageContentUpdated = "session.message.content.updated",
         SessionMetadataUpdated = "session.metadata.updated", SessionModelSelected = "session.model.selected",
-        SessionMoved = "session.moved", SessionPermissions = "session.permissions",
-        SessionReasoningDelta = "session.reasoning.delta", SessionReasoningEnded = "session.reasoning.ended",
-        SessionReasoningStarted = "session.reasoning.started", SessionRenamed = "session.renamed",
-        SessionRetryScheduled = "session.retry.scheduled", SessionRevertCleared = "session.revert.cleared",
-        SessionRevertCommitted = "session.revert.committed", SessionRevertStaged = "session.revert.staged",
-        SessionShellEnded = "session.shell.ended", SessionShellStarted = "session.shell.started",
-        SessionSkillActivated = "session.skill.activated", SessionStatus = "session.status",
-        SessionStepEnded = "session.step.ended", SessionStepFailed = "session.step.failed",
-        SessionStepFirstToken = "session.step.first-token", SessionStepStarted = "session.step.started",
-        SessionStepStreamed = "session.step.streamed", SessionSynthetic = "session.synthetic",
-        SessionTextDelta = "session.text.delta", SessionTextEnded = "session.text.ended",
-        SessionTextStarted = "session.text.started", SessionToolCalled = "session.tool.called",
-        SessionToolDurable = "session.tool.durable", SessionToolFailed = "session.tool.failed",
-        SessionToolInputDelta = "session.tool.input.delta", SessionToolInputEnded = "session.tool.input.ended",
-        SessionToolInputStarted = "session.tool.input.started", SessionToolProgress = "session.tool.progress",
-        SessionToolSuccess = "session.tool.success", SessionUnarchived = "session.unarchived",
+        SessionMoved = "session.moved", SessionMuteUpdated = "session.mute.updated",
+        SessionPermissions = "session.permissions", SessionReasoningDelta = "session.reasoning.delta",
+        SessionReasoningEnded = "session.reasoning.ended", SessionReasoningStarted = "session.reasoning.started",
+        SessionRenamed = "session.renamed", SessionRetryScheduled = "session.retry.scheduled",
+        SessionRevertCleared = "session.revert.cleared", SessionRevertCommitted = "session.revert.committed",
+        SessionRevertStaged = "session.revert.staged", SessionShellEnded = "session.shell.ended",
+        SessionShellStarted = "session.shell.started", SessionSkillActivated = "session.skill.activated",
+        SessionStatus = "session.status", SessionStepEnded = "session.step.ended",
+        SessionStepFailed = "session.step.failed", SessionStepFirstToken = "session.step.first-token",
+        SessionStepStarted = "session.step.started", SessionStepStreamed = "session.step.streamed",
+        SessionSynthetic = "session.synthetic", SessionTextDelta = "session.text.delta",
+        SessionTextEnded = "session.text.ended", SessionTextStarted = "session.text.started",
+        SessionToolCalled = "session.tool.called", SessionToolDurable = "session.tool.durable",
+        SessionToolFailed = "session.tool.failed", SessionToolInputDelta = "session.tool.input.delta",
+        SessionToolInputEnded = "session.tool.input.ended", SessionToolInputStarted = "session.tool.input.started",
+        SessionToolProgress = "session.tool.progress", SessionToolSuccess = "session.tool.success",
+        SessionUnarchived = "session.unarchived", SessionUnreadUpdated = "session.unread.updated",
         SessionUsageRecorded = "session.usage.recorded", SessionUsageUpdated = "session.usage.updated",
         SessionViewed = "session.viewed", Shell = "shell", ShellCreated = "shell.created",
         ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill", SkillUpdated = "skill.updated",
