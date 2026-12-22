@@ -18,14 +18,12 @@ mod key;
 pub(crate) use key::{is_slash_only_spec, slash_only_ids};
 pub use key::{key, panel_key, takes_chord};
 
-mod menus;
+pub(in crate::plugin_host) mod menus;
 pub use menus::{
     hover_menu_item, link_handler_exists, menu_items,
     message_menu_items, panel_menu_items, run_menu_item, run_message_menu_item,
     composer_add_menu_items, server_row_menu_items, session_row_menu_items,
 };
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub(in crate::plugin_host) use menus::install_message_menu_hooks;
 
 use super::cx;
 use crate::App;
