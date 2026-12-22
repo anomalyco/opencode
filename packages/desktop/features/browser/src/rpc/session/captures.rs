@@ -19,14 +19,16 @@ pub(in super::super) const MAX_GLOBAL_IDLE_CAPTURE_BYTES: usize = 16 * 1024 * 10
 /// sweeps across all non-protected live and preserved captures (4 MiB).
 pub(in super::super) const MAX_REST_IDLE_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Maximum combined retained `TabDiagnostics` bytes across all live sessions during active
-/// capture sweeps before oldest non-protected tab diagnostics are trimmed (8 MiB). Active-family,
-/// busy, and in-flight-command sessions are never trimmed under this ceiling.
+/// Best-effort combined retained `TabDiagnostics` ceiling across all live sessions while active
+/// before oldest non-protected tab diagnostics are trimmed (8 MiB). Active-family, busy, and
+/// sessions with in-flight `active_commands` or `fetch_aborts` are never trimmed under this
+/// ceiling.
 pub(in super::super) const MAX_ACTIVE_DIAGNOSTICS_BYTES: usize = 8 * 1024 * 1024;
 
-/// Tighter combined retained `TabDiagnostics` ceiling enforced on `Maintenance` and `FullRest`
-/// sweeps across all live sessions (2 MiB). Non-protected tabs are trimmed oldest-first before
-/// idle protected tabs are trimmed down to the ceiling, preserving the focused tab last.
+/// Tighter best-effort combined retained `TabDiagnostics` ceiling enforced on `Maintenance` and
+/// `FullRest` sweeps across all live sessions (2 MiB). Non-protected tabs are trimmed oldest-first
+/// before idle protected tabs are trimmed down to the ceiling, preserving the focused tab last;
+/// sessions with in-flight `active_commands` or `fetch_aborts` are skipped.
 pub(in super::super) const MAX_REST_DIAGNOSTICS_BYTES: usize = 2 * 1024 * 1024;
 
 /// Maximum number of cold offscreen sessions whose captures are stashed across idle pruning.
@@ -307,6 +309,15 @@ pub(in super::super) fn is_idle_evictable(att: &SessionAttachment) -> bool {
         && att.captures.values().any(|v| !v.is_empty())
 }
 
+/// Whether `att` retains non-empty diagnostics and has no in-flight `active_commands` or pending
+/// `fetch_aborts` blocking eviction (shared by `prune_diagnostics_to_budget`,
+/// [`trim_cold_captures`], and `stamp::step4_quiet`).
+pub(in super::super) fn is_diagnostics_evictable(att: &SessionAttachment) -> bool {
+    att.active_commands.is_empty()
+        && att.fetch_aborts.is_empty()
+        && att.diagnostics.values().any(|d| d.estimated_bytes() > 0)
+}
+
 /// Enforces [`MAX_GLOBAL_IDLE_CAPTURE_BYTES`] across all live and preserved sessions and
 /// [`MAX_ACTIVE_DIAGNOSTICS_BYTES`] across non-protected live tab diagnostics.
 pub(in super::super) fn prune_idle_captures(
@@ -413,7 +424,7 @@ fn is_protected_session(
     }
 }
 
-fn diagnostics_bytes(sessions: &BTreeMap<(ServerKey, String), SessionAttachment>) -> usize {
+pub(in super::super) fn diagnostics_bytes(sessions: &BTreeMap<(ServerKey, String), SessionAttachment>) -> usize {
     sessions
         .values()
         .flat_map(|att| att.diagnostics.values())
@@ -434,7 +445,7 @@ struct DiagCandidate {
 /// before protected tabs (when `trim_protected` is true), unfocused/hidden before visible/focused,
 /// ordered by oldest `last_activity` with deterministic `(session_key, tab_id)` tie-breakers so
 /// `FxHashMap` iteration order never governs eviction. Sessions with in-flight `active_commands`
-/// are skipped so running RPC reads never lose a hop mid-command.
+/// or `fetch_aborts` are skipped so queued or running RPC reads never lose a hop mid-command.
 fn prune_diagnostics_to_budget(
     sessions: &mut BTreeMap<(ServerKey, String), SessionAttachment>,
     budget: usize,
@@ -450,7 +461,7 @@ fn prune_diagnostics_to_budget(
 
     let mut candidates: Vec<DiagCandidate> = Vec::new();
     for (key, att) in sessions.iter() {
-        if !att.active_commands.is_empty() || att.diagnostics.is_empty() {
+        if !is_diagnostics_evictable(att) {
             continue;
         }
         let protected = is_protected(&key.0, key.1.as_str());
@@ -545,10 +556,7 @@ pub fn trim_cold_captures(app: &mut dyn BrowserRpcHost) {
                     .iter()
                     .any(|((srv, sid), att)| is_idle_evictable(att) && !is_protected(srv, sid)));
         let needs_diag = diagnostics_bytes(&st.sessions) > MAX_REST_DIAGNOSTICS_BYTES
-            && st.sessions.values().any(|att| {
-                att.active_commands.is_empty()
-                    && att.diagnostics.values().any(|d| d.estimated_bytes() > 0)
-            });
+            && st.sessions.values().any(is_diagnostics_evictable);
         (needs_captures, needs_diag)
     };
     if !needs_capture_trim && !needs_diag_trim {
