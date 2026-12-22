@@ -18,8 +18,6 @@ mod diff_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod file_tools_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod notices_split;
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod prompt_folds_split;
 #[cfg(target_arch = "wasm32")]
 mod prose_split;
@@ -229,8 +227,6 @@ impl Feature<App> for TimelineExtrasFeature {
             builder.add_close("workspace_markdown.close", prose_split::on_close);
             builder.add_setup("codemode_tools.waker", codemode_split::setup_waker);
             builder.add_close("codemode_tools.close", codemode_split::on_close);
-            builder.add_setup("turn_notices.waker", notices_split::setup_waker);
-            builder.add_close("turn_notices.close", notices_split::on_close);
             builder.add_setup("diff_render.waker", diff_split::setup_waker);
             builder.add_close("diff_render.close", diff_split::on_close);
             builder.add_setup("file_tools.waker", file_tools_split::setup_waker);
