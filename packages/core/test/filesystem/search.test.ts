@@ -521,7 +521,7 @@ describe("FileSystemSearch", () => {
         yield* Effect.yieldNow
         expect(scans).toBe(2)
 
-        yield* TestClock.adjust("170 seconds")
+        yield* TestClock.adjust("26 seconds")
         yield* search.find({ query: "new", type: "file" })
         yield* Deferred.await(third)
         expect(scans).toBe(3)

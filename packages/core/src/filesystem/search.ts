@@ -24,7 +24,7 @@ export interface Options {
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileSystem/Search") {}
 
 const REFRESH_INTERVAL = Duration.toMillis("10 seconds")
-const MAX_REFRESH_INTERVAL = Duration.toMillis("5 minutes")
+const MAX_REFRESH_INTERVAL = Duration.toMillis("1 minute")
 type Prepared = ReturnType<typeof fuzzysort.prepare>
 
 function emptyIndex() {
@@ -113,7 +113,7 @@ const ripgrepLayer = Layer.effect(
           Effect.sync(() => {
             const now = clock.currentTimeMillisUnsafe()
             const duration = Math.max(0, now - startedAt)
-            nextRefreshAt = now + Math.min(MAX_REFRESH_INTERVAL, Math.max(REFRESH_INTERVAL, duration * 10))
+            nextRefreshAt = now + Math.min(MAX_REFRESH_INTERVAL, Math.max(REFRESH_INTERVAL, duration * 2))
             if (refreshing === attempt) refreshing = undefined
             Deferred.doneUnsafe(attempt, exit)
           }),
