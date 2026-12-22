@@ -47,10 +47,9 @@ use rune_psychoscript::Data;
 
 pub use catalogs::Catalogs;
 pub use commands::{SlashRun, commands, key, run_command, run_slash, run_slash_then, slash_commands};
-#[cfg(not(target_arch = "wasm32"))] pub use contrib::{menubar_items_in, run_menubar};
 pub use contrib::{
-    code_block_actions, mcp_call, mcp_tools, mcp_tools_generation, open_link, run_menu_item,
-    server_menu_items, settings_search,
+    code_block_actions, mcp_call, mcp_tools, mcp_tools_generation, menubar_items_in, open_link, run_menu_item,
+    run_menubar, server_menu_items, settings_search,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use feature::notify_updater_state_changed;

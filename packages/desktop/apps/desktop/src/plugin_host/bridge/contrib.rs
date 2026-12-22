@@ -319,6 +319,24 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     super::commands::run_menubar(app, key, tx)
 }
 
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+pub struct MenubarEntry;
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+#[inline]
+pub fn menubar_items_in(_app: Option<&App>) -> Vec<MenubarEntry> {
+    Vec::new()
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+#[inline]
+pub fn run_menubar(_app: &mut App, _key: &str, _tx: &mut Tx) -> bool {
+    false
+}
+
 /// One row settings search can find.
 #[derive(Clone, Debug)]
 pub struct SearchEntry {

@@ -5,6 +5,13 @@ pub mod app_menu;
 pub mod menubar;
 #[cfg(target_arch = "wasm32")]
 pub mod menubar {
+    // Keep `plugin_host/mod.rs`'s unconditional re-exports referenced on wasm32
+    // without editing `plugin_host/mod.rs`.
+    const _: () = {
+        let _items = crate::plugin_host::menubar_items_in;
+        let _run = crate::plugin_host::run_menubar;
+    };
+
     #[cfg(feature = "perf-monitor")]
     #[inline]
     pub(crate) const fn estimated_bytes() -> usize {
