@@ -8,6 +8,7 @@ import { gitLsFiles, isMain } from "./rust-scan.mjs";
 
 const defaultRoot = join(fileURLToPath(new URL("../..", import.meta.url)));
 
+const accepts = (f) => f !== "crates/opencode-ui/src/dialog.rs";
 const ROLE_RE = /role\("(alert)?dialog"\)/;
 const N = "(3[89][0-9]|[4-9][0-9]{2}|[0-9]{4,})(\\.[0-9]*)?";
 const SIZE_RE = new RegExp(
@@ -19,8 +20,9 @@ const SIZE_RE = new RegExp(
 export function createDialogSizeCheck({ log = console.log, error = console.error } = {}) {
   let found = 0;
   return {
+    accepts,
     visit(f, text, shared) {
-      if (f === "crates/opencode-ui/src/dialog.rs") return;
+      if (!accepts(f)) return;
       if (!text.includes('dialog")') || !ROLE_RE.test(text)) return;
 
       const lines = shared ? shared.getLines() : text.split(/\r?\n/);
@@ -46,6 +48,7 @@ export function runDialogSize(options = {}) {
   const root = options.root ?? defaultRoot;
   const check = createDialogSizeCheck(options);
   for (const f of gitLsFiles(root, "apps/*.rs", "crates/*.rs", "features/*.rs")) {
+    if (!accepts(f)) continue;
     let text;
     try { text = readFileSync(join(root, f), "utf8"); } catch (err) { if (err?.code === "ENOENT") continue; throw err; }
     check.visit(f, text);

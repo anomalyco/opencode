@@ -15,9 +15,10 @@ const defaultRoot = join(fileURLToPath(new URL("../..", import.meta.url)));
 
 // The wrappers themselves, and the definition of `reveal_in_file_manager`.
 const ALLOWED = ["crates/harness-log/", "crates/browser-policy/"];
+const accepts = (f) => !ALLOWED.some((p) => f.startsWith(p));
 const RULES = [
   { re: /\.\s*open_url(_same_tab)?\s*\(/, use: "harness_log::open_url(tx, url)" },
-  { re: /(?<!\bharness_log)::\s*open_url(_same_tab)?\b/, use: "harness_log::open_url(tx, url)" },
+  { re: /(?<!\bharness_log\s*)::\s*open_url(_same_tab)?\b/, use: "harness_log::open_url(tx, url)" },
   { re: /\breveal_in_file_manager\b/, use: "harness_log::reveal(path)" },
 ];
 
@@ -33,8 +34,9 @@ function code(line) {
 export function createExternalOpenCheck({ log = console.log, error = console.error } = {}) {
   let found = 0;
   return {
+    accepts,
     visit(f, text, shared) {
-      if (ALLOWED.some((p) => f.startsWith(p))) return;
+      if (!accepts(f)) return;
       // Sound pre-filter: all RULES are case-sensitive and require one of these literals, and
       // inline `/*...*/` comments are replaced with `" "` (preserving Rust token boundaries).
       if (!text.includes("open_url") && !text.includes("reveal_in_file_manager")) return;
@@ -49,11 +51,14 @@ export function createExternalOpenCheck({ log = console.log, error = console.err
           block = false;
         }
         let c = code(line);
-        const open = c.indexOf("/*");
-        if (open >= 0) {
+        for (let open = c.indexOf("/*"); open >= 0; open = c.indexOf("/*", open + 1)) {
           const close = c.indexOf("*/", open + 2);
-          if (close < 0) block = true;
-          c = c.slice(0, open) + (close < 0 ? "" : ` ${c.slice(close + 2)}`);
+          if (close < 0) {
+            block = true;
+            c = c.slice(0, open);
+            break;
+          }
+          c = `${c.slice(0, open)} ${c.slice(close + 2)}`;
         }
         const rule = RULES.find((r) => r.re.test(c));
         if (!rule) continue;
@@ -72,6 +77,7 @@ export function runExternalOpen(options = {}) {
   const root = options.root ?? defaultRoot;
   const check = createExternalOpenCheck(options);
   for (const f of gitLsFiles(root, "apps/*.rs", "crates/*.rs", "features/*.rs")) {
+    if (!accepts(f)) continue;
     let text;
     try { text = readFileSync(join(root, f), "utf8"); } catch (err) { if (err?.code === "ENOENT") continue; throw err; }
     check.visit(f, text);

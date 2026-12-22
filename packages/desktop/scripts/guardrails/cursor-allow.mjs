@@ -16,10 +16,11 @@ import { fileURLToPath } from "node:url";
 import { extractBalanced, gitLsFiles, isMain, stripRust } from "./rust-scan.mjs";
 
 const defaultRoot = join(fileURLToPath(new URL("../..", import.meta.url)));
-const CURSOR_RE = /\.(cursor|link|selectable)\s*\(/;
+const CURSOR_RE = /\.(cursor|link|selectable)(?:\s|\/\/[^\n]*\n)*\(/;
 const LIST = "scripts/cursor-allow.txt";
 // The terminal emulator's own `cursor` is the text caret of the grid, not the pointer.
 const SKIP = ["crates/terminal/", "crates/ureq-web/", "apps/browser-engine/", "apps/office-engine/"];
+const accepts = (f) => !SKIP.some((p) => f.startsWith(p));
 
 export function createCursorAllowCheck({ root = defaultRoot, list = false, log = console.log, error = console.error } = {}) {
   const found = new Map(); // "path | kind" -> { count, lines }
@@ -31,8 +32,9 @@ export function createCursorAllowCheck({ root = defaultRoot, list = false, log =
     found.set(key, at);
   };
   return {
+    accepts,
     visit(f, raw, shared) {
-      if (SKIP.some((p) => f.startsWith(p))) return;
+      if (!accepts(f)) return;
       if (!raw.includes(".cursor") && !raw.includes(".link") && !raw.includes(".selectable")) return;
       if (!raw.includes("/*") && !CURSOR_RE.test(raw)) return;
       const src = shared ? shared.getCleanBlank() : stripRust(raw, { blankStrings: true });
@@ -95,6 +97,7 @@ export function runCursorAllow(args = process.argv.slice(2), options = {}) {
   const root = options.root ?? defaultRoot;
   const check = createCursorAllowCheck({ ...options, root, list: args.includes("--list") });
   for (const f of gitLsFiles(root, "apps/*.rs", "crates/*.rs", "features/*.rs")) {
+    if (!accepts(f)) continue;
     let raw;
     try { raw = readFileSync(join(root, f), "utf8"); } catch (err) { if (err?.code === "ENOENT") continue; throw err; }
     check.visit(f, raw);

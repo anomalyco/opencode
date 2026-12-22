@@ -25,8 +25,9 @@ const SKIP = [
   "apps/browser-engine/",
   "apps/office-engine/",
 ];
+const accepts = (f) => !SKIP.some((p) => f === p || f.startsWith(p));
 
-const QUICK_RE = /\bTOOL_CODE\b|\.mono\s*\(|\.single_line\s*\(|\.clip_fade_linear\s*\(|\.clip_soft\s*\(/;
+const QUICK_RE = /\bTOOL_CODE\b|\.(?:mono|single_line|clip_fade_linear|clip_soft)(?:\s|\/\/[^\n]*\n)*\(/;
 const ZERO_RE = /^0+(?:\.0*)?(?:_?f32)?$/;
 const NUM_RE = /^([0-9]+(?:\.[0-9]+)?)(?:_?f32)?$/;
 
@@ -280,7 +281,7 @@ export function createTextClipCheck({ log = console.log, error = console.error }
   }
 
   function visit(f, raw, shared) {
-    if (SKIP.some((p) => f === p || f.startsWith(p))) return;
+    if (!accepts(f)) return;
     if (
       !raw.includes("TOOL_CODE") &&
       !raw.includes(".mono") &&
@@ -500,6 +501,7 @@ export function createTextClipCheck({ log = console.log, error = console.error }
   }
 
   return {
+    accepts,
     visit,
     finish() {
       log(`text clip: errors: ${found}`);
@@ -512,6 +514,7 @@ export function runTextClip(options = {}) {
   const root = options.root ?? defaultRoot;
   const check = createTextClipCheck(options);
   for (const f of gitLsFiles(root, "apps/*.rs", "crates/*.rs", "features/*.rs")) {
+    if (!accepts(f)) continue;
     let raw;
     try { raw = readFileSync(join(root, f), "utf8"); } catch (err) { if (err?.code === "ENOENT") continue; throw err; }
     check.visit(f, raw);

@@ -254,27 +254,31 @@ async function runRsBatch(indices, rsFiles, env) {
       return (this.cleanBlank ??= rustScan.stripRust(this.raw, { blankStrings: true }));
     },
   };
+  const eligible = [];
   for (let i = 0; i < rsFiles.length; i++) {
     const rel = rsFiles[i];
+    eligible.length = 0;
+    for (const item of batch) {
+      if (!item.failed && item.check.accepts(rel)) eligible.push(item);
+    }
+    if (eligible.length === 0) continue;
     let text;
     try {
       text = readFileSync(join(root, rel), "utf8");
     } catch (error) {
       if (error?.code === "ENOENT") continue;
       const msg = `${error?.stack ?? error}\n`;
-      for (const item of batch) {
-        if (!item.failed) {
-          item.failed = true;
-          item.err.push(msg);
-        }
+      for (const item of eligible) {
+        item.failed = true;
+        item.err.push(msg);
       }
-      break;
+      if (batch.every((item) => item.failed)) break;
+      continue;
     }
     shared.raw = text;
     shared.lines = null;
     shared.cleanBlank = null;
-    for (const item of batch) {
-      if (item.failed) continue;
+    for (const item of eligible) {
       try {
         item.check.visit(rel, text, shared);
       } catch (error) {

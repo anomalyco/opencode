@@ -38,6 +38,7 @@ export function createFileSizeCheck({
 } = {}) {
   const rows = [];
   return {
+    accepts: () => true,
     visit(p, text) {
       if (text.length <= SOFT) return;
       const lines = countLines(text);
