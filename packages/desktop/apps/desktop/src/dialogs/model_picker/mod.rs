@@ -2,16 +2,13 @@
 //!
 //! Toolbar triggers (`opencode_pickers::view::triggers` and `presets::view::trigger`) stay
 //! synchronous in `main.wasm`; the open overlay layer (`view::layer`), flyout hover polling
-//! (`hover::poll`), and open-picker entrypoints sit behind `#[rune::split("pickers_overlay")]`
-//! in [`split`]; the secondary Manage models modal sits behind `#[rune::split("picker_manage")]`
-//! in `manage_split`.
+//! (`hover::poll`), and open-picker entrypoints (including the Manage models modal) sit behind
+//! `#[rune::split("pickers_overlay")]` in [`split`].
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
-#[cfg(target_arch = "wasm32")]
-mod manage_split;
 pub(crate) mod split;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod preset_story;
@@ -50,19 +47,11 @@ pub(crate) fn register_systems(b: &mut KernelBuilder<App>) {
     b.register_slot(&split::PICKERS_SPLIT);
     b.add_setup("model_picker.split_waker", |s, w| {
         rune::split::set_stale_build_waker(w.clone());
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        manage_split::setup_waker(s, w.clone());
         s.kernel.slots.get_or_default_mut_untracked(&split::PICKERS_SPLIT).set_waker(w);
-        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
-        manage_split::install_eager();
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         split::init_eager(s);
     });
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    b.add_close("model_picker.manage_close", manage_split::on_close);
     b.schedule(crate::tick::stage::DERIVE_TIMELINE, "model_picker.hover", hover::poll);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    b.schedule(crate::tick::stage::INGEST_LOCAL, "model_picker.split", |s, _, tx| {
-        split::poll(s, tx) | manage_split::poll_if_pending(s, tx)
-    });
+    b.schedule(crate::tick::stage::INGEST_LOCAL, "model_picker.split", |s, _, tx| split::poll(s, tx));
 }

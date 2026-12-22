@@ -60,12 +60,18 @@ pub(super) fn prompts_join_prose(a: &model::ProseText, b: &InboxItem) -> bool {
 /// A button in a prompt's hover footer (`IconButton` small ghost-muted, `icon-button.css`): 20 pt
 /// with 4 pt corners and the overlay's hover and press fills, as a reply's Copy. The caller adds
 /// the glyph and the press.
-pub fn user_action_button(p: &Pal, key: String, label: &str) -> El {
+#[inline]
+pub fn user_action_button(p: &Pal, key: impl AsRef<str>, label: &str) -> El {
+    user_action_button_inner(p, key.as_ref(), label)
+}
+
+#[inline(never)]
+fn user_action_button_inner(p: &Pal, key: &str, label: &str) -> El {
     row()
         .key(key)
         .role("button")
-        .label(label.to_owned())
-        .help(label.to_owned())
+        .label(label)
+        .help(label)
         .help_above()
         .size(COPY, COPY)
         .center()
@@ -77,13 +83,12 @@ pub fn user_action_button(p: &Pal, key: String, label: &str) -> El {
 
 enum CopyPromptSource {
     Transcript { session: String, id: String },
-    Inline(String),
+    Inline { id: String, body: String },
 }
 
 /// A prompt's Copy in its hover footer, resolving live transcript messages lazily on press so
 /// multi-MB prompts do not retain a duplicate heap copy inside the button closure.
 fn copy_prompt_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, body: &str, turn: Option<usize>) -> El {
-    let copy_key = copy_key(id);
     let in_transcript = !session.is_empty()
         && s.with_transcript(session, |t| {
             matches!(t.hot_index_of(id).and_then(|i| t.messages.get(i)), Some(Message::User { .. }))
@@ -91,30 +96,32 @@ fn copy_prompt_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, 
     let source = if in_transcript {
         CopyPromptSource::Transcript { session: session.to_owned(), id: id.to_owned() }
     } else {
-        CopyPromptSource::Inline(body.to_owned())
+        CopyPromptSource::Inline { id: id.to_owned(), body: body.to_owned() }
     };
-    let glyph = crate::copied::glyph(s, &copy_key, COPY_GLYPH, p.icon_muted);
+    let glyph = with_prefixed_key("copy-u-", id, |k| crate::copied::glyph(s, k, COPY_GLYPH, p.icon_muted));
     let base = opencode_i18n::t!("ui.message.copyMessage");
-    let button = user_action_button(p, format!("copy-{id}"), base);
+    let button = with_prefixed_key("copy-", id, |k| user_action_button(p, k, base));
     let button = match turn {
         Some(n) => button.label(format!("{base} ({n})")),
         None => button,
     };
     button
         .on_press(move |s: &mut S, tx: &mut Tx| {
-            let text = match &source {
-                CopyPromptSource::Transcript { session, id } => s
-                    .with_transcript(session, |t| {
+            let (id, text) = match &source {
+                CopyPromptSource::Transcript { session, id } => (
+                    id.as_str(),
+                    s.with_transcript(session, |t| {
                         let i = t.hot_index_of(id)?;
                         let Message::User { text, .. } = t.messages.get(i)? else { return None };
                         Some(text.as_cow().into_owned())
                     })
                     .flatten(),
-                CopyPromptSource::Inline(copied) => Some(copied.clone()),
+                ),
+                CopyPromptSource::Inline { id, body } => (id.as_str(), Some(body.clone())),
             };
             if let Some(copied) = text {
                 tx.copy(copied);
-                crate::copied::mark_copied(s, copy_key.clone(), tx);
+                crate::copied::mark_copied(s, copy_key(id), tx);
             }
         })
         .child(glyph)
@@ -182,8 +189,7 @@ fn build_plain_bubble_words(
     } else {
         Vec::new()
     };
-    let mut words = text(shown.clone())
-        .key(format!("text-{id}"))
+    let mut words = with_prefixed_key("text-", id, |k| text(shown.as_str()).key(k))
         .font(crate::style::bubble_font(p.dark))
         .color(ink)
         .wrap_anywhere()
@@ -515,7 +521,7 @@ pub(super) fn footer_stamp<S: TimelineHost>(s: &S, t: &Transcript, id: &str) -> 
     (
         sent_label(id, s.now_minute_ms()),
         prompt_run(t, id),
-        crate::copied::is_copied(s, &copy_key(id)),
+        with_prefixed_key("copy-u-", id, |k| crate::copied::is_copied(s, k)),
         s.user_actions_version(&t.session, id),
         s.user_menu_open_on(id),
     )

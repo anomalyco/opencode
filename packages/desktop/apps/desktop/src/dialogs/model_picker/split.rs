@@ -1,5 +1,5 @@
 //! Lazy WebAssembly code-splitting boundary (`#[rune::split("pickers_overlay")]`) for
-//! `opencode-pickers` overlay rendering, flyout hover polling, and open-picker entrypoints.
+//! `opencode-pickers` overlay rendering (including Manage models), flyout hover polling, and open-picker entrypoints.
 //!
 //! Frame-0 composer toolbar triggers (`opencode_pickers::view::triggers`,
 //! `opencode_pickers::view::model_trigger`, `opencode_pickers::presets::view::trigger`) stay
@@ -89,6 +89,7 @@ pub(crate) async fn load_pickers_overlay_module() -> PickersOverlayModule {
 }
 
 fn build_module() -> PickersOverlayModule {
+    #[cfg(target_arch = "wasm32")] opencode_pickers::manage::split_bridge::install_for::<App>();
     PickersOverlayModule {
         view_layer: view::layer::<App>,
         hover_poll: hover::poll::<App>,
@@ -136,10 +137,7 @@ pub(crate) fn is_idle(s: &App) -> bool {
 
 /// Tick handler for `"model_picker.hover"`.
 pub(super) fn poll_hover(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    {
-        (eager_module().hover_poll)(s, now, tx)
-    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { (eager_module().hover_poll)(s, now, tx) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         if let Some(m) = lazy::ready_module(s) {
@@ -156,10 +154,7 @@ pub(super) fn is_overlay_open(s: &App) -> bool {
     if pk.open().is_some() || pk.manage.is_some() {
         return true;
     }
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    {
-        false
-    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { false }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         let st = s.kernel.slots.get(&PICKERS_SPLIT);
@@ -170,10 +165,7 @@ pub(super) fn is_overlay_open(s: &App) -> bool {
 /// Renders the open picker overlay directly when ready, or via `LazyView` on split web.
 pub(super) fn render_layer(s: &App, cx: &mut Cx<App>) -> Vec<El> {
     let p = &crate::palette::pal(s.dark(cx));
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    {
-        (eager_module().view_layer)(s, p)
-    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { (eager_module().view_layer)(s, p) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         let split = s.kernel.slots.get(&PICKERS_SPLIT);
@@ -478,6 +470,7 @@ mod lazy {
     pub(super) fn ensure_direct_loaded(s: &mut App, tx: &mut Tx) -> bool {
         if ready_module(s).is_some() || has_active(s) { return false; }
         let request = match direct_state_untracked(s) {
+            (_, true) if s.settings_open() => { s.composer_ext.pickers.close_manage(); return true; }
             (_, true) => PendingRequest::DirectManage,
             (Some(kind), false) => PendingRequest::Direct { kind, effect: menu::Effect::None },
             (None, false) => return false,
@@ -513,7 +506,7 @@ mod lazy {
             PendingRequest::OpenModelForProvider { provider } => { (m.open_model_picker_for_provider)(s, &provider, tx); true }
             PendingRequest::Direct { effect, .. } if s.composer_ext.pickers.open().is_some() => { apply_menu_effect_now(s, effect, tx); tx.instant(); true }
             PendingRequest::Direct { .. } => false,
-            PendingRequest::DirectManage => s.composer_ext.pickers.manage.is_some(),
+            PendingRequest::DirectManage => { let open = s.composer_ext.pickers.manage.is_some(); if open { tx.instant(); } open }
         }
     }
 
@@ -608,6 +601,7 @@ mod lazy {
             Outcome::Ready { became_ready, module, pending } => {
                 sync_overlay_stack(s, false, None);
                 let replayed = pending.is_some_and(|req| replay_pending(s, module, req, tx));
+                if !replayed && direct_state_untracked(s).1 && s.settings_open() { s.composer_ext.pickers.close_manage(); return true; }
                 changed || became_ready || replayed
             }
         }
