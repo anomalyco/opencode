@@ -28,7 +28,8 @@ pub fn reduced_motion() -> bool {
 /// builds), in `font` with tabular digits. It widens to the right.
 #[inline]
 pub fn odometer(key: impl Into<String>, text: impl Into<String>, value: f64, font: TextStyle, color: Color) -> El {
-    build_live(key.into(), text.into(), value, font, color, false)
+    let reduced = reduced_motion();
+    build(key.into(), text.into(), value, font, color, reduced, false)
 }
 
 /// [`odometer`] with an explicit `reduced` motion flag.
@@ -48,12 +49,7 @@ pub fn odometer_reduced(
 /// roll in where they rest instead of sliding in with it.
 #[inline]
 pub fn odometer_end(key: impl Into<String>, text: impl Into<String>, value: f64, font: TextStyle, color: Color) -> El {
-    build_live(key.into(), text.into(), value, font, color, true)
-}
-
-#[inline(never)]
-fn build_live(key: String, text: String, value: f64, font: TextStyle, color: Color, trailing: bool) -> El {
-    build(key, text, value, font, color, reduced_motion(), trailing)
+    build(key.into(), text.into(), value, font, color, reduced_motion(), true)
 }
 
 #[inline(never)]
